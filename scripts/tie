@@ -81,7 +81,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       With --receipt also that a receipt is this server's: a signed one, or one
       of the no-OS image, which has to be running since it made it; --save
       keeps what the check below needs.
-      Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
+      Runs the compiled tie (TIE_BIN, PATH, build/tie, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
@@ -93,7 +93,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). --model and --ple are the
       model files you have, which the receipt and the evidence then have to
-      name. Runs tie-attest too
+      name. Runs the compiled tie too
 
   scripts/tie replay RECEIPT REQUEST (--url URL [--token T] [--model FILE] [--ple FILE]
                       | --engine ASM-LLM --model FILE [--ple FILE] [--server SERVER])
@@ -1814,33 +1814,33 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "6"         # const checks in server/cmd/tie-attest/main.go
+TIE_CHECKS = "7"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
-    """The verifier binary (server/cmd/tie-attest), or go run of it. One of
+    """The compiled tie (server/cmd/tie), or go run of it: it has the verifier. One of
     another release is refused: it would check less, or not what this file says."""
-    for c in (os.environ.get("TIE_ATTEST_BIN"), shutil.which("tie-attest"), os.path.join(REPO, "build", "tie-attest")):
-        if c and os.access(c, os.X_OK):
+    for c in (os.environ.get("TIE_BIN"), shutil.which("tie"), os.path.join(REPO, "build", "tie")):
+        if c and os.access(c, os.X_OK) and not os.path.samefile(c, __file__):
             p = subprocess.run([c, "checks"], capture_output=True, text=True)
-            if p.returncode or p.stdout.strip() != TIE_ATTEST_CHECKS:
-                raise Refused("%s is of another release than this scripts/tie: build it again (make tie-attest)" % c)
+            if p.returncode or p.stdout.strip() != TIE_CHECKS:
+                raise Refused("%s is of another release than this scripts/tie: build it again (make tie)" % c)
             return [c], None
     if shutil.which("go"):
-        return ["go", "run", "./cmd/tie-attest"], os.path.join(REPO, "server")
-    raise Refused("tie-attest not found: make tie-attest, or set TIE_ATTEST_BIN")
+        return ["go", "run", "./cmd/tie"], os.path.join(REPO, "server")
+    raise Refused("the compiled tie, which has the verifier, is not here: make tie, or set TIE_BIN")
 
 
 def verify_attest(a):
     cmd, cwd = tie_attest()
     if a.receipt and not a.attest:
-        args = ["receipt", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
+        args = ["verify", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
         if a.request:
             args += ["--request", os.path.abspath(a.request)]
         if a.at:
             args += ["--at", a.at]
     else:
-        args = ["verify", "--url", a.attest]
+        args = ["verify", "--attest", a.attest]
         if a.insecure_tls:
             args += ["--insecure-tls"]
         if a.save:

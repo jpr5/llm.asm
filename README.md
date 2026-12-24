@@ -41,7 +41,7 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 - An OpenAI-compatible server, plus decisions, embeddings and reranking ([server/README.md](server/README.md))
 - Standard GGUF files, loaded as they are, on CPUs too
 - Apple GPUs, through a native macOS program ([docs/METAL.md](docs/METAL.md))
-- `tie build`, which turns your own fine-tuned model into the same images we ship
+- `scripts/tie build`, which turns your own fine-tuned model into the same images we ship
 
 **What's still llm.asm:** the original x86-64 engine, the NVIDIA drivers and many of the GPU kernels, and the idea of booting straight into a model.  Details and credits: [Upstream and license](#upstream-and-license).
 
@@ -142,7 +142,7 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 | | |
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
-| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `scripts/tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
 | **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Build it yourself, or, with a release later than v0.8.6, take Qwen3-4B's ready-made: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |

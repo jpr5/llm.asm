@@ -302,7 +302,7 @@ jobs:
       - name: The server (both builds) and the verifier build without cgo
         run: |
           make build/server/server-linux-amd64 build/server/server-linux-arm64 \
-            build/server/server-attest-linux-amd64 build/server/server-attest-linux-arm64 tie-attest
+            build/server/server-attest-linux-amd64 build/server/server-attest-linux-arm64 tie
           cd server && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go vet -tags attest ./...
       - name: The default server is standard library only; -tags attest adds go-tpm and go-sev-guest
         run: |

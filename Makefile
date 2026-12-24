@@ -1945,7 +1945,7 @@ WORKER_BIN    ?= $(A64_TARGET)
 WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
-.PHONY: tie-attest test-attest synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
+.PHONY: tie test-attest synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
         test-server-x86 test-server-arch-a64 test-server-arch-x86 \
         image-eval image-server image-test
 
@@ -2219,14 +2219,14 @@ tie-crc: $(BUILD)/tie-crc
 $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/cmd/tie-crc/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-crc
 
-# tie-attest: the attestation verifier (scripts/tie verify --attest) for this host.
+# tie: the attestation verifier (scripts/tie verify --attest) for this host.
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
 # simulator; needs cgo and libcrypto headers, e.g. libssl-dev) and
 # go-sev-guest's test-only AMD signer.
-tie-attest: $(BUILD)/tie-attest
+tie: $(BUILD)/tie
 
-$(BUILD)/tie-attest: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/cmd/tie-attest/*.go)
-	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-attest
+$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/cmd/tie/*.go)
+	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
 
 test-attest:
 	cd server && $(GO_ENV) $(GO) vet -tags tpmsim,attest ./...

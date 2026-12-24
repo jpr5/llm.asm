@@ -1,5 +1,5 @@
-tie-attest, TIE's verifier (server/cmd/tie-attest), is built from source
-(make tie-attest); no image and no download carries it. Besides TIE's own code
+tie, TIE's verifier (server/cmd/tie), is built from source
+(make tie); no image and no download carries it. Besides TIE's own code
 and the Go standard library it links these modules. None has a NOTICE file.
 
   Apache-2.0 (the text in Apache-2.0.txt):

@@ -58,7 +58,7 @@ Records of what the golden suite did not cover before change no arithmetic and t
 
 ### Corrections to 0.1
 
-An error in an engine, where the old answer was wrong and not just another one, is corrected under the version it is in. The goldens and reference answers from before stay as they are, and the records that show the correction are added. What a release corrected is listed here. A receipt from before it that hit the error does not replay on a later release: the output tokens differ, and `tie replay` says that this can be the reason. Such a receipt is no less genuine: it replays on the release that made it. Every other receipt gives the same tokens as before.
+An error in an engine, where the old answer was wrong and not just another one, is corrected under the version it is in. The goldens and reference answers from before stay as they are, and the records that show the correction are added. What a release corrected is listed here. A receipt from before it that hit the error does not replay on a later release: the output tokens differ, and `scripts/tie replay` says that this can be the reason. Such a receipt is no less genuine: it replays on the release that made it. Every other receipt gives the same tokens as before.
 
 | Release | What was wrong | Which receipts from before give other tokens now |
 |---|---|---|

@@ -139,7 +139,7 @@ A reply ends at the tokens the engine has for the family.
 
 An engine that names a kind the image has no program for is refused chat, never answered from
 another template: the console says so at start, and `POST /v1/chat/completions` gives a 400 with
-the same reason. `scripts/tie check --raw` and `tie build --raw` name the template they found
+the same reason. `scripts/tie check --raw` and `scripts/tie build --raw` name the template they found
 and refuse such a file. `/v1/rerank` is for files with Qwen3's template and refused for others,
 here and in `server/`.
 
@@ -479,7 +479,7 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
 
 - The receipts of both machines name the whole file's SHA-256 and differ from
   the Linux server's only in `created` and, where the request gave none, the
-  seed. `tie replay` of the ARM64 machine's two answers on an x86-64 one (the
+  seed. `scripts/tie replay` of the ARM64 machine's two answers on an x86-64 one (the
   image of Dec 22): `MATCH`.
 - m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
   the model does not fit in 8 GiB.

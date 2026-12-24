@@ -11,4 +11,4 @@ last certificate of the Hopper file.
 They are NVIDIA's, under the Apache License 2.0; its text is in
 [licenses/Apache-2.0.txt](../../../../../licenses/Apache-2.0.txt). The
 repository has no `NOTICE` file. The samples are used by the tests only; the
-root certificate is built into `tie-attest`.
+root certificate is built into `tie`.

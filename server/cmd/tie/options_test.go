@@ -19,9 +19,9 @@ import (
 	"llm-asm/server/internal/attest/verify"
 )
 
-// The test binary stands in for tie-attest when a test, or scripts/tie, runs it.
+// The test binary stands in for tie when a test, or scripts/tie, runs it.
 func TestMain(m *testing.M) {
-	if os.Getenv("TIE_ATTEST_TEST_MAIN") != "" {
+	if os.Getenv("TIE_TEST_MAIN") != "" {
 		main()
 		return
 	}
@@ -33,7 +33,7 @@ const testdata = "../../internal/attest/verify/testdata/"
 func runWith(t *testing.T, name string, args ...string) (int, string) {
 	t.Helper()
 	c := exec.Command(name, args...)
-	c.Env = append(os.Environ(), "TIE_ATTEST_BIN="+os.Args[0], "TIE_ATTEST_TEST_MAIN=1", "TIE_TOKEN=")
+	c.Env = append(os.Environ(), "TIE_BIN="+os.Args[0], "TIE_TEST_MAIN=1", "TIE_TOKEN=")
 	out, _ := c.CombinedOutput()
 	return c.ProcessState.ExitCode(), string(out)
 }
@@ -51,7 +51,7 @@ func TestOptionsNeverDropped(t *testing.T) {
 	aws := []string{"offline", "--evidence", testdata + "aws-snp-evidence.json", "--nonce", nonceOf(t, "aws-snp"), "--at", "2026-12-09"}
 	tdx := []string{"offline", "--evidence", testdata + "gcp-tdx-evidence.json", "--nonce", nonceOf(t, "gcp-tdx"), "--at", "2026-12-23"}
 	azure := []string{"offline", "--evidence", testdata + "azure-snp-tls-evidence.json", "--nonce", nonceOf(t, "azure-snp-tls"), "--at", "2026-12-09"}
-	receipt := []string{"receipt", "--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json", "--at", "2026-12-23"}
+	receipt := []string{"verify", "--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json", "--at", "2026-12-23"}
 	wrong := strings.Repeat("5a", 32)
 	gpu, other := []string{"gpu", "--report", testdata + "google-g4-gpu.json", "--at", "2026-12-23"}, filepath.Join(t.TempDir(), "nvidia.json")
 	if err := os.WriteFile(other, []byte(`{"rims":{"NV_GPU_DRIVER_GH100_550.90.07":"PGEvPg=="}}`), 0o644); err != nil {
@@ -97,6 +97,13 @@ func TestOptionsNeverDropped(t *testing.T) {
 		{"NVIDIA's of another GPU", gpu, []string{"--nvidia-collateral", other}, 1, "(NV_GPU_CC_DRIVER_GB202_595.112.07): not there"},
 		{"NVIDIA's not asked for", gpu, nil, 0, "NOT compared with the values NVIDIA publishes"},
 		{"a nonce too long", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json", "--nonce", strings.Repeat("ab", 65)}, nil, 2, "16 to 64 bytes"},
+		{"evidence and a server", receipt, []string{"--attest", "http://127.0.0.1:1"}, 2, "--attest asks the server for new evidence"},
+		{"a receipt alone", receipt[:3], nil, 2, "--receipt needs --evidence DIR"},
+		{"evidence alone", []string{"verify", "--evidence", testdata + "aws-snp-receipt-evidence.json"}, nil, 2, "--evidence needs --receipt FILE"},
+		{"to save what is saved", receipt, []string{"--save", "x"}, 2, "need --attest URL"},
+		{"nothing to check", []string{"verify"}, nil, 2, "what to check"},
+		{"another model file", receipt, []string{"--model", other}, 1, "FAIL measured model is the expected one"},
+		{"two models", receipt, []string{"--model", other, "--model-sha256", wrong}, 2, "one of them"},
 		{"no nonce", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json"}, nil, 2, "16 to 64 bytes"},
 	} {
 		if code, out := runWith(t, os.Args[0], append(append([]string(nil), c.base...), c.more...)...); code != c.code || !strings.Contains(out, c.want) {
@@ -151,7 +158,7 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 	}
 }
 
-// scripts/tie runs the tie-attest of its own release only: an older one, found on
+// scripts/tie runs the tie of its own release only: an older one, found on
 // PATH or in build/, would pass what this one refuses.
 func TestTieRefusesAnotherTieAttest(t *testing.T) {
 	python, err := exec.LookPath("python3")
@@ -163,12 +170,12 @@ func TestTieRefusesAnotherTieAttest(t *testing.T) {
 		"another number":            "echo 1",
 		"one that takes anything":   "exit 0",
 	} {
-		old := filepath.Join(t.TempDir(), "tie-attest")
+		old := filepath.Join(t.TempDir(), "tie")
 		os.WriteFile(old, []byte("#!/bin/sh\n"+script+"\n"), 0o755)
 		c := exec.Command(python, "../../../scripts/tie", "verify", "--attest", "http://127.0.0.1:1")
-		c.Env = append(os.Environ(), "TIE_ATTEST_BIN="+old)
+		c.Env = append(os.Environ(), "TIE_BIN="+old)
 		out, _ := c.CombinedOutput()
-		if c.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "make tie-attest") {
+		if c.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "make tie") {
 			t.Errorf("%s: exit %d\n%s", what, c.ProcessState.ExitCode(), out)
 		}
 	}
@@ -230,7 +237,7 @@ func TestSave(t *testing.T) {
 	defer ts.Close()
 	file := filepath.Join(t.TempDir(), "file")
 	os.WriteFile(file, nil, 0o644)
-	if code, out := runWith(t, os.Args[0], "verify", "--url", ts.URL, "--save", file); code != 2 || !strings.Contains(out, "--save: ") {
+	if code, out := runWith(t, os.Args[0], "verify", "--attest", ts.URL, "--save", file); code != 2 || !strings.Contains(out, "--save: ") {
 		t.Errorf("a file for --save's directory: exit %d\n%s", code, out)
 	}
 	dir := t.TempDir()

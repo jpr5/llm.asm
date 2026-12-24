@@ -5,7 +5,7 @@ client, with evidence rooted in the CPU vendor's signature chain, which
 engine binary, server binary, build manifest and model file it runs, and,
 when it serves HTTPS, that the client's TLS connection ends in that server.
 The measurements are made once per start; every request for evidence gets
-a fresh quote or report over the client's nonce. `scripts/tie verify --attest URL`
+a fresh quote or report over the client's nonce. `tie verify --attest URL`
 checks it. The server also signs the [replay receipts](RECEIPTS.md#signed-receipts)
 it gives with a key the evidence names, so a receipt can be tied to it later.
 
@@ -13,7 +13,7 @@ Not in the default images: the server links the TPM and SEV-SNP code only
 when built with `-tags attest` ([Building](#building-an-image-that-attests)). The
 published images, and anything built without `--attest`, have none; there
 `TIE_ATTEST=1` stops the server at start ("this image
-was built without attestation; build with tie build --attest") and
+was built without attestation; build with scripts/tie build --attest") and
 `GET /v1/attestation` answers 404. Off at run time too until asked for;
 exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
@@ -208,23 +208,23 @@ two seconds after the last one, so a call right after another waits for it.
 ## Verifying
 
 ```bash
-make tie-attest                       # or TIE_ATTEST_BIN=..., or go on PATH; again after every upgrade
-scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" \
+make tie                              # writes build/tie; again after every upgrade
+tie verify --attest https://HOST:8443 --token "$TOKEN" \
     --manifest BUILD.JSON [--insecure-tls] \
     --snp-measurement 6587d41e46995d71808f7d92d859e0ed093bea3c55a342c866a20cd1a213ae4e20241bdbc44d5255222da65cce1c7f48
 ```
 
-`tie verify --attest` runs `tie-attest verify` (`server/cmd/tie-attest`, of the
-same release: it refuses another one):
+`tie` is one compiled program (`server/cmd/tie`).  `scripts/tie verify --attest` runs it too, and refuses
+one of another release.  `tie verify --attest` makes
 a fresh 32-byte nonce, `GET /v1/attestation`, then every check below, one
 line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;
 `--insecure-tls` accepts a certificate no CA signed (self-signed, in a
 VPC), whose key the attestation then vouches for (the token is sent before
 that check). `--save DIR` keeps the evidence, the nonce and the
-connection's TLS key, which `tie-attest offline --evidence FILE --nonce HEX
+connection's TLS key, which `tie offline --evidence FILE --nonce HEX
 [--tls-key HEX]` checks again later, offline. The same directory is what
-`scripts/tie verify --receipt FILE --evidence DIR` checks a signed receipt
+`tie verify --receipt FILE --evidence DIR` checks a signed receipt
 against; it holds for one start of the server, so save it after each.
 
 | check | how |
@@ -232,12 +232,12 @@ against; it holds for one start of the server, so save it after each.
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
 | guest policy | debug off, no migration agent (a VM of the host's choice that would get the guest's memory); report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
 | launch measurement | equals one given with `--snp-measurement`. Not given: on Azure it must be [one TIE has seen there](#azures-launch-measurements), or the check fails; on AWS and Google Cloud a warning (there it is the cloud's guest firmware, and on AWS the vCPU count too). Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go` |
-| runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request. A live server whose report was not fails. In saved evidence (`tie-attest offline`, `--receipt`) that is a warning: the firmware and launch measurement are then those of some earlier time |
+| runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request. A live server whose report was not fails. In saved evidence (`tie offline`, `--receipt`) that is a warning: the firmware and launch measurement are then those of some earlier time |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the same for a Qwen4 model's second file, the PLE table, with `--ple-sha256`; `scripts/tie verify` also takes the files themselves (`--model FILE`, `--ple FILE`); a draft model and a Kev head are compared only when given (`--draft-sha256`, `--kev-sha256`), and a warning says so otherwise; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the same for a Qwen4 model's second file, the PLE table, with `--ple-sha256`; `--model FILE` and `--ple FILE` take the files themselves; a draft model and a Kev head are compared only when given (`--draft-sha256`, `--kev-sha256`), and a warning says so otherwise; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -255,8 +255,8 @@ none); `--efi`, `--image-digest` and `--config` need evidence from the
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
 on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
 `tie verify` takes `--attest`, `--receipt` or both (the receipt against evidence it asks for
-now), but not with `--url` or `--image`, which are checks of their own, and refuses an
-option that nothing in the command would check. `--model FILE` beside them is the model you expect.
+now), and refuses an option that nothing in the command would check.  `scripts/tie verify` takes them too, but
+not with `--url` or `--image`, which are checks of its own. `--model FILE` beside them is the model you expect.
 
 ### Azure's launch measurements
 
@@ -525,7 +525,7 @@ collateral (TCB info, enclave identity, revocation lists) that runs out after
 about a month. `--fetch-certs` gets it from Intel's public service
 (`api.trustedservices.intel.com`, no account); Intel learns the platform's
 model, not the quote. With `--save` it is kept as `collateral.json` beside the
-evidence, and `tie-attest offline` and `verify --receipt` use it from there
+evidence, and `tie offline` and `verify --receipt` use it from there
 without a network. The check goes by the dates Intel signed, and the line gives
 them: when Intel issued it, and until when it is good. After that day the check
 fails. Then either get today's (`--fetch-certs`), or name the day you mean with
@@ -535,7 +535,7 @@ proves. The time the file says it was fetched is not looked at. Collateral from 
 older answer that still checks out could hide a newer one.
 
 ```bash
-scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
+tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
     --insecure-tls --fetch-certs --save DIR [--tdx-measurement HEX [--rtmr N=HEX]]
 ```
 
@@ -598,7 +598,7 @@ gives none on these VMs.
 vTPM's PCRs to pin as well:
 
 ```bash
-scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
+tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
     --insecure-tls --fetch-certs --save DIR --attest-platform azure-tdx \
     [--tdx-measurement HEX] [--pcr 4=HEX --pcr 7=HEX]
 ```
@@ -694,7 +694,7 @@ between leaves the index behind (`tpm2_nvundefine` removes it).
 **Verifying**: as for the others, with the platform named:
 
 ```bash
-scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --insecure-tls \
+tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --insecure-tls \
     --attest-platform nitrotpm [--pcr 4=HEX --pcr 7=HEX] --save DIR
 ```
 
@@ -716,7 +716,7 @@ fail on `nitrotpm` evidence, which has nothing to hold them to.
 
 **Receipts** are signed and checked as on the other platforms. AWS's signing
 certificates are valid for three hours, so `--receipt` checks them as of the time in the document
-and says so (it needs `--attest-platform nitrotpm` too). That time is AWS's, signed with the rest. `tie-attest offline` goes by
+and says so (it needs `--attest-platform nitrotpm` too). That time is AWS's, signed with the rest. `tie offline` goes by
 the clock; for saved evidence give it `--at TIME`.
 
 **What it does not show**, besides the [limits](#limits-and-unknowns) of every
@@ -785,7 +785,7 @@ confidential mode for it until the next boot, so give the token only to clients 
 **Verifying**, with the platform named:
 
 ```bash
-scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --insecure-tls \
+tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --insecure-tls \
     --attest-platform google-vtpm [--pcr 4=HEX --pcr 7=HEX --pcr 8=HEX --pcr 9=HEX] --save DIR
 ```
 
@@ -804,12 +804,12 @@ What a stock image leaves open, and what an image has to do about it, is in [GPU
 
 An NVIDIA data center GPU can sign a report of its own: measurements of its
 firmware and settings, for a nonce, by a key NVIDIA certified for that chip.
-`tie-attest` checks one. A server asks its GPU for one on `google-vtpm`
+`tie` checks one. A server asks its GPU for one on `google-vtpm`
 ([above](#google-cloud-with-an-nvidia-gpu)), through NVIDIA's kernel driver with no library of NVIDIA's
 (`server/internal/nvgpu`), and on no other platform.
 
 ```sh
-tie-attest gpu --report FILE --nonce HEX
+tie gpu --report FILE --nonce HEX
 ```
 
 FILE is `{"report", "chain", "nonce"}` (the report in base64, the certificates as
@@ -817,13 +817,13 @@ PEM), or the list NVIDIA's own tools write.
 
 | check | how |
 |---|---|
-| the key is a GPU's | the certificates chain to NVIDIA's device root, which is built into `tie-attest` (crypto/x509). The chip's own certificate, issued by NVIDIA, must name a GPU: NVIDIA's switches have the same root and send the same kind of report |
+| the key is a GPU's | the certificates chain to NVIDIA's device root, which is built into `tie` (crypto/x509). The chip's own certificate, issued by NVIDIA, must name a GPU: NVIDIA's switches have the same root and send the same kind of report |
 | the report is signed by that key | ECDSA P-384 with SHA-384 over the request and the response (crypto/ecdsa) |
 | the report is for this nonce | the request in the signed bytes carries it |
 | the firmware | the report's firmware digest is one the key's certificate names |
 
 **With what NVIDIA publishes**, three more checks. `--fetch-certs` gets it from
-NVIDIA, for `tie-attest gpu`, `verify` and `offline` alike (and `tie verify`). Without it nothing goes over the
+NVIDIA, for `tie gpu`, `verify` and `offline` alike (and `tie verify`). Without it nothing goes over the
 network, and two warnings say what was not compared.
 
 | check | how |
@@ -833,7 +833,7 @@ network, and two warnings say what was not compared.
 | nothing is revoked | NVIDIA's signed answer (OCSP) for each certificate of the GPU and of the two files. Not for the roots, and not for the certificate that the GPU makes for its signing key at each start, which NVIDIA does not know |
 
 NVIDIA's answers on revocation hold for a day. `verify --save DIR` keeps all of it in `nvidia.json` beside the
-evidence, `tie-attest gpu --fetch-certs --save FILE` in a file of its own. So one machine with a network can get it, and another
+evidence, `tie gpu --fetch-certs --save FILE` in a file of its own. So one machine with a network can get it, and another
 without can check: with `--nvidia-collateral FILE`, or with the file beside saved evidence, and after that day with `--at`.
 NVIDIA sees which driver and VBIOS you ask about, and the serial numbers of the GPU's certificates.
 
@@ -966,13 +966,13 @@ too. On Azure:
   attestation key, the HCL report refreshed with the nonce, the AK
   certificate, the manifest and the event log. The nonce is hashed by the
   vTPM (`TPM2_Hash`), giving the server's exact qualifying data and report
-  data. The image does not fetch the VCEK; `tie-attest --fetch-certs` gets
+  data. The image does not fetch the VCEK; `tie verify --fetch-certs` gets
   it from AMD. On Intel TDX the image has the Azure host's quoting enclave sign the
   TD report in the HCL report, as the server does, and the platform is `azure-tdx`.
 - **How often.** The paravisor makes a new HCL report at most every two seconds.
   A request that comes sooner waits for it, and requests are answered one at a
   time, in the order they came. Chats go on meanwhile.
-- **Verifying.** `tie verify --attest URL` with the same options, or `tie-attest verify --url URL --token T --fetch-certs
+- **Verifying.** `tie verify --attest URL --token T --fetch-certs
   --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
   server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
   manifest and model; on Intel TDX Intel's chain and the TD quote), plus the event log replayed to PCR 4 and PCR 15,
@@ -1144,7 +1144,7 @@ them with the quote:
   server binaries came out byte for byte the same on both), run as above
   with `TIE_ATTEST=1`, `TIE_EXACT=1`, a self-signed `TLS_CERT` and the
   container's non-root user given `/dev/sev-guest` through a group. The
-  server picked `sev-snp` by itself. `tie-attest verify --insecure-tls`
+  server picked `sev-snp` by itself. `tie verify --insecure-tls`
   from a Mac over https (Google: through an IAP TCP tunnel, the VM having
   no external IP; TLS end to end) passed every check, launch measurement
   pinned and manifest given: AWS's report signed by its VLEK, Google's by
@@ -1168,7 +1168,7 @@ them with the quote:
   --row qwen3-0.6b-q8_0 --form server --attest` (linux/amd64; the
   manifest says `"attest": true`, the label `build.attest` is 1, the
   notice names go-tpm), run with `TIE_ATTEST=1`, `TIE_EXACT=1` and a
-  self-signed `TLS_CERT`. `tie-attest verify --insecure-tls` from a Mac
+  self-signed `TLS_CERT`. `tie verify --insecure-tls` from a Mac
   over https passed every check, launch measurement pinned (the same value
   as before): events `engine, server, manifest, model, tls`, the `tls`
   digest equal to the key of the connection. The answer to the reference
@@ -1200,7 +1200,7 @@ them with the quote:
   --row qwen3-0.6b-q8_0 --form server --attest` (linux/arm64), run with
   `TIE_ATTEST=1`, `TIE_EXACT=1` and a self-signed `TLS_CERT`, as the container's
   non-root user with `/dev/tpmrm0` through the `tss` group. The server picked
-  `nitrotpm` by itself. `scripts/tie verify --attest --attest-platform nitrotpm`
+  `nitrotpm` by itself. `tie verify --attest --attest-platform nitrotpm`
   from a Mac, over https through an SSH tunnel, passed every check against AWS's
   root, manifest given and PCR 4 and 7 pinned to what `tpm2_pcrread` gave on the
   instance. Exactly one check failed for each of: the platform not named, another PCR 4 or
@@ -1269,7 +1269,7 @@ them with the quote:
   another such trap. Recordings: `testdata/gcp-tdx-*`, checked by `TestCloudTDX`
   ("restart" there is after the reboot).
 - Intel TDX, offline (`tdx_test.go` in `server/internal/attest`, `verify` and
-  `cmd/tie-attest`). With a test-only signer in Intel's place and
+  `cmd/tie`). With a test-only signer in Intel's place and
   `attest.OpenTDX` asking it for quotes: evidence verifies, and a signed
   receipt against it. Another nonce, each digest changed or two swapped,
   another model, a non-zero base, a byte flipped in each part of the quote,
@@ -1283,7 +1283,7 @@ them with the quote:
   and debug checks pass against Intel's root, and only the nonce and the
   measurements fail, since they were made for other report data. The requests
   to the kernel run against go-configfs-tsm's fake of configfs-tsm. By hand,
-  December 22, 2026: `tie-attest offline --fetch-certs` on two of those quotes
+  December 22, 2026: `tie offline --fetch-certs` on two of those quotes
   got today's collateral from Intel's service and accepted it; one platform
   was up to date, the Google one (an old quote) out of date, and failed.
 - Intel TDX on Azure, Standard_DC4es_v6 (4 vCPU, Emerald Rapids), westus,
@@ -1351,13 +1351,13 @@ them with the quote:
   `testdata/GOOGLE-SAMPLES.md`). The call for the GPU's report runs against a made-up driver, its structures compared
   with NVIDIA's headers.
 - `google-vtpm` with our system image and the GPU engine, on two g4-standard-48 Confidential VMs (AMD SEV, Spot), us-central1-f and us-central1-b,
-  December 23, 2026, 4:58 to 5:03 pm and 6:00 to 6:02 pm Pacific, Unsloth's Qwen3-4B Q4_K_M. `tie-attest` on a Mac passed every check with PCR 4, 7, 12 and 13, engine,
+  December 23, 2026, 4:58 to 5:03 pm and 6:00 to 6:02 pm Pacific, Unsloth's Qwen3-4B Q4_K_M. `tie` on a Mac passed every check with PCR 4, 7, 12 and 13, engine,
   server, model and manifest pinned, also while the server was answering. On the second, in exact mode, a signed receipt passed, and its output was
   the CPU engine's by SHA-256. What was refused is in [GPU-CC.md](GPU-CC.md#try-to-break-it). A changed word in the answer's text was not refused: that receipt covered the
   tokens only. Receipts made since cover [the text](RECEIPTS.md#the-text) too.
 - `google-vtpm` on a g4-standard-48 Confidential VM (AMD SEV, Spot), us-east5-a, Ubuntu 24.04 (kernel
   7.0.0-1022-gcp), driver 595.112.07, December 23, 2026, 10:12 to 10:16 am Pacific. The server ran as an ordinary user,
-  with TLS, on the CPU, with a made-up model of 40 MB. Evidence takes 0.17 s, the GPU's signature included. `tie-attest`
+  with TLS, on the CPU, with a made-up model of 40 MB. Evidence takes 0.17 s, the GPU's signature included. `tie`
   on a Mac passed all checks: Google's chain, the quote, the boot log (AMD SEV), the GPU's report, the TLS key; again
   with PCR 4, 7, 8 and 9 pinned, again from the saved files, and once more after a restart of the server. A receipt signed in
   exact mode verified against that evidence. Refused, each on a line of its own: the platform not named, no boot log,
@@ -1373,7 +1373,7 @@ them with the quote:
   two pinned checks; AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
-  signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer
+  signed by a CA (`tie verify` without `--insecure-tls`); a load balancer
   passing TLS through; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
   events on a real vTPM; `--fetch-certs` against AMD's KDS; `nitrotpm`

@@ -1,7 +1,7 @@
 package verify
 
 // The no-OS image on Azure's Intel TDX, westus, December 23, 2026: evidence
-// tie-attest asked for and saved there. azure-tdx-bm: the image on a
+// tie asked for and saved there. azure-tdx-bm: the image on a
 // Standard_DC4es_v6; -tmodel: one bit of the model flipped, on a DC2es_v6; it
 // booted and answered. The VM's id is overwritten with zeros in the runtime data
 // and in the event log, and the AK certificate left out, as in azure_tdx_test.go:

@@ -357,6 +357,27 @@ ram_note() {
 	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from $_from)"
 }
 
+# cvm_check: ATTEST (0 or 1) of the boot scripts. 1: IMAGE is one for confidential
+# VMs, and TIE (the program tie) holds it to EXPECT (its IMG.expect.json).
+cvm_check() {
+	case ${ATTEST:=0} in
+	0) ;;
+	1) [ "$RAW_ARCH" = amd64 ] || die "ATTEST=1: the raw image for confidential VMs is amd64"
+	   need_var TIE "the program tie, which checks the evidence"
+	   need_var EXPECT "the image's IMG.expect.json"
+	   [ -f "$EXPECT" ] || die "no $EXPECT" ;;
+	*) die "ATTEST is 0 or 1" ;;
+	esac
+}
+
+# prove PLATFORM MACHINE URL: what tie start asks of a server that it has started: hardware
+# of that kind signs that it runs EXPECT's image and model, on MACHINE ("": not looked at).
+prove() {
+	set -- verify --attest "$3" --token "$TOKEN" --expect "$EXPECT" --attest-platform "$1" --fetch-certs ${2:+--machine-id "$2"}
+	retry "$TIE" "$@" || die "the image does not prove what it runs"
+	say "ok: it proves what it runs"
+}
+
 # raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw
 # image of the row and RAW_ARCH boots on, from scripts/dist/raw-sizes.tsv
 # (sized by what the image holds in memory); returns 1 when the row is not

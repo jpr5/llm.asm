@@ -1396,7 +1396,32 @@ The no-OS GPU images of the release go in as well, by the names of their AMIs.  
 
 `publish` waits for the `tie` job.  A dry run (`attest_rows`) builds the images, checks the list against the runner's own registry, and builds `tie` without images.
 
-Not in the workflow: the no-OS image for confidential VMs.  `RAW_ARCH=amd64 scripts/tie build --row ROW --form raw --attest` builds it with its `IMG.expect.json`, and `publish-azure.sh` and `publish-gcp.sh` take it with `ATTEST=1`.  `start-images.py --machine` puts it into the list.
+### No-OS images for confidential VMs
+
+**Off until `DIST_CVM` is `yes`,** and then for the rows of `DIST_ATTEST_ROWS` that have a raw image.  No release has had it, and none of this has run in the release workflow yet.
+
+With it, `tie start azure --no-os` and `tie start google --no-os` find images.  A tag does this besides:
+
+1. The `raw` job builds each row's image a second time with `scripts/tie build --form raw --attest`: `PROJECT-ROW-vVERSION-amd64-attest.img`.  It is signed and attached like the ordinary one, with `IMG.expect.json`, which says what the image has to prove, and that file's signature.  The ordinary image stays as it is, and AWS gets no AMI of this one.
+2. `azure` and `gcp` publish it under a name of its own that ends in `-attest`, for confidential VMs only.  On Azure it goes to `westus` too, where `tie start` makes its machines.
+3. `boot-azure` starts one for each boot file on AMD SEV-SNP (Standard_DC2as_v5 in `westus`), and `boot-gcp` on Intel TDX (c3-standard-4).  Each has to answer, and to pass `tie verify` against its `IMG.expect.json`.
+4. The `tie` job waits for both clouds, and `machines.sh` puts the images' names there into the program.
+
+A cloud without its variables is skipped here too.  A failure holds the release back.
+
+| Before it is switched on | |
+|---|---|
+| Azure | room for 2 vCPUs of DCasv5 in `westus`, and the release's role has to be allowed to make machines of `tie-boot` there |
+| Google Cloud | room for 4 vCPUs of C3 in `us-central1`, and for one more image per row and kept release |
+| A look | a dry run with `attest_rows` and `cvm`: it builds the images and publishes nothing |
+
+A row that holds more than 7000 MiB in memory is refused, because `tie start`'s machine on Azure has 8 GB.
+
+**These images have no HTTPS of their own yet,** so `tie start` asks for `--plain-http`.
+
+By hand: `RAW_ARCH=amd64 scripts/tie build --row ROW --form raw --attest`, then `publish-azure.sh` and `publish-gcp.sh` with `ATTEST=1`, and `start-images.py --machine`.
+
+### The Mac programs
 
 The Mac programs have no Apple signature, like [the Mac download](#without-an-apple-signature): fetched with `curl` they run, from a browser they are stopped.
 
@@ -1603,7 +1628,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image, named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
-| `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
+| `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made.  With `ATTEST=1` on a confidential VM, and the image has to prove what it runs |
+| `machines.sh EXPECT-DIR [NAMED-DIR]` | the no-OS images of a release that prove what they run, as `tie-program.sh` takes them: GPU images by their AMIs, those for confidential VMs by the names the clouds gave them |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
 | `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; if not, deletes the ones that `prune-gcp.sh` would after the release, when that is enough; nothing without `PUBLISH=yes` |

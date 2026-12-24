@@ -14,6 +14,7 @@
 # all the same (its raw images stay on its GitHub release).
 #
 #   GCP_PROJECT   the project that holds the images (required)
+#   CVM_ROWS      rows whose image for confidential VMs the release makes too
 #   VERSION       the release: images of it that are there already count as made
 #   KEEP          release versions kept per row and architecture (default 10)
 #   EXACT_SUPPORT as for exact-support.sh
@@ -33,6 +34,10 @@ for A in "$@"; do
 	row "$A"
 	has_form raw || continue
 	for P in $(printf '%s' "$R_PLATFORMS" | tr ',' ' '); do NAMES="$NAMES $(safe "$PROJECT-$ROW-v$VERSION-${P#linux/}")"; done
+done
+for A in ${CVM_ROWS:-}; do
+	row "$A"
+	! has_form raw || NAMES="$NAMES $(safe "$PROJECT-$ROW-v$VERSION-amd64-attest")"
 done
 # shellcheck disable=SC2086
 set -- $NAMES

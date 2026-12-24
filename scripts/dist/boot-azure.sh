@@ -16,6 +16,10 @@
 #                  Ampere v5 sizes get no quota on new subscriptions,
 #                  the Cobalt 100 v6 sizes are not offered to every
 #                  subscription), Standard_D2as_v7 (AMD, NVMe) for amd64
+#   ATTEST=1       amd64: IMAGE is one for confidential VMs. It gets one (AMD
+#                  SEV-SNP, default size Standard_DC2as_v5 and region westus, as
+#                  tie start has them), and has to prove what it runs:
+#                  TIE=the program tie, EXPECT=its IMG.expect.json
 #   MYIP           the address the HTTP port is opened to (default: this
 #                  machine's public address)
 #   WAIT           seconds smoke.sh waits for the answer (default 1200: the first
@@ -34,8 +38,14 @@ IMAGE=$2
 : "${PROJECT:=tie}"
 need_var SUBSCRIPTION "the Azure subscription id"
 : "${RG:=$(safe "$PROJECT")-boot}"
-: "${LOCATION:=westus2}"
 : "${RAW_ARCH:=arm64}"
+cvm_check
+SECURITY="--security-type Standard"
+if [ "$ATTEST" = 1 ]; then
+	: "${LOCATION:=westus}" "${VM_SIZE:=Standard_DC2as_v5}"
+	SECURITY="--security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false"
+fi
+: "${LOCATION:=westus2}"
 : "${WAIT:=1200}"
 export WAIT
 [ -n "${VM_SIZE:-}" ] || ! raw_size azure || VM_SIZE=$SIZE   # the row's size (raw-sizes.tsv)
@@ -77,8 +87,9 @@ printf 'TIE_TOKEN=%s\n' "$TOKEN" > "$UD"
 # it out of the VM (no OS profile): a throwaway key satisfies it
 ssh-keygen -q -t rsa -b 2048 -N '' -f "$TMPD/key"
 
-set -- -g "$RG" -n "$N" -l "$LOCATION" --size "$VM_SIZE" --image "$IMAGE" --specialized \
-	--security-type Standard --accelerated-networking false \
+# shellcheck disable=SC2086
+set -- $SECURITY -g "$RG" -n "$N" -l "$LOCATION" --size "$VM_SIZE" --image "$IMAGE" --specialized \
+	--accelerated-networking false \
 	--public-ip-address "$N-ip" --public-ip-sku Standard --vnet-name "$N-vnet" --nsg "$N-nsg" \
 	--os-disk-name "$N-os" --os-disk-delete-option Delete --nic-delete-option Delete \
 	--admin-username tie --ssh-key-values "$TMPD/key.pub" \
@@ -101,6 +112,7 @@ if TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "http://$IP:8080"; then
 	code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://$IP:8080/v1/models" || echo 000)
 	[ "$code" = 401 ] || die "/v1/models without the token answered $code, not 401"
 	say "ok: /v1/models without the token -> 401"
+	[ "$ATTEST" = 0 ] || prove azure-sev-snp "$(az_ vm show -g "$RG" -n "$N" --query vmId -o tsv)" "http://$IP:8080"
 else
 	say "::error::$IMAGE gave no answer"
 	az_ vm boot-diagnostics get-boot-log -g "$RG" -n "$N" 2>/dev/null | tail -40 || true

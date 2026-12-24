@@ -39,6 +39,10 @@ name: Release images
 #                           DIST_ATTEST_ROWS, as `tie` does). Unset: `tie build` takes the
 #                           engine and the server out of the server images, and makes no
 #                           image without an operating system
+#   DIST_CVM                yes: the rows of DIST_ATTEST_ROWS that have a raw image also get
+#                           the one for confidential VMs, which proves what it runs (`tie
+#                           start --no-os`): attached to the release, and published on Azure
+#                           and Google Cloud, where their variables are set. Unset: none
 #   DIST_PUBLISH_WITHOUT_GPU   a tag, vX.Y.Z: this release is published even if its
 #                           `gpu` jobs or the V710 container failed. Any other release
 #                           waits for them
@@ -106,6 +110,13 @@ name: Release images
 # DIST_AMI_ROLE_ARN. Those AMIs are private until gpu-amis.yml has made them public.
 # Until then `tie start aws --gpu` finds none. Publish waits for `tie`.
 #
+# No-OS images for confidential VMs (DIST_CVM): entries of their own among the raw
+# images, PROJECT-ROW-vVERSION-amd64-attest.img (scripts/tie build --form raw --attest),
+# with IMG.expect.json, what the image has to prove. The `azure` and `gcp` jobs publish
+# them beside the ordinary ones, the boot jobs start one of each boot file on AMD SEV-SNP
+# and on Intel TDX and check its evidence, and the `tie` job, which waits for the clouds
+# then, puts their names into the program. They have no HTTPS of their own yet.
+#
 # GPU containers (DIST_GPU_ROWS): the `gpu-container` job calls
 # gpu-container.yml, which builds and checks each row's container on NVIDIA's
 # kernel driver and, on a tag, pushes, mirrors and signs gpu-ROW-vVERSION
@@ -156,6 +167,10 @@ on:
         description: "Rows whose server image to build with attestation too, and the program tie (default: DIST_ATTEST_ROWS)"
         type: string
         default: ""
+      cvm:
+        description: "Also build those rows' no-OS image for confidential VMs (default: DIST_CVM)"
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -219,6 +234,7 @@ jobs:
           GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
           KEEP: ${{ vars.DIST_IMAGE_KEEP || vars.DIST_AMI_KEEP || '10' }}
           ROWS: ${{ vars.DIST_ROWS }}
+          CVM_ROWS: ${{ vars.DIST_CVM == 'yes' && vars.DIST_ATTEST_ROWS || '' }}
           EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
         run: |
           # shellcheck disable=SC2086
@@ -235,10 +251,12 @@ jobs:
       raw: ${{ steps.matrix.outputs.raw }}
       public: ${{ steps.matrix.outputs.public }}
       boot: ${{ steps.matrix.outputs.boot }}
+      boot_clouds: ${{ steps.matrix.outputs.boot_clouds }}
       gpu: ${{ steps.matrix.outputs.gpu }}
       gpu_rows: ${{ steps.matrix.outputs.gpu_rows }}
       v710_rows: ${{ steps.matrix.outputs.v710_rows }}
       attest: ${{ steps.matrix.outputs.attest }}
+      cvm: ${{ steps.matrix.outputs.cvm }}
       version: ${{ steps.matrix.outputs.version }}
       dry: ${{ steps.matrix.outputs.dry }}
     steps:
@@ -277,6 +295,7 @@ jobs:
           IN_DRY: ${{ inputs.dry_run == true }}
           IN_GPU_ROWS: ${{ inputs.gpu_rows || vars.DIST_GPU_ROWS }}
           IN_ATTEST_ROWS: ${{ inputs.attest_rows || vars.DIST_ATTEST_ROWS }}
+          IN_CVM: ${{ inputs.cvm == true && 'yes' || vars.DIST_CVM }}
         run: |
           if [ "$IN_GPU_ROWS" = none ]; then IN_GPU_ROWS=; fi # an empty input means the variable's rows
           if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=${GITHUB_REF_NAME#v}; else VERSION=$IN_VERSION; fi
@@ -284,7 +303,7 @@ jobs:
           # (the whole text, a second line too: it goes into outputs, tags and file names)
           python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?", sys.argv[1]))' "$VERSION" ||
             { echo "::error::the version is not MAJOR.MINOR.PATCH"; exit 1; }
-          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" <<'PY'
+          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" "$IN_CVM" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           order = list(rows)
@@ -364,7 +383,26 @@ jobs:
               attest.append(r["model"] + "=" + name)
               images.append({"row": name, "kind": "server", "attest": "-attest"})
           open("attest.txt", "w").write(" ".join(attest))
-          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot), ("gpu", gpu)):
+          # those rows' raw images for confidential VMs, beside the ordinary ones. Azure and Google
+          # Cloud boot one of each boot file, the row that needs the most memory
+          cvm = []
+          if sys.argv[5] == "yes" and "raw" in sys.argv[2].split():
+              for name in sys.argv[4].split():
+                  if "raw" not in rows[name]["forms"].split(","):
+                      print("::notice::row %s has no raw image, so none for confidential VMs" % name)
+                      continue
+                  mib = sizes[name][2] if name in sizes else "-"
+                  if mib == "-" or int(mib) > 7000:
+                      sys.exit("::error::row %s holds %s MiB in memory on x86-64 (scripts/dist/raw-sizes.tsv), and tie start's machine on Azure has 8 GB" % (name, mib))
+                  cvm.append(name)
+          raw += [{"row": r, "arch": "amd64", "attest": "-attest"} for r in cvm]
+          clouds = list(boot)
+          for q35 in (False, True):
+              mine = [r for r in cvm if (rows[r]["arch"] == "qwen35") == q35]
+              if mine:
+                  clouds.append({"row": max(mine, key=lambda r: int(sizes[r][2])), "arch": "amd64", "attest": "-attest"})
+          open("cvm.txt", "w").write(" ".join(cvm))
+          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot), ("boot_clouds", clouds), ("gpu", gpu)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
           # those of them with a container for AMD's V710
@@ -376,14 +414,16 @@ jobs:
             echo "raw=$(cat raw.json)"
             echo "public=$(cat public.txt)"
             echo "boot=$(cat boot.json)"
+            echo "boot_clouds=$(cat boot_clouds.json)"
             echo "gpu=$(cat gpu.json)"
             echo "gpu_rows=$IN_GPU_ROWS"
             echo "v710_rows=$(cat v710.txt)"
             echo "attest=$(cat attest.txt)"
+            echo "cvm=$(cat cvm.txt)"
             echo "version=$VERSION"
             echo "dry=$IN_DRY"
           } >> "$GITHUB_OUTPUT"
-          cat matrix.json smoke.json raw.json boot.json gpu.json; echo; cat public.txt; echo; cat v710.txt; echo; cat attest.txt
+          cat matrix.json smoke.json raw.json boot_clouds.json gpu.json; echo; cat public.txt; echo; cat v710.txt; echo; cat attest.txt
 
   image:
     name: ${{ matrix.kind }} ${{ matrix.row }}${{ matrix.attest }}
@@ -959,7 +999,7 @@ jobs:
   # image whose LLM.CFG has token=, metadata=off or metadata_addr= (cfg_gate
   # in scripts/dist/config.sh, the check publish-*.sh use).
   raw:
-    name: raw ${{ matrix.row }} ${{ matrix.arch }}
+    name: raw ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}
     needs: [plan, draft]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
@@ -978,6 +1018,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
+      ATTEST: ${{ matrix.attest && '1' || '0' }}   # the names of all the scripts below follow it
+      SUFFIX: ${{ matrix.attest }}
       RAW_TOOLS: host      # a tool that is missing stops the job: no container stands in for it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1012,10 +1054,21 @@ jobs:
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
       - name: Build and gzip the raw image (scripts/tie build)
-        run: STEPS="build pack" python3 scripts/tie build --row "$ROW" --form raw
+        run: |
+          if [ "$ATTEST" = 1 ]; then set -- --attest; else set --; fi
+          STEPS="build pack" python3 scripts/tie build --row "$ROW" --form raw "$@"
+
+      - name: Keep what the image has to prove (for the boot and tie jobs)
+        if: matrix.attest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: expect-${{ matrix.row }}${{ matrix.attest }}
+          path: build/dist/${{ matrix.row }}/raw/*.img.expect.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: The raw image as it was built before, and what differs (dry run, compare_ref)
-        if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != ''
+        if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
         env:
           COMPARE_REF: ${{ inputs.compare_ref }}
         run: |
@@ -1038,7 +1091,7 @@ jobs:
           # exactly this workflow at exactly this ref
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
-          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$SUFFIX.img"
           sh scripts/dist/verify.sh --raw "$IMG"
           sh scripts/dist/verify.sh --raw "$IMG.gz"
 
@@ -1052,8 +1105,9 @@ jobs:
           export CERT_IDENTITY_REGEXP
           STEPS=upload sh scripts/dist/raw-image.sh "$ROW"
 
+      # (AWS has no confidential VM that the image attests on: no AMI of that one)
       - name: AWS credentials for the AMIs
-        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' && !matrix.attest
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
@@ -1065,7 +1119,7 @@ jobs:
       # one place, as many as the account's quota allows, so the rows do not
       # race each other for the last free places.
       - name: AMIs (private until the public job)
-        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' && !matrix.attest
         env:
           BUCKET: ${{ vars.DIST_AMI_BUCKET }}
           REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
@@ -1077,9 +1131,9 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$SUFFIX.img"
           {
-            echo "### raw $ROW $RAW_ARCH v$VERSION"
+            echo "### raw $ROW $RAW_ARCH$SUFFIX v$VERSION"
             if [ -s "$IMG.gz.sha256" ]; then
               echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
@@ -1549,7 +1603,7 @@ jobs:
   # repository variables are unset. The community gallery itself is made once
   # by hand (publish-azure.sh CREATE_GALLERY=yes), never by a release.
   azure:
-    name: azure ${{ matrix.row }} ${{ matrix.arch }}
+    name: azure ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}
     needs: [plan, raw]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
@@ -1568,6 +1622,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
+      ATTEST: ${{ matrix.attest && '1' || '0' }}
+      SUFFIX: ${{ matrix.attest }}
       SUBSCRIPTION: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
       RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
       GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
@@ -1600,12 +1656,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img.azure.txt"
+          f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$SUFFIX.img.azure.txt"
           sh scripts/ci/retry.sh gh release upload "v$VERSION" --clobber "$f"
           { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep its name (for the tie job)
+        if: matrix.attest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: named-azure-${{ matrix.row }}
+          path: build/dist/${{ matrix.row }}/raw/*.img.azure.txt
+          if-no-files-found: error
+          retention-days: 7
 
   gcp:
-    name: gcp ${{ matrix.row }} ${{ matrix.arch }}
+    name: gcp ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}
     needs: [plan, raw]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_GCP_WIF_PROVIDER != '' &&
@@ -1623,6 +1687,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
+      ATTEST: ${{ matrix.attest && '1' || '0' }}
+      SUFFIX: ${{ matrix.attest }}
       GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
       GCP_LOCATION: ${{ vars.DIST_GCP_LOCATION || 'us' }}
       BUCKET: ${{ vars.DIST_GCP_BUCKET }}
@@ -1658,16 +1724,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img.gcp.txt"
+          f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH$SUFFIX.img.gcp.txt"
           sh scripts/ci/retry.sh gh release upload "v$VERSION" --clobber "$f"
           { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep its name (for the tie job)
+        if: matrix.attest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: named-gcp-${{ matrix.row }}
+          path: build/dist/${{ matrix.row }}/raw/*.img.gcp.txt
+          if-no-files-found: error
+          retention-days: 7
 
   # Boots the new public image of one row per architecture by its public
   # name, as a user would (Qwen3-0.6B where the release has it), and waits
   # for an answer and a 401 without the token (boot-azure.sh, boot-gcp.sh).
+  # An image for confidential VMs (DIST_CVM) also has to prove what it runs,
+  # as `tie start` asks it, on the machine and in the region that `tie start` takes.
   # Everything the boot made is deleted whatever happens.
   boot-azure:
-    name: boot on azure ${{ matrix.row }} ${{ matrix.arch }}
+    name: boot on azure ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}
     needs: [plan, azure]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
@@ -1684,18 +1760,36 @@ jobs:
       # and a release with Qwen3.5 rows boots three images
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.boot) }}
+        include: ${{ fromJSON(needs.plan.outputs.boot_clouds) }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
+      ATTEST: ${{ matrix.attest && '1' || '0' }}
       SUBSCRIPTION: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
-      LOCATION: ${{ vars.DIST_AZURE_LOCATION || 'westus2' }}
+      LOCATION: ${{ matrix.attest && 'westus' || vars.DIST_AZURE_LOCATION || 'westus2' }}
       RG: ${{ vars.DIST_AZURE_BOOT_RG || 'tie-boot' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.attest
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: What the image has to prove
+        if: matrix.attest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: expect-${{ matrix.row }}${{ matrix.attest }}
+          path: expect
+      - name: The program that checks it
+        if: matrix.attest
+        run: |
+          CGO_ENABLED=0 go build -C server -trimpath -o "$RUNNER_TEMP/tie" ./cmd/tie
+          echo "TIE=$RUNNER_TEMP/tie" >> "$GITHUB_ENV"
+          echo "EXPECT=$PWD/expect/$PROJECT-$ROW-v$VERSION-$RAW_ARCH-attest.img.expect.json" >> "$GITHUB_ENV"
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.DIST_AZURE_CLIENT_ID }}
@@ -1708,10 +1802,10 @@ jobs:
         run: |
           PUB=$(az sig show -g "$GALLERY_RG" --gallery-name "$GALLERY" \
                 --query 'sharingProfile.communityGalleryInfo.publicNames[0]' -o tsv --subscription "$SUBSCRIPTION")
-          sh scripts/dist/boot-azure.sh "$ROW" "/CommunityGalleries/$PUB/Images/$PROJECT-$ROW-$RAW_ARCH/Versions/$VERSION"
+          sh scripts/dist/boot-azure.sh "$ROW" "/CommunityGalleries/$PUB/Images/$PROJECT-$ROW-$RAW_ARCH${{ matrix.attest }}/Versions/$VERSION"
 
   boot-gcp:
-    name: boot on gcp ${{ matrix.row }} ${{ matrix.arch }}
+    name: boot on gcp ${{ matrix.row }} ${{ matrix.arch }}${{ matrix.attest }}
     needs: [plan, gcp]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_GCP_WIF_PROVIDER != '' &&
@@ -1724,11 +1818,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.boot) }}
+        include: ${{ fromJSON(needs.plan.outputs.boot_clouds) }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
+      ATTEST: ${{ matrix.attest && '1' || '0' }}
+      SUFFIX: ${{ matrix.attest }}
       GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
       ZONE: ${{ vars.DIST_GCP_ZONE || 'us-central1-a' }}
       FIREWALL_TAG: tie-boot      # the standing rule that admits IAP's range on 8080
@@ -1736,6 +1832,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.attest
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: What the image has to prove
+        if: matrix.attest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: expect-${{ matrix.row }}${{ matrix.attest }}
+          path: expect
+      - name: The program that checks it
+        if: matrix.attest
+        run: |
+          CGO_ENABLED=0 go build -C server -trimpath -o "$RUNNER_TEMP/tie" ./cmd/tie
+          echo "TIE=$RUNNER_TEMP/tie" >> "$GITHUB_ENV"
+          echo "EXPECT=$PWD/expect/$PROJECT-$ROW-v$VERSION-$RAW_ARCH-attest.img.expect.json" >> "$GITHUB_ENV"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.DIST_GCP_WIF_PROVIDER }}
@@ -1743,7 +1856,7 @@ jobs:
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       - name: Boot by the public name
         run: |
-          NAME=$(printf '%s' "$PROJECT-$ROW-v$VERSION-$RAW_ARCH" | tr 'A-Z._' 'a-z--')
+          NAME=$(printf '%s' "$PROJECT-$ROW-v$VERSION-$RAW_ARCH$SUFFIX" | tr 'A-Z._' 'a-z--')
           sh scripts/dist/boot-gcp.sh "$ROW" "projects/$GCP_PROJECT/global/images/$NAME"
 
   # Once the new images answered: keep the newest DIST_IMAGE_KEEP (10) release
@@ -1973,10 +2086,13 @@ jobs:
   # attaches them. A dry run builds them without images: nothing was pushed.
   tie:
     name: the program tie
-    needs: [plan, draft, image, gpu, gpu-container, parts]
+    needs: [plan, draft, image, gpu, gpu-container, parts, azure, gcp]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attest != '' &&
       needs.image.result == 'success' && (needs.parts.result == 'success' || needs.parts.result == 'skipped') &&
+      (needs.plan.outputs.cvm == '' ||
+       ((needs.azure.result == 'success' || needs.azure.result == 'skipped') &&
+        (needs.gcp.result == 'success' || needs.gcp.result == 'skipped'))) &&
       ((github.ref_type == 'tag' && needs.draft.result == 'success') || needs.plan.outputs.dry == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -2011,12 +2127,18 @@ jobs:
           name: parts
           path: parts
       # A GPU image that failed is left out: publish decides whether the release waits
-      - name: What the GPU images have to prove
+      - name: What the images without an operating system have to prove
         if: github.ref_type == 'tag'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: expect-*
           path: expect
+      - name: What the clouds call those for confidential VMs (DIST_CVM)
+        if: github.ref_type == 'tag' && needs.plan.outputs.cvm != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: named-*
+          path: named
       - name: Build
         env:
           AMI_ROLE: ${{ vars.DIST_AMI_ROLE_ARN }}
@@ -2028,15 +2150,7 @@ jobs:
               REF=$(sh scripts/dist/signed-ref.sh "$REGISTRY/$OWNER/$IMAGE_NAME:server-${A#*=}-v$VERSION-attest")
               set -- "$@" "${A%%=*}=$REF"
             done
-            ACCOUNT=$(printf '%s' "$AMI_ROLE" | cut -d : -f 5)
-            for F in expect/*/*.img.expect.json; do
-              [ -f "$F" ] && [ -n "$ACCOUNT" ] || continue
-              AMI=$(basename "$F" .img.expect.json); FAMILY=${AMI##*-amd64-}
-              ROW=${AMI#"$PROJECT-"}; ROW=${ROW%"-v$VERSION-amd64-$FAMILY"}
-              MODEL=$(awk -F '\t' -v r="$ROW" '$1 == r {print $2}' scripts/dist/models.tsv)
-              [ -n "$MODEL" ] || { echo "::error::$F is of no row of models.tsv"; exit 1; }
-              MACHINES="${MACHINES:-} $MODEL:gpu:aws:$FAMILY:$AMI:$ACCOUNT=$F"
-            done
+            MACHINES=$(AMI_OWNER=$(printf '%s' "$AMI_ROLE" | cut -d : -f 5) sh scripts/dist/machines.sh expect named)
             export MACHINES
             # what tie build puts a model beside: the parts image, else the layers of the server images
             if [ -f parts/parts.json ]; then PARTS=parts/parts.json

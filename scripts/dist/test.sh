@@ -29,7 +29,9 @@
 #                  repository.json, the changelog entry of a tag, and
 #                  exact-support.tsv
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
-#   release_test.py    when the release workflow publishes
+#   release_test.py    when the release workflow publishes, and what its plan job plans
+#   ATTEST=1       the raw image for confidential VMs: raw-image.sh, fetch-raw.sh,
+#                  publish-*.sh, prune-gcp.sh, quota-gcp.sh, boot-*.sh, machines.sh
 #   GPU containers     their notices, their KIND in mirror.sh and sign.sh, and
 #                  scripts/gpu/check_container.py and image_kit.py on
 #                  made-up images
@@ -49,7 +51,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
+	RAW_ARCH ATTEST CVM_ROWS TIE EXPECT AMI_OWNER TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -144,10 +146,15 @@ case " $* " in
 *" baremetal-a64 "*)
 	mkdir -p "$dir/build/a64/bm/asmllm-dual"
 	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
-*" baremetal-x86 "*)
+*" baremetal-x86 "*|*" baremetal-x86-cvm "*)
 	e=echo; for a in "$@"; do case $a in BMX_ENGINE=*) e=${a#BMX_ENGINE=} ;; esac; done
+	case " $* " in *" baremetal-x86-cvm "*) e=cvm-$e ;; esac
 	mkdir -p "$dir/build/x86/bm/$e"
 	head -c 4096 /dev/zero > "$dir/build/x86/bm/$e/BOOTX64.EFI" ;;
+*" tie "*)                # tie expect
+	mkdir -p "$dir/build"
+	printf '#!/bin/sh\necho "{\\"stub\\":\\"$*\\"}"\n' > "$dir/build/tie"
+	chmod +x "$dir/build/tie" ;;
 *" tie-crc "*)            # the Go tool, as scripts/tiecrc.py (same files)
 	mkdir -p "$dir/build"
 	printf '#!/bin/sh\nshift; exec python3 "%s/scripts/tiecrc.py" write "$@"\n' "$dir" > "$dir/build/tie-crc"
@@ -234,6 +241,7 @@ case "$1 $2" in
 	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) cat "$STUB/az.version" 2>/dev/null || exit 3 ;; esac ;;
 	esac ;;
 "group show") exit 3 ;;
+"vm show") case "$*" in *vmId*) echo vm-id-1 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
 exit 0
 EOF
@@ -246,6 +254,8 @@ case "$*" in
 "compute project-info describe "*) cat "$STUB/gcloud.quotas" 2>/dev/null || exit 1 ;;
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
+"projects describe "*) cat "$STUB/gcloud.number" 2>/dev/null || exit 1 ;;
+"compute instances describe "*) case "$*" in *"value(id)"*) echo 77 ;; *) echo 192.0.2.1 ;; esac ;;
 esac
 exit 0
 EOF
@@ -416,6 +426,11 @@ check "fetch-raw: signed" rc_is 0
 printf '#!/bin/sh\n[ -f "%s/dropped" ] || { touch "%s/dropped"; echo "connection reset by peer" >&2; exit 1; }\nwhile [ "$1" != --dir ]; do shift; done\ncp "%s"/* "$2"\n' "$T" "$T" "$T/rel" > "$T/ghbin/gh"
 reset; runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
 check "fetch-raw: a dropped download is tried again" rc_is 0
+for _x in .img.gz .img.sha256 .img.sigstore.json; do mv "$T/rel/tie-$_row-v0.5.0-arm64$_x" "$T/rel/tie-$_row-v0.5.0-amd64-attest$_x"; done
+reset; touch "$T/dropped"; runs env RAW_ARCH=amd64 ATTEST=1 PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw ATTEST=1: the image for confidential VMs" sh -c "[ $_rc -eq 0 ] && [ -s '$R/build/dist/$_row/raw/tie-$_row-v0.5.0-amd64-attest.img' ]"
+runs env ATTEST=1 PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw ATTEST=1 for arm64: refused" rc_not0
 
 # --- scripts/ci/retry.sh, tag-digest.sh and mirror.sh --------------------------
 reset; runs env RETRIES=3 sh "$R/scripts/ci/retry.sh" sh -c 'exit 7'
@@ -897,6 +912,77 @@ CFG
 	check "publish-gcp: taken up, in no family: the list says so" sh -c "[ $_rc -eq 0 ] && ! grep -q 'images/family' '$RX.gcp.txt'"
 	rm "$STUB/gh.releases" "$STUB/gcloud.exists"; gp
 	check "publish-gcp: GitHub does not say whether a newer release is out: nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q 'images create\|storage cp' '$STUB/calls'"
+	# --- the raw image for confidential VMs (ATTEST=1) ---
+	RA="$RAWD/tie-$ROW-v0.5.0-amd64-attest.img"
+	echo '{"attest": true}' > "$T/build.json"
+	reset; ri RAW_ARCH=amd64 ATTEST=1 STEPS=build
+	check "raw-image ATTEST=1 without a build manifest: refused" rc_not0
+	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/build.json" KEYLESS_INTERACTIVE=1 STEPS="build pack sign"
+	check "raw-image ATTEST=1: built" rc_is 0
+	check "raw-image ATTEST=1: the build for confidential VMs" calls_have "baremetal-x86-cvm BMX_ENGINE=asmllm"
+	check "raw-image ATTEST=1: beside the ordinary one" sh -c "[ -s '$RX' ] && [ -s '$RA' ] && [ -s '$RA.gz' ]"
+	check "raw-image ATTEST=1: what it has to prove, from its boot file, LLM.CFG and manifest" grep -q "expect --efi .*/cvm-asmllm/BOOTX64.EFI --config .*LLM.CFG --manifest .*BUILD.JSON" "$RA.expect.json"
+	check "raw-image ATTEST=1: that file is signed too" [ -s "$RA.expect.json.sigstore.json" ]
+	printf 'true\n' > "$STUB/gh.release"; : > "$STUB/calls"; ri RAW_ARCH=amd64 ATTEST=1 STEPS=upload
+	check "raw-image ATTEST=1: attached" sh -c "[ $_rc -eq 0 ] && grep 'release upload' '$STUB/calls' | grep -q 'amd64-attest.img.gz .*amd64-attest.img.expect.json .*amd64-attest.img.expect.json.sigstore.json'"
+	check "raw-image ATTEST=1: and nothing of the ordinary image" calls_lack "$RX"
+	mv "$RA.expect.json" "$T/e.json"; : > "$STUB/calls"; ri RAW_ARCH=amd64 ATTEST=1 STEPS=upload
+	check "raw-image ATTEST=1: not without what it has to prove" sh -c "[ $_rc -ne 0 ] && ! grep -q 'release upload' '$STUB/calls'"
+	mv "$T/e.json" "$RA.expect.json"
+	echo Community > "$STUB/az.gallery"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 ATTEST=1 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure ATTEST=1: a definition of its own, for confidential VMs" calls_re "image-definition create .*--gallery-image-definition tie-$ROW-amd64-attest .*--features SecurityType=ConfidentialVMSupported"
+	check "publish-azure ATTEST=1: also in the region where tie start makes its machines" calls_have "--target-regions westus2 westus --"
+	check "publish-azure ATTEST=1: its name" grep -q "/CommunityGalleries/pub-name/Images/tie-$ROW-amd64-attest/Versions/0.5.0	" "$RA.azure.txt"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 ATTEST=1 LOCATION=westus SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure ATTEST=1 in that region: once" calls_have "--target-regions westus --"
+	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 ATTEST=1 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
+	check "publish-gcp ATTEST=1: for Intel TDX, in a family of its own" calls_re "images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest .*GVNIC,TDX_CAPABLE --family tie-qwen3-0-6b-q8-0-amd64-attest "
+	# machines.sh: what tie start gets
+	mkdir -p "$T/ex/a" "$T/ex/g" "$T/na/z" "$T/na/c"
+	cp "$RA.expect.json" "$T/ex/a/"; echo '{}' > "$T/ex/g/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x.img.expect.json"
+	cp "$RA.azure.txt" "$T/na/z/"; cp "$RA.gcp.txt" "$T/na/c/"
+	AF="$T/ex/a/$(basename "$RA").expect.json" GF="$T/ex/g/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x.img.expect.json"
+	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex" "$T/na"
+	check "machines: ran" rc_is 0
+	check "machines: three" [ "$(wc -l < "$T/out" | tr -d ' ')" = 3 ]
+	check "machines: Azure, by the community gallery's name" grep -qxF "qwen3-0.6b:no-os:azure::/CommunityGalleries/pub-name/Images/tie-$ROW-amd64-attest/Versions/0.5.0=$AF" "$T/out"
+	check "machines: Google Cloud, as PROJECT/IMAGE" grep -qxF "qwen3-0.6b:no-os:google::p/tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest=$AF" "$T/out"
+	check "machines: the GPU image, by its AMI" grep -qxF "qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x:111122223333=$GF" "$T/out"
+	runs sh "$D/machines.sh" "$T/ex" "$T/none"
+	check "machines: no cloud made an image: none named" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+	runs env VERSION=0.6.0 AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex" "$T/na"
+	check "machines: files of another version: refused" rc_not0
+	printf 'westus\t/subscriptions/s/galleries/g/images/d/versions/v\tsha256=0\n' > "$T/na/z/$(basename "$RA").azure.txt"
+	runs sh "$D/machines.sh" "$T/ex" "$T/na"
+	check "machines: a private gallery's image: refused" rc_not0
+	# boot-azure.sh, boot-gcp.sh: a copy whose smoke.sh passes, a curl that is refused, and a tie
+	BT="$T/bt/scripts"; mkdir -p "$BT" "$T/btbin"; cp -R "$D" "$BT/dist"; cp -R "$R/scripts/ci" "$BT/ci"
+	printf '#!/bin/sh\nexit 0\n' > "$BT/dist/smoke.sh"
+	printf '#!/bin/sh\nprintf 401\n' > "$T/btbin/curl"
+	printf '#!/bin/sh\necho "tie $*" >> "$STUB/calls"\nexit "$(cat "$STUB/tie.rc" 2>/dev/null || echo 0)"\n' > "$T/btbin/tie"
+	printf '#!/bin/sh\nexit 0\n' > "$T/btbin/ssh-keygen"
+	chmod +x "$T/btbin/"*
+	bo() { : > "$STUB/calls"; _s=$1; shift; runs env PATH="$T/btbin:$PATH" SUBSCRIPTION=s GCP_PROJECT=p MYIP=192.0.2.9 EXTERNAL_IP=1 RAW_ARCH=amd64 "$@" sh "$BT/dist/$_s" "$ROW" IMG; }
+	bo boot-azure.sh
+	check "boot-azure: the ordinary image: no confidential VM, nothing to prove" sh -c "[ $_rc -eq 0 ] && grep -q 'vm create --security-type Standard .*--size Standard_D2as_v7 ' '$STUB/calls' && ! grep -q '^tie ' '$STUB/calls'"
+	bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1: a confidential VM as tie start makes it" calls_re "vm create --security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false .* -l westus --size Standard_DC2as_v5 "
+	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest http://192.0.2.1:8080 .*--expect $AF --attest-platform azure-sev-snp --fetch-certs --machine-id vm-id-1"
+	check "boot-azure ATTEST=1: passed, and the VM is deleted" sh -c "[ $_rc -eq 0 ] && grep -q 'az vm delete' '$STUB/calls'"
+	echo 1 > "$STUB/tie.rc"; bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1: it does not prove it: fails, and the VM is deleted" sh -c "[ $_rc -ne 0 ] && grep -q 'az vm delete' '$STUB/calls'"
+	rm "$STUB/tie.rc"; bo boot-azure.sh ATTEST=1
+	check "boot-azure ATTEST=1 without the program tie: refused, nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create ' '$STUB/calls'"
+	echo 42 > "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-gcp ATTEST=1: Intel TDX, on the type that tie start takes" calls_re "instances create .*--machine-type c3-standard-4 .*--confidential-compute-type=TDX --maintenance-policy=TERMINATE"
+	check "boot-gcp ATTEST=1: it has to prove what it runs, and whose it is" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform tdx --fetch-certs --machine-id 42/us-central1-a/77' '$STUB/calls'"
+	rm "$STUB/gcloud.number"; bo boot-gcp.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-gcp ATTEST=1: a project whose number can't be read: said" sh -c "[ $_rc -eq 0 ] && grep -q 'whose machine it is' '$T/out' && ! grep -q -- '--machine-id' '$STUB/calls'"
+	bo boot-gcp.sh
+	check "boot-gcp: the ordinary image: no confidential VM" sh -c "[ $_rc -eq 0 ] && ! grep -q 'confidential\|^tie ' '$STUB/calls'"
+
 	# quota-gcp.sh: the images a release adds must fit before anything is built
 	NR=$(awk -F '\t' -v r="$ROW" '$1 == r { print gsub(/linux\//, "", $9) }' "$D/models.tsv")
 	qg() { runs env GCP_PROJECT=p sh "$D/quota-gcp.sh" "$ROW"; }
@@ -905,6 +991,8 @@ CFG
 	printf 'IMAGES\t100.0\t%s.0\n' $((101 - NR)) > "$STUB/gcloud.quotas"; qg
 	check "quota-gcp: one short: stops" rc_is 1
 	check "quota-gcp: and says what the setting takes" out_has "takes room for $((10 * NR)) images"
+	printf 'IMAGES\t100.0\t%s.0\n' $((100 - NR)) > "$STUB/gcloud.quotas"; runs env CVM_ROWS="$ROW" GCP_PROJECT=p sh "$D/quota-gcp.sh" "$ROW"
+	check "quota-gcp CVM_ROWS: the image for confidential VMs needs room too" rc_is 1
 	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\t\tREADY\n' > "$T/i"; cut -f 1 "$T/i" > "$STUB/gcloud.images"; qg
 	check "quota-gcp: an image of this release that is there already needs none" rc_is 0
 	rm "$STUB/gcloud.quotas" "$STUB/gcloud.images"; qg
@@ -1498,6 +1586,10 @@ check "prune-gcp: 0.3.0 arm64 removed" calls_have "compute images delete tie-qwe
 check "prune-gcp: the only amd64 image kept" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-3-0-amd64"
 check "prune-gcp: a pending image is left alone" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-4-0-arm64"
 check "prune-gcp: another name is left alone" out_has "left alone, name not ...-vX-Y-Z-ARCH: tie-hand-made"
+for v in 5 6 7; do printf 'tie-a-v0-%s-0-amd64-attest\ttie-a-amd64-attest\tREADY\ntie-a-v0-%s-0-amd64\ttie-a-amd64\tREADY\n' $v $v; done > "$STUB/gcloud.images"
+: > "$STUB/calls"; runs env KEEP=2 VERSION=0.7.0 GCP_PROJECT=p PUBLISH=yes sh "$D/prune-gcp.sh"
+check "prune-gcp: the images for confidential VMs, counted by themselves" [ "$(sed -n 's/.*images delete \([^ ]*\) .*/\1/p' "$STUB/calls" | sort | tr '\n' ' ')" = "tie-a-v0-5-0-amd64 tie-a-v0-5-0-amd64-attest " ]
+printf 'tie-qwen3-0-6b-q8-0-v0-3-0-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\n' > "$STUB/gcloud.images"
 runs env KEEP=2 VERSION=0.3.0 GCP_PROJECT=p sh "$D/prune-gcp.sh"
 check "prune-gcp: the release being published is kept" out_has "keep tie-qwen3-0-6b-q8-0-v0-3-0-arm64 (the release being published)"
 
@@ -1683,7 +1775,7 @@ check "GPU containers: check_container.py passes good images and finds each faul
 runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
-check "release.yml: when it publishes (release_test.py)" rc_is 0
+check "release.yml: when it publishes, and what it plans (release_test.py)" rc_is 0
 runs python3 "$SRC/scripts/dist/start_images_test.py"
 check "start-images.py against a registry on this machine (start_images_test.py)" rc_is 0
 

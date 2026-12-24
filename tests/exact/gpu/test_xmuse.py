@@ -21,9 +21,9 @@ K = None
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
                           '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n'
-                          '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_rope.inc"\n%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "heads_fast.inc"\n'
+                          '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_rope.inc"\n%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "heads_fast.inc"\n'
                           '%include "gemma_fast.inc"\n%include "muse_kernels.inc"\n')
     return K
 

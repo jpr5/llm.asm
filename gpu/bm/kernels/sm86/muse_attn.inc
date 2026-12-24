@@ -36,56 +36,56 @@
 %define XMA_WS      (XMA_X + 64)
 %define XMA_T       192
 
-; four of an instruction, _q its number; the last with another stall
+; four of an instruction, _mq its number; the last with another stall
 %macro XMA_4 1+
-    %assign _q 0
+    %assign _mq 0
     %rep 4
     %1
-    %assign _q (_q + 1)
+    %assign _mq (_mq + 1)
     %endrep
-    %undef _q
+    %undef _mq
 %endmacro
-%define XMA_C(last) CTRL_ALU((1 + (_q / 3) * ((last) - 1)))
-%define XMA_CP      SASS_CTRL((1 + (_q / 3) * 12), (1 - _q / 3), 7, 7, 0)
+%define XMA_C(last) CTRL_ALU((1 + (_mq / 3) * ((last) - 1)))
+%define XMA_CP      SASS_CTRL((1 + (_mq / 3) * 12), (1 - _mq / 3), 7, 7, 0)
 
 ; XMA_MAX4 d, a, b: XMAX of four (P0 .. P3)
 %macro XMA_MAX4 3
-    XMA_4 S_FSETP_R     CMP_GT, (0 + _q), (%2 + _q), (%3 + _q), XMA_CP
-    XMA_4 S_FSEL_R      (%1 + _q), (%2 + _q), (%3 + _q), (0 + _q), XMA_C(5)
+    XMA_4 S_FSETP_R     CMP_GT, (0 + _mq), (%2 + _mq), (%3 + _mq), XMA_CP
+    XMA_4 S_FSEL_R      (%1 + _mq), (%2 + _mq), (%3 + _mq), (0 + _mq), XMA_C(5)
 %endmacro
 
 ; XMA_EXP4 d, x: XEXP (exact_math.inc) of four; temps R96 .. R115, P0 .. P3
 %macro XMA_EXP4 2
-    XMA_4 S_MOV_I       (96 + _q), XF_EXP_LO, XMA_C(3)
-    XMA_4 S_FSETP_R     CMP_GT, (0 + _q), (%2 + _q), (96 + _q), XMA_CP
-    XMA_4 S_FSEL_R      (100 + _q), (%2 + _q), (96 + _q), (0 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (112 + _q), XF_EXP_HI, XMA_C(3)
-    XMA_4 S_FSETP_R     CMP_LT, (0 + _q), (100 + _q), (112 + _q), XMA_CP
-    XMA_4 S_FSEL_R      (100 + _q), (100 + _q), (112 + _q), (0 + _q), XMA_C(3)
-    XMA_4 S_FMUL_I      (104 + _q), (100 + _q), 0x3fb8aa3b, XMA_C(3)           ; x log2e
-    XMA_4 S_FADD_I      (108 + _q), (104 + _q), XF_MAGIC, XMA_C(3)
-    XMA_4 S_FADD_I      (104 + _q), (108 + _q), (XF_MAGIC | 0x80000000), XMA_C(3)
-    XMA_4 S_IADD3_I     (108 + _q), (108 + _q), (127 - XF_MAGIC), RZ, XMA_C(3)
-    XMA_4 S_IMAD_I      (108 + _q), (108 + _q), 0x800000, RZ, XMA_C(3)         ; 2^k
-    XMA_4 S_MOV_I       (112 + _q), 0x3f318000, XMA_C(3)                       ; ln2_hi
-    XMA_4 S_FFMA_NEGA_R (100 + _q), (104 + _q), (112 + _q), (100 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (112 + _q), 0xb95e8083, XMA_C(3)                       ; ln2_lo
-    XMA_4 S_FFMA_NEGA_R (100 + _q), (104 + _q), (112 + _q), (100 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (104 + _q), 0x3ab60b61, XMA_C(3)                       ; c6
-    XMA_4 S_MOV_I       (112 + _q), 0x3c088889, XMA_C(3)                       ; c5
-    XMA_4 S_FFMA_R      (104 + _q), (104 + _q), (100 + _q), (112 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (112 + _q), 0x3d2aaaab, XMA_C(3)                       ; c4
-    XMA_4 S_FFMA_R      (104 + _q), (104 + _q), (100 + _q), (112 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (112 + _q), 0x3e2aaaab, XMA_C(3)                       ; c3
-    XMA_4 S_FFMA_R      (104 + _q), (104 + _q), (100 + _q), (112 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (112 + _q), 0x3f000000, XMA_C(3)                       ; c2
-    XMA_4 S_FFMA_R      (104 + _q), (104 + _q), (100 + _q), (112 + _q), XMA_C(3)
-    XMA_4 S_MOV_I       (112 + _q), XF_ONE, XMA_C(3)
-    XMA_4 S_FFMA_R      (104 + _q), (104 + _q), (100 + _q), (112 + _q), XMA_C(3)
-    XMA_4 S_FFMA_R      (104 + _q), (104 + _q), (100 + _q), (112 + _q), XMA_C(3)
-    XMA_4 S_FMUL_R      (104 + _q), (104 + _q), (108 + _q), XMA_C(3)
-    XMA_4 S_FSETP_R     CMP_GE, (0 + _q), (%2 + _q), (96 + _q), XMA_CP         ; kept (not for a NaN)
-    XMA_4 S_SEL_R       (%1 + _q), (104 + _q), RZ, (0 + _q), XMA_C(5)
+    XMA_4 S_MOV_I       (96 + _mq), XF_EXP_LO, XMA_C(3)
+    XMA_4 S_FSETP_R     CMP_GT, (0 + _mq), (%2 + _mq), (96 + _mq), XMA_CP
+    XMA_4 S_FSEL_R      (100 + _mq), (%2 + _mq), (96 + _mq), (0 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (112 + _mq), XF_EXP_HI, XMA_C(3)
+    XMA_4 S_FSETP_R     CMP_LT, (0 + _mq), (100 + _mq), (112 + _mq), XMA_CP
+    XMA_4 S_FSEL_R      (100 + _mq), (100 + _mq), (112 + _mq), (0 + _mq), XMA_C(3)
+    XMA_4 S_FMUL_I      (104 + _mq), (100 + _mq), 0x3fb8aa3b, XMA_C(3)           ; x log2e
+    XMA_4 S_FADD_I      (108 + _mq), (104 + _mq), XF_MAGIC, XMA_C(3)
+    XMA_4 S_FADD_I      (104 + _mq), (108 + _mq), (XF_MAGIC | 0x80000000), XMA_C(3)
+    XMA_4 S_IADD3_I     (108 + _mq), (108 + _mq), (127 - XF_MAGIC), RZ, XMA_C(3)
+    XMA_4 S_IMAD_I      (108 + _mq), (108 + _mq), 0x800000, RZ, XMA_C(3)         ; 2^k
+    XMA_4 S_MOV_I       (112 + _mq), 0x3f318000, XMA_C(3)                       ; ln2_hi
+    XMA_4 S_FFMA_NEGA_R (100 + _mq), (104 + _mq), (112 + _mq), (100 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (112 + _mq), 0xb95e8083, XMA_C(3)                       ; ln2_lo
+    XMA_4 S_FFMA_NEGA_R (100 + _mq), (104 + _mq), (112 + _mq), (100 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (104 + _mq), 0x3ab60b61, XMA_C(3)                       ; c6
+    XMA_4 S_MOV_I       (112 + _mq), 0x3c088889, XMA_C(3)                       ; c5
+    XMA_4 S_FFMA_R      (104 + _mq), (104 + _mq), (100 + _mq), (112 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (112 + _mq), 0x3d2aaaab, XMA_C(3)                       ; c4
+    XMA_4 S_FFMA_R      (104 + _mq), (104 + _mq), (100 + _mq), (112 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (112 + _mq), 0x3e2aaaab, XMA_C(3)                       ; c3
+    XMA_4 S_FFMA_R      (104 + _mq), (104 + _mq), (100 + _mq), (112 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (112 + _mq), 0x3f000000, XMA_C(3)                       ; c2
+    XMA_4 S_FFMA_R      (104 + _mq), (104 + _mq), (100 + _mq), (112 + _mq), XMA_C(3)
+    XMA_4 S_MOV_I       (112 + _mq), XF_ONE, XMA_C(3)
+    XMA_4 S_FFMA_R      (104 + _mq), (104 + _mq), (100 + _mq), (112 + _mq), XMA_C(3)
+    XMA_4 S_FFMA_R      (104 + _mq), (104 + _mq), (100 + _mq), (112 + _mq), XMA_C(3)
+    XMA_4 S_FMUL_R      (104 + _mq), (104 + _mq), (108 + _mq), XMA_C(3)
+    XMA_4 S_FSETP_R     CMP_GE, (0 + _mq), (%2 + _mq), (96 + _mq), XMA_CP         ; kept (not for a NaN)
+    XMA_4 S_SEL_R       (%1 + _mq), (104 + _mq), RZ, (0 + _mq), XMA_C(5)
 %endmacro
 
 ; XMA_ROWS set, base64, pos, guard: eight rows of a cache from position `pos` on, the
@@ -203,9 +203,9 @@
     S_IMAD_I            R29, R28, 16, R6, CTRL_ALU(1)
     %assign _h 0
     %rep 2
-    XMA_4 S_IADD3_I     (XMA_T + _q), R28, (4 * _h + _q), RZ, XMA_C(3)
-    XMA_4 S_ISETP_U32_R CMP_LT, (0 + _q), (XMA_T + _q), R17, XMA_CP    ; the token's own
-    XMA_4 S_LDS_128     (64 + 16 * _h + 4 * _q), R29, (64 * _h + 16 * _q), CTRL_WR(2, (1 + _q / 3)), (0 + _q)
+    XMA_4 S_IADD3_I     (XMA_T + _mq), R28, (4 * _h + _mq), RZ, XMA_C(3)
+    XMA_4 S_ISETP_U32_R CMP_LT, (0 + _mq), (XMA_T + _mq), R17, XMA_CP    ; the token's own
+    XMA_4 S_LDS_128     (64 + 16 * _h + 4 * _mq), R29, (64 * _h + 16 * _mq), CTRL_WR(2, (1 + _mq / 3)), (0 + _mq)
     S_NOP               CTRL_WAIT((4 | (1 << %1)), 1)
     %assign _j 0
     %rep 4
@@ -312,22 +312,22 @@ k_x_attn_q128:
     XMA_GROUP           1
     S_BRA               .sc_lp, PRED_P5, CTRL_ALU(5)
 .sc_done:
-    XMA_4 S_MOV_I       (208 + _q), XF_ONE, XMA_C(1)
+    XMA_4 S_MOV_I       (208 + _mq), XF_ONE, XMA_C(1)
     S_ISETP_U32_I       CMP_EQ, P5, R9, 2, CTRL_YLD(13)
     S_BRA               .second, PRED_P5, CTRL_ALU(5)
     ; ---- M, the largest: lanes over the positions, then the lanes'
-    XMA_4 S_MOV_I       (20 + _q), 0xff800000, XMA_C(1)
+    XMA_4 S_MOV_I       (20 + _mq), 0xff800000, XMA_C(1)
     XMA_ITS
 .mx_lp:
     S_ISETP_U32_R       CMP_LT, P6, R35, R17, CTRL_ALU(1)
-    XMA_4 S_MOV_I       (XMA_T + _q), 0xff800000, XMA_C(9)
+    XMA_4 S_MOV_I       (XMA_T + _mq), 0xff800000, XMA_C(9)
     S_LDS_128           XMA_T, R34, 0, CTRL_WR(2, 2), PRED_P6
     S_NOP               CTRL_WAIT(4, 2)
     XMA_MAX4            20, 20, XMA_T
     XMA_NEXT            .mx_lp
     %assign _b 1
     %rep 5
-    XMA_4 S_SHFL_BFLY   (XMA_T + _q), (20 + _q), _b, CTRL_WR(2, (1 + _q / 3))
+    XMA_4 S_SHFL_BFLY   (XMA_T + _mq), (20 + _mq), _b, CTRL_WR(2, (1 + _mq / 3))
     S_NOP               CTRL_WAIT(4, 2)
     XMA_MAX4            20, 20, XMA_T
     %assign _b (2 * _b)
@@ -347,9 +347,9 @@ k_x_attn_q128:
     S_ISETP_U32_R       CMP_LT, P6, R35, R17, CTRL_YLD(13)
     S_LDS_128           XMA_T, R34, 0, CTRL_WR(2, 2), PRED_P6
     S_NOP               CTRL_WAIT(4, 2)
-    XMA_4 S_FSUB_R      (XMA_T + _q), (XMA_T + _q), (20 + _q), XMA_C(3)
+    XMA_4 S_FSUB_R      (XMA_T + _mq), (XMA_T + _mq), (20 + _mq), XMA_C(3)
     XMA_EXP4            XMA_T, XMA_T
-    XMA_4 S_FMUL_R      (XMA_T + _q), (XMA_T + _q), (208 + _q), XMA_C(6)
+    XMA_4 S_FMUL_R      (XMA_T + _mq), (XMA_T + _mq), (208 + _mq), XMA_C(6)
     S_STS_128           R34, 0, XMA_T, CTRL_RD(3, 2), PRED_P6
     S_NOP               CTRL_WAIT(8, 2)
     XMA_NEXT            .ex_lp
@@ -440,7 +440,7 @@ k_x_attn_q128:
     S_ISETP_U32_R       CMP_LT, P6, R35, R17, CTRL_YLD(13)
     S_LDS_128           XMA_T, R34, 0, CTRL_WR(2, 2), PRED_P6
     S_NOP               CTRL_WAIT(4, 2)
-    XMA_4 S_FMUL_R      (XMA_T + _q), (XMA_T + _q), (208 + _q), XMA_C(6)
+    XMA_4 S_FMUL_R      (XMA_T + _mq), (XMA_T + _mq), (208 + _mq), XMA_C(6)
     S_STS_128           R34, 0, XMA_T, CTRL_RD(3, 2), PRED_P6
     S_NOP               CTRL_WAIT(8, 2)
     XMA_NEXT            .p_lp
@@ -484,7 +484,7 @@ k_x_attn_q128:
     S_MOV_R             R34, R6, CTRL_ALU(5)
     S_IADD3_I           R33, R33, 1, RZ, CTRL_ALU(1)           ; chunks
     S_MOV_I             R32, 0, CTRL_ALU(1)
-    XMA_4 S_MOV_I       (20 + _q), 0xff800000, XMA_C(3)
+    XMA_4 S_MOV_I       (20 + _mq), 0xff800000, XMA_C(3)
 .mm_lp:
     S_LDS_128           XMA_T, R34, XMA_REC, CTRL_WR(2, 2)
     S_NOP               CTRL_WAIT(4, 2)
@@ -493,18 +493,18 @@ k_x_attn_q128:
     S_IADD3_I           R34, R34, 48, RZ, CTRL_ALU(5)
     S_ISETP_U32_R       CMP_LT, P5, R32, R33, CTRL_YLD(13)
     S_BRA               .mm_lp, PRED_P5, CTRL_ALU(5)
-    XMA_4 S_MOV_I       (64 + _q), 0, XMA_C(1)                 ; L
+    XMA_4 S_MOV_I       (64 + _mq), 0, XMA_C(1)                 ; L
     S_MOV_R             R34, R6, CTRL_ALU(1)
     S_MOV_I             R32, 0, CTRL_ALU(5)
 .ml_lp:
     S_LDS_128           XMA_T, R34, XMA_REC, CTRL_WR(2, 1)
     S_LDS_128           (XMA_T + 4), R34, (XMA_REC + 16), CTRL_WR(2, 2)
     S_NOP               CTRL_WAIT(4, 2)
-    XMA_4 S_FSUB_R      (XMA_T + _q), (XMA_T + _q), (20 + _q), XMA_C(3)
+    XMA_4 S_FSUB_R      (XMA_T + _mq), (XMA_T + _mq), (20 + _mq), XMA_C(3)
     XMA_EXP4            XMA_T, XMA_T
-    XMA_4 S_FMUL_R      (XMA_T + _q), (XMA_T + _q), (XMA_T + 4 + _q), XMA_C(3)
+    XMA_4 S_FMUL_R      (XMA_T + _mq), (XMA_T + _mq), (XMA_T + 4 + _mq), XMA_C(3)
     S_ISETP_U32_I       CMP_EQ, P1, R0, 0, CTRL_ALU(1)
-    XMA_4 S_FADD_R      (64 + _q), (64 + _q), (XMA_T + _q), XMA_C(10)
+    XMA_4 S_FADD_R      (64 + _mq), (64 + _mq), (XMA_T + _mq), XMA_C(10)
     S_STS_128           R34, (XMA_REC + 32), XMA_T, CTRL_RD(3, 2), PRED_P1
     S_IADD3_I           R32, R32, 1, RZ, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(8, 2)

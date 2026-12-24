@@ -32,12 +32,12 @@ k_x_norm_q13:
     S_MOV_C0            R22, 0x180, CTRL_ALU(1)                ; ldx
     S_MOV_C0            R23, 0x184, CTRL_ALU(1)                ; ldy
     S_MOV_C0            R24, 0x188, CTRL_ALU(1)                ; first row
-    S_MOV_C0            R17, 0x1a8, CTRL_ALU(1)                ; ldb
+    S_MOV_C0            R17, 0x1a8, CTRL_ALU(5)                ; ldb
     S_IADD3_R           R15, R15, R24, RZ, CTRL_WAIT(3, 1)     ; row
     S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)                 ; warp
     S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(1)      ; lane
     S_SHF_R_U32_I       R16, R14, 5, CTRL_ALU(6)               ; blocks (208)
-    S_IMAD_I            R25, R1, 32, R0, CTRL_ALU(1)           ; the first value's column
+    S_IMAD_I            R25, R1, 32, R0, CTRL_ALU(6)           ; the first value's column
     S_IMAD_R            R26, R15, R22, R25, CTRL_ALU(1)        ; row ldx + column
     S_IMAD_R            R27, R15, R23, R25, CTRL_ALU(1)
     S_IMAD_R            R28, R15, R14, R25, CTRL_ALU(1)        ; row n + column
@@ -63,12 +63,12 @@ k_x_norm_q13:
     S_BRA               .inv, PRED_P0, CTRL_ALU(5)
 
     ; ---- warp 0: acc_l = fma(x_i, x_i, acc_l) over the row's blocks in
-    ; order, eight loads ahead of the chain (R42 .. R49, R50 .. R57 in turn)
+    ; order, eight loads ahead of the chain (R56 .. R63, R64 .. R71 in turn)
     S_IMAD_I            R25, R0, 4, RZ, CTRL_ALU(1)
     S_MOV_I             R20, 0, CTRL_ALU(5)
     %assign _j 0
     %rep 8
-    S_LDS               (42 + _j), R25, (128 * _j), CTRL_WR(3, (1 + _j / 7))
+    S_LDS               (56 + _j), R25, (128 * _j), CTRL_WR(3, (1 + _j / 7))
     %assign _j (_j + 1)
     %endrep
     %assign _k 0
@@ -80,8 +80,8 @@ k_x_norm_q13:
     %elif _j == 8
     S_NOP               CTRL_WAIT(16, 1)
     %endif
-    S_FFMA_R            R20, (42 + _j), (42 + _j), R20, CTRL_ALU(2)
-    S_LDS               (42 + ((_j + 8) & 15)), R25, (128 * (16 * _k + _j + 8)), CTRL_WR((4 - _j / 8), 2)
+    S_FFMA_R            R20, (56 + _j), (56 + _j), R20, CTRL_ALU(2)
+    S_LDS               (56 + ((_j + 8) & 15)), R25, (128 * (16 * _k + _j + 8)), CTRL_WR((4 - _j / 8), 2)
     %assign _j (_j + 1)
     %endrep
     %assign _k (_k + 1)
@@ -173,7 +173,7 @@ k_x_norm_q13:
     S_IMIN_U32_R        XNF(2, _k), XNF(2, _k), XNF(2, _k + 6), CTRL_ALU(1)
     %assign _k (_k + 1)
     %endrep
-    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_ALU(3)
     S_IMIN_U32_R        XNF(2, 0), XNF(2, 0), XNF(2, 3), CTRL_ALU(1)
     S_IMIN_U32_R        XNF(2, 1), XNF(2, 1), XNF(2, 4), CTRL_ALU(1)
     S_IMIN_U32_R        XNF(2, 2), XNF(2, 2), XNF(2, 5), CTRL_ALU(4)

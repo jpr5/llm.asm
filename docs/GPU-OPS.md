@@ -2978,6 +2978,8 @@ and Gemma 4's `gemma_args.inc`.
 | `k_x_rope_pn`, `k_g_rope_pn` | `muse_kernels.inc` | the q and k norms, RoPE on adjacent pairs, the KV store; exact and fast |
 | `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows (a `TROW`: no card has run that one) |
 | `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
+| `k_x_attn_q128` | `muse_attn.inc` | a prompt's exact attention with four query heads a warp (an `XROW`: no card has run it) |
+| `k_x_norm_q13` | `muse_norm.inc` | the exact norm that quantizes too, for the model's rows of 6,656 values (an `XROW` as well) |
 
 The sliding layers' caches are rings of 4,096 rows ("Shorter caches"); the RoPE and
 attention kernels here mask a row's address.  Memory, computed from the file's sizes
@@ -3015,6 +3017,19 @@ prompt of 512, and attention is 23% of one of 2,048.
 
 Not run on a card: more than 2,600 tokens, so no sliding layer's ring has gone round
 there, only on the emulator; the image itself under Docker; an A10G or an L40S.
+
+Under test (`TIE_EXACT=t`), with the bytes of the kernels before them, which `TIE_EXACT=1`
+keeps until a card has run these:
+
+- The Q4_K products: `k_x_gr_q4k` ([Exact GEMVs that read a row in one
+  piece](#exact-gemvs-that-read-a-row-in-one-piece)) and `k_x_gs_q4k` ([Exact prompt
+  matrices through shared memory](#exact-prompt-matrices-through-shared-memory)).
+- `k_x_attn_q128`: a warp is one token with four query heads.  The queries stay in
+  registers and each K and V row comes straight from the cache, eight at a time with the
+  next eight on their way, so a loaded value serves four multiply-adds.
+  `k_x_attn_g128` reads a value of K and one of the query from shared memory for each.
+- `k_x_norm_q13`: sixteen warps hold the whole row in registers from one round of loads.
+  `k_x_norm_q`'s warps each read the whole row for its sum of squares.
 
 Checked without a GPU:
 

@@ -140,6 +140,8 @@ jobs:
       # No FMAX / FMIN of the sm86 images reads an immediate MOV's register
       # under 5 cycles after it (a second)
       - run: make test-gpu-fmnmx-imm
+      # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder
+      - run: make test-gpu-iq4
       # Qwen4's IQ4_XS experts on the emulator against NumPy
       - run: make test-gpu-iq4xs
       # Every context size has kernels for its graphs

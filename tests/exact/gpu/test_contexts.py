@@ -39,7 +39,8 @@ def main():
                 f.write(struct.pack("<I", 1 << 18))
             # t: whatever GPU this is not. Fast mode's experts take the real files' shapes, not these;
             # gpt-oss has no fast rows yet (families/gptoss.asm: requires EXACT)
-            for exact in ("t",) if "moe" in name or "gptoss" in name else ("", "t"):
+            # and the UD file's types have no exact ones
+            for exact in ("t",) if "moe" in name or "gptoss" in name else ("",) if "-ud" in name else ("", "t"):
                 wrong, less = [], set()
                 for c in CONTEXTS:
                     env = dict(os.environ, TIE_MAX_SEQ=str(c), **({"TIE_EXACT": exact} if exact else {"TIE_FAST": "t"}))

@@ -259,8 +259,9 @@ mounted.
   card yet, so the engine does not start with them.  For a test on a card,
   `TIE_FAST=t` starts it in fast mode.  Fast mode then needs 24 GB for a 27B
   Q4_K_M file; exact mode makes its own rows of the weights beside the file's,
-  35 GB together.  Unsloth's UD files have IQ4 matrices, which the GPU engine
-  doesn't read.
+  35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
+  UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
+  refuses them.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,

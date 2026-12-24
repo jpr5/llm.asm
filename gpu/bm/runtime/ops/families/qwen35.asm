@@ -43,31 +43,31 @@ scratch max(max(dim, ff), max(vd, qd))
 context cap=65536 per_pos=nfull*2*kvb*kvd reserve=WTS+639631360
 
 ; the types the sm86 rows serve (others: the file is not served here); Q8_0
-; only where the pack derives its planar rows (ssm_alpha / ssm_beta), the FFN's
-; gate and up Q4_K (its small-chunk GLU row)
+; only where the pack derives its planar rows (K up to 8,192). After test: types that
+; no card has run in these places (dense UD files)
 tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k
 tensor  out_norm  "output_norm.weight"  types f32
 tensor  head      "output.weight" optional  types q4_k q5_k q6_k
 ltensor attn_norm "blk.%d.attn_norm.weight"  types f32
 ltensor post_norm "blk.%d.post_attention_norm.weight"  types f32
-ltensor wqkv      "blk.%d.attn_qkv.weight" optional  types q4_k q5_k q6_k
-ltensor wz        "blk.%d.attn_gate.weight" optional  types q4_k q5_k q6_k
+ltensor wqkv      "blk.%d.attn_qkv.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
+ltensor wz        "blk.%d.attn_gate.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
 ltensor walpha    "blk.%d.ssm_alpha.weight" optional  types f32 q8_0 q4_k q5_k q6_k
 ltensor wbeta     "blk.%d.ssm_beta.weight" optional  types f32 q8_0 q4_k q5_k q6_k
 ltensor conv      "blk.%d.ssm_conv1d.weight" optional  types f32
 ltensor ssm_a     "blk.%d.ssm_a" optional  types f32
 ltensor dt_bias   "blk.%d.ssm_dt.bias" optional  types f32
 ltensor ssm_norm  "blk.%d.ssm_norm.weight" optional  types f32
-ltensor ssm_out   "blk.%d.ssm_out.weight" optional  types q4_k q5_k q6_k
-ltensor wq        "blk.%d.attn_q.weight" optional  types q4_k q5_k q6_k
-ltensor wk        "blk.%d.attn_k.weight" optional  types q4_k q5_k q6_k
-ltensor wv        "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k
+ltensor ssm_out   "blk.%d.ssm_out.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
+ltensor wq        "blk.%d.attn_q.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
+ltensor wk        "blk.%d.attn_k.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
+ltensor wv        "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
 ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32
 ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32
-ltensor wo        "blk.%d.attn_output.weight" optional  types q4_k q5_k q6_k
-ltensor wgate     "blk.%d.ffn_gate.weight"  types q4_k
-ltensor wup       "blk.%d.ffn_up.weight"  types q4_k
-ltensor wdown     "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k
+ltensor wo        "blk.%d.attn_output.weight" optional  types q4_k q5_k q6_k test q8_0 q3_k iq3_s iq4_xs iq4_nl
+ltensor wgate     "blk.%d.ffn_gate.weight"  types q4_k test q5_k q6_k q3_k iq3_s iq4_xs iq4_nl
+ltensor wup       "blk.%d.ffn_up.weight"  types q4_k test q5_k q6_k q3_k iq3_s iq4_xs iq4_nl
+ltensor wdown     "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k test q3_k iq3_s iq4_xs iq4_nl
 
 u32 vocab   = rows(emb)
 

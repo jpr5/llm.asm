@@ -191,6 +191,8 @@ pack_layouts:
     dd WT_MXFP4, 32, 17, 17, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc)
     dq cv_mxfp4
 %endif
+    dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
+    dq cv_q50
 pack_layouts_end:
 
 ; the code images the encoder uploads (start, end): the dense kernels
@@ -1469,6 +1471,7 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "dense_args.inc"
+%include "q5_conv.inc"
 %ifndef SASS_SM120
 %include "heads_args.inc"
 %include "gemma_args.inc"

@@ -33,6 +33,7 @@
 ; ---------------------------------------------------------------------------
 %define WT_F32          0
 %define WT_F16          1
+%define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
 %define WT_Q8_0         8
 %define WT_Q4_K         12
 %define WT_Q5_K         13
@@ -346,6 +347,7 @@
 %define PL_SRC_BYTES    8       ; u32 GGUF bytes per block
 %define PL_DST_BYTES    12      ; u32 device bytes per block
 %define PL_ROW_ALIGN    16      ; u32 device row stride alignment
+%define PL_AS           20      ; u32 the weight type its device rows are, when not PL_WT (0)
 %define PL_CONVERT      24      ; u64 fn(rdi = dst row, rsi = src row, rdx = cols)
 %define PL_SIZE         32
 
@@ -374,6 +376,8 @@
 %define TR_PROWS        92              ; u32 partial: the rows it applies to
 %define TR_ONLY2        96              ; u32 1: exact mode reads its Q8_0 rows alone
                                         ; (mark_groups), as if it were a Q8_0 tensor
+%define TR_FTYPE        100             ; u32 the file's type, where the device rows are of
+                                        ;   another (PL_AS; 0: TR_TYPE)
 %define TR_SIZE         104
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)

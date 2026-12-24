@@ -125,7 +125,7 @@ def t_attn1(rng):
              .q(0x200, mem.zeros(0x84200)).d(0x208, many).d(0x20c, S).d(0x210, (65536 + S - 1) // S).d(0x214, nkv * S).d(0x218, nh)
              .q(0x220, Q).q(0x228, XS).q(0x230, XM))
         k.launch("k_h_attn_1bw" if win is not None else "k_h_attn_1b" if bias else "k_h_attn_1", (nh if win is None else max(nh, nkv * S), 1, 1), 512, p.bytes(), mem,
-                 shmem=0x1400 if win is None else 0xA000, regs=72 if win is None else 128)
+                 shmem=0x1400 if win is None else 0x8000, regs=72 if win is None else 128)
         y = (x[0].astype(np.float64) + b).reshape(-1, HD)
         q, kn, vn = turn(y[:nh], cos[pos], sin[pos]), turn(y[nh:nh + nkv], cos[pos], sin[pos]), y[nh + nkv:]
         want = []

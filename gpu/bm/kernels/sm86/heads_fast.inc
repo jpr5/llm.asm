@@ -642,18 +642,20 @@ HA_ATTN k_h_attn_w, 1
 ; 16 head + s, 256 bytes each, {m, l} at 0x80000 + 8 slot, arrivals at 0x84000 + 4 head,
 ; 0 between launches); the KV head's last CTA to come (as upstream's k_fused_qk_rope_gqa) joins
 ; those. nh at most 128.
-; Shared: q, k, v as above, {m, l} at 0x300 + 128 g + 8 w, the weights at 0x700 + 160 w,
-; the group's q's at 0x1100 + 256 g, o at 0x2000 + 4096 g + 256 w.
+; Shared: q, k, v as above, the weights at 0x700 + 160 w, the group's q's at 0x1100 + 256 g;
+; and when the warps are through those, o at 4096 g + 256 w, but for warp g's own, which stays in
+; its registers: {m, l} at 8 w there.  32 KB, what every launch of a token's graph has: more
+; made each of these launches 1 to 3 us longer.
 ; Registers: R5 the row, R7 the CTA's last + 1, R12 16 (lane >> 3), R13 the warp's weights,
 ; R17 the lane's, R14 m and R15 l of head lane & 7 (l: of row lane >> 3 in the four), R20 ..
 ; R35 two sets of rows, R36 .. R43 temps, R44 .. R83 scores, weights, R84 .. R99 the q's, R100
 ; .. R115 o (HS_QV, HS_OV); P1 .. P5 the lane's bits 16 .. 1, P6 a row that is there
 ; ----------------------------------------------------------------------------
 %define HS_NONE     0xe0800000          ; -2^66, no key yet: times log2 e exact, and exp(m - m) 1
-%define HS_ML       0x300
 %define HS_P        0x700
 %define HS_Q        0x1100
-%define HS_O        0x2000
+%define HS_O        0
+%define HS_ML       0
 %macro HF_SPLIT_WHO 0                    ; R52 the first position, R116 how many, P5 many; the CTA's KV head
     ; R3, its place there R122, the group's first head R117, the head R2, R25 the caches
     S_MOV_C0            R20, 0x1f0, CTRL_ALU(1)
@@ -839,6 +841,16 @@ HA_ATTN k_h_attn_w, 1
     S_IMAD_WIDE_U32_I   R10, R6, 8192, R10, CTRL_ALU(5)
 %endmacro
 
+; HS_OWN j: P1 .. P4: the warp is j .. j + 3
+%macro HS_OWN 1
+    %assign _p 0
+    %rep 4
+    S_ISETP_U32_I       CMP_EQ, (P1 + _p), R1, (%1 + _p), CTRL_ALU(1)
+    %assign _p (_p + 1)
+    %endrep
+    S_NOP               CTRL_YLD(12)
+%endmacro
+
 ; HS_WEIGHTS n: R20 + 2 j = m_j, j < n: R61 = M their largest, R20 + 2 j = exp(m_j - M),
 ; R14 = -M log2 e
 %macro HS_WEIGHTS 1
@@ -875,12 +887,16 @@ HA_ATTN k_h_attn_w, 1
 %macro HF_SPLIT 0
 .joined:
     ; ---- the warps' {m, l} and o of head 0, joined by warp 0
+    S_BAR_SYNC          CTRL_ALU(6)
     S_IMAD_I            R20, R1, 8, RZ, CTRL_ALU(1)
     S_IMAD_I            R21, R1, 256, R19, CTRL_ALU(1)
     S_MOV_I             R23, 1, CTRL_ALU(1)
+    S_MOV_R             R118, R16, CTRL_ALU(1)
+    S_MOV_R             R119, R17, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P1, R1, 0, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P0, R0, 0, CTRL_YLD(13)
     S_STS_64            R20, HS_ML, R14, CTRL_RD(2, 1), PRED_P0
-    S_STS_64            R21, HS_O, R16, CTRL_RD(2, 2)
+    S_STS_64            R21, HS_O, R16, CTRL_RD(2, 2), PRED_P1
     S_BRA               .join, PRED_PT, CTRL_ALU(5)
 
 .split:
@@ -1003,8 +1019,9 @@ HA_ATTN k_h_attn_w, 1
     S_FADD_R            R15, R15, R41, CTRL_WAIT(1, 6)
     %assign _d (_d >> 1)
     %endrep
+    S_BAR_SYNC          CTRL_ALU(6)
     S_IMAD_I            R20, R1, 8, RZ, CTRL_ALU(6)
-    S_IMAD_I            R20, R0, 128, R20, CTRL_ALU(1)
+    S_IMAD_I            R20, R0, 4352, R20, CTRL_ALU(1)
     S_IMAD_I            R21, R1, 256, R19, CTRL_ALU(1)
     S_MOV_C0            R23, 0x1cc, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_LT, P0, R0, 8, CTRL_YLD(13)
@@ -1018,7 +1035,12 @@ HA_ATTN k_h_attn_w, 1
     S_NOP               CTRL_ALU(4)
     %assign _j 0
     %rep 8
-    S_STS_64            R21, (HS_O + 4096 * _j), (44 + 2 * _j), CTRL_RD(2, 1)
+    %if (_j & 3) == 0
+    HS_OWN              _j
+    %endif
+    S_STS_64            R21, (HS_O + 4096 * _j), (44 + 2 * _j), CTRL_RD(2, 1), (8 + 1 + (_j & 3))
+    S_MOV_R             R118, (44 + 2 * _j), CTRL_ALU(1), (1 + (_j & 3))
+    S_MOV_R             R119, (45 + 2 * _j), CTRL_ALU(1), (1 + (_j & 3))
     %assign _j (_j + 1)
     %endrep
     S_NOP               CTRL_ALU(1)
@@ -1030,7 +1052,7 @@ HA_ATTN k_h_attn_w, 1
     S_BAR_SYNC          CTRL_ALU(6)
     S_ISETP_U32_R       CMP_GE, P0, R1, R23, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
-    S_IMAD_I            R62, R1, 128, RZ, CTRL_ALU(1)
+    S_IMAD_I            R62, R1, 4352, RZ, CTRL_ALU(1)
     S_IMAD_I            R63, R1, 4096, R19, CTRL_ALU(6)
     %assign _j 0
     %rep 16
@@ -1046,6 +1068,16 @@ HA_ATTN k_h_attn_w, 1
     S_NOP               CTRL_WAIT(1, 2)
     HS_WEIGHTS          16
     S_NOP               CTRL_WAIT(2, 1)
+    %assign _j 0
+    %rep 8
+    %if (_j & 3) == 0
+    HS_OWN              _j
+    %endif
+    S_MOV_R             (64 + 2 * _j), R118, CTRL_ALU(1), (1 + (_j & 3))
+    S_MOV_R             (65 + 2 * _j), R119, CTRL_ALU(1), (1 + (_j & 3))
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
     %assign _j 0
     %rep 16
     S_FFMA_R            R16, (20 + 2 * _j), (64 + 2 * _j), R16, CTRL_ALU(1)

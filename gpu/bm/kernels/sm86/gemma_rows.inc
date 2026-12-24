@@ -33,21 +33,23 @@ EROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p
 ; the norms between two matrix products (gemma_mix.inc), the norm behind them too; for
 ; one token and in exact mode the int8 rows are FMT_Q8E's, for a chunk in fast mode FMT_Q8's
 ; (FMT_Q8S's in a model with Q4_K or Q6_K matrices)
-; GM_MIX row, B class, the int8 form, argument writer [, s: p_gm_*s]
-%macro GM_MIX 4-5
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn2%5, OP_NORM, k_x_norm_mix2, 104, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn1%5, OP_NORM, k_x_norm_mix1, 104, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn_120%5, OP_NORM, k_x_norm_mix1_120, 104, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn_168%5, OP_NORM, k_x_norm_mix1_168, 128, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix2%5, 0, k_x_norm_mix2, 104, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix1%5, 0, k_x_norm_mix1, 104, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_120%5, 0, k_x_norm_mix1_120, 104, 0x6400, 512, 1, %4, 0, 26, 0
-%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_168%5, 0, k_x_norm_mix1_168, 128, 0x6400, 512, 1, %4, 0, 26, 0
+; (one token's in the carveout of the launches around it: 32 KB shared)
+; GM_MIX row, B class, the int8 form, argument writer, carveout [, s: p_gm_*s]
+%macro GM_MIX 5-6
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn2%6, OP_NORM, k_x_norm_mix2, 104, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn1%6, OP_NORM, k_x_norm_mix1, 104, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn_120%6, OP_NORM, k_x_norm_mix1_120, 104, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_PAIR2(FMT_F32|%3), PC_ANY, p_gm_mixn_168%6, OP_NORM, k_x_norm_mix1_168, 128, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix2%6, 0, k_x_norm_mix2, 104, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix1%6, 0, k_x_norm_mix1, 104, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_120%6, 0, k_x_norm_mix1_120, 104, 0x6400, 512, 1, %4, 0, %5, 0
+%1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_168%6, 0, k_x_norm_mix1_168, 128, 0x6400, 512, 1, %4, 0, %5, 0
 %endmacro
-GM_MIX TROW, ONE, FMT_Q8E, a_gm_mix
-GM_MIX TROW, MANY, (FMT_Q8|FMT_Q8S), a_gm_mixs, s
-GM_MIX TROW, MANY, FMT_Q8, a_gm_mixb
-GM_MIX XROW, ANY, FMT_Q8E, a_gm_mix
+GM_MIX TROW, ONE, FMT_Q8E, a_gm_mix, 0
+GM_MIX TROW, MANY, (FMT_Q8|FMT_Q8S), a_gm_mixs, 26, s
+GM_MIX TROW, MANY, FMT_Q8, a_gm_mixb, 26
+GM_MIX XROW, ONE, FMT_Q8E, a_gm_mix, 0
+GM_MIX XROW, ANY, FMT_Q8E, a_gm_mix, 26
 ; Ada: a chunk's gate|up with its gate in one launch, as kq128_rows.inc's for SwiGLU; its p_kh_dn takes the rows
 TROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq4_gelu_128, 232, 0xD000, 256, 1, q_kh_glu, 0, 0, 0
 TROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq6_gelu_128, 248, 0xD400, 256, 1, q_kh_glu, 0, 0, 0
@@ -78,6 +80,7 @@ EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_
 ; ---- fast (gemma_fast.inc): the FP16 cache
 ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_rope_256, 0, k_g_rope_256, 136, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW
 ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_rope_512, 0, k_g_rope_512, 136, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW
+TROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_256, 0, k_g_attn1_256, 112, 0x4100, 512, 1, a_gm_attnf1, 0, 0, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_256, 0, k_g_attn1_256, 112, 0x4100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_512, 0, k_g_attn1_512, 112, 0x8100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_256, 0, k_g_attn_256, 128, 0x10000, 256, 1, a_gm_attnf, 0, 26, 0, PM_WINDOW

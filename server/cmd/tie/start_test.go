@@ -567,6 +567,11 @@ func TestStartSaysWhatToDo(t *testing.T) {
 	}{
 		{"not signed in", "azure", "account show|ERROR: Please run 'az login' to setup account.", nil, `Run "az login"`},
 		{"signed out", "google", "projects describe|Please run: $ gcloud auth login", nil, `Run "gcloud auth login"`},
+		{"no such project", "google", "projects describe|ERROR: (gcloud.projects.describe) [me@example.com] does not have permission to access projects instance [test-project] (or it may not exist)", nil,
+			"there is no project test-project, or me@example.com may not see it"},
+		{"no such zone", "google", "compute machine-types describe|ERROR: Could not fetch resource:\n - Invalid value for field 'zone': 'us-central1-z'. Unknown zone.", []string{"--zone", "us-central1-z"},
+			"there is no n2d-standard-2 in us-central1-z: give another --zone"},
+		{"several lines", "google", "compute regions describe|ERROR: Could not fetch resource:\n - Try again", nil, "Could not fetch resource: - Try again"},
 		{"signed out", "aws", "sts|Unable to locate credentials", nil, `Run "aws login"`},
 		{"another account", "aws", "", []string{"--account", "999"}, "signed in to the account 111122223333, not 999"},
 		{"no such subscription", "azure", "", []string{"--account", "nope"}, "'nope' not found"},

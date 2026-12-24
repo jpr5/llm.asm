@@ -179,7 +179,7 @@ type ToolError struct {
 }
 
 func (e *ToolError) Error() string {
-	said := strings.TrimSpace(e.Said)
+	said := strings.Join(strings.Fields(e.Said), " ") // gcloud's errors have several lines
 	if errors.Is(e.Err, context.Canceled) {
 		said = "interrupted"
 	} else if said == "" {

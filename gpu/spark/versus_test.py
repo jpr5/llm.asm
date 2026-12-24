@@ -130,6 +130,25 @@ def engine_part(d):
     rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens)], versus, [file, "--how", "3"], 0)
     t.check("another token in the last round: not measured", rc == 1 and "different answers" in out, out)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
+    os.remove(file)
+    big = third(d, program, image)
+    t.check("without --how: the engine's own way", big == [{(True, "own")}] * 2, big)
+
+
+def third(d, program, image):
+    """Qwen3.5-4B, beside a llama.cpp that isn't there and without vLLM -> each engine's large memory"""
+    import ask_test
+    keep, versus.ROUNDS = versus.ROUNDS, 2
+    first = ask.recorded("qwen3.5-4b-q4_k_m")[1]
+    long = next(q["want"] for q in first if q["name"] == "long")
+    ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
+    rc, out, machines = ask_test.second(d, program, image, versus, (), None, 2)
+    ask_test.TOKENS = None
+    versus.ROUNDS = keep
+    t.check("Qwen3.5-4B: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
+    rc, out, _ = ask_test.second(d, program, image, versus, ["--vllm-image", "x"], None, 1)
+    t.check("Qwen3.5-4B with vLLM: refused, its checkpoint is another model's", rc == -1 and "another model's" in out and "nothing was started" in out, out)
+    return [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
 
 
 def main():

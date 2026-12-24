@@ -4021,6 +4021,7 @@ test-spark-pace:
 test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py turned
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an

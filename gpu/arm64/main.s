@@ -10,9 +10,11 @@
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
 // HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).  Without
-// it: pages of 2 MiB, in the GPU's L2 cache where the driver says that the CPU's
-// accesses look into it.  0: pages of 64 KiB, not in that cache.  8 more: with
-// the kernels under test (new120_rows.inc).
+// it (35): pages of 2 MiB in the GPU's L2 cache, what the CPU leaves alone as the
+// GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
+// accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
+// that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
+// with a prompt's matrices cut otherwise (fast.s).
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -88,7 +90,7 @@ _start:
         csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
-        mov     w0, #HOW_FAST
+        mov     w0, #HOW_ENGINE
         ldr     x9, [sp]
         cmp     x9, #8
         b.lo    23f
@@ -190,7 +192,11 @@ _start:
         ccmp    w9, #0, #4, eq
         b.eq    34f
         tbz     w9, #1, 34f
-        puts    ", in the GPU's L2 cache\n"
+        puts    ", in the GPU's L2 cache"
+        ldg     w9, g_mem_how
+        tbz     w9, #5, 37f
+        puts    ", what the CPU leaves alone is the GPU's own"
+37:     puts    "\n"
         b       35f
 34:     puts    ", not in the GPU's L2 cache\n"
 35:     ldg     w9, g_mem_how

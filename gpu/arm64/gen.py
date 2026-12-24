@@ -54,6 +54,9 @@ FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q
                      k_delta_gates_precompute k_delta128_prefill k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
                      k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
                      k_attn_gate_256_half""".split()}
+# Qwen3.5's prompt GEMMs once more as KERNEL_t, with the grid's x and y in each other's place: x counts the tiles of tokens
+# then, so tiles that start one after the other read the same weights (under test: fast.s, turn)
+TURNED = ("k_gemm_q4k_hmma_sm86", "k_gemm_q5k_hmma_sm86", "k_gemm_q6k_hmma_sm86")
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
 FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
 UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
@@ -121,6 +124,18 @@ class Obj:
         return out
 
 
+def turned(code):
+    """A kernel that takes the grid's x for y and y for x: its reads of them (S2R, SR_CTAID.X 0x25, .Y 0x26) swapped"""
+    b, seen = bytearray(code), set()
+    for i in range(0, len(b), 16):
+        if struct.unpack_from("<H", b, i)[0] & 0xFFF == 0x919 and b[i + 9] in (0x25, 0x26):
+            seen.add(b[i + 9])
+            b[i + 9] ^= 3
+    if seen != {0x25, 0x26}:
+        raise SystemExit("gen.py: a kernel to turn doesn't read both the grid's x and its y")
+    return bytes(b)
+
+
 def fast_kernels():
     """name (qwen35's with q35_) -> bytes: upstream's kernels as scripts/gpu/ops_sm120.sh builds them"""
     out = {}
@@ -139,6 +154,8 @@ def fast_kernels():
                 sec, v = x.index(n)
                 end = min([a for s, a in x.at if s == sec and a > v] + [x.sec[sec][5]])
                 out[pre + n] = x.data(sec)[v:end]
+    for n in TURNED:
+        out["q35_" + n.replace("_sm86", "_t")] = turned(out["q35_" + n])
     return out
 
 

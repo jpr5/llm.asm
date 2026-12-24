@@ -54,7 +54,7 @@ def main():
     t.check("seven runs, measured", rc == 0 and not left and out.count("answers at") == 5 and "MEASURED" in out, out)
     how = [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
     best = how[6]
-    t.check("memory was asked for as each run says", how[:6] == [{(False, False)}, {(True, False)}, {(True, True)}, {(True, True)},
+    t.check("memory was asked for as each run says", how[:6] == [{(False, False)}, {(True, True)}, {(True, "own")}, {(True, "own")},
                                                                {(False, False)}, {(False, False)}], how)
     bars = [{l["q"] >> 624 & 3 for l in m.list} for m in machines]
     t.check("light barriers in the fourth run alone, and never at a graph's end", bars[:6] == [{1}, {1}, {1}, {1, 3}, {1}, {1}] and
@@ -72,7 +72,7 @@ def main():
     names = e.kernel_names()
     new = [any(names[l["at"]] == "k_x_attn_p" for l in m.list) for m in machines]
     t.check("--kernels: the engine as it is and with the kernels under test, in turn", rc == 0 and not left and new == [False, True, False, True, False, True] and
-            all({k for k, n in m.how.items() if n > 1 << 30} == {(True, True)} for m in machines) and
+            all({k for k, n in m.how.items() if n > 1 << 30} == {(True, "own")} for m in machines) and
             re.search(r"k_x_gs_q4k +108 x .* its weights at \d+ GB/s", out) and re.search(r"k_x_gr_q4k +126 x .* its weights at \d+ GB/s", out), (new, out))
     other = list(tokens)
     other[50] = 77
@@ -82,7 +82,19 @@ def main():
     new = [any(names[l["at"]] == "k_fused_qk_rope_gqa_f16" for l in m.list) for m in machines]
     t.check("--fast: exact mode and fast mode in turn, which may write other tokens", rc == 0 and not left and new == [False, True] * 3 and
             "1 of 4 answers differ" in out and out.count("its answers are exact mode's") == 2 and out.count("next to nothing: 1.00 us") == 2 and
-            "k_gemm_q4_k_hmma_64x128" in out, (new, out))
+            "k_gemm_q4_k_hmma_64x128" in out and "  19456 x 2560 " in out, (new, out))
+    machines = [gpu() for _ in range(6)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--own"], 0)
+    print(out)
+    big = [{k[1] for k, n in m.how.items() if k[0] and n > 1 << 26} for m in machines]
+    t.check("--own: the large buffers the GPU's own, or none of them", rc == 0 and not left and [b - {True} for b in big[:4]] == [{"own"}, set()] * 2, (big, out))
+    machines = [gpu() for _ in range(6)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--tiles"], 0)
+    print(out)
+    new = [any(names[l["at"]] == "k_gemm_q4_k_hmma_64x128" for l in m.list) for m in machines]
+    small = [sum(names[l["at"]] == "k_gemm_q4_k_hmma_sm86" and l["grid"] == (8, 304, 1) for l in m.list) for m in machines]
+    t.check("--tiles: a chunk's matrices in large tiles and in small ones, in turn", rc == 0 and not left and new == [True, False] * 3 and
+            small == [0, 36 * 3 * ask.ROUNDS] * 3 and out.count(" 19456 x 2560    36 x ") >= 4 and "T products/s" in out, (new, small, out))
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
     t.check("a wrong token ends it", rc == 1 and "OTHER TOKENS than" in out and len(left) == 1, out)
     rc, out, log, left = t.job(program, [gpu(), gpu(runs=4000), gpu()], pace, [file], 0)
@@ -97,6 +109,11 @@ def main():
     rc, out, machines = ask_test.second(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "q35_k_delta128_fast" for l in m.list) for m in machines]
     t.check("Qwen3.5-4B, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out, (new, out))
+    rc, out, machines = ask_test.second(d, program, image, pace, ["--tiles"], pace.NAMES, 6)
+    new = [[sum(names[l["at"]] == "q35_k_gemm_q4k_hmma_" + k and l["grid"] == g for l in m.list) for k, g in (("sm86", (144, 8, 1)), ("t", (8, 144, 1)))]
+           for m in machines]
+    t.check("Qwen3.5-4B, --tiles: tokens in x and rows in y, in turn", rc == 0 and new[0][0] > 0 and new == [[new[0][0], 0], [0, new[0][0]]] * 3 and
+            out.count("  9216 x 2560 ") >= 4, (new, out))
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

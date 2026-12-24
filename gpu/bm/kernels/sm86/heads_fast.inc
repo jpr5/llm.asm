@@ -22,6 +22,10 @@
 ; subtile address, R116 V's, R117 K's; R118..R121 the running maxima and
 ; R122..R125 sums of the lane's rows (2 mt + i). P5: the warp that loads K's
 ; tiles, P6 V's.
+; HA_ATTN name, win. win (k_h_attn_w): a sliding window and attention sinks (gpt-oss):
+; c0[0x1a0] u32 the window (0x7fffffff: none), [0x1a8] f32 [query heads] or 0: a score
+; without a value. The keys start at the CTA's first row's window; those before a row's own
+; are masked as those past it; l gets + exp(sink - m).
 ; ============================================================================
 %define HF_LOG2E    0x3fb8aa3b
 %define HF_MASKED   0xf1a00000          ; -1.58e30: p = 0
@@ -137,8 +141,9 @@
     %endrep
 %endmacro
 
+%macro HA_ATTN 2
 align 256
-k_h_attn:
+%1:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(0, 1)
     S_S2R               R3, SR_CTAID_Y, CTRL_WR(0, 1)
@@ -164,7 +169,15 @@ k_h_attn:
     S_SEL_R             R13, R7, R13, P0, CTRL_ALU(6)
     S_IADD3_R           R112, R6, R13, RZ, CTRL_ALU(6)
     S_IADD3_I           R112, R112, -1, RZ, CTRL_ALU(1)        ; the last position
+    %if %2
+    S_MOV_C0            R20, 0x1a0, CTRL_ALU(1)
+    S_IADD3_I           R21, R114, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R20, R21, CTRL_ALU(1)
+    S_ISUB_R            R113, R21, R20, CTRL_YLD(13)
+    S_SEL_R             R113, RZ, R113, P0, CTRL_ALU(6)        ; the first row's first key
+    %else
     S_MOV_I             R113, 0, CTRL_ALU(1)
+    %endif
     ; the fragments' subtile addresses
     S_SHF_R_U32_I       R14, R0, 2, CTRL_ALU(1)
     S_LOP3_I            R15, R0, 15, LOP3_AND, CTRL_ALU(1)
@@ -294,7 +307,18 @@ k_h_attn:
     S_ISUB_R            R1, R114, R1, CTRL_ALU(1)              ; the CTA's first position
     S_IADD3_I           R3, R113, 31, RZ, CTRL_ALU(1)
     S_IMAD_I            R2, R2, 2, R113, CTRL_ALU(6)
+    %if %2
+    S_MOV_C0            R4, 0x1a0, CTRL_ALU(1)
+    S_MOV_I             R5, 1, CTRL_ALU(5)
+    S_IADD3_R           R4, R4, R113, RZ, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LE, P0, R3, R1, CTRL_ALU(5)
+    S_ISETP_U32_R       CMP_LE, P1, R4, R112, CTRL_YLD(13)     ; a key before the last row's window
+    S_SEL_R             R5, R5, RZ, P0, CTRL_ALU(6)
+    S_SEL_R             R5, RZ, R5, P1, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R5, 0, CTRL_YLD(13)
+    %else
     S_ISETP_U32_R       CMP_LE, P0, R3, R1, CTRL_YLD(13)
+    %endif
     S_BRA               .soft, PRED_P0, CTRL_ALU(5)
     %assign _c 0
     %rep 8
@@ -326,6 +350,34 @@ k_h_attn:
     %endrep
     %assign _r (_r + 1)
     %endrep
+    %if %2
+    S_MOV_C0            R0, 0x1a0, CTRL_ALU(6)
+    %assign _c 0
+    %rep 8
+    S_IADD3_R           (4 + _c), (4 + _c), R0, RZ, CTRL_ALU(1)
+    %assign _c (_c + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _r 0
+    %rep 4
+    %assign _h 0
+    %rep 2
+    %assign _c 0
+    %rep 4
+    S_ISETP_U32_R       CMP_LE, _c, (4 + 4 * _h + _c), (12 + _r), CTRL_ALU(1)
+    %assign _c (_c + 1)
+    %endrep
+    S_NOP               CTRL_YLD(12)
+    %assign _c 0
+    %rep 4
+    S_MOV_I             (16 + 16 * (_r >> 1) + 2 * (_r & 1) + 8 * _h + 4 * (_c >> 1) + (_c & 1)), HF_MASKED, CTRL_ALU(1), _c
+    %assign _c (_c + 1)
+    %endrep
+    %assign _h (_h + 1)
+    %endrep
+    %assign _r (_r + 1)
+    %endrep
+    %endif
     S_NOP               CTRL_ALU(5)
 .soft:
     S_NOP               CTRL_YLD(12)
@@ -436,6 +488,45 @@ k_h_attn:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(0, 1)
     S_S2R               R3, SR_CTAID_Y, CTRL_WR(0, 1)
+    %if %2
+    S_MOV_C0            R8, 0x198, CTRL_ALU(1)                 ; group
+    S_MOV_C0            R4, 0x1a8, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x1ac, CTRL_ALU(1)
+    S_MOV_I             R20, 0xff800000, CTRL_ALU(4)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)
+    S_LOP3_R            R6, R4, R5, LOP3_OR, CTRL_ALU(6)
+    S_IMAD_R            R7, R2, R8, R1, CTRL_ALU(1)            ; query head
+    S_ISETP_U32_I       CMP_NE, P0, R6, 0, CTRL_YLD(13)
+    S_IMAD_WIDE_U32_I   R4, R7, 4, R4, CTRL_ALU(6)
+    S_LDG_E             R20, R4, 0, CTRL_WR(1, 2), PRED_P0
+    S_NOP               CTRL_WAIT(2, 6)
+    %assign _r 0
+    %rep 4
+    S_FSUB_R            (24 + _r), R20, (118 + _r), CTRL_ALU(1)
+    %assign _r (_r + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _r 0
+    %rep 4
+    S_FMUL_I            (24 + _r), (24 + _r), HF_LOG2E, CTRL_ALU(1)
+    %assign _r (_r + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _r 0
+    %rep 4
+    S_MUFU              MUFU_EX2, (24 + _r), (24 + _r), CTRL_WR(1, 1)
+    %assign _r (_r + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(2, 6)
+    %assign _r 0
+    %rep 4
+    S_FADD_R            (122 + _r), (122 + _r), (24 + _r), CTRL_ALU(1)
+    %assign _r (_r + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %endif
     %assign _r 0
     %rep 4
     S_MUFU              MUFU_RCP, (122 + _r), (122 + _r), CTRL_WR(1, 1)
@@ -492,6 +583,10 @@ k_h_attn:
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+HA_ATTN k_h_attn, 0
+HA_ATTN k_h_attn_w, 1
 
 ; ----------------------------------------------------------------------------
 ; k_h_attn_1, k_h_attn_1b (q, k, v biases): one token's RoPE (split halves),
@@ -530,7 +625,9 @@ k_h_attn:
     %endrep
 %endmacro
 
-%macro HF_ATTN1 2                       ; name, bias
+; HF_ATTN1 name, bias, win: win (k_h_attn_1bw): k_h_attn_w's window at c0[0x1f0], its
+; sinks at [0x1f8]: the past positions from the window's first on
+%macro HF_ATTN1 2-3 0
 align 256
 %1:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -665,10 +762,22 @@ align 256
     S_BAR_SYNC          CTRL_ALU(6)
     ; ---- a lane's values 2 lane, + 1 of q; the rows of warp, warp + 16, ..
     S_IMAD_I            R19, R0, 8, RZ, CTRL_ALU(1)
+    %if %3
+    S_MOV_C0            R20, 0x1f0, CTRL_ALU(1)
+    S_IADD3_I           R21, R4, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R20, R21, CTRL_ALU(1)
+    S_ISUB_R            R21, R21, R20, CTRL_YLD(13)
+    S_SEL_R             R21, RZ, R21, P0, CTRL_ALU(6)
+    S_IADD3_R           R5, R1, R21, RZ, CTRL_ALU(6)           ; the warp's first
+    S_IMAD_I            R26, R5, 128, RZ, CTRL_ALU(6)
+    S_IMAD_I            R26, R0, 4, R26, CTRL_ALU(1)
+    S_LDS_64            R12, R19, 0, CTRL_WR(0, 5)
+    %else
     S_IMAD_I            R26, R1, 128, RZ, CTRL_ALU(6)
     S_IMAD_I            R26, R0, 4, R26, CTRL_ALU(1)
     S_LDS_64            R12, R19, 0, CTRL_WR(0, 1)
     S_MOV_R             R5, R1, CTRL_ALU(4)
+    %endif
     S_IMAD_WIDE_U32_I   R8, R26, 1, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R26, 1, R10, CTRL_ALU(1)
     S_MOV_I             R14, HF_NONE, CTRL_ALU(1)
@@ -813,6 +922,18 @@ align 256
     %assign _j (_j + 1)
     %endrep
     S_FMUL_I            R14, R14, (HF_LOG2E | 0x80000000), CTRL_ALU(6)
+    %if %3
+    S_MOV_C0            R62, 0x1f8, CTRL_ALU(1)
+    S_MOV_C0            R63, 0x1fc, CTRL_ALU(1)
+    S_MOV_I             R60, 0xff800000, CTRL_ALU(5)
+    S_LOP3_R            R61, R62, R63, LOP3_OR, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R61, 0, CTRL_YLD(13)
+    S_IMAD_WIDE_U32_I   R62, R2, 4, R62, CTRL_ALU(6)
+    S_LDG_E             R60, R62, 0, CTRL_WR(1, 2), PRED_P0
+    S_NOP               CTRL_WAIT(2, 6)
+    S_FFMA_R            R60, R60, R18, R14, CTRL_ALU(6)
+    S_MUFU              MUFU_EX2, R60, R60, CTRL_WR(0, 1)
+    %endif
     %assign _j 0
     %rep 16
     S_FFMA_R            (20 + 2 * _j), (20 + 2 * _j), R18, R14, CTRL_ALU(1)
@@ -832,6 +953,9 @@ align 256
     S_FFMA_R            R15, (20 + 2 * _j), (21 + 2 * _j), R15, CTRL_ALU(6)    ; L
     %assign _j (_j + 1)
     %endrep
+    %if %3
+    S_FADD_R            R15, R15, R60, CTRL_ALU(6)             ; + the sink
+    %endif
     S_MUFU              MUFU_RCP, R15, R15, CTRL_WR(0, 1)
     %assign _j 0
     %rep 4
@@ -863,6 +987,7 @@ align 256
 
 HF_ATTN1 k_h_attn_1, 0
 HF_ATTN1 k_h_attn_1b, 1
+HF_ATTN1 k_h_attn_1bw, 1, 1
 
 ; ----------------------------------------------------------------------------
 ; A chunk's RoPE and KV store (exact_rope.inc's kernels, the caches FP16):

@@ -329,5 +329,5 @@ pack_layouts:
         .word   8, 32, 34, 34, 16, 0
         .quad   cv_q8
 pack_layouts_end:
-pack_hold_ops:  .word 0x2064
+pack_hold_ops:  .word 0x8002064
         .section .note.GNU-stack, "", %progbits

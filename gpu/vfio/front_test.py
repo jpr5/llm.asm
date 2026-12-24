@@ -12,8 +12,7 @@ recorder between them (this file, as the server's ENGINE_RUN) keeps the frames i
   ids     every recorded frame, sent to both workers with PROMPT set: the same token ids (a SCORE's or
           a POINT's segments as one GENERATE)
   api     FRONT (build/gpu/vfio/FAMILY/front, gpu/bm/linux/front.asm: the no-OS image's conversations, gpu/bm/front.asm fe_chat) gives
-          the ids of the frame the server made of the same messages; what the server refuses, it refuses,
-          and a model whose template it does not have (gpt-oss) it refuses whatever the messages
+          the ids of the frame the server made of the same messages; what the server refuses, it refuses
 
 --gpu is a tie-gpu of any family: scripts/gpu/vfio.sh null builds one that needs no GPU, only one 1 GiB
 hugepage and root. Without it: api alone. The models may be small ones with random weights: a prompt's
@@ -134,6 +133,7 @@ CHATS = [
     [(U, "a"), (A, "no opening tag \n</think>\n b \n"), (U, "c"), (A, "<think> </think>"), (U, "d")],
     [(U, "x"), (S, "late"), (U, "y")],
     [(S, "s1"), (S, "s2"), (U, "both")],
+    [(U, "q"), (A, " one "), (A, "<|channel>thought\nhm<channel|> two\n"), (U, "r"), (A, "a<|channel>b<channel|>c<channel|><|channel>d"), (A, ""), (U, "s")],
 ]
 ROLES = {S: 0, U: 1, A: 2}
 
@@ -261,9 +261,7 @@ def main():
                 continue
             total += len(x)
             n_ids += 1
-            if kind == "gpt-oss":
-                check("%s: api %s" % (name, what), False, "front %d, not a refusal" % n) if n != -2 else None
-            elif api != x:
+            if api != x:
                 check("%s: api %s" % (name, what), False, "CPU %s, front %s" % (x, api if n >= 0 else n))
         check("%s (%s): %d conversations, %d ids, the CPU engine's%s" % (
             name, kind, n_ids, total, "" if not refused else ", %d refused by both" % refused), n_ids > 0)

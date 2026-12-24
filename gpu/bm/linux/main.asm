@@ -589,9 +589,31 @@ stuck_report:
 
 ; the null family
 null_alloc:                             ; (bytes, flags) -> zeroed host memory
-    jmp sys_mmap_anon
-null_dma:                               ; (dst, src, bytes)
-    mov rcx,rdx
+    mov rsi,rdi
+    xor edi,edi
+    mov edx,3
+    mov r10d,0x4022                     ; private, anonymous, no reserve: a model may be
+    mov r8,-1                           ; larger than this machine's memory
+    xor r9d,r9d
+    mov eax,9                           ; mmap
+    syscall
+    ret
+null_dma:                               ; (dst, src, bytes): only what differs is written, so
+    mov rcx,rdx                         ; a sparse file's holes take no memory
+    shr rcx,3
+    jz .tail
+.q: mov rax,[rsi]
+    cmp rax,[rdi]
+    je .same
+    mov [rdi],rax
+.same:
+    add rsi,8
+    add rdi,8
+    dec rcx
+    jnz .q
+.tail:
+    mov ecx,edx
+    and ecx,7
     rep movsb
     mov eax,1
     ret

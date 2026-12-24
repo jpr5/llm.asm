@@ -11,7 +11,7 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 rc=0
-asm() { nasm -f bin -I"$top/" -o "$2" "$1"; }
+asm() { nasm -f bin -I"$top/" -I"$top/families/" -o "$2" "$1"; }
 
 # 1, 2
 n=0

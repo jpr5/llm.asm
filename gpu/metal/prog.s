@@ -54,9 +54,9 @@
 .equ PH_GHLEN,   116
 .equ PH_CAP,     120
 .equ PH_TMASK,   144
-.equ PH_EXT,     148                    // the extensions' offset: a count (6), then
-.equ EXT_CHK,    20                     // the check's expression (-1: none)
-.equ EXT_SHP,    24                     // u32 x 2 per tensor: weights per row, rows (-1: 1)
+.equ PH_EXT,     148                    // the extensions' offset: a count (7), then
+.equ EXT_CHK,    24                     // the check's expression (-1: none)
+.equ EXT_SHP,    28                     // u32 x 2 per tensor: weights per row, rows (-1: 1)
 
 .equ CTX_SAMPLE_N, 496                  // (aarch64/constants.inc)
 
@@ -214,7 +214,7 @@ check_file:
         cbz     w20, 9f
         add     x20, x19, x20
         ldr     w0, [x20]
-        cmp     w0, #6                          // (opg.inc gives every program one)
+        cmp     w0, #7                          // (opg.inc gives every program one)
         b.lo    9f
         ldr     w0, [x19, #PH_CAP]              // a context of 0 positions
         bl      eval
@@ -393,7 +393,7 @@ eval:
         b.eq    .Lchunk
         cmp     w0, #15
         b.eq    .Lcount
-        cmp     w0, #0x23
+        cmp     w0, #0x26
         b.eq    .Lends
         cmp     w0, #0x1d
         b.eq    .Lnot

@@ -5927,6 +5927,11 @@ gg_walk_gm:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+    PAD64
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     .no_ple
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB                 ; the embedding / LM head: Q4_K stays Q4_K
@@ -9927,15 +9932,15 @@ gg_walk_ext:
     push    r12
     push    r13
     push    r14
+    lea     rbx, [rel gg_hdr]
+%ifdef GG_TOK_ONLY
+    jmp     .whole
+%endif
 %if GH_ON
     cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the experts (gg_nme_ext)
     jne     .no_nme
     call    gg_nme_ext
 .no_nme:
-%endif
-    lea     rbx, [rel gg_hdr]
-%ifdef GG_TOK_ONLY
-    jmp     .whole
 %endif
     mov     r13d, [rbx + GH_HEADS]
     imul    r13d, [rbx + GH_HEAD_DIM]   ; q_dim

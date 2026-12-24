@@ -233,16 +233,30 @@ def main():
                 ("qwen4exp", {"blk.0.ffn_gate_shexp.weight": "Q8_0", "blk.0.ffn_up_shexp.weight": "Q4_K"}, "layer 0's shared expert"),
                 ("qwen3moe", xs, "blk.0.ffn_gate_exps.weight has type IQ4_XS"),
                 ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
-                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
-            have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
+                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
+                ("gemma4", {}, None), ("gemma4", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
+                ("gemma4", {"per_layer_token_embd.weight": "Q8_0"}, "per-layer embeddings (E2B, E4B)"),
+                ("gemma4", {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q5_1"}, None),
+                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1")):
+            have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4") else moe, **change)
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
-        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
+        try:
+            tie.gpu_check(dict(architecture="gemma4", tensor_types={}))
+            why = ""
+        except tie.Refused as e:
+            why = str(e)
+        ok("no card has run the GPU kernels for gemma4 yet" in why, "GPU images: a family that no card has run is refused: %s" % why)
+        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), None), (dict(heads=24, kv_heads=4, next_layers=1), None),
+                               (dict(heads=24, kv_heads=4, tensor_type={"blk.0.ssm_alpha.weight": "F32"}), "F32 ssm_alpha"),
+                               (dict(heads=12, kv_heads=4), "12 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
                                (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):
             why = None
             try:
-                tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, next_layers=0, tensor_types={"Q4_K": 1}, bytes=1), **change))
+                said = tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, layers=1, next_layers=0, tensor_types={"Q4_K": 1},
+                                               tensor_type={"blk.0.ssm_alpha.weight": "Q4_K"}, bytes=1), **change))
+                ok(("L4 only, in fast mode" in said) == (change.get("heads") == 24), "GPU, the build says where Qwen3.5 with %s starts" % (change or "4 heads a KV head"))
             except tie.Refused as e:
                 why = str(e)
             ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
@@ -309,6 +323,21 @@ def main():
         good, msg = refused(f_ot, "does not fit", template_as="qwen35")
         ok(good, "--template-as of another family is refused")
     hostile([g1] + [os.path.join(d, f + ".gguf") for f in ("synth-q1", "synth-gr1")], t, have_jinja)
+
+    # an address can hold a login, or a signature that opens the file: BUILD.JSON has neither
+    for s, want in (("https://b.example/a/m.gguf?X-Amz-Signature=x", "https://b.example/a/m.gguf"), ("http://me:p@w@b.example/m.gguf#y", "http://b.example/m.gguf"),
+                    ("https://b.example/a@b/m.gguf", "https://b.example/a@b/m.gguf"), ("/what?.gguf", "/what?.gguf")):
+        ok(tie.shown(s) == want, "shown(%s)" % s)
+    # an engine that leaves a link where its logits should be
+    t2, was = os.path.join(t, "ref"), tie.run_engine
+    os.makedirs(t2)
+    tie.run_engine = lambda arch, engine, model, args, outdir, **kw: (os.symlink(g1, os.path.join(outdir, "raw.logits")), (0, b"", ""))[1]
+    try:
+        tie.reference("amd64", eng[-1], g1, False, t2)
+        ok(False, "a link in place of the logits is not followed")
+    except tie.Refused as e:
+        ok("no logits" in str(e), "a link in place of the logits is not followed: %s" % e)
+    tie.run_engine = was
 
     print()
     print("%d failed" % len(FAILS))

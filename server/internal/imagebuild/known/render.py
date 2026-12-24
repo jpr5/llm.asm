@@ -1,28 +1,25 @@
 # Renders a chat template as Hugging Face does, in jinja2's sandbox, on every test case
 # of scripts/tie (render_all), and says where it differs from the known ones.
-# Standard input: {"template": BASE64, "known": [BASE64, ...], "seconds": N}; standard output:
+# Standard input: {"template": BASE64, "known": [BASE64, ...]}; standard output:
 # {"cases": N, "differences": [null or a sentence, ...]}. Exit status 3: no jinja2.
-# The template is somebody else's program: it gets N seconds and 1 GiB, and no jinja2
-# whose sandbox has a known way out.
 import base64
 import json
 import sys
 
 sys.path[:] = [p for p in sys.path if p]
+SECONDS = int(sys.argv[1]) if len(sys.argv) > 1 else 30         # what a template may use, and write in one test case
+MEMORY, TEXT = 1 << 30, 1 << 20
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (SECONDS, SECONDS))
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+except (ImportError, ValueError, OSError):      # macOS has no limit on memory, Windows has none of this
+    pass
 try:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
     import jinja2.ext
 except ImportError:
     sys.exit(3)
-
-
-q = json.load(sys.stdin)
-try:
-    import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (q["seconds"], q["seconds"]))
-    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
-except (ImportError, ValueError, OSError):      # (macOS has no limit on memory; Windows has none of this)
-    pass
 
 
 def conversations():
@@ -53,8 +50,9 @@ def render_all(template):
     env.filters["tojson"] = lambda x, **kw: json.dumps(x, ensure_ascii=False, **{k: v for k, v in kw.items() if k == "indent"})
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = lambda fmt: "01 Jan 2026"
+    # jinja2 before 3.1.6, where the distribution has not mended it: a template could leave the sandbox
     for hole in ("{{ ('{0.__class__}'|attr('format'))(1) }}", "{{ call('{0.__class__}'.format) }}"):
-        try:                            # (jinja2 before 3.1.6, where the distribution has not mended it)
+        try:
             leaks = "class" in env.from_string(hole).render(call=lambda f: f(1))
         except Exception:
             leaks = False
@@ -73,7 +71,7 @@ def render_all(template):
                     text = t.render(**kw)
                 except Exception as e:
                     text = "<error %s: %s>" % (type(e).__name__, e)
-                if len(text) > 1 << 20:
+                if len(text) > TEXT:
                     sys.exit("the chat template writes %d characters for a short conversation" % len(text))
                 out.append(text)
     return out
@@ -87,6 +85,7 @@ def first_difference(a, b):
     return None
 
 
+q = json.load(sys.stdin)
 try:
     mine = render_all(base64.b64decode(q["template"]))
 except Exception as e:

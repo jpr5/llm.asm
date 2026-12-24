@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
@@ -46,6 +47,12 @@ func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Hand
 			return
 		}
 		if open != nil && r.Method == http.MethodGet && r.URL.Path == "/v1/attestation" && len(r.Header.Values("Authorization")) == 0 {
+			// one that is refused for what it asks keeps no hardware busy: it takes nobody's place
+			_, bad := evidenceNonce(r)
+			if bad != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if wait := open.take(time.Now()); wait > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 				writeError(w, http.StatusTooManyRequests, "invalid_request_error", "rate_limited", "", "evidence without a token: too many requests")
@@ -63,6 +70,23 @@ func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Hand
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// The nonce's length in bytes, as internal/attest has it (MinNonce, MaxNonce), which this
+// file can't import: only a server built with -tags attest links that.
+const minNonce, maxNonce = 16, 64
+
+// evidenceNonce is the nonce of a request for evidence, or why there is no evidence for it.
+func evidenceNonce(r *http.Request) ([]byte, *apiError) {
+	q := r.URL.Query()
+	nonce, err := hex.DecodeString(q.Get("nonce"))
+	if err != nil || len(nonce) < minNonce || len(nonce) > maxNonce {
+		return nil, badRequest("nonce", "invalid_nonce", "nonce must be 16 to 64 bytes in hex")
+	}
+	if q.Has("receipt") { // what the no-OS image takes, which has no key to sign with
+		return nil, badRequest("receipt", "unsupported_parameter", "this server signs its receipts: ask for evidence with a nonce alone")
+	}
+	return nonce, nil
 }
 
 // evidenceWaiting: requests for evidence that may wait for the one being answered.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -43,8 +44,7 @@ func renderTemplate(tpl []byte, known []knownTemplate) (*rendering, error) {
 	q := struct {
 		Template []byte   `json:"template"`
 		Known    [][]byte `json:"known"`
-		Seconds  int      `json:"seconds"`
-	}{Template: tpl, Seconds: templateSeconds}
+	}{Template: tpl}
 	for _, k := range known {
 		q.Known = append(q.Known, k.text)
 	}
@@ -54,7 +54,7 @@ func renderTemplate(tpl []byte, known []knownTemplate) (*rendering, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	c := exec.CommandContext(ctx, python, "-c", renderPy)
+	c := exec.CommandContext(ctx, python, "-c", renderPy, strconv.Itoa(templateSeconds))
 	c.Dir = filepath.VolumeName(python) + string(filepath.Separator) // no module of the folder tie runs in
 	var out, stderr bytes.Buffer
 	c.Stdin, c.Stdout, c.Stderr = bytes.NewReader(in), &out, &stderr

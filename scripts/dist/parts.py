@@ -11,7 +11,8 @@ tie (docs/DISTRIBUTION.md):
 
 One image of the engine build qwen3, one of qwen35 (they differ on x86-64), one with
 attestation and one GPU container on NVIDIA's driver, if there are any. All have to be of one release: the same version, commit and
-date, and where two have the same program the same bytes. It reads them from the registry
+date, and where two have the same program the same bytes. The release gives them with
+their digests (:TAG@sha256:...), which signed-ref.sh has found signed. It reads them from the registry
 without a login, as tie will. The models are not downloaded.
 
 --layout DIR also writes an image of these programs and nothing else, an OCI layout that
@@ -60,13 +61,16 @@ def program(reg, layer):
 
 def image(ref):
     """(release, parts) of a server image."""
-    m = re.fullmatch(r"([^/]+)/(.+?):([^:/@]+)", ref)
+    m = re.fullmatch(r"([^/]+)/([^:@]+):([^:/@]+)(?:@(sha256:[0-9a-f]{64}))?", ref)
     if not m:
-        raise Refused("%s: want REGISTRY/NAME:TAG" % ref)
-    host, name, tag = m.groups()
+        raise Refused("%s: want REGISTRY/NAME:TAG or REGISTRY/NAME:TAG@sha256:..." % ref)
+    host, name, tag, digest = m.groups()
     reg = si.Registry(host, name)
     release, parts = None, []
-    for x in json.loads(reg.get("manifests/" + tag, si.TYPES)).get("manifests", []):
+    top = reg.get("manifests/" + (digest or tag), si.TYPES)
+    if digest and "sha256:" + si.sha256(top) != digest:
+        raise Refused("%s: other bytes than its digest says" % ref)
+    for x in json.loads(top).get("manifests", []):
         p = x.get("platform", {})
         if p.get("os") != "linux":
             continue
@@ -219,7 +223,7 @@ def main():
         if a.boot and not a.layout:
             raise Refused("--boot needs --layout: no other image has a boot file as a layer")
         for spec in a.boot:
-            l, b = boot(spec, a.images[0].rsplit(":", 1)[0])
+            l, b = boot(spec, a.images[0].split("@")[0].rsplit(":", 1)[0])
             for x in l:
                 made[x["layer"]] = b
                 parts[x["name"], x["platform"], x.get("arch", "")] = x

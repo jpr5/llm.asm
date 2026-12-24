@@ -473,7 +473,7 @@ matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and sele
 
 The rows are `kernels/sm86/exact_q4_rows.inc`, their writers `exact_q4_args.inc`, the
 kernels `exact_q4.inc`: the arithmetic of [EXACT.md](EXACT.md) ("Qwen4") for the tensor
-types of Unsloth's UD-IQ4_XS.  They have run on an L4, so `x_ran` lists that one; on any
+types of Unsloth's UD-IQ4_XS.  They have run on an L4 and an A10G, so `x_ran` lists those; on any
 other GPU `TIE_EXACT=1` refuses a Qwen4 file, and `TIE_EXACT=t` runs it for a check.
 
 | op | exact row |
@@ -523,6 +523,14 @@ launches, a chunk of 512 is 2,543.  In a chunk 32% of the time is the experts' Q
 and 24% making their rows.  The machine has 16 GB of memory, and the table is 11.5: these
 runs held it there.  Left on the disk, the first 512 tokens took 6 s, while their rows were
 read.
+
+The same calls on an A10G (AWS g5.xlarge, driver 595, December 24, 2026) gave the CPU engine's
+bytes too, all 2,605, and the five recorded requests the recorded texts:
+
+| tokens/s | prompt of 512 | prompt of 1,920 | writing |
+|---|---|---|---|
+| exact | 1,241 | 1,172 | 40.4 |
+| fast | 2,080 | 2,027 | 107.9 |
 
 Checked without a GPU:
 

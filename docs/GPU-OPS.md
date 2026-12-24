@@ -102,6 +102,8 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 30 | `sgate` | OUT = IN * sigmoid(IN2) (M values a row) |
 | 37 | `copy` | runtime only: K words a row, IN to OUT (a recurrent state kept aside and put back: [drafting](#drafting-on-sm86)) |
 | 38 | `hc_cat` | OUT[b, s] = [IN[b] | IN2[b, s]] for the HC streams s: K values and K values, a row of 2K a stream (Qwen4's draft block) |
+| 39 | `norm_mix` | Gemma 4's norms between two matrix products in one launch: A3 = (A3 + rmsnorm(IN) * `wa`) * `scale`, or with IN2 the two normed rows summed and normed with `wf` first; then of the new A3 the norms that the call names (OUT, A4, A5) |
+| 40 | `lane` | no launch: the calls after it are in lane `m` ("Branches side by side") |
 | 28 | `add_bias` | OUT[b, 0..K) (+)= IN[b] + W0 (F32 [K]); with `add=1` the sum in brackets is rounded first |
 
 *Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
@@ -118,6 +120,21 @@ sm86 pack has them for heads of 64 in exact mode, under test
 (`k_x_attn_w_h64`, `k_x_attn_tw_h64`, and for groups of 4 and 8 `k_x_attn_bw_h64`,
 a prompt's, and `k_x_attn_cw_h64` with `k_x_attn_mw_h64`, one token's). They take sinks too (`sink=`, `ATA_SINK`, `PM_SINK`): one
 f32 a query head, a score without a value.
+
+<a id="branches-side-by-side"></a>*Branches side by side.*  A graph is one chain: a launch starts when the one before it
+ends.  Where two parts of a layer need nothing of each other, a program can say so: `lane m=1`
+before the calls of one, `lane m=2` before the other's, `lane m=0` after both.  The recorder
+(`graph.asm`, "Lanes") marks each launch with its call's lane, also a launch that goes out
+later than its call.  The encoder (`encoders/qmd3_forks.inc`) links each lane's launches into a
+chain of its own.  The channel starts both chains, and waits for both before it goes on.  Small
+launches of one then run while the other's matrix product reads memory.  The int8 scratch of
+exact mode's form (`FMT_Q8E`) is there twice for it, and lane 2 has the second half.
+Drafting's lanes (`qmd3_lanes.inc`) are another thing: the same launches for two tokens.
+The sm86 pack's engines have this (`OPS_LANES`).  On the others `lane` does nothing.
+`TIE_LANES=0` turns it off in `tieops`, and `TIE_LANES=1` leaves it on for written tokens
+alone.  `TIE_PROF` turns it off, because it times one launch after the other.  `replay.py`
+fails when a launch touches what the chain beside it wrote, and with `--last-first` it runs the
+second chain first.
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -3209,6 +3226,9 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
+| `k_x_norm_mix1`, `_mix2`, `_mix1_120`, `_mix1_168` | `gemma_mix.inc` | both modes, `norm_mix`: one product's rows in or two, and rows of the 12B's and 31B's lengths |
+| `k_x_rdots_1`, `k_x_rdots_c` | `gemma_route.inc` | both modes, the router's logits for a few tokens, and in tiles of 32 tokens by 16 experts |
+| `k_kq4_gelu_128`, `k_kq6_gelu_128`, `k_k80_gelu_128`, `k_k80_imma_128` | `kq128.inc` | fast mode on Ada: gate and up with GELU in one 128 x 128 tile, and the Q8_0 products in such tiles |
 
 Both start in fast mode on every GPU of this pack that has the memory, and in exact mode on
 the cards named above.  The 12B doesn't start, because no card has run it (`gm_ran` in

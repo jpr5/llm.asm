@@ -2014,14 +2014,14 @@ test-spec-x86: $(TARGET) $(WORKER_DEP)
 	$(call spec_run,$(TARGET),"" $(if $(shell grep -m1 -o avx512_vnni /proc/cpuinfo 2>/dev/null),--fast),$(X86_RUN))
 
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
-# Replay receipts (docs/RECEIPTS.md): the server and an engine end to end, scripts/tie replay
+# Replay receipts (docs/RECEIPTS.md): the server and an engine end to end, scripts/tie replay and the compiled one
 .PHONY: test-receipt-x86 test-receipt-a64
-test-receipt-x86: $(TARGET) $(BUILD)/server/server $(GGUF_DIR)/gguf.json
+test-receipt-x86: $(TARGET) $(BUILD)/server/server $(BUILD)/tie $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_receipt.py --server $(BUILD)/server/server --bin $(TARGET) --run "$(X86_RUN)" \
-		--model $(GGUF_DIR)/synth-g5-q5km.gguf
-test-receipt-a64: $(A64_DUAL_TARGET) $(BUILD)/server/server $(GGUF_DIR)/gguf.json
+		--model $(GGUF_DIR)/synth-g5-q5km.gguf --tie $(BUILD)/tie
+test-receipt-a64: $(A64_DUAL_TARGET) $(BUILD)/server/server $(BUILD)/tie $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_receipt.py --server $(BUILD)/server/server --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
-		--model $(GGUF_DIR)/synth-g5-q5km.gguf
+		--model $(GGUF_DIR)/synth-g5-q5km.gguf --tie $(BUILD)/tie
 
 test-worker-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }

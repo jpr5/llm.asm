@@ -3,13 +3,14 @@
 server and a real engine on a small model, against the engine's own CLI.
 
   scripts/test_receipt.py --server build/server/server --bin build/asm-llm --model M.gguf
-                          [--run "qemu-aarch64 -cpu max"] [--long M2.gguf]
+                          [--run "qemu-aarch64 -cpu max"] [--long M2.gguf] [--tie build/tie]
 
 Checks: the prompt and output fingerprints are those of the token ids the CLI
 prints for the same prompt; the streamed receipt is the same; tie replay says
 match for a sampled answer, and names the field for a changed version, seed,
 request and model file; no receipt in a fast mode. --long: a model whose
 context holds over 2000 tokens, so the prompt's ids come in several frames.
+--tie: the compiled tie, which has to say what scripts/tie says in every replay.
 """
 import argparse
 import hashlib
@@ -91,6 +92,7 @@ def main():
         ap.add_argument("--" + k, required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--long")
+    ap.add_argument("--tie")
     a = ap.parse_args()
     tmp = tempfile.TemporaryDirectory()
     at = lambda n: os.path.join(tmp.name, n)
@@ -100,8 +102,13 @@ def main():
             json.dump(rec, f)
         with open(at("req"), "wb") as f:
             f.write(req)
-        r = subprocess.run([sys.executable, TIE, "replay", at("rec"), at("req"), "--url", url], capture_output=True, text=True)
-        return r.returncode, r.stdout + r.stderr
+        both = []
+        for cmd in [[sys.executable, TIE]] + ([[a.tie]] if a.tie else []):
+            r = subprocess.run(cmd + ["replay", at("rec"), at("req"), "--url", url], capture_output=True, text=True)
+            both.append((r.returncode, r.stdout + r.stderr))
+        if both[0] != both[-1]:
+            ok(False, "the compiled tie says what scripts/tie says: %r, %r" % (both[-1], both[0]))
+        return both[0]
 
     s = Server(a, a.model)
     try:

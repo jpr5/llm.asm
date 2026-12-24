@@ -200,6 +200,7 @@ The program `tie` is built with digests out of the registry, so it takes them on
 | `release.yml: public` `release.yml: boot` `release.yml: prune` `gpu-amis.yml: boot` `gpu-amis.yml: public` | 3 | make, publish and delete AMIs, with a role for this repository's tags | `make test-dist` |
 | `release.yml: azure` `release.yml: boot-azure` `release.yml: prune-azure` `release.yml: gcp` `release.yml: boot-gcp` `release.yml: prune-gcp` `release.yml: room` | 3 | the same on Azure and Google Cloud | `make test-dist` |
 | `release.yml: site` | 3 | writes one file to `gh-pages` | `make test-dist` |
+| `gpu-amis.yml: plan` | 3 | reads the files of a release that is still a draft, which takes the right to write them | `make test-dist` |
 | `signing.yml: new` | 6 | signs a test image, with this workflow's name | none: it is a test itself, of the signing tools |
 
 ## What no test attacks yet

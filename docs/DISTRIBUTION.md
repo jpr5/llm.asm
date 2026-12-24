@@ -1220,7 +1220,9 @@ family:
    upload and the AMI step check them again (`gpu_gate` in `config.sh`) and
    refuse an image without them or with any of them changed;
 4. gzips, signs (keyless) and verifies it as the raw images, and attaches
-   it to the draft release (`raw-image.sh` with `GPU_FAMILY`);
+   it to the draft release (`raw-image.sh` with `GPU_FAMILY`), together with
+   `IMAGE.img.expect.json` and its signature: what the image has to
+   [prove on AWS](ATTESTATION.md#on-awss-gpu-instances);
 5. registers the AMI `PROJECT-ROW-vVERSION-amd64-FAMILY` in each region of
    `DIST_AMI_REGIONS` (`publish-aws.sh` with `GPU_FAMILY`, `VISIBILITY=public
    DEFER_PUBLIC=yes`: every check a public AMI needs, then the AMI,
@@ -1247,7 +1249,10 @@ files are public once the release is published, as every release asset is.
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
 `nvidia-ad10x`; one at a time, on-demand, terminated whatever happens) and
-waits for the row's `smoke.sh` answer. With `make_public` it then makes the
+waits for the row's `smoke.sh` answer.  Then the instance has to prove with
+NitroTPM that it runs this release's image, model and settings (`tie verify`
+with the release's `IMAGE.img.expect.json`); one that can't counts as failed.
+With `make_public` it then makes the
 GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
 and attaches their AMI lists, once every row and family answered on at
 least one instance type; a type without capacity counts as not booted (the

@@ -47,7 +47,12 @@ func gpuEngines() map[string]*gpuEngine {
 }
 
 // gpuHeads: the widths of attention head that the dense families' kernels read.
-var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}}
+// Gemma 4's: its global layers' (the sliding-window ones have 256).
+var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}}
+
+// gpuUntested: families whose GPU kernels no card has run yet. The engine doesn't start with
+// them, so there is no GPU image either.
+var gpuUntested = []string{"gemma4"}
 
 // shape is what the GPU checks read of a report.
 type shape struct {
@@ -99,6 +104,9 @@ func (s *shape) tensors(e *gpuEngine) string {
 			}
 		}
 	}
+	if s.arch == "gemma4" && s.tensor["per_layer_token_embd.weight"] != "" {
+		return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without (12B, 31B, 26B-A4B)"
+	}
 	if s.arch != "qwen3moe" && s.arch != "qwen4exp" {
 		return ""
 	}
@@ -137,10 +145,15 @@ func (s *shape) gpuCheck() (string, error) {
 	if e == nil {
 		var l []string
 		for a := range engines {
-			l = append(l, a)
+			if !slices.Contains(gpuUntested, a) {
+				l = append(l, a)
+			}
 		}
 		slices.Sort(l)
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
+	}
+	if slices.Contains(gpuUntested, s.arch) {
+		return "", refuse("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it", s.arch)
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"

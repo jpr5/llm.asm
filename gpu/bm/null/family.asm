@@ -11,6 +11,9 @@ bits 64
 default rel
 %include "family.inc"
 
+%ifndef NULL_SMS
+%define NULL_SMS 0
+%endif
 %ifndef NULL_VRAM_BYTES
 %define NULL_VRAM_BYTES (1536 << 20)    ; what GF_VRAM_FREE reports: the engine
 %endif                                  ; sizes its KV cache from it
@@ -138,8 +141,8 @@ null_wait:
     ret
 null_fill_qmd:
     ret
-null_sm_count:                          ; no GPU: unknown
-    xor eax,eax
+null_sm_count:                          ; no GPU: unknown; NULL_SMS=80: an A10G's, for the models that start
+    mov eax,NULL_SMS                    ; on the GPUs that have run them alone
     ret
 null_vram_free:
     mov rax,[rel null_vram]

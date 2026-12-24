@@ -95,7 +95,7 @@ family's stick (`gpu.yml`, `usb`). The layers, each behind one interface:
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
 | GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
-| front end | `gpu/bm/front.asm`: every family's token ids and chat template, from the CPU engine's own sources (`shared/gguf.asm` built with `GG_TOK_ONLY`, `tokenizer.asm`, `pretok.asm`, `arch.asm`), in the CPU engine's two builds; `gpu/bm/frames.inc`: the worker protocol's prompts, SCORE and POINT | `gpu/bm/front.inc` (`FE_*`), `engine_frame` |
+| front end | `gpu/bm/front.asm`: every family's token ids and chat template, from the CPU engine's own sources (`shared/gguf.asm` built with `GG_TOK_ONLY`, `tokenizer.asm`, `pretok.asm`, `arch.asm`), in the CPU engine's two builds, and the conversation and the reply of the no-OS image's API, from the CPU images' `shared/chat.inc`; `gpu/bm/frames.inc`: the worker protocol's prompts, SCORE and POINT | `gpu/bm/front.inc` (`FE_*`), `engine_frame` |
 | model families | `gpu/bm/runtime/ops/families/<family>.asm`: a family as data, a graph program (tensors, activations, per-layer state, the forward pass as op calls) in NASM source that the macros of `gpu/bm/runtime/ops/opg.inc` write as the program's bytes | the op vocabulary (`gpu/bm/runtime/ops/ops.inc`, [docs/GPU-OPS.md](../docs/GPU-OPS.md)) |
 | op runtime | `gpu/bm/runtime/ops/prog.asm` runs a program (GGUF, tokenizer, tensors and their layouts, buffers, decode graphs per regime, prefill chunks), `graph.asm` records its ops into graphs: picks each op's row in the pack, settles activation formats between producer and consumer (held producers, conversion rows), fuses pairs the pack has one kernel for; `tok.asm` (upstream's tokenizers, for `tieops`); the layout of upstream's `00-engine/runtime/ops` (#509: docs/GPU-OPS.md, "Layout") | `hal/llm_ops.inc` (out), `bm_env` (in), `ops_probe` |
 | graph encoder | `gpu/bm/runtime/ops/encoders/qmd3.asm`: NVIDIA's (QMD v3 launch chains, constant banks, pushbuffer submit) | `enc_*` / `ops_qmd` (docs/GPU-OPS.md, "Backends") |
@@ -276,13 +276,16 @@ mounted.
   No card has run the 12B yet, so the engine and `scripts/tie build --gpu` refuse it
   ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
-  modes.  Any other GPU refuses it.  It's for the container: `scripts/tie build` makes no
-  no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
+  modes.  Any other GPU refuses it.  `scripts/tie build` also makes a no-OS image of it, which
+  no card has booted yet ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
 - Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,
   in both modes.  Any other GPU refuses it, and so do these with a file whose
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
-  It's for the container: `scripts/tie build` makes no no-OS image of it
+  `scripts/tie build` also makes a no-OS image of it, which no card has booted yet
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
+- The no-OS image reads the whole model file into the machine's memory before the GPU gets
+  it.  Muse Glimmer's file has 15.7 GB, so it needs a machine with 32 GB: on AWS a
+  g5.2xlarge (A10G), g6.2xlarge (L4) or g6e.xlarge (L40S).
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B runs in exact mode on the L4 alone.  Nemotron 3 Nano 30B-A3B,

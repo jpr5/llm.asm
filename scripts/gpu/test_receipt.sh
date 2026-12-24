@@ -5,7 +5,9 @@
 #   container   gpu/vfio/receipt_test.py: the CPU container's receipts byte for
 #               byte but for the output, replays, refusals
 #   no-OS image bm_test.py receipt under QEMU, its model in one file and in
-#               parts: the container's receipts byte for byte
+#               parts: the container's receipts byte for byte; and with the null
+#               family as an A10G Muse Glimmer's and gpt-oss's, whose prompts have
+#               the date and whose replies the image filters
 # Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
 # dosfstools, gdisk, root and one free 1 GiB hugepage (reserved here if none is).
 set -eu
@@ -32,5 +34,10 @@ python3 gpu/vfio/receipt_test.py --server build/server/server --cpu build/asm-ll
 for part in 0 1048576; do
 	python3 aarch64/baremetal/tests/bm_test.py receipt --arch x86 --efi build/gpu/bm/null/BOOTX64.EFI --linux $gpu \
 		--model "$m/synth-phi3-g4.gguf" --part $part --smp 1 --mem 4G --timeout 400 || rc=1
+done
+BM_FAMFLAGS=-DNULL_SMS=80 sh scripts/gpu/vfio.sh null
+for f in synth-mu-g16 synth-gptoss; do
+	python3 aarch64/baremetal/tests/bm_test.py receipt --arch x86 --efi build/gpu/bm/null/BOOTX64.EFI --linux $gpu \
+		--model "$m/$f.gguf" --smp 1 --mem 4G --timeout 400 || rc=1
 done
 exit $rc

@@ -1123,8 +1123,6 @@ def gpu_check(report, disk=True, fams=()):
                       % (arch, " and ".join(GPU_RAN[arch].values())))
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
-    if disk and arch == "muse-glimmer":
-        raise Refused("the no-OS GPU image does not write Muse Glimmer's chat template: --form container does")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
     b27 = False                                 # the 27B's shape: not on every card, nor in both modes on each
@@ -1144,8 +1142,6 @@ def gpu_check(report, disk=True, fams=()):
             engine += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
     if disk and arch == "qwen4exp":
         raise Refused("a Qwen4 model needs its PLE table, a second file the no-OS disk has no place for: --form container")
-    if disk and arch == "gpt-oss":
-        raise Refused("the no-OS GPU image does not have gpt-oss's chat template: --form container")
     bad = sorted(set(report["tensor_types"]) - types)
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
@@ -1511,6 +1507,9 @@ def build_user(a):
     for n in report["notes"]:
         say("# note: " + n)
     engine = gpu_check(report, disk=not gpu_container, fams=fams) if fams else None
+    if fams and not gpu_container:
+        say("# note: the image reads the whole model into memory before the GPU gets it, so its machine needs about %.0f GB"
+            % (report["bytes"] / 1e9 + 1.5))
     if GPU_AMD in fams and gpu_v710(report, g):
         raise Refused(gpu_v710(report, g))
     arch = report["architecture"]

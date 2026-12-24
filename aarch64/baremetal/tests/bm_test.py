@@ -1273,9 +1273,10 @@ def cmd_receipt(args):
     go = None
     try:
         m.wait_for(b"http: listening")
-        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")))
+        gpu = "/gpu/" in str(args.efi)              # (the image's GPU engine sizes its own context, as with auto)
+        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")) + (("-ctx", "auto") if gpu else ()))
         full = ("max_tokens past the context", {"messages": [U("hello")], "max_tokens": 8192, "seed": 2, "receipt": True})
-        for name, body in RECEIPT_REQUESTS + ([full] if "/gpu/" in str(args.efi) else []):
+        for name, body in RECEIPT_REQUESTS + ([full] if gpu else []):
             stream = isinstance(body, dict) and body.get("stream", False)
             a, b = (post(p, "/v1/chat/completions", body) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
@@ -1293,8 +1294,11 @@ def cmd_receipt(args):
             r = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "..", "scripts", "tie"), "replay",
                                 os.path.join(tmp, "ans"), os.path.join(tmp, "req"), "--url", "http://127.0.0.1:%d" % on],
                                capture_output=True, text=True)
-            result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"),
-                   (r.stdout + r.stderr).strip()[:100])
+            says = (r.stdout + r.stderr).strip()
+            if made == gport and b'"prompt_date"' in d:         # (the image's API sets neither the date nor the effort)
+                result(r.returncode != 0 and "unsupported_parameter" in says, "tie replay on the image, a prompt with the date: refused", says[:100])
+            else:
+                result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"), says[:100])
         if b"*** " in m.serial():
             result(False, "no fault", m.serial().decode("latin1")[-1500:])
     finally:

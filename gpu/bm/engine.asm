@@ -991,14 +991,13 @@ engine_start:
     test rax,rax
     js .not
     mov [rel g_n],rax
-    mov rdi,rbx
-    call gen_begin
-    ; SentencePiece writes a space in front of a reply (Mistral): dropped, as
-    ; llama.cpp's detokenizer and the Go server do
     mov rcx,[rel g_fe]
     mov rcx,[rcx+FE_DATA]
-    cmp dword [rcx+FI_KIND],7
-    sete [rel g_trim]
+    mov ecx,[rcx+FI_DAY]                ; (for the receipt)
+    mov [rbx+GR_DAY],ecx
+    mov rdi,rbx
+    call gen_begin
+    mov byte [rel g_filter],1
     jmp .r
 .not:
     cmp rax,-1
@@ -1069,7 +1068,7 @@ gen_begin:
     mov dword [rbx+GR_DONE],0
     mov dword [rbx+GR_STATUS],GEN_OK
     mov qword [rbx+GR_ERRMSG],0
-    mov byte [rel g_trim],0
+    mov byte [rel g_filter],0
     ; the prompt's ids first, for who asks (PROMPT)
     test qword [rbx+GR_FLAGS],GRF_PROMPT
     jz .no_ids
@@ -1182,15 +1181,11 @@ engine_step:
     mov edi,r13d                        ; the token's bytes to the client
     call [rax+FE_PIECE]
     mov rsi,rax
-    cmp byte [rel g_trim],0
-    je .send
-    mov byte [rel g_trim],0
-    test rdx,rdx
-    jz .send
-    cmp byte [rsi],' '
-    jne .send
-    inc rsi
-    dec rdx
+    cmp byte [rel g_filter],0           ; a conversation's (engine_start): what its template
+    je .send                            ; shows of the reply, as the Go server
+    mov ecx,r13d
+    mov rax,[rel g_fe]
+    call [rax+FE_REPLY]
 .send:
     mov rdi,[rbx+GR_CTX]
     mov ecx,r13d                        ; (and its id)
@@ -1445,7 +1440,7 @@ g_bt:           resq 1                  ; the loaded blob's offsets (BT_*)
 g_blob_mem:     resq 1                  ; the model engine's allocation
 g_tok:          resd 1
 g_sample:       resb 1
-g_trim:         resb 1                  ; the reply's first piece loses its leading space
+g_filter:       resb 1                  ; the reply goes through FE_REPLY
 g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 3 fast with the rows

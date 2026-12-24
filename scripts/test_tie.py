@@ -272,12 +272,13 @@ def main():
                     tensor_type={"token_embd.weight": "Q4_K", "output.weight": "Q4_K"})
         ok("muse.asm" in tie.gpu_check(muse, disk=False) and "the cards that have run it" in tie.gpu_only(muse) and not tie.gpu_only(dict(architecture="qwen3")),
            "GPU container: Muse Glimmer, and the build says which card takes it")
+        ok(tie.gpu_check(muse) == tie.gpu_check(muse, disk=False), "the no-OS GPU image takes Muse Glimmer as the container does")
         try:
-            tie.gpu_check(muse)
+            tie.gpu_check(dict(muse, architecture="qwen4exp"))
             why = ""
         except tie.Refused as e:
             why = str(e)
-        ok("does not write Muse Glimmer's chat template" in why, "the no-OS GPU image refuses Muse Glimmer: %s" % why)
+        ok("the no-OS disk has no place for" in why, "the no-OS GPU image refuses Qwen4: %s" % why)
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:
         o.write(i.read())

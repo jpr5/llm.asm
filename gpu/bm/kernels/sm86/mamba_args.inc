@@ -175,8 +175,6 @@ a_ssm_scan:
     shr r12d,5                          ; W: warps a head
 %ifndef SASS_SM120
     ; a prompt's chunk, on heads of 64 to 128 channels: in stages (exact_scanp.inc)
-    test dword [rel ops_mode],PM_NEW | PM_FTEST
-    jz .old
     cmp dword [rbx+OPA_ROWS],XSP_MIN
     jb .old
     mov eax,[rbx+SSA_P]
@@ -187,7 +185,11 @@ a_ssm_scan:
     mov ecx,[rbx+SSA_N]
     test ecx,31
     jnz .old
-    cmp eax,64
+    imul eax,[rbx+SSA_H]
+    or eax,[rbx+OPA_M]
+    test al,3                           ; (B and C start at multiples of 16 bytes)
+    jnz .old
+    cmp dword [rbx+SSA_P],64
     ja .wide
     QNEW k_x_ssm_scanp, 232, 0xC400, 256, 26, 0
     mov r9d,0
@@ -302,13 +304,7 @@ a_ssm_norm:
     shr eax,8
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
-    test dword [rel ops_mode],PM_NEW | PM_FTEST
-    jz .ran
-    QNEW k_x_norm_grp8, 72, 0x400, 32, 0, 0
-    jmp .new
-.ran:
-    QNEW k_x_norm_grp, 64, 0x400, 32, 0, 0
-.new:
+    QNEW k_x_norm_grp, 72, 0x400, 32, 0, 0
     test rax,rax
     jz .r
     mov rcx,rax

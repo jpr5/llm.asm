@@ -127,10 +127,10 @@ def t_scan(rng, name="k_x_ssm_scan", shapes=((6, 32, 16, 2, 3), (8, 32, 16, 1, 1
 
 def t_scanp(rng):
     return t_scan(rng, "k_x_ssm_scanp", ((2, 64, 128, 1, 40), (4, 64, 128, 2, 9), (2, 80, 128, 1, 17), (2, 64, 32, 1, 8), (2, 128, 64, 2, 15),
-                                         (2, 96, 128, 1, 1), (2, 65, 64, 1, 33)))
+                                         (2, 96, 128, 1, 1), (4, 65, 64, 1, 33)))
 
 
-def t_norm(rng, name="k_x_norm_grp"):
+def t_norm(rng):
     k, L, ok, eps = kern(), ref(), True, 1e-5
     for M, G, B, ld in ((192, 2, 3, 448), (256, 1, 2, 640), (7680, 8, 1, 7744)):
         n = M // G
@@ -142,7 +142,7 @@ def t_norm(rng, name="k_x_norm_grp"):
         k.launch("k_x_ssm_mul", ((M + 255) // 256, B, 1), 256, p.bytes(), mem)
         p = (xemu.Params().q(0x160, O).q(0x168, O).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
              .d(0x188, 0).d(0x18c, G))
-        k.launch(name, (B * G, 1, 1), 32, p.bytes(), mem)
+        k.launch("k_x_norm_grp", (B * G, 1, 1), 32, p.bytes(), mem)
         want = []
         for b in range(B):
             v = c(z[b, :M])
@@ -151,13 +151,9 @@ def t_norm(rng, name="k_x_norm_grp"):
                 o = np.zeros(n, F)
                 L.ref_rmsnorm(P(o), P(c(v[g * n:g * n + n])), P(c(w[g * n:g * n + n])), n, F(eps))
                 want.append(o)
-        ok &= xtest.report(name[7:] + " gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
+        ok &= xtest.report("gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
         ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
     return ok
-
-
-def t_norm8(rng):
-    return t_norm(rng, "k_x_norm_grp8")
 
 
 def t_relu2(rng):
@@ -171,7 +167,7 @@ def t_relu2(rng):
     return xtest.report("relu2", mem.get(O, F, B * KK), (m * m).reshape(-1))
 
 
-GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "scanp": t_scanp, "norm": t_norm, "norm8": t_norm8, "relu2": t_relu2}
+GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "scanp": t_scanp, "norm": t_norm, "relu2": t_relu2}
 F64 = ("dt",)                                          # binary64 kernels (xemu alone runs them)
 
 

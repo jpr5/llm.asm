@@ -398,39 +398,10 @@ k_x_ssm_mul:
 
 ; k_x_norm_grp: k_x_norm over the groups of the rows, a warp a (row, group): the
 ; weights of group g after those of the ones before (row r of the grid is group
-; r mod G of token r / G; G a power of two). In place.
-;   grid = (B G), block 32, regs 64; k_x_norm's bank, [0x18c] u32 G
+; r mod G of token r / G; G a power of two). In place, up to sixteen blocks of 32 on their
+; way at once. grid = (B G), block 32, regs 72; k_x_norm's bank, [0x18c] u32 G
 align 256
 k_x_norm_grp:
-    X_ENTRY
-    XNORM_INV 0
-    S_MOV_C0            R23, 0x18c, CTRL_ALU(6)
-    S_IADD3_I           R23, R23, -1, RZ, CTRL_ALU(6)
-    S_LOP3_R            R23, R27, R23, LOP3_AND, CTRL_ALU(6)   ; g
-    S_IMAD_R            R23, R23, R24, RZ, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R6, R23, 4, R6, CTRL_ALU(6)
-    S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(6)
-.y_lp:
-    S_ISETP_U32_I       CMP_EQ, P1, R30, 0, CTRL_YLD(13)
-    S_BRA               .y_done, PRED_P1, CTRL_ALU(5)
-    S_LDG_E             R10, R4, 0, CTRL_WR(0, 1)
-    S_LDG_E             R11, R6, 0, CTRL_WR(0, 2)
-    S_IMAD_WIDE_U32_I   R4, R31, 128, R4, CTRL_WAIT(1, 6)
-    S_IMAD_WIDE_U32_I   R6, R31, 128, R6, CTRL_ALU(6)
-    S_FMUL_R            R10, R10, R22, CTRL_ALU(6)
-    S_FMUL_R            R10, R10, R11, CTRL_ALU(6)
-    S_STG_E             R2, 0, R10, CTRL_RD(2, 2)
-    S_IMAD_WIDE_U32_I   R2, R31, 128, R2, CTRL_WAIT(4, 6)
-    S_IADD3_I           R30, R30, -1, RZ, CTRL_ALU(6)
-    S_BRA               .y_lp, PRED_PT, CTRL_ALU(5)
-.y_done:
-    S_EXIT              PRED_PT, CTRL_ALU(5)
-    S_END_KERNEL
-
-; k_x_norm_grp8 (regs 72): the same bytes, with up to sixteen blocks of 32 on their way at once
-; instead of one
-align 256
-k_x_norm_grp8:
     X_ENTRY
     XNORM_INV 0, 1
     S_MOV_C0            R23, 0x18c, CTRL_ALU(6)

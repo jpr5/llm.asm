@@ -9,7 +9,8 @@
 ;   2 Q4_K, the pack's (nibbles | groups, not read here | headers), 3 the file's
 ;   4 Q6_K, the pack's (ql and qh a super-block | int8 scales | fp16 d)
 ;   5 IQ4_XS, the file's, as the Q8_0 rows that the contract makes of them (k_x_cvf_iq4xs)
-;   6 Q5_0, exact_q5r.inc's (low nibbles | sign bits | fp16), K a multiple of 32
+;   6 Q5_0, exact_q5r.inc's (32 blocks after 32: low nibbles | sign bits | fp16), K a
+;     multiple of 32
 ;
 ; Lane l has 32-block b = l of each chunk of 32: its total T_b (but for Q8_0 and Q5_0: half
 ; of its block and half of its group's other, and lane l ^ 1 the other halves) and
@@ -31,8 +32,8 @@
 ; second matrix's first row, R40 T, R41 S, R42 .. R45 the chains' (R43 F), R46 their
 ; blocks, R47 chunks left, R80 ldb 4, R81 32 chunks, R82 n, R83 rows left to load;
 ; Q4_K: R34 G, R35 a temp, R36 M, R84 xsum, R85 PRMT's selector of the block's byte,
-; R86:R87 xsum's; IQ4_XS: XGR_IQ4; Q6_K: R2 qh in a super-block, R34 4 or 16, R35 ql, R36 d in a row; Q5_0: R36 the
-; scales in a row;
+; R86:R87 xsum's; IQ4_XS: XGR_IQ4; Q6_K: R2 qh in a super-block, R34 4 or 16, R35 ql, R36 d in a row; Q5_0: R10
+; -6 l, R36 the row's blocks + l;
 ; temps R16 .. R23, R28 .. R33; the sets: XGR_REGS. P0 lane 28, P1 a chain t (Q4_K:
 ; the super-block's second four blocks, Q6_K: p), P3 an odd lane
 ; ============================================================================
@@ -85,11 +86,16 @@
     S_LDG_E_U8          _gs, R20, 0, _lc
     %endif
     %elif %1 == 6
-    S_IMAD_I            R20, R6, 4, R10, CTRL_WAIT(16, 1)
-    S_IMAD_I            R28, R6, 2, R36, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R16, R6, 16, R8, CTRL_ALU(1)
+    S_IMAD_I            R16, R6, 22, R10, CTRL_WAIT(16, 1)     ; 22 (b - l) + 16 l
+    S_ISUB_R            R29, R36, R6, CTRL_ALU(1)              ; blocks from this chunk's first
     S_IMAD_WIDE_U32_I   R18, R6, 32, R12, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_R   R22, R6, R80, R14, CTRL_ALU(2)
+    S_IMAD_WIDE_U32_R   R22, R6, R80, R14, CTRL_ALU(3)
+    S_IMAD_I            R20, R3, -12, R16, CTRL_ALU(1)
+    S_IMAD_I            R28, R3, -14, R16, CTRL_ALU(1)
+    S_IMIN_S32_I        R29, R29, 32, CTRL_ALU(1)              ; the chunk's, n
+    S_IMAD_WIDE_U32_R   R16, R16, R4, R8, CTRL_ALU(5)
+    S_IMAD_I            R20, R29, 16, R20, CTRL_ALU(1)         ; .. + 16 n + 4 l
+    S_IMAD_I            R28, R29, 20, R28, CTRL_ALU(5)         ; .. + 20 n + 2 l
     S_IMAD_WIDE_U32_R   R20, R20, R4, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R28, R28, R4, R8, CTRL_ALU(6)
     S_LDG_E_128         _gw, R16, 0, _lc
@@ -669,9 +675,8 @@ align 256
     %if %2 < 2
     S_SHF_R_U32_I       R10, R25, %2, CTRL_ALU(1)              ; the scales: K (K / 2) into a row
     %elif %2 == 6
-    S_SHF_R_U32_I       R10, R25, 1, CTRL_ALU(1)               ; the sign bits: K / 2, the scales: 5 K / 8
-    S_SHF_R_U32_I       R36, R25, 3, CTRL_ALU(6)
-    S_IMAD_I            R36, R36, 5, RZ, CTRL_ALU(1)
+    S_IMAD_I            R10, R3, -6, RZ, CTRL_ALU(1)           ; (XGR_LOAD)
+    S_IADD3_R           R36, R5, R3, RZ, CTRL_ALU(1)
     S_MOV_I             R34, 0x3e000000, CTRL_ALU(1)           ; 1 / 8
     %else
     S_SHF_R_U32_I       R10, R25, (3 + 5 * (%2 / 4)), CTRL_ALU(1)

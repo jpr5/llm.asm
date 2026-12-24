@@ -34,8 +34,12 @@ def q5r_rows(rng, n, Kd):
     u = q.view(np.uint8)
     nib = (u[:, :, :16] & 15) | (u[:, :, 16:] & 15) << 4
     sign = ((u >> 7).reshape(n, -1, 8, 4) << np.arange(8, dtype=np.uint8)[:, None]).sum(2).astype(np.uint8)
-    d = np.concatenate([nib.reshape(n, -1), sign.reshape(n, -1), r[:, Kd:]], 1)
-    return r, np.ascontiguousarray(np.pad(d, ((0, 0), (0, -d.shape[1] % 16))))
+    d, B = [], Kd // 32
+    sc = r[:, Kd:].reshape(n, B, 2)
+    for c in range(0, B, 32):                                   # 32 blocks after 32
+        d += [a[:, c:c + 32].reshape(n, -1) for a in (nib, sign.reshape(n, B, 4), sc)]
+    d = np.concatenate(d, 1)
+    return r, np.ascontiguousarray(np.pad(d, ((0, 0), (0, -d.shape[1] % 64))))
 
 
 class Case:

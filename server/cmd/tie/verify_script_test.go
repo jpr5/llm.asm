@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -42,9 +43,12 @@ func TestVerifyAsTheScript(t *testing.T) {
 		`"chat":{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":32,"text":"Grüße 'x'"}}`, hexSum([]byte("engine")), md5.Sum([]byte("logits")), hexSum([]byte("raw\n")))
 	manifest := fmt.Sprintf(`{"schema":"tie-build/v1","n":1.0,"model":{"sha256":%q},%s}`, hexSum([]byte("weights")), reference)
 	good := write(t, dir, "BUILD.JSON", strings.Replace(manifest, "1.0", "1", 1))
+	var mu sync.Mutex // the server reads and writes these while the test does
 	served, answer, asked := manifest, "", ""
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
 		asked += r.Method + " " + r.URL.Path + " " + r.Header.Get("Authorization") + " " + string(b) + "\n"
 		if r.URL.Path == "/v1/build" {
 			io.WriteString(w, served)
@@ -107,14 +111,19 @@ func TestVerifyAsTheScript(t *testing.T) {
 		{"two things to check", nil, []string{"--attest", s.URL, "--url", s.URL, "--image", "x"}, 2, "give --attest alone: it does not check --url or --image"},
 		{"a receipt and a server", nil, []string{"--receipt", good, "--url", s.URL}, 2, "give --receipt alone: it does not check --url"},
 	} {
+		mu.Lock()
 		if reset(); c.change != nil {
 			c.change()
 		}
 		asked = ""
+		mu.Unlock()
 		code, out := checkBoth(t, append([]string{"verify", "--token", "secret"}, c.args...)...)
 		if code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q\n%s", c.what, code, c.code, c.want, out)
 		}
+		mu.Lock()
+		asked := asked
+		mu.Unlock()
 		if l := strings.SplitAfter(asked, "\n"); asked != "" && len(l) > 4 && (l[0] != l[2] || l[1] != l[3] || !strings.HasPrefix(asked, "GET /v1/build Bearer secret ")) {
 			t.Errorf("%s: asked\n%s", c.what, asked)
 		}
@@ -135,9 +144,11 @@ func TestVerifyAsTheScript(t *testing.T) {
 		}, []string{"--image", "x"}, "/asm-llm in x is no file"},
 		{"an engine that breaks", func() { put("broken", "") }, []string{"--image", "x", "--rerun"}, "the engine refused the model (exit 2):\nbroken\\x1b[2J\n"},
 	} {
+		mu.Lock()
 		if reset(); c.change != nil {
 			c.change()
 		}
+		mu.Unlock()
 		x := exec.Command(os.Args[0], append([]string{"verify"}, c.args...)...)
 		x.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
 		if out, _ := x.CombinedOutput(); x.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), c.want) || strings.Contains(string(out), "\x1b") {

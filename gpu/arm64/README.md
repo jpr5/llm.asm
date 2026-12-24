@@ -4,9 +4,9 @@
 NVIDIA's kernel driver, without CUDA and without a C library.  The first machine
 is a DGX Spark, whose CPU and GPU share one memory.  It reads a GGUF file of the
 Qwen3 or the Qwen3.5 family (without experts) in exact mode, token ids in, token
-ids out.  On December 23, 2026 it ran on
-one Spark, driver 580.196.07: Qwen3-4B's four recorded questions, twice, every
-token and its probability as recorded.  Qwen3.5 has not run on a GPU here.
+ids out.  On December 23 and 24, 2026 it ran on one Spark, driver 580.196.07:
+the four recorded questions of Qwen3-4B and of Qwen3.5-4B, twice, every token and
+its probability as recorded.
 
     sh gpu/arm64/build.sh                   needs as, ld and python3 -> build/arm64/tie-nv
     build/arm64/tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]

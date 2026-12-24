@@ -110,9 +110,6 @@ grids:
         cells: {aws_amd: released, aws_arm: released, gcp_amd: released, gcp_intel: released, azure_amd: released, azure_intel: released}
       - name: No-OS image, CPU
         cells: {aws_amd: none, aws_arm: none, gcp_amd: none, gcp_intel: next, azure_amd: released, azure_intel: progress}
-      - name: System image, NVIDIA GPU
-        cells: {aws_amd: progress, aws_arm: none, gcp_amd: progress, gcp_intel: none, azure_amd: none, azure_intel: none}
-        notes: {gcp_amd: "works, no download yet"}
 
   - id: answer
     title: Proof of One Answer
@@ -124,11 +121,8 @@ grids:
       nvidia: NVIDIA GPU
       v710: AMD Radeon PRO V710
       apple: Apple GPU
-      attested: Attested GPU image
     rows:
       - name: Receipt anyone can replay
-        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: none, attested: progress}
-        notes: {attested: "works, no download yet"}
+        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: none}
       - name: Signed by the attested server
-        cells: {cpu: released, noos: progress, nvidia: progress, v710: none, apple: none, attested: progress}
-        notes: {attested: "works, no download yet"}
+        cells: {cpu: released, noos: progress, nvidia: progress, v710: none, apple: none}

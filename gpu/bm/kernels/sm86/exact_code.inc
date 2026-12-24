@@ -13,6 +13,7 @@ pack_code_start:
 %include "exact_gemm.inc"
 %include "exact_attn.inc"
 %include "exact_attnb.inc"
+%include "exact_attnp.inc"
 %include "exact_cv.inc"
 %include "exact_cv5.inc"
 %include "exact_rope.inc"
@@ -31,6 +32,9 @@ pack_code_start:
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "exact_gemvt.inc"             ; ... and the GEMV on them
 %include "exact_gemvr.inc"             ; ... four rows a warp
+%ifndef SASS_SM120
+%include "exact_q5r.inc"               ; ... and Q5_0 rows for it
+%endif
 %include "heads_fast.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
@@ -43,6 +47,8 @@ pack_code_start:
 %include "gemma_route.inc"
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
+%include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
+%include "exact_dot4.inc"               ; ... and its alpha and beta for a prompt
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %else                                   ; new120_rows.inc
 %include "exact_gemvr.inc"
@@ -50,5 +56,8 @@ pack_code_start:
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"
+%ifdef OPS_DRAFT
+%include "draft_kernels.inc"
+%endif
 align 256
 pack_code_end:

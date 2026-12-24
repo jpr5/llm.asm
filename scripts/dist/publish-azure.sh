@@ -5,7 +5,8 @@
 #
 #   SUBSCRIPTION      the Azure subscription id or name (required)
 #   LOCATION          region of the gallery (default westus2)
-#   TARGET_REGIONS    regions the version is replicated to (default: $LOCATION)
+#   TARGET_REGIONS    regions the version is replicated to (default: $LOCATION; with
+#                     ATTEST=1 westus too, where tie start makes its machines)
 #   RG                resource group (default <project>-images)
 #   GALLERY           gallery name: letters, digits, . and _ (default <project>_images)
 #   VISIBILITY        public (default: community gallery) or private
@@ -49,6 +50,7 @@ dist_names; dist_version
 case $VERSION in *[!0-9.]*) die "VERSION=$VERSION: an Azure image version is MAJOR.MINOR.PATCH, numbers only" ;; esac
 need_var SUBSCRIPTION "the Azure subscription id"
 : "${LOCATION:=westus2}"
+if [ "${ATTEST:-0}" = 1 ] && [ "$LOCATION" != westus ]; then : "${TARGET_REGIONS:=$LOCATION westus}"; fi
 : "${TARGET_REGIONS:=$LOCATION}"
 : "${RG:=$(safe "$PROJECT")-images}"
 : "${GALLERY:=$(safe "$PROJECT" | tr - _)_images}"

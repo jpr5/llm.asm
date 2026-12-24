@@ -54,6 +54,7 @@ Environment variables; most have a flag too.
 | `ATTEST_MACHINE_SECRET_FILE` `ATTEST_OPEN` | 3 10 | only with `TIE_ATTEST=1` | `TestAttestMachineSecret` `TestAttestOpen` |
 | `TIE_ATTEST` `ATTEST_PLATFORM` `ATTEST_PCR` `ATTEST_TPM` `ATTEST_TSM` `ATTEST_EVENT_LOG` | 3 10 | asked for and not there stops the start | `TestAttestNotBuilt` `TestAttestConfig` |
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
+| `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
 | `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
@@ -92,6 +93,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
 | `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot; `TIE_FAST=` is for a test on a card, and anything but `t` means no | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` `gpu/vfio/refuse_test.py: TIE_FAST` |
 | `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
+| `TIE_DRAFT=` | 3 9 | the engine by itself: anything but `1` means no; a file or a card that can't draft starts without, and an answer is the same either way | `make test-gpu-draft-switch` `gpu/vfio/draft_test.py` `make test-gpu-draft` |
 | `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
 | `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |
 

@@ -2,16 +2,18 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast]
 
 The file is one of ask.py's two (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
 launch: the first way and the fastest of the others.  --kernels: the engine as it
-is against the kernels under test, in turn, then a clock on both.  Each run reads two of ask.py's questions twice and must write the
-recorded tokens, with the recorded probabilities.  The first run that does not
-end well, or writes anything else, ends the job.
+is against the kernels under test, in turn, then a clock on both.  --fast: exact mode
+against fast mode in the same way, which is what exactness costs.  Each run reads two of
+ask.py's questions twice and must write the recorded tokens, with the recorded
+probabilities; fast mode may write others, and it is said whether it did.  The first run
+that does not end well, or writes anything else, ends the job.
 
 No root, nothing installed, no setting changed, no network.  It asks nvidia-smi
 ten times a second for the GPU's clocks, power and temperature.  About 5 GiB of
@@ -42,6 +44,7 @@ NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,6
 HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "pages of 2 MiB"),
        (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
 KERNELS = ((3, "the engine as it is"), (11, "the kernels under test"), (3, "the engine as it is, again"), (11, "the kernels under test, again"))
+MODES = ((3, "exact mode"), (19, "fast mode"), (3, "exact mode, again"), (19, "fast mode, again"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
 LATE = []           # launches whose time was not there: the next one's holds both
@@ -90,14 +93,17 @@ def kernels():
         return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if " KO_" in l}
 
 
-def right(questions, lines):
-    """Did the run write what is recorded? -> [(tokens read, us, steps, us)] or None"""
+def right(questions, lines, how=0):
+    """Did the run write what is recorded? -> [(tokens read, us, steps, us)] or None.  Fast mode: is it whole?"""
     text = "\n".join(lines)
     reads = re.findall(r"^prompt \d+: (\d+) tokens in (\d+) us", text, re.M)
     wrote = re.findall(r"^answer \d+: (\d+) steps in (\d+) us, tokens((?: \d+)+)\n# lnp((?: [0-9a-f]+)+)", text, re.M)
     if len(reads) != len(questions) or len(wrote) != len(questions):
         return None
-    for q, (_, _, tokens, lnp) in zip(questions, wrote):
+    other = sum([int(x) for x in w[2].split()] != q["want"] for q, w in zip(questions, wrote))
+    if how == 19:
+        say("  " + ("its answers are exact mode's" if not other else "%d of %d answers differ from exact mode's" % (other, len(wrote))))
+    for q, (_, _, tokens, lnp) in zip(questions, wrote) if how != 19 else ():
         if [int(x) for x in tokens.split()] != q["want"] or ask.sums(lnp, q["n"]) != q["lnp"]:
             return None
     return [(int(a), int(b), int(c), int(d)) for (a, b), (c, d, _, _) in zip(reads, wrote)]
@@ -167,7 +173,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -179,7 +185,7 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
     def go(how, *more):
         lines, t0 = [], time.time()
         status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *more], LIMIT, lines)
-        got = right(questions, lines) if status == 0 else None
+        got = right(questions, lines, how) if status == 0 else None
         if status == 0 and not got:
             say("  OTHER TOKENS or probabilities than the recorded ones")
         return status or (0 if got else 2), got, "\n".join(lines), clocks.between(t0, time.time())
@@ -227,12 +233,18 @@ def runs(engine, path, prompts, profile, questions, clocks, ways):
     return 0
 
 
+def options(ap):
+    one = ap.add_mutually_exclusive_group()
+    one.add_argument("--kernels", action="store_true", help="the engine as it is against the kernels under test")
+    one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
+
+
 JOB = ("TIE on a DGX Spark: where the time goes", "pace",
        "Measures TIE's engine with Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU, run by run and launch by launch.", play,
-       {0: "MEASURED: every run wrote the right tokens", 2: "OTHER TOKENS than the recorded ones", 3: "NOT RUN: too little free memory",
+       {0: "MEASURED: every run in exact mode wrote the right tokens", 2: "OTHER TOKENS than the recorded ones", 3: "NOT RUN: too little free memory",
         4: "NOT MEASURED: the profile is not whole", 6: "NOT RUN: another file"},
        "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)",
-       lambda ap: ap.add_argument("--kernels", action="store_true", help="the engine as it is against the kernels under test"))
+       options)
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

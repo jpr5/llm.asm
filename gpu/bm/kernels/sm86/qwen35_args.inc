@@ -71,6 +71,45 @@ p_k256:                                 ; K % 256 == 0, one matrix
     setz al
 .r: ret
 
+%ifndef SASS_SM120
+p_mv6:                                  ; k_mv_q6kg_4: K % 1024 == 0, whole rows of blocks
+    mov eax,[rdi+OPA_K]
+    test eax,1023
+    jnz .no
+    shr eax,8
+    imul eax,eax,210
+    cmp eax,[rdi+OPA_WSTRIDE]
+    je p_k256
+.no:
+    xor eax,eax
+    ret
+
+p_dot4:                                 ; k_dot_q4kg_4: four tokens or more, up to 256 rows
+    cmp dword [rdi+OPA_ROWS],4
+    jb .no
+    cmp dword [rdi+OPA_ADD],0
+    jne .no
+    cmp dword [rdi+OPA_M1],0
+    jne .no
+    test dword [rdi+OPA_K],255
+    jnz .no
+    cmp dword [rdi+OPA_M],256
+    ja .no
+    test dword [rdi+OPA_M],3
+    jz p_ldy_m
+.no:
+    xor eax,eax
+    ret
+
+; delta_kernel() -> rsi = the chunk's delta rule, given the gates
+delta_kernel:
+    lea rsi,[rel k_delta128_h]
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    lea rsi,[rel q35_k_delta128_prefill]
+.r: ret
+%endif
+
 p_mvg:                                  ; kq_mv_gguf
     xor eax,eax
     cmp dword [rdi+OPA_M1],0
@@ -734,6 +773,19 @@ q_gemv_common:
     ret
 q_gemv_q4k:
     jmp q_gemv_common
+%ifndef SASS_SM120
+q_dot4:                                 ; four rows by four tokens a warp
+    call q_gemv_common
+    mov edx,[rsi+OPA_ROWS]
+    mov [rdi+QA(0x28)],edx
+    add edx,3
+    shr edx,2
+    mov eax,[rsi+OPA_M]
+    add eax,15
+    shr eax,4
+    QGRID eax, edx, 1
+    ret
+%endif
 ; Q5_K / Q6_K: B = 4 or 2 (and 256 rows or more) take the batched kernels,
 ; grid (rows/4, 1)
 q_gemv_q5k:
@@ -1445,7 +1497,11 @@ q_delta_pf:
     mov dword [r13+14*4],1
 .chunk:
     lea rdi,[r13+QSLOT]
+%ifdef SASS_SM120
     lea rsi,[rel q35_k_delta128_prefill]
+%else
+    call delta_kernel
+%endif
     mov edx,128
     mov ecx,0x400
     mov r8d,128

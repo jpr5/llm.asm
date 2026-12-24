@@ -2,38 +2,33 @@
 ; kernels/sm86/mamba_args.inc - argument writers and predicates of
 ; mamba_rows.inc (exact_mamba.inc's kernels)
 ; ============================================================================
-; p_nh(rdi = OPA) -> eax 1: this file may run here: rows under test were asked
-; for; or it is a nemotron_h (Nemotron 3 Nano 4B), in exact mode on a GPU that
-; x_ran names (exact_moe_args.inc). Else 0, and for a file with a Mamba-2 mixer why,
+; p_nh(rdi = OPA) -> eax 1: this file may run here: it has Mamba-2 mixers (x_mamba), and
+; rows under test were asked for; or it is a nemotron_h (Nemotron 3 Nano 4B), in exact mode
+; on a GPU that x_ran names (exact_moe_args.inc). Else 0, and for a file with a mixer why,
 ; in ops_why. Keeps rdi
 extern s_untested, s_fast_off
 p_nh:
+    call x_mamba
+    test eax,eax
+    jz .r
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
-    jnz .y
+    jnz .r
     cmp dword [rel g_arch_buf],'nemo'
-    jne .no
-    cmp dword [rel g_arch_buf+4],'tron'
-    jne .no
+    jne .why
     cmp word [rel g_arch_buf+8],'_h'
-    jne .no
+    jne .why
     cmp byte [rel g_arch_buf+10],0      ; (nemotron_h_moe: no card has run one)
-    jne .no
+    jne .why
     test dword [rel ops_mode],PM_EXACT
     jnz x_moe_ran
-.y: mov eax,1
-    ret
-.no:
-    cmp dword [rel g_arch_buf],'nemo'
-    je .why
-    cmp dword [rel g_arch_buf+4],'iteh' ; granitehybrid
-    jne .n
+.r: ret
 .why:
     lea rax,[rel s_untested]
     mov [rel ops_why],rax
-.n: xor eax,eax
+    xor eax,eax
     ret
 
-; nemotron_rows.inc's: another row's predicate for a file that p_nh takes
+; nemotron_rows.inc's and q5r_rows.inc's: another row's predicate for a file that p_nh takes
 %macro P_NH 2
 %1:
     call p_nh
@@ -42,7 +37,10 @@ p_nh:
     ret
 %endmacro
 P_NH p_nh_k64, p_h_k64
-P_NH p_nh_mm64, p_h_mm64
+P_NH p_nh_gr, p_gr
+P_NH p_nh_gs, p_h_gs
+P_NH p_nh_x_mv, p_x_mv
+P_NH p_nh_x_mm, p_x_mm
 P_NH p_nh_few, p_go_few
 P_NH p_nh_norm_q, p_go_norm_q
 

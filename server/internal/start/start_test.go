@@ -100,6 +100,10 @@ func TestCloudInit(t *testing.T) {
 		if strings.Contains(unit, "chown -R") || strings.Contains(unit, " /run/tie ") {
 			t.Errorf("the runtime directory itself changes hands:\n%s", unit)
 		}
+		// GaveUp only after the last failure: OnFailure would else follow each one
+		if !strings.Contains(unit, "\nRestart=always\nRestartMode=direct\n") || !strings.Contains(unit, "\nOnFailure=tie-gave-up.service\n") {
+			t.Errorf("one failure would count as the last:\n%s", unit)
+		}
 		if len(b) > 16<<10 { // AWS's limit
 			t.Errorf("%d bytes", len(b))
 		}

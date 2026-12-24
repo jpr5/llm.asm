@@ -56,7 +56,7 @@
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
-;                               addto norm_mix;
+;                               addto hc_cat norm_mix;
 ;                               the keys below)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
@@ -65,7 +65,9 @@
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
-; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
+; 0 in a decode step's), EXACT (1 in exact mode, else 0), DRAFT (1 while the
+; buffers are made for a run that drafts tokens, and while its draft block is
+; recorded, else 0), meta(@key) / meta_or(@key, E) and
 ; metaf / metaf_or for f32 values ('@' is "<general.architecture>."; a BOOL
 ; array of at most 64 entries is its bits, entry i as bit i),
 ; count(key) (the entries of an array of the metadata; a key that is not the
@@ -140,6 +142,9 @@
 %define OPG_KK__add     1
 %define OPG_KO__ldy     44
 %define OPG_KK__ldy     1
+; the call's rows, when they are not the graph's (after the weights)
+%define OPG_KO__rows    300
+%define OPG_KK__rows    1
 %define OPG_KO__in      32
 %define OPG_KK__in      7
 %define OPG_KO__in2     36
@@ -303,6 +308,7 @@ OPG_HCKEYS hc_pre
 OPG_HCKEYS hc_act
 OPG_HCKEYS hc_mix
 OPG_HCKEYS hc_add
+OPG_HCKEYS hc_cat
 %define OPG_KO_hc_add_col       60
 %define OPG_KK_hc_add_col       1
 %define OPG_KO_hc_act_ldx       64
@@ -402,7 +408,7 @@ OPG_HCKEYS hc_add
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14, COUNT 15 (+ string); ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
-; ENDS 0x26 (+ string, string); SERVES 0x27 (+ op id);
+; ENDS 0x26 (+ string, string); DRAFT 0x27; SERVES 0x28 (+ op id);
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
 ; (float)(a / (b c)) in binary64, rounded once); METAMAX 0x24 METASUM 0x25 (+ string)
 
@@ -919,6 +925,9 @@ OPG_HCKEYS hc_add
  %elifidn OPG_W, CHUNK
   OPG_EB 14
   OPG_VPUSH 0
+ %elifidn OPG_W, DRAFT
+  OPG_EB 0x27
+  OPG_VPUSH 0
  %elifidn OPG_W, meta
   OPG_XMETA 0
  %elifidn OPG_W, metaf
@@ -993,7 +1002,7 @@ OPG_HCKEYS hc_add
  OPG_VPUSH 0
 %endmacro
 
-%define OPG_ID_norm_mix 37              ; (the ops that serves(op) can ask for)
+%define OPG_ID_norm_mix 39              ; (the ops that serves(op) can ask for)
 %macro OPG_XSERVES 0                    ; serves(op)
  OPG_NEEDP OPG_X + 1, '(', 'expected ('
  OPG_NEEDP OPG_X + 3, ')', 'expected )'
@@ -1003,7 +1012,7 @@ OPG_HCKEYS hc_add
  %else
   %define OPG_SW none
  %endif
- OPG_EB 0x27
+ OPG_EB 0x28
  %ifdef OPG_ID_%[OPG_SW]
   OPG_EI OPG_ID_%[OPG_SW]
  %else
@@ -2183,6 +2192,7 @@ OPG_HCKEYS hc_add
  %unmacro ple_mix 1+
  %unmacro scale 1+
  %unmacro qsa_index 1+
+ %unmacro hc_cat 1+
  %unmacro conv_ssm 1+
  %unmacro ssm_scan 1+
  %unmacro ssm_norm 1+
@@ -2420,7 +2430,7 @@ OPG_HCKEYS hc_add
 %endmacro
 %macro norm_mix 1+
  OPG_STMT %1
- OPG_OP norm_mix, 37
+ OPG_OP norm_mix, 39
 %endmacro
 %macro softcap 1+
  OPG_STMT %1
@@ -2433,6 +2443,10 @@ OPG_HCKEYS hc_add
 %macro add_bias 1+
  OPG_STMT %1
  OPG_OP add_bias, 28
+%endmacro
+%macro hc_cat 1+
+ OPG_STMT %1
+ OPG_OP hc_cat, 38
 %endmacro
 %macro sgate 1+
  OPG_STMT %1

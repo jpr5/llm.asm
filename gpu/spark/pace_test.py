@@ -70,12 +70,19 @@ def main():
     rc, out, log, left = t.job(program, list(machines), pace, [file, "--kernels"], 0)
     print(out)
     names = e.kernel_names()
-    new = [any(names[l["at"]].startswith(("k_x_gr_", "k_x_gs_")) for l in m.list) for m in machines]
+    new = [any(names[l["at"]] == "k_x_attn_p" for l in m.list) for m in machines]
     t.check("--kernels: the engine as it is and with the kernels under test, in turn", rc == 0 and not left and new == [False, True, False, True, False, True] and
             all({k for k, n in m.how.items() if n > 1 << 30} == {(True, True)} for m in machines) and
             re.search(r"k_x_gs_q4k +108 x .* its weights at \d+ GB/s", out) and re.search(r"k_x_gr_q4k +126 x .* its weights at \d+ GB/s", out), (new, out))
     other = list(tokens)
     other[50] = 77
+    machines = [gpu(), gpu(other), gpu(), gpu(), gpu(), gpu()]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--fast"], 0)
+    print(out)
+    new = [any(names[l["at"]] == "k_fused_qk_rope_gqa_f16" for l in m.list) for m in machines]
+    t.check("--fast: exact mode and fast mode in turn, which may write other tokens", rc == 0 and not left and new == [False, True] * 3 and
+            "1 of 4 answers differ" in out and out.count("its answers are exact mode's") == 2 and out.count("next to nothing: 1.00 us") == 2 and
+            "k_gemm_q4_k_hmma_64x128" in out, (new, out))
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
     t.check("a wrong token ends it", rc == 1 and "OTHER TOKENS than" in out and len(left) == 1, out)
     rc, out, log, left = t.job(program, [gpu(), gpu(runs=4000), gpu()], pace, [file], 0)
@@ -86,7 +93,10 @@ def main():
     os.remove(file)
     rc, out, machines = ask_test.second(d, program, image, pace, ["--kernels"], pace.NAMES, 6)
     new = [any(names[l["at"]].startswith(("k_x_gr_", "k_x_gs_")) for l in m.list) for m in machines]
-    t.check("Qwen3.5-4B: the same", rc == 0 and new == [False, True] * 3 and "k_x_gate35" in out and "MEASURED: every run" in out, (new, out))
+    t.check("Qwen3.5-4B: the same", rc == 0 and new == [True] * 6 and "k_x_gate35" in out and "MEASURED: every run" in out, (new, out))
+    rc, out, machines = ask_test.second(d, program, image, pace, ["--fast"], pace.NAMES, 6)
+    new = [any(names[l["at"]] == "q35_k_delta128_fast" for l in m.list) for m in machines]
+    t.check("Qwen3.5-4B, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out, (new, out))
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

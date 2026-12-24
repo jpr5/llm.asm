@@ -41,8 +41,9 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
-        .globl  g_new
+        .globl  g_new, g_round
 g_new:          .skip   8                       // 1: with the kernels under test
+g_round:        .skip   8                       // 1: fast mode
 
         .section .rodata
         .balign 16
@@ -100,6 +101,8 @@ _start:
 23:     stg     w0, g_mem_how
         ubfx    x9, x0, #3, #1                  // HOW_NEW
         stg     x9, g_new
+        ubfx    x9, x0, #4, #1                  // HOW_ROUND
+        stg     x9, g_round
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -111,7 +114,12 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
-21:     bl      proven
+21:     ldg     x9, g_round
+        cbz     x9, 24f
+        puts    "mode: fast, under test: its answers may differ from exact mode's\n"
+        b       25f
+24:     bl      proven
+25:
 
         ldr     x9, [sp]
         cmp     x9, #6

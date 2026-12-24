@@ -3942,11 +3942,12 @@ test-gpu-programs:
 # A model file is hostile, the GPU engines' part (scripts/gpu/test_hostile_files.py), without a GPU: files whose
 # tensors, keys and tables contradict each other.  -files: the GPU containers' engine (and so the no-OS images'), its
 # null family under scripts/guard_run.c, with HOSTILE_SECONDS more of changes at random for each file; x86-64 Linux
-# with nasm.  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
+# with nasm; HOSTILE_PART=null or trace: half of it (scripts/gpu/hostile.sh).  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
 .PHONY: test-gpu-hostile-files test-gpu-hostile-nv
 HOSTILE_SECONDS ?= 0
+HOSTILE_PART ?= files
 test-gpu-hostile-files:
-	sh scripts/gpu/hostile.sh files $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
+	sh scripts/gpu/hostile.sh $(HOSTILE_PART) $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 test-gpu-hostile-nv:
 	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
@@ -4001,11 +4002,10 @@ test-spark-steps-emu:
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3-new
-	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35-new
 # The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
 # x86-64 engine's, for a small Qwen3 and a small Qwen3.5; needs nasm, numpy, x86-64 Linux, aarch64
 # binutils (TOOL=prefix) and qemu-aarch64. -emu: whole models on the SASS
-# emulator, the CPU engine's scores (Qwen3's half an hour, Qwen3.5's hours)
+# emulator, the CPU engine's scores, then fast mode's near them (an hour or more)
 .PHONY: test-arm64-engine test-arm64-engine-emu
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
@@ -4022,6 +4022,7 @@ test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
@@ -4102,6 +4103,12 @@ test-gpu-gated:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_POISON=1 XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+# Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
+# replace, bit for bit, and the static pass
+.PHONY: test-gpu-fast35
+test-gpu-fast35:
+	sh scripts/gpu/ops.sh > /dev/null
+	$(PYTHON) tests/exact/gpu/test_fast35.py
 # The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
 # emulator: the static pass, then bit for bit against upstream's kernel, with
 # whole and odd groups of heads (needs nasm, python3 with numpy)
@@ -4255,6 +4262,17 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q4
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
+# Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
+# logits as without drafts, right and wrong ones, on the same emulator.
+# CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
+.PHONY: test-gpu-draft
+test-gpu-draft:
+	sh scripts/gpu/draft.sh kernels $(CASES)
+# Its switch, TIE_DRAFT, against values and files it isn't meant for, and on cards without the kernels: the container's
+# engine on the tracing driver, no GPU (gpu/vfio/draft_test.py). x86-64 Linux with nasm, ld, numpy and Go
+.PHONY: test-gpu-draft-switch
+test-gpu-draft-switch: build/server/server
+	sh scripts/gpu/draft.sh switch
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,

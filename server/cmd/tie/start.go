@@ -446,7 +446,7 @@ func cmdStart(args []string) (bool, error) {
 	}
 	say("Deleting what was created.  If this is cut off: tie stop %s", s.Name)
 	if e := remove(c, s); e != nil {
-		return false, errors.Join(err, e)
+		return false, e // err was said above
 	}
 	say("Nothing of it is left on %s.", c.Title())
 	if err != nil {
@@ -530,22 +530,13 @@ func pause(ctx context.Context) {
 // is not known yet: nothing is sent and nothing is believed. Now and then it looks
 // at the console, where a server that can't start says so.
 func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		// nor does it send this computer anywhere, to a server on it for example
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	end := time.Now().Add(upWithin)
 	last := "no answer"
 	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
-		req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+s.UpPath(), nil)
-		if err != nil {
-			return err
-		}
-		if resp, err := cl.Do(req); err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
-			}
-			last = resp.Status
+		if status := answers(ctx, s); status == upStatus {
+			return nil
+		} else if status != "" {
+			last = status
 		}
 		if ctx.Err() != nil {
 			return errors.New("interrupted")
@@ -559,6 +550,55 @@ func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 		pause(ctx)
 	}
 	return fmt.Errorf("the server did not come up within %s (last: %s)", upWithin, last)
+}
+
+const upStatus = "200 OK"
+
+// answers asks for UpPath once: the status, or nothing.
+func answers(ctx context.Context, s *start.Server) string {
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		// nor does it send this computer anywhere, to a server on it for example
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+s.UpPath(), nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return ""
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return upStatus
+	}
+	return resp.Status
+}
+
+// find asks the cloud for the address of a server that doesn't answer: a machine that was
+// off and on again has another one on AWS and Google Cloud. Whoever has the new address,
+// the check that follows shows whether it is the machine.
+func find(ctx context.Context, c start.Cloud, s *start.Server) error {
+	say("No answer from %s.  Asking %s where it is.", s.Address, c.Title())
+	if err := c.SignedIn(ctx, runner, s); err != nil {
+		if ctx.Err() == nil { // the server may only be starting, and then it has its address
+			say("%s\nWaiting for the server, up to %.0f minutes.", printable(err.Error()), upWithin.Minutes())
+			return nil
+		}
+		return err
+	}
+	a, err := c.Address(ctx, runner, s)
+	if err != nil {
+		return fmt.Errorf("%s doesn't answer at %s, and on %s: %w.  It may be turned off, or gone: tie list", s.Name, s.Address, c.Title(), err)
+	}
+	if a != s.Address {
+		say("It has another address now, %s.", a)
+		s.Address = a
+		if err := save(s); err != nil {
+			return err
+		}
+	}
+	say("Waiting for the server, up to %.0f minutes.", upWithin.Minutes())
+	return nil
 }
 
 // check does what tie verify --attest and --receipt do, and asks a question in
@@ -778,13 +818,21 @@ func remove(c start.Cloud, s *start.Server) error {
 		pause(ctx)
 	}
 	if still != nil {
-		return errors.Join(err, fmt.Errorf("could not see what is left of %s on %s, in %s: %v.  It may still cost money.  Try again: tie stop %s", s.Name, c.Title(), who(s), still, s.Name))
+		return and(err, fmt.Errorf("could not see what is left of %s on %s, in %s: %v.  It may still cost money.  Try again: tie stop %s", s.Name, c.Title(), who(s), still, s.Name))
 	}
 	var l []string
 	for _, i := range left {
 		l = append(l, i.String())
 	}
-	return errors.Join(err, fmt.Errorf("STILL THERE on %s, in %s, and it may cost money: %s.  Try again: tie stop %s", c.Title(), who(s), strings.Join(l, ", "), s.Name))
+	return and(err, fmt.Errorf("STILL THERE on %s, in %s, and it may cost money: %s.  Try again: tie stop %s", c.Title(), who(s), strings.Join(l, ", "), s.Name))
+}
+
+// and is both errors on one line: a line break in an error is shown as an escape.
+func and(a, b error) error {
+	if a == nil {
+		return b
+	}
+	return fmt.Errorf("%w.  %w", a, b)
 }
 
 func cmdStop(args []string) (bool, error) {
@@ -1028,6 +1076,10 @@ func verifyNamed(name string, args []string) (bool, error) {
 			return false, err
 		}
 		if err := save(s); err != nil {
+			return false, err
+		}
+	} else if answers(ctx, s) == "" {
+		if err := find(ctx, c, s); err != nil {
 			return false, err
 		}
 	}

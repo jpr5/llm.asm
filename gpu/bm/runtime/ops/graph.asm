@@ -22,7 +22,7 @@ default rel
 
 %include "ops.inc"
 
-%define MAX_ACTS        96
+%define MAX_ACTS        192
 %define CBUF_BYTES      768
 
 ; act record
@@ -45,7 +45,10 @@ section .text
 ; ops_init(rsi = staging VA) -> rax 0 | -1
 ops_init:
     mov dword [rel g_nacts],0
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],0      ; (prog.asm rows_max)
+    jne .rows
     mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+.rows:
     jmp enc_init
 
 ops_upload_code:
@@ -1344,6 +1347,8 @@ out_slots:
     db 1 << 2           ; SSM_NORM
     db 1 << 2           ; RELU2
     db 1 << 2           ; ADDTO
+    db 1 << 2           ; COPY
+    db 1 << 2           ; HC_CAT
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; NORM_MIX: out, the stream A3 (read too), A4, A5
     times OP_COUNT - ($ - out_slots) db 0
 

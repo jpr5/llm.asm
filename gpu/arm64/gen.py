@@ -8,8 +8,10 @@ the engine needs as, ld and python3, no NASM.  They are checked in:
                  with the runner's) and the slots each op writes (graph.asm)
   rows120.s      the pack's exact-mode rows for sm_120 as the x86-64 build has
                  them (gpu/bm/kernels/sm86/ops_pack.asm, -DSASS_SM120), with
-                 the argument writers of pack.s, and where each kernel starts
-  pack120.xz     that build's exact kernels, and the graph programs
+                 the argument writers of pack.s, and where each kernel starts;
+                 and its fast-mode rows for the files that fast.s knows
+  pack120.xz     that build's exact kernels, the fast ones that those rows
+                 take from upstream's, and the graph programs
 
     python3 gpu/arm64/gen.py            writes them (needs nasm)
     python3 gpu/arm64/gen.py --check    says whether they are what the sources give
@@ -19,6 +21,7 @@ import hashlib
 import lzma
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -37,8 +40,23 @@ EXPERTS = {"a_xgm", "q_xgm6", "a_xwv", "a_xmr", "x_mg", "x_mg_grp", "a_x35_ip", 
 QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
 PROGRAMS = ["qwen3", "qwen35"]
 CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
-PM_EXACT, PM_XTEST, ROW = 2, 4, 96
-UNDER_TEST = ("k_x_gr_", "k_x_gs_")       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
+PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
+# fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
+# one is left out: a file that needs it is refused
+FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q6_k k_rmsnorm k_rmsnorm_q8_1 k_quant_q8_1_vec
+                    k_matvec_q4_k_q8_1_4w k_matvec_q6_k_q8_1_4w k_fused_qk_rope_gqa_f16 k_swiglu_vec k_rmsnorm_batch_outf16
+                    k_gemm_q4_k_hmma_sm86 k_gemm_q6_k_hmma_sm86 k_gemm_q4_k_hmma_64x128 k_gemm_q6_k_hmma_64x128
+                    k_qk_norm_rope_kv_batch_f16 k_causal_gqa_batch_f16_outf16 k_causal_gqa_hmma_batch_f16_outf16
+                    k_swiglu_batch_outf16 k_copy_last_x""".split(),
+        "qwen35": """k_q8_planar k_quant_q8_1_vec k_embed_q4k k_embed_q5k k_embed_q6k k_rmsnorm_256 k_norm_quant256 k_gemv_q8_planar
+                     k_matvec_q6_k_q8_1 k_gemm_q4k_hmma_sm86 k_gemm_q5k_hmma_sm86 k_gemm_q6k_hmma_sm86 k_gemv_q4k_1w k_gemv_q5k_1w
+                     k_gemv_q5k_b4 k_gemv_q5k_b2 k_gemv_q6k_1w k_gemv_q6k_b4 k_gemv_q6k_b2 k_swiglu_batch_f32 k_conv4_l2_fused
+                     k_delta_gates_precompute k_delta128_prefill k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
+                     k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
+                     k_attn_gate_256_half""".split()}
+NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
+FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
+UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
 
 
 def ops_inc():
@@ -103,6 +121,27 @@ class Obj:
         return out
 
 
+def fast_kernels():
+    """name (qwen35's with q35_) -> bytes: upstream's kernels as scripts/gpu/ops_sm120.sh builds them"""
+    out = {}
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copytree(os.path.join(ROOT, "00-engine", "kernels", "sm86"), os.path.join(d, "00-engine", "kernels", "sm86"))
+        shutil.copytree(os.path.join(ROOT, "gpu", "upstream", "shared"), os.path.join(d, "shared"))
+        for part, folder, name, pre in (("dense", "dense", "kernels_sm86.o", ""), ("qwen35", "qwen35-moe", "kernels.o", "q35_")):
+            at = os.path.join(d, "00-engine", "kernels", "sm86", folder)
+            if pre:
+                subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kv_group.py"), at], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["make", "-s", "-C", at, "NASM=" + NASM, "SASS_DEFINES=-DSASS_SM120", "build/" + name], check=True, stdout=subprocess.DEVNULL)
+            x = Obj(os.path.join(at, "build", name))
+            if any(s.startswith(".rela") for s in x.name):
+                raise SystemExit("gen.py: upstream's kernels have relocations")
+            for n in FAST[part]:
+                sec, v = x.index(n)
+                end = min([a for s, a in x.at if s == sec and a > v] + [x.sec[sec][5]])
+                out[pre + n] = x.data(sec)[v:end]
+    return out
+
+
 def pack():
     """-> rows120.s, the kernels' image"""
     with tempfile.TemporaryDirectory() as d:
@@ -116,6 +155,11 @@ def pack():
     if any(s.startswith(".rela.rodata") for s in x.name):
         raise SystemExit("gen.py: the kernels have relocations")
     kernels = {n: v - a for (s, v), names in x.at.items() if s == sec and a <= v < b for n in names if n.startswith("k_")}
+    fast = fast_kernels()
+    for n, b in fast.items():               # after exact mode's, which stay where they are
+        image += bytes(-len(image) % 256)
+        kernels[n] = len(image)
+        image += b
     dsec, t = x.index("pack_table")
     end = x.index("pack_table_end")[1]
     table, rel = x.data(dsec), x.relocs(".data")
@@ -124,7 +168,14 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if not mode & PM_EXACT and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
+        if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
+            pred = pred[:-2]
+        exact, mine = mode & PM_EXACT, kernel in fast or kernel in FAST_ALSO
+        if exact and mode & PM_FAST and not kernel in FAST_ALSO and fam in FAMILIES:
+            pass                            # a row of both modes
+        elif mode & PM_FAST and not exact and mine and fam in FAMILIES and not (args or "").startswith(NOT_FAST):
+            pass
+        elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:
             raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)

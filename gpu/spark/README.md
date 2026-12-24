@@ -3,9 +3,9 @@
 A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
-CUDA.  Steps 1 to 5 ran on one Spark on December 23 and 24, 2026 (driver
-580.196.07): every number and every token right (steps 4 and 5 with Qwen3-4B;
-Qwen3.5-4B has not run there).  Step 6 has not run on one yet.
+CUDA.  All six steps ran on one Spark on December 23 and 24, 2026 (driver
+580.196.07): every number and every token right.  Step 4 ran with Qwen3-4B and
+with Qwen3.5-4B, steps 5 and 6 with Qwen3-4B only.
 
 Each step is a program for the owner of a Spark: no root, nothing installed,
 no setting changed, a summary without private data, the log in
@@ -16,9 +16,15 @@ no setting changed, a summary without private data, the log in
 | 1 | `python3 gpu/spark/look.py` | says what the machine has; only reads |
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
-| 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers |
-| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test |
-| 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
+| 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers.  With `--fast`: how far fast mode's scores are from exact mode's |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode |
+| 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
+
+When step 6 ran on December 24, it had only TIE's exact mode to set beside llama.cpp
+and vLLM.  Those two may round as they like and exact mode may not, so that was no fair
+comparison.  A fair one sets TIE's fast mode beside them, and exact mode beside TIE's
+own fast mode, which says what exactness costs.  Step 6 does it so now.  No Spark has
+run fast mode yet, so there are no such numbers.
 
 | File | |
 |---|---|
@@ -48,8 +54,8 @@ start for the small model, and the repository's SASS emulator computes the
 bytes, with the prompt's scores compared with the CPU engine's.
 
 A tape holds the kernels' bytes.  When a kernel changes, `make test-spark-steps`
-stops and names it; `python3 gpu/spark/tape.py qwen3` (or `qwen35`, `qwen3-new`,
-`qwen35-new`: with the kernels under test) makes the
+stops and names it; `python3 gpu/spark/tape.py qwen3` (or `qwen35`, or
+`qwen3-new`: with the kernels under test) makes the
 tape again (x86-64 Linux with NASM, half an hour or more).  The new bytes are
 proven on a Spark when step 3 has run there once more:
 `python3 gpu/arm64/gen.py --check` says which are not.
@@ -61,7 +67,7 @@ at one address for both.  The driver gives it in pages of 64 KiB at most, and
 keeps it out of the GPU's L2 cache, unless it is asked.  `g_mem_how` asks for
 pages of 2 MiB (`HOW_HUGE`) and for memory in that cache (`HOW_L2`).  The engine
 asks for both: step 5 showed that reading a prompt is several times as fast then.
-Step 3 plays its tapes both ways (on a Spark, only without the cache so far).
+Step 3 plays its tapes both ways, and on a Spark both gave the right bytes.
 
 What could go wrong with a cache is that one side reads old bytes.
 

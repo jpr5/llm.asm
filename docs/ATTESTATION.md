@@ -1389,6 +1389,13 @@ them with the quote:
   start, `/v1/attestation` 404. It is 2.1 MB smaller (linux/amd64 7.8 MB
   against 9.9 MB stripped). The attest build has no verifier code
   (`go-sev-guest/verify`, `internal/attest/verify`).
+- `tie start aws` on AWS, m6a.large (`AmdSevSnp=enabled`), us-east-2, December 24, 2026: the container of
+  Qwen3-0.6B from v0.8.6 with the server of 4a3d2197, which the VM built itself, as no image with attestation is
+  published.  The machine check, a question and its signed answer passed, again after a reboot, and again after
+  the VM was off and on with a new address.  The launch measurement was the c6a.large's of December 8.  Refused:
+  another machine's secret, another server program, another launch measurement, Azure's platform, an instance's id
+  (AMD's report names none), and a saved answer with one word changed.  `tie stop` left nothing, also after Ctrl-C
+  while the machine was being created and while it started.
 - Signed receipts on AWS, c6a.large (AMD EPYC Milan, `AmdSevSnp=enabled`),
   us-east-2, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the image built
   on the VM as above, in exact mode over https, checked from a Mac through
@@ -1529,7 +1536,7 @@ them with the quote:
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
-  two pinned checks; AWS eu-west-1, m6a/r6a and larger sizes
+  two pinned checks; AWS eu-west-1, r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie verify` without `--insecure-tls`); a load balancer

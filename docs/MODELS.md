@@ -10,10 +10,10 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
 | Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
-| Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the L4 only |
+| Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
-| Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the L4 only ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
+| Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the A10G, L4 and L40S ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
 | Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B and 31B: container with `scripts/tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S.  The 12B doesn't start yet ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
 | Muse Glimmer 1.5 30B | ARM64, x86-64 | on the A10G, L4 and L40S, Meta's Q4_K file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#muse-glimmer)) |
 | gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
@@ -265,7 +265,7 @@ The official file, Unsloth's UD-Q4_K_M with its table, on 8-vCPU, 64 GB machines
 
 wikitext-2, 4 chunks of 512 (1,020 scored tokens): perplexity 5.391 on both machines against llama.cpp's 5.383 (Graviton4) and 5.365 (Sapphire Rapids); the same top token as llama.cpp at 94.2% of positions, mean KL 0.024. Past 2,050 tokens a prompt is read one token at a time: 3,186 tokens in exact mode took 63 s on Graviton4 and 119 s on Sapphire Rapids (8 threads). Exact mode, the float reference and the greedy answers: [QWEN4.md](QWEN4.md#checked).
 
-Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS with a context of 2,048 tokens, in fast mode and on the L4 in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
+Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS with a context of 2,048 tokens, in fast mode and on the A10G, the L4 and the L40S in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 

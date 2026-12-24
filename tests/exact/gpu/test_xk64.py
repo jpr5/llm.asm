@@ -14,7 +14,7 @@ from test_xmoe import quant_rows, lists
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n'
        '%include "exact_cv5.inc"\n%include "exact_rope.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n'
-       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "heads_fast.inc"\n')
+       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "heads_fast.inc"\n')
 REF_Q8_0 = 0
 
 
@@ -23,6 +23,19 @@ def q8_rows(rng, n, Kd):
     r = np.concatenate([rng.integers(-128, 128, (n, Kd)).astype(np.int8).view(np.uint8),
                         (rng.random((n, Kd // 32)) * 0.01).astype(np.float16).view(np.uint8).reshape(n, -1)], 1)
     return np.ascontiguousarray(r), np.ascontiguousarray(np.pad(r, ((0, 0), (0, -r.shape[1] % 16))))
+
+
+def q5r_rows(rng, n, Kd):
+    """n random rows of Q5_0's codes, -16 .. 15: as Q8_0 rows, and in five bits (exact_q5r.inc)"""
+    r, _ = q8_rows(rng, n, Kd)
+    q = (r[:, :Kd].view(np.int8) >> 3).reshape(n, -1, 32)
+    q[0, 0] = -16
+    r = np.ascontiguousarray(np.concatenate([q.view(np.uint8).reshape(n, Kd), r[:, Kd:]], 1))
+    u = q.view(np.uint8)
+    nib = (u[:, :, :16] & 15) | (u[:, :, 16:] & 15) << 4
+    sign = ((u >> 7).reshape(n, -1, 8, 4) << np.arange(8, dtype=np.uint8)[:, None]).sum(2).astype(np.uint8)
+    d = np.concatenate([nib.reshape(n, -1), sign.reshape(n, -1), r[:, Kd:]], 1)
+    return r, np.ascontiguousarray(np.pad(d, ((0, 0), (0, -d.shape[1] % 16))))
 
 
 class Case:
@@ -118,6 +131,16 @@ def t_gemv(K, L, rng):
         ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gv_q80", "eight lanes, q80", add)
         for kn in ("k_x_gr_q80", "k_x_gr_q80s"):
             ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), kn, "rows in turn, " + kn[7:], add)
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q5r_rows), "k_x_gr_q50", "rows in turn, q50", add)
+    ok &= run_gemv(K, Case(L, rng, 5, 2016, 1, rows=q5r_rows), "k_x_gr_q50", "rows in turn, q50", 0)
+    for M, Kd in ((3, 3136), (2, 8224)):
+        q80, q5r = q5r_rows(rng, M, Kd)
+        src = np.ascontiguousarray(np.pad(q80, ((0, 0), (0, -q80.shape[1] % 16))))
+        mem = xemu.Memory()
+        W = mem.zeros(q5r.size, 0)
+        K.launch("k_x_cv_q5r", ((Kd // 32 + 255) // 256, M, 1), 256, xemu.Params().q(0x160, W).q(0x168, mem.put(src)).d(0x170, Kd)
+                 .d(0x174, src.shape[1]).d(0x178, q5r.shape[1]).bytes(), mem)
+        ok &= xtest.report("Q5_0 rows M=%d K=%d" % (M, Kd), mem.get(W, np.uint8, q5r.size), q5r.ravel())
     return ok
 
 

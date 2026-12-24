@@ -421,7 +421,7 @@ x_ml_glu:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
 .q4:
-    test dword [rel ops_mode],PM_NEW | PM_FTEST ; (else the one that a card has run)
+    call x_newe                         ; (else the older one)
     jz .q4o
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
@@ -487,9 +487,14 @@ p_ml_few:
     test eax,eax
     jz .r
     xor eax,eax
-    mov ecx,[rdi+OPA_WT]                ; (one kernel for up and down)
+    mov ecx,[rdi+OPA_WT]                ; (down's kernel: .gv)
     cmp ecx,[rdi+OPA_WT2]
+    je .rows
+    cmp ecx,WT_Q4_K
     jne .r
+    cmp dword [rdi+OPA_WT2],WT_Q8_0
+    jne .r
+.rows:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
 .r: ret

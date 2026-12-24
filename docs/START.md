@@ -54,13 +54,13 @@ These are list prices of December 2026, with the disk and the address.  On Azure
 ## Without an operating system
 
 ```bash
-tie start azure --no-os --model qwen3-4b            # or google
-tie start aws --gpu g6.xlarge --model qwen3-4b      # with an NVIDIA GPU
+tie start azure --no-os --plain-http --model qwen3-4b            # or google
+tie start aws --gpu g6.xlarge --plain-http --model qwen3-4b      # with an NVIDIA GPU
 ```
 
 These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can log in, because there is nothing to log in to.  Instead of a signature, each answer gets [evidence from the hardware](RECEIPTS.md#receipts-of-the-no-os-image).
 
-- **They have no TLS.**  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
+- **They have no TLS yet,** so `start` goes on only with `--plain-http`.  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
 
@@ -80,6 +80,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
+| `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
 

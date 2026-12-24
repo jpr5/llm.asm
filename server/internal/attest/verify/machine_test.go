@@ -28,12 +28,7 @@ func TestMachineID(t *testing.T) {
 		}
 		return s[:36]
 	}
-	ev, _ := load(t, "nitrotpm-bm")
-	_, doc, err := attest.ParseNitroDocument(ev.Platform.Document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, id := range map[string]string{"azure-snp-receipt": azure("azure-snp-receipt"), "azure-bm": azure("azure-bm"), "azure-tdx": azure("azure-tdx"), "azure-tdx-bm": azure("azure-tdx-bm"), "nitrotpm-bm": doc.ModuleID} {
+	for name, id := range map[string]string{"azure-snp-receipt": azure("azure-snp-receipt"), "azure-bm": azure("azure-bm"), "azure-tdx": azure("azure-tdx"), "azure-tdx-bm": azure("azure-tdx-bm"), "nitrotpm-bm": "i-07579dbd3e17a3914"} {
 		ev, nonce := load(t, name)
 		ev.Events[0].Path = "the evidence is from the machine i-0" // the server's word
 		for want, status := range map[string]string{id: "ok", strings.ToLower(id): "ok", "i-0": "FAIL", id[:len(id)-1]: "FAIL"} {

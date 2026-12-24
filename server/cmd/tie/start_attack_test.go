@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +48,7 @@ func (w *world) gpu() []string {
 	}
 	e, _ := json.Marshal(map[string]string{"image_digest_sha384": strings.Repeat("5a", 48), "config": string(b), "manifest": "{}"})
 	w.write("tpm", "v2.0")
-	return []string{"aws", "--gpu", "g6.xlarge", "--image", "tie-x", "--expect", w.write("x.expect.json", string(e)), "--allow", "203.0.113.5"}
+	return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--image", "tie-x", "--expect", w.write("x.expect.json", string(e)), "--allow", "203.0.113.5"}
 }
 
 // In another account there is nothing of that name. The machine still runs in its own.
@@ -84,7 +85,7 @@ func TestStopKeepsOtherDisks(t *testing.T) {
 func TestGPUMachineIsFound(t *testing.T) {
 	w := newWorld(t, up)
 	w.started("tie-h", w.gpu()...)
-	if ok, out, errs := w.run(cmdList, ""); !ok || !strings.Contains(out, "tie-h") || !strings.Contains(errs, "AWS in us-west-2") {
+	if ok, out, errs := w.run(cmdList, ""); !ok || !strings.Contains(out, "tie-h") || !strings.Contains(errs, "AWS in us-west-2") || !strings.Contains(out, "\ntie-h: NOT ENCRYPTED: the token and the chats can be read on the way") {
 		t.Errorf("list: %v\n%s%s", ok, out, errs)
 	}
 	os.RemoveAll(filepath.Join(w.home, "tie-h"))
@@ -103,6 +104,20 @@ func TestGPUMachineIsFound(t *testing.T) {
 	}
 	if ok, _, errs := w.run(cmdStop, "", "tie-h", "--cloud", "aws", "--region", "--x"); ok || !strings.Contains(errs, "no region or zone") {
 		t.Errorf("a region that is an option: %v %s", ok, errs)
+	}
+}
+
+// Without TLS the token and the chat are open, and nothing is created before that was accepted.
+func TestPlainHTTPIsAskedFor(t *testing.T) {
+	w := newWorld(t, up)
+	args := slices.DeleteFunc(w.gpu(), func(s string) bool { return s == "--plain-http" })
+	for _, more := range [][]string{{"--dry-run"}, {"--yes", "--account", "111122223333"}} {
+		if ok, _, errs := w.run(cmdStart, "", append(args, more...)...); ok || !strings.Contains(errs, "can be read on the way to the server") || !strings.Contains(errs, "add --plain-http") || w.log() != "" {
+			t.Errorf("%v\n%s", ok, errs)
+		}
+	}
+	if ok, _, errs := w.run(cmdStart, "", w.own("azure", "--plain-http", "--dry-run")...); ok || !strings.Contains(errs, "this server has HTTPS") {
+		t.Errorf("%v\n%s", ok, errs)
 	}
 }
 

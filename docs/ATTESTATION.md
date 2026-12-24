@@ -289,7 +289,7 @@ Every other check then passes. Two options tell the machines apart:
 |---|---|---|
 | `azure-sev-snp`, `azure-tdx` | `az vm show --query vmId` | `vmUniqueId` in the runtime data, which REPORT_DATA covers |
 | `tdx` (Google Cloud) | PROJECTNUMBER/ZONE/INSTANCEID, from `gcloud projects describe` and `gcloud compute instances describe` | [MR_OWNER](#what-the-check-covers), signed by Intel |
-| `nitrotpm` | the instance's id | the document's `module_id`, signed by AWS |
+| `nitrotpm` | the instance's id | the document's `module_id` up to `-tpm`, signed by AWS |
 
 - **`--machine-secret FILE`**, for the container with TLS, on every platform. AMD's report on AWS and Google Cloud (`sev-snp`) names no
   machine, so there it is the only way. Whoever starts the machine makes 32 random bytes, gives them to it with the token

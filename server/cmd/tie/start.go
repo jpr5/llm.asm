@@ -35,6 +35,9 @@ import (
 	"llm-asm/server/internal/start"
 )
 
+// notEncrypted is said wherever a server without TLS is shown.
+const notEncrypted = "NOT ENCRYPTED: the token and the chats can be read on the way to this server"
+
 const question = "In one sentence: what is a confidential virtual machine?"
 
 // Changed by tests.
@@ -242,6 +245,7 @@ func cmdStart(args []string) (bool, error) {
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
 	dry := fs.Bool("dry-run", false, "show the commands, ready to paste, and change nothing in the cloud")
+	plain := fs.Bool("plain-http", false, "with --no-os or --gpu: go on although the connection is not encrypted")
 	keep := fs.Bool("keep", false, "leave the machine running when a check fails, to look into it")
 	if err := parse(fs, args); err != nil {
 		return false, err
@@ -263,6 +267,13 @@ func cmdStart(args []string) (bool, error) {
 		s.Kind = start.NoOS
 	case *gpu != "":
 		s.Kind, s.Size = start.GPU, *gpu
+	}
+	switch {
+	case s.Kind != start.Container && !*plain:
+		return false, errors.New("an image without an operating system has no HTTPS yet, so the token and every chat can be read on the way to the server, and whoever reads the token can use the server.  " +
+			"To go on anyway, add --plain-http.  Without --no-os and --gpu the server has HTTPS")
+	case s.Kind == start.Container && *plain:
+		return false, errors.New("--plain-http goes with --no-os or --gpu: this server has HTTPS")
 	}
 	proof, file := manifest, "BUILD.JSON"
 	if s.Kind != start.Container {
@@ -359,7 +370,8 @@ func cmdStart(args []string) (bool, error) {
 	if s.Kind == start.Container {
 		say("  open     port %d (https), only to %s.  No ssh, no login", s.Port(), s.Allow)
 	} else {
-		say("  open     port %d, only to %s.  No login.  NOT ENCRYPTED: others on the way can read the chat", s.Port(), s.Allow)
+		say("  open     port %d, only to %s.  No login", s.Port(), s.Allow)
+		say("           %s", notEncrypted)
 	}
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
@@ -695,6 +707,9 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
 		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."
 	}
+	if s.Kind != start.Container {
+		fmt.Printf("\n%s.\n", notEncrypted)
+	}
 	fmt.Printf(`
 %s
 What the proof leaves open: %s
@@ -935,6 +950,7 @@ func cmdList(args []string) (bool, error) {
 	defer cancel()
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	n, all := 0, true
+	var open []string // without TLS
 	for _, p := range places {
 		c, err := start.ByID(p.Cloud)
 		if err != nil {
@@ -953,6 +969,9 @@ func cmdList(args []string) (bool, error) {
 						for _, s := range ours {
 							if s.Name == f.Name && s.Cloud == p.Cloud && s.Account == p.Account {
 								model, started = s.Model, s.Created.Local().Format("Jan 2, 3:04 pm")
+								if s.Kind != start.Container {
+									open = append(open, s.Name)
+								}
 								if s.Price > 0 {
 									price = fmt.Sprintf("$%.2f/h", s.Price)
 								}
@@ -969,6 +988,9 @@ func cmdList(args []string) (bool, error) {
 		}
 	}
 	w.Flush()
+	for _, name := range open {
+		fmt.Printf("%s: %s\n", name, notEncrypted)
+	}
 	if !all {
 		return false, errors.New("not every account could be asked, so there may be more")
 	}

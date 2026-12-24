@@ -264,9 +264,14 @@ jobs:
       - run: make test-exact-gpu-prompts-q35moe
 
   prompts-q4:
-    name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's, ${{ matrix.case }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # (tokens:chunk+generated: scripts/gpu/exact_prompts.sh; each takes long)
+        case: ["3+1", "20:16+1"]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -274,6 +279,8 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
       - run: make test-exact-gpu-prompts-q4
+        env:
+          CASES: ${{ matrix.case }}
 
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's

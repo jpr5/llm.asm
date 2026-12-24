@@ -506,7 +506,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
 	}
-	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && (info.Arch.Kind == tplGptOss || info.Arch.Kind == tplMuse))
+	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && (info.Arch.Kind == tplGptOss || info.Arch.Kind == tplMuse || info.Arch.Kind == tplInkling))
 	sysEffort := info.Tmpl != nil && info.Tmpl.SysEffort // Qwen3.8
 	if effortNone && asked == nil {                      // "none" is thinking off
 		asked, switchName = new(bool), "reasoning_effort"
@@ -616,7 +616,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if effortNone && think {
 		return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort none contradicts the think switch")
 	}
-	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse) {
+	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse && info.Arch.Kind != tplInkling) {
 		if !canOn {
 			return nil, badRequest("reasoning_effort", "unsupported_parameter", "thinking cannot be turned on for this model")
 		}
@@ -650,6 +650,14 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		a.Effort = *req.ReasoningEffort
 		info.Arch = &a
 	}
+	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplInkling {
+		if e := *req.ReasoningEffort; e == "" || inklingEfforts[e] == "" {
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be none, minimal, low, medium, high, xhigh or max")
+		}
+		a := *info.Arch
+		a.Effort = *req.ReasoningEffort
+		info.Arch = &a
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
@@ -661,6 +669,11 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		default:
 			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium or high")
 		}
+	}
+	if grammar != nil && info.Arch != nil { // where a reply is messages: the answer's is open
+		a := *info.Arch
+		a.Answer = true
+		info.Arch = &a
 	}
 	date := ""
 	if info.Arch != nil && info.Arch.hasDate() {
@@ -691,7 +704,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
-		if info.Arch.Kind == tplQwen4 || info.Arch.hasDate() {
+		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplInkling || info.Arch.hasDate() {
 			p.effort = info.Arch.effort()
 		}
 	}

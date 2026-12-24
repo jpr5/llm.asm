@@ -3000,6 +3000,7 @@ transformer_forward:
     je      .not_own
     cmp     qword [rel g_gm_on], 2
     je      gptoss_forward
+    ja      inkling_forward             ; 3: Inkling 2 (inkling.inc)
     jmp     gemma_forward
 .not_own:
 %endif
@@ -3976,7 +3977,11 @@ transformer_prefill:
     sub     rsp, 8
     cmp     qword [rel g_gm_on], 2      ; 2: gpt-oss (gptoss.inc)
     je      .go_chunk
+    ja      .ik_chunk                   ; 3: Inkling 2 (inkling.inc)
     call    gemma_chunk
+    jmp     .gm_chunk_done
+.ik_chunk:
+    call    inkling_chunk
     jmp     .gm_chunk_done
 .go_chunk:
     call    gptoss_chunk
@@ -7414,6 +7419,21 @@ gqa_attn_ctx:
     jmp     .sc_lp
 
 .sc_done:
+%if GM_ON
+    cmp     qword [rel g_att_rel], 0    ; Inkling 2: a bias per distance on the scores
+    je      .no_rel
+    push    r11
+    sub     rsp, 8
+    mov     rdi, r11
+    mov     rsi, [rsp + 64 + 16]        ; t0
+    mov     rdx, [rsp + 8 + 16]         ; t1
+    mov     rcx, [rsp + 72 + 16]        ; pos
+    mov     r8, r12                     ; head
+    call    ik_relbias
+    add     rsp, 8
+    pop     r11
+.no_rel:
+%endif
 %if SSE2
     push    r11
     sub     rsp, 8                      ; 16B align
@@ -10543,6 +10563,7 @@ ga_merge:
 %if ARCH_GG
 %include "gemma.inc"
 %include "gptoss.inc"
+%include "inkling.inc"
 %endif
 %if GH_ON
 %include "granite.inc"

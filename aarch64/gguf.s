@@ -252,6 +252,15 @@ MR_IQR     .req    x21
 MR_SSMH    .req    x26
 MR_GROUPS  .req    x26
 MR_SINROWS .req    x26
+MR_REL     .req    x21                          // Inkling 2 (HEADS: x26 there)
+MR_RDIM    .req    x21
+MR_EXT     .req    x26
+MR_RANK    .req    x21
+MR_DIM2    .req    x26
+MR_DYN     .req    x26
+MR_THREE   .req    x21
+MR_FOUR    .req    x21
+        .set    mr_ik, 0                        // 1: inkling2_loop (gg_plan .Lgp_ik)
         .set    mr_gm, 0                        // 1: gemma4, whose experts' shape is in GG_GM
         .set    mr_rows, 0
 .macro  MR_GETE reg
@@ -268,12 +277,55 @@ MR_SINROWS .req    x26
         ldr     w\reg, [x19, #CTX_MOE_F]
         .endif
 .endm
+.macro  MR_GET_IK width
+        .ifc    \width, HEAD
+        ldr     x21, [x19, #CTX_HEAD_DIM]
+        .endif
+        .ifc    \width, REL
+        ldr     x21, [x20, #GG_IK + 6*8]
+        .endif
+        .ifc    \width, RDIM
+        ldr     x21, [x20, #GG_IK + 6*8]
+        ldr     x9, [x19, #CTX_N_HEADS]
+        mul     x21, x21, x9
+        .endif
+        .ifc    \width, EXT
+        ldr     x26, [x24, #LT_SLOT + IK_EXT]
+        .set    mr_rows, 1
+        .endif
+        .ifc    \width, RANK
+        ldr     x21, [x20, #GG_IK + 3*8]
+        .endif
+        .ifc    \width, DIM2
+        lsl     x26, x25, #1
+        .set    mr_rows, 1
+        .endif
+        .ifc    \width, DYN
+        ldr     x26, [x19, #CTX_N_KV_HEADS]
+        lsl     x26, x26, #2
+        .set    mr_rows, 1
+        .endif
+        .ifc    \width, THREE
+        mov     x21, #3
+        .endif
+        .ifc    \width, FOUR
+        mov     x21, #4
+        .endif
+.endm
 .macro  MR_GET width
         .ifc    \width, ONE
         mov     x21, #1
         .endif
         .ifc    \width, HEADS
+        .if     mr_ik
+        ldr     x26, [x19, #CTX_N_HEADS]
+        .set    mr_rows, 1
+        .else
         ldr     x21, [x19, #CTX_N_HEADS]
+        .endif
+        .endif
+        .if     mr_ik
+        MR_GET_IK \width
         .endif
         .ifc    \width, E
         MR_GETE 21
@@ -515,9 +567,84 @@ MR_SINROWS .req    x26
         .equ    MRT_OHCD,       24
         .equ    MRP_OHCU,       16
         .equ    MRT_OHCU,       25
+        .equ    MRP_IWM,        LT_SLOT + IK_WM // Inkling 2 (x24 = the layer's IK_* entry - LT_SLOT)
+        .equ    MRT_IWM,        LT_SLOT + IK_WT + 2 // (Q8_0 always)
+        .equ    MRP_IWM4,       LT_SLOT + IK_WK
+        .equ    MRT_IWM4,       LT_SLOT + IK_WT + 2
+        .equ    MRP_IWM5,       LT_SLOT + IK_WV
+        .equ    MRT_IWM5,       LT_SLOT + IK_WT + 2
+        .equ    MRP_IWO,        LT_SLOT + IK_WO
+        .equ    MRT_IWO,        LT_SLOT + IK_WT + 3
+        .equ    MRP_IXGU,       LT_SLOT + IK_GU
+        .equ    MRT_IXGU,       LT_SLOT + IK_WT
+        .equ    MRP_IXDN,       LT_SLOT + IK_DN
+        .equ    MRT_IXDN,       LT_SLOT + IK_WT + 1
         .equ    MR6_GU,         2
         .equ    MR6_DOWN,       3               // LT_Q6: the group's Q6_K copy
-.macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3, k4, r4
+// F32 [\w1][\w0] in the file, [\w0][\w1] in the engine
+.macro  MR_TRN kind, w0, w1, slot
+        .if     mr_on
+        MR_GET  \w0
+        MR_GET  \w1
+        add     x0, x23, #K_\kind
+        mov     x1, #GG_TYPE_F32
+        mov     x2, MR_\w0
+        mov     x3, MR_\w1
+        mul     x4, x2, x3
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x1, MR_\w0, MR_\w1
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + \slot * 8
+        mov     x3, #GI_CONV
+        mov     x4, x1
+        mov     x5, MR_\w0
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        MR_END
+        .endif
+.endm
+// F32 or BF16 [\w1][\w0], float32 in the engine
+.macro  MR_FB kind, w0, w1, slot
+        .if     mr_on
+        MR_GET  \w0
+        MR_GET  \w1
+        add     x0, x23, #K_\kind
+        mov     x1, MR_\w0
+        mov     x2, MR_\w1
+        add     x3, x24, #LT_SLOT + \slot * 8
+        bl      gg_plan_fb
+        cbnz    x0, .Lgp_range
+        MR_END
+        .endif
+.endm
+// attn_rel_bias, F32 [\w1 distances][\w0]: [\w0][IK_ROW] in the engine (GI_TAB)
+.macro  MR_TAB kind, w0, w1, slot
+        .if     mr_on
+        MR_GET  \w0
+        MR_GET  \w1
+        add     x0, x23, #K_\kind
+        mov     x1, #GG_TYPE_F32
+        mov     x2, MR_\w0
+        mov     x3, MR_\w1
+        mul     x4, x2, x3
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x4, MR_\w0, MR_\w1
+        lsl     x4, x4, #2
+        add     x1, MR_\w1, #15
+        and     x1, x1, #~7
+        mul     x1, x1, MR_\w0
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + \slot * 8
+        mov     x3, #GI_TAB
+        mov     x5, MR_\w1
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        MR_END
+        .endif
+.endm
+.macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3, k4, r4, k5, r5
         .if     mr_on
         .set    mr_x, 0
         .ifc    \rule, XQ4
@@ -532,6 +659,12 @@ MR_SINROWS .req    x26
         .ifc    \rule, MX
         .set    mr_x, 1
         .endif
+        .ifc    \rule, XNV
+        .set    mr_x, 1
+        .endif
+        .ifc    \rule, XNV8
+        .set    mr_x, 1
+        .endif
         .if     mr_x
         MR_GETE 9
         str     x9, [x20, #GG_D2]
@@ -542,15 +675,19 @@ MR_SINROWS .req    x26
         MR_SEG  \rule, 0, K_\k1, MR_\r1, MR_\k
         .ifnb   \k2
         .set    mr_n, 2
+        MR_GET  \r2
         MR_SEG  \rule, 1, K_\k2, MR_\r2, MR_\k
         .endif
         .ifnb   \k3
         .set    mr_n, 3
+        MR_GET  \r3
         MR_SEG  \rule, 2, K_\k3, MR_\r3, MR_\k
         .endif
         .ifnb   \k4
+        .ifb    \k5
         .set    mr_n, 4
         MR_SEG  \rule, 3, K_\k4, MR_\r4, MR_\k
+        .endif
         .endif
         MR_RULE_\rule
         .if     mr_n == 1
@@ -560,7 +697,7 @@ MR_SINROWS .req    x26
         .ifnb   \k3
         add     x0, x0, MR_\r3
         .endif
-        .ifnb   \k4
+        .if     mr_n == 4
         add     x0, x0, MR_\r4
         .endif
         MR_PUT  \group, x0, MR_\k, mr_n
@@ -575,12 +712,24 @@ MR_SINROWS .req    x26
         .endif
         MR_END
         .endif
+        .ifnb   \k5                             // (Inkling 2: a matrix of its own each)
+        MR_ROWS \group\()4, \k, \rule, \k4, \r4
+        MR_ROWS \group\()5, \k, \rule, \k5, \r5
+        .endif
 .endm
 .macro  MR_SEG  rule, seg, kind, m, k
         .ifc    \rule, MX
         GO_MXRUN \seg, \kind, \m, \k
         .else
+        .ifc    \rule, XNV
+        IK_NVRUN \seg, \kind, \m, \k
+        .else
+        .ifc    \rule, XNV8
+        IK_NVRUN \seg, \kind, \m, \k
+        .else
         PLAN_RUN \seg, \kind, \m, \k
+        .endif
+        .endif
         .endif
 .endm
 .macro  MR_RULE_MX
@@ -611,6 +760,24 @@ MR_SINROWS .req    x26
         mov     x10, #4
         mov     x11, #5
         csel    x9, x10, x11, eq
+        str     x9, [sp, #PL_FMT]
+.endm
+.macro  MR_RULE_XNV                             // NVFP4 as it is, else Q4_K as it is, else Q8_0
+        mov     x9, #8
+        ldr     x10, [sp, #PL_RUNS + 16]
+        cmp     x10, #MF_GG_NVFP4
+        b.eq    1105f
+        MR_RULE_XQ4
+1105:
+        str     x9, [sp, #PL_FMT]
+.endm
+.macro  MR_RULE_XNV8
+        mov     x9, #8
+        ldr     x10, [sp, #PL_RUNS + 16]
+        cmp     x10, #MF_GG_NVFP4
+        b.eq    1106f
+        MR_RULE_XQ8
+1106:
         str     x9, [sp, #PL_FMT]
 .endm
 .macro  MR_FUSED group, k, whole, k1, r1, k2, r2, k3, r3
@@ -651,6 +818,7 @@ MR_SINROWS .req    x26
         .equ    GI_FROWS,       2               // rows of any matrix type -> F32; parameter: MF_* | K << 8
         .equ    GI_BAROWS,      3               // qwen3next ssm_ba -> F32 beta or alpha rows; parameter:
                                                 // MF_* | K << 8 | (value heads per key head) << 32 | part << 40
+        .equ    GI_TAB,         4               // inkling2_loop attn_rel_bias; parameter: distances
         // gg_fmt_tab entry, by MF_*
         .equ    FT_FDEC,        0               // block -> float32 (0: the block is float32)
         .equ    FT_VDEC,        8               // block -> int16 v with weight = d * v, or 0
@@ -706,7 +874,7 @@ MR_SINROWS .req    x26
         .equ    GG_KIDX,        416             // index in gg_keys of the key being read
         .equ    GG_PRE,         424             // tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
                                                 // 4 smollm / refact, 5 gpt-4o, 6 dbrx, 7 granite-docling,
-                                                // 8 tekken / pixtral
+                                                // 8 tekken / pixtral, 9 inkling2
         .equ    GG_TPLK,        432             // the chat template's kind (gg_tpl_sniff, ARCH_TPL_*), 0: none known
         .equ    GG_SPM,         440             // 1: tokenizer.ggml.model llama (SentencePiece), 0: gpt2
         .equ    GG_SC_OFF,      448             // SentencePiece scores: file offset of the first, count
@@ -751,7 +919,11 @@ MR_SINROWS .req    x26
         .equ    GG_FAM,         984             // the file's entry in gg_families
         .equ    GG_MUSE,        992             // 1: general.architecture muse-glimmer (GG_ARCH GA_GEMMA4)
         .equ    GG_MULS,        1000            // its logit_scale (f32 bits), 0: not read
-        .equ    GG_SIZE,        1008
+        .equ    GG_IK,          1008            // inkling2_loop: values of KEY_IKX.. (u32, or float bits)
+        .equ    GG_NIK,         28
+        .equ    GG_IKHAVE,      GG_IK + 8 * GG_NIK // bit i: value i of GG_IK was read
+        .equ    GG_IK_NV,       GG_IKHAVE + 8   // the layers that run, the loop's once per pass
+        .equ    GG_SIZE,        GG_IK_NV + 8
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -771,10 +943,13 @@ MR_SINROWS .req    x26
         .equ    TN_OHCN,        TN_EMB + 8      // qwen4exp: output_hc_norm, output_hc_down,
         .equ    TN_OHCD,        TN_EMB + 9      // output_hc_up (the hyper-connection mixer
         .equ    TN_OHCU,        TN_EMB + 10     // before the LM head)
-        .equ    TN_COUNT,       TN_EMB + 11
+        .equ    TN_IKEN,        TN_EMB + 11     // inkling2_loop: token_embd_norm, output_res_query
+        .equ    TN_IKOQ,        TN_EMB + 12
+        .equ    TN_COUNT,       TN_EMB + 13
         .equ    TOK_BYTE,       6
         .equ    KEY_SEEN,       64              // keys from here on have no bit in GG_HAVE (never required)
         .equ    PFX_GH,         512             // GG_PFX bit of a granitehybrid.* key
+        .equ    PFX_IK,         1024            // of an inkling2_loop.* one
 
 // ----------------------------------------------------------------------------
 // Unwinding. Each entry point saves x19-x28 in a 96-byte frame, notes sp in
@@ -1619,6 +1794,8 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_IK9                   // inkling2_loop.*: keys 1..9 under its prefix,
+        b.hi    .Lkv_ik                         // then its own (GG_IK)
         cmp     x27, #KEY_Q35_NEXTN
         b.eq    .Lkv_nextn
         cmp     x27, #KEY_MUX                   // muse-glimmer's logit_scale
@@ -2015,12 +2192,12 @@ gg_parse:
         bl      gg_eq
         mov     x9, #8
         cbnz    x0, 1f
-        mov     x0, x24                         // Muse Glimmer: o200k's expression (its merges
-        mov     x1, x25                         // make every token: llama.cpp's whole-token rule
-        ADDR    x2, gg_s_inkling2               // for it changes nothing)
+        mov     x0, x24                         // Inkling 2, Muse Glimmer: gpt-4o's expression
+        mov     x1, x25                         // with the whole-token rule
+        ADDR    x2, gg_s_inkling2
         mov     x3, #8
         bl      gg_eq
-        mov     x9, #5
+        mov     x9, #9
         cbnz    x0, 1f
         mov     x0, x24                         // Phi-4-mini: o200k's expression (pretok.s)
         mov     x1, x25
@@ -2311,6 +2488,91 @@ gg_parse:
         lsl     x10, x10, x27
         orr     x9, x9, x10
         str     x9, [x20, #GG_MOEHAVE]
+        b       .Lkv
+.Lkv_ik:
+        ldr     x10, [x20, #GG_PFX]
+        orr     x10, x10, #PFX_IK
+        str     x10, [x20, #GG_PFX]
+        cmp     x27, #KEY_IKX
+        b.hs    .Lkv_ik_own
+        sub     x27, x27, #KEY_IK9
+        mov     x9, #0                          // (the prefix bit is set)
+        cmp     x27, #5                         // head_count, head_count_kv: one number for every
+        b.eq    1f                              // layer, or an array of the same
+        cmp     x27, #6
+        b.ne    .Lkv_std
+1:
+        ldr     x9, [x20, #GG_HAVE]
+        mov     x10, #1
+        lsl     x10, x10, x27
+        orr     x9, x9, x10
+        str     x9, [x20, #GG_HAVE]
+        bl      gg_u32                          // value type
+        mov     x28, x0
+        cmp     x28, #4
+        b.eq    .Lkv_u32
+        cmp     x28, #9
+        b.ne    .Lkv_type
+        bl      gg_u32                          // element type: UINT32 or INT32
+        and     x9, x0, #~1
+        cmp     x9, #4
+        b.ne    .Lkv_type
+        bl      gg_u64                          // count
+        cmp     x0, #MODEL_MAX_LAYERS
+        b.hi    .Lkv_type
+        mov     x24, x0
+        mov     x25, #0
+        add     x26, x20, x27, lsl #3
+        str     xzr, [x26, #GG_U32]
+2:
+        cmp     x25, x24
+        b.hs    .Lkv
+        bl      gg_u32
+        cbz     x25, 3f
+        ldr     x9, [x26, #GG_U32]
+        cmp     x0, x9
+        csel    x0, x0, xzr, eq                 // not the same: 0, refused by the header checks
+3:
+        str     x0, [x26, #GG_U32]
+        add     x25, x25, #1
+        b       2b
+.Lkv_ik_own:                                    // UINT32; loop.varying BOOL; the pattern an array
+        bl      gg_u32                          // of BOOL; clips, scales, betas FLOAT32
+        mov     x28, x0
+        sub     x27, x27, #KEY_IKX
+        ldr     x9, [x20, #GG_IKHAVE]
+        mov     x10, #1
+        lsl     x10, x10, x27
+        orr     x9, x9, x10
+        str     x9, [x20, #GG_IKHAVE]
+        cmp     x27, #26
+        b.ne    1f
+        mov     x27, #7                         // (gemma4's: gg_gm_swa)
+        b       .Lkv_gm_arr
+1:
+        cmp     x27, #4
+        b.ne    2f
+        cmp     x28, #7
+        b.ne    .Lkv_type
+        mov     x0, #1
+        bl      gg_need
+        ldrb    w24, [x0]
+        mov     x0, #1
+        bl      gg_adv
+        mov     x0, x24
+        b       3f
+2:
+        sub     x10, x27, #12                   // 12 .. 18: FLOAT32
+        cmp     x10, #7
+        mov     x9, #4
+        mov     x10, #6
+        csel    x9, x10, x9, lo
+        cmp     x28, x9
+        b.ne    .Lkv_type
+        bl      gg_u32
+3:
+        add     x9, x20, x27, lsl #3
+        str     x0, [x9, #GG_IK]
         b       .Lkv
 .Lkv_go:                                        // gpt-oss's own keys: UINT32, the rope scaling
         bl      gg_u32                          // factor and betas FLOAT32, its type a string
@@ -2613,6 +2875,12 @@ gg_parse:
         movk    w10, #0x461C, lsl #16
         str     x10, [x20, #GG_THETA]
 141:
+        cmp     x11, #GA_INKLING                // inkling2_loop: no RoPE
+        b.ne    142f
+        movz    w10, #0x4000
+        movk    w10, #0x461C, lsl #16
+        str     x10, [x20, #GG_THETA]
+142:
         cmp     x11, #GA_LLAMA
         b.lo    14f
         ldr     x10, [x20, #GG_SPM]             // SentencePiece: scores, no merges, any
@@ -2647,6 +2915,9 @@ gg_parse:
         cmp     x11, #GA_GRANITEH               // granitehybrid: bit 9
         mov     x13, #PFX_GH
         csel    x12, x13, x12, eq
+        cmp     x11, #GA_INKLING                // inkling2_loop: bit 10
+        mov     x13, #PFX_IK
+        csel    x12, x13, x12, eq
         bic     x10, x10, x12
         cbnz    x10, .Ltn_bad
         cmp     x11, #GA_GPTOSS                 // gpt-oss: its expert keys and window; with
@@ -2666,6 +2937,18 @@ gg_parse:
         add     x0, x0, #KEY_GOX
         b       gg_fail_key
 136:
+        cmp     x11, #GA_INKLING                // inkling2_loop: its own keys but loop.varying,
+        b.ne    1361f                           // rope.dimension_count and the other widths
+        ldr     x10, [x20, #GG_IKHAVE]
+        movz    w12, #((0xC6FFFEF & ~(1 << 20)) & 0xFFFF)
+        movk    w12, #((0xC6FFFEF & ~(1 << 20)) >> 16), lsl #16
+        bics    x13, x12, x10
+        b.eq    1361f
+        rbit    x13, x13
+        clz     x0, x13
+        add     x0, x0, #KEY_IKX
+        b       gg_fail_key
+1361:
         ldr     x9, [x20, #GG_SPM]              // SentencePiece: llama files only
         cbz     x9, 138f
         ldr     x10, [x20, #GG_MUSE]            // (muse-glimmer: byte-level BPE)
@@ -2868,6 +3151,12 @@ gg_parse:
         b       1f
 2:
         FAIL    gg_e_gomoe
+1:
+        ldr     x9, [x20, #GG_ARCH]             // inkling2_loop: hidden_dim is the experts' width
+        cmp     x9, #GA_INKLING
+        b.ne    1f
+        ldr     x9, [x20, #GG_IK + 21*8]
+        str     x9, [x20, #GG_FF]
 1:
         ldr     x9, [x20, #GG_ARCH]             // granitehybrid: KV heads per layer, 0 for a
         cmp     x9, #GA_GRANITEH                // Mamba-2 layer and one number for the others;
@@ -3072,6 +3361,11 @@ gg_parse:
         cmp     x9, #GA_GPTOSS
         b.ne    28f
         bl      gg_header_go
+        b       gg_ok
+28:
+        cmp     x9, #GA_INKLING
+        b.ne    28f
+        bl      gg_header_ik
         b       gg_ok
 28:
         cmp     x9, #GA_GEMMA4
@@ -3443,6 +3737,139 @@ gg_header_go:
 9:
         FAIL    gg_e_goshape
 
+// ----------------------------------------------------------------------------
+// gg_header_ik (gg_parse, an inkling2_loop file; x20 = GG state, x23 = header
+// copy): the shape inkling.inc runs, check for check the x86 loader's
+// gg_header_ik (its header). The header says how many layers run: the loop's
+// once per pass (GG_IK_NV). Clobbers x0-x17.
+// ----------------------------------------------------------------------------
+gg_header_ik:
+        add     x9, x20, #GG_IK
+        ldr     x8, [x20, #GG_IKHAVE]
+        ldr     x10, [x20, #GG_KEY_LEN]         // and the other widths, where they are
+        cbz     x10, 8f
+        tst     x10, #31
+        b.ne    8f
+        cmp     x10, #256
+        b.hi    8f
+        mov     x11, #23                        // value_length, key_length_swa, value_length_swa
+1:
+        lsr     x12, x8, x11
+        tbz     x12, #0, 2f
+        ldr     x12, [x9, x11, lsl #3]
+        cmp     x12, x10
+        b.ne    8f
+2:
+        add     x11, x11, #1
+        cmp     x11, #26
+        b.lo    1b
+        ldr     x12, [x9, #4*8]                 // loop.varying
+        cbnz    x12, 8f
+        ldr     x12, [x9, #20*8]                // rope.dimension_count
+        cbnz    x12, 8f
+        ldr     x12, [x9, #19*8]                // shortconv.l_cache
+        cmp     x12, #LIN_CONV_K
+        b.ne    8f
+        ldr     x12, [x20, #GG_EMB]
+        cbz     x12, 8f
+        tst     x12, #63
+        b.ne    8f
+        ldr     x12, [x20, #GG_HEADS_KV]
+        sub     x12, x12, #1
+        cmp     x12, #IK_MAX_KV
+        b.hs    8f
+        ldr     x12, [x9, #6*8]                 // relative_length
+        tst     x12, #7
+        b.ne    8f
+        sub     x12, x12, #1
+        cmp     x12, #IK_MAX_REL
+        b.hs    8f
+        ldr     x12, [x9, #3*8]                 // gate_rank
+        sub     x12, x12, #1
+        cmp     x12, #IK_MAX_RANK
+        b.hs    8f
+        ldr     x12, [x9, #7*8]                 // relative_extent, sliding_window: 1 .. 2^20
+        sub     x12, x12, #1
+        lsr     x12, x12, #20
+        cbnz    x12, 8f
+        ldr     x12, [x9, #8*8]
+        sub     x12, x12, #1
+        lsr     x12, x12, #20
+        cbnz    x12, 8f
+        ldr     x12, [x9, #11*8]                // log_scale_floor
+        cbz     x12, 8f
+        mov     x11, #12                        // the numbers: positive, finite
+        mov     w13, #0x7F7FFFFF
+3:
+        ldr     x12, [x9, x11, lsl #3]
+        sub     x12, x12, #1
+        cmp     x12, x13
+        b.hs    8f
+        add     x11, x11, #1
+        cmp     x11, #19
+        b.lo    3b
+        ldr     x12, [x9, #22*8]                // vocab_size_unpadded: the tokens; vocab_size: the
+        ldr     x13, [x20, #GG_TOK_N]           // rows of the embedding and the output matrix
+        cmp     x12, x13
+        b.ne    8f
+        ldr     x13, [x9, #27*8]
+        cmp     x13, x12
+        b.lo    8f
+        ldr     x10, [x20, #GG_BLOCKS]
+        cmp     x10, #MODEL_MAX_LAYERS
+        b.hi    8f
+        ldr     x12, [x20, #GG_GM_NSWA]         // the pattern: one per layer
+        cmp     x12, x10
+        b.ne    8f
+        ldp     x11, x12, [x9]                  // the loop: start < end <= layers
+        cmp     x12, x10
+        b.hi    8f
+        cmp     x11, x12
+        b.hs    8f
+        ldr     x13, [x9, #5*8]                 // block_size: the loop begins one
+        cbz     x13, 8f
+        udiv    x14, x11, x13
+        msub    x14, x14, x13, x11
+        cbnz    x14, 8f
+        sub     x12, x12, x11                   // its layers
+        ldr     x14, [x9, #2*8]                 // count
+        sub     x15, x14, #1
+        cmp     x15, #IK_MAX_V
+        b.hs    8f
+        mul     x14, x14, x12
+        add     x14, x14, x10                   // visits
+        sub     x14, x14, x12
+        cmp     x14, #IK_MAX_V
+        b.hi    8f
+        str     x14, [x20, #GG_IK_NV]
+        str     w14, [x23, #HDR_N_LAYERS]
+        add     x15, x10, x12                   // states: at most one per block of the layers and of
+        udiv    x15, x15, x13                   // the loop's once more, and what ik_need adds
+        add     x15, x15, #5
+        cmp     x15, #IK_MAX_ST
+        b.hi    8f
+        ldr     x12, [x9, #9*8]                 // the experts
+        sub     x14, x12, #1
+        cmp     x14, #IK_MAX_E
+        b.hs    9f
+        ldr     x13, [x9, #10*8]
+        sub     x14, x13, #1
+        cmp     x14, #IK_MAX_K
+        b.hs    9f
+        cmp     x13, x12
+        b.hi    9f
+        ldr     x14, [x9, #21*8]
+        cbz     x14, 9f
+        tst     x14, #63
+        b.ne    9f
+        cmp     x14, #IK_MAX_F
+        b.hi    9f
+        ret
+8:
+        FAIL    gg_e_ikshape
+9:
+        FAIL    gg_e_ikmoe
+
 // gg_fail_key(x0 key index): "error: GGUF metadata key NAME is missing or has an unexpected type"
 gg_fail_key:
         ADDR    x9, gg_keys
@@ -3555,7 +3982,7 @@ gg_classify:
         bl      gg_eq
         mov     x9, #TN_PLEN
         cbnz    x0, 8f
-        ADDR    x21, gg_q4names                 // qwen4exp's global tensors
+        ADDR    x21, gg_q4names                 // qwen4exp's, inkling2_loop's global tensors
 10:
         ldr     x2, [x21]
         cbz     x2, 11f
@@ -3863,7 +4290,7 @@ gg_tname:
         mov     x9, #TN_PLEN
         cmp     x19, x9
         b.eq    9f
-        ADDR    x9, gg_q4names                  // qwen4exp's global tensors
+        ADDR    x9, gg_q4names                  // qwen4exp's, inkling2_loop's global tensors
 5:
         ldr     x1, [x9]
         cbz     x1, 6f
@@ -4097,6 +4524,35 @@ gg_tname:
         stp     x0, \rows, [sp, #PL_RUNS + \seg * 32]
         mov     x9, #MF_GG_MXFP4
         str     x9, [sp, #PL_RUNS + \seg * 32 + 16]
+.endm
+
+// Inkling 2: run \seg, the experts' stack of tensor kind \kind: an NVFP4 one as the file has it
+// (MF_GG_NVFP4, 36 bytes per 64 weights), any other as PLAN_RUN takes it
+.macro  IK_NVRUN seg, kind, rows, k
+        ADDR    x9, gg_tens
+        add     x10, x23, #\kind
+        mov     x11, #TN_SIZE
+        madd    x9, x10, x11, x9
+        ldr     x9, [x9, #TN_TYPE]
+        cmp     x9, #GG_TYPE_NVFP4
+        b.eq    1103f
+        PLAN_RUN \seg, \kind, \rows, \k
+        b       1104f
+1103:
+        lsr     x9, \k, #6
+        mov     x10, #MR_TB_NVFP4
+        mul     x10, x9, x10
+        str     x10, [sp, #PL_RUNS + \seg * 32 + 24]
+        mul     x4, x10, \rows
+        add     x0, x23, #\kind
+        mov     x1, #GG_TYPE_NVFP4
+        mov     x2, \k
+        mov     x3, \rows
+        bl      gg_tensor
+        stp     x0, \rows, [sp, #PL_RUNS + \seg * 32]
+        mov     x9, #MF_GG_NVFP4
+        str     x9, [sp, #PL_RUNS + \seg * 32 + 16]
+1104:
 .endm
 
 // fast mode (g_gg_q6, mm_mode_set): after the matrix just added from runs
@@ -4340,6 +4796,8 @@ gg_plan:
         b.eq    .Lgp_go_start
         cmp     x9, #GA_GRANITEH
         b.eq    .Lgp_gh
+        cmp     x9, #GA_INKLING
+        b.eq    .Lgp_ik_start
 1:
         str     xzr, [x24, #LT_TYPE]
         str     xzr, [x24, #LT_NPC]
@@ -4390,10 +4848,20 @@ gg_plan:
 .Lgp_emb:
         ldr     x21, [x19, #CTX_VOCAB_SIZE]     // tied embedding / LM head
         mov     x23, #TN_EMB
+        ldr     x9, [x20, #GG_ARCH]             // inkling2_loop: rows without a token after them
+        cmp     x9, #GA_INKLING                 // (not read)
+        b.ne    34f
+        ldr     x21, [x20, #GG_IK + 27*8]
+34:
         PLAN_SEG 0, 0, x21, x25
         ldr     x9, [x20, #GG_ARCH]             // gpt-oss: Q8_0 rows whatever the type
         cmp     x9, #GA_GPTOSS                  // (gptoss.inc go_emb; the x86 loader's
-        b.ne    33f                             // gg_walk_go)
+        b.eq    35f                             // gg_walk_go); inkling2_loop too
+        cmp     x9, #GA_INKLING
+        b.ne    33f
+        ldr     x21, [x19, #CTX_VOCAB_SIZE]
+        str     x21, [sp, #PL_RUNS + 8]
+35:
         GM_Q8   1
         b       31f
 33:
@@ -4477,6 +4945,8 @@ gg_plan:
         b.eq    .Lgp_gm_fam
         cmp     x9, #GA_GPTOSS
         b.eq    .Lgp_go_fam
+        cmp     x9, #GA_INKLING
+        b.eq    .Lgp_ik_fam
         mov     w10, #ARCH_LLAMA                // llama.cpp's llama q / k rows: RoPE on pairs
         mov     w11, #(AF_NO_QKNORM | AF_ROPE_PAIRS)
         cmp     x9, #GA_LLAMA
@@ -4551,6 +5021,9 @@ gg_plan:
 25:
 .Lgp_tokflags:
         ldr     x9, [x20, #GG_PRE]              // llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
+        cmp     x9, #9                          // (inkling2: gpt-4o's)
+        mov     x10, #5
+        csel    x9, x10, x9, eq
         cmp     x9, #1
         ccmp    x9, #5, #4, ne
         cset    x10, eq
@@ -4597,6 +5070,8 @@ gg_plan:
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_PHI3
         b.eq    .Lgp_phi3_rope
+        cmp     x9, #GA_INKLING                 // (no RoPE; its head is g_ik_lm)
+        b.eq    .Lgp_done
         mov     x9, #TN_ROPEF                   // Llama 3 RoPE: frequency divisors
         mov     x10, #TN_SIZE
         ADDR    x11, gg_tens
@@ -5210,6 +5685,138 @@ gg_plan:
         str     x10, [x9]
         b       .Lgp_tokflags
 
+        // ---- inkling2_loop: every layer of the file once, its tensors in its gg_ik_lt
+        // entry (IK_*; x24 = the entry - LT_SLOT), which inkling.inc reads through
+        // g_ik_lt; the layer table stays empty. As the x86 loader's gg_walk_ik ----
+        .set    mr_ik, 1
+        .unreq  MR_HEADS
+MR_HEADS   .req    x26
+.Lgp_ik_start:
+        ldr     x9, [x20, #GG_IK + 9*8]
+        str     w9, [x19, #CTX_MOE_E]
+        ldr     x9, [x20, #GG_IK + 10*8]
+        str     w9, [x19, #CTX_MOE_K]
+        ldr     x9, [x20, #GG_IK + 21*8]
+        str     w9, [x19, #CTX_MOE_F]
+        ADDR    x24, gg_ik_lt
+        ADDR    x9, g_ik_lt
+        str     x24, [x9]
+        mov     x9, #MODEL_MAX_LAYERS
+        mov     x10, #IK_LT_SZ
+        mul     x9, x9, x10
+        mov     x10, x24
+1:
+        stp     xzr, xzr, [x10], #16
+        subs    x9, x9, #16
+        b.hi    1b
+        sub     x24, x24, #LT_SLOT
+.Lgp_ik:
+        ADDR    x9, gg_gm_swa
+        ldrb    w9, [x9, x22]
+        cbz     w9, 1f
+        mov     x9, #IKF_SWA
+        str     x9, [x24, #LT_SLOT + IK_FL]
+        ldr     x9, [x20, #GG_IK + 8*8]
+        str     x9, [x24, #LT_SLOT + IK_EXT]
+        MR_READ MR_P_ik_swa                     // (k's and v's norm: ik_need)
+        cbz     x22, 2f
+        MR_READ MR_P_ik_resq1
+        b       2f
+1:
+        ldr     x9, [x20, #GG_IK + 7*8]
+        str     x9, [x24, #LT_SLOT + IK_EXT]
+        MR_READ MR_P_ik_full
+        cbz     x22, 2f
+        MR_READ MR_P_ik_resq3
+2:
+        MR_READ MR_P_ik_vecs
+        ldr     x9, [x20, #GG_IK]               // in the loop
+        ldr     x10, [x20, #GG_IK + 8]
+        cmp     x22, x9
+        b.lo    3f
+        cmp     x22, x10
+        b.hs    3f
+        MR_READ MR_P_ik_loop
+3:
+        MR_READ MR_P_ik_attn
+        MR_READ MR_P_ik_exps
+        ADDR    x9, gg_tens                     // the experts' scales, each where the file has it
+        mov     x10, #TN_SIZE
+        madd    x21, x23, x10, x9
+        ldr     x9, [x21, #(K_GSCALE_X * TN_SIZE + TN_SEEN)]
+        cbz     x9, 4f
+        MR_READ MR_P_ik_gscale
+4:
+        ADDR    x9, gg_tens
+        mov     x10, #TN_SIZE
+        madd    x21, x23, x10, x9
+        ldr     x9, [x21, #(K_DSCALE * TN_SIZE + TN_SEEN)]
+        cbz     x9, 5f
+        MR_READ MR_P_ik_dscale
+5:
+        add     x24, x24, #IK_LT_SZ
+        add     x23, x23, #TN_PER_LAYER
+        add     x22, x22, #1
+        ldr     x9, [x20, #GG_BLOCKS]
+        cmp     x22, x9
+        b.lo    .Lgp_ik
+        b       .Lgp_emb
+        .set    mr_ik, 0
+        .unreq  MR_HEADS
+MR_HEADS   .req    x21
+
+        // inkling2_loop: token_embd_norm, output_res_query, output.weight (Q8_0 rows),
+        // the header's numbers (g_ik_h), its forward pass, gpt-4o's expression
+.Lgp_ik_fam:
+        str     wzr, [x19, #CTX_ARCH]
+        str     wzr, [x19, #CTX_AFLAGS]
+        .irp    v, EN, OQ
+        mov     x0, #TN_IK\v
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x25
+        mov     x3, #0
+        lsl     x4, x25, #2
+        bl      gg_tensor
+        lsl     x1, x25, #2
+        .ifc    \v, EN
+        ADDR    x2, g_ik_en
+        .else
+        ADDR    x2, g_ik_oq
+        .endif
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        .endr
+        ldr     x21, [x20, #GG_IK + 27*8]       // (rows without a token are not read)
+        mov     x23, #TN_OUT
+        PLAN_SEG 0, 0, x21, x25
+        GM_Q8   1
+        ldr     x21, [x19, #CTX_VOCAB_SIZE]
+        str     x21, [sp, #PL_RUNS + 8]
+        mov     x0, x21
+        mov     x1, x25
+        ADDR    x2, g_ik_lm
+        mov     x3, #1
+        bl      gg_add_mat
+        ADDR    x9, g_ik_h
+        ldr     x10, [x20, #GG_BLOCKS]
+        str     x10, [x9], #8
+        ADDR    x11, gg_ik_order
+        add     x12, x20, #GG_IK
+1:
+        ldrb    w10, [x11], #1
+        cmp     w10, #0xFF
+        b.eq    2f
+        ldr     x10, [x12, x10, lsl #3]
+        str     x10, [x9], #8
+        b       1b
+2:
+        ADDR    x9, g_ik_ready
+        str     wzr, [x9]
+        ADDR    x9, g_gm_on                     // 3: Inkling 2 (its own forward pass)
+        mov     x10, #3
+        str     x10, [x9]
+        b       .Lgp_tokflags
+
         // ---- Qwen3.5: a layer is full attention with an output gate, or Gated DeltaNet ----
 .Lgp35:
         mov     x9, #DESC_STRIDE
@@ -5653,6 +6260,46 @@ gg_plan_q4g:
         ldp     x29, x30, [sp], #80
         ret
 
+// gg_plan_fb(x0 record index, x1 K, x2 rows, x3 address of the engine's pointer) -> x0 = 0,
+// or not: an F32 or BF16 matrix, float32 in the engine (a BF16 one through gg_item)
+gg_plan_fb:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x1, x3, [sp, #16]
+        mul     x4, x1, x2                      // numbers
+        str     x4, [sp, #32]
+        mov     x9, #TN_SIZE
+        ADDR    x10, gg_tens
+        madd    x10, x0, x9, x10
+        ldr     x10, [x10, #TN_TYPE]
+        mov     x3, x2
+        mov     x2, x1
+        cmp     x10, #GG_TYPE_BF16
+        b.eq    1f
+        mov     x1, #GG_TYPE_F32
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        ldr     x2, [sp, #24]
+        ldr     x1, [sp, #32]
+        lsl     x1, x1, #2
+        bl      ld_add_item
+        b       2f
+1:
+        mov     x1, #GG_TYPE_BF16
+        lsl     x4, x4, #1
+        bl      gg_tensor
+        ldp     x9, x2, [sp, #16]
+        ldr     x1, [sp, #32]
+        lsl     x4, x1, #1
+        lsl     x1, x1, #2
+        mov     x3, #GI_FROWS
+        mov     x5, #MF_GG_BF16
+        orr     x5, x5, x9, lsl #8
+        bl      ld_add_citem
+2:
+        ldp     x29, x30, [sp], #48
+        ret
+
 // gg_add_mat(x0 M, x1 K, x2 address of the engine's pointer, x3 runs) -> x0 =
 // the engine's weight type of the matrix. The runs {file offset, rows, format,
 // file row bytes} and their weight type are the caller's PL_* locals at its
@@ -5707,6 +6354,14 @@ gg_add_mat:
         mov     x21, #1
         b       1f
 13:
+        cmp     x12, #8                         // 8: NVFP4 rows, never repacked (Inkling 2's
+        b.ne    15f                             // experts): K/2 + K/16 bytes, type 7
+        mov     x20, #7
+        lsr     x9, x1, #1
+        add     x9, x9, x1, lsr #4
+        mov     x21, #1
+        b       1f
+15:
         cmp     x12, #5                         // 5: Q8_0 rows, never repacked (the experts)
         b.ne    12f
         mov     x12, #0
@@ -5803,6 +6458,8 @@ gg_item:
 3:
         cmp     x0, #GI_BAROWS
         b.eq    gg_item_ba
+        cmp     x0, #GI_TAB
+        b.eq    gg_item_tab
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -5867,6 +6524,34 @@ gg_item:
         ldp     x29, x30, [sp], #64
         ret
         .size gg_item, . - gg_item
+
+// gg_item_tab (gg_item, GI_TAB): x1 = F32 [x4 distances][K], x2 = [K][IK_ROW(distances)]: the
+// furthest distance first, zeros after the nearest. Leaf; clobbers x1, x5-x13.
+gg_item_tab:
+        lsl     x9, x4, #2
+        udiv    x9, x3, x9                      // K
+        add     x10, x4, #15
+        and     x10, x10, #~7                   // numbers of a row
+        mov     x5, x2
+        mul     x6, x10, x9
+1:
+        str     wzr, [x5], #4
+        subs    x6, x6, #1
+        b.ne    1b
+        add     x11, x2, x4, lsl #2             // row 0's place of a distance, past it
+2:
+        sub     x11, x11, #4
+        mov     x12, x11
+        mov     x13, x9
+3:
+        ldr     w6, [x1], #4
+        str     w6, [x12]
+        add     x12, x12, x10, lsl #2
+        subs    x13, x13, #1
+        b.ne    3b
+        cmp     x11, x2
+        b.hi    2b
+        ret
 
 // gg_item_ba (gg_item, GI_BAROWS): x1 = all rows of a qwen3next ssm_ba [2 Hv rows][K],
 // per key head its r beta rows, then its r alpha rows (r = value heads per key head);
@@ -6731,6 +7416,35 @@ gg_mx_rows:
         ret
         .size gg_mx_rows, . - gg_mx_rows
 
+// gg_nv_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF NVFP4 rows (K/64 blocks of
+// 4 scale bytes and 32 code bytes) to the engine's (nv.inc): the code bytes of
+// the row, then its K/16 scale bytes, bit 7 clear and 0x7F (not a number) as 0,
+// as llama.cpp reads them. Leaf; clobbers x0-x2, x9-x13, v0-v4.
+        .type gg_nv_rows, %function
+gg_nv_rows:
+        lsr     x9, x3, #6                      // blocks per row
+        movi    v3.8b, #0x7F
+        cbz     x2, 3f
+1:
+        add     x10, x1, x3, lsr #1             // scale bytes of this row
+        mov     x11, x9
+2:
+        ldr     s2, [x0], #4
+        cmeq    v4.8b, v2.8b, v3.8b
+        and     v2.8b, v2.8b, v3.8b
+        bic     v2.8b, v2.8b, v4.8b
+        str     s2, [x10], #4
+        ldp     q0, q1, [x0], #32
+        stp     q0, q1, [x1], #32
+        subs    x11, x11, #1
+        b.ne    2b
+        mov     x1, x10
+        subs    x2, x2, #1
+        b.ne    1b
+3:
+        ret
+        .size gg_nv_rows, . - gg_nv_rows
+
 // gg_q6_keep(x0 src, x1 dst, x2 rows, x3 K): Q6_K rows as they are (fast
 // mode's copies). Leaf; clobbers x0-x2, x9, v0, v1.
         .type gg_q6_keep, %function
@@ -6881,7 +7595,8 @@ gg_tokenizer:
         add     x0, x10, x11
         ldr     x11, [x20, #GG_PRE]             // llama-bpe, tekken: | whole-token hash (ignore_merges)
         cmp     x11, #1
-        ccmp    x11, #8, #4, ne
+        ccmp    x11, #8, #4, ne                 // (inkling2 too)
+        ccmp    x11, #9, #4, ne
         b.ne    1f
         mov     x11, #(4 << TOK_WHOLE_BITS)
         add     x0, x0, x11
@@ -6899,6 +7614,7 @@ gg_tokenizer:
         ldr     x11, [x20, #GG_PRE]
         cmp     x11, #1
         ccmp    x11, #8, #4, ne
+        ccmp    x11, #9, #4, ne
         b.ne    3f
         mov     x11, #((MODEL_HT_MASK + 1) * 16)
         add     x11, x11, x10
@@ -7934,6 +8650,14 @@ gg_tpl_compile:
         str     x0, [x9, #CTX_EOS_2]
         ADDR    x9, g_gg
         ldr     x10, [x9, #GG_TPLK]
+        cmp     x10, #TPL_INK                   // Inkling 2: a front end takes <|message_model|> for the
+        b.ne    9f                              // id after <|message_user|> (READY has room for six ids)
+        ldr     x11, [x20, #(1 * TPL_ITEMS * 16 + 8)]
+        add     x11, x11, #1
+        ldr     x12, [x20, #(4 * TPL_ITEMS * 16 + 24)]
+        cmp     x11, x12
+        b.ne    7f
+9:
         ADDR    x9, g_tok_tpl
         str     x10, [x9]
         ldp     x23, x25, [sp, #48]
@@ -8005,6 +8729,9 @@ gg_tpl_rules:
         .byte   21                              // (TPL_MUSE) Muse Glimmer: messages to a recipient
         NEEDLE  "<|start|>"
         NEEDLE  "assistant to=self<|message|>"
+        .byte   22                              // (TPL_INK) Inkling 2
+        NEEDLE  "<|content_model_end_sampling|>"
+        NEEDLE  "Thinking effort level: "
         .byte   0
         .text
 
@@ -8120,6 +8847,9 @@ gg_s_qwen4exp:  .ascii  "qwen4exp"
 gg_n_ohcn:      .asciz  "output_hc_norm.weight"
 gg_n_ohcd:      .asciz  "output_hc_down.weight"
 gg_n_ohcu:      .asciz  "output_hc_up.weight"
+gg_n_iken:      .asciz  "token_embd_norm.weight"
+gg_n_ikoq:      .asciz  "output_res_query.weight"
+gg_ik_order:    .byte   0, 1, 2, 3, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 0xFF // of GG_IK: inkling.inc IKH_LS ..
 gg_s_qwen35moe: .ascii  "qwen35moe"
 gg_s_gemma4:    .ascii  "gemma4"
 gg_s_yarn:      .ascii  "yarn"
@@ -8226,8 +8956,10 @@ gg_e_ssm:       .asciz  "error: unsupported Mamba-2 shape (needs conv kernel 4, 
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
 gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)\n"
-gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer)\n"
+gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)\n"
 gg_e_gomoe:     .asciz  "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 32 up to 4096)\n"
+gg_e_ikshape:   .asciz  "error: Inkling 2 shapes the engine does not run (widths, the loop, blocks, clips, vocabulary)\n"
+gg_e_ikmoe:     .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 32 of them per token, expert widths a multiple of 64 up to 4096)\n"
 gg_e_goshape:   .asciz  "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)\n"
 gg_e_gscale:    .asciz  "error: GGUF granite scales must be positive numbers\n"
 gg_e_ropescale: .asciz  "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported\n"
@@ -8241,7 +8973,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
         .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
-        .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s
+        .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s, gg_nv_rows
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -8266,6 +8998,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     gg_d_iq4xs, 0, MR_TB_IQ4_XS, MR_TN_IQ4_XS, 0  // IQ4_XS
         FMT     gg_d_q4_0, 0, MR_TB_Q4_0, MR_TN_Q4_0, 0  // Q4_0 (to Q8_0 rows: gg_q40_rows)
         FMT     gg_d_iq3s, 0, MR_TB_IQ3_S, MR_TN_IQ3_S, 0  // IQ3_S
+        FMT     0, 0, MR_TB_NVFP4, MR_TN_NVFP4, 0  // NVFP4 kept (Inkling 2's experts)
 gg_families:
         MR_READ MR_FAMTAB
         .quad   0
@@ -8276,7 +9009,8 @@ gg_suffixes:
         MR_READ MR_KINDTAB
         .quad   0
 // qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
-gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohcu, 19, TN_OHCU, 0
+gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohcu, 19, TN_OHCU
+                .quad   gg_n_iken, 22, TN_IKEN, gg_n_ikoq, 23, TN_IKOQ, 0 // (and inkling2_loop's)
 // FNV-1a (64 bit) of the Qwen4 chat templates the built-in one (arch_tpls 18) stands for
 gg_templates_q4:
         MR_READ MR_TPL_qwen4
@@ -8347,6 +9081,8 @@ gg_gm_swa:                                      // gemma4: 1 for a sliding-windo
 gg_gm_ffa:                                      // gemma4: feed_forward_length per layer
         .skip   MODEL_MAX_LAYERS * 4
         .balign 16
+gg_ik_lt:                                       // inkling2_loop: per layer what inkling.inc reads (IK_*)
+        .skip   MODEL_MAX_LAYERS * IK_LT_SZ
 gg_tens:
         .skip   TN_COUNT * TN_SIZE
 gg_tens_end:

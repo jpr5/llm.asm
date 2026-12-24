@@ -954,9 +954,9 @@ differs from sm86:
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
 - `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
-  the dense Qwen3 and Qwen3.5 rows here too, under test (`new120_rows.inc`): no
-  Blackwell card has run them.  So does `k_x_attn_p`, the prompt attention that
-  reads the keys once ([below](#exact-attention-for-long-prompts)).
+  the dense Qwen3 and Qwen3.5 rows here too (`new120_rows.inc`): on a DGX Spark, whose GPU
+  has run them, and elsewhere only under test.  `k_x_attn_p`, the prompt attention that
+  reads the keys once ([below](#exact-attention-for-long-prompts)), is under test everywhere.
   `audit_exact.py --int-lat 5` checks their timing
   against SM120's longer integer latency.
 - The doorbell page is class C661's, mapped through BAR1, as NVIDIA's own

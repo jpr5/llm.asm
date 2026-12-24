@@ -422,7 +422,12 @@ a_x_copy:
 a_last_row:
         CQ      0x160, OPA_OUT_VA
         CQ      0x168, OPA_IN_VA
-        OQ      0x170, OC_STATE
+        ldr     x9, [x2, #OC_STATE]             // (the kernel reads the rows at +16 of the dense kernels' block)
+        LDRG    w10, ops_ctx + OC_FAM
+        cmp     w10, #FAM_QWEN35
+        b.ne    1f
+        add     x9, x9, #Q35_STATE
+1:      str     x9, [x0, #0x170]
         ldr     w9, [x1, #OPA_K]
         str     w9, [x0, #0x178]
 by256:  add     w9, w9, #255

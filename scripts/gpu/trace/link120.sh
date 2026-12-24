@@ -16,6 +16,7 @@
 # a file of the same header with any tensor bytes traces the same.
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
+# TRACE_SMS=48: the GPU has that many SMs (a DGX Spark's, whose kernels the pack then takes)
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
 [ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70 OUT" >&2; exit 2; }
@@ -23,7 +24,7 @@ LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
-nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} ${TRACE_SMS:+-DTRACE_SMS=$TRACE_SMS} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops)

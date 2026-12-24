@@ -53,6 +53,7 @@ def extend(cta):
         else:
             setattr(cta, "x" + n, getattr(xemu.Cta, "x" + n))
     cta.regs_of = regs_of
+    cta.L = 32                          # (xemu's run on as many lanes as a batch has)
 
 
 extend(emu.Cta)

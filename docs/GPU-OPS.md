@@ -455,8 +455,8 @@ For one token's products the pack also makes rows of five bits a weight from tho
 load (`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), which
 `k_x_gr_q50` reads (`exact_gemvr.inc`); prompts keep the Q8_0 rows (`q5r_args.inc`,
 `LAY_Q5ROWS`).
-`ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
-program pads it with rows of zeros (`perm pad to=64`).
+`ssm_in` has a number of rows that is no multiple of 128, the largest GEMM tile, so the
+program pads it with rows of zeros (`perm pad to=128`; Granite's to 64).
 
 *Attention with 16 query heads a KV head.* The 30B-A3Bs have 32 heads on 2. In
 exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`), in rows

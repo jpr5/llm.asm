@@ -62,9 +62,12 @@ extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
 global efi_puthex, efi_putu
 extern cvm_probe_efi
 %endif
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 global efi_puthex, efi_putu
-extern attest_efi_cfg, attest_efi_files, tdx_detect, cvm_detect
+extern attest_efi_cfg, attest_efi_files
+%endif
+%ifdef BM_CVM
+extern tdx_detect, cvm_detect
 %ifdef BM_TDXSIM
 extern tdx_sim_efi, tdx_sim_acpi
 %endif
@@ -164,7 +167,7 @@ efi_entry:
 .cfg_read:
     mov     rcx, r13
     call    [r13 + F_CLOSE]
-%ifdef BM_CVM
+%ifdef BM_ATTEST
     lea     rdi, [rel g_cfg_buf]        ; measured as read (cfg_parse changes it)
     mov     rsi, r14
     call    attest_efi_cfg
@@ -420,8 +423,10 @@ efi_entry:
 %ifdef BM_CVMPROBE
     call    cvm_probe_efi
 %endif
-%ifdef BM_CVM
+%ifdef BM_ATTEST
     call    attest_efi_files            ; the manifest, the model, the event log
+%endif
+%ifdef BM_CVM
     cmp     qword [rel g_payload], 0    ; a file the engine made its own image of
     je      .kept                       ; (GGUF): measured, and not needed again
     cmp     qword [rel g_payload_spent], 0

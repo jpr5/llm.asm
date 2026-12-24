@@ -2,7 +2,7 @@
 
 A static Go binary (standard library only; built with `-tags attest` it
 adds go-tpm for attestation, docs/ATTESTATION.md; the verifier
-`cmd/tie-attest` is a separate binary) that runs `asm-llm --worker` as a
+`cmd/tie` is a separate binary) that runs `asm-llm --worker` as a
 supervised child process and serves an OpenAI-compatible API. Either engine
 works: the AArch64 port or the original x86-64 build; both speak the same
 worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),

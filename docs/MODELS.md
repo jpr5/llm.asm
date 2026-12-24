@@ -6,13 +6,13 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 
 | Family | CPU | NVIDIA GPU images |
 |---|---|---|
-| Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
-| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build`; not 27B |
-| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`; exact mode on the A10G, L4 and L40S |
+| Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build` |
+| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; not 27B |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
 | Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
-| Qwen4-35B-A3B | ARM64, x86-64, from source | container with `tie build --ple`, Unsloth's UD-IQ4_XS, fast mode only |
-| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |
-| Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `tie build` |
+| Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS, fast mode only |
+| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
+| Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
 | Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 

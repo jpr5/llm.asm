@@ -459,6 +459,15 @@ ready_side_inputs:
     push rbx
     push r12
     mov r12,rdi
+    cmp dword [r12+OPA_OP],OP_NORM_ADD  ; (reads its OUT too: f32, or an error)
+    jne .in
+    mov edi,[r12+OPA_OUT]
+    mov esi,FMT_F32
+    mov edx,[r12+OPA_K]
+    call ensure_fmt
+    test rax,rax
+    jnz .r
+.in:
     mov ebx,1
 .l: cmp ebx,OPA_NACT
     jae .ok

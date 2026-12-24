@@ -91,12 +91,13 @@ tensor  out_norm "output_norm.weight"  types f32
 u32 vocab  = rows(emb)
 
 ; (after the tensors: the KV rows are each layer's own)
-context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 cache=2*rows(wk[L])*kvb*((rows(wq[L]) == nh * hds) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+4*dim+4*qmax)*2048+402653184
+context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 cache=2*rows(wk[L])*kvb*((rows(wq[L]) == nh * hds) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+5*dim+4*qmax)*2048+402653184
 
 act x      dim rows
 act xn     dim rows
 act y      dim rows
 act yn     dim rows
+act ye     dim rows                             ; (not y: that norm waits for its reader)
 act qkv    3 * qmax rows
 act att    qmax rows
 act gu     2 * ff rows
@@ -141,8 +142,8 @@ graph forward
       norm_mul in=x out=xn weight=rscale[L] eps=eps c=1.0/sqrt(dim) k=dim m=dim
       moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
       norm in=x out=xn weight=x_norm[L] eps=eps k=dim m=dim
-      moe_glu in=xn in2=rt out=y a4=ed w=wgue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp flags=4 act=2 ds=dscale[L] sum=1
-      norm_add in=y out=yn weight=p2_norm[L] eps=eps k=dim m=dim
+      moe_glu in=xn in2=rt out=ye a4=ed w=wgue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp flags=4 act=2 ds=dscale[L] sum=1
+      norm_add in=ye out=yn weight=p2_norm[L] eps=eps k=dim m=dim
       norm_add in=yn out=x weight=pf_norm[L] eps=eps k=dim m=dim scale=oscale[L]
     else
       norm_add in=y out=x weight=pf_norm[L] eps=eps k=dim m=dim scale=oscale[L]

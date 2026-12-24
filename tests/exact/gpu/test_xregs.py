@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/exact_rows.inc,
-heads_rows.inc, gemma_rows.inc, gptoss_rows.inc and muse_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
+heads_rows.inc, gemma_rows.inc, gptoss_rows.inc, newx_rows.inc and muse_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
 with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
@@ -17,7 +17,7 @@ import xemu
 
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
       '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n' \
-      '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gptoss.inc"\n' \
+      '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n' \
       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n'
 
 
@@ -26,7 +26,7 @@ def main():
     rows, carve = {}, []
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
-            + sum((open(os.path.join(d, x)).readlines() for x in ("exact_q4_rows.inc", "heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "muse_rows.inc")), []):
+            + sum((open(os.path.join(d, x)).readlines() for x in ("exact_q4_rows.inc", "heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "muse_rows.inc")), []):
         if re.match(r"\s*[XBE]?ROWF?\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith(("k_x_", "k_h_", "k_g_")):
@@ -39,6 +39,9 @@ def main():
             m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_[xhg]_\w+)\s*,\s*(\d+)", line)
             if m:
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
+    xgv = dict(re.findall(r"^%define (XGV_\w+)\s+(\w+)", open(os.path.join(d, "tie_rows.inc")).read(), re.M))
+    for n in ("XGV_Q80", "XGV_MX"):     # the experts' GEMVs, by name in tie_rows.inc
+        rows[xgv[n]] = min(rows.get(xgv[n], 1 << 16), int(xgv["XGV_REGS"]))
     rows["k_x_argmax_p2"] = 24          # a_argmax's second launch (ops_pack.asm)
     starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
     ok = not carve

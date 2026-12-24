@@ -30,6 +30,7 @@ align 256
     %assign _r (_r + 2)
     %endrep
     %if %2
+    XGO_GTABLES
     XGO_LDN             0, PRED_PT
     XGG_LDX             56, 128, 0, 1, PRED_PT
     %else

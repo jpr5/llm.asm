@@ -2890,6 +2890,34 @@ test-gptoss-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
 		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
+# Muse Glimmer (GGUF muse-glimmer): small generated files (three sliding-window layers to a full
+# one without RoPE, a gate on the attention output, two norm epsilons, softcapping, 16 query heads
+# to a KV head, an untied LM head; one all Q4_K as the real files, one a mix) against a NumPy
+# forward pass of llama.cpp's graph (aarch64/tests/muse_test.py): token ids, chat ids, logits at 24
+# and 700 positions, the same bytes at 1 and 3 threads and from every binary given, prompts read
+# in chunks against one token at a time, refusals.
+#   make test-muse-a64             exact and fast builds (under qemu on x86 hosts)
+#   make test-muse-x86             the x86 engine (also with --kernel avx2)
+#   make test-muse-cross           x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-muse-a64 test-muse-x86 test-muse-cross
+test-muse-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/muse_test.py --out $(BUILD)/muse --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+
+test-muse-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/muse_test.py --out $(BUILD)/muse-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native" --bin "fast=$(TARGET) --fast"
+
+test-muse-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/muse_test.py --out $(BUILD)/muse-cross --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
+		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2" \
+		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
+		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
+
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
 		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
@@ -2923,11 +2951,11 @@ FAULT_FILES ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(
 	$(MOE_DIR)/synth-q2-q4km.gguf $(FAULT_DIR)/qwen4/synth-q3-udq4km.gguf
 .PHONY: test-gguf-faults
 test-gguf-faults: $(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
-	for t in gemma gptoss granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
+	for t in gemma muse gptoss granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(FAULT_DIR)/phi3 --bin none=true > /dev/null 2>&1 || true
 	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --x86 $(TARGET) --x86-35 $(Q35_TARGET) \
-		--x86-run "$(X86_RUN)" $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/granite/synth-*.gguf \
+		--x86-run "$(X86_RUN)" $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/granite/synth-*.gguf \
 		$(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
 
 .PHONY: test-gguf-x86 test-gguf-real-x86
@@ -3191,15 +3219,15 @@ test-chat-a64: $(BM_BUILD)/chat_drv
 # families' engine tests): CHAT_REQUESTS of bm_test.py to the image and to the Go
 # front end driving the Linux binary; the answers and the token counts must agree.
 CHAT_DIR ?= $(BUILD)/chat-models
-CHAT_FAMILIES := gemma/synth-gm gptoss/synth-go granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
+CHAT_FAMILIES := gemma/synth-gm muse/synth-mu gptoss/synth-go granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
                  nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
 CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
                $(GGUF_DIR)/synth-g4-mix.gguf
 CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
-$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py gptoss_test.py granite_test.py nemotron_test.py \
+$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gptoss_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
-	for f in gemma gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
-	for f in gemma gptoss granite nemotron; do \
+	for f in gemma muse gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
+	for f in gemma muse gptoss granite nemotron; do \
 		$(PYTHON) $(A64_DIR)/tests/$${f}_test.py --out $(CHAT_DIR)/$$f --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(CHAT_DIR)/phi3 --bin none=true > /dev/null || [ -s $(CHAT_DIR)/phi3/synth-phi3-k.gguf ]
 	$(PYTHON) $(A64_DIR)/tests/spm_test.py --keep $(CHAT_DIR)/spm --bin none=true > /dev/null || [ -s $(CHAT_DIR)/spm/spm-made-rand.gguf ]

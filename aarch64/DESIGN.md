@@ -4650,6 +4650,37 @@ text only. The forward pass is llama.cpp's `gemma4` graph
   `--slots` for these files, and no draft checking for speculative
   decoding (the SPEC frame's prompt step reports 0 drafts per pass).
 
+## Muse Glimmer (muse-glimmer)
+
+`general.architecture` = `muse-glimmer`, `tokenizer.ggml.pre` = `inkling2`:
+Meta's Muse Glimmer 1.5 30B, text only. The forward pass is llama.cpp's
+`muse-glimmer` graph (`src/models/muse-glimmer.cpp`). It runs as a variant of
+Gemma 4's (`gemma_forward`, `gg_muse` / `GG_MUSE` at load, `g_mu_on` after it),
+in the same two files.
+
+- `gg_parse`: a `muse-glimmer.*` key is read as the `gemma4.*` key of the same
+  name (`gg_alias_mu`); `logit_scale` is its own (`KEY_MUX`). `gg_header_gm`
+  gives the global layers the sliding ones' head width.
+- `gg_plan`: a layer's first matrix is q | k | v | `attn_gate` (`GMF_GATE`),
+  its global layers have an `attn_v`, and it has no `layer_output_scale`. The LM
+  head has a slot of its own, with its own row type (`g_gm_lmq4`), and the
+  embedding stays Q4_K rows where the file has them. With `--fast-native` the
+  copy of q | k beside a Q6_K v isn't made: the gate rows have no place in it.
+- Forward pass, where it differs: `gm_emb_in` (RMSNorm with a row of ones,
+  `gm_onesd`, in place of the scale by sqrt(dim)), RoPE on neighbouring pairs in
+  the sliding layers and none in the full ones, no norm of v, the attention's
+  scale (`gm_attsc`), `gm_gate` (the heads' outputs times sigmoid of the gate
+  rows' product, before W_o), the after-norms' epsilon (`gm_epsp`), SiLU
+  (`gm_act_mul`), and the logits' scale before the softcap.
+- Tokenizer: byte-level BPE with gpt-4o's word split. `tok_user_text` writes
+  `<|` in a prompt's text as `< |` (and breaks `<image>` and `<video>`), as the
+  template's own macro does; the pieces end where the word split ends too.
+- Chat template 21 (`shared/chat_rules.inc`): READY's ids are
+  `<|begin_of_text|>`, `<|start|>`, `<|message|>`, `<|eot|>`, `<|eom|>`. The reply
+  filter (`go_emit`, `chat.inc`, the server's `museFilter`) reads each message's
+  header, writes the messages to `user` and `commentary`, and the ones to `self`
+  only with thinking on.
+
 ## gpt-oss (gpt-oss)
 
 `general.architecture` = `gpt-oss`: OpenAI's gpt-oss-20b and gpt-oss-120b,

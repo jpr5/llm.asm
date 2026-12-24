@@ -222,7 +222,7 @@
 .equ    GR_BUILD,       152             // build(ctx, dst, end) -> x0 = end of the payload, 0: too long
 .equ    GR_RESULT,      160             // result(ctx, type, payload, len): SCORED and HIDDEN frames
 .equ    GR_WSTOP,       168             // out: u32 the stop of the engine's DONE frame
-.equ    GR_DAY,         172             // out: u32 the date the prompt carries (gpt-oss), days since 1970; 0: none
+.equ    GR_DAY,         172             // out: u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; 0: none
 .equ    GR_SIZE,        176
 .equ    GK_SCORE,       3
 .equ    GK_POINT,       4

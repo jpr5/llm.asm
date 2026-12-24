@@ -471,6 +471,46 @@ arch_tpls:
         // 18 Qwen4: its system turn with the reasoning effort off, the reply opened by
         // an empty <think></think> (the file's template with enable_thinking false)
         .quad   tq4_start, tq_pre, tq4_suf, tq_close, tq_none, tq_imend, tq_eot
+        // 19, 20: chat_rules.inc's programs for Ornith 1.5 and Qwen3.8, no file's kind
+        .quad   0, 0, 0, 0, 0, 0, 0
+        .quad   0, 0, 0, 0, 0, 0, 0
+        // 21 Muse Glimmer: the system message as the file's template writes it with no
+        // tools and no system message of the caller's, today's date ('D'), the
+        // default reasoning strength; the reply is messages to "self", "commentary"
+        // and "user" and ends at <|eot|> (<|eom|> ends a message, not the turn)
+        .quad   tmg_start, tmg_pre, tmg_suf, tmg_close, tmg_more, tmg_eot, tmg_eos
+
+        // (each text ends where the word split does: the pieces give the ids of the whole)
+tmg_start:
+        TS      "<|begin_of_text|>"
+        TS      "<|start|>"
+        TT      "system"
+        TS      "<|message|>"
+        TT      "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: "
+        .byte   'D', 0
+        TT      ".\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working,"
+        TT      " including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply;"
+        TT      " do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\"."
+        TS      "<|eot|>"
+        .byte   0
+tmg_pre:
+        TS      "<|start|>"
+        TT      "user"
+        TS      "<|message|>"
+        .byte   0
+tmg_suf:
+        TS      "<|eot|>"
+        TS      "<|start|>"
+        TT      "assistant"
+        .byte   0
+tmg_close:
+        TS      "<|eot|>"
+        .byte   0
+tmg_more:
+        TS      "<|eom|>"
+        .byte   0
+tmg_eot: TX     "<|eot|>"
+tmg_eos: TX     "<|end_of_text|>"
 
 tq4_start:
         TS      "<|im_start|>"

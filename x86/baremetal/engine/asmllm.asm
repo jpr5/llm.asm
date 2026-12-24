@@ -371,8 +371,11 @@ engine_info:
     mov     rdi, [rel g_kind]
     mov     esi, [rel g_crf]
     call    chat_thinks
-    cmp     dword [rel g_kind], 13      ; gpt-oss: levels of effort, and it always reasons
+    cmp     dword [rel g_kind], 13      ; gpt-oss, Muse Glimmer: levels of effort, and they
+    je      .always                     ; always reason
+    cmp     dword [rel g_kind], 21
     jne     .levels
+.always:
     or      eax, 24
 .levels:
     cmp     dword [rel g_kind], 20      ; Qwen3.8: levels of effort
@@ -484,7 +487,9 @@ build_generate:
     mov     [rcx + CF_KIND], eax
     mov     qword [rcx + CF_STATE], 0
     xor     edx, edx
-    cmp     eax, 13                     ; (gpt-oss: its prompt has the date)
+    cmp     eax, 13                     ; (gpt-oss, Muse Glimmer: their prompt has the date)
+    cmove   edx, [rel g_day]
+    cmp     eax, 21
     cmove   edx, [rel g_day]
     mov     [rbx + GR_DAY], edx
     mov     rax, [rbx + GR_FLAGS]

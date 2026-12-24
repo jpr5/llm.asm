@@ -175,6 +175,7 @@ mr_k9_\id:
         .equ    FAMV_Q4X,       4
         .equ    FAMV_NEMO1,     5
         .equ    FAMV_NEMO2,     6
+        .equ    FAMV_MUSE,      7
 .macro  MR_FAMILY id, ga, text, variant, need, build
         .if     MR_PASS == MR_NUM
         .equ    GA_\id, \ga
@@ -196,6 +197,8 @@ mr_fe_\id:
         .quad   GG_NEMO, 1, 0
         .elseif FAMV_\variant == FAMV_NEMO2
         .quad   GG_NEMO, 2, 0
+        .elseif FAMV_\variant == FAMV_MUSE
+        .quad   GG_MUSE, 1, 0
         .else
         .quad   0, 0, 0
         .endif
@@ -514,7 +517,7 @@ MR_SINROWS .req    x26
         .equ    MRT_OHCU,       25
         .equ    MR6_GU,         2
         .equ    MR6_DOWN,       3               // LT_Q6: the group's Q6_K copy
-.macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3
+.macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3, k4, r4
         .if     mr_on
         .set    mr_x, 0
         .ifc    \rule, XQ4
@@ -545,15 +548,20 @@ MR_SINROWS .req    x26
         .set    mr_n, 3
         MR_SEG  \rule, 2, K_\k3, MR_\r3, MR_\k
         .endif
+        .ifnb   \k4
+        .set    mr_n, 4
+        MR_SEG  \rule, 3, K_\k4, MR_\r4, MR_\k
+        .endif
         MR_RULE_\rule
         .if     mr_n == 1
         MR_PUT  \group, MR_\r1, MR_\k, 1
         .else
-        .ifb    \k3
         add     x0, MR_\r1, MR_\r2
-        .else
-        add     x0, MR_\r1, MR_\r2
+        .ifnb   \k3
         add     x0, x0, MR_\r3
+        .endif
+        .ifnb   \k4
+        add     x0, x0, MR_\r4
         .endif
         MR_PUT  \group, x0, MR_\k, mr_n
         .endif
@@ -741,7 +749,9 @@ MR_SINROWS .req    x26
                                                 // shared one; its keys read as the qwen35moe ones
         .equ    GG_Q4X,         976             // 1: general.architecture qwen4exp (GG_MOE 1, GG_ARCH 2)
         .equ    GG_FAM,         984             // the file's entry in gg_families
-        .equ    GG_SIZE,        992
+        .equ    GG_MUSE,        992             // 1: general.architecture muse-glimmer (GG_ARCH GA_GEMMA4)
+        .equ    GG_MULS,        1000            // its logit_scale (f32 bits), 0: not read
+        .equ    GG_SIZE,        1008
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -1181,6 +1191,7 @@ gg_alias_nm:
         add     x9, x9, #1
         cmp     x9, x13
         b.lo    1b
+        sub     x13, x13, #1                    // (its dot)
         b       5f
 3:
         mov     x13, #10                        // "nemotron_h", then a dot
@@ -1198,25 +1209,53 @@ gg_alias_nm:
         ldrb    w10, [x0, x13]
         cmp     w10, #'.'
         b.ne    9f
-        add     x13, x13, #1
 5:
-        sub     x14, x1, x13                    // the rest after the prefix
-        add     x15, x14, #14                   // "granitehybrid." + rest
+        ADDR    x12, gg_s_graniteh
+        mov     x14, #13
+        b       gg_alias_to
+9:
+        ret
+
+// gg_alias_mu(x0 name, x1 length) -> x0, x1: a muse-glimmer.* name as the same key
+// under gemma4., as gg_alias_nm. Leaf; clobbers x9-x15.
+gg_alias_mu:
+        ADDR    x12, gg_s_muse                  // "muse-glimmer."
+        cmp     x1, #13
+        b.ls    9f
+        mov     x9, #0
+1:
+        ldrb    w10, [x0, x9]
+        ldrb    w11, [x12, x9]
+        cmp     w10, w11
+        b.ne    9f
+        add     x9, x9, #1
+        cmp     x9, #13
+        b.lo    1b
+        mov     x13, #12
+        ADDR    x12, gg_s_gemma4
+        mov     x14, #6
+        b       gg_alias_to
+9:
+        ret
+
+// gg_alias_to(x0 name, x1 length, x13 where its first dot is, x12, x14 another prefix
+// and its length) -> x0, x1: that prefix and the name from its dot on, in gg_name;
+// the name as it is where that is longer than 63 bytes. Leaf; clobbers x9-x15.
+gg_alias_to:
+        sub     x15, x1, x13                    // the rest from the dot on
+        add     x15, x15, x14
         cmp     x15, #63
         b.hi    9f
-        ADDR    x12, gg_s_graniteh
         ADDR    x11, gg_name
         mov     x9, #0
 6:
         ldrb    w10, [x12, x9]
         strb    w10, [x11, x9]
         add     x9, x9, #1
-        cmp     x9, #13
+        cmp     x9, x14
         b.lo    6b
-        mov     w10, #'.'
-        strb    w10, [x11, x9]
-        add     x9, x9, #1
         add     x12, x0, x13
+        sub     x14, x15, x14
 7:
         cbz     x14, 8f
         ldrb    w10, [x12], #1
@@ -1551,6 +1590,14 @@ gg_parse:
         mov     x24, x0
         mov     x25, x1
 48:
+        ldr     x9, [x20, #GG_MUSE]             // muse-glimmer: its keys are read as the
+        cbz     x9, 48f                         // gemma4 ones
+        mov     x0, x24
+        mov     x1, x25
+        bl      gg_alias_mu
+        mov     x24, x0
+        mov     x25, x1
+48:
         ADDR    x26, gg_keys
         mov     x27, #0                         // key index
 5:
@@ -1574,6 +1621,8 @@ gg_parse:
         str     x27, [x20, #GG_KIDX]
         cmp     x27, #KEY_Q35_NEXTN
         b.eq    .Lkv_nextn
+        cmp     x27, #KEY_MUX                   // muse-glimmer's logit_scale
+        b.eq    .Lkv_mux
         cmp     x27, #KEY_Q4X
         b.hs    .Lkv_q4
         cmp     x27, #KEY_GHX
@@ -1966,6 +2015,13 @@ gg_parse:
         bl      gg_eq
         mov     x9, #8
         cbnz    x0, 1f
+        mov     x0, x24                         // Muse Glimmer: o200k's expression (its merges
+        mov     x1, x25                         // make every token: llama.cpp's whole-token rule
+        ADDR    x2, gg_s_inkling2               // for it changes nothing)
+        mov     x3, #8
+        bl      gg_eq
+        mov     x9, #5
+        cbnz    x0, 1f
         mov     x0, x24                         // Phi-4-mini: o200k's expression (pretok.s)
         mov     x1, x25
         ADDR    x2, gg_s_gpt4o
@@ -2115,6 +2171,13 @@ gg_parse:
         mov     x9, #GG_OCTX
 1:
         str     x0, [x20, x9]
+        b       .Lkv
+.Lkv_mux:                                       // logit_scale: FLOAT32
+        bl      gg_u32                          // value type
+        cmp     x0, #6
+        b.ne    .Lkv_type
+        bl      gg_u32
+        str     x0, [x20, #GG_MULS]
         b       .Lkv
 .Lkv_gm:
         bl      gg_u32                          // value type
@@ -2605,6 +2668,8 @@ gg_parse:
 136:
         ldr     x9, [x20, #GG_SPM]              // SentencePiece: llama files only
         cbz     x9, 138f
+        ldr     x10, [x20, #GG_MUSE]            // (muse-glimmer: byte-level BPE)
+        cbnz    x10, 137f
         cmp     x11, #GA_GEMMA4                 // (gemma4's vocabulary: gemma4 files, and
         cset    x9, eq                          // they have no other)
         ldr     x10, [x20, #GG_GM4]
@@ -2617,7 +2682,9 @@ gg_parse:
         FAIL    gg_e_spmarch
 138:
         cmp     x11, #GA_GEMMA4
-        b.eq    137b
+        b.ne    139f
+        ldr     x10, [x20, #GG_MUSE]
+        cbz     x10, 137b
 139:
         cmp     x11, #GA_LLAMA
         b.lo    140f
@@ -3108,9 +3175,35 @@ gg_parse:
 // gg_header_gm (gg_parse, a gemma4 file; x20 = GG state, x23 = header copy):
 // the x86 loader's gg_header_gm, check for check. The header gets the
 // sliding-window layers' shape (KV heads, head_dim, RoPE base); the global
-// layers' KV heads go to GG_GM_KVG. Clobbers x0-x17.
+// layers' KV heads go to GG_GM_KVG. A muse-glimmer file: one head width and base
+// for both. Clobbers x0-x17.
 // ----------------------------------------------------------------------------
 gg_header_gm:
+        ldr     x9, [x20, #GG_MUSE]
+        cbz     x9, 1f
+        ldr     x9, [x20, #GG_KEY_LEN]          // muse-glimmer: one head width, one RoPE base
+        str     x9, [x20, #GG_GM]               // unless the file names the sliding layers'
+        ldr     x9, [x20, #GG_GMHAVE]
+        orr     x10, x9, #0x8
+        orr     x10, x10, #0x1
+        str     x10, [x20, #GG_GMHAVE]
+        tbnz    x9, #3, 2f
+        ldr     x10, [x20, #GG_THETA]
+        str     x10, [x20, #GG_GM + 3*8]
+2:
+        mov     x0, #KEY_MUX
+        ldr     x10, [x20, #GG_MULS]            // logit_scale: a positive number
+        cbz     x10, gg_fail_key
+        mov     w11, #0x7F800000
+        cmp     x10, x11
+        b.hs    93f
+        ldr     x10, [x20, #GG_GM + 9*8]        // no per-layer embeddings, shared KV layers or
+        ldr     x11, [x20, #GG_GM + 10*8]       // experts
+        orr     x10, x10, x11
+        ldr     x11, [x20, #GG_GM + 11*8]
+        orr     x10, x10, x11
+        cbnz    x10, 93f
+1:
         ldr     x9, [x20, #GG_GMHAVE]           // key_length_swa, freq_base_swa,
         mov     x11, #0xC9                      // sliding_window, sliding_window_pattern
         and     x10, x9, x11
@@ -3592,6 +3685,9 @@ gg_tensor:
         b.ne    112f
         cmp     x14, #ASMBIN_VERSION_V3
         b.eq    113f
+        ADDR    x13, g_gg                       // (muse-glimmer: gemma.inc reads Q4_K rows)
+        ldr     x13, [x13, #GG_MUSE]
+        cbnz    x13, 112f
         ADDR    x13, gg_tens
         mov     x14, #TN_OUT
         mov     x15, #TN_SIZE
@@ -3875,7 +3971,7 @@ gg_tname:
 .endm
 // runs 0 .. \n - 1 at sp in the engine's Q8_0 rows: Q4_K through float32 (MF_GG_Q4K_Q8)
 .macro  GM_Q8 n
-        .irp    sg, 0, 1, 2
+        .irp    sg, 0, 1, 2, 3
         .if     \sg < \n
         ldr     x9, [sp, #PL_RUNS + \sg * 32 + 16]
         mov     x10, #MF_GG_Q4K_Q8
@@ -3889,7 +3985,7 @@ gg_tname:
 // runs 0 .. \n - 1 as they are, Q4_K rows, when every one is Q4_K; else as GM_Q8
 .macro  GM_QT n
         mov     x10, #2
-        .irp    sg, 0, 1, 2
+        .irp    sg, 0, 1, 2, 3
         .if     \sg < \n
         ldr     x9, [sp, #PL_RT + \sg * 8]
         and     x10, x10, x9
@@ -4476,9 +4572,12 @@ gg_plan:
         csel    x10, x11, x10, eq
         ADDR    x11, g_tok_gpt4o
         str     x10, [x11]
-        b.ne    26f                             // tekken: a BOS before --raw text too (llama.cpp's
-        ldr     x10, [x20, #GG_HAVE]            // add_bos for tekken, unless the file says no)
+        ldr     x10, [x20, #GG_HAVE]
+        ldr     x11, [x20, #GG_MUSE]            // tekken: a BOS before --raw text too (llama.cpp's
+        cbnz    x11, 263f                       // add_bos for tekken, unless the file says no)
+        b.ne    26f
         tbz     x10, #KEY_ADDBOS, 261f
+263:                                            // muse-glimmer: where the file says so
         ldr     x11, [x20, #GG_ADDBOS]
         cbz     x11, 26f
 261:
@@ -4493,6 +4592,8 @@ gg_plan:
         ADDR    x12, g_bpe_bos
         str     x11, [x12]
 26:
+        ldr     x9, [x20, #GG_MUSE]
+        cbnz    x9, .Lgp_head
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_PHI3
         b.eq    .Lgp_phi3_rope
@@ -4522,6 +4623,8 @@ gg_plan:
         madd    x11, x9, x10, x11
         ldr     x10, [x11, #TN_TYPE]
         ldr     x11, [x11, #TN_SEEN]
+        ldr     x9, [x20, #GG_MUSE]             // (muse-glimmer: has one, Q4_K too)
+        cbnz    x9, 3f
         cbz     x11, .Lgp_done
         ldr     x21, [x20, #GG_ARCH]            // gpt-oss, qwen35moe: Q8_0 rows whatever the type
         cmp     x21, #GA_GPTOSS                 // (as the x86 loader's gg_walk_go, gg_walk35)
@@ -4544,6 +4647,11 @@ gg_plan:
         Q6_HEAD                                 // fast mode, Q6_K: the file's rows
         ADDR    x9, g_gg_lmq6
         str     x0, [x9]
+        ldr     x9, [x20, #GG_MUSE]
+        cbz     x9, 5f
+        ldr     x9, [sp, #PL_FMT]
+        ADDR    x10, g_gm_lmq4
+        str     w9, [x10]
 5:
         mov     x0, x21
         mov     x1, x25
@@ -4598,6 +4706,11 @@ gg_plan:
         cbz     x11, 2f
         orr     x10, x10, #GMF_V
 2:
+        ldr     x11, [x20, #GG_MUSE]            // muse-glimmer: q, k, v and gate rows
+        cbz     x11, 2f
+        orr     x10, x10, #GMF_V
+        orr     x10, x10, #GMF_GATE
+2:
         str     x10, [x24, #LT_GM_FL]
         str     xzr, [x24, #LT_TYPE]
         str     xzr, [x24, #LT_NPC]
@@ -4606,6 +4719,8 @@ gg_plan:
         add     x9, x9, x28
         tbz     x10, #1, 3f
         add     x9, x9, x28
+        tbz     x10, #4, 3f
+        add     x9, x9, x27
 3:
         str     x9, [x24, #LT_PROJ_M]
         str     x27, [x24, #LT_OUT_K]
@@ -4616,6 +4731,10 @@ gg_plan:
         MR_READ MR_P_gm_knorm
 1:
         MR_READ MR_P_gm_norm2
+        ldr     x9, [x20, #GG_MUSE]
+        cbnz    x9, 1f
+        MR_READ MR_P_gm_oscale
+1:
         ldr     x9, [x24, #LT_GM_FL]
         tbz     x9, #3, 1f
         MR_READ MR_P_gm_xnorm
@@ -4626,11 +4745,15 @@ gg_plan:
 1:
         ldr     x9, [x24, #LT_GM_FL]
         tbnz    x9, #2, 2f
+        tbnz    x9, #4, 3f
         tbz     x9, #1, 4f
         MR_READ MR_P_gm_qkv
         ldr     x9, [x24, #LT_GM_FL]            // (sliding-window layers with their own KV only:
         tbz     x9, #0, 5f                      // the copy has their shape; as x86's gg_layer_mix)
         PLAN_QKM
+        b       5f
+3:
+        MR_READ MR_P_gm_qkvg
         b       5f
 2:
         MR_READ MR_P_gm_q
@@ -4846,14 +4969,29 @@ gg_plan:
 
         // gemma4: no arch_qk; the global layers' shape and RoPE (rope_freqs.weight:
         // their key_length / 2 divisors, g_gm_ropeff), the window, the scales
+        // muse-glimmer: no divisors, its logit_scale, gpt-4o's word split, an LM head
 .Lgp_gm_fam:
         str     wzr, [x19, #CTX_AFLAGS]
+        ADDR    x11, g_gm_embq4                 // the LM head's rows: the embedding's, or
+        ldr     w10, [x11]                      // muse-glimmer's own (.Lgp_out)
+        ADDR    x11, g_gm_lmq4
+        str     w10, [x11]
+        ldr     x9, [x20, #GG_MUSE]
+        ADDR    x11, g_mu_on
+        str     x9, [x11]
         ADDR    x11, g_tok_num3
         str     xzr, [x11]
         ADDR    x11, g_tok_gpt2
         str     xzr, [x11]
         ADDR    x11, g_tok_gpt4o
         str     xzr, [x11]
+        ADDR    x11, g_gm_ropeff
+        str     xzr, [x11]
+        cbz     x9, 2f
+        ldr     x10, [x20, #GG_MULS]
+        str     w10, [x19, #CTX_LOGIT_MUL]
+        b       3f
+2:
         ldr     x21, [x20, #GG_KEY_LEN]
         lsr     x21, x21, #1
         mov     x0, #TN_ROPEF
@@ -4866,6 +5004,7 @@ gg_plan:
         ADDR    x2, g_gm_ropeff
         bl      ld_add_item
         cbnz    x0, .Lgp_range
+3:
         ADDR    x9, g_gm_hdg
         ldr     x10, [x20, #GG_KEY_LEN]
         str     x10, [x9]
@@ -4943,7 +5082,9 @@ gg_plan:
         ADDR    x9, g_gm_on
         mov     x10, #1
         str     x10, [x9]
-        b       .Lgp_head
+        ldr     x9, [x20, #GG_MUSE]
+        cbz     x9, .Lgp_head
+        b       .Lgp_tokflags
 
         // phi3 RoPE: on the first rope.dimension_count dims of a head (even,
         // a multiple of 16 for the kernels); the LongRoPE short factors divide
@@ -7861,6 +8002,9 @@ gg_tpl_rules:
         .byte   13                              // gpt-oss: the harmony format
         NEEDLE  "<|start|>"
         NEEDLE  "<|channel|>"
+        .byte   21                              // (TPL_MUSE) Muse Glimmer: messages to a recipient
+        NEEDLE  "<|start|>"
+        NEEDLE  "assistant to=self<|message|>"
         .byte   0
         .text
 
@@ -7964,6 +8108,8 @@ gg_s_none:      .ascii  "none"
 gg_s_smollm:    .ascii  "smollm"
 gg_s_refact:    .ascii  "refact"
 gg_s_gpt4o:     .ascii  "gpt-4o"
+gg_s_inkling2:  .ascii  "inkling2"
+gg_s_muse:      .ascii  "muse-glimmer."
 gg_s_tekken:    .ascii  "tekken"
 gg_s_pixtral:   .ascii  "pixtral"
 gg_n_ropes:     .asciz  "rope_factors_short.weight"
@@ -8056,7 +8202,7 @@ gg_e_arch:      .asciz  "error: not a Qwen3 or Qwen3.5 GGUF file (general.archit
 gg_e_tokmodel:  .asciz  "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)\n"
 gg_e_gmple:     .asciz  "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)\n"
 gg_e_gmmoe:     .asciz  "error: Gemma 4 experts the engine does not run (at most 256, 16 per token, width in blocks of 32)\n"
-gg_e_gmshape:   .asciz  "error: Gemma 4 layer shapes the engine does not run (head widths, KV heads per layer, sliding-window pattern)\n"
+gg_e_gmshape:   .asciz  "error: Gemma 4 or Muse Glimmer layer shapes the engine does not run (head widths, KV heads per layer, sliding-window pattern)\n"
 gg_e_gmrank:    .asciz  "error: Gemma 4 merges: a merge names a text that is no token, or too many merges\n"
 gg_e_spmarch:   .asciz  "error: GGUF file with a SentencePiece tokenizer (tokenizer.ggml.model llama) that is not a llama file\n"
 gg_e_scores:    .asciz  "error: GGUF tokenizer: scores and tokens differ in number\n"
@@ -8079,8 +8225,8 @@ gg_e_nm:        .asciz  "error: unsupported nemotron_h file (needs feed_forward_
 gg_e_ssm:       .asciz  "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads)\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
-gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)\n"
-gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss)\n"
+gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)\n"
+gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer)\n"
 gg_e_gomoe:     .asciz  "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 32 up to 4096)\n"
 gg_e_goshape:   .asciz  "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)\n"
 gg_e_gscale:    .asciz  "error: GGUF granite scales must be positive numbers\n"

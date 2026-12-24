@@ -13,7 +13,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS, fast mode only |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
-| Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
+| Qwen3-Next, Gemma 4, Muse Glimmer 1.5 30B, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 
 "Engine only" means the GPU engine runs the family from the command line ([docs/GPU-OPS.md](GPU-OPS.md)), and serving it from a GPU image is not checked yet.  What was checked, file by file: [gpu/README.md](../gpu/README.md#what-the-images-serve).
@@ -39,6 +39,7 @@ Apple GPUs: [METAL.md](METAL.md).
 | Granite 3.0 / 3.1 | GGUF (both engines) | granite-3.1-2b- and 8b-instruct Q8_0 on Graviton4 and x86 ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.7× and decode 1.05–1.3× llama.cpp's speed |
 | Phi-4-mini-instruct | GGUF (both engines) | Phi-4-mini-instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.4× and decode 0.99–1.08× llama.cpp's speed, on x86 decode about level and prompts slower |
 | Gemma 4 12B, 31B, E2B, E4B and 26B-A4B, text | GGUF (both engines) | 12B Q8_0 on an Apple M5 Max: prompt ids, chat ids and 8 of 8 greedy answers equal llama.cpp's, also after a 3,539-token prompt; 31B Q8_0 on Graviton4: 7 of 8; Q4_K_M runs its Q4_K matrices and LM head as Q4_K (6 of 8); E2B and E4B Q8_0 (per-layer embeddings, shared KV layers) on the M5 Max: 6 of 8 each; 26B-A4B Q8_0 (experts) on Graviton4 and Sapphire Rapids: 6 and 8 of 8; x86 (AVX2, AVX-512, AMX) and ARM64 the same bytes in exact mode for all six files |
+| Muse Glimmer 1.5 30B, text | GGUF (both engines) | Meta's Q4_K file on Neoverse V2 (ARM64) and an AMD EPYC (x86, AVX2): prompt ids equal the template's own; 5 of 9 greedy answers of 64 tokens equal llama.cpp's (llama.cpp with and without flash attention: 3 of 9), as close to it as those two are to each other; ARM64 and x86 the same answers in exact mode; needs about 16 GB of memory; speed not measured |
 | gpt-oss-20b, text | GGUF (both engines) | ggml-org's MXFP4 file on an Apple M5, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 5 of 8 greedy answers equal (llama.cpp with and without flash attention differs from itself as much); MXFP4 experts run as they are; ARM64 and x86 the same bytes in exact mode; prompts 1.09–1.30× and writing 1.04–1.20× llama.cpp's speed; reasoning shown as Qwen3's thinking; gpt-oss-120b takes the same path, not run |
 | Nemotron 3 Nano 4B | GGUF (both engines) | NVIDIA's Q4_K_M file on an Apple M5 Max, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 8 of 10 greedy answers equal, about as close to a float64 reference as llama.cpp; ARM64 and x86 the same bytes in exact mode; prompts 3.0–4.0× and writing 1.07–1.6× llama.cpp's speed; the 30B-A3B (experts) on the ARM engine: Unsloth's Q4_K_M file on Graviton3, as close to llama.cpp as llama.cpp's own KV-cache settings are to each other, prompts 2.0–3.0× and writing 1.12–1.5× llama.cpp's speed |
 | Granite 4.0-H micro, 1b, 350m; Granite 4.1 and 4.2 | GGUF (both engines) | IBM's files on an Apple M5: chat ids equal llama.cpp's, 9 of 10 (micro) and 6 / 7 of 10 (4.1 / 4.2 3B) greedy answers equal; 4.0-H (Mamba-2 hybrid) ARM64 and x86 the same bytes in exact mode on Graviton3/4, Sapphire Rapids and Zen 4 (Q8_0 files; for files with Q6_K attention matrices releases 0.8.0 to 0.8.3 differ, [EXACT.md](EXACT.md)), faster than llama.cpp but at one thread on Zen 4; 4.1 and 4.2 on x86 only on generated files ([below](#granite-40-h-mamba-2-hybrid-gguf)) |
@@ -821,6 +822,38 @@ E2B, E4B and 26B-A4B, ggml-org's Q8_0 files (sizes and hashes in [VERIFICATION.m
 Speed against llama.cpp b12855 on the same machines, 16 threads ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-e2b-e4b-and-26b-a4b)), fast mode against llama.cpp's faster of flash attention off and on. Reading a prompt: Graviton4 2.34x (E2B), 1.90x (E4B), 1.09x (26B-A4B); Sapphire Rapids 1.28x, 1.29x and 1.43x (exact mode 1.20x, 1.23x, 1.36x). Writing: Graviton4 1.36x, 1.27x, 1.19x; Sapphire Rapids 1.35x, 1.25x, 1.23x.
 
 Through the server, the real 12B Q8_0 file on the M5 Max gives the CLI's answer. Server images of E2B and E4B Q8_0 (`server-gemma-4-e2b-it-q8_0`, `server-gemma-4-e4b-it-q8_0`), built as linux/arm64 and run under Docker on an Apple Mac, answered chat requests, their exact-mode answers the bytes the CLI wrote. Not run: the server on x86 with real weights, the server with 26B-A4B, contexts past 4,096 tokens, `/v1/decide` with real weights, the bare-metal images, 4-bit 31B files, 4-bit E2B, E4B and 26B-A4B files (unsloth's 26B-A4B ones are refused), AMD Zen and GitHub-runner speed for the three new files; Zen 4, Graviton4 and the 31B on Sapphire Rapids were measured on the build before its last two prompt changes (prompt chunks' Q4_K matrices through `q4kf` on x86, rows prepared on the pool), which change only prompt reading.
+
+## Muse Glimmer (GGUF)
+
+`general.architecture` = `muse-glimmer`: Meta's Muse Glimmer 1.5 30B (dim 6656, 52 layers, 32 query heads and 2 KV heads of 128, feed-forward 19968, 202,048 tokens, untied LM head). Both engines (the x86 engine's default build), GGUF only, text only: the vision tower and the draft model are separate files and are not read. Apache 2.0. How the engines read it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#muse-glimmer-muse-glimmer).
+
+| | Muse Glimmer (`muse-glimmer`) |
+|---|---|
+| Layers | three sliding-window layers (window 2048) to one full layer |
+| Position | RoPE on the sliding-window layers (neighbouring values as pairs, base 500,000); none on the full ones |
+| Embedding | the token's row through an RMSNorm without weights |
+| Norms | RMSNorm of q and k per head (weighted), none of v; after attention and after the feed-forward too, with an epsilon of their own (1e-8) |
+| Attention | scale 1/sqrt(128); the heads' outputs times sigmoid(`attn_gate` h) before `attn_output` |
+| Feed-forward | SiLU gate times up |
+| Logits | times `logit_scale`, then `20 tanh(z / 20)` |
+| Pre-tokenizer | `inkling2`: gpt-4o's word split (o200k), as gpt-oss |
+| Chat template | one system message (model identity, knowledge cutoff, today's date, the caller's system message, `Reasoning strength: 512`, the recipients), then `<\|start\|>user<\|message\|>`text`<\|eot\|>`, `<\|start\|>assistant`; a reply ends at `<\|eot\|>` or `<\|end_of_text\|>` |
+| Special tokens in a message | `<\|`, `<image>` and `<video>` are broken up with a space, as the file's template does: nothing in a user's text becomes a turn or a system message |
+| Reasoning | a reply is messages to `self` (the reasoning), `commentary` and `user`. The last two are the answer. `--think` (the server's `think`) also writes the reasoning between `<think>` and `</think>`. The server's `reasoning_effort` takes `low`, `medium`, `high` and `xhigh` (8, 32, 256, 512); without it, 512, the template's default. The reasoning counts towards `max_tokens` |
+| Weights | a matrix (q \| k \| v \| gate, output, gate \| up, down, the LM head) whose tensors are all Q4_K as Q4_K, and so the embedding; every other one as Q8_0 rows. `--fast-native` also keeps a Q6_K ffn_down's and LM head's rows for generating |
+
+Refused with one line: a file without `logit_scale` or the sliding-window keys, experts, per-layer embeddings, shared KV layers, another template. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Tool calls are not offered.
+
+Checked with generated files (`make test-muse-a64`, `make test-muse-x86`, `make test-muse-cross`, [TESTING.md](TESTING.md)): token and chat ids, also with the real file's vocabulary and template and with special tokens written into the messages; logits against a NumPy forward pass of llama.cpp's graph, past the window; the same bytes from the x86 engine and the ARM64 exact and run-time builds, prompts read in chunks or one token at a time; refusals.
+
+On the real `meta-models/Muse-Glimmer-1.5-30B-GGUF` file (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`, revision 916bf4e, 15,686,273,440 B, sha256 ded20b3b…), every matrix Q4_K, on Google Cloud (16 cores: Neoverse V2, and an AMD EPYC with AVX2):
+
+- Exact mode: the five reference requests ([EXACT.md](EXACT.md)) give the same tokens and log probabilities on ARM64 and x86, the longest with a prompt of 1,599 tokens. A prompt of 2,890 tokens, past the window, gives the same 24 tokens on both.
+- Against llama.cpp at commit 1d113fe on the same ARM64 machine (flash attention off; its logits at every position through its C API, the engine's along the same tokens with `--dump-all-logits`), 9 chat prompts, 64 greedy tokens each: the text equals llama.cpp's on 5 of 9, the 2,890-token prompt's among them; llama.cpp with flash attention on equals its own without on 3 of 9. On the eight short prompts mean KL is 7.6e-3 to 8.2e-3 per prompt, top-1 agreement 1,757 of 1,815 positions; llama.cpp on against off: 9.8e-3 to 1.3e-2. On the long one 1.05e-1 (2,675 of 2,954 positions) against 9.6e-2 (2,691).
+- Whole answers end by themselves: "What is the capital of France?" took 407 tokens, nearly all of them reasoning, for "The capital of France is Paris." At the default strength of 512 a haiku was still being thought about after 1,200 tokens, so set `reasoning_effort` or leave room in `max_tokens`.
+- The engine used 15.8 GB at a context of a few hundred tokens.
+
+Not run: speed on a machine of its own, files with other K-quants (Unsloth's), AVX-512 and AMX with the real weights, tool calls, images.
 
 ## gpt-oss (GGUF)
 

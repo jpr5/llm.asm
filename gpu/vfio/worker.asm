@@ -83,6 +83,7 @@
 %define FT_SCORE        0x03
 %define FT_POINT        0x04
 %define WE_NOT_FINITE   15              ; ERROR: an infinity or a NaN in the logits or a vector
+%define WE_FAILED       16              ; ERROR: a graph could not be made or run
 %define FT_SPEC         0x05
 %define FT_READY        0x81
 %define FT_TOKEN        0x82
@@ -1004,6 +1005,10 @@ generate:
     lea rsi,[rel s_not_finite]
     cmp dword [rel g_req+GR_STATUS],GEN_NOT_FINITE
     je .refuse
+    mov edi,WE_FAILED
+    lea rsi,[rel s_failed]
+    cmp dword [rel g_req+GR_STATUS],GEN_FAILED
+    je .refuse
     ; DONE
     lea rdi,[rel g_tx+8]
     mov ecx,[rel g_req+GR_WSTOP]        ; SCORE, POINT: 6, 7
@@ -1297,6 +1302,7 @@ s_e_load:       db "engine_load failed", 0
 s_e_init:       db "engine_init failed", 0
 s_e_parts:      db "the model's parts were read by the engine itself: not supported here", 0
 s_not_finite:   db "the model's output is not finite", 0
+s_failed:       db "the GPU could not compute the answer (the engine's log says why)", 0
 s_no_logprobs:  db "logprobs and top_logprobs are not supported by the GPU engine", 0
 s_no_bias:      db "logit_bias is not supported by the GPU engine", 0
 s_no_grammar:   db "structured output (response_format) is not supported by the GPU engine", 0

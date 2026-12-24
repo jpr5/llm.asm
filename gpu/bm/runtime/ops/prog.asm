@@ -158,7 +158,7 @@ global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
-global ops_ple_base, ops_ple_size, ops_run_ids
+global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
 global g_arch_buf, ops_why, s_untested
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
@@ -5371,11 +5371,7 @@ run_decode:
     ; no rows for the new regime (Qwen4 on sm86: past the indexer's dense
     ; context): the turn ends, nothing runs
     call say_graph
-    mov edi,[rel ops_ctx+OC_FAM]
-    call pack_out_tok
-    mov rcx,[rel ops_ctx+OC_STATE]
-    mov edx,[rel tok_im_end]
-    mov [rcx+rax],edx
+    call run_failed
     jmp .out
 .ok:
     mov qword [rel ops_run_ids],0       ; the step's token is set_state's
@@ -5413,6 +5409,13 @@ gpu_timeout:
     push rbx
     lea rdi,[rel s_timeout]
     call say
+    pop rbx
+; run_failed(): there is no token: ops_failed says so until the next reset (the
+; engine ends the request with an error), and a program that reads tokens alone
+; (gpu/bm/linux) gets the one that ends the turn
+run_failed:
+    push rbx
+    mov dword [rel ops_failed],1
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov rcx,[rel ops_ctx+OC_STATE]
@@ -5428,6 +5431,7 @@ lo_reset:
     push rbx
     push r12
     mov dword [rel g_pos],0
+    mov dword [rel ops_failed],0
     call fin_reset
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
@@ -5601,6 +5605,8 @@ lo_prefill:
 .ok:
     add [rel g_pos],r14d
 .next:
+    cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
+    jne .done
     lea r12,[r12+r14*4]
     sub r13,r14
     mov rax,[rel g_env]
@@ -5611,7 +5617,7 @@ lo_prefill:
     jmp .chunk
 .fail:
     call say_graph
-    call gpu_timeout
+    call run_failed
 .done:
     call fin_out
     pop r15
@@ -5930,6 +5936,7 @@ alignb 8
 g_ctx_top:      resq 1                  ; size_context's: the pack's limit when it is below the model's
 ops_ple_base:   resq 1                  ; a second GGUF (tieops TIE_PLE), or 0
 ops_ple_size:   resq 1
+ops_failed:     resq 1                  ; 1: a graph could not be made or run since the last reset
 ops_run_ids:    resq 1                  ; a chunk's ids (host), 0: a step's token
 g_ple_nt:       resq 1
 g_ple_align:    resq 1

@@ -70,7 +70,7 @@ On a cloud every `/v1/` route needs the token, and without one they're all refus
 <!-- checked: image-routes -->
 | route | kinds | what stands in the way | tests |
 |---|---|---|---|
-| `/v1/chat/completions` | 1 2 4 5 | one buffer per connection; at most 256 messages; the queue | `aarch64/baremetal/tests/sec_test.py: http` `make test-baremetal-server-x86` `make test-baremetal-sec-a64` |
+| `/v1/chat/completions` | 1 2 4 5 | one buffer per connection; at most 256 messages; the queue | `make test-vec-attack-x86` `make test-vec-attack-a64` `aarch64/baremetal/tests/sec_test.py: http` `make test-baremetal-server-x86` `make test-baremetal-sec-a64` |
 | `/v1/embeddings` `/v1/rerank` | 1 2 4 | the list is read as far as it was counted; the answer's length is checked first | `make test-vec-attack-x86` `make test-vec-attack-a64` |
 | `/v1/attestation` | 1 6 10 | one at a time; one waiting place per connection | `make test-baremetal-azure-x86` `make test-baremetal-tdx-x86` |
 | `/v1/models` `/v1/internal/boot` | 5 | the token | `make test-baremetal-echo-x86` |
@@ -105,7 +105,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `net` `siphash` | 4 6 7 | Ethernet, ARP, IPv4, DHCP from anybody on the wire | `aarch64/baremetal/tests/sec_test.py: malformed` `aarch64/baremetal/tests/net_test.py: dhcp` `make test-baremetal-net-x86` |
 | `tcp` | 1 4 7 | segments from anybody | `aarch64/baremetal/tests/net_test.py: flood` `aarch64/baremetal/tests/net_test.py: isn` `make test-baremetal-tcp-x86` `make test-baremetal-sec-x86` |
 | `http` | 1 3 4 5 | requests | `aarch64/baremetal/tests/sec_test.py: slowloris` `aarch64/baremetal/tests/sec_test.py: path_log` |
-| `api` `fmt` | 1 2 4 | JSON bodies | `aarch64/baremetal/tests/sec_test.py: fuzz` `make test-baremetal-server-x86` `make test-fmt-x86` |
+| `api` `fmt` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `aarch64/baremetal/tests/sec_test.py: fuzz` `make test-baremetal-server-x86` `make test-fmt-x86` |
 | `vec` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `make test-vec-attack-a64` |
 | `metadata` | 3 4 6 7 | answers of the cloud's metadata service, over the same wire | `make test-baremetal-md-a64` `make test-baremetal-md-x86` |
 | `virtio_net` | 4 | the host's rings | `make test-nic-attack-x86` |

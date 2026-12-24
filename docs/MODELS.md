@@ -31,6 +31,7 @@ Apple GPUs: [METAL.md](METAL.md).
 | Qwen3.5-2B | `.asmbin` v3 | real weights run on Graviton2-5, an Apple M5 and an EPYC; test suites on synthetic models only |
 | Qwen3-8B, 14B, 32B | GGUF, `.asmbin` v2 / v1 with an untied LM head (both engines) | Qwen's Q8_0 GGUF files on Graviton4 (all three) and Sapphire Rapids (8B, 14B): perplexity within 0.5% of llama.cpp's, prompts 1.2–1.45× and decode 0.9–1.08× its speed on Graviton4; the `.asmbin` form on generated files only |
 | Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); as a chat model it runs from its GGUF file ([Qwen3.5](#qwen35)) |
+| Qwen3.8-27B, Ornith-1.5-9B | GGUF (both engines) | real weights run on Google's Axion (c4a) and an EPYC (c2d): Unsloth's `Qwen3.8-27B-UD-Q4_K_M.gguf` (16,564,259,744 B) and Ornith's `Ornith-1.5-9B-Q4_K_M.gguf` (5,780,090,816 B), one question each from the command line, with `--think` and without: right answers, and in exact mode the same bytes on both machines; peak RSS 25.5 GiB and 6.4 GiB at 4,096 positions |
 | Llama 3.2-1B Instruct | GGUF (both engines) | stock Q8_0 file: prompt ids and logits match a numpy reference, coherent answers; on Graviton4 and on EPYC Genoa and Sapphire Rapids, also through the server |
 | Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (both engines) | stock Qwen2.5-0.5B-Instruct, Qwen2.5-Coder-1.5B-Instruct and DeepSeek-R1-Distill-Qwen-1.5B Q8_0 files, as above |
 | Mistral-7B-Instruct v0.3 | GGUF (both engines) | real weights on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.5× and decode up to 1.2× llama.cpp's speed; on x86 the 8-bit file decodes at about llama.cpp's speed and reads prompts more slowly |
@@ -416,7 +417,7 @@ Float route (Q5_K, Q2_K, IQ4_NL, IQ4_XS, IQ3_S, and Q4_K where it is converted):
 
 `scripts/gguf_to_asmbin.py` is the reference of all of it, and `make test-gguf-quant` compares its decoded weights with the `gguf` Python package's dequantizers: bit for bit for every type.
 
-Q8_0, Q4_K, Q5_K, Q6_K and BF16 were run on real files ([Real files](#real-files)). Q3_K, Q2_K, IQ4_NL, IQ4_XS, IQ3_S, F16 and F32 matrices were run on generated files only (random codes and scales, dim 256): a real Q3_K_M, Q2_K, IQ4 or F16 file has not been loaded.
+Q8_0, Q4_K, Q5_K, Q6_K and BF16 were run on real files ([Real files](#real-files)), and Q3_K, IQ4_NL, IQ4_XS and IQ3_S in one of them, `Qwen3.8-27B-UD-Q4_K_M.gguf`. Q2_K, F16 and F32 matrices were run on generated files only (random codes and scales, dim 256): a real Q2_K or F16 file has not been loaded.
 
 ### Q4_K in Qwen3.5 files
 

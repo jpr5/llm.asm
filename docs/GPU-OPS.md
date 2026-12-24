@@ -932,6 +932,10 @@ differs from sm86:
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
+- `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
+  the dense Qwen3 and Qwen3.5 rows here too, under test (`new120_rows.inc`): no
+  Blackwell card has run them.  `audit_exact.py --int-lat 5` checks their timing
+  against SM120's longer integer latency.
 - The doorbell page is class C661's, mapped through BAR1, as NVIDIA's own
   clients map it from Hopper on. `scripts/gpu/nvrm_sm120.py` changes the build
   tree's copy of `nvrm.asm`, and stops the build if upstream's lines are not the

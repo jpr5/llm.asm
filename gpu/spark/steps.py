@@ -5,7 +5,8 @@ every byte checked.
     python3 gpu/spark/steps.py
 
 It plays the tapes in gpu/spark/tapes: what TIE's engine starts on the GPU in
-exact mode for a small Qwen3 and a small Qwen3.5 with random weights, while
+exact mode for a small Qwen3 and a small Qwen3.5 with random weights, as it is
+and with the kernels under test (-new), while
 they read a prompt of 1 and one of 33 tokens and write one more.  After each
 step the bytes in memory are compared with the right ones, which were computed
 without a GPU (tape.py).  Each tape is played up to 100 times, a minute at
@@ -16,7 +17,7 @@ nothing is tried again.
 
 Like hello.py it needs no root, installs nothing, changes no setting, uses no
 network, stops before it opens anything when less than 8 GiB is free (it takes
-about 200 MB) and is over within 5 minutes (usually 2).  The programs are built
+up to 400 MB) and is over within 5 minutes (usually 2).  The programs are built
 in ~/tie-spark/build; the log goes to ~/tie-spark/logs.  The summary holds
 nothing private.
 

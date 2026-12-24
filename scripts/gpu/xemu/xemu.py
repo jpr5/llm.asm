@@ -976,7 +976,7 @@ class Cta:
 
     def xS_PRMT_R(self, w, a, g):
         x = self.R(w, a[2]) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
-        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros(self.L, np.uint64)
+        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros_like(x)
         for i in range(4):
             s = (sel >> np.uint64(4 * i)) & np.uint64(15)
             byte = (x >> ((s & np.uint64(7)) * np.uint64(8))) & np.uint64(0xFF)

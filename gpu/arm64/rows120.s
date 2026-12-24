@@ -160,6 +160,16 @@ pack_table:
         .word   24, 0x400, 256, 1
         .quad   a_last_row, 0, 0
         .word   0, 0xffffffff, 0x1, 2, 0, 0
+        .word   1, 0xd, 0x0, 0x1, 0x6, 0
+        .quad   KO_k_x_embed_q5kg
+        .word   72, 0x400, 256, 1
+        .quad   a_x_embed, 0, p_x_k256
+        .word   0, 0x1, 0x3, 2, 0, 0
+        .word   9, 0x1e, 0x0, 0x0, 0x6, 0
+        .quad   KO_k_x_cv_bf16
+        .word   72, 0x400, 256, 1
+        .quad   a_x35_cv, 0, p_x_k256
+        .word   0, 0x3, 0x1, 2, 0, 0
         .word   9, 0xe, 0x0, 0x0, 0x6, 0
         .quad   KO_k_x_cv_q6kg
         .word   72, 0x400, 256, 1
@@ -264,7 +274,7 @@ pack_table:
         .quad   KO_k_x_attn35
         .word   152, 0x8800, 128, 1
         .quad   a_x35_attn, 0, p_x35_att_any
-        .word   0, 0xffffffff, 0x3, 2, 0, 0
+        .word   0, 0xffffffff, 0x3, 2, 26, 0
         .word   4, 0xffffffff, 0x1, 0x1, 0x6, 0
         .quad   KO_k_x_rope_b
         .word   64, 0x400, 32, 1

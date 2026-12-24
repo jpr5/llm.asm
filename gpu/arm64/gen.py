@@ -34,6 +34,7 @@ FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Q
 # are 256 wide): pack.s has no writers for them
 EXPERTS = {"a_xgm", "q_xgm6", "a_xwv", "a_xmr", "x_mg", "x_mg_grp", "a_x35_ip", "a_x35_glu1q8", "a_x35_glubq8", "a_x35_ga",
            "a_x_rope35", "a_x_attn35"}
+QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
 PROGRAMS = ["qwen3", "qwen35"]
 CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
 PM_EXACT, ROW = 2, 96
@@ -121,7 +122,7 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if not mode & PM_EXACT or fam not in FAMILIES or fam == 2 and (args in EXPERTS or kernel in ("k_x_attn_b", "k_x_attn_c")):
+        if not mode & PM_EXACT or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:
             raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)

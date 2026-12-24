@@ -185,11 +185,11 @@ def qwen_moe(tpl, exps=None, **kw):
     return gen_moe_gguf.build(rng(11), template(tpl), vocab=G.vocabulary(rng(11), q35=tpl == "qwen36"), mtypes=types, **kw)
 
 
-def qwen4(shape={}, **types):
+def qwen4(shape={}, table=None, **types):
     """The file, and its table of n-gram rows (--ple)."""
     blob, rows, width = gen_qwen4_gguf.build(rng(13), template("qwen4"), G.vocabulary(rng(11), q35=True), **shape,
                                              mtypes={k.replace("_l", "blk.", 1).replace("__", ".") + ".weight": t for k, t in types.items()})
-    return blob, gen_qwen4_gguf.build_ple(rng(20), rows, width, Q8 if types else IQ4NL)
+    return blob, gen_qwen4_gguf.build_ple(rng(20), rows, width, table or (Q8 if types else IQ4NL))
 
 
 Q8, IQ4NL, IQ4XS = G.T_Q8_0, gen_qwen4_gguf.T_IQ4_NL, gen_qwen4_gguf.T_IQ4_XS
@@ -246,6 +246,10 @@ CASES.update({
                                          (-91.6, -87.0, -100.0, -75.0, -60.0, -120.0)), n=24, q35=1),
     "qwen35-moe-256": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64), q35=1),
     "qwen4-256": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), n=40, q35=1),
+    # the types and the grouping (eight query heads a KV head) of Unsloth's UD-IQ4_XS of Qwen4-35B-A3B
+    "qwen4-ud": case(lambda: qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=64), table=IQ4NL, ffn_gate_exps=IQ4XS, ffn_up_exps=IQ4XS,
+                                   ffn_down_exps=Q4K, attn_qkv_gate=Q5K, hc_attn_up=Q6K, hc_ffn_up=Q6K, ple_key=BF16T, ple_value=BF16T,
+                                   token_embd=Q5K, output=Q6K), n=40, q35=1),
 })
 LONG = (511, 512, 513, 640)
 CASES.update({

@@ -21,6 +21,8 @@ x35_derive:
     cmp qword [rbx+TR_NE1],X35_ABM      ; (ssm_alpha, ssm_beta: k_x_dot_*)
     jbe .r
     mov eax,[rbx+TR_TYPE]
+    cmp eax,WT_BF16                     ; (Qwen4's: its other matrices as qwen35moe's)
+    je .bf16
     cmp eax,WT_Q4_K
     je .q4
     cmp eax,WT_Q6_K
@@ -29,6 +31,14 @@ x35_derive:
     je .q8
     xor eax,eax
 .r: ret
+.bf16:
+    mov eax,ecx
+    call x_q8_stride
+    mov ecx,eax
+    mov eax,LAY_Q8ROWS
+    mov edx,ecx
+    imul rdx,[rbx+TR_NE1]
+    ret
 .q8:
     mov eax,ecx
     shr eax,4

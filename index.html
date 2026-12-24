@@ -30,8 +30,10 @@
 <script src="/assets/theme.js?v=2"></script>
 <link rel="stylesheet" href="/assets/site.css?v=6">
 <link rel="stylesheet" href="/assets/theme.css?v=2">
+<link rel="stylesheet" href="/assets/big-picture.css?v=1">
 <link rel="stylesheet" href="/assets/field.css?v=2">
 <script src="/assets/site.js?v=2" defer></script>
+<script src="/assets/big-picture.js?v=1" defer></script>
 <script src="/assets/field.js?v=3" defer></script>
 </head>
 <body>
@@ -360,7 +362,10 @@
 
 <section id="roadmap" aria-labelledby="h-roadmap">
   <div class="wrap">
-    <h2 id="h-roadmap">Roadmap</h2>
+    <div class="road-head">
+      <h2 id="h-roadmap">Roadmap</h2>
+      <a class="bp-open" href="#big-picture">Big Picture</a>
+    </div>
     <p class="intro">What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
     <div class="road">
       <div>
@@ -380,9 +385,264 @@
           <li class="soon"><strong>Attestation on GPUs</strong></li>
           <li><strong>NVIDIA GPUs on Azure</strong></li>
         </ol>
-        <p class="road-after"><strong>Help wanted:</strong> NVIDIA on Windows. <strong>Later:</strong> NVIDIA Blackwell.</p>
+        <p class="road-after"><strong>Help wanted:</strong> NVIDIA on Windows. <strong>In the next release:</strong> containers for NVIDIA Blackwell and AMD's Radeon PRO V710.</p>
       </div>
     </div>
+<!-- big-picture: written by scripts/site/coverage.rb on main, from coverage.yml -->
+<dialog class="bp" id="big-picture" aria-labelledby="bp-title">
+  <svg class="bp-defs" aria-hidden="true" focusable="false">
+    <symbol id="bp-released" viewBox="0 0 16 16"><path d="M3 8.6 6.4 12 13 4.6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="bp-next" viewBox="0 0 16 16"><path d="M2.5 8h10M8.6 3.8 12.8 8l-4.2 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="bp-fast" viewBox="0 0 16 16"><path d="M9.3 1.2 3.2 9h4L6.4 14.8 12.8 6.8H8.6z" fill="currentColor"/></symbol>
+    <symbol id="bp-progress" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor"/></symbol>
+  </svg>
+  <div class="bp-head">
+    <h2 id="bp-title">The Big Picture</h2>
+    <button class="bp-close" type="button">Close</button>
+  </div>
+  <div class="bp-body">
+    <p class="bp-line">What you can use today, and what's on its way.</p>
+    <ul class="bp-legend" aria-label="What the cells mean">
+      <li><span class="bp-key bp-is-released" aria-hidden="true"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg></span>Released</li>
+      <li><span class="bp-key bp-is-next" aria-hidden="true"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg></span>Works, in the next release</li>
+      <li><span class="bp-key bp-is-fast" aria-hidden="true"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg></span>Fast mode only</li>
+      <li><span class="bp-key bp-is-progress" aria-hidden="true"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg></span>In progress</li>
+      <li><span class="bp-key bp-is-none" aria-hidden="true">–</span>Not yet</li>
+      <li><span class="bp-key bp-is-na" aria-hidden="true"></span>Doesn't apply</li>
+    </ul>
+    <h3 id="bp-models">Models by Hardware</h3>
+    <p class="bp-caption" id="bp-models-caption">Exact mode gives the same answer on every chip.  Fast mode is quicker.  What runs on Blackwell and the V710 comes with the next release.</p>
+    <table class="bp-grid bp-cols-6" role="table" aria-labelledby="bp-models" aria-describedby="bp-models-caption">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">CPU, ARM and x86</th><th role="columnheader" scope="col">NVIDIA A10G, L4, L40S</th><th role="columnheader" scope="col">NVIDIA V100</th><th role="columnheader" scope="col">NVIDIA Blackwell</th><th role="columnheader" scope="col">AMD Radeon PRO V710</th><th role="columnheader" scope="col">Apple GPU</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen3</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen3.5</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen3 Embedding and Reranker</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Llama 3, Mistral</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen2.5, Phi-4-mini, Granite 3, 4.1 and 4.2, SmolLM2-1.7B</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen3-30B-A3B</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen3.5-35B-A3B</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span><span class="bp-note bp-note-progress"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg>exact in progress</span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen4-35B-A3B</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">from source</span></span></td>
+          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span><span class="bp-note bp-note-progress"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg>exact in progress</span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">gpt-oss-20b</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Gemma 4</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Nemotron 3, Granite 4.0-H</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Qwen3-Next, Kev</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+      </tbody>
+    </table>
+    <h3 id="bp-ways">Ways to Run It</h3>
+    <p class="bp-caption" id="bp-ways-caption">A no-OS image boots straight into TIE, with no operating system under it.</p>
+    <table class="bp-grid bp-cols-4" role="table" aria-labelledby="bp-ways" aria-describedby="bp-ways-caption">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Form</th><th role="columnheader" scope="col">AWS</th><th role="columnheader" scope="col">Google Cloud</th><th role="columnheader" scope="col">Azure</th><th role="columnheader" scope="col">Your own hardware</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <th role="rowheader" scope="row">Container, CPU</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">No-OS image, CPU</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Container, NVIDIA GPU</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">No-OS image, NVIDIA A10G, L4 or L40S</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">No-OS image, NVIDIA Blackwell</th>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Container, AMD Radeon PRO V710</th>
+          <td role="cell" class="bp-is-na"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span class="sr">Doesn't apply</span></span></span></td>
+          <td role="cell" class="bp-is-na"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><span class="sr">Doesn't apply</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Native Mac download</th>
+          <td role="cell" class="bp-is-na"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span class="sr">Doesn't apply</span></span></span></td>
+          <td role="cell" class="bp-is-na"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><span class="sr">Doesn't apply</span></span></span></td>
+          <td role="cell" class="bp-is-na"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span class="sr">Doesn't apply</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+      </tbody>
+    </table>
+    <h3 id="bp-machine">Proof of What Is Running</h3>
+    <p class="bp-caption" id="bp-machine-caption">Signed evidence of the engine and the model on a machine.  You turn it on when you build your image.</p>
+    <table class="bp-grid bp-cols-6" role="table" aria-labelledby="bp-machine" aria-describedby="bp-machine-caption">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Form</th><th role="columnheader" scope="col">AWS, AMD</th><th role="columnheader" scope="col">AWS, Graviton</th><th role="columnheader" scope="col">Google, AMD</th><th role="columnheader" scope="col">Google, Intel</th><th role="columnheader" scope="col">Azure, AMD</th><th role="columnheader" scope="col">Azure, Intel</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <th role="rowheader" scope="row">Container, CPU</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">AWS, Graviton</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Google, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Azure, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Azure, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">No-OS image, CPU</th>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS, Graviton</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Google, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">Google, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Azure, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Azure, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">System image, NVIDIA GPU</th>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS, Graviton</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Google, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">works, no download yet</span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Google, Intel</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure, Intel</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+      </tbody>
+    </table>
+    <h3 id="bp-answer">Proof of One Answer</h3>
+    <p class="bp-caption" id="bp-answer-caption">A receipt shows that this answer came from this model and this request: anyone can replay it.  The signature shows which server gave it.</p>
+    <table class="bp-grid bp-cols-6" role="table" aria-labelledby="bp-answer" aria-describedby="bp-answer-caption">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Proof</th><th role="columnheader" scope="col">Container, CPU</th><th role="columnheader" scope="col">No-OS image, CPU</th><th role="columnheader" scope="col">NVIDIA GPU</th><th role="columnheader" scope="col">AMD Radeon PRO V710</th><th role="columnheader" scope="col">Apple GPU</th><th role="columnheader" scope="col">Attested GPU image</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <th role="rowheader" scope="row">Receipt anyone can replay</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Container, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">No-OS image, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Attested GPU image</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">works, no download yet</span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Signed by the attested server</th>
+          <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Container, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">No-OS image, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Attested GPU image</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">works, no download yet</span></span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</dialog>
+<!-- /big-picture -->
   </div>
 </section>
 

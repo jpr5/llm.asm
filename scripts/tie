@@ -143,7 +143,7 @@ REF_TOKENS = 32
 # architectures the engines read (docs/MODELS.md); the engine build each needs
 # on x86-64 (the ARM64 engine is one binary for all)
 ARCH_BUILD = {"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
-              "gemma4": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
+              "gemma4": "qwen3", "muse-glimmer": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
               "nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35",
               "qwen3moe": "qwen35", "qwen4exp": "qwen35"}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1", 10: "Q2_K",
@@ -667,7 +667,7 @@ def raw_memory(arch, kv, tensors, machine):
     over it (scripts/dist/raw-memory.json, make test-tie). With less memory an
     arm64 image starts too, and reads prompts a token at a time."""
     q35 = ARCH_BUILD[arch] == "qwen35"
-    keeps_q6 = arch not in ("phi3", "gemma4", "gpt-oss") and not q35    # Q6_K rows beside the Q8_0 ones
+    keeps_q6 = arch not in ("phi3", "gemma4", "muse-glimmer", "gpt-oss") and not q35    # Q6_K rows beside the Q8_0 ones
     layers, top = {}, 0
     for name, (dims, t) in tensors.items():
         n = 1
@@ -679,7 +679,7 @@ def raw_memory(arch, kv, tensors, machine):
         elif len(dims) < 2:
             top += 4 * n
         else:
-            top += n * RAW_ROW["Q4_K" if t == "Q4_K" and arch == "gemma4" else "Q8_0"]
+            top += n * RAW_ROW["Q4_K" if t == "Q4_K" and arch in ("gemma4", "muse-glimmer") else "Q8_0"]
             top += n * RAW_ROW["Q6_K"] if t == "Q6_K" and keeps_q6 else 0
     layers = [layers[i] for i in sorted(layers)]
     if arch.startswith("nemotron_h"):   # a file block is a mixer or an FFN: an FFN is in the layer of the mixer before it
@@ -697,7 +697,8 @@ def raw_memory(arch, kv, tensors, machine):
             if t == "F32":
                 vectors += 4 * n
             else:
-                groups.setdefault(RAW_GROUP.get(k, k), []).append((k, n, t))
+                g = "qkv" if k == "attn_gate" and arch == "muse-glimmer" else RAW_GROUP.get(k, k)
+                groups.setdefault(g, []).append((k, n, t))
         copy = 0
         for g, ts in groups.items():
             types = {t for _, _, t in ts}
@@ -721,7 +722,7 @@ def raw_memory(arch, kv, tensors, machine):
                                                  kv.get(arch + ".embedding_length", 0) // max(heads, 1)) * 4 * RAW_CTX
     # KV caches: four slots, or on ARM four sequences of a prompt chunk; one where neither is there
     batched = arch in ("qwen3", "llama", "qwen2", "granite", "phi3") and all(k == "Q8_0" for per in rows.values() for _, k in per)
-    slots = 1 if q35 or arch in ("gemma4", "gpt-oss") or (machine == "amd64" and not batched) else 4
+    slots = 1 if q35 or arch in ("gemma4", "muse-glimmer", "gpt-oss") or (machine == "amd64" and not batched) else 4
     return int(size * 1.04 + cache * slots + (110e6 if machine == "amd64" else 330e6))
 
 
@@ -1837,7 +1838,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_CHECKS = "7"         # const checks in server/cmd/tie/main.go
+TIE_CHECKS = "8"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
@@ -2073,7 +2074,7 @@ CORRECTED = {"tie-exact/0.1": (0, 8, 6)}
 def corrected(rec, new):
     """The two receipts' tokens differ, and one engine is from before a correction, the other is not: what to say of it."""
     at = CORRECTED.get(rec["arithmetic"]) if rec["arithmetic"] == new["arithmetic"] else None
-    old = [bool(m) and tuple(map(int, m.groups())) < at for m in (re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(r["engine"]["version"]))
+    old = [bool(m) and tuple(map(int, m.groups())) < at for m in (re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(field(r, "engine.version")))
                                                                 for r in (rec, new))] if at else [0, 0]
     if old[0] == old[1]:
         return ""
@@ -2125,6 +2126,8 @@ def load_receipt(path):
 def replay_body(raw, rec):
     """The request again, with every setting as the receipt has it."""
     body = json.loads(raw)
+    if not isinstance(body, dict):
+        raise Refused("the request is no JSON object")
     for k in ("model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs",
               "top_logprobs", "reasoning_effort"):
         body.pop(k, None)
@@ -2143,6 +2146,8 @@ def local_server(a):
     for f in (server, a.engine, a.model) + ((a.ple,) if a.ple else ()):
         if not os.path.exists(f):
             raise Refused("%s not found (make server; make)" % f)
+    if not re.fullmatch("[a-z0-9_]+", str(a.kv)):   # it goes on the engine's command line
+        raise Refused("the receipt's settings.kv is %s: no such cache" % json.dumps(a.kv))
     with socket.socket() as k:
         k.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % k.getsockname()[1]
@@ -2160,6 +2165,10 @@ def local_server(a):
 
 
 def replay(a):
+    if a.url and (a.engine or a.server):
+        raise Refused("--engine and --server start a server here, --url asks one that runs: give one of them")
+    if a.server and not a.engine:
+        raise Refused("--server needs --engine")
     rec, parts = load_receipt(a.receipt)
     raw = open(a.request, "rb").read()
     got = hashlib.sha256(raw).hexdigest()
@@ -2196,7 +2205,7 @@ def replay(a):
         if proc:
             proc.terminate()
             proc.communicate()
-    new = ans.get("receipt")
+    new = field(ans, "receipt")
     if not isinstance(new, dict):
         raise Refused("the server's answer has no receipt (a release from before receipts?)")
     if a.save:
@@ -2215,13 +2224,14 @@ def replay(a):
             if why:
                 say("  " + why)
             if not f.startswith("output."):
-                say("  the output tokens are " + ("the same" if rec["output"]["sha256"] == new["output"]["sha256"] else "different"))
-            if rec["output"]["sha256"] != new["output"]["sha256"] and corrected(rec, new):
+                say("  the output tokens are " + ("the same" if rec["output"]["sha256"] == field(new, "output.sha256") else "different"))
+            if rec["output"]["sha256"] != field(new, "output.sha256") and corrected(rec, new):
                 say(corrected(rec, new))
             return 1
     if parts and parts != answer_parts(ans):
         have, want = dict(parts), dict(answer_parts(ans))
-        f = next(k for k in sorted(set(have) | set(want), key=lambda k: (k != "text", k)) if k not in have or k not in want or have[k] != want[k])
+        f = next((k for k in sorted(set(have) | set(want), key=lambda k: (k != "text", k)) if k not in have or k not in want or have[k] != want[k]),
+                 "answer")              # a name that is there twice
         say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s" % (f, f, a.receipt))
         say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
         return 1
@@ -2306,7 +2316,7 @@ def main(argv):
                         "without it the RTMRs can hold anything, and the check fails")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
-                        "certificate; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
+                        "certificate and the revocation list; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
                         "NVIDIA's reference values and revocation answers")
     v.add_argument("--nvidia-collateral", metavar="FILE",
                    help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "
@@ -2363,7 +2373,10 @@ def main(argv):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "replay":
-            return replay(a)
+            try:
+                return replay(a)
+            except (OSError, ValueError) as e:  # a file or an answer that can't be read is no "no match"
+                raise Refused(str(e))
         if a.cmd == "chip":
             return chip(a)
         if a.cmd == "check":

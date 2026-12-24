@@ -350,8 +350,8 @@ type chatRequest struct {
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
 	Think               *bool               `json:"think"`            // extension: thinking on or off
-	ReasoningEffort     *string             `json:"reasoning_effort"` // none: thinking off; gpt-oss: low, medium, high; Qwen3.8 xhigh too
-	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
+	ReasoningEffort     *string             `json:"reasoning_effort"` // none: thinking off; gpt-oss: low, medium, high; Qwen3.8 and Muse Glimmer xhigh too
+	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss and Muse Glimmer: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
@@ -499,7 +499,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
 	}
-	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && info.Arch.Kind == tplGptOss)
+	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && (info.Arch.Kind == tplGptOss || info.Arch.Kind == tplMuse))
 	sysEffort := info.Tmpl != nil && info.Tmpl.SysEffort // Qwen3.8
 	if effortNone && asked == nil {                      // "none" is thinking off
 		asked, switchName = new(bool), "reasoning_effort"
@@ -609,7 +609,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if effortNone && think {
 		return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort none contradicts the think switch")
 	}
-	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4) {
+	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse) {
 		if !canOn {
 			return nil, badRequest("reasoning_effort", "unsupported_parameter", "thinking cannot be turned on for this model")
 		}
@@ -632,6 +632,17 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 			effort, info.Tmpl = t.Effort, &t
 		}
 	}
+	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplMuse {
+		if *req.ReasoningEffort == "none" {
+			return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model always reasons: reasoning_effort must be low, medium, high or xhigh")
+		}
+		if e := *req.ReasoningEffort; e == "" || museEfforts[e] == "" {
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium, high or xhigh")
+		}
+		a := *info.Arch
+		a.Effort = *req.ReasoningEffort
+		info.Arch = &a
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
@@ -645,7 +656,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 	}
 	date := ""
-	if info.Arch != nil && info.Arch.Kind == tplGptOss {
+	if info.Arch != nil && info.Arch.hasDate() {
 		a := *info.Arch
 		if req.PromptDate != nil {
 			if _, err := time.Parse(time.DateOnly, *req.PromptDate); err != nil {
@@ -673,7 +684,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
-		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplGptOss {
+		if info.Arch.Kind == tplQwen4 || info.Arch.hasDate() {
 			p.effort = info.Arch.effort()
 		}
 	}

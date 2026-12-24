@@ -50,7 +50,7 @@ func TestSimBareMetalForged(t *testing.T) {
 	image := digest("the genuine BOOTX64.EFI")
 	nonce := []byte(strings.Repeat("n", 32))
 	exp := Expect{Nonce: nonce, roots: roots, Manifest: []byte(snpManifest()), SNPMeasurements: []string{snpMeasurement},
-		ImageDigests: []string{hex.EncodeToString(image)}, ConfigSHA256: hexSHA(config), Now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}
+		ImageDigests: []string{hex.EncodeToString(image)}, ConfigSHA256: hexSHA(config), PCRs: map[int]string{2: strings.Repeat("00", 32)}, Now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}
 
 	// what the firmware records when it boots an image, and what the image does
 	event := func(pcr, kind uint32, sum, data []byte) LogEvent {
@@ -148,7 +148,7 @@ func TestSimBareMetalForged(t *testing.T) {
 	quoted, receipt = attest.QualifyingData(nonce), ""
 	t.Run("PCR 4 beside the quote, not in it", func(t *testing.T) {
 		ran := append(boot(linux...), tie(15)...)
-		onlyFail(t, Verify(make_(t, 15, []int{15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")
+		onlyFail(t, Verify(make_(t, 15, []int{2, 15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")
 	})
 	t.Run("what really booted under another event type", func(t *testing.T) {
 		ran := append(append(boot(linux...), event(4, evEFIBootSvcsApp, image, nil)), tie(15)...)

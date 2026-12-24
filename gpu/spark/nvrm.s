@@ -9,29 +9,43 @@
 //     to be moved
 //   - every wait ends, and a failure says at which step and with which status
 //
+// Where memory is, is this file's business alone: g_membar and the functions
+// mem_* are what a card with its own memory would need others of (buffers there,
+// a staging buffer and the copy engine).
+//
 // Nothing outlives the process: the driver frees all of it when the files
 // close.  Every function keeps x19-x28; the others are free to change.
 //
 //   gpu_open()                                -> w0 = 0, or g_err's value
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
+//   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
+//   mem_put(x0 = to, x1 = from, x2 = bytes)   what the GPU will read
+//   mem_stage(x0 = to, x1 = a row's bytes, x2 = rows) -> x0 = where the CPU
+//           writes them, x1 = how many rows fit there
+//   mem_sent(x0 = to, x1 = the end of what was written) -> x0 = where the next go
 //   gpu_submit(x0 = commands, x1 = words)
 //   gpu_wait(x0 = address, x1 = value, x2 = ms) -> w0 = 0, 1 = not in time
+//   gpu_launch(x0 = a v03_00 descriptor, x1 = ms) -> w0 = 0, 1 = not in time
 //   gpu_state()                               prints the queue and its error
 //   qmd_new(x0 = descriptor, x1 = code, x2 = its bytes, x3 = constants,
 //           w4 = registers, w5 = bytes of shared memory)
+//   qmd_base(the same)                        without the windows in the constants
 //   qmd_v5(x0 = the v03_00 descriptor, x1 = where its v05_00 goes)
 // ============================================================================
         .include "spark.inc"
 
         .bss
         .balign 16
-        .globl  g_err, g_sass, g_sm, g_sms
+        .globl  g_err, g_sass, g_sm, g_sms, g_taken
 g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
 g_ring:         .skip   8
-g_put:          .skip   8
+g_put:          .skip   8               // submissions made, and those whose number came back
+g_ended:        .skip   8
+g_taken:        .skip   8               // bytes of memory that buffers have
 g_notifier:     .skip   8
+g_seq:          .skip   8               // the last number that a launch writes at its end
 g_local:        .skip   8
 g_init:         .skip   8
 g_err:          .skip   4
@@ -62,6 +76,11 @@ g_cards:        .skip   72 * 64
 g_mapext:       .skip   9264
         .balign 16
 g_p:            .skip   512             // a request's parameters
+
+        .data
+        .balign 4
+        .globl  g_membar
+g_membar:       .word   0x44010000              // at a launch's end: a barrier for system memory (all of it is)
 
         .section .rodata
 s_ctl:          .asciz  "/dev/nvidiactl"
@@ -266,25 +285,31 @@ map_cpu:
 // mem_new(x0 = bytes) -> x0 = address (the CPU's and the GPU's) or 0 with
 //   g_err, w1 = the driver's handle.  Rounded up to 64 KiB; zeroed by the driver.
 // ----------------------------------------------------------------------------
-        .globl  mem_new
+        .globl  mem_new, mem_at
 mem_new:
-        enter   128
-        add     x19, x0, #0xf, lsl #12
-        add     x19, x19, #0xfff
-        and     x19, x19, #~0xffff
-        ldg     x20, g_va                       // on 2 MiB, whatever the page size
-        add     x9, x20, x19
+        ldg     x1, g_va                        // on 2 MiB, whatever the page size
+        add     x9, x1, x0
         add     x9, x9, #0x1ff, lsl #12
         add     x9, x9, #0xfff
         and     x9, x9, #~0x1fffff
         stg     x9, g_va
+mem_at:
+        enter   128
+        lsr     x9, x0, #25                     // under 32 MiB a buffer is asked for as a notifier: the driver maps
+        cmp     x9, #1
+        mov     w22, #13                        // it for itself too.  A large one is not, unless that is refused
+        csel    w22, wzr, w22, hs
+.Lkind:
+        add     x19, x0, #0xf, lsl #12
+        add     x19, x19, #0xfff
+        and     x19, x19, #~0xffff
+        mov     x20, x1
 
         mov     x0, sp                          // NV_MEMORY_ALLOCATION_PARAMS
         mov     x1, #128
         bl      zero
         ldg     w9, g_root
-        mov     w10, #13                        // a notifier: the driver maps it for itself too
-        stp     w9, w10, [sp]
+        stp     w9, w22, [sp]                   // owner, type
         mov32   w9, 0xc101                      // ignore the bank, force the alignment, handle given, no mapping needed
         str     w9, [sp, #8]
         mov32   w9, 0x3a000000                  // system memory, cached by the CPU, pages need not be contiguous
@@ -301,8 +326,17 @@ mem_new:
         mov     x2, sp
         mov     w3, #128
         bl      rm_alloc
-        cbz     w0, 9f
-        mov     w21, w0
+        cbnz    w0, 1f
+        cbnz    w22, 9f
+        puts    "# a large buffer as an image was refused: 0x"
+        ldg     w0, g_err
+        bl      out_hex
+        puts    "\n"
+        mov     w22, #13
+        mov     x0, x19
+        mov     x1, x20
+        b       .Lkind
+1:      mov     w21, w0
 
         mov     x1, x19                         // the CPU's mapping, at the address the GPU will use
         mov     x2, x20
@@ -377,11 +411,40 @@ mem_new:
         mov     w4, #9260
         bl      uvm_ask
         cbnz    w0, 9f
+        ldg     x9, g_taken
+        add     x9, x9, x19
+        stg     x9, g_taken
         mov     x0, x20
         mov     w1, w21
         leave
 9:      mov     x0, #0
         leave
+
+// ----------------------------------------------------------------------------
+// The CPU writes where the GPU reads.  Both see one memory, coherent; what is
+// still on its way when a launch is submitted waits for gpu_submit's barrier.
+// ----------------------------------------------------------------------------
+        .globl  mem_put, mem_stage, mem_sent
+mem_put:
+        cmp     x2, #16
+        b.lo    2f
+1:      ldp     x9, x10, [x1], #16
+        stp     x9, x10, [x0], #16
+        sub     x2, x2, #16
+        cmp     x2, #16
+        b.hs    1b
+2:      cbz     x2, 4f
+3:      ldrb    w9, [x1], #1
+        strb    w9, [x0], #1
+        subs    x2, x2, #1
+        b.ne    3b
+4:      ret
+mem_stage:
+        mov     x1, x2
+        ret
+mem_sent:
+        mov     x0, x1
+        ret
 
 // new_channel() -> w0 = the queue, or 0 with g_err.  Drivers up to R595 take
 // 368 bytes of parameters, from R610 on 376: the shorter is tried first (a
@@ -791,7 +854,9 @@ gpu_open:
         cbz     w0, 4f
         mov     x0, #-110                       // ETIMEDOUT
         b       .Lsys
-4:      mov     w0, #0
+4:      mov     x9, #1
+        stg     x9, g_seq
+        mov     w0, #0
         leave
 .Lsys:  bl      failed
         leave
@@ -825,6 +890,64 @@ gpu_submit:
         dsb     sy
         ret
 
+// ----------------------------------------------------------------------------
+// gpu_launch(x0 = a descriptor in version 3, anywhere; x1 = ms) -> w0 = 0, or
+//   1 when the GPU did not end it in time.  One launch, waited for: whatever
+//   the descriptor said about what follows it is left out, and at its end all
+//   it wrote is in memory for the CPU.  The caches are dropped before it.
+// ----------------------------------------------------------------------------
+        .equ    L_QMD, 0x1000                   // in g_init's buffer: a copy, version 5, commands
+        .equ    L_QMD5, 0x2000
+        .equ    L_PB, 0x3000
+        .equ    L_SEM, 0x8000
+        .globl  gpu_launch
+gpu_launch:
+        enter
+        mov     x20, x1
+        ldg     x19, g_init
+        add     x9, x19, #L_QMD
+        mov     x10, #QMD3_BYTES
+1:      ldp     x11, x12, [x0], #16
+        stp     x11, x12, [x9], #16
+        subs    x10, x10, #16
+        b.ne    1b
+        add     x0, x19, #L_QMD
+        ldg     w9, g_membar
+        str     w9, [x0, #(11 * 4)]
+        stp     wzr, wzr, [x0, #(15 * 4)]       // no launch after this one
+        ldg     w9, g_sass
+        strb    w9, [x0, #(51 * 4 + 3)]
+        ldg     x21, g_seq                      // the first release: the next number; no second one
+        add     x21, x21, #1
+        stg     x21, g_seq
+        add     x9, x19, #L_SEM
+        lsr     x10, x9, #32
+        mov32   w11, QMD_REL0_FLAGS
+        orr     w10, w10, w11
+        stp     w9, w10, [x0, #(24 * 4)]
+        str     x21, [x0, #(26 * 4)]
+        stp     xzr, xzr, [x0, #(28 * 4)]
+        add     x1, x19, #L_QMD5
+        bl      qmd_v5
+        add     x9, x19, #L_PB
+        mov     x11, x9
+        pm      x11, 1, 0x1698, 1               // drop the caches for code, data and constants
+        pw      x11, 0x1011
+        add     x10, x19, #L_QMD5
+        lsr     x10, x10, #8
+        pm      x11, 1, 0x02b4, 1               // the descriptor
+        pr      x11, w10
+        pm      x11, 1, 0x02c0, 1               // go
+        pw      x11, 9
+        add     x0, x19, #L_PB
+        mov     x1, #6
+        bl      gpu_submit
+        add     x0, x19, #L_SEM
+        mov     x1, x21
+        mov     x2, x20
+        bl      gpu_wait
+        leave
+
         .globl  gpu_wait
 gpu_wait:
         mrs     x9, cntfrq_el0
@@ -844,10 +967,16 @@ gpu_wait:
         b.lo    1b
         mov     w0, #1
         ret
-2:      mov     w0, #0
+2:      ldg     x10, g_ended
+        add     x10, x10, #1
+        stg     x10, g_ended
+        mov     w0, #0
         ret
 
-// gpu_state(): what the queue took, and the error the driver put beside it
+// gpu_state(): how far the queue got, and the error the driver put beside it.
+// What counts is the numbers that launches write at their end.  The GPU's own
+// read pointer is told for the log and nothing goes by it: on a DGX Spark it was
+// still 0 after 101 submissions had ended (NVIDIA's own clients do not read it).
         .globl  gpu_state
 gpu_state:
         enter
@@ -859,7 +988,10 @@ gpu_state:
         puts    "queue: "
         ldg     x0, g_put
         bl      out_dec
-        puts    " given, the GPU took "
+        puts    " given, "
+        ldg     x0, g_ended
+        bl      out_dec
+        puts    " ended, read pointer "
         ldr     w0, [x19, #USERD_GPGET]
         bl      out_dec
         puts    "\nerror: "
@@ -881,8 +1013,15 @@ gpu_state:
 // ----------------------------------------------------------------------------
 // The launch descriptor: upstream's gpu_fill_qmd_base and gpu_qmd_to_v5.
 // ----------------------------------------------------------------------------
-        .globl  qmd_new
+        .globl  qmd_new, qmd_base
 qmd_new:
+        mov     x9, #(SHARED_WINDOW_HI << 32 & 0xffff00000000)
+        str     x9, [x3, #0x18]                 // the windows, where the code looks for them
+        mov     x9, #(LOCAL_WINDOW_HI << 32 & 0xffff00000000)
+        str     x9, [x3, #0x20]
+        mov32   x9, 0xfffdc0
+        str     x9, [x3, #0x28]
+qmd_base:
         enter
         mov     x19, x0
         mov     x20, x3
@@ -893,7 +1032,7 @@ qmd_new:
         str     w9, [x19, #(4 * 4)]
         mov32   w9, 0x20000000                  // drop the data cache first
         str     w9, [x19, #(5 * 4)]
-        mov32   w9, 0x44010000                  // at the end: a barrier for system memory (all of it is)
+        ldg     w9, g_membar
         str     w9, [x19, #(11 * 4)]
         mov     w9, #1                          // a grid of one block
         stp     w9, w9, [x19, #(12 * 4)]
@@ -936,12 +1075,6 @@ qmd_new:
         ldg     w10, g_sass                     // the shader model the code is for
         orr     w9, w9, w10, lsl #24
         str     w9, [x19, #(51 * 4)]
-        mov     x9, #(SHARED_WINDOW_HI << 32 & 0xffff00000000)
-        str     x9, [x20, #0x18]                // the windows, where the code looks for them
-        mov     x9, #(LOCAL_WINDOW_HI << 32 & 0xffff00000000)
-        str     x9, [x20, #0x20]
-        mov32   x9, 0xfffdc0
-        str     x9, [x20, #0x28]
         leave
 
 // qmd_v5: a row of qmd5_rows moves one field (at most 56 bits): from bit, to

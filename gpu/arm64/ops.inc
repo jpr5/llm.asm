@@ -1,0 +1,303 @@
+// ops.inc -- written by gen.py from gpu/bm/runtime/ops/ops.inc; do not edit.
+        .equ    WT_F32, 0
+        .equ    WT_F16, 1
+        .equ    WT_Q4_0, 2
+        .equ    WT_Q5_0, 6
+        .equ    WT_Q5_1, 7
+        .equ    WT_Q8_0, 8
+        .equ    WT_Q4_K, 12
+        .equ    WT_Q5_K, 13
+        .equ    WT_Q6_K, 14
+        .equ    WT_BF16, 30
+        .equ    WT_IQ4_NL, 20
+        .equ    WT_IQ4_XS, 23
+        .equ    WT_MXFP4, 39
+        .equ    WT_EXPERTS, 0x80
+        .equ    WT_NONE, 0xffffffff
+        .equ    WT_ANY, 0xfffffffe
+        .equ    LAY_PACK, 0
+        .equ    LAY_GGUF, 1
+        .equ    LAY_Q8PLANAR, 2
+        .equ    LAY_Q8ROWS, 3
+        .equ    LAY_HOST, 4
+        .equ    LAY_Q4ROWS, 5
+        .equ    LAY_ANY, 0xffffffff
+        .equ    FMT_F32, 1
+        .equ    FMT_Q8_1, 2
+        .equ    FMT_F16P, 4
+        .equ    FMT_Q8, 8
+        .equ    FMT_Q8S, 16
+        .equ    FMT_Q8XS, 32
+        .equ    FMT_Q8E, 64
+        .equ    PF_SHARE_Q81, 0x80000000
+        .equ    OP_EMBED, 1
+        .equ    OP_NORM, 2
+        .equ    OP_MATMUL, 3
+        .equ    OP_ROPE_KV, 4
+        .equ    OP_ATTENTION, 5
+        .equ    OP_SWIGLU, 6
+        .equ    OP_ARGMAX, 7
+        .equ    OP_LAST_ROW, 8
+        .equ    OP_QUANT, 9
+        .equ    OP_CONV_L2, 10
+        .equ    OP_DELTA, 11
+        .equ    OP_GATED_NORM, 12
+        .equ    OP_FFN_GLU, 13
+        .equ    OP_MOE_ROUTE, 14
+        .equ    OP_MOE_GLU, 15
+        .equ    OP_GATE_ADD, 16
+        .equ    OP_HC_PRE, 20
+        .equ    OP_HC_ACT, 21
+        .equ    OP_HC_MIX, 22
+        .equ    OP_HC_ADD, 23
+        .equ    OP_PLE_ROWS, 24
+        .equ    OP_PLE_MIX, 25
+        .equ    OP_SCALE, 17
+        .equ    OP_NORM_ADD, 18
+        .equ    OP_SOFTCAP, 19
+        .equ    OP_NORM_MUL, 29
+        .equ    OP_GEGLU, 27
+        .equ    OP_CONV_SSM, 32
+        .equ    OP_SSM_SCAN, 33
+        .equ    OP_SSM_NORM, 34
+        .equ    OP_RELU2, 35
+        .equ    OP_ADDTO, 36
+        .equ    OP_COUNT, 40
+        .equ    OP_ADD_BIAS, 28
+        .equ    OP_QSA_INDEX, 26
+        .equ    OPA_OP, 0
+        .equ    OPA_WT, 4
+        .equ    OPA_W, 8
+        .equ    OPA_WSTRIDE, 16
+        .equ    OPA_M, 20
+        .equ    OPA_K, 24
+        .equ    OPA_ADD, 28
+        .equ    OPA_IN, 32
+        .equ    OPA_IN2, 36
+        .equ    OPA_OUT, 40
+        .equ    OPA_LDY, 44
+        .equ    OPA_AUX, 48
+        .equ    OPA_IN_VA, 176
+        .equ    OPA_IN2_VA, 184
+        .equ    OPA_OUT_VA, 192
+        .equ    OPA_FMT, 200
+        .equ    OPA_WLAY, 204
+        .equ    OPA_A3, 208
+        .equ    OPA_A3_VA, 232
+        .equ    OPA_W1, 272
+        .equ    OPA_WT1, 280
+        .equ    OPA_M1, 284
+        .equ    OPA_W2, 288
+        .equ    OPA_WT2, 296
+        .equ    OPA_ROWS, 300
+        .equ    OPA_SIZE, 304
+        .equ    OPA_NACT, 8
+        .equ    NO_ACT, 0xffffffff
+        .equ    ATA_QNORM, (OPA_AUX + 0)
+        .equ    ATA_KNORM, (OPA_AUX + 8)
+        .equ    ATA_KCACHE, (OPA_AUX + 16)
+        .equ    ATA_VCACHE, (OPA_AUX + 24)
+        .equ    ATA_COS, (OPA_AUX + 32)
+        .equ    ATA_SIN, (OPA_AUX + 40)
+        .equ    ATA_NH, (OPA_AUX + 48)
+        .equ    ATA_NKV, (OPA_AUX + 52)
+        .equ    ATA_HDIM, (OPA_AUX + 56)
+        .equ    ATA_KVSTRIDE, (OPA_AUX + 60)
+        .equ    ATA_SCALE, (OPA_AUX + 64)
+        .equ    ATA_EPS, (OPA_AUX + 68)
+        .equ    ATA_FLAGS, (OPA_AUX + 72)
+        .equ    ATA_ROT, (OPA_AUX + 76)
+        .equ    ATA_BIAS, (OPA_AUX + 80)
+        .equ    ATA_MAXSEQ, (OPA_AUX + 104)
+        .equ    ATA_KPOOL, (OPA_AUX + 108)
+        .equ    ATA_WINDOW, (OPA_AUX + 112)
+        .equ    ATA_SINK, (OPA_AUX + 120)
+        .equ    NRA_W, (OPA_AUX + 0)
+        .equ    NRA_EPS, (OPA_AUX + 8)
+        .equ    NRA_FLAGS, (OPA_AUX + 12)
+        .equ    NRF_LAST, 1
+        .equ    NAA_SCALE, (OPA_AUX + 16)
+        .equ    NMA_C, (OPA_AUX + 16)
+        .equ    ATF_QKNORM, 1
+        .equ    ATF_F16KV, 2
+        .equ    ATF_BIAS, 4
+        .equ    ATF_QGATE, 8
+        .equ    ATF_GATE, 16
+        .equ    ATF_PAIRS, 32
+        .equ    ATF_VNORM, 64
+        .equ    ATF_VISK, 128
+        .equ    CVA_STATE, (OPA_AUX + 0)
+        .equ    CVA_NQK, (OPA_AUX + 8)
+        .equ    CVA_NV, (OPA_AUX + 12)
+        .equ    CVA_DK, (OPA_AUX + 16)
+        .equ    CVA_DV, (OPA_AUX + 20)
+        .equ    CVA_EPS, (OPA_AUX + 24)
+        .equ    CVA_LDX, (OPA_AUX + 28)
+        .equ    DTA_STATE, (OPA_AUX + 0)
+        .equ    DTA_NQK, (OPA_AUX + 8)
+        .equ    DTA_NV, (OPA_AUX + 12)
+        .equ    DTA_DK, (OPA_AUX + 16)
+        .equ    DTA_DV, (OPA_AUX + 20)
+        .equ    SCA_C, (OPA_AUX + 0)
+        .equ    CSA_STATE, (OPA_AUX + 0)
+        .equ    CSA_LDX, (OPA_AUX + 8)
+        .equ    CSA_COL, (OPA_AUX + 12)
+        .equ    SSA_STATE, (OPA_AUX + 0)
+        .equ    SSA_H, (OPA_AUX + 8)
+        .equ    SSA_P, (OPA_AUX + 12)
+        .equ    SSA_N, (OPA_AUX + 16)
+        .equ    SSA_G, (OPA_AUX + 20)
+        .equ    SSA_LDZ, (OPA_AUX + 24)
+        .equ    SSA_COL, (OPA_AUX + 28)
+        .equ    SNA_W, (OPA_AUX + 0)
+        .equ    SNA_EPS, (OPA_AUX + 8)
+        .equ    SNA_HDIM, (OPA_AUX + 12)
+        .equ    SNA_LDX, (OPA_AUX + 16)
+        .equ    GNA_EPS, (OPA_AUX + 8)
+        .equ    GNA_HDIM, (OPA_AUX + 12)
+        .equ    MOA_USED, (OPA_AUX + 0)
+        .equ    MOA_FLAGS, (OPA_AUX + 4)
+        .equ    MOA_NEXP, (OPA_AUX + 8)
+        .equ    MOA_BIAS, (OPA_AUX + 16)
+        .equ    MOA_BG, (OPA_AUX + 16)
+        .equ    MOA_BU, (OPA_AUX + 24)
+        .equ    MOA_BD, (OPA_AUX + 32)
+        .equ    MOA_ACT, (OPA_AUX + 40)
+        .equ    MOA_ACT_SILU, 0
+        .equ    MOA_ACT_OAI, 1
+        .equ    MOA_ACT_GELU, 2
+        .equ    MOA_ACT_RELU2, 3
+        .equ    MOA_SCALE, (OPA_AUX + 44)
+        .equ    MOA_DS, (OPA_AUX + 48)
+        .equ    MOA_SUM, (OPA_AUX + 56)
+        .equ    MOF_SIGMOID, 2
+        .equ    MOF_FUSED, 4
+        .equ    GNA_FLAGS, (OPA_AUX + 16)
+        .equ    GNA_LDZ, (OPA_AUX + 20)
+        .equ    HCA_HC, (OPA_AUX + 0)
+        .equ    HCA_EPS, (OPA_AUX + 4)
+        .equ    HCA_FLAGS, (OPA_AUX + 8)
+        .equ    HCA_COL, (OPA_AUX + 12)
+        .equ    HCA_LDX, (OPA_AUX + 16)
+        .equ    PLA_STATE, (OPA_AUX + 0)
+        .equ    PLA_N, (OPA_AUX + 8)
+        .equ    PLA_PER, (OPA_AUX + 12)
+        .equ    PLA_EOS, (OPA_AUX + 16)
+        .equ    PMA_CONV, (OPA_AUX + 0)
+        .equ    PMA_STATE, (OPA_AUX + 8)
+        .equ    PMA_HC, (OPA_AUX + 16)
+        .equ    PMA_EPS, (OPA_AUX + 20)
+        .equ    PMA_N, (OPA_AUX + 24)
+        .equ    PMA_KERN, (OPA_AUX + 28)
+        .equ    QSA_RAW, (OPA_AUX + 0)
+        .equ    QSA_POOL, (OPA_AUX + 8)
+        .equ    QSA_NH, (OPA_AUX + 16)
+        .equ    QSA_HD, (OPA_AUX + 20)
+        .equ    QSA_TOP, (OPA_AUX + 24)
+        .equ    QSA_KPOOL, (OPA_AUX + 28)
+        .equ    QSA_EPS, (OPA_AUX + 32)
+        .equ    QSA_ROT, (OPA_AUX + 36)
+        .equ    QSA_THETA, (OPA_AUX + 40)
+        .equ    PE_OP, 0
+        .equ    PE_WT, 4
+        .equ    PE_IN_FMT, 8
+        .equ    PE_OUT_FMT, 12
+        .equ    PE_MODE, 16
+        .equ    PE_COND, 20
+        .equ    PE_KERNEL, 24
+        .equ    PE_REGS, 32
+        .equ    PE_SMEM, 36
+        .equ    PE_BLOCK, 40
+        .equ    PE_SLOTS, 44
+        .equ    PE_ARGS, 48
+        .equ    PE_SHAPE, 56
+        .equ    PE_PRED, 64
+        .equ    PE_FUSE, 72
+        .equ    PE_LAYOUT, 76
+        .equ    PE_BCLASS, 80
+        .equ    PE_FAM, 84
+        .equ    PE_CFG, 88
+        .equ    PE_PF, 92
+        .equ    PE_SIZE, 96
+        .equ    PM_FAST, 1
+        .equ    PM_EXACT, 2
+        .equ    PM_XTEST, 4
+        .equ    PM_FTEST, 8
+        .equ    PM_WINDOW, 0x100
+        .equ    PM_SINK, 0x200
+        .equ    PM_MOEX, 0x400
+        .equ    PB_ANY, 3
+        .equ    PB_ONE, 1
+        .equ    PB_MANY, 2
+        .equ    PC_ANY, 0
+        .equ    PC_K_GE_4096, 1
+        .equ    PC_K_LT_4096, 2
+        .equ    PC_KSB_EVEN, 3
+        .equ    PC_KSB_ODD, 4
+        .equ    PL_WT, 0
+        .equ    PL_BLK_ELEMS, 4
+        .equ    PL_SRC_BYTES, 8
+        .equ    PL_DST_BYTES, 12
+        .equ    PL_ROW_ALIGN, 16
+        .equ    PL_AS, 20
+        .equ    PL_CONVERT, 24
+        .equ    PL_SIZE, 32
+        .equ    TR_NAME, 0
+        .equ    TR_NLEN, 8
+        .equ    TR_TYPE, 12
+        .equ    TR_NE0, 16
+        .equ    TR_NE1, 24
+        .equ    TR_OFF, 32
+        .equ    TR_VA, 40
+        .equ    TR_STRIDE, 48
+        .equ    TR_LAY, 52
+        .equ    TR_SRCSTR, 56
+        .equ    TR_NEXT, 60
+        .equ    TR_VA2, 64
+        .equ    TR_LAY2, 72
+        .equ    TR_STRIDE2, 76
+        .equ    TR_PERM, 80
+        .equ    TR_PHD, 84
+        .equ    TR_PROT, 88
+        .equ    TR_PROWS, 92
+        .equ    TR_ONLY2, 96
+        .equ    TR_USED, 100
+        .equ    TR_FTYPE, 104
+        .equ    TR_SIZE, 112
+        .equ    KQ_FX_BYTES, (256 * 128 * 64 * 4)
+        .equ    OC_STATE, 0
+        .equ    OC_IDS, 8
+        .equ    OC_Q81, 16
+        .equ    OC_Q81_DS, 24
+        .equ    OC_F16P, 32
+        .equ    OC_Q8B, 40
+        .equ    OC_Q8B_SC, 48
+        .equ    OC_Q8B_SS, 56
+        .equ    OC_FX, 64
+        .equ    OC_SCRATCH, 72
+        .equ    OC_ROPE, 80
+        .equ    OC_GQA_RECIP, 88
+        .equ    OC_GQA_GROUP, 92
+        .equ    OC_INV_DIM, 96
+        .equ    OC_INV_HDIM, 100
+        .equ    OC_DIM, 104
+        .equ    OC_GQA_PAIR, 108
+        .equ    OC_MAX_CHUNK, 112
+        .equ    OC_B, 116
+        .equ    OC_START, 120
+        .equ    OC_FAM, 124
+        .equ    OC_SMS, 128
+        .equ    OC_CHUNK, 132
+        .equ    OC_Q8X, 136
+        .equ    OC_Q8X_SC, 144
+        .equ    OC_Q8X_SS, 152
+        .equ    OC_KQ_FX, 160
+        .equ    OC_Q8E, 168
+        .equ    OC_Q8E_XS, 176
+        .equ    OC_Q8E_XSUM, 184
+        .equ    OC_SIZE, 192
+        .equ    MAX_CHUNK, 512
+        .equ    GK_DECODE, 0
+        .equ    GK_BATCH, 1
+        .equ    FAM_QWEN3, 1
+        .equ    FAM_QWEN35, 2

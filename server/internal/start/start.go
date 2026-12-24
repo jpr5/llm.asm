@@ -104,7 +104,12 @@ type Item struct {
 	ID         string // where a deletion needs more than the name
 }
 
-func (i Item) String() string { return i.Kind + " " + i.Name }
+func (i Item) String() string {
+	if i.ID != "" {
+		return i.Kind + " " + i.Name + " (" + i.ID + ")"
+	}
+	return i.Kind + " " + i.Name
+}
 
 // Found is a server as the cloud lists it.
 type Found struct{ Name, State, Address, Region, Zone string }
@@ -248,12 +253,14 @@ func Optional(args []string) bool {
 
 // Line is a command as it can be pasted into a shell of this system: sh, bash and
 // zsh, or PowerShell on Windows. In both, nothing inside single quotes is special
-// but the quote, and safeArg has none.
+// but the quote. Run refuses one, but a dry run only prints, and the directory may have one.
 func Line(args []string) string { return line(args, runtime.GOOS) }
 
 var (
 	bareSh = regexp.MustCompile(`^[A-Za-z0-9_./:=+-]+$`)
 	barePS = regexp.MustCompile(`^[A-Za-z0-9_./:=+\\-]+$`)
+	// PowerShell takes the typographic ones for quotes too
+	quotePS = regexp.MustCompile(`['\x{2018}-\x{201b}]`)
 )
 
 func line(args []string, goos string) string {
@@ -264,6 +271,11 @@ func line(args []string, goos string) string {
 	q := make([]string, len(args))
 	for i, a := range args {
 		if q[i] = a; !bare.MatchString(a) {
+			if goos == "windows" {
+				a = quotePS.ReplaceAllString(a, "$0$0")
+			} else {
+				a = strings.ReplaceAll(a, "'", `'\''`)
+			}
 			q[i] = "'" + a + "'"
 		}
 	}
@@ -272,7 +284,7 @@ func line(args []string, goos string) string {
 
 var (
 	nameRE   = regexp.MustCompile(`^tie-[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
-	regionRE = regexp.MustCompile(`^[a-z0-9-]{3,40}$`)
+	regionRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,39}$`)
 	imageRE  = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*(@sha256:[0-9a-f]{64})?$`)
 	diskRE   = regexp.MustCompile(`^[A-Za-z0-9/][A-Za-z0-9._/-]*$`) // a cloud's name for an image
 )

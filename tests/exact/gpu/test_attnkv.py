@@ -6,6 +6,8 @@ on xemu against upstream's k_causal_gqa_hmma_batch_f16, bit for bit.
              too soon, on every path of the image (audit_exact.py's pass)
   k_atk_q8   the int8 rows and their scales
   k_atk_f16p the FP16 rows
+  k_atk_f32  the FP32 rows, against k_causal_gqa_hmma_batch_f16_outf32 of
+             upstream's Qwen3-MoE engine
              for chunks that end inside a tile of 16 rows and start anywhere,
              K/V heads with 1, 2, 3, 4, 7 and 8 heads, CTAs in either order.
              The cache holds NaN past the chunk's last token: a lane that
@@ -25,7 +27,9 @@ sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
 os.environ.setdefault("XEMU_COLLECT", "1")
 import xemu  # noqa: E402
 
-PREFILL = os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense", "kernels_prefill_sm86.asm")
+SM86 = os.path.join(ROOT, "00-engine", "kernels", "sm86")
+PREFILL = [os.path.join(SM86, d, "kernels_prefill_sm86.asm") for d in ("dense", "multi-arch/base_kernels")]
+NAMES = ("k_atk_q8", "k_atk_f16p", "k_atk_f32")
 MINE = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "attn_kv.inc")
 HD = 128
 
@@ -42,16 +46,16 @@ def mufu(self, w, a, g):
 xemu.Cta.xS_MUFU = mufu
 
 
-def upstream():
+def upstream(path):
     """upstream's batched tensor-core attention, cut out of its file"""
-    s = open(PREFILL).read()
-    addr = s[s.index("%macro HMMA_B_ADDRESS 6"):]
+    s = open(path).read()
+    addr = s[s.index("%macro HMMA_B_ADDRESS 6"):] if "%macro HMMA_B_ADDRESS 6" in s else "%endmacro"
     a = s.index("%define F32_NEG_1E20")
     b = s.index("; PREFILL KERNEL 8")
     text = ("%define F32_127 0x42fe0000\n%define F32_INV_127 0x3c010204\n%define F32_ZERO 0\n%define F32_LOG2E 0x3fb8aa3b\n"
-            "%macro S_PAD_256 0\nalign 256\n%endmacro\n" + addr[:addr.index("%endmacro") + 10] + s[a:s.rindex("%endrep", a, b) + 8])
+            "%macro S_PAD_256 0\nalign 256\n%endmacro\n" + (addr[:addr.index("%endmacro") + 10] if len(addr) > 9 else "") + s[a:s.rindex("%endrep", a, b) + 8])
     code, syms = xemu.assemble(text)
-    return xemu.Kernels(code, syms, xemu.MACRO_FILES + [PREFILL])
+    return xemu.Kernels(code, syms, xemu.MACRO_FILES + [path])
 
 
 def mine():
@@ -59,8 +63,9 @@ def mine():
     return code, syms, xemu.Kernels(code, syms, xemu.MACRO_FILES + [MINE])
 
 
-def case(old, new, B, start, nkv, g, half):
+def case(old, new, B, start, nkv, g, form):
     """one chunk through both -> the same bytes?"""
+    old, half = old[form == 2], int(form > 0)
     r = np.random.default_rng(1000 * B + start)
     nh, seq, Bp = nkv * g, (start + B + 31) // 16 * 16, (B + 63) // 64 * 64
     mem = xemu.Memory()
@@ -73,9 +78,9 @@ def case(old, new, B, start, nkv, g, half):
     st[4], st[5] = B, start
     state, out, c = mem.put(st), [], (g + 1) // 2
     pair = 1 if g & 1 else 2
-    size = Bp * nh * HD * (1 + half)
-    for k, name, grid in ((old, "k_causal_gqa_hmma_batch_f16" + "_outf16" * half, nh // pair),
-                          (new, ("k_atk_q8", "k_atk_f16p")[half], nkv * c)):
+    size = Bp * nh * HD * (1, 2, 4)[form]
+    for k, name, grid in ((old, "k_causal_gqa_hmma_batch_f16" + ("", "_outf16", "_outf32")[form], nh // pair),
+                          (new, NAMES[form], nkv * c)):
         rows, scales = mem.zeros(size, 0x55), mem.zeros(Bp * nh * HD // 8, 0x55)
         p = (xemu.Params().q(0x160, rows).q(0x168, 0 if half else scales).q(0x170, qkv).q(0x178, K).q(0x180, V)
              .q(0x188, state).d(0x190, qkvd).d(0x194, nh * HD).d(0x198, seq * HD * 2).d(0x19c, (65535 + g) // g)
@@ -86,7 +91,7 @@ def case(old, new, B, start, nkv, g, half):
         out.append(bytes(mem.read(rows, size)) + bytes(mem.read(scales, Bp * nh * HD // 8)))
     ok = out[0] == out[1] and len(set(out[0])) > 200
     print("%s %-10s B %2d from %3d, %d K/V head%s with %d: bit for bit" % (
-        "PASS" if ok else "FAIL", ("k_atk_q8", "k_atk_f16p")[half], B, start, nkv, "s" * (nkv > 1), g), flush=True)
+        "PASS" if ok else "FAIL", NAMES[form], B, start, nkv, "s" * (nkv > 1), g), flush=True)
     return ok
 
 
@@ -107,10 +112,11 @@ def static():
 
 def main():
     ok = static()
-    old, new = upstream(), mine()[2]
-    for B, start, nkv, g, half in ((33, 0, 2, 2, 0), (48, 100, 1, 4, 0), (40, 70, 2, 7, 0), (47, 5, 1, 3, 0), (33, 17, 1, 1, 0),
-                                   (64, 210, 1, 8, 0), (50, 31, 1, 2, 1), (35, 64, 1, 7, 1)):
-        ok &= case(old, new, B, start, nkv, g, half)
+    old, new = [upstream(p) for p in PREFILL], mine()[2]
+    for B, start, nkv, g, form in ((33, 0, 2, 2, 0), (48, 100, 1, 4, 0), (40, 70, 2, 7, 0), (47, 5, 1, 3, 0), (33, 17, 1, 1, 0),
+                                   (64, 210, 1, 8, 0), (50, 31, 1, 2, 1), (35, 64, 1, 7, 1),
+                                   (33, 0, 1, 8, 2), (46, 21, 2, 4, 2), (40, 9, 1, 3, 2)):
+        ok &= case(old, new, B, start, nkv, g, form)
     hazards = sorted(str(v) for v in xemu.HAZARDS.values())
     for h in hazards[:20]:
         print("HAZARD", h)

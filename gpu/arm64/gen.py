@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""gen.py -- the parts of the ARM64 engine for NVIDIA GPUs that come from the
+x86-64 one's sources, so that both have one pack: an ARM64 machine that builds
+the engine needs as, ld and python3, no NASM.  They are checked in:
+
+  ops.inc        the op interface's numbers (gpu/bm/runtime/ops/ops.inc)
+  rows120.s      the pack's exact-mode rows for sm_120 as the x86-64 build has
+                 them (gpu/bm/kernels/sm86/ops_pack.asm, -DSASS_SM120), with
+                 the argument writers of pack.s, and where each kernel starts
+  pack120.xz     that build's exact kernels, and the graph programs
+
+    python3 gpu/arm64/gen.py            writes them (needs nasm)
+    python3 gpu/arm64/gen.py --check    says whether they are what the sources give
+    python3 gpu/arm64/gen.py --unpack DIR    pack120.xz's files, for a build
+"""
+import lzma
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+OPS = os.path.join(ROOT, "gpu", "bm", "runtime", "ops")
+PACK = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86")
+NASM = os.environ.get("NASM", "nasm")
+FAMILIES = (0, 1)                       # rows of any family, and of the dense Qwen3 one
+PROGRAMS = ["qwen3"]
+PM_EXACT, ROW = 2, 96
+
+
+def ops_inc():
+    o = ["// ops.inc -- written by gen.py from gpu/bm/runtime/ops/ops.inc; do not edit."]
+    seen = set()
+    with open(os.path.join(OPS, "ops.inc")) as f:
+        for l in f:
+            m = re.match(r"%define\s+(\w+)\s+([^;]*?)\s*(;.*)?$", l)
+            if m and m.group(2) and m.group(1) not in seen:
+                seen.add(m.group(1))
+                o.append("        .equ    %s, %s" % (m.group(1), m.group(2)))
+    return "\n".join(o) + "\n"
+
+
+class Obj:
+    """An ELF64 object of NASM's: sections, symbols, relocations"""
+
+    def __init__(self, path):
+        with open(path, "rb") as f:
+            self.b = b = f.read()
+        off, = struct.unpack_from("<Q", b, 40)
+        size, n, sn = struct.unpack_from("<HHH", b, 58)
+        self.sec = [struct.unpack_from("<IIQQQQIIQQ", b, off + i * size) for i in range(n)]
+        names = self.data(sn)
+        self.name = [names[s[0]:names.index(b"\0", s[0])].decode() for s in self.sec]
+        i = self.name.index(".symtab")
+        st, strs = self.data(i), self.data(self.sec[i][6])
+        self.syms = []                  # name, section, value
+        for k in range(0, len(st), 24):
+            a, _, _, shn, v, _ = struct.unpack_from("<IBBHQQ", st, k)
+            self.syms.append((strs[a:strs.index(b"\0", a)].decode(), shn, v))
+        self.at = {}
+        for s, shn, v in self.syms:
+            if s and 0 < shn < 0xFF00 and not s.startswith(".") and "." not in s:
+                self.at.setdefault((shn, v), []).append(s)
+
+    def data(self, i):
+        return self.b[self.sec[i][4]:self.sec[i][4] + self.sec[i][5]]
+
+    def index(self, name):
+        return next((s[1], s[2]) for s in self.syms if s[0] == name)
+
+    def relocs(self, section):
+        """offset -> name of what it points to"""
+        d, out = self.data(self.name.index(".rela" + section)), {}
+        for k in range(0, len(d), 24):
+            off, info, add = struct.unpack_from("<QQq", d, k)
+            s, shn, v = self.syms[info >> 32]
+            if shn and add + v or shn and not s:
+                shn = shn if shn < 0xFF00 else 0
+                out[off] = min(self.at[shn, v + add], key=lambda s: s.startswith("pack_"))
+            else:
+                out[off] = s
+        return out
+
+
+def pack():
+    """-> rows120.s, the kernels' image"""
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "p.o")
+        inc = ["-I%s/" % p for p in (OPS, PACK, os.path.join(ROOT, "00-engine/kernels/sm86/dense"),
+                                     os.path.join(ROOT, "00-engine/kernels/sm86/qwen35-moe"), os.path.join(ROOT, "gpu/upstream/shared"))]
+        subprocess.run([NASM, "-Werror", "-f", "elf64", "-DSASS_SM120", *inc, "-o", o, os.path.join(PACK, "ops_pack.asm")], check=True, cwd=d)
+        x = Obj(o)
+    (sec, a), (_, b) = x.index("pack_code_start"), x.index("pack_code_end")
+    image = x.data(sec)[a:b]
+    if any(s.startswith(".rela.rodata") for s in x.name):
+        raise SystemExit("gen.py: the kernels have relocations")
+    kernels = {n: v - a for (s, v), names in x.at.items() if s == sec and a <= v < b for n in names if n.startswith("k_")}
+    dsec, t = x.index("pack_table")
+    end = x.index("pack_table_end")[1]
+    table, rel = x.data(dsec), x.relocs(".data")
+    rows, used = [], set()
+    for r in range(t, end, ROW):
+        f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
+        mode, fam = f[4], f[17]
+        kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
+        if not mode & PM_EXACT or fam not in FAMILIES:
+            continue
+        if kernel not in kernels:
+            raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)
+        rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
+                    "        .quad   %s, %s, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, %d" % (
+                        *f[:6], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
+        used |= {n for n in (args, shape, pred) if n}
+    hsec, h = x.index("pack_hold_ops")
+    lay = x.index("pack_layouts")[1], x.index("pack_layouts_end")[1]
+    o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",
+         "// sm_120 (PE_*, ops.inc): kernel an offset in the image, then its functions in pack.s.",
+         '        .include "kernels120.inc"', "        .section .rodata", "        .balign 8",
+         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *rows, "pack_table_end:",
+         "// weight layouts (PL_*)", "pack_layouts:"]
+    for r in range(lay[0], lay[1], 32):
+        o.append("        .word   %d, %d, %d, %d, %d, 0\n        .quad   %s" % (*struct.unpack_from("<5I", table, r), rel[r + 24]))
+    o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
+          '        .section .note.GNU-stack, "", %progbits']
+    k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
+    k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
+    return "\n".join(o) + "\n", "\n".join(k) + "\n", image
+
+
+def program(name):
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "p")
+        subprocess.run([NASM, "-f", "bin", "-I", OPS + "/", "-o", o, os.path.join(OPS, "families", name + ".asm")], check=True, cwd=d)
+        with open(o, "rb") as f:
+            return f.read()
+
+
+def parts():
+    """What unpack() writes, by name"""
+    rows, kernels, image = pack()
+    files = [("kernels120.bin", image)] + [(p + ".opb", program(p)) for p in PROGRAMS]
+    raw = b"".join(struct.pack("<32sQ", n.encode(), len(b)) + b for n, b in files)
+    return {"ops.inc": ops_inc().encode(), "rows120.s": rows.encode(), "kernels120.inc": kernels.encode(), "pack120.xz": raw}
+
+
+def unpack(folder):
+    """pack120.xz's files into a folder (what the engine's build includes)"""
+    with lzma.open(os.path.join(HERE, "pack120.xz")) as f:
+        raw = f.read()
+    at = 0
+    while at < len(raw):
+        name, n = struct.unpack_from("<32sQ", raw, at)
+        with open(os.path.join(folder, name.rstrip(b"\0").decode()), "wb") as f:
+            f.write(raw[at + 40:at + 40 + n])
+        at += 40 + n
+
+
+def main():
+    if sys.argv[1:2] == ["--unpack"]:
+        return unpack(sys.argv[2])
+    check, bad = sys.argv[1:] == ["--check"], 0
+    for name, b in parts().items():
+        path = os.path.join(HERE, name)
+        if check:
+            with (lzma.open if name.endswith(".xz") else open)(path, "rb") as f:
+                same = f.read() == b
+            print("gpu/arm64/%s: %s" % (name, "what the sources give" if same else "NOT what the sources give: python3 gpu/arm64/gen.py"))
+            bad += not same
+        else:
+            with open(path, "wb") as f:
+                f.write(lzma.compress(b, preset=9 | lzma.PRESET_EXTREME) if name.endswith(".xz") else b)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -23,7 +23,7 @@ func modelNameFor(path string) string {
 		return defaultModelName
 	}
 	switch arch, _ := ggufArch(path); arch {
-	case "llama", "qwen2", "granite", "phi3", "gemma4", "gpt-oss", "qwen4exp":
+	case "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "qwen4exp":
 		return base[:len(base)-len(".gguf")]
 	}
 	return defaultModelName

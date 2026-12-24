@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/go-sev-guest/abi"
+	"github.com/google/go-sev-guest/kds"
 	spb "github.com/google/go-sev-guest/proto/sevsnp"
 	test "github.com/google/go-sev-guest/testing"
 	"github.com/google/go-sev-guest/verify/trust"
@@ -26,11 +27,15 @@ import (
 
 var snpMeasurement = strings.Repeat("ab", 48)
 
+// fakeLevels are the ones the test signer's certificates name: up to date.
+var fakeLevels = kds.TCBParts{BlSpl: 4, SnpSpl: 0x1f, UcodeSpl: 0xe1}
+
 type fakeSNP struct {
 	signer *test.AmdSigner
 	vlek   bool          // sign with the VLEK (AWS)
 	certs  bool          // return the certificate table
 	policy abi.SnpPolicy // besides SMT
+	levels *kds.TCBParts // in the report; nil: fakeLevels
 	asked  [][64]byte
 }
 
@@ -45,6 +50,12 @@ func (f *fakeSNP) quote(rd [64]byte) ([]byte, error) {
 	binary.LittleEndian.PutUint64(r[0x08:0x10], abi.SnpPolicyToBytes(f.policy))
 	m, _ := hex.DecodeString(snpMeasurement)
 	copy(r[0x90:0xC0], m)
+	tcb := kds.TCBParts(fakeLevels)
+	if f.levels != nil {
+		tcb = *f.levels
+	}
+	binary.LittleEndian.PutUint64(r[0x180:0x188], uint64(must(kds.ComposeTCBParts(tcb))))
+	binary.LittleEndian.PutUint64(r[0x40:0x48], 1<<5)
 	rep := r[:abi.ReportSize]
 	R, S, err := f.signer.Sign(abi.SignedComponent(rep))
 	if err != nil {
@@ -65,9 +76,15 @@ func (f *fakeSNP) quote(rd [64]byte) ([]byte, error) {
 }
 
 func testSigner(t *testing.T) (*test.AmdSigner, map[string][]*trust.AMDRootCerts) {
+	return testSignerFor(t, fakeLevels)
+}
+
+func testSignerFor(t *testing.T, levels kds.TCBParts) (*test.AmdSigner, map[string][]*trust.AMDRootCerts) {
 	t.Helper()
 	keys := test.DefaultAmdKeys()
 	b := &test.AmdSignerBuilder{Keys: keys, ProductName: "Milan-B1", CSPID: "tie-test",
+		VcekCustom:      test.CertOverride{Extensions: test.CustomExtensions(levels, make([]byte, abi.ChipIDSize), "", "Milan-B1")},
+		VlekCustom:      test.CertOverride{Extensions: test.CustomExtensions(levels, nil, "tie-test", "Milan")},
 		ArkCreationTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), AskCreationTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		AsvkCreationTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), VcekCreationTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		VlekCreationTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}

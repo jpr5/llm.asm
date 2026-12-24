@@ -106,7 +106,7 @@ def main():
                 r = subprocess.run([tieops, path, "nullids", ids, "2"], env=dict(env, TIE_MAX_SEQ="4096"), capture_output=True, timeout=900)
                 t = r.stderr.decode("utf-8", "replace")
                 want = (name, mix) in RAN
-                ok = (r.returncode == 0 and "ops: ready" in t) if want else (r.returncode != 0 and "no pack row for the call" in t)
+                ok = (r.returncode == 0 and "ops: ready" in t) if want else (r.returncode != 0 and ("no pack row for the call" in t or "of a type the pack has no layout for" in t))
                 bad += not ok
                 print("%s  %s %s, as it ships: %s" % ("ok  " if ok else "FAIL", name, mix, ("starts" if want else "refused") if ok
                       else "exit %d: %s" % (r.returncode, t[-400:])), flush=True)

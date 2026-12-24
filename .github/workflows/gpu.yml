@@ -141,7 +141,17 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
-      # A damaged model file in fast mode
+
+  finite:
+    name: A damaged model file in fast mode (no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-gpu-finite
 
   confidential:

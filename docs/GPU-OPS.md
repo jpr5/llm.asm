@@ -2558,14 +2558,18 @@ ones, one binary64 ulp low; that cannot change beta, and no case of it in the
 decay's logarithm has been seen.
 
 `tests/exact/gpu/test_x35.py` checks each kernel on the SASS emulator
-against `exact_ref.c`, also with registers, predicates and shared memory
-starting as noise (`XEMU_POISON=1`); `make test-exact-gpu-audit` runs them
+against `exact_ref.c`; `make test-exact-gpu-audit` runs them
 under the hazard audit (the binary64 kernel under `XEMU_COLLECT=1` instead:
 upstream's emulator does not have its instructions). `gen_fam_gguf.py`'s
 `synth-q35-g4.gguf` is a whole small model of these types: `make
 test-exact-gpu-prompts-q35` compares its logits on the emulator with the CPU
 engine's for prompts of 1, 5 (a one-token tail) and 9 ids and for the decode
 step after 3.
+
+In the SASS emulator, and in the one for Radeon cards, a launch's registers, predicates
+and shared memory start as noise, one word in eight an infinity or a NaN, because a
+card's hold what an earlier launch left there.  A kernel that uses a place it has not
+written gives a wrong answer in every such test.  `XEMU_POISON=0` starts them as zeros.
 
 The 27B files (Qwen3.5, Qwen3.6, Qwen3.8) have 24 query heads on 4 KV heads and
 48 value heads on 16 key heads.  In a group of 6, two CTAs of `k_x_attn35_b`

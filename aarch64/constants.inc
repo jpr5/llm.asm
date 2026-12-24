@@ -600,3 +600,41 @@
 .equ Q4_MAX_HC,             8
 .equ Q4_MAX_PH,             32          // PLE heads ((ngram - 1) * per)
 .equ Q4_MAX_NG,             8
+
+// Inkling 2 layers (inkling.inc g_ik_lt, filled by gguf.s .Lgp_ik), one per
+// layer of the file, in a loop or not: addresses of its tensors, all f32 but the
+// matrices' rows; "by tap", "by rank": the file's matrix transposed, a row per tap
+// (the oldest position's first) or per control value
+.equ IK_AN,                 0           // the norms of attention's inputs [dim]: q's (also rel's, the gate's,
+.equ IK_AK,                 8           // the sinks'), k's, v's: one and the same on a sliding-window layer
+.equ IK_AV,                 16
+.equ IK_FN,                 24          // ffn_norm [dim]
+.equ IK_AQ,                 32          // attn_res_query [dim], or [3][dim] for q, k, v (none in layer 0)
+.equ IK_FQ,                 40          // ffn_res_query [dim]
+.equ IK_WM,                 48          // q | rel | gate | k | v rows (Q8_0)
+.equ IK_WO,                 56          // attn_output rows (Q8_0)
+.equ IK_CK,                 64          // attn_k_conv, attn_v_conv [4][KV rows], attn_post_conv, ffn_post_conv [4][dim], by tap
+.equ IK_CV,                 72
+.equ IK_CO,                 80
+.equ IK_CF,                 88
+.equ IK_QC,                 96          // attn_q_clip [heads][head_dim]
+.equ IK_RC,                 104         // attn_rel_clip [heads][rel]
+.equ IK_TAB,                112         // attn_rel_bias [rel][IK_ROW(ext)]: the furthest distance first, then zeros
+.equ IK_EXT,                120         // its distances
+.equ IK_SP,                 128         // attn_sink_proj [heads][dim]
+.equ IK_TK,                 136         // attn_k_conv_proj, attn_v_conv_proj [4 KV heads][dim] (0: a sliding-window layer)
+.equ IK_TV,                 144
+.equ IK_MQ,                 152         // loop_msg_query [4][dim] (0: not in the loop)
+.equ IK_CT,                 160         // q, k, v, ffn: loop_*_ctrl_down [rank][2 dim], _forget, _gain [rank][dim] by rank
+.equ IK_RT,                 256         // ffn_gate_inp [E][dim]
+.equ IK_PB,                 264         // exp_probs_b.bias [E]
+.equ IK_GU,                 272         // the experts' gate | up rows: per expert F gate rows, F up rows
+.equ IK_DN,                 280         // their down rows, per expert dim rows
+.equ IK_GS,                 288         // ffn_gate_up_exps.scale, ffn_down_exps.scale [E], 0: none
+.equ IK_DS,                 296
+.equ IK_WT,                 304         // engine weight types: bytes gate | up (0 Q8_0, 2 Q4_K, 7 NVFP4), down (0, 7)
+.equ IK_FL,                 312         // IKF_*
+.equ IK_LT_SZ,              320
+.equ IKF_SWA,               1           // a sliding-window layer
+.equ IK_MAXST,              64          // attention residual states, experts, at most (model_rules.inc
+.equ IK_MAXE,               512         // IK_MAX_*)

@@ -184,7 +184,11 @@ mr_f_\id:
         .ascii  "\text"
 mr_fe_\id:
         .elseif MR_PASS == MR_FAMTAB
+        .if     \ga == 10                       // (Inkling 2: x86-64 only, no such name here)
+        .quad   mr_f_\id, 0, \ga
+        .else
         .quad   mr_f_\id, mr_fe_\id - mr_f_\id, \ga
+        .endif
         .if     FAMV_\variant == FAMV_NEXT
         .quad   GG_NEXT, 1, 1
         .elseif FAMV_\variant == FAMV_Q3M
@@ -517,7 +521,13 @@ MR_SINROWS .req    x26
         .equ    MRT_OHCU,       25
         .equ    MR6_GU,         2
         .equ    MR6_DOWN,       3               // LT_Q6: the group's Q6_K copy
-.macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3, k4, r4
+.macro  MR_TRN kind, w0, w1, slot
+.endm
+.macro  MR_FB kind, w0, w1, slot
+.endm
+.macro  MR_TAB kind, w0, w1, slot
+.endm
+.macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3, k4, r4, k5, r5
         .if     mr_on
         .set    mr_x, 0
         .ifc    \rule, XQ4

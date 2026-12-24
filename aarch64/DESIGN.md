@@ -4680,6 +4680,52 @@ in the same two files.
   header, writes the messages to `user` and `commentary`, and the ones to `self`
   only with thinking on.
 
+## Inkling 2 (inkling2_loop)
+
+`general.architecture` = `inkling2_loop`, `tokenizer.ggml.pre` = `inkling2`:
+Thinking Machines' Inkling 2 Mini, text only. The forward pass is llama.cpp's
+(`src/models/inkling2.cpp`, `inkling2-loop.cpp`), in `aarch64/inkling.inc` and
+`shared/inkling.inc` (the x86 engine's default build), step for step the same on
+both; the steps are in docs/EXACT.md ("Inkling 2"). `g_gm_on` = 3 selects it.
+
+- `gg_parse`: keys 1..9 under `inkling2_loop.` (`KEY_IK9`) and its own
+  (`KEY_IKX` .., `GG_IK`). `gg_header_ik` has the shapes it runs: `dim` and the
+  experts' width a multiple of 64 (a block of NVFP4), heads a multiple of 32 up
+  to 256, a loop that begins with a block of the attention residuals, four taps,
+  no RoPE, no varying loop, at most 128 visits; at most 512 experts, 32 a token.
+- Visits: the header says how many layers run (24 layers, 12 of them three
+  times: 48), so the KV cache has a place for each; the file's layers are in
+  `gg_ik_lt`, an entry each (`IK_*`), which `gg_plan` (`.Lgp_ik`, x86
+  `gg_walk_ik`) fills by the rules' `ik_*` programs. The layer table stays empty.
+- Weights: attn_q | attn_rel | attn_gate one matrix, attn_k, attn_v and
+  attn_output each their own (k and v have inputs of their own in some visits, and
+  a repacked matrix has no address of a row inside), Q8_0 rows whatever their
+  type, and so the embedding and `output.weight`, of whose rows only those with a
+  token are read. `ffn_gate_up_exps` keeps NVFP4 or Q4_K rows, `ffn_down_exps`
+  NVFP4; any other type is Q8_0 rows. The loop's forget and gain matrices and
+  the convolutions' taps are turned (`GI_CONV`), `attn_rel_bias` is stored by its
+  factor with the furthest distance first (`GI_TAB`), BF16 is widened.
+- NVFP4 kernels (`aarch64/nv.inc`, `shared/matmul_nv.inc`; weight type 7): the
+  loader puts a row's code bytes together and its scale bytes after them, no
+  arithmetic. `nvf4_rows` takes rows and a list of activations; for more than one
+  it decodes tiles of rows once.
+- `inkling_chunk` runs up to `GM_CB` rows through a layer at a time: the matrices
+  batched, everything else row by row (`ik_rows`), the experts by (row, expert)
+  pair, an expert's pairs together (`ik_j_x`). Every row gets the bytes it gets
+  alone.
+- Attention is Gemma's (`gqa_attn_range`), with the bias added to the scores in
+  front of the softmax (`ik_relbias`) and gpt-oss's sink.
+- State outside the KV cache: the three rows before of four convolutions, for each
+  visit (`ik_hist0`; state.inc copies them for `/v1/decide`). A speculative step
+  can't take them back, so there are no drafts. One sequence: no `--slots`, no
+  `--batch`.
+- Chat template 22 (`shared/chat_rules.inc`): READY's ids are
+  `<|message_system|>`, `<|content_text|>`, `<|end_message|>`, `<|message_user|>`,
+  `<|content_model_end_sampling|>`, `<|content_thinking|>`. READY has room for six,
+  and `<|message_model|>` is the id after `<|message_user|>`: the loader refuses a
+  file where it is not. The reply filter (`go_emit`, `chat.inc`, the server's
+  `inklingFilter`) writes the messages of text, and the thoughts with thinking on.
+
 ## gpt-oss (gpt-oss)
 
 `general.architecture` = `gpt-oss`: OpenAI's gpt-oss-20b and gpt-oss-120b,

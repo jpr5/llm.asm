@@ -260,8 +260,9 @@ mounted.
   card yet, so the engine does not start with them.  For a test on a card,
   `TIE_FAST=t` starts it in fast mode.  Fast mode then needs 24 GB for a 27B
   Q4_K_M file; exact mode makes its own rows of the weights beside the file's,
-  35 GB together.  Unsloth's UD files have IQ4 matrices, which the GPU engine
-  doesn't read.
+  35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
+  UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
+  refuses them.
 - Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, with
   heads of 256 and 512.  No card has run them yet, so they are switched off: the
   GPU engine does not start with these models, in either mode, and `scripts/tie
@@ -381,11 +382,12 @@ toolkit, one GPU:
 
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+export API_KEY=$(openssl rand -hex 32)                         # the bearer token; Docker passes nothing if it isn't set
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-The same command runs on each NVIDIA card of the table.  `API_KEY`, set in your
-shell, is the bearer token.  For another model, build the image:
+The same command runs on each NVIDIA card of the table.  `API_KEY` is the bearer
+token, which every request needs.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;

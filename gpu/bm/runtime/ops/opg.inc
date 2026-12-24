@@ -30,9 +30,13 @@
 ;   tensor NAME "gguf name" [optional] [types T...]
 ;   ltensor NAME "blk.%d.name" [optional] [types T...]   (per layer)
 ;                           (types: the GGUF types the program and its pack
-;                           rows serve, f32 f16 bf16 q4_0 q5_0 q8_0 q4_k q5_k q6_k iq4_nl iq4_xs
-;                           mxfp4;
-;                           none: any; another type: the file is not served)
+;                           rows serve, f32 f16 bf16 q4_0 q5_0 q5_1 q8_0 q4_k q5_k q6_k iq4_nl
+;                           iq4_xs mxfp4, and in a weights gguf program q3_k iq3_s, which
+;                           its rows read as Q6_K (recode.inc);
+;                           none: any; another type: the file is not served.
+;                           T... test T...: those after test have only rows that no
+;                           card has run (PM_FTEST, PM_XTEST), so the file is not
+;                           served without TIE_FAST=t or TIE_EXACT=t)
 ;   act NAME E [rows]       (f32, E elements; rows: x MAX_CHUNK)
 ;   view NAME = ACT + E     (E elements into ACT's first row)
 ;   state NAME E [when E] [zero]  (per layer, E bytes, which may differ by layer;
@@ -356,6 +360,8 @@ OPG_HCKEYS hc_add
 %define OPG_GT_q5_k     13
 %define OPG_GT_q6_k     14
 %define OPG_GT_bf16     30
+%define OPG_GT_q3_k     11
+%define OPG_GT_iq3_s    21
 %define OPG_GT_iq4_nl   20
 %define OPG_GT_iq4_xs   23
 %define OPG_GT_mxfp4    31              ; (type 39, in the masks' bit 31: no file has a type 31)
@@ -1253,6 +1259,7 @@ OPG_HCKEYS hc_add
  %assign OPG_TXN 0
  %assign OPG_REQ -1
  %assign OPG_CTXL -1
+ %assign OPG_TSN 0
  %assign OPG_ARC 0
  %assign OPG_TOKZ 0
  %assign OPG_LAY 0
@@ -1340,6 +1347,8 @@ OPG_HCKEYS hc_add
  %assign OPG_TEL_%[OPG_TEC] %1
  %assign OPG_TEO_%[OPG_TEC] 0
  %assign OPG_TEM_%[OPG_TEC] 0
+ %assign OPG_TET_%[OPG_TEC] 0
+ %assign OPG_TST 0
  %assign OPG_K 3
  OPG_ISKW OPG_K, optional
  %if OPG_R
@@ -1359,8 +1368,13 @@ OPG_HCKEYS hc_add
      %exitrep
     %endif
     OPG_WORD OPG_K
-    %ifdef OPG_GT_%[OPG_W]
+    OPG_ISKW OPG_K, test
+    %if OPG_R
+     %assign OPG_TST 1
+     %assign OPG_TSN 1
+    %elifdef OPG_GT_%[OPG_W]
      %assign OPG_TEM_%[OPG_TEC] OPG_TEM_%[OPG_TEC] | (1 << OPG_GT_%[OPG_W])
+     %assign OPG_TET_%[OPG_TEC] OPG_TET_%[OPG_TEC] | (OPG_TST << OPG_GT_%[OPG_W])
     %else
      OPG_ERR 'unknown type'
     %endif
@@ -1859,14 +1873,19 @@ OPG_HCKEYS hc_add
  ; the extensions (only when a program has one; the header's dword at 148
  ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
  ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a count
- ; of 3: then the requirement's expression; of 4: that or -1, then the
+ ; of 3: then the requirement's expression; of 4: that (-1: none) and the
+ ; tensors' types under test (masks, as TM's; 0: none); of 5: then the
  ; context's cache expression
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0
- %if OPG_RXN || OPG_TXN || OPG_REQ >= 0 || OPG_CTXL >= 0
-  %if OPG_CTXL >= 0
-   OPG_SEC EXT, 20
+ %assign OPG_OTT 0
+ %if OPG_RXN || OPG_TXN || OPG_REQ >= 0 || OPG_TSN || OPG_CTXL >= 0
+  %if OPG_TSN || OPG_CTXL >= 0
+   OPG_SEC EXT, 20 + 4 * (OPG_CTXL >= 0)
+   %if OPG_TSN
+    OPG_SEC TT, 4 * OPG_TEC
+   %endif
   %else
    OPG_SEC EXT, 12 + 4 * (OPG_REQ >= 0)
   %endif
@@ -1937,9 +1956,17 @@ OPG_HCKEYS hc_add
  OPG_ROWS OPG_TEC, OPG_TEM
  %if OPG_OEXT
   OPG_PADTO OPG_OEXT
-  %if OPG_CTXL >= 0
-   dd 4, OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_CTXL
+  %if OPG_TSN || OPG_CTXL >= 0
+   dd 4 + (OPG_CTXL >= 0), OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_OTT
    %assign OPG_EMT OPG_EMT + 20
+   %if OPG_CTXL >= 0
+    dd OPG_CTXL
+    %assign OPG_EMT OPG_EMT + 4
+   %endif
+   %if OPG_TSN
+    OPG_PADTO OPG_OTT
+    OPG_ROWS OPG_TEC, OPG_TET
+   %endif
   %elif OPG_REQ >= 0
    dd 3, OPG_ORX, OPG_OTX, OPG_REQ
    %assign OPG_EMT OPG_EMT + 16

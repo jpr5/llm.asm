@@ -33,6 +33,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from unittest import mock
 
 import numpy as np
 
@@ -80,7 +81,14 @@ def main():
         new = os.path.join(td, "q35-27b.gguf")          # Qwen3.8-27B's shape, which no card has run
         with open(new, "wb") as f:
             f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
-        cases += [("Qwen3.8-27B's shape, " + m[2:], new, m, "has not run on a card yet") for m in ("--fast", "--exact")]
+        q3k, g = os.path.join(td, "q35-27b-q3k.gguf"), gen_fam_gguf.g       # the same with a type that no GPU row reads
+        with open(q3k, "wb") as f, mock.patch.object(g, "T_Q4_K", g.T_Q3_K):
+            f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
+        ud = os.path.join(td, "q35-ud.gguf")            # and with a UD file's types
+        with open(ud, "wb") as f:
+            f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True, True))
+        cases += [("Qwen3.8-27B's shape%s, %s" % (w, m[2:]), p, m, "has not run on a card yet")
+                  for w, p in (("", new), (" in Q3_K", q3k), (" and a UD file's types", ud)) for m in ("--fast", "--exact")]
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))
         for name, path, mode, why in cases:
@@ -88,7 +96,7 @@ def main():
                                capture_output=True, text=True, timeout=120)
             last = r.stderr.rstrip("\n").split("\n")[-1]
             check("%s: the engine exits %d" % (name, REFUSED), r.returncode == REFUSED and why in last, "%d: %s" % (r.returncode, last))
-            env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=a.gpu, ENGINE_ARGS=mode, CTX_LEN="auto",
+            env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=a.gpu, ENGINE_ARGS=mode, CTX_LEN="auto",
                        SLOTS="1", WORKERS="1")
             r = subprocess.run([a.server], env=env, capture_output=True, text=True, timeout=120)
             end = r.stderr.rstrip("\n").split("\n")[-1]
@@ -109,7 +117,7 @@ def main():
                 t = open(log.name, errors="replace").read()
             return rc, "exact" if "exact mode (the CPU engines' bytes)" in t else "fast" if ", fast mode" in t else "none", t
 
-        image = dict(LISTEN="127.0.0.1:0", MODEL_PATH=good, ENGINE_PATH=a.gpu, ENGINE_DEFAULT_MODE="fast", CTX_LEN="auto", SLOTS="1", WORKERS="1")
+        image = dict(LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=good, ENGINE_PATH=a.gpu, ENGINE_DEFAULT_MODE="fast", CTX_LEN="auto", SLOTS="1", WORKERS="1")
         for name, env, want in (("nothing", {}, "fast"), ("TIE_EXACT=1", dict(TIE_EXACT="1"), "exact"), ("ENGINE_ARGS=--exact", dict(ENGINE_ARGS="--exact"), "exact"),
                                 ("both", dict(TIE_EXACT="1", ENGINE_ARGS="--exact"), "exact"), ("ENGINE_ARGS=--fast", dict(ENGINE_ARGS="--fast"), "fast")):
             rc, got, t = mode(dict(image, **env), [a.server])
@@ -118,8 +126,9 @@ def main():
         check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
-        rc, got, t = mode(dict(TIE_FAST="t"), [a.gpu, "-m", new, "-c", "auto", "-t", "1", "--worker"])
-        check("Qwen3.8-27B's shape with TIE_FAST=t, for a test: fast mode", rc == 0 and got == "fast", got)
+        for w, p in (("", new), (" and a UD file's types", ud)):
+            rc, got, t = mode(dict(TIE_FAST="t"), [a.gpu, "-m", p, "-c", "auto", "-t", "1", "--worker"])
+            check("Qwen3.8-27B's shape%s with TIE_FAST=t, for a test: fast mode" % w, rc == 0 and got == "fast", got)
         g, f32 = gen_fam_gguf.g, os.path.join(td, "q35-f32.gguf")
         kinds = ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down", "attn_qkv", "attn_gate", "ssm_out")
         with open(f32, "wb") as f:
@@ -149,7 +158,7 @@ def main():
                     n = max(n + 1, int(m.group(1)) + int(m.group(2)) - 1) if m else n + 1
                 check("too little GPU memory, %s: said at every allocation" % mode_[2:], up and last and not wrong,
                       "; ".join(wrong[:3]) or "%s; starts with %d MiB" % (last, n - 1))
-        env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
+        env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
                    CTX_LEN="auto", SLOTS="1", WORKERS="1")
         with open(os.path.join(td, "log"), "w+") as log:
             p = subprocess.Popen([a.server], env=env, stdout=log, stderr=log)
@@ -165,7 +174,7 @@ def main():
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
-            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, MODEL_PATH=good, ENGINE_PATH=engine, ENGINE_ARGS=args, CTX_LEN="512",
+            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, NO_API_KEY="1", MODEL_PATH=good, ENGINE_PATH=engine, ENGINE_ARGS=args, CTX_LEN="512",
                        SLOTS="1", WORKERS="1")
             p = subprocess.Popen([a.server], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             out = []

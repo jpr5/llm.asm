@@ -5,6 +5,7 @@ package main
 // with ATTEST_OPEN=1, the evidence.
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -64,6 +65,34 @@ func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Hand
 	})
 }
 
+// evidenceWaiting: requests for evidence that may wait for the one being answered.
+const evidenceWaiting = 4
+
+// turns lets one request through at a time and a few wait; the rest are
+// turned away. The TPM takes up to seconds for one answer: without this one
+// client could queue up hours of work for it, also after it has gone.
+type turns struct{ wait, one chan struct{} }
+
+func newTurns(waiting int) turns {
+	return turns{make(chan struct{}, waiting+1), make(chan struct{}, 1)}
+}
+
+// take -> the function that ends the turn; nil: too many wait, or ctx ended.
+func (t turns) take(ctx context.Context) func() {
+	select {
+	case t.wait <- struct{}{}:
+	default:
+		return nil
+	}
+	select {
+	case t.one <- struct{}{}:
+		return func() { <-t.one; <-t.wait }
+	case <-ctx.Done():
+		<-t.wait
+		return nil
+	}
+}
+
 // evidenceLimit holds back requests for evidence without a token, from all clients
 // together: each keeps the TPM or the secure processor busy, up to seconds on Azure, and
 // they answer one at a time. A request with the token isn't counted.
@@ -98,16 +127,26 @@ func (l *evidenceLimit) take(now time.Time) time.Duration {
 // apiKeyInClear: a token is set, TLS is off and the listen address is not a
 // loopback address, so the token can be read on the network.
 func apiKeyInClear(c Config) bool {
-	if c.APIKey == "" || c.TLSCert != "" {
-		return false
+	return c.APIKey != "" && c.TLSCert == "" && !loopback(c.Listen)
+}
+
+// protected: a server that asks for neither a token nor a client certificate starts only when
+// somebody has said that this is meant, on every address: a container's port, a proxy or a tunnel
+// makes loopback everybody's.
+func protected(c Config) error {
+	if c.APIKey != "" || c.TLSClientCA != "" || c.NoAPIKey {
+		return nil
 	}
-	host, _, err := net.SplitHostPort(c.Listen)
+	return errors.New(`no token is set, so everyone who reaches the port could use this server. It does not start. Choose one:
+  with a token:      export API_KEY=$(openssl rand -hex 32)    # docker run: add  -e API_KEY
+  open, on purpose:  export NO_API_KEY=1                       # docker run: add  -e NO_API_KEY=1`)
+}
+
+func loopback(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
-		return true
-	}
-	if host == "localhost" {
 		return false
 	}
 	ip := net.ParseIP(host)
-	return ip == nil || !ip.IsLoopback()
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

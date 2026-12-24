@@ -159,7 +159,7 @@ def main():
             rc, out, log = engine(path, mode)
             check("%s: does not start" % what, rc == REFUSED and why in log[-1] and not out and "vfio" not in "".join(log[2:-1]), "%d: %s" % (rc, log[-1][:160]))
             if a.server:
-                env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=GPU, CTX_LEN="auto", SLOTS="1", WORKERS="1", ENGINE_DEFAULT_MODE="fast")
+                env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=GPU, CTX_LEN="auto", SLOTS="1", WORKERS="1", ENGINE_DEFAULT_MODE="fast")
                 if mode == "--exact":
                     env["TIE_EXACT"] = "1"
                 r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)

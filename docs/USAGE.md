@@ -195,9 +195,11 @@ with `0x..` IDs on `arm64` only, and `kernels` with two names, `kernel` with one
 
 ### Timing the kernels of a chip
 
-    scripts/tie chip --bench [-m MODEL] [-t T ...] [-n TOKENS] [-r ROUNDS]
+    tie chip --bench [-m MODEL] [-t T ...] [-n TOKENS] [-r ROUNDS]
 
-runs the engine's own pick and every forced kernel combination (ARM64: the six Q8 kernels times the two Q4 kernels; x86-64: `avx2`, `vnni`) that gives other kernels than the pick, skipping the ones the CPU refuses, with a prompt of about 600 tokens in exact mode, at each thread count (default: 4 or fewer if the machine has fewer CPUs, and all of them). Each setting runs `-r` times (default 3), the settings interleaved round by round; the estimate of runs and time comes first. It records prompt and decode tok/s (the median, with the lowest and highest round) and a checksum of each answer, then prints a GitHub issue body: the cpu line, `/proc/cpuinfo`, the release tag or commit, the model, the thread counts, the timings table, whether all checksums are equal (exact mode gives the same bytes with every kernel: `no` is a bug), and the forced combination that beats the engine's pick by 5% or more without losing over 2% elsewhere, in every round or by more than the rounds' spread, if one does. Progress goes to stderr, the issue body to stdout. Without `-m` it says so and downloads the Qwen3-1.7B Q4_K_M file of the site's Qwen3 page once (1.1 GB, checked against its SHA-256) into `~/.cache/tie` (`TIE_CACHE`). The engine is `--engine`, `TIE_ENGINE`, `/asm-llm`, this checkout's build or `asm-llm` on PATH; on a host that is not Linux (macOS) it is built with docker and run in a container, as `scripts/tie build` does.
+(or `scripts/tie chip --bench`, in a checkout)
+
+runs the engine's own pick and every forced kernel combination (ARM64: the six Q8 kernels times the two Q4 kernels; x86-64: `avx2`, `vnni`) that gives other kernels than the pick, skipping the ones the CPU refuses, with a prompt of about 600 tokens in exact mode, at each thread count (default: 4 or fewer if the machine has fewer CPUs, and all of them). Each setting runs `-r` times (default 3), the settings interleaved round by round; the estimate of runs and time comes first. It records prompt and decode tok/s (the median, with the lowest and highest round) and a checksum of each answer, then prints a GitHub issue body: the cpu line, `/proc/cpuinfo`, the release tag or commit, the model, the thread counts, the timings table, whether all checksums are equal (exact mode gives the same bytes with every kernel: `no` is a bug), and the forced combination that beats the engine's pick by 5% or more without losing over 2% elsewhere, in every round or by more than the rounds' spread, if one does. Progress goes to stderr, the issue body to stdout. Without `-m` it says so and downloads the Qwen3-1.7B Q4_K_M file of the site's Qwen3 page once (1.1 GB, checked against its SHA-256) into `~/.cache/tie` (`TIE_CACHE`). The engine is `--engine`, `TIE_ENGINE`, `/asm-llm`, this checkout's build or `asm-llm` on PATH; on a host that is not Linux (macOS) `scripts/tie` builds it with docker and runs it in a container, as `scripts/tie build` does. The program `tie` takes the engine that its release published, where none of these is there, and on a Mac runs it with Docker or Podman.
 
 ## NUMA
 
@@ -302,8 +304,10 @@ The Go front end in [server/](../server/README.md) supervises a worker and serve
 
 ```bash
 make server
-build/server/server -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
+NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
 ```
+
+`NO_API_KEY=1` with `127.0.0.1` is for a try on your own machine.  Without it the server needs a token, `API_KEY` or `API_KEY_FILE`, or it doesn't start.
 
 With a check file beside the model the server refuses a damaged file at
 start (`make tie-crc`, then `build/tie-crc write models/qwen3-0.6b-q8_0.asmbin`
@@ -322,7 +326,7 @@ those that are its own, so the text is the model's own byte for byte
 engines speak the SPEC frame it uses ([aarch64/DESIGN.md](../aarch64/DESIGN.md#speculative-decoding-spec-frames)).
 
 ```bash
-build/server/server -engine build/asm-llm -model Qwen3-14B-Q4_K_M.gguf \
+NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model Qwen3-14B-Q4_K_M.gguf \
     -draft-model Qwen3-0.6B-Q8_0.gguf
 ```
 
@@ -381,7 +385,7 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -
 
 This reads a general chat model's scores. It is not a model trained or calibrated for decisions, and how good a 0.6B model's decisions are has not been measured: the request and answer in full, the cost, the limits and a benchmark that would measure it are in [server/README.md](../server/README.md#decisions-v1decide). The bare-metal image does not serve this route.
 
-The server can terminate TLS itself: `-tls-cert` and `-tls-key` (`TLS_CERT`, `TLS_KEY`) switch it to HTTPS (TLS 1.2 or later, HTTP/1.1 and HTTP/2), and `-tls-client-ca` (`TLS_CLIENT_CA`) requires client certificates. Renewed certificate files are picked up without a restart. Without these it serves plain HTTP. `API_KEY` or `API_KEY_FILE` (`-api-key`, `-api-key-file`) requires `Authorization: Bearer <token>` on everything except `/healthz` and `/readyz`. Details: [server/README.md](../server/README.md#tls). The bare-metal image has no TLS ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)); on a cloud it takes its bearer token from a `TIE_TOKEN=<token>` line in the instance's user data, falls back to `token=` in its `LLM.CFG`, and refuses every `/v1/` request without either ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)), so one released image serves every deployment.
+The server can terminate TLS itself: `-tls-cert` and `-tls-key` (`TLS_CERT`, `TLS_KEY`) switch it to HTTPS (TLS 1.2 or later, HTTP/1.1 and HTTP/2), and `-tls-client-ca` (`TLS_CLIENT_CA`) requires client certificates. Renewed certificate files are picked up without a restart. Without these it serves plain HTTP. `API_KEY` or `API_KEY_FILE` (`-api-key`, `-api-key-file`) requires `Authorization: Bearer <token>` on everything except `/healthz` and `/readyz`; without a token or a client CA the server starts only with `NO_API_KEY=1`. Details: [server/README.md](../server/README.md#tls). The bare-metal image has no TLS ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)); on a cloud it takes its bearer token from a `TIE_TOKEN=<token>` line in the instance's user data, falls back to `token=` in its `LLM.CFG`, and refuses every `/v1/` request without either ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)), so one released image serves every deployment.
 
 ## Images and AWS
 
@@ -390,7 +394,7 @@ Prebuilt images (linux/amd64 and linux/arm64 under one tag, Qwen3-0.6B Q8_0 weig
 ```bash
 docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b                       # chat REPL
 docker run --rm ghcr.io/jpr5/tie:eval-qwen3-0.6b -p "Hello" -n 64           # one-shot
-docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b             # OpenAI-compatible server
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b   # OpenAI-compatible server
 ```
 
 One `Dockerfile` builds an `eval` image (REPL or one-shot) and a `server` image; linux/amd64 carries the x86 engine and linux/arm64 the A64 engine, also as one multi-arch tag (`make image-server-multi`). See [docker/README.md](../docker/README.md).

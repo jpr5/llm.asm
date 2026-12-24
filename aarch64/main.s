@@ -1801,10 +1801,14 @@ run_spec:
         sub     x10, x10, #1
         cmp     x25, x10
         csel    x25, x10, x25, hi
-        ADDR    x10, g_q4_on                    // Qwen4: none
+        ADDR    x10, g_q4_on                    // Qwen4, Inkling 2: none
         ldr     x10, [x10]
         cmp     x10, #0
         csel    x25, xzr, x25, ne
+        ADDR    x10, g_gm_on
+        ldr     x10, [x10]
+        cmp     x10, #3
+        csel    x25, xzr, x25, eq
         ADDR    x26, spec_tok
         str     w22, [x26]
         ldr     x11, [x23, #CTX_BUF_PROMPT]
@@ -2229,9 +2233,13 @@ spec_save:
 // state after position keep - 1: that state back (leaf).
         .type spec_restore, %function
 spec_restore:
-        ADDR    x10, g_q4_on                    // Qwen4 keeps more than the ring does (state.inc)
-        ldr     x10, [x10]
+        ADDR    x10, g_q4_on                    // Qwen4 keeps more than the ring does (state.inc),
+        ldr     x10, [x10]                      // Inkling 2 too
         cbnz    x10, 3f
+        ADDR    x10, g_gm_on
+        ldr     x10, [x10]
+        cmp     x10, #3
+        b.eq    3f
         ADDR    x10, g_ctx
         ldr     x12, [x10, #CTX_DN_ZERO_BYTES]
         cbz     x12, 2f
@@ -2525,6 +2533,9 @@ read_stdin_line:
 // is written, and with --think the other channels' text too, each between
 // "<think>\n" and "\n</think>\n\n" (the shape a Qwen3 reply with thinking
 // has). Control tokens are never written. Every other reply: tok_write_stdout.
+// An Inkling 2 reply (template 22) is messages too: <|message_model|>
+// <|content_text|> TEXT <|end_message|>, thoughts with <|content_thinking|>,
+// other contents never written.
 // go_state: 0 outside a message, 1 after <|channel|> (its first token names
 // the channel), 2 writing a message, 3 a message not written; go_fin: the
 // channel is final. Ids from g_tpl_seq (arch.s template 13).
@@ -2541,14 +2552,38 @@ go_emit:
         cmp     x9, #TPL_MUSE
         b.eq    .Lge_muse
         cmp     x9, #13
+        ccmp    x9, #TPL_INK, #4, ne
         b.ne    tok_write_stdout
-        LDQ     w9, opt_raw
-        cbnz    w9, tok_write_stdout
+        LDQ     w10, opt_raw
+        cbnz    w10, tok_write_stdout
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         mov     x19, x0
         ADDR    x20, g_tpl_seq
+        cmp     x9, #13
+        b.eq    .Lge_harmony
+        mov     x10, #1
+        ldr     x9, [x20, #(1 * GO_SEQ + 24)]   // <|content_text|>
+        cmp     x19, x9
+        b.eq    1f
+        mov     x10, #0
+        ldr     x9, [x20, #(4 * GO_SEQ + 8)]    // <|content_thinking|>
+        cmp     x19, x9
+        b.eq    1f
+        ldr     x9, [x20, #(2 * GO_SEQ + 8)]    // <|end_message|>
+        cmp     x19, x9
+        b.eq    .Lge_end
+        LDQ     x9, go_state
+        cmp     x9, #2
+        b.ne    .Lge_ret
+        mov     x0, x19
+        bl      tok_write_stdout
+        b       .Lge_ret
+1:
+        STQ     x10, go_fin
+        b       .Lge_open
+.Lge_harmony:
         ldr     x9, [x20, #(4 * GO_SEQ + 8)]    // <|channel|>
         cmp     x19, x9
         b.eq    .Lge_chan
@@ -2604,6 +2639,7 @@ go_emit:
         LDQ     x9, go_state
         cmp     x9, #1
         b.ne    .Lge_ret
+.Lge_open:
         LDQ     x10, go_fin
         cmp     x10, #1
         mov     x12, #2

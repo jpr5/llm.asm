@@ -44,7 +44,7 @@ class Server:
             addr = "127.0.0.1:%d" % k.getsockname()[1]
         self.url = "http://" + addr
         self.p = subprocess.Popen([a.server, "-listen", addr, "-engine", a.bin, "-engine-run", a.run, "-model", model,
-                                   "-engine-args", mode, "-ctx", "8192"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   "-engine-args", mode, "-ctx", "8192", "-no-api-key"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(1200):
             try:
                 urllib.request.urlopen(self.url + "/readyz", timeout=5).close()

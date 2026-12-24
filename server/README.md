@@ -13,8 +13,9 @@ worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
 make server                     # build/server/server, build/server/server-linux-{arm64,amd64}
 make test-server                # go vet, unit tests, integration test with the A64 engine
 make test-server-x86            # the same with the x86 engine (x86-64 host)
-build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8
-build/server/server -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8   # x86-64
+export NO_API_KEY=1             # for a try on this machine; otherwise API_KEY, see Bearer token
+build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8
+build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8   # x86-64
 ```
 
 The engine of the other architecture can run under qemu for testing:
@@ -116,7 +117,10 @@ DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
 
 `"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
 `low`, `medium` and `high` (it always reasons, so not `none`), Qwen4 `low`,
-`high`, `xhigh` and `off`. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
+`high`, `xhigh` and `off`. Inkling 2 takes `none` (0), `minimal` (0.1),
+`low` (0.2), `medium` (0.7), `high` (0.9, its template's default), `xhigh` and
+`max` (0.99), with the switch on or off: there the switch only says whether the
+thoughts are shown. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
 its template's default; a level turns thinking on there, and `high` is another
 name for `xhigh`. The other models have no levels and answer any other value
 with a 400; use `think` there. `none` together with a switch that turns
@@ -163,6 +167,12 @@ special tokens as ids, role names and the template's other text as text.
 | Gemma 4 (gemma4) | `<bos>`, then every message as `<\|turn>role\n` content `<turn\|>\n` with the role `model` for an assistant, contents trimmed, an earlier answer without its thought channels (`<\|channel>...<channel\|>`), answers in a row as one turn; the prompt ends in `<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off; kind 12, a template without that channel, ends in `<\|turn>model\n`). One request at a time: READY grants one slot |
 | Granite 4.2, Nemotron 3 and 3.5 | (Nemotron 3: `<s>`, then) `<\|im_start\|>system\n` the first system message or nothing `<\|im_end\|>\n`, then every message as `<\|im_start\|>role\n` content `<\|im_end\|>\n`; an earlier answer after `<think></think>`, without its reasoning and without white space at its end; the prompt ends in `<\|im_start\|>assistant\n<think>\n`, with thinking off in `<\|im_start\|>assistant\n<think></think>` |
 | Muse Glimmer (muse-glimmer) | `<\|begin_of_text\|>`, one system message (model identity, knowledge cutoff, date, the first system message, `Reasoning strength: N.`, the recipients), then every message as `<\|start\|>role<\|message\|>` content `<\|eot\|>`, an earlier answer as `<\|start\|>assistant to=user<\|message\|>` without its reasoning; the prompt ends in `<\|start\|>assistant`. `<\|`, `<image>` and `<video>` in a content are written `< \|`, `< image>` and `< video>`, as the file's template does. Of the reply, the messages to `user` and `commentary` are the `content`; `think` adds the ones to `self` between `<think>` and `</think>`. `reasoning_effort` is `low`, `medium`, `high` or `xhigh` (the default). One request at a time |
+| Inkling 2 (inkling2_loop) | every message as its role's token (`<\|message_user\|>`, `<\|message_model\|>`, `<\|message_system\|>`), `<\|content_text\|>` content `<\|end_message\|>`, an earlier answer without its reasoning and with `<\|content_model_end_sampling\|>` after it; a system message `Thinking effort level: N` in front of the first message that is not one. No generation prompt: the model names its messages. Of the reply, the messages of text are the `content`; `think` adds the thoughts between `<think>` and `</think>`. One request at a time |
+
+With a `response_format`, the prompt of gpt-oss, Muse Glimmer and Inkling 2,
+whose replies are messages, also opens the answer's message
+(`<|channel|>final<|message|>`, ` to=user<|message|>`,
+`<|message_model|><|content_text|>`), and the whole reply is the JSON.
 
 A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and
@@ -366,7 +376,7 @@ formulas are computed in this server.
 # base model files from Hugging Face (Qwen/Qwen3.5-0.8B-Base), Kev checkpoint from the Kev 1.0 release (kev-0.8b.tar.gz)
 python3 scripts/export_weights.py --model-dir models/qwen3.5-0.8b-base --kev models/kev-0.8b \
         --out models/kev-0.8b.asmbin          # also writes models/kev-0.8b.asmbin.kev (the head)
-build/server/server -engine build/a64/asm-llm -model models/kev-0.8b.asmbin -kev-head models/kev-0.8b.asmbin.kev \
+NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/kev-0.8b.asmbin -kev-head models/kev-0.8b.asmbin.kev \
         -model-name kev-0.8b -threads 8
 ```
 
@@ -837,6 +847,7 @@ Every flag has an environment variable; the flag wins.
 | `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
+| `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work |
 | `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
@@ -851,6 +862,7 @@ Every flag has an environment variable; the flag wins.
 | `-kev-head` | `KEV_HEAD` | empty | head file of a Kev decision model (`MODEL.asmbin.kev`, written by the exporter's `--kev`); enables `POST /v1/systemone` |
 | `-api-key` | `API_KEY` | empty | bearer token, see [Bearer token](#bearer-token) |
 | `-api-key-file` | `API_KEY_FILE` | empty | file with the token; not together with `-api-key` / `API_KEY` |
+| `-no-api-key` | `NO_API_KEY` | off | run without a token on purpose (`1`). Without this, a token or a client CA the server does not start |
 | `-healthcheck` | | | probe `/readyz` on the listen port (over HTTPS when TLS is on), exit 0 or 1 |
 | | `MODEL_URL` | empty | download the model file to `MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
 | | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
@@ -934,9 +946,10 @@ speaks HTTPS on the listen address, and a plain HTTP request gets 400;
 with only one of them it does not start. Only Go's `crypto/tls` is used.
 
 ```bash
+export API_KEY=$(openssl rand -hex 32)
 build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin \
     -listen :8443 -tls-cert /etc/asm-llm/tls.crt -tls-key /etc/asm-llm/tls.key
-curl --cacert ca.pem https://HOST:8443/v1/models
+curl --cacert ca.pem -H "Authorization: Bearer $API_KEY" https://HOST:8443/v1/models
 ```
 
 - Protocol: TLS 1.2 or later (1.3 when the client has it), Go's default
@@ -988,7 +1001,8 @@ Engine stderr lines are logged as warnings.
 
 ## Bearer token
 
-Off by default. With `API_KEY` (or `-api-key`) set, every request needs
+The server starts only with a token, with `TLS_CLIENT_CA`, or with
+`NO_API_KEY=1`. With `API_KEY` (or `-api-key`) set, every request needs
 `Authorization: Bearer <token>`, except `GET /healthz` and `GET /readyz`;
 `/metrics` and unknown paths need it too. Otherwise the answer is 401 with
 `WWW-Authenticate: Bearer` and the error code `invalid_api_key`, as in the
@@ -1003,7 +1017,13 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 - `API_KEY_FILE` (or `-api-key-file`) names a file whose first line is the
   token. Giving a token and a file is an error at start, as is an empty or
   unreadable file or a token with blanks. The file is read once, at start.
-  A flag is visible in the process list; prefer the variable or the file.
+- `NO_API_KEY=1` (or `-no-api-key`) runs without a token on purpose: everyone
+  who reaches the port can use the server. For a try on your own machine,
+  listen on `127.0.0.1` with it. With a token beside it the server does not
+  start.
+- `API_KEY` or `API_KEY_FILE` given but empty is an error at start: a secret
+  that did not arrive must not open the server.
+- A flag is visible in the process list; prefer the variable or the file.
 - The token is compared in constant time and is never logged.
 - It works over plain HTTP and over TLS. Over plain HTTP the token crosses
   the network in clear text: the server logs one warning at start when a

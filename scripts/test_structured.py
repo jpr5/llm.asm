@@ -167,7 +167,7 @@ def sse_text(data):
 
 def start_server(a, threads, port):
     cmd = [a.server, "--listen", "127.0.0.1:%d" % port, "--engine", a.engine, "--model", a.model,
-           "--threads", str(threads), "--slots", "1", "-exact"]
+           "--threads", str(threads), "--slots", "1", "-exact", "-no-api-key"]
     if a.run:
         cmd += ["--engine-run", a.run]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

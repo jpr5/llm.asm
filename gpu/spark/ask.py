@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""ask.py -- Qwen3-4B on a DGX Spark's GPU: four questions, each answer checked
-token by token against the recorded one.
+"""ask.py -- Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU: four questions, each
+answer checked token by token against the recorded one.
 
     python3 gpu/spark/ask.py /path/to/Qwen3-4B-Q4_K_M.gguf
+    python3 gpu/spark/ask.py /path/to/Qwen3.5-4B-Q4_K_M.gguf
 
-It downloads nothing: the file is yours, from huggingface.co,
-unsloth/Qwen3-4B-GGUF, commit 22c9fc8a8c7700b76a1789366280a6a5a1ad1120,
-2,497,281,312 bytes.  Its SHA-256 is checked before the GPU is opened, and any
-other file is refused.
+It downloads nothing: the file is yours, from huggingface.co, one of
+  unsloth/Qwen3-4B-GGUF, commit 22c9fc8a8c7700b76a1789366280a6a5a1ad1120,
+  2,497,281,312 bytes
+  unsloth/Qwen3.5-4B-GGUF, commit e87f176479d0855a907a41277aca2f8ee7a09523,
+  2,740,937,888 bytes
+Its SHA-256 is checked before the GPU is opened, and any other file is refused.
 
 It builds TIE's engine (gpu/arm64) with the system's as and ld in
 ~/tie-spark/build, starts it once, and asks the four questions twice, in exact
@@ -15,7 +18,7 @@ mode, whose answers are the same bytes on every machine.  The questions and the
 right answers are the repository's (tests/exact/answers).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
-network.  It takes about 5 GiB of memory and does not start with less than 15 GiB
+network.  It takes 5 to 7 GiB of memory and does not start with less than 16 GiB
 free, nor while another program computes on the GPU.  It is over within 10
 minutes (usually 2).  The first failure ends it, and nothing is tried again.  The
 log goes to ~/tie-spark/logs.  The summary has no name, path, address or serial
@@ -35,25 +38,35 @@ import job
 from look import note, say
 
 ROOT = os.path.dirname(os.path.dirname(job.HERE))
-ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded", "qwen3-4b-q4_k_m.json")
+ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
+MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046}       # and the token that ends a turn
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
-CONTEXT, ROUNDS, END = 4096, 2, 151645      # the token that ends a turn
+CONTEXT, ROUNDS = 4096, 2
 
 
-def recorded():
+def recorded(which="qwen3-4b-q4_k_m"):
     """-> the file's facts, the questions: name, ids, the tokens to write, the right text, its log-probabilities' sum"""
-    with open(ANSWERS) as f:
+    with open(os.path.join(ANSWERS, which + ".json")) as f:
         rec = json.load(f)
     with open(os.path.join(job.HERE, "ask.json")) as f:
-        ids = json.load(f)
+        ids = json.load(f)[which]
     out = []
     for name, i in ids.items():
         a = rec["answers"][name]
         if hashlib.sha256(struct.pack("<%dI" % len(i), *i)).hexdigest() != a["prompt_sha256"]:
             raise SystemExit("ask.json: '%s' is not the recorded question" % name)
-        out.append({"name": name, "ids": i, "want": a["output"] + ([END] if a["finish_reason"] == "stop" else []), "n": len(a["output"]),
+        out.append({"name": name, "ids": i, "want": a["output"] + ([MODELS[which]] if a["finish_reason"] == "stop" else []), "n": len(a["output"]),
                     "text": a["text"], "lnp": a["logprobs_sha256"]})
     return rec["model"], out
+
+
+def model_of(path):
+    """Which of the two a file is, by its size (right_file looks closer)"""
+    for which in MODELS:
+        model, questions = recorded(which)
+        if os.path.exists(path) and os.path.getsize(path) == model["bytes"]:
+            return model, questions
+    return recorded()
 
 
 def checksum(path):
@@ -90,6 +103,11 @@ def available():
         return 0
 
 
+def sums(lnp, n):
+    """The record's sum over the first n log-probabilities that the engine printed"""
+    return hashlib.sha256(b"".join(struct.pack("<Q", int(x, 16)) for x in lnp.split()[:n])).hexdigest()
+
+
 def build(folder):
     """-> the engine, or None with the reason said"""
     d = os.path.join(folder, "arm64")
@@ -120,7 +138,7 @@ def judge(questions, lines):
             say(head + "WRONG from token %d on: %s, not %s" % ((at or 0) + 1, got[at or 0], q["want"][at or 0]))
             note("written: %s" % got)
             worst = 2
-        elif hashlib.sha256(b"".join(struct.pack("<Q", int(x, 16)) for x in lnp.split()[:q["n"]])).hexdigest() != q["lnp"]:
+        elif sums(lnp, q["n"]) != q["lnp"]:
             say(head + "the right tokens, but other probabilities than the record's")
             worst = worst or 5
         else:
@@ -139,10 +157,10 @@ def judge(questions, lines):
 
 
 def play(folder, path):
-    model, questions = recorded()
+    model, questions = model_of(path)
     need = 8 + 3 * model["bytes"] / (1 << 30)           # (as main.s: 8 GiB stay free, three times the file)
     free = available()
-    say("memory", "%.0f GiB available; this takes about 5 and wants %.0f free" % (free, need))
+    say("memory", "%.0f GiB available; this takes 5 to 7 and wants %.0f free" % (free, need))
     if free < need:
         return 3
     if not right_file(path, model):
@@ -160,11 +178,11 @@ def play(folder, path):
     return judge(questions, lines) if status == 0 else status
 
 
-JOB = ("TIE on a DGX Spark, job 4: Qwen3-4B, four questions twice", "j4-ask",
-       "Runs Qwen3-4B on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
+JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
+       "Runs Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
         3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file"},
-       "Qwen3-4B-Q4_K_M.gguf, unsloth's, 2,497,281,312 bytes")
+       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)")
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

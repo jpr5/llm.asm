@@ -266,7 +266,7 @@ def cmd_sel(a):
     check("unknown --kernel name: exit 1, names listed, no stdout",
           rc == 1 and not out and b"error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)\n" == err, err)
     if a.run_noi8mm is None:
-        print("SKIP  no-i8mm runner checks (need e.g. 'qemu-aarch64 -cpu neoverse-n1'; RT_RUN_NOI8MM)")
+        print("SKIP  a CPU without i8mm: this one is what it is, qemu can be another (RT_RUN_NOI8MM). nightly.yml runs this under qemu")
     else:
         rc, out, err = run(a.run_noi8mm, a.rt, ["-m", model, "-n", "1", "--kernel", "il8mmla"])
         check("--kernel il8mmla without i8mm: exit 4, message, no stdout",
@@ -433,7 +433,7 @@ def cmd_numa(a):
             check(f"-t 4 {' '.join(extra)}: weights with MADV_HUGEPAGE {got} == {want}, rc {p.returncode}",
                   p.returncode == 0 and got == want)
     else:
-        print("SKIP  the placement rule (set_mempolicy trace: needs qemu-user -strace)")
+        print("SKIP  the placement rule: it is read from qemu's trace of the system calls. nightly.yml runs this under qemu")
     if a.exact:
         for opt in ("--numa-interleave=1", "--numa-interleave=0"):
             rc, out, err = run(a.run, a.exact, ["-m", model, "-n", "1", opt])

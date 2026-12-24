@@ -45,6 +45,8 @@ jobs:
         run: make test-muse-x86
       - name: make test-gptoss-x86
         run: make test-gptoss-x86
+      - name: make test-inkling-x86
+        run: make test-inkling-x86
       - name: make test-spm-x86
         run: make test-spm-x86
       - name: make test-pretok-x86
@@ -55,6 +57,8 @@ jobs:
         run: make test-granite-cross
       - name: make test-gptoss-cross
         run: make test-gptoss-cross
+      - name: make test-inkling-cross
+        run: make test-inkling-cross
       - name: make test-gemma-cross
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: make test-gemma-cross
@@ -83,6 +87,8 @@ jobs:
         run: make test-muse-a64
       - name: make test-gptoss-a64
         run: make test-gptoss-a64
+      - name: make test-inkling-a64
+        run: make test-inkling-a64
       - name: make test-moe-a64
         run: make test-moe-a64
       - name: make test-spm-a64

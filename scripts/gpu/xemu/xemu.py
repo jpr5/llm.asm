@@ -35,6 +35,7 @@ Q35 = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
 # sass_qwen35_ext.inc; the GGUF-block IMMA GEMMs' HMMA.1684.TF32 and IMMA.16816)
 MACRO_FILES = [os.path.join(DENSE, "sass_sm86.inc"), os.path.join(DENSE, "q4k", "sass_q4k_ext.inc"),
                os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
+               os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "iq4.inc"),
                os.path.join(Q35, "sass_qwen35_ext.inc"), os.path.join(DENSE, "q4k", "kernels_kq_imma_sm86.inc")]
 INC_DIRS = [DENSE + "/", os.path.join(DENSE, "q4k") + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm86") + "/",
             os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]
@@ -756,14 +757,18 @@ class Cta:
         self.setr(w, a[1], self._lop(self.R(w, a[2]), self.R(w, a[3]), self.R(w, a[4]), a[5]), g)
 
     def xS_PRMT_I(self, w, a, g):
+        self.prmt(w, a, g, np.full(WARP, a[3], U32))
+
+    def xS_PRMT_R(self, w, a, g):
+        self.prmt(w, a, g, self.R(w, a[3]))
+
+    def prmt(self, w, a, g, sel):
         x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
-        sel = a[3]
         res = np.zeros(WARP, np.uint64)
         for i in range(4):
-            s = (sel >> (4 * i)) & 15
-            byte = (x >> np.uint64((s & 7) * 8)) & np.uint64(0xFF)
-            if s & 8:
-                byte = np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0))
+            s = (sel >> U32(4 * i)) & U32(15)
+            byte = (x >> ((s & U32(7)) * U32(8)).astype(np.uint64)) & np.uint64(0xFF)
+            byte = np.where(s & U32(8), np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0)), byte)
             res |= byte << np.uint64(8 * i)
         self.setr(w, a[1], res.astype(U32), g)
 

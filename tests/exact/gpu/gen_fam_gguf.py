@@ -214,8 +214,14 @@ def build_phi3(rng):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
-def build_q35(rng, big=False):
-    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads; big: synth-q35-27b."""
+# synth-q35-ud: the matrices that Unsloth's Qwen3.8-27B-UD-Q4_K_M keeps in other types than a plain Q4_K_M, by layer
+UD = {0: dict(ffn_gate="XS", ffn_up=g.T_Q4_K, ffn_down="NL", attn_qkv="XS", attn_gate="NL", ssm_out="XS", ssm_alpha=g.T_Q8_0, ssm_beta=g.T_Q8_0),
+      1: dict(ffn_gate=g.T_Q5_K, ffn_up="XS", ffn_down=g.T_Q5_K, attn_q="XS", attn_k=g.T_Q8_0, attn_v=g.T_Q8_0, attn_output=g.T_Q3_K),
+      2: dict(ffn_gate="NL", ffn_up=g.T_Q6_K, ffn_down="XS", attn_qkv="NL", attn_gate=g.T_Q5_K, ssm_out=g.T_IQ3_S, ssm_alpha=g.T_Q8_0, ssm_beta=g.T_Q8_0)}
+
+
+def build_q35(rng, big=False, ud=False):
+    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads; big: synth-q35-27b; ud: synth-q35-ud."""
     dim, hidden, layers, heads, kv_heads, hd, hk, hv = (256, 256, 3, 12, 2, 256, 2, 6) if big else (256, 256, 3, 4, 1, 256, 1, 2)
     blocks = layers + big
     tokens, types, merges = g.vocabulary(rng, q35=True)
@@ -261,6 +267,14 @@ def build_q35(rng, big=False):
             tens += [(b + "nextn.eh_proj.weight", Q4, [2 * dim, dim])]
             tens += [(b + "nextn.%s.weight" % n, F, [dim]) for n in ("enorm", "hnorm", "shared_head_norm")]
     g.MAKE[Q6] = g.q6k_tensor
+    if ud:
+        import gen_qwen4_gguf as g4
+        iq = {"XS": g4.T_IQ4_XS, "NL": g4.T_IQ4_NL}
+        g.MAKE.update({g4.T_IQ4_XS: g4.iq4xs_tensor, g4.T_IQ4_NL: g4.iq4nl_tensor})
+        for i, (name, t, dims) in enumerate(tens):
+            p = name.split(".")
+            u = UD.get(int(p[1]), {}).get(p[2], t) if p[0] == "blk" else t
+            tens[i] = (name, iq.get(u, u), dims)
     data, infos = bytearray(), b""
     for name, t, dims in tens:
         data += b"\0" * (-len(data) % 32)
@@ -380,6 +394,7 @@ def main():
         print("%s: %d bytes" % (name, len(blob)))
     for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
                        ("synth-q35-27b.gguf", lambda r: build_q35(r, True)),
+                       ("synth-q35-ud.gguf", lambda r: build_q35(r, True, True)),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(

@@ -38,6 +38,8 @@ func checkMachine(r *Result, ev *attest.Evidence, exp Expect) {
 		switch {
 		case err != nil:
 			r.add(false, "%s: %v", what, err)
+		case r.machine == "" && !r.OK():
+			r.add(false, "%s: not looked at, since a check above failed", what)
 		case r.machine == "":
 			r.add(false, "%s: nothing signed in it names one", what)
 		default:

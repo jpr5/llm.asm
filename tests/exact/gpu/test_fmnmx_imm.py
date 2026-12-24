@@ -82,7 +82,9 @@ def build(tmp):
             fmnmx_stalls.fix(path)
             objs.append((path, prefix))
     pack = os.path.join(tmp, "ops_pack.o")
-    inc = [os.path.join(ROOT, "gpu", "bm", "runtime", "ops"), os.path.join(ROOT, "gpu", "bm", "kernels", "sm86"),
+    subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kq_macros.py"), os.path.join(sm86, "dense"),
+                    os.path.join(tmp, "kq_macros.inc")], check=True)
+    inc = [tmp, os.path.join(ROOT, "gpu", "bm", "runtime", "ops"), os.path.join(ROOT, "gpu", "bm", "kernels", "sm86"),
            os.path.join(sm86, "dense"), os.path.join(sm86, "qwen35-moe"), os.path.join(ROOT, "gpu", "upstream", "shared")]
     subprocess.run(["nasm", "-Werror", "-f", "elf64"] + ["-I" + i + "/" for i in inc] +
                    ["-o", pack, os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "ops_pack.asm")], check=True)

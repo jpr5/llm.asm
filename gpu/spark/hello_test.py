@@ -52,6 +52,7 @@ def job(program, machines, part=hello, args=(), busy=1):
     def run(cmd, limit):
         m = left.pop(0)
         rc, text = model.run(RUN + [program] + cmd[1:], m)
+        m.mem.forget()                                  # (a model's weights: gigabytes of disk)
         if m.wrong:
             check("the model takes every request", False, m.wrong)
         return rc, text.splitlines()

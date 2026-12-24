@@ -8,6 +8,7 @@
 ;                   position mod 256 (q4_tokh)
 ;   Granite 4.0-H,  the Mamba-2 states and conv histories (gh_state)
 ;   Nemotron-H
+;   Inkling 2       the conv histories (ik_hist0)
 ; Buffers that a model sets up at its first token are set up here first.
 
 global state_bytes
@@ -34,6 +35,16 @@ state_bytes:
     mov     rcx, [rel gh_zbytes]
     call    .part
 .no_gh:
+%endif
+%if GM_ON
+    cmp     qword [rel g_gm_on], 3
+    jne     .no_ik
+    call    ik_ready
+    lea     rdx, [rel st_parts]
+    mov     rax, [rel ik_hist0]
+    mov     rcx, [rel ik_histb]
+    call    .part
+.no_ik:
 %endif
 %ifdef QWEN35
     lea     rdx, [rel g_ctx]
@@ -114,6 +125,6 @@ state_copy:
 section .bss
 alignb 8
 st_n:     resq 1
-st_parts: resq 2 * 5                    ; {address, bytes}
+st_parts: resq 2 * 6                    ; {address, bytes}
 
 section .text

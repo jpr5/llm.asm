@@ -38,7 +38,9 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 
 - **Models by name:** `qwen3-4b-q4_k_m` and `qwen3.5-4b-q4_k_m`. `tie-serve` alone
   lists them. **Your own file:** `tie-serve MODEL.gguf`, of a family in the table above.
-- **Another port:** `LISTEN=127.0.0.1:9000` before the command. **Exact mode:**
+- **Another port:** `LISTEN=127.0.0.1:9000` before the command. On an address that
+  other machines reach, it needs a token, `export API_KEY=$(openssl rand -hex 32)`,
+  or `NO_API_KEY=1` to do without. **Exact mode:**
   `TIE_EXACT=1`. Everything else is the server's own ([settings](../server/README.md)).
 - **To remove it,** delete the folder. Nothing is installed and nothing outside it
   is written.
@@ -825,7 +827,7 @@ load above 100, the decode about 11 tok/s).
 |---|---|
 | `bin/tie-metal` | the engine (`scripts/metal/build.sh`) |
 | `bin/server` | TIE's Go server, `GOOS=darwin GOARCH=arm64`, the images' flags (`-trimpath -ldflags="-s -w"`, no cgo) |
-| `bin/tie-serve` | runs the server on the engine: `tie-serve [MODEL.gguf or NAME] [server flags]`, `127.0.0.1:8080` unless `LISTEN` says otherwise, `SLOTS=1`, `WORKERS=1` |
+| `bin/tie-serve` | runs the server on the engine: `tie-serve [MODEL.gguf or NAME] [server flags]`, `127.0.0.1:8080` unless `LISTEN` says otherwise (no token there: it sets `NO_API_KEY=1` itself on a loopback address), `SLOTS=1`, `WORKERS=1` |
 | `models.tsv` | the models `tie-serve` downloads by name (`ROWS`), from `scripts/dist/pins`: file, sha256, size, URL. The server downloads and checks them (`MODEL_URL`) |
 | `model/` | the model and its check file `.crc` (`tie-crc`), when `MODEL` is given; `PLE`'s table in `model/ple/`; with `LINK=1` neither is copied: `model/model.path` and `model/ple.path` hold their absolute paths |
 | `licenses/` | TIE's licence and Go's, `NOTICE.TXT`, `BUILD.JSON` (version, commit and each file's sha256, served at `/v1/build`); with a model, the repository's `licenses/` too |

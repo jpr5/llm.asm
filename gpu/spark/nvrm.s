@@ -19,6 +19,7 @@
 //   gpu_open()                                -> w0 = 0, or g_err's value
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
 //   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
+//   g_mem_how                                 how mem_new asks from then on: HOW_* bits (spark.inc)
 //   mem_put(x0 = to, x1 = from, x2 = bytes)   what the GPU will read
 //   mem_stage(x0 = to, x1 = a row's bytes, x2 = rows) -> x0 = where the CPU
 //           writes them, x1 = how many rows fit there
@@ -36,7 +37,7 @@
 
         .bss
         .balign 16
-        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip
+        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip, g_mem_how, g_huge
 g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
@@ -44,6 +45,7 @@ g_ring:         .skip   8
 g_put:          .skip   8               // submissions made, and those whose number came back
 g_ended:        .skip   8
 g_taken:        .skip   8               // bytes of memory that buffers have
+g_huge:         .skip   8               // those of them in pages of 2 MiB
 g_notifier:     .skip   8
 g_seq:          .skip   8               // the last number that a launch writes at its end
 g_local:        .skip   8
@@ -73,6 +75,7 @@ g_sms:          .skip   4               // cores
         .balign 8
 g_chip:         .skip   8               // architecture, implementation (0, 0: the driver didn't say)
 g_dmamap_said:  .skip   4
+g_mem_how:      .skip   4
         .balign 16
 g_cards:        .skip   72 * 64
 g_mapext:       .skip   9264
@@ -301,11 +304,22 @@ mem_at:
         cmp     x9, #1
         mov     w22, #13                        // it for itself too.  A large one is not, unless that is refused
         csel    w22, wzr, w22, hs
+        ldg     w23, g_mem_how
+        lsr     x9, x0, #21                     // pages of 2 MiB: for buffers that have one
+        cmp     x9, #0
+        and     w10, w23, #~HOW_HUGE
+        csel    w23, w10, w23, eq
 .Lkind:
         add     x19, x0, #0xf, lsl #12
         add     x19, x19, #0xfff
         and     x19, x19, #~0xffff
-        mov     x20, x1
+        mov     x25, #0x10000                   // x25: the alignment
+        tbz     w23, #0, 1f
+        mov     x25, #0x200000
+        add     x19, x0, #0x1ff, lsl #12
+        add     x19, x19, #0xfff
+        and     x19, x19, #~0x1fffff
+1:      mov     x20, x1
 
         mov     x0, sp                          // NV_MEMORY_ALLOCATION_PARAMS
         mov     x1, #128
@@ -316,11 +330,15 @@ mem_at:
         str     w9, [sp, #8]
         mov32   w9, 0x3a000000                  // system memory, cached by the CPU, pages need not be contiguous
         mov     w10, #9                         // not in the GPU's L2; no zero-bandwidth clears
-        stp     w9, w10, [sp, #24]
+        tbz     w23, #0, 1f
+        orr     w9, w9, #(3 << 23)              // pages of 2 MiB (what the driver takes by itself is 64 KiB at most)
+1:      tbz     w23, #1, 1f
+        orr     w9, w9, #(2 << 8)               // in the GPU's L2, which the CPU's accesses look into
+        mov     w10, #5
+1:      stp     w9, w10, [sp, #24]
         mov     w9, #6
         str     w9, [sp, #32]
-        mov     x10, #0x10000
-        stp     x19, x10, [sp, #64]             // size, alignment
+        stp     x19, x25, [sp, #64]             // size, alignment
         sub     x9, x19, #1
         str     x9, [sp, #88]                   // limit
         ldg     w0, g_device
@@ -329,7 +347,16 @@ mem_at:
         mov     w3, #128
         bl      rm_alloc
         cbnz    w0, 1f
-        cbnz    w22, 9f
+        tbz     w23, #0, 2f
+        puts    "# no pages of 2 MiB for a buffer: 0x"
+        ldg     w0, g_err
+        bl      out_hex
+        puts    "\n"
+        and     w23, w23, #~HOW_HUGE
+        mov     x0, x19
+        mov     x1, x20
+        b       .Lkind
+2:      cbnz    w22, 9f
         puts    "# a large buffer as an image was refused: 0x"
         ldg     w0, g_err
         bl      out_hex
@@ -339,7 +366,11 @@ mem_at:
         mov     x1, x20
         b       .Lkind
 1:      mov     w21, w0
-
+        tbz     w23, #0, 1f
+        ldg     x9, g_huge
+        add     x9, x9, x19
+        stg     x9, g_huge
+1:
         mov     x1, x19                         // the CPU's mapping, at the address the GPU will use
         mov     x2, x20
         mov     w3, #0

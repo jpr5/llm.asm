@@ -5,6 +5,7 @@ here turned into an L4's by the pack's Ada word (scripts/gpu/test_mamba_server.s
 
 Nemotron 3 Nano 4B's kernels have run on an L4: that file starts in fast mode on both, in exact mode on the L4
 alone. The files with experts and Granite's start in neither mode, but for a test (TIE_FAST=t, TIE_EXACT=t).
+Then its prompts of every length up to 70 tokens and a few more, with a generated token: every op has a kernel.
 """
 import os
 import struct
@@ -52,6 +53,16 @@ def main():
         bad += not ok
         print("%s  %s, %s, %s: %s%s" % ("ok  " if ok else "FAIL", m, gpu, " ".join("%s=%s" % x for x in env.items()) or "fast mode",
                                        "refused" if why else "starts", "" if ok else "  %d: %s" % (r.returncode, err[-300:])), flush=True)
+    f = os.path.join(d, "synth-nm-g4.gguf")
+    for what, env in (("fast mode", fast), ("TIE_EXACT=1", exact)):
+        less = []
+        for n in list(range(1, 71)) + [100, 127, 128, 129, 256, 511, 512, 513, 530]:
+            open(os.path.join(d, "gate.ids"), "w").write(",".join(str(30 + i * 7 % 900) for i in range(n)))
+            r = subprocess.run([l4, f, "ids", "gate.ids", "2"], cwd=d, env=dict(base, TIE_MAX_SEQ="1024", **env), stdin=subprocess.DEVNULL, capture_output=True)
+            if r.returncode or b"no kernel" in r.stderr:
+                less.append(n)
+        bad += bool(less)
+        print("%s  synth-nm-g4, L4, %s: prompts of 1 to 530 tokens%s" % ("FAIL" if less else "ok  ", what, ", no kernel at %s" % less if less else ""), flush=True)
     return bad != 0
 
 

@@ -50,8 +50,8 @@ func gpuEngines() map[string]*gpuEngine {
 // Gemma 4's: its global layers' (the sliding-window ones have 256).
 var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128}}
 
-// gpuUntested: families whose GPU kernels no card has run yet. The engine doesn't start with
-// them, so there is no GPU image either.
+// gpuUntested: families whose fast mode no card has run right yet. The engine doesn't start in
+// it, so there is no GPU image either.
 var gpuUntested = []string{"gemma4"}
 
 // shape is what the GPU checks read of a report.
@@ -153,11 +153,11 @@ func (s *shape) gpuCheck() (string, error) {
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
 	}
 	if slices.Contains(gpuUntested, s.arch) {
-		return "", refuse("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it", s.arch)
+		return "", refuse("the GPU engine's fast mode is switched off for %s, because no card has run it right yet: the CPU images run it", s.arch)
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"
-	l4 := false // a kind that has run on the L4 alone
+	b27 := false // the 27B's shape: not on every card, nor in both modes on each
 	if q35 {
 		why := ""
 		if s.mtp != 0 {
@@ -165,12 +165,12 @@ func (s *shape) gpuCheck() (string, error) {
 		} else if s.kvHeads > 0 && s.heads > 0 && bits.OnesCount64(uint64(s.heads/s.kvHeads)) > 1 {
 			why = fmt.Sprintf("it has %d query heads to %d KV heads", s.heads, s.kvHeads)
 		}
-		l4 = why != "" && s.arch == "qwen35" && s.heads == 6*s.kvHeads
-		if l4 && s.tensor["blk.0.ssm_alpha.weight"] == "F32" {
-			l4, why = false, "a 27B file with F32 ssm_alpha"
+		b27 = why != "" && s.arch == "qwen35" && s.heads == 6*s.kvHeads
+		if b27 && s.tensor["blk.0.ssm_alpha.weight"] == "F32" {
+			b27, why = false, "a 27B file with F32 ssm_alpha"
 		}
-		if l4 {
-			about += "; this file starts on an NVIDIA L4 only, in fast mode"
+		if b27 {
+			about += "; this file starts in fast mode on an NVIDIA A10G, L4 or L40S, in exact mode on an L40S only"
 		} else if why == "" {
 			about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
 		} else {
@@ -187,7 +187,7 @@ func (s *shape) gpuCheck() (string, error) {
 	if len(bad) > 0 {
 		return "", refuse("the GPU engine for %s does not read tensors of type %s (it reads %s)", s.arch, strings.Join(bad, ", "), strings.Join(e.Types, ", "))
 	}
-	if l4 || !q35 { // those have the other engine
+	if b27 || !q35 { // those have the other engine
 		if why := s.tensors(e); why != "" {
 			return "", refuse("%s: the CPU images run it", why)
 		}

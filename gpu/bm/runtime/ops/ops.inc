@@ -226,7 +226,7 @@
                                         ; (a program that permutes them at upload,
                                         ; perm pairs, asks for halves instead)
 %define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
-%define ATF_VISK        128             ; ROPE_KV: no v rows: v is k before its norm and RoPE
+%define ATF_VISK        128             ; ROPE_KV, Gemma 4's ATTENTION: no v rows: v is k before its norm and RoPE
 
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA

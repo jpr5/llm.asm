@@ -94,7 +94,13 @@ p_kh_whole:
     call kq_entry                       ; r11: q_kq's kernel
     pop rdx
     test r11,r11
-    jz .r
+    jnz kh_is_whole
+    xor eax,eax
+.r: ret
+
+; kh_is_whole(rdi = OPA, r11 = the 64 x 128 kernel's table entry) -> eax 1: q_kq,
+; and q35_kq, launch it as whole tiles
+kh_is_whole:
     ; q_kq's choice: whole tiles from two waves on, or when the last wave is
     ; 90% full
     push rdx
@@ -439,3 +445,202 @@ q_kh_glu:
     mov eax,[r8+OPA_OUT]
     mov [rel kh_glu_act],eax
     ret
+
+%ifndef SASS_SM120
+; ---------------------------------------------------------------------------
+; Qwen3.5's (k_kq4g_*: the file's blocks, FMT_Q8XS rows; qwen35_rows.inc)
+; ---------------------------------------------------------------------------
+; p_kg_whole: a Q4_K product that q35_kq would launch as whole 64 x 128 tiles
+p_kg_whole:
+    call p_kq
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_M],127
+    jnz .r
+    call kh_sm89
+    test eax,eax
+    jz .r
+    mov edx,[rdi+OPA_WT]
+    call q35_kq_entry
+    jmp kh_is_whole
+.r: ret
+
+; q_kg_whole: q35_kq's arguments for tiles of 128 rows
+q_kg_whole:
+    mov r8,rdx                          ; context
+    A64 0x00, [rsi+OPA_OUT_VA]
+    A64 0x08, [rsi+OPA_W]
+    A64 0x10, [r8+OC_Q8X]
+    A64 0x18, [r8+OC_Q8X_SC]
+    mov rax,[r8+OC_STATE]
+    sub rax,8                           ; (B at +8)
+    mov [rdi+QA(0x20)],rax
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .ld
+    mov eax,[rsi+OPA_M]
+.ld:
+    mov [rdi+QA(0x28)],eax
+    A32 0x2c, [rsi+OPA_K]
+    A32 0x30, [rsi+OPA_WSTRIDE]
+    mov eax,[rsi+OPA_ADD]
+    and eax,1
+    mov [rdi+QA(0x34)],eax
+    A64 0x38, [r8+OC_Q8X_SS]
+    mov dword [rdi+QA(0x40)],0
+    mov eax,[rsi+OPA_M]
+    shr eax,7
+    mov [rdi+QA(0x44)],eax
+    mov dword [rdi+QA(0x50)],128
+    mov dword [rdi+QA(0x54)],0
+    mov edx,[rsi+OPA_ROWS]
+    add edx,127
+    shr edx,7
+    mov [rcx+12*4],edx
+    mov [rcx+13*4],eax
+    mov dword [rcx+14*4],1
+    ret
+
+; p_kg_glu(rdi = the FFN_GLU, rdx = the down MATMUL after it): gate and up one
+; Q4_K matrix in the file, the down one a type that q35_kq reads, and its input
+; the pair's only output
+p_kg_glu:
+    xor eax,eax
+    test rdx,rdx
+    jz .r
+    mov ecx,[rdi+OPA_OUT]
+    cmp ecx,[rdx+OPA_IN]
+    jne .r
+    mov ecx,[rdi+OPA_M]
+    cmp ecx,[rdx+OPA_K]
+    jne .r
+    mov ecx,[rdi+OPA_ROWS]
+    cmp ecx,[rdx+OPA_ROWS]
+    jne .r
+    mov ecx,[rdx+OPA_WT]
+    cmp ecx,WT_Q4_K
+    je .t
+    cmp ecx,WT_Q6_K
+    je .t
+    cmp ecx,WT_Q5_K
+    jne .r
+.t: push rdi
+    push rdx
+    mov rdi,rdx
+    call p_kq
+    pop rdx
+    pop rdi
+    test eax,eax
+    jz .r
+    call p_glu_kq
+    test eax,eax
+    jz .r
+    call kh_sm89
+    test eax,eax
+    jz .r
+    mov edx,WT_Q4_K                     ; the 64 x 128 GEMM over both: whole tiles
+    call q35_kq_entry
+    shl dword [rdi+OPA_M],1
+    call kh_is_whole
+    shr dword [rdi+OPA_M],1
+.r: ret
+
+; q_kg_glu(rdi = cbuf, rsi = the FFN_GLU, rdx = context, rcx = QMD, r8 = the down
+; MATMUL): the pair's tiles (q_kh_glu's), whose rows go to the scratch (A3: 2 ff f32
+; a row, MAX_CHUNK rows: int8 [T][ff], scales at 512 ff, XS at 576 ff), not into
+; FMT_Q8XS's storage, which holds the pair's input; then the down GEMM on those
+q_kg_glu:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdx
+    mov rbx,r8
+    mov r8,[rsi+OPA_A3_VA]
+    mov [rdi+QA(0x00)],r8               ; int8 rows
+    mov r9d,[rsi+OPA_M]                 ; ff
+    imul r14,r9,512
+    add r14,r8
+    mov [rdi+QA(0x18)],r14              ; scales
+    imul r15,r9,576
+    add r15,r8
+    mov [rdi+QA(0x58)],r15              ; XS
+    mov r13,r8
+    A64 0x08, [rsi+OPA_W]
+    A64 0x10, [r12+OC_Q8X]
+    mov rax,[r12+OC_STATE]
+    sub rax,8
+    mov [rdi+QA(0x20)],rax
+    mov [rdi+QA(0x28)],r9d
+    A32 0x2c, [rsi+OPA_K]
+    A32 0x30, [rsi+OPA_WSTRIDE]
+    A64 0x38, [r12+OC_Q8X_SS]
+    mov dword [rdi+QA(0x40)],0
+    mov eax,r9d
+    shr eax,6
+    mov [rdi+QA(0x44)],eax              ; tiles: ff / 64
+    mov dword [rdi+QA(0x50)],64
+    lea r10d,[r9-64]
+    mov [rdi+QA(0x54)],r10d             ; the up rows: ff - 64 past the gate rows
+    mov r10d,[rsi+OPA_ROWS]
+    add r10d,127
+    shr r10d,7
+    mov [rcx+12*4],r10d
+    mov [rcx+13*4],eax
+    mov dword [rcx+14*4],1
+    ; the down GEMM, its input the scratch's rows
+    push qword [r12+OC_Q8X]
+    push qword [r12+OC_Q8X_SC]
+    push qword [r12+OC_Q8X_SS]
+    mov [r12+OC_Q8X],r13
+    mov [r12+OC_Q8X_SC],r14
+    mov [r12+OC_Q8X_SS],r15
+    lea r14,[rel q_kg_whole]
+    lea rsi,[rel k_kq4g_imma_128]
+    mov r15d,232
+    mov r13d,0xD000
+    cmp dword [rbx+OPA_WT],WT_Q4_K
+    jne .k64
+    mov rdi,rbx
+    call p_kg_whole
+    lea rsi,[rel k_kq4g_imma_128]
+    test eax,eax
+    jnz .go
+    lea rsi,[rel q35_k_gemm_kq4g_imma_64x128]
+.k64:
+    lea r14,[rel q35_kq]
+    mov r15d,128
+    mov r13d,0x7C00
+    cmp dword [rbx+OPA_WT],WT_Q4_K
+    je .go
+    lea rsi,[rel q35_k_gemm_kq6g_imma_64x128]
+    cmp dword [rbx+OPA_WT],WT_Q6_K
+    je .go
+    lea rsi,[rel q35_k_gemm_kq5g_imma_64x128]
+.go:
+    mov edx,r15d
+    mov ecx,r13d
+    mov r8d,256
+    mov r9d,17
+    mov r10d,8192
+    call q_new
+    test rax,rax
+    jz .out
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rsi,rbx
+    mov rdx,r12
+    call r14
+.out:
+    pop qword [r12+OC_Q8X_SS]
+    pop qword [r12+OC_Q8X_SC]
+    pop qword [r12+OC_Q8X]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif

@@ -249,7 +249,7 @@ def main():
             why = ""
         except tie.Refused as e:
             why = str(e)
-        ok("no card has run the GPU kernels for gemma4 yet" in why, "GPU images: a family that no card has run is refused: %s" % why)
+        ok("fast mode is switched off for gemma4" in why, "GPU images: a family without fast mode is refused: %s" % why)
         for change, needle in (({}, None), (dict(heads=24, kv_heads=4), None), (dict(heads=24, kv_heads=4, next_layers=1), None),
                                (dict(heads=24, kv_heads=4, tensor_type={"blk.0.ssm_alpha.weight": "F32"}), "F32 ssm_alpha"),
                                (dict(heads=12, kv_heads=4), "12 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
@@ -258,7 +258,7 @@ def main():
             try:
                 said = tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, layers=1, next_layers=0, tensor_types={"Q4_K": 1},
                                                tensor_type={"blk.0.ssm_alpha.weight": "Q4_K"}, bytes=1), **change))
-                ok(("L4 only, in fast mode" in said) == (change.get("heads") == 24), "GPU, the build says where Qwen3.5 with %s starts" % (change or "4 heads a KV head"))
+                ok(("in exact mode on an L40S only" in said) == (change.get("heads") == 24), "GPU, the build says where Qwen3.5 with %s starts" % (change or "4 heads a KV head"))
             except tie.Refused as e:
                 why = str(e)
             ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))

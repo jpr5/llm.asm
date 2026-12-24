@@ -13,7 +13,7 @@
 ;              scale an expert or not (gemma_moe.inc)
 ; A few tokens take a GEMV for each of their routes instead (x_ml_few)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
-; exact_gemms.inc, exact_gemvr.inc, exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
+; exact_gemvr.inc, exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
 ; ============================================================================
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
@@ -314,7 +314,7 @@ x_ml_glu:
     mov [rdi+0x19c],eax                 ; slots K apart
     mov eax,[rbx+OPA_M]
     mov [rdi+0x18c],eax                 ; of M
-    mov r8d,[rbx+OPA_WT]
+    mov r8d,[rbx+OPA_WT2]
     call ml_stride
     mov [rdi+0x190],eax
     imul eax,[rbx+OPA_K]
@@ -325,10 +325,10 @@ x_ml_glu:
     mov ecx,[rbx+OPA_K]
     call .gvgrid
     jmp .sum
-; .gv -> rax a launch of the weights' GEMV or 0 (r15 too), rdi its bank
+; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
-    cmp dword [rbx+OPA_WT],WT_MXFP4
+    cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
     jmp .gvt
@@ -394,12 +394,14 @@ x_ml_glu:
     push rsi
     push r9
     push r8
+    cmp r8d,WT_Q4_0
+    je .q40
+    test dword [rel ops_mode],PM_NEW    ; (else those that a card has run)
+    jz .ran
     cmp r8d,WT_MXFP4
     je .mx
     cmp r8d,WT_Q4_K
     je .q4
-    cmp r8d,WT_Q4_0
-    je .q40
     QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
     jmp .kind
 .q40:
@@ -410,6 +412,19 @@ x_ml_glu:
     jmp .kind
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.ran:
+    cmp r8d,WT_MXFP4
+    je .rmx
+    cmp r8d,WT_Q4_K
+    je .rq4
+    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.rq4:
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    jmp .kind
+.rmx:
+    QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
     pop r8
     pop r9
@@ -426,29 +441,26 @@ x_ml_glu:
     mov [rdi+0x160],rcx
     mov [rdi+0x188],esi
     mov [rdi+0x18c],r9d
-    mov ecx,[rbx+OPA_ROWS]              ; tiles of 64 tokens, k_x_gt_q40's of 32
-    cmp r8d,WT_Q4_0
-    je .gm32
-    add ecx,63
-    shr ecx,6
-    jmp .gmt
-.gm32:
-    add ecx,31
-    shr ecx,5
-.gmt:
-    push rcx
     mov eax,r9d
+    push r8
     call ml_stride
+    pop r8
     mov [rdi+0x190],eax
     imul eax,esi
     mov [rdi+0x1c0],eax                 ; an expert's bytes
-    pop rcx
     mov dword [rdi+0x194],0
     mov rax,[rel xm_list]
     mov [rdi+0x1a8],rax
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,31
+    shr ecx,5
+    cmp r8d,WT_Q4_0                     ; (k_x_gt_q40: 32 tokens a tile)
+    je .grid
+    call x_gm_tiles
+.grid:
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d
@@ -491,6 +503,8 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     mov [rdi+0x170],rax
     mov rax,[r12+OC_Q8E_XS]
     mov [rdi+0x178],rax
+    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K's)
+    mov [rdi+0x180],rax
     mov [rdi+0x188],r13d                ; gate's rows and up's
     mov [rdi+0x19c],r13d                ; slots apart
     mov eax,[rbx+OPA_K]

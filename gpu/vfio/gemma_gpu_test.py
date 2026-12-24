@@ -80,14 +80,14 @@ def main():
             return p
         subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", "synth-gptoss.gguf"],
                        check=True, stdout=subprocess.DEVNULL)
-        no, untested = "no graph program serves this model", "no card has run this model's GPU kernels yet"
+        no, untested = "no graph program serves this model", "fast mode is switched off for this model"
         exact = "exact mode was asked for"
         cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
                                                                  hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", no, exact),
                  ("the 12B's shapes", os.path.join(td, files[0]), "tie-gpu86", untested, exact),
                  ("the 31B's shapes", os.path.join(td, files[1]), "tie-gpu86", untested, exact),
                  ("the 26B-A4B's shapes", os.path.join(td, files[2]), "tie-gpu86", untested, exact),
-                 ("gpt-oss's shapes", os.path.join(td, "synth-gptoss.gguf"), "tie-gpu86", untested, exact),
+                 ("gpt-oss's shapes", os.path.join(td, "synth-gptoss.gguf"), "tie-gpu86", untested, untested),
                  ("the 12B's heads on a V100", os.path.join(td, files[0]), "tie-gpu70", "no kernel for one of its operations", exact),
                  ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", "none for its attention heads", exact)]
         for name, path, prog, fast, exact in cases:

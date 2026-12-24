@@ -429,6 +429,7 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd 'a4', 1, 58                      ; Gemma 4 26B-A4B (gemma_args.inc p_gm_ran)
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
     dd '-gli', 0, 80
     dd '-gli', 1, 142
@@ -546,7 +547,7 @@ p_xmg:
     setne al
 .r: ret
 
-x_mgr:                                  ; the same with exact_gemvr.inc's Q4_K kernel
+x_mgr:                                  ; the same with exact_gemvr.inc's kernels (gate and up: the row's)
     stc
     jmp x_mg.e
 x_mg:
@@ -568,7 +569,7 @@ x_mg:
     imul eax,[rbx+MOA_USED]
     XLDB
     mov [rsp],eax                       ; h's ldb
-    mov edi,WT_Q4_K
+    mov edi,[rbx+OPA_WT]
     mov esi,[rbx+OPA_K]
     call moe_row_bytes
     mov [rsp+4],eax                     ; gate / up row bytes

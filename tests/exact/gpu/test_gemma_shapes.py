@@ -77,7 +77,7 @@ def main():
                 size = write(path, name, mix, vocab)
                 for mode in ("", "t"):
                     for ctx in (4096, 32768):
-                        env = dict(os.environ, TIE_MAX_SEQ=str(ctx), **({"TIE_EXACT": mode} if mode else {}))    # (t: rows under test too)
+                        env = dict(os.environ, TIE_MAX_SEQ=str(ctx), **({"TIE_EXACT": mode} if mode else {"TIE_FAST": "t"}))    # (t: rows under test too)
                         r = subprocess.run([tieops, path, "nullids", ids, "2"], env=env, capture_output=True, timeout=900)
                         t = r.stderr.decode("utf-8", "replace")
                         ok = r.returncode == 0 and "ops: ready" in t and "no kernel" not in t and "out of" not in t

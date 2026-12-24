@@ -160,8 +160,15 @@ def main():
                 ("gemma4", {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q5_1"}, None),
                 ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1")):
             have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4") else moe, **change)
-            why = tie.gpu_tensors(dict(architecture=arch, layers=2, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
+            why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
+
+        try:
+            tie.gpu_check(dict(architecture="gemma4", tensor_types={}))
+            why = ""
+        except tie.Refused as e:
+            why = str(e)
+        ok("no card has run the GPU kernels for gemma4 yet" in why, "GPU images: a family that no card has run is refused: %s" % why)
 
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:

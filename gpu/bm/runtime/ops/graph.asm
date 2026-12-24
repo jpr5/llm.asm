@@ -38,7 +38,7 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
-global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_fast_row
+global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
 
 section .text
 
@@ -279,6 +279,10 @@ record_one:
     shl eax,8
     or eax,2
     mov [rel ops_err],eax
+    lea rdi,[rel ops_refused]
+    mov rsi,r12
+    mov ecx,OPA_SIZE
+    rep movsb
 .fail:
     mov rax,-1
 .ret:
@@ -824,11 +828,11 @@ select:
     pop rbx
     ret
 
-; ops_fast_row(rdi = OPA) -> rax: fast mode's row for the call, or 0 (why exact mode
-; has none: ops_err stays)
-ops_fast_row:
+; ops_row_in(rdi = OPA, esi = PM_* modes) -> rax: a row for the call in these modes, or
+; 0 (why ops_mode has none: ops_err stays)
+ops_row_in:
     push qword [rel ops_mode]
-    mov dword [rel ops_mode],PM_FAST
+    mov [rel ops_mode],esi
     xor esi,esi
     xor edx,edx
     xor ecx,ecx
@@ -1333,6 +1337,7 @@ alignb 16
 e_opa:          resb OPA_SIZE
 e_opa2:         resb OPA_SIZE
 g_fopa:         resb OPA_SIZE
+ops_refused:    resb OPA_SIZE           ; the call ops_err's cause 2 is about
 alignb 8
 g_nacts:        resd 1
 g_pending:      resd 1

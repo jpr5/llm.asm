@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_finite_fast.py [--cosim COSIM_PY] [--q35] TIEOPS -- fast mode and a model file with values that are not
+"""test_finite_fast.py [--cosim COSIM_PY] [--q35] [--gemma] TIEOPS -- fast mode and a model file with values that are not
 finite (gpu/bm/runtime/ops/finite.inc), for one kernel pack, without a GPU
 
 TIEOPS is a pack's tieops linked against the tracing NVRM (scripts/gpu/trace/link.sh, link120.sh), which runs no
@@ -17,6 +17,7 @@ Small files with random weights, one value of each damaged:
 
 --q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. With --cosim, where a run takes a minute,
 only four runs: the whole file, the damaged token in a prompt and not in it, and a damaged matrix.
+--gemma: also a file of Gemma 4 26B-A4B's shapes, with Q5_0, Q5_1 and stacks of experts; its embedding is the LM head.
 --show: prints the tokens of the whole file and of the damaged one, and judges nothing (another build's).
 Exit status 1: something was wrong."""
 import argparse
@@ -36,7 +37,7 @@ import steps_test as S  # noqa: E402
 
 NONE = "4294967295"
 # type: bytes and values a block, the FP16 scales' offsets
-BLOCK = {8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,))}
+BLOCK = {6: (22, 32, (0,)), 7: (24, 32, (0, 2)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,))}
 BAD = 1234                      # the damaged token
 bad = 0
 
@@ -78,6 +79,7 @@ def main():
     ap.add_argument("tieops", type=os.path.abspath)
     ap.add_argument("--cosim", type=os.path.abspath)
     ap.add_argument("--q35", action="store_true")
+    ap.add_argument("--gemma", action="store_true")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
     pre = [sys.executable, a.cosim, "--max-groups", "64", "--"] if a.cosim else []
@@ -87,7 +89,7 @@ def main():
                 f.write(",".join(map(str, ids)))
             dump = os.path.join(td, "logits")
             r = subprocess.run(pre + [a.tieops, path, "ids", "ids", "1"], cwd=td, capture_output=True, text=True, errors="replace", timeout=900,
-                               env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
+                               env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, TIE_FAST="t", **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
             tok = next((x.split(":")[1].split(",")[0] for x in r.stdout.splitlines() if x.startswith("GEN_TOKENS:")), "nothing: " + r.stderr[-300:])
             if r.returncode:
                 tok += ", then exit status %d" % r.returncode
@@ -104,6 +106,8 @@ def main():
         files = [("Qwen3", untie(gen_gguf_mix()))]
         if a.q35:
             files.append(("Qwen3.5", untie(gen_fam_gguf.build_q35(np.random.default_rng(7)))))
+        if a.gemma:                         # (its kernels: under test, TIE_FAST=t)
+            files.append(("Gemma 4", gen_fam_gguf.build_gemma_moe(np.random.default_rng(7))))
         few = [[5, 6, 7], [9]] if not a.cosim else [[5, 6, 7]]
         if a.show:
             for what, b in (("whole", files[0][1]), ("damaged", damage(files[0][1], "token_embd.weight", BAD))):
@@ -113,11 +117,13 @@ def main():
             tens = S.parse(blob)[1]
             whole = {tuple(p): run(save(blob), p) for p in few}
             check("%s: the whole file gives tokens and no warning" % fam, all(t.isdigit() and t != NONE and not s for t, s in whole.values()), repr(whole))
-            values = ((0x7c00, 0, 0), (0xfc00, 1, 1), (0x7e00, -1, 0)) if not a.cosim else ((0x7c00, 0, 0),)
+            tied = "output.weight" not in [t[0] for t in tens]
+            token = 700 if tied else BAD
+            values = () if tied else ((0x7c00, 0, 0), (0xfc00, 1, 1), (0x7e00, -1, 0)) if not a.cosim else ((0x7c00, 0, 0),)
             for value, block, scale in values:
-                p = save(damage(blob, "token_embd.weight", BAD, block, scale, value))
-                got = [run(p, x) for x in (([BAD], [BAD, 5, 6], [5, BAD, 6], [5, 6, BAD]) if not a.cosim else ([5, BAD, 6],))]
-                got += [run(p, x, chunk=3) for x in (([5, 6, 7, BAD, 8], [5, 6, BAD, 7, 8]) if not a.cosim else ())]
+                p = save(damage(blob, "token_embd.weight", token, block, scale, value))
+                got = [run(p, x) for x in (([token], [token, 5, 6], [5, token, 6], [5, 6, token]) if not a.cosim else ([5, token, 6],))]
+                got += [run(p, x, chunk=3) for x in (([5, 6, 7, token, 8], [5, 6, token, 7, 8]) if not a.cosim else ())]
                 check("%s: embedding of a token, scale %04x: no token for a prompt with it" % (fam, value), all(g == (NONE, True) for g in got), repr(got))
                 got = {tuple(x): run(p, x) for x in few}
                 check("%s:     the other prompts as from the whole file" % fam, all(got[k] == (whole[k][0], True) for k in got), repr((got, whole)))
@@ -132,14 +138,14 @@ def main():
                 check("%s: %s (type %d): no token for any prompt" % (fam, t[0], t[2]), all(g == (NONE, True) for g in got), repr(got))
             if a.cosim:
                 continue
-            head, tens = S.parse(damage(blob, "token_embd.weight", BAD))
+            head, tens = S.parse(damage(blob, "token_embd.weight", token))
             p = save(S.emit(head, [t for t in tens if t[0] != "output.weight"]))
             got = [run(p, x) for x in few]
             check("%s: an embedding that is the LM head too: no token for any prompt" % fam, all(g == (NONE, True) for g in got), repr(got))
             for value in (0x7bff, 0xfbff):
-                got = run(save(damage(blob, "token_embd.weight", BAD, 0, 0, value)), [5, BAD, 6])
+                got = run(save(damage(blob, "token_embd.weight", token, 0, 0, value)), [5, token, 6])
                 check("%s: the largest finite scale, %04x: a token" % (fam, value), got[0] != NONE and got[0].isdigit() and not got[1], repr(got))
-            got = run(save(damage(blob, "token_embd.weight", BAD)), few[0], exact="t")
+            got = run(save(damage(blob, "token_embd.weight", token)), few[0], exact="t")
             check("%s: exact mode does not look" % fam, got[0].isdigit() and not got[1], repr(got))
     print("test_finite_fast: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0

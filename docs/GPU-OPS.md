@@ -110,7 +110,7 @@ can read a ring, only those it needs ("Shorter caches"). In exact mode the chunk
 of 512 end where they do without a window, so a row's first one may be short
 (docs/EXACT.md). Only rows with `PM_WINDOW` in `PE_MODE` take such a call: the
 runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
-it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
+it are written with `ROWF`, `TROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
 (`k_x_attn_w_h64`, `k_x_attn_tw_h64`). They take sinks too (`sink=`,
 `ATA_SINK`, `PM_SINK`): one f32 a query head, a score without a value.
@@ -372,8 +372,9 @@ In fast mode the experts and one token's Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 
-No card has run any of it, and its speed is unknown. The exact rows are `XROW`s,
-so `TIE_EXACT=1` refuses the model, and `tie build` has no GPU form for it.
+No card has run any of it, and its speed is unknown. The rows are `XROW`s and
+`TROW`s ("Rows that no card has run"), so the engine starts with the model in
+neither mode, and `tie build` has no GPU form for it.
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
 (`test_xgptoss.py`), then whole prompts and generated tokens of three small files
 against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
@@ -2052,6 +2053,16 @@ fast bytes. Fast mode's rows, graphs and bytes are unchanged. In exact mode the
 program's KV cache is f32 (`EXACT`, 1 in exact mode, in a program's
 expressions), and the scratch forms are `FMT_Q8E` only.
 
+*Rows that no card has run.* A kernel that only the emulator has run is not
+taken by a normal start. Its fast row is a `TROW` (`PM_FTEST`), its exact row an
+`XROW` (`PM_XTEST`), both in `tie_rows.inc`. A model that needs such a row does
+not start. The engine's last line says: "no card has run this model's GPU
+kernels yet, so they are switched off (the CPU engines run it)", and the Go
+server stops with it. For a test, `TIE_FAST=t` takes the fast ones and
+`TIE_EXACT=t` the exact ones: tieops reads both, tie-gpu the first. When a card
+has run a row, it becomes a `ROW` or an `EROW`, and the model leaves
+`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's and gpt-oss's.
+
 The bare-metal image takes the mode from the user data (`TIE_EXACT=1`) or
 `LLM.CFG` (`engine=--exact`), the VFIO worker from `--exact`:
 `gpu/bm/engine.asm` writes `PM_EXACT` to the blob's `ops_mode` before it
@@ -2695,8 +2706,10 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 
-The exact rows are `XROW`s: no card has run them, so `TIE_EXACT=1` and `--exact`
-do not start with these models, and `TIE_EXACT=t` takes them for a test.
+No card has run these rows, so they are switched off: the engine does not start
+with these models, in either mode, and says why, and `scripts/tie build --gpu`
+refuses them.  `TIE_FAST=t` and `TIE_EXACT=t` take the rows for a test ("Rows
+that no card has run", above).
 
 Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
 KV layers).  The V100's pack and the Blackwell build have
@@ -2755,7 +2768,7 @@ Checked without a GPU:
   spread, or 8 times what the CPU's own fast mode is off.
 - `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are
   the CPU engine's and its launches are tieops'.  What it cannot serve is
-  refused.  Files with the real models' shapes have a kernel for every
+  refused, and so are these models without `TIE_FAST=t`.  Files with the real models' shapes have a kernel for every
   operation, in both modes.
 
 ## The dense families after Qwen3 (roadmap item 9)

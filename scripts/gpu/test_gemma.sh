@@ -34,7 +34,7 @@ server)
 	rc=0
 	for m in synth-gm-g16.gguf synth-gm-g8.gguf; do
 		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
-		(cd "$out" && python3 "$top/gpu/vfio/front_test.py" --server "$top/build/server/server" --cpu "$top/build/asm-llm" \
+		(cd "$out" && TIE_FAST=t python3 "$top/gpu/vfio/front_test.py" --server "$top/build/server/server" --cpu "$top/build/asm-llm" \
 			--cpu35 "$top/build/asm-llm-qwen35" --front "$top/build/gpu/vfio/nvidia-linux/front" --gpu "$top/build/tie-gpu86" $m) || rc=1
 	done
 	python3 gpu/vfio/gemma_gpu_test.py --server build/server/server || rc=1

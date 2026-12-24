@@ -6,11 +6,12 @@ linked against the tracing NVRM (scripts/gpu/trace/link.sh gpu86), as on an A10G
 front_test.py's to check. Here:
 
   launches  a prompt's launches are tieops' (scripts/gpu/trace/link.sh ops, build/tieops86), one by one, with their
-            arguments, in fast mode: what tests/exact/gpu checks of tieops holds for the server's engine
+            arguments, in fast mode with TIE_FAST=t (rows that no card has run): what tests/exact/gpu checks of
+            tieops holds for the server's engine
   refused   what the program does not serve does not start, in either mode: exit 78 with the reason on the last
-            line, and (--server) the Go server stops with it. Exact mode, until a card has run its rows; per-layer
-            embeddings and shared KV layers (E2B, E4B); and any Gemma 4 on a V100 or a Blackwell card (build/tie-gpu70, build/tie-gpu120),
-            whose packs have none of its kernels
+            line, and (--server) the Go server stops with it. The same files without TIE_FAST=t, and gpt-oss's,
+            until a card has run their rows; per-layer embeddings and shared KV layers (E2B, E4B); and any Gemma 4
+            on a V100 or a Blackwell card (build/tie-gpu70, build/tie-gpu120), whose packs have none of its kernels
 
 make test-gpu-gemma builds what it needs. Small files with random weights (tests/exact/gpu/gen_fam_gguf.py,
 aarch64/tests/gemma_test.py). Needs python3 with numpy.
@@ -49,6 +50,7 @@ def main():
         for name in files:
             subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", name],
                            check=True, stdout=subprocess.DEVNULL)
+        os.environ["TIE_FAST"] = "t"            # rows that no card has run
         for name in files:
             path = os.path.join(td, name)
             for mode in ("--fast",):
@@ -66,27 +68,31 @@ def main():
                     with open(os.path.join(d, "ids"), "w") as f:
                         f.write(",".join(map(str, ids)))
                     r = subprocess.run([v.OPS, path, "ids", os.path.join(d, "ids"), "1"], cwd=d, capture_output=True, text=True, errors="replace",
-                                       env=dict(os.environ, TIE_MAX_SEQ="2048", TIE_EXACT="1" if mode == "--exact" else "0"))
+                                       env=dict(os.environ, TIE_MAX_SEQ="2048", TIE_EXACT="1" if mode == "--exact" else "0", TIE_FAST="t"))
                     check(what, *(v.compare(trace, mine) if r.returncode == 0 else (False, r.stderr[-300:])))
+
+        del os.environ["TIE_FAST"]              # from here on as a user starts it
 
         def save(name, **kw):
             p = os.path.join(td, name)
             with open(p, "wb") as f:
                 f.write(gt.build(np.random.default_rng(3), **kw))
             return p
-        no = "no graph program serves this model"
+        subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", "synth-gptoss.gguf"],
+                       check=True, stdout=subprocess.DEVNULL)
+        no, untested = "no graph program serves this model", "no card has run this model's GPU kernels yet"
         exact = "exact mode was asked for"
         cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
                                                                  hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", no, exact),
-                 ("the 12B's heads", os.path.join(td, files[0]), "tie-gpu86", None, exact),
-                 ("experts", os.path.join(td, files[2]), "tie-gpu86", None, exact),
+                 ("the 12B's shapes", os.path.join(td, files[0]), "tie-gpu86", untested, exact),
+                 ("the 31B's shapes", os.path.join(td, files[1]), "tie-gpu86", untested, exact),
+                 ("the 26B-A4B's shapes", os.path.join(td, files[2]), "tie-gpu86", untested, exact),
+                 ("gpt-oss's shapes", os.path.join(td, "synth-gptoss.gguf"), "tie-gpu86", untested, exact),
                  ("the 12B's heads on a V100", os.path.join(td, files[0]), "tie-gpu70", "no kernel for one of its operations", exact),
                  ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", "none for its attention heads", exact)]
         for name, path, prog, fast, exact in cases:
             prog = os.path.join(B, prog)
             for mode, why in (("--fast", fast), ("--exact", exact)):
-                if why is None:
-                    continue
                 what = "%s, %s mode" % (name, mode[2:])
                 r = subprocess.run([prog, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, errors="replace", timeout=120)

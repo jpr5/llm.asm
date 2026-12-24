@@ -141,7 +141,7 @@ default rel
 extern ops_watch
 extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
-extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_fast_row
+extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
@@ -340,26 +340,38 @@ no_row_why:
     jne .mode
     cmp dword [rel g_opa+ATA_HDIM],128
     je .mode
-    test dword [rel ops_mode],PM_EXACT
-    jz .heads
-    push qword [rel ops_why]            ; fast mode has them: it is the mode
-    lea rdi,[rel g_opa]
-    call ops_fast_row
-    pop qword [rel ops_why]
+    mov esi,PM_FAST | PM_FTEST          ; fast mode has them: it is the mode, or no card
+    lea rdi,[rel g_opa]                 ; has run them
+    call .row_in
     test rax,rax
     jnz .mode
-.heads:
     lea rax,[rel s_no_heads]
     ret
 .mode:
     mov rax,[rel ops_why]               ; the pack's own reason
     test rax,rax
     jnz .r
-    lea rax,[rel s_no_exact]
     test dword [rel ops_mode],PM_EXACT
+    jz .fast
+    lea rax,[rel s_no_exact]
+    ret
+.fast:
+    cmp byte [rel ops_err],2
+    jne .none
+    mov esi,PM_FTEST
+    lea rdi,[rel ops_refused]
+    call .row_in
+    test rax,rax
+    lea rax,[rel s_untested]
     jnz .r
+.none:
     lea rax,[rel s_no_row]
 .r: ret
+.row_in:                                ; (a predicate may leave its own reason)
+    push qword [rel ops_why]
+    call ops_row_in
+    pop qword [rel ops_why]
+    ret
 .no:
     xor eax,eax
     ret
@@ -5135,6 +5147,7 @@ s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
+s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0

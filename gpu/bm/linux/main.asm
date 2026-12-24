@@ -248,6 +248,16 @@ _start:
     mov [rel ops_mode],eax
     jmp .env
 .maxseq4:
+    mov rax,'TIE_FAST'                  ; TIE_FAST=t: fast mode's rows that no card has
+    cmp [rsi],rax                       ; run too (PM_FTEST; exact mode wins)
+    jne .maxseq4b
+    cmp word [rsi+8],'=t'
+    jne .env
+    test dword [rel ops_mode],2 | 4
+    jnz .env
+    mov dword [rel ops_mode],1 | 8
+    jmp .env
+.maxseq4b:
     mov rax,'TIE_CHUN'                  ; TIE_CHUNK=N: prompt chunks of N
     cmp [rsi],rax                       ; tokens at most (1..512)
     jne .maxseq5

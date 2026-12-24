@@ -37,11 +37,11 @@ def main():
                 assert struct.unpack_from("<I", b, at)[0] == 4          # a u32
                 f.seek(at + 4)
                 f.write(struct.pack("<I", 1 << 18))
-            # t: whatever GPU this is not. Fast mode's experts take the real files' shapes, not these
+            # t: whatever GPU this is not, and rows that no card has run. Fast mode's experts take the real files' shapes, not these
             for exact in ("t",) if "moe" in name else ("", "t"):
                 wrong, less = [], set()
                 for c in CONTEXTS:
-                    env = dict(os.environ, TIE_MAX_SEQ=str(c), **({"TIE_EXACT": exact} if exact else {}))
+                    env = dict(os.environ, TIE_MAX_SEQ=str(c), **({"TIE_EXACT": exact} if exact else {"TIE_FAST": "t"}))
                     r = subprocess.run([tieops, path, "nullids", ids, "2"], env=env, capture_output=True, timeout=300)
                     t = r.stderr.decode("utf-8", "replace")
                     n += 1

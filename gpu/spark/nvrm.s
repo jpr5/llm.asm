@@ -19,6 +19,7 @@
 //   gpu_open()                                -> w0 = 0, or g_err's value
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
 //   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
+//   mem_both(x0 = bytes)                      mem_new for what the CPU reads or writes while the GPU works, too
 //   g_mem_how                                 how mem_new asks from then on: HOW_* bits (spark.inc)
 //   g_coherent                                1: the CPU's accesses look into the GPU's L2 cache, so buffers may be
 //                                             in it.  Otherwise mem_new leaves HOW_L2 out: the driver would take it
@@ -80,6 +81,9 @@ g_chip:         .skip   8               // architecture, implementation (0, 0: t
 g_dmamap_said:  .skip   4
 g_mem_how:      .skip   4
 g_coherent:     .skip   4
+g_nown:         .skip   4               // buffers that the GPU gets for its own at the next doorbell
+        .balign 16
+g_owns:         .skip   OWNS * 16       // address, bytes
         .balign 16
 g_cards:        .skip   72 * 64
 g_mapext:       .skip   9264
@@ -90,6 +94,8 @@ g_p:            .skip   512             // a request's parameters
         .balign 4
         .globl  g_membar
 g_membar:       .word   0x44010000              // at a launch's end: a barrier for system memory (all of it is)
+
+        .equ    OWNS, 128
 
         .section .rodata
 s_ctl:          .asciz  "/dev/nvidiactl"
@@ -294,7 +300,18 @@ map_cpu:
 // mem_new(x0 = bytes) -> x0 = address (the CPU's and the GPU's) or 0 with
 //   g_err, w1 = the driver's handle.  Rounded up to 64 KiB; zeroed by the driver.
 // ----------------------------------------------------------------------------
-        .globl  mem_new, mem_at
+        .globl  mem_new, mem_at, mem_both
+mem_both:
+        stp     x29, x30, [sp, #-32]!
+        ldg     w9, g_mem_how
+        str     w9, [sp, #16]
+        and     w9, w9, #~HOW_OWN
+        stg     w9, g_mem_how
+        bl      mem_new
+        ldr     w9, [sp, #16]
+        stg     w9, g_mem_how
+        ldp     x29, x30, [sp], #32
+        ret
 mem_new:
         ldg     x1, g_va                        // on 2 MiB, whatever the page size
         add     x9, x1, x0
@@ -317,6 +334,10 @@ mem_at:
         cmp     x9, #0
         and     w10, w23, #~HOW_HUGE
         csel    w23, w10, w23, eq
+        ldg     w9, g_nown                      // (no more room in the list: memory for both)
+        cmp     w9, #OWNS
+        and     w10, w23, #~HOW_OWN
+        csel    w23, w10, w23, hs
 .Lkind:
         add     x19, x0, #0xf, lsl #12
         add     x19, x19, #0xfff
@@ -345,7 +366,7 @@ mem_at:
         mov     w10, #5
         tbz     w23, #5, 1f
         tbz     w23, #0, 1f
-        eor     w9, w9, #(3 << 8)               // or don't (HOW_OWN)
+        eor     w9, w9, #(3 << 8)               // or don't: the GPU's own
 1:      stp     w9, w10, [sp, #24]
         mov     w9, #6
         str     w9, [sp, #32]
@@ -377,6 +398,7 @@ mem_at:
         mov     x1, x20
         b       .Lkind
 1:      mov     w21, w0
+        mov     w24, w23
         tbz     w23, #0, 1f
         ldg     x9, g_huge
         add     x9, x9, x19
@@ -458,7 +480,16 @@ mem_at:
         ldg     x9, g_taken
         add     x9, x9, x19
         stg     x9, g_taken
-        mov     x0, x20
+        mov     w9, #(HOW_HUGE | HOW_L2 | HOW_OWN)
+        bics    wzr, w9, w24
+        b.ne    4f
+        ldg     w9, g_nown
+        la      x10, g_owns
+        add     x10, x10, x9, lsl #4
+        stp     x20, x19, [x10]
+        add     w9, w9, #1
+        stg     w9, g_nown
+4:      mov     x0, x20
         mov     w1, w21
         leave
 9:      mov     x0, #0
@@ -489,6 +520,40 @@ mem_stage:
 mem_sent:
         mov     x0, x1
         ret
+
+// ----------------------------------------------------------------------------
+// The GPU's own memory (HOW_OWN).  The GPU reads and writes it by way of its L2
+// cache, and the CPU's accesses don't look into that cache.  They would find old
+// bytes, or be lost.  So each buffer has one hand-over, from the CPU to the GPU,
+// and never one back:
+//
+//   - Before it the GPU has nothing of the buffer in its cache.  The driver drops
+//     the lines of such memory when it is freed, before the system gets the pages.
+//   - Until the first doorbell after mem_new the CPU writes what it likes there:
+//     weights, tables.  own_given takes its mapping's rights away and gpu_submit's
+//     barrier stands before the doorbell, so all of it is there for the GPU, whose
+//     reads look into the CPU's caches (cached, snooped memory, as all of ours).
+//   - From then on an access by the CPU ends the program at once.
+//
+// What the CPU reads or writes later comes from mem_both: a run's ids and state,
+// the token, the scores, descriptors, and states that it sets back to zeros.
+// ----------------------------------------------------------------------------
+own_given:
+        enter
+        ldg     w19, g_nown
+        la      x20, g_owns
+        stg     wzr, g_nown
+        dsb     sy
+1:      ldp     x0, x1, [x20], #16
+        mov     x2, #0                          // PROT_NONE
+        os      SYS_mprotect
+        cbnz    x0, 2f
+        subs    w19, w19, #1
+        b.ne    1b
+        leave
+2:      bl      failed                          // it can't happen, and without it nobody would notice a wrong access
+        step    "giving the GPU its own memory"
+        b       stopped
 
 // new_channel() -> w0 = the queue, or 0 with g_err.  Drivers up to R595 take
 // 368 bytes of parameters, from R610 on 376: the shorter is tried first (a
@@ -939,7 +1004,14 @@ gpu_open:
 // ----------------------------------------------------------------------------
         .globl  gpu_submit
 gpu_submit:
-        ldg     x9, g_put
+        ldg     w9, g_nown
+        cbz     w9, 1f
+        stp     x29, x30, [sp, #-32]!
+        stp     x0, x1, [sp, #16]
+        bl      own_given
+        ldp     x0, x1, [sp, #16]
+        ldp     x29, x30, [sp], #32
+1:      ldg     x9, g_put
         ldg     x10, g_ring
         and     x11, x9, #(RING_ENTRIES - 1)
         lsl     x12, x1, #42

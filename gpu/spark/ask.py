@@ -17,7 +17,7 @@ It builds TIE's engine (gpu/arm64) with the system's as and ld in
 mode, whose answers are the same bytes on every machine.  The questions and the
 right answers are the repository's (tests/exact/answers).  --how 0: without the
 GPU's L2 cache and in small pages, for the case that something is wrong with them.
---how 11: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
+--how 43: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
 --fast: each question once in exact mode, checked as always, and once in fast mode,
 which may round as it likes: how far its scores are from exact mode's after the prompt
 and after each written token, as long as both wrote the same.  The scores take some 100 MB
@@ -51,7 +51,7 @@ ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
 MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046}       # and the token that ends a turn
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
-EXACT, FAST = 3, 19                     # tie-nv's HOW (gpu/spark/spark.inc)
+EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
 # Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
 # hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
 # apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
@@ -242,15 +242,15 @@ def judge(questions, lines, rounds=ROUNDS):
     n, us = max(s[:2] for s in speed)
     say("speed", "exact mode, first run: a prompt of %d tokens at %.0f tokens/s, answers at %.1f tokens/s" % (
         n, n * 1e6 / max(us, 1), sum(s[2] for s in speed) * 1e6 / max(sum(s[3] for s in speed), 1)))
-    m = re.search(r"^model: ready in (\d+) ms", text, re.M), re.search(r"^memory: (\d+) MiB.*, (not )?in the GPU's L2 cache", text, re.M)
+    m = re.search(r"^model: ready in (\d+) ms", text, re.M), re.search(r"^memory: (\d+) MiB.*, (not )?in the GPU's L2 cache(.*the GPU's own)?", text, re.M)
     if all(m):
-        say("memory", "%.1f GiB taken, %sin the GPU's L2 cache; the model was ready after %.1f s" % (
-            int(m[1].group(1)) / 1024, m[1].group(2) or "", int(m[0].group(1)) / 1000))
+        say("memory", "%.1f GiB taken, %sin the GPU's L2 cache%s; the model was ready after %.1f s" % (
+            int(m[1].group(1)) / 1024, m[1].group(2) or "", ", most of it the GPU's own" if m[1].group(3) else "", int(m[0].group(1)) / 1000))
     return worst
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(16), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(64), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 

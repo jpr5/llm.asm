@@ -73,9 +73,13 @@
         ldp     x29, x30, [sp], #96
         ret
 .endm
-.macro  ALLOC   bytes                           // zeroed memory for both, or the end
-        mov     x0, \bytes
+.macro  ALLOC   bytes                           // zeroed memory, or the end.  The GPU's own, if it is large (nvrm.s):
+        mov     x0, \bytes                      // nothing here writes it once a graph has run, or ever reads it
         bl      mem_need
+.endm
+.macro  ALLOC2  bytes                           // the same for both: what the CPU reads or writes between two graphs
+        mov     x0, \bytes
+        bl      mem_need2
 .endm
 
         .text
@@ -83,6 +87,12 @@
 mem_need:
         stp     x29, x30, [sp, #-16]!
         bl      mem_new
+        cbz     x0, 1f
+        ldp     x29, x30, [sp], #16
+        ret
+mem_need2:
+        stp     x29, x30, [sp, #-16]!
+        bl      mem_both
         cbz     x0, 1f
         ldp     x29, x30, [sp], #16
         ret
@@ -1029,7 +1039,7 @@ buffers:
         cmp     x0, x28
         csel    x28, x0, x28, hi
         lsl     x24, x0, #2
-        ALLOC   x24
+        ALLOC2  x24                             // (one of them is the scores, which nv_logits' caller reads)
         mov     x25, x0
         cbz     w23, 31f                        // kind 0: one buffer for both
         lsl     x24, x24, #9                    // CHUNK rows
@@ -1100,8 +1110,12 @@ buffers:
         str     x23, [x9, x21, lsl #3]
         mul     x24, x23, x25
         cbz     x24, 65f
-        ALLOC   x24
-        LADR    x9, g_stva
+        ldr     w9, [x22, #8]
+        cbz     w9, 641f
+        ALLOC2  x24                             // nv_reset sets it to zeros
+        b       642f
+641:    ALLOC   x24
+642:    LADR    x9, g_stva
         str     x0, [x9, x21, lsl #3]
 65:     LADR    x9, g_stbytes
         str     x24, [x9, x21, lsl #3]
@@ -1128,7 +1142,7 @@ buffers:
         fmov    s0, w23
         LADR    x0, g_xinv
         bl      init_rope_freqs
-        ALLOC   #(CHUNK * 1024)
+        ALLOC2  #(CHUNK * 1024)                 // (set_state)
         SETG    x0, g_angles
         SETG    x0, ops_ctx + OC_ROPE
         LADR    x9, g_rocs
@@ -1195,11 +1209,11 @@ buffers:
         ALLOC   x21
         str     x0, [x20, #OC_XATT]
 72:
-        ALLOC   #STATE_BYTES
+        ALLOC2  #STATE_BYTES
         str     x0, [x20, #OC_STATE]
         add     x0, x0, #S_IDS
         str     x0, [x20, #OC_IDS]
-        ALLOC   #4096
+        ALLOC2  #4096
         str     x0, [x20, #OC_SCRATCH]
         UNFRAME
 9:      LADR    x0, s_limits

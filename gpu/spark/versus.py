@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """versus.py -- TIE, llama.cpp and vLLM one after the other on a DGX Spark, with
-Qwen3-4B, as its owner has them installed.
+Qwen3-4B or Qwen3.5-4B, as its owner has them installed.
 
 llama.cpp and vLLM may round as they like, so TIE's fast mode, which may too, is what
 stands beside them.  TIE's exact mode, whose answers are the same bytes on every
 machine, stands beside TIE's fast mode: that is what exactness costs.  (Job 6 had only
 exact mode to set beside the others; that was no fair comparison.)
 
-    python3 gpu/spark/versus.py Qwen3-4B-Q4_K_M.gguf [--how N]
+    python3 gpu/spark/versus.py FILE.gguf [--how N]
         [--llama-bench PATH]
         [--vllm-image IMAGE | --vllm 'COMMAND'] [--vllm-model FOLDER] [--vllm-memory 0.25]
 
@@ -16,12 +16,12 @@ written after each.  One run to warm up, then the median of five.  Each engine
 has the GPU to itself, and this refuses to start one while something else
 computes there.
 
-TIE         the file of ask.py, fast mode, then exact mode, where one of ask.py's
+TIE         a file of ask.py's, fast mode, then exact mode, where one of ask.py's
             questions comes first and has to get its recorded answer.  --how: how it
-            asks for memory (pace.py; 3, the engine's own way, without it)
+            asks for memory (pace.py; 35, the engine's own way, without it)
 llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
             pieces of 512 and of 2,048 tokens, of which the faster counts
-vLLM        a checkpoint of its own, because its GGUF support is experimental and
+vLLM        with Qwen3-4B only: a checkpoint of its own, because its GGUF support is experimental and
             slow by its own word: Qwen/Qwen3-4B-AWQ, 4 bits like the file, whose
             size and SHA-256 are checked.  Prefix caching is off, or a prompt that
             is read again costs nothing.  Also 16 requests at once, which is what
@@ -248,7 +248,7 @@ def vllm(a, folder, texts):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, default=3, choices=range(8), help="how TIE asks for memory (pace.py)")
+    ap.add_argument("--how", type=int, default=ask.EXACT, choices=[n for n in range(48) if not n & 16], help="how TIE asks for memory (pace.py)")
     ap.add_argument("--llama-bench", help="the owner's llama-bench")
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--vllm-image", help="a docker image with vLLM that is here already, best with its sha256")
@@ -279,7 +279,7 @@ def ready(a):
 
 
 def play(folder, path, a):
-    model, questions = ask.recorded()
+    model, questions = ask.model_of(path)
     free = ask.available()
     need = max(8 + 3 * model["bytes"] / (1 << 30), 128 * a.vllm_memory + 16 if a.vllm or a.vllm_image else 0)
     say("memory", "%.0f GiB available; this wants %.0f free" % (free, need))
@@ -287,6 +287,9 @@ def play(folder, path, a):
         return 3
     if not ask.right_file(path, model):
         return 6
+    if (a.vllm or a.vllm_image) and "3.5" in model["file"]:
+        say("vLLM", "its checkpoint is Qwen3-4B's, the file is another model's")
+        return 8
     if not ready(a):
         return 8
     engine = ask.build(folder)
@@ -327,10 +330,10 @@ def play(folder, path, a):
 
 
 JOB = ("TIE on a DGX Spark: beside llama.cpp and vLLM", "versus",
-       "Measures TIE's fast and exact mode, llama.cpp and vLLM with Qwen3-4B on a DGX Spark, one after the other.", play,
+       "Measures TIE's fast and exact mode, llama.cpp and vLLM with Qwen3-4B or Qwen3.5-4B on a DGX Spark, one after the other.", play,
        {0: "MEASURED", 1: "NOT MEASURED: TIE's part did not end well", 3: "NOT RUN: too little free memory", 6: "NOT RUN: another file",
         8: "NOT RUN: something is missing, and nothing was started", 7: "MEASURED, but not all of them"},
-       "Qwen3-4B-Q4_K_M.gguf, unsloth's, 2,497,281,312 bytes", options)
+       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)", options)
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

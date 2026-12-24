@@ -81,6 +81,7 @@ class Model:
         self.files, self.nfile = {}, 1000
         self.objects, self.nobj = {}, 0xC1D00001
         self.gpu_maps = {}              # address -> (bytes, offset): the space the queue uses
+        self.own, self.given = {}, {}   # the GPU's own memory: address -> bytes, and what the CPU has let go of
         self.ranges = {}
         self.registered = self.space = self.scheduled = self.reg_channel = False
         self.channel = self.notifier = self.ring = None
@@ -143,6 +144,11 @@ class Model:
             if f["map"][1] != a[1] or a[5] or a[2] != 3 or not a[3] & 1:
                 raise Wrong("mmap differs from the mapping asked for")
             return 0, f["map"][0]
+        if nr == 226:
+            if self.own.get(a[0]) != a[1] or a[2]:
+                raise Wrong("mprotect of 0x%x bytes at 0x%x, rights %d: not a buffer of the GPU's own" % (a[1], a[0], a[2]))
+            self.given[a[0]] = a[1]
+            return 0
         f = self.files[a[0]]
         req, size = a[1] & 0xFFFFFFFF, len(b[0])
         if req in self.UVM and f["path"] == "/dev/nvidia-uvm":
@@ -277,7 +283,7 @@ class Model:
                 raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
             l2 = "own" if own else l2
             self.how[huge, l2] = self.how.get((huge, l2), 0) + size
-            o = {"size": size, "at": self.mem.take(size)}
+            o = {"size": size, "at": self.mem.take(size), "own": bool(own)}
         elif cls == 0xC56F:
             self.obj(parent, 0xA06C)
             if len(p) != self.params:
@@ -405,6 +411,8 @@ class Model:
             if self.ranges.get(base) != size or size != o[2]["size"] or not self.space:
                 raise Wrong("a mapping outside its range")
             self.gpu_maps[base] = (size, o[2]["at"])
+            if o[2]["own"]:
+                self.own[base] = size
             struct.pack_into(U32, s, 9260, st)
         return 0
 
@@ -451,6 +459,8 @@ class Model:
             time.sleep(0.0002)
 
     def run(self):
+        if self.own != self.given:      # the CPU could still write what the GPU won't see, or read what it won't
+            raise Wrong("the doorbell rang while the CPU still had %d buffers of the GPU's own" % (len(self.own) - len(self.given)))
         userd = self.ring + 0x10000
         put = struct.unpack_from(U32, self.mem.map, userd + 140)[0]
         while self.got != put:

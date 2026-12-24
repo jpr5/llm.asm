@@ -10,10 +10,11 @@
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
 // HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).  Without
-// it: pages of 2 MiB, in the GPU's L2 cache where the driver says that the CPU's
-// accesses look into it.  0: pages of 64 KiB, not in that cache.  8 more: with
-// the kernels under test (new120_rows.inc).  32 more: the model's large buffers in
-// that cache without the CPU's accesses looking into it, for Qwen3 (under test).
+// it (35): pages of 2 MiB in the GPU's L2 cache, what the CPU leaves alone as the
+// GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
+// accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
+// that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
+// with a prompt's matrices cut otherwise (fast.s).
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -42,7 +43,6 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
-g_own:          .skip   8                       // HOW_OWN, or 0
         .globl  g_new, g_round
 g_new:          .skip   8                       // 1: with the kernels under test
 g_round:        .skip   8                       // 1: fast mode
@@ -90,7 +90,7 @@ _start:
         csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
-        mov     w0, #HOW_FAST
+        mov     w0, #HOW_ENGINE
         ldr     x9, [sp]
         cmp     x9, #8
         b.lo    23f
@@ -100,10 +100,7 @@ _start:
         b.eq    23f
         mov     x0, x9
         bl      parse_u64
-23:     and     w9, w0, #HOW_OWN
-        stg     w9, g_own
-        and     w9, w0, #~HOW_OWN               // (what the CPU goes on writing: descriptors, the queue)
-        stg     w9, g_mem_how
+23:     stg     w0, g_mem_how
         ubfx    x9, x0, #3, #1                  // HOW_NEW
         stg     x9, g_new
         ubfx    x9, x0, #4, #1                  // HOW_ROUND
@@ -164,21 +161,8 @@ _start:
         ldr     x0, [x28, #16]
         bl      parse_u64
         mov     w1, w0
-        la      x9, program35
-        cmp     x24, x9
-        b.eq    37f                             // (its recurrent states: the CPU sets them to zeros for each prompt)
-        ldg     w9, g_mem_how
-        ldg     w10, g_own
-        orr     w9, w9, w10
-        stg     w9, g_mem_how
-37:     mov     x0, x24
+        mov     x0, x24
         bl      nv_setup
-        ldg     w9, g_mem_how
-        tbz     w9, #5, 38f
-        puts    "memory: the CPU's accesses don't look into the GPU's L2 cache for the large buffers\n"
-        ldg     w9, g_mem_how
-38:     and     w9, w9, #~HOW_OWN
-        stg     w9, g_mem_how
         la      x9, program35
         cmp     x24, x9
         b.ne    33f
@@ -208,7 +192,11 @@ _start:
         ccmp    w9, #0, #4, eq
         b.eq    34f
         tbz     w9, #1, 34f
-        puts    ", in the GPU's L2 cache\n"
+        puts    ", in the GPU's L2 cache"
+        ldg     w9, g_mem_how
+        tbz     w9, #5, 37f
+        puts    ", what the CPU leaves alone is the GPU's own"
+37:     puts    "\n"
         b       35f
 34:     puts    ", not in the GPU's L2 cache\n"
 35:     ldg     w9, g_mem_how

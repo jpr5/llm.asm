@@ -147,6 +147,9 @@
         .equ    KO_q35_k_attn_gate_256_stripes, 0x127c00
         .equ    KO_q35_k_attn_merge_stripes, 0x128700
         .equ    KO_q35_k_attn_gate_256_half, 0x129200
+        .equ    KO_q35_k_gemm_q4k_hmma_t, 0x12a200
+        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x12c300
+        .equ    KO_q35_k_gemm_q6k_hmma_t, 0x12e900
 // Their registers, shared memory and block
         .equ    KR_k_causal_gqa_batch_f16_outf16, 64
         .equ    KS_k_causal_gqa_batch_f16_outf16, 0x4000

@@ -260,7 +260,9 @@ s_gx_b: str     w2, [x0, #GRID_X]
         ret
 
 // a K-quant GEMM's tiles: 64 rows by 64 tokens, or by 128 for more than 64 tokens
-// where the small ones would be 160 x 128 or more
+// where the small ones would be 160 x 128 or more.  Under test (HOW_NEW): always the
+// small ones, of which Blackwell has room for three on a core and for one of the others
+// (Qwen3.5's: turn)
         .globl  s_gemm_q4k, s_gemm_q6k
 .macro  TILES   small, large
         ENTER
@@ -270,6 +272,8 @@ s_gx_b: str     w2, [x0, #GRID_X]
         lsr     w21, w21, #6
         cmp     w2, #64
         b.ls    1f
+        LDRG    x9, g_new
+        cbnz    x9, 1f
         mul     w9, w20, w21
         mov     w10, #(160 * 128)
         cmp     w9, w10
@@ -560,7 +564,37 @@ hmma:   str     x10, [x0, #0x160]
         lsr     w9, w9, #6
         mov     w11, #1
         GRID    w9, w10, w11
+        LDRG    x11, g_new
+        cbnz    x11, turn
         ret
+// turn(x3 = slot, w9, w10 = its grid): under test (HOW_NEW), the kernel that takes tokens in x and the
+// weights' rows in y (gen.py, TURNED): the tiles that start together share the weights, not the tokens
+turn:   LDRG    x11, g_code
+        ldp     w12, w13, [x3, #(48 * 4)]
+        orr     x12, x12, x13, lsl #32
+        sub     x12, x12, x11                   // the row's kernel
+        LADR    x13, turns
+1:      ldp     w14, w17, [x13], #8
+        cbz     w17, 2f                         // (none: the launch stays as it is)
+        cmp     x12, x14
+        b.ne    1b
+        add     x11, x11, x17
+        lsr     x12, x11, #32
+        stp     w11, w12, [x3, #(48 * 4)]
+        lsr     x11, x11, #8                    // and what is fetched ahead
+        str     w11, [x3, #(8 * 4)]
+        lsr     x11, x11, #32
+        ldr     w12, [x3, #(9 * 4)]
+        bfi     w12, w11, #0, #9
+        str     w12, [x3, #(9 * 4)]
+        mov     w11, #1
+        GRID    w10, w9, w11
+2:      ret
+        .section .rodata
+        .balign 4
+turns:  .word   KO_q35_k_gemm_q4k_hmma_sm86, KO_q35_k_gemm_q4k_hmma_t, KO_q35_k_gemm_q5k_hmma_sm86, KO_q35_k_gemm_q5k_hmma_t
+        .word   KO_q35_k_gemm_q6k_hmma_sm86, KO_q35_k_gemm_q6k_hmma_t, 0, 0
+        .text
         .globl  q_hmma120, q_glu_hmma120, q_glu_small
 q_hmma120:
         mov     x15, x30

@@ -7,6 +7,7 @@ NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
     engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
+    engine_test.py turned                      Qwen3.5's GEMMs with x and y in each other's place write the same
 
 launches: the x86-64 engine's Blackwell build and tie-nv read the same small
 file and the same prompts, in exact mode and in fast mode.  Launch by launch, kernel, grid, block, registers,
@@ -254,7 +255,7 @@ def tracer(a, work, data):
     return exe
 
 
-EXACT, NEW, FAST = (), ("-", "11"), ("-", "19")         # tie-nv's last arguments: HOW
+EXACT, NEW, FAST = (), ("-", "43"), ("-", "51")         # tie-nv's last arguments: HOW
 
 
 def one(name, program, image, trace, file, n, steps, context, work, kind, how=EXACT):
@@ -451,6 +452,14 @@ def alone(name, xemu):
     return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:t.index("FINISH\n") + 7], extra_inc=[d + "/"])[0]
 
 
+def one_kernel(o, name):
+    """A kernel's bytes from the x86-64 engine's program"""
+    v = next(v for n, _, v in o.syms if n == name)
+    end = min(x for n, _, x in o.syms if n.startswith(("q35_k_", "q35_sass")) and "." not in n and x > v)
+    s = next(s for s in o.sec if s[3] <= v < s[3] + s[5] and s[1] == 1)
+    return o.b[s[4] + v - s[3]:s[4] + end - s[3]]
+
+
 def emulator():
     """-> work() for Gpu: the sm_86 form of each kernel, by name, on the SASS emulator.  A matrix's groups are
     shared out over this machine's cores."""
@@ -461,7 +470,9 @@ def emulator():
     tieops = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
     if not os.path.exists(tieops):
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops.sh")], check=True, stdout=subprocess.DEVNULL)
-    at = {n: v for n, _, v in generator().Obj(tieops).syms if n}
+    gen = generator()
+    obj = gen.Obj(tieops)
+    at = {n: v for n, _, v in obj.syms if n}
     with open(tieops, "rb") as f:
         elf = f.read()
     off, size, num = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
@@ -481,7 +492,11 @@ def emulator():
     def work(m, l):
         name = l["name"] = name_at[l["at"]]
         a = at.get(name)
-        if a is None:                               # one that upstream has for Blackwell alone: its source, assembled for sm_86
+        if name.endswith("_hmma_t"):                # one of gen.py's TURNED
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(gen.turned(one_kernel(obj, name[:-1] + "sm86")), {})
+        elif a is None:                             # one that upstream has for Blackwell alone: its source, assembled for sm_86
             a, s, e = 0, name, None
             if s not in images:
                 images[s] = xemu.Kernels(alone(name, xemu), {})
@@ -572,7 +587,7 @@ def fast(a, work):
         cpu_engine = a.cpu + ("-qwen35" if family == "qwen35" and not NATIVE else "")
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=FAST)
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", a.how))
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))
@@ -595,12 +610,42 @@ def fast(a, work):
                 bool(np.isfinite(x).all()) and e <= lim and y.max() - y[x.argmax()] <= lim * spread, "at most %.1e" % lim)
 
 
+def turned(a, work):
+    """gen.py's TURNED, on the SASS emulator: the same numbers from a grid lying on its other side"""
+    import random
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
+    import xemu
+    gen, rnd = generator(), random.Random(7)
+    tieops = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
+    if not os.path.exists(tieops):
+        subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops.sh")], check=True, stdout=subprocess.DEVNULL)
+    o = gen.Obj(tieops)
+    rows, k, tokens = 192, 512, 100                 # three tiles of rows, two of tokens
+    for name, block in (("k_gemm_q4k_hmma_sm86", 144), ("k_gemm_q5k_hmma_sm86", 176), ("k_gemm_q6k_hmma_sm86", 210)):
+        code, stride, got = one_kernel(o, "q35_" + name), k // 256 * block, []
+        # blocks of small numbers: codes at random, the two f16 scales of the first two kinds and the one of the last tame
+        w = bytearray(rnd.randbytes(rows * stride))
+        for at in range(0, len(w), block):
+            struct.pack_into("<e" if block == 210 else "<ee", w, at + (208 if block == 210 else 0), *[rnd.random() / 64 for _ in range(1 if block == 210 else 2)])
+        x = struct.pack("<%df" % (tokens * k), *(rnd.gauss(0, 1) for _ in range(tokens * k)))
+        for c, grid in ((code, (rows // 64, 2, 1)), (gen.turned(code), (2, rows // 64, 1))):
+            mem = xemu.Memory()
+            for va, b in ((0x10000000, bytes(w)), (0x20000000, x), (0x30000000, bytes(tokens * rows * 4))):
+                mem.write(va, b)
+            args = struct.pack("<QQQQIIIIII", 0x30000000, 0x10000000, 0x20000000, 0x30000000, rows, k, stride, 0, tokens, 0)
+            xemu.Kernels(c, {"e": 0}).launch("e", grid, 128, args, mem, shmem=0x4000, audit=False)
+            got.append(bytes(mem.read(0x30000000, tokens * rows * 4)))
+        check("%s with x and y in each other's place: the same %d numbers" % (name, tokens * rows), got[0] == got[1] and len(set(got[0][::4])) > 9 and
+              all(any(got[0][(t * rows + r) * 4:][:4]) for t in range(0, tokens, 7) for r in range(0, rows, 9)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("launches", "shape", "whole", "fast"))
+    ap.add_argument("what", choices=("launches", "shape", "whole", "fast", "turned"))
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--only", help="this file alone")
+    ap.add_argument("--how", default=FAST[1], help="fast: tie-nv's HOW (59: a prompt's matrices cut otherwise)")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:
         globals()[a.what](a, work)

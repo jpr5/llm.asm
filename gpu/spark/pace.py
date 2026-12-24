@@ -2,7 +2,7 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles]
 
 The file is one of ask.py's two (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
@@ -10,9 +10,11 @@ after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
 launch: the first way and the fastest of the others.  --kernels: the engine as it
 is against the kernels under test, in turn, then a clock on both.  --fast: exact mode
-against fast mode in the same way, which is what exactness costs.  --own (Qwen3-4B): each
-mode as it is, and with its large buffers in the part of the GPU's L2 cache that the CPU's
-accesses don't look into; then a clock on fast mode and the fastest.  Each run reads two of
+against fast mode in the same way, which is what exactness costs.  --own: each mode as it
+is, and with all its memory for the CPU and the GPU both, none of it the GPU's own; then a
+clock on fast mode and the fastest of the others.  --tiles: fast mode as it is
+against the same with a prompt's matrices cut otherwise (Qwen3-4B: smaller tiles; Qwen3.5-4B:
+neighbours read the same weights), in turn, then a clock on both.  Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
 probabilities; fast mode may write others, and it is said whether it did.  The first run
 that does not end well, or writes anything else, ends the job.
@@ -43,11 +45,12 @@ from look import note, say
 LIMIT = 45          # seconds for a run (it ends itself after 40)
 WHOLE = 420         # and for all of them
 NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,670 and 24
-HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "pages of 2 MiB"),
-       (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
-KERNELS = ((3, "the engine as it is"), (11, "the kernels under test"), (3, "the engine as it is, again"), (11, "the kernels under test, again"))
-MODES = ((3, "exact mode"), (19, "fast mode"), (3, "exact mode, again"), (19, "fast mode, again"))
-OWN = ((19, "fast mode"), (51, "fast mode, its memory the GPU's own"), (3, "exact mode"), (35, "exact mode, its memory the GPU's own"))
+HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (3, "pages of 2 MiB, in the GPU's L2 cache"),
+       (35, "the same, most of them the GPU's own: the engine's way"), (39, "the same, and light barriers between launches"), (0, "as in job 4, again"))
+KERNELS = ((35, "the engine as it is"), (43, "the kernels under test"), (35, "the engine as it is, again"), (43, "the kernels under test, again"))
+MODES = ((35, "exact mode"), (51, "fast mode"), (35, "exact mode, again"), (51, "fast mode, again"))
+OWN = ((51, "fast mode"), (19, "fast mode, its memory for both"), (35, "exact mode"), (3, "exact mode, its memory for both"))
+TILES = ((51, "fast mode"), (59, "fast mode, a prompt's matrices cut otherwise"), (51, "fast mode, again"), (59, "cut otherwise, again"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
 LATE = []           # launches whose time was not there: the next one's holds both
@@ -122,7 +125,7 @@ def graphs(path):
         mark, _, start, kind, new, n, _, before, given, done, freq = struct.unpack_from("<IIQIIIIQQQQ", b, at)
         if mark != 0xFFFFFFFF or at + RECORD * (n + 1) > len(b):
             break
-        g = {"new": new, "n": n, "cpu": (given - before) * 1e6 / freq, "wait": (done - given) * 1e6 / freq, "launches": []}
+        g = {"kind": kind, "new": new, "n": n, "cpu": (given - before) * 1e6 / freq, "wait": (done - given) * 1e6 / freq, "launches": []}
         last = start
         for i in range(n):
             at += RECORD
@@ -135,6 +138,10 @@ def graphs(path):
             rows, width, stride = struct.unpack_from("<III", b, at + 48 + (0x18 if k.startswith(("k_matvec_", "q35_k_gemv_")) else 0x28))
             one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_"))
             g["launches"].append((k, end - last, (x, y, z), rows * stride * (x if many else 1) if one or many else 0, (rows, width) if one else None))
+            if not one and ("_gemm_" in k or many):         # a chunk's: the fast ones have the tokens' tiles in x, but Qwen3.5's in y
+                f = struct.unpack_from("<4I", b, at + 48 + 0x18)
+                rows = rows if many else y * 64 if k.startswith("k_gemm_") or k.endswith("_t") else x * 64
+                g["launches"][-1] = g["launches"][-1][:4] + ((rows, width if many else f[3]),)
             last = end
         g["gpu"] = (last - start) / 1000
         out.append(g)
@@ -160,7 +167,8 @@ def table(title, gs):
                                                       "  its weights at %.0f GB/s" % (w[k] / ns) if w[k] else ""))
         for (_, size), all_ in sorted((s for s in shape.items() if s[0][0] == k), key=lambda s: -sum(ns for ns, _ in s[1])):
             ns, b = statistics.median(ns for ns, _ in all_), all_[0][1]
-            say("    %5d x %-5d %4.0f x  %8.1f us, %.0f GB/s" % (*size, len(all_) / len(gs), ns / 1000, b / max(ns, 1)))
+            how = "%.0f GB/s" % (b / max(ns, 1)) if not gs[0]["kind"] else "%.1f T products/s" % (size[0] * size[1] * 512 / max(ns, 1) / 1000)
+            say("    %5d x %-5d %4.0f x  %8.1f us, %s" % (*size, len(all_) / len(gs), ns / 1000, how))
 
 
 def play(folder, path, a):
@@ -182,7 +190,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else TILES if a.tiles else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -246,7 +254,8 @@ def options(ap):
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--kernels", action="store_true", help="the engine as it is against the kernels under test")
     one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
-    one.add_argument("--own", action="store_true", help="both modes with memory that the CPU's accesses don't look into")
+    one.add_argument("--tiles", action="store_true", help="fast mode against the same with a prompt's matrices cut otherwise")
+    one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 
 
 JOB = ("TIE on a DGX Spark: where the time goes", "pace",

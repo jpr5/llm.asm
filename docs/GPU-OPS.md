@@ -431,11 +431,10 @@ which loses nothing: the codes minus 16 and the file's own scales
 (`q5_conv.inc`; `PL_AS` says that a layout's device rows are of another type).
 Unsloth's 30B-A3B file has a Q5_1 matrix in each layer with experts; it becomes
 Q8_0 rows by the float route, as on the CPU.
-For one token's products the pack can also make rows of five bits a weight from those
-(`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), which
+For one token's products the pack also makes rows of five bits a weight from those at
+load (`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), which
 `k_x_gr_q50` reads (`exact_gemvr.inc`); prompts keep the Q8_0 rows (`q5r_args.inc`,
-`LAY_Q5ROWS`). It gives the bytes of `k_x_mv_q80`. No card has run it, so it is under
-test in both modes (`q5r_rows.inc`), and a normal start doesn't make the rows.
+`LAY_Q5ROWS`).
 `ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
 program pads it with rows of zeros (`perm pad to=64`).
 
@@ -449,39 +448,42 @@ is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
 the pack's Q4_K rows, and `k_x_gt_q40` reads it.
 
-*Which files start.* A card has run Nemotron 3 Nano 4B, an L4. So that file starts in
-fast mode on the cards of this pack, and in exact mode on the L4 alone (`x_ran`, by the
-architecture `nemotron_h`). Its rows are `mamba_rows.inc`'s and `nemotron_rows.inc`'s, and
-`p_nh` keeps every other file out of them. Files with experts and Granite's start in
-neither mode: the experts' rows and the attention with 16 heads a KV head are `MROW`s, a
-`TROW` and an `XROW` in one ("Rows that no card has run"). `tie build` has no GPU form for
-any of these models; `scripts/gpu/container.sh` makes the container for the 4B
-([gpu/README.md](../gpu/README.md#the-gpu-container)).
+*Which files start.* An A10G and an L4 have run Nemotron 3 Nano 4B. So that file starts
+in fast mode on the cards of this pack, and in exact mode on those two (`x_ran`, by the
+architecture `nemotron_h`). Its rows are in `mamba_rows.inc`, `nemotron_rows.inc` and
+`q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts and
+Granite's start in neither mode: the experts' rows and the attention with 16 heads a KV
+head are `MROW`s, a `TROW` and an `XROW` in one ("Rows that no card has run"). `tie build`
+has no GPU form for any of these models; `scripts/gpu/container.sh` makes the container for
+the 4B ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
-On an L4 (Google g2-standard-4, driver 595.112.07, December 24, 2026), against the CPU
-engine with `--exact` on the same machine:
+On an A10G and an L4 (AWS g5.xlarge and g6.xlarge, driver 595.112.07, December 24, 2026),
+against the CPU engine with `--exact` on the same machine:
 
 - NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`: all logits after prompts of 1, 20, 106
   and 600 tokens, the same bytes; the five recorded requests
   ([EXACT.md](EXACT.md#reference-answers)) through the server and `tie-gpu`, the recorded
-  tokens.
+  tokens. The matrices' kernels before these (`k_x_mv_*`, `k_x_mm_*`, `k_x_gt_q80`) gave
+  the same, and all logits of 48 written tokens after two prompts were the same with both.
 - The five small files below, two shaped as Nemotron 3.5 and two as Granite 4.0-H: all
   logits after eight prompts each, of 1 to 600 tokens, two of them in chunks of 4 and of 64,
   the same bytes.
-- Fast mode, the 4B: KL to exact mode's logits 1.0e-3 after prompts of 100, 106 and 700
-  tokens, with the same top token.
+- Fast mode, the 4B: KL to exact mode's logits 0.9e-3 to 1.3e-3 after prompts of 100, 106
+  and 700 tokens, with the same top token.
 
 Speed with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on
-the same card and file:
+the same L4 and file:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| exact | 2,650 | 2,280 | 53.0 |
-| fast | 4,500 | 4,220 | 56.7 |
-| llama.cpp v1.2.0 | 4,409 ± 121 | 4,375 ± 21 | 83.1 |
+| A10G, exact | 3,920 | 3,350 | 134.6 |
+| A10G, fast | 5,210 | 5,090 | 138.3 |
+| L4, exact | 3,640 | 3,020 | 77.1 |
+| L4, fast | 4,900 | 4,670 | 79.2 |
+| L4, llama.cpp v1.2.0 | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
 
-Writing is the slow part: 70% of a token is the one-row products of the Q5_0 matrices, which
-the device holds as Q8_0 rows, half as many bytes again.
+Of a written token on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
+Q4_K ones 17%, the LM head and the other Q8_0 one 14%.
 
 `make test-exact-gpu-prompts-mamba` and
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
@@ -2657,9 +2659,11 @@ read weights at these rates while a model wrote:
 | `k_x_gv_mx` | exact | gpt-oss-20b's experts | 217 |
 | `k_mv_q4k_c4` | fast | Muse Glimmer 30B Q4_K_S | about 260 |
 
-`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  No card has run the new
-ones yet: their rows (`newx_rows.inc`) are `XROW`s ahead of the others, which
-`TIE_EXACT=1` keeps.
+`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  An A10G and an L4
+have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_q50` with Nemotron 3 Nano 4B, whose rows
+(`q5r_rows.inc`) are official.  No card has run them with another model, nor the other two
+kernels: those rows (`newx_rows.inc`) are `XROW`s ahead of the others, which `TIE_EXACT=1`
+keeps.
 
 ### Exact prompt matrices through shared memory
 
@@ -2674,7 +2678,8 @@ pass over the headers alone.
 A model of one SM, fitted to the old kernels' times on an L4, gives for 64 rows by 64
 tokens, against two tiles of 32 tokens before: MXFP4 and Q8_0 rows at K = 2,880 31,000
 cycles against 98,000, Q4_K rows at K = 2,560 33,000 against about 70,000.
-No card has run them: `newx_rows.inc` again, and
+An A10G and an L4 have run `k_x_gs_q80` and `k_x_gs_q4k` with Nemotron 3 Nano 4B
+(`q5r_rows.inc`, official).  For the rest no card has: `newx_rows.inc` again, and
 `PM_NEW` in `tie_rows.inc` for the experts' (`x_gm_q80`, `x_gm_q4kg`).
 
 ### Exact attention for long prompts

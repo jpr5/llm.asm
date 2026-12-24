@@ -33,7 +33,7 @@ p_nh:
 .n: xor eax,eax
     ret
 
-; nemotron_rows.inc's: another row's predicate for a file that p_nh takes
+; nemotron_rows.inc's and q5r_rows.inc's: another row's predicate for a file that p_nh takes
 %macro P_NH 2
 %1:
     call p_nh
@@ -42,7 +42,10 @@ p_nh:
     ret
 %endmacro
 P_NH p_nh_k64, p_h_k64
-P_NH p_nh_mm64, p_h_mm64
+P_NH p_nh_gr, p_gr
+P_NH p_nh_gs, p_h_gs
+P_NH p_nh_x_mv, p_x_mv
+P_NH p_nh_x_mm, p_x_mm
 P_NH p_nh_few, p_go_few
 P_NH p_nh_norm_q, p_go_norm_q
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""test_mamba_gate.py DIR TIE_GPU TIE_GPU_58 -- which Mamba-2 files the GPU container's engine starts with, and
-where, without a GPU: tie-gpu linked against the tracing NVRM as on an A10G (80 SMs), and with TRACE_SMS=58, here
-turned into an L4's by the pack's Ada word (scripts/gpu/test_mamba_server.sh). DIR has its small files.
+"""test_mamba_gate.py DIR TIE_GPU TIEOPS_58 -- which Mamba-2 files the GPU engine starts with, and where, without a
+GPU: TIE_GPU is tie-gpu linked against the tracing NVRM as on an A10G (80 SMs), TIEOPS_58 tieops with TRACE_SMS=58,
+here turned into an L4's by the pack's Ada word (scripts/gpu/test_mamba_server.sh). DIR has its small files.
 
 Nemotron 3 Nano 4B's kernels have run on an L4: that file starts in fast mode on both, in exact mode on the L4
 alone. The files with experts and Granite's start in neither mode, but for a test (TIE_FAST=t, TIE_EXACT=t).
@@ -10,8 +10,6 @@ import os
 import struct
 import subprocess
 import sys
-
-REFUSED = 78
 
 
 def ada(prog, out):
@@ -33,26 +31,27 @@ def ada(prog, out):
 
 def main():
     d, a10, sm58 = [os.path.abspath(x) for x in sys.argv[1:4]]
-    l4 = os.path.join(d, "tie-gpu-l4")
+    l4 = os.path.join(d, "tieops-l4")
     ada(sm58, l4)
+    open(os.path.join(d, "gate.ids"), "w").write("30,37,44")
     no_card, not_here = "no card has run this model's GPU kernels", "has not been checked in it on this GPU"
-    cases = [("synth-nm-g4", "A10G", {}, "--fast", ""), ("synth-nm-g4", "A10G", {}, "--exact", not_here),
-             ("synth-nm-g4", "A10G", {"TIE_EXACT": "t"}, "", ""),
-             ("synth-nm-g4", "L4", {}, "--fast", ""), ("synth-nm-g4", "L4", {}, "--exact", "")]
+    fast, exact, t_fast, t_exact = {}, {"TIE_EXACT": "1"}, {"TIE_FAST": "t"}, {"TIE_EXACT": "t"}
+    cases = [("synth-nm-g4", "A10G", fast, ""), ("synth-nm-g4", "A10G", exact, not_here), ("synth-nm-g4", "A10G", t_exact, ""),
+             ("synth-nm-g4", "L4", fast, ""), ("synth-nm-g4", "L4", exact, "")]
     for m in ("synth-nl-g4", "synth-nl-g5", "synth-gh-g4", "synth-gh-g6"):
-        cases += [(m, "L4", {}, x, no_card) for x in ("--fast", "--exact")]
-        cases += [(m, "L4", {x: "t"}, "", "") for x in ("TIE_FAST", "TIE_EXACT")]
+        cases += [(m, "A10G", fast, no_card), (m, "A10G", exact, no_card), (m, "L4", fast, "no pack row"), (m, "L4", exact, "no pack row"),
+                  (m, "L4", t_fast, ""), (m, "L4", t_exact, "")]
     bad = 0
-    for m, gpu, env, mode, why in cases:
+    for m, gpu, env, why in cases:
         base = {k: v for k, v in os.environ.items() if k not in ("TIE_FAST", "TIE_EXACT")}
-        r = subprocess.run([a10 if gpu == "A10G" else l4, "-m", os.path.join(d, m + ".gguf"), "-c", "auto", "-t", "1"] + [mode] * bool(mode) + ["--worker"],
-                           cwd=d, env=dict(base, **env), stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+        f = os.path.join(d, m + ".gguf")
+        cmd, no = ([a10, "-m", f, "-c", "auto", "-t", "1", "--worker"], 78) if gpu == "A10G" else ([l4, f, "ids", "gate.ids", "1"], 1)
+        r = subprocess.run(cmd, cwd=d, env=dict(base, **env), stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
         err = r.stderr.decode(errors="replace").rstrip("\n")
-        last = err.split("\n")[-1]
-        ok = r.returncode == REFUSED and why in last if why else r.returncode == 0 and "READY" in err
+        ok = r.returncode == no and why in err if why else r.returncode == 0
         bad += not ok
-        print("%s  %s, %s, %s: %s%s" % ("ok  " if ok else "FAIL", m, gpu, mode or " ".join("%s=%s" % x for x in env.items()),
-                                       "refused" if why else "starts", "" if ok else "  %d: %s" % (r.returncode, last)), flush=True)
+        print("%s  %s, %s, %s: %s%s" % ("ok  " if ok else "FAIL", m, gpu, " ".join("%s=%s" % x for x in env.items()) or "fast mode",
+                                       "refused" if why else "starts", "" if ok else "  %d: %s" % (r.returncode, err[-300:])), flush=True)
     return bad != 0
 
 

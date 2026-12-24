@@ -391,6 +391,22 @@ In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 
+One token's attention, `k_h_attn_1bw`, has two ways.  Up to 255 positions a
+workgroup does one query head.  Eight heads read the same keys and values, so
+after a long prompt that was eight times the reading, and most of the time went
+into waiting for it.  From 256 positions on (`HF_SPLIT_MIN` in `gptoss_args.inc`) the
+workgroups of a KV head share the positions, as many as there are SMs for (16 at
+most), and each does all eight heads for its share.  Their sums go to device
+memory, and the workgroup that comes last joins them, as upstream's
+`k_fused_qk_rope_gqa` does on SM120.  The kernel writes its output as int8 too, so the
+matrix after it runs on `k_x_gr_q80`.
+
+The atomic that counts the workgroups is `S_ATOMG_INC_GPU` (`exact_ext.inc`).
+Upstream's `S_ATOMG_E_INC_STRONG_GPU` and `S_CGAERRBAR` are SM120's: an L4 stops at the
+atomic with "Illegal Instruction Encoding" (Xid 13).  The address words of that
+message aren't the instruction's.  It was found with copies of the engine that
+have an `EXIT` at one place after another.
+
 An A10G, an L4 and an L40S have run ggml-org's MXFP4 file (AWS g5.xlarge, g6.xlarge and
 g6e.xlarge, driver 595.112.07, December 24, 2026). In exact mode the five recorded answers were the CPU
 engine's, and so was every logit after 36 prompts of 1 to 1,700 tokens on three small

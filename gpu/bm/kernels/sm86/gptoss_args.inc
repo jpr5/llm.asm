@@ -109,7 +109,10 @@ a_attn_fused_bw:                        ; r8 = the attention's
     mov rax,[rsi+ATA_SINK]
     mov [rdi+0x1f8],rax
     call go_split
-    mov [rdi+0x200],rax
+    cmp dword [rdi+0x1f0],HF_SPLIT_MIN  ; a window under that: never, and no CTAs for it
+    jae .w
+    mov r8d,-1
+.w: mov [rdi+0x200],rax
     mov [rdi+0x208],r8d
     push rdx
     mov eax,[rel ops_ctx+OC_SMS]        ; the CTAs a KV head has then: a CTA an SM, 16 at most

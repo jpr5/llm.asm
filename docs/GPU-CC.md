@@ -2,7 +2,7 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. **No TIE server does this yet.** The hang that we had at the start
+schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. **Nothing of this is released.** The hang that we had at the start
 of some sessions is gone since we changed one thing ([below](#the-proof)). How somebody else would check it: [step by step](#checking-the-evidence-step-by-step).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
@@ -127,7 +127,7 @@ VM's memory. Two processes have not been tried in this mode. The server takes th
 card for itself and refuses to start, with a clear line, when another process has it: it asks NVIDIA's driver who has work
 on the card, and takes a lock on the device file.
 
-**State, December 23, 2026: gives the right answers on a real card, with one model on one machine ([below](#the-engine-on-a-card)). The server can run it (next section), which has been tested against the model of the card only. There is no image to download.**
+**State, December 23, 2026: gives the right answers on real cards, with two models ([below](#the-engine-on-a-card)), and under the server (the section after that). There is no image to download.**
 The engine's end is `gpu/bm/cc/client.asm`, the server's `server/internal/gpucc/worker` (the calls) and `card`
 (the card); `gpucc-engine` runs the engine on a card for tests. `make test-gpu-cc` holds it against today's engine: a recorder writes down
 every launch and every byte that today's engine puts where the GPU reads it, and before every launch the
@@ -147,16 +147,24 @@ On December 23, 2026, on a Google Cloud G4 (g4-standard-48: 48 CPUs, RTX PRO 600
 mode, with Unsloth's Qwen3-4B Q4_K_M, as an ordinary user, alone on the card. "Exact" is a
 build with the pack's exact rows switched on; the ordinary Blackwell build refused exact mode then ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 
-All of this ran with tie-exact/0.1. The kernels have changed since for 0.2 ([EXACT.md](EXACT.md#version)), and 0.2 has not run in confidential mode. Nothing
-should differ: the recorded answers of this very file are the same bytes in both versions, on CPUs and on four other NVIDIA cards.
-
-**Exact mode, against the CPU engine's exact mode on the same machine** (two machines, one after the other):
+**Exact mode, against the CPU engine's exact mode on the same machine.** First tie-exact/0.1 (two machines, one after the other):
 
 | prompt | runs | 80 greedy tokens | scores after the prompt |
 |---|---|---|---|
 | a question, 25 tokens | 9, in 6 processes | the same each time | the same bytes |
 | a licence text to summarise, 1,302 tokens | 5, in 4 processes | the same each time | the same bytes |
 | made-up tokens, 1 and 513 | 1 each | not run | the same bytes |
+
+Then tie-exact/0.2 ([EXACT.md](EXACT.md#version)), on a third machine that evening:
+
+| model | prompts | runs | 80 greedy tokens | scores after the prompt |
+|---|---|---|---|---|
+| Qwen3-4B | 25 and 1,302 tokens | 2 each | the same, and 0.1's | the same bytes |
+| Qwen3.5-4B (Unsloth's Q4_K_M) | 25 and 1,303 tokens | 2 each | the same | the same bytes |
+
+**New keys while it works.** Qwen3-4B wrote 2,500 tokens in exact mode, on past its end token, with new keys forced after every 64 KiB: seven
+times. The first 2,024 are those of the CPU engine, run on another machine; more it could not write at a time. If the changes came
+evenly, five of the seven lie within them.
 
 **Fast mode, against the CPU engine's exact scores:** correlation 0.9989 (25 tokens), 0.9997 (513), 0.9994 (1,302) and 0.9995 (1). For the 25 tokens the top
 two change places, 33.03 and 32.35 in exact mode, 31.93 and 32.18 in fast, so fast mode's answer starts with another word. It
@@ -182,7 +190,7 @@ whichever way the CPU maps it.
 On an earlier machine that day the first launch never ran, because the card had read its pushbuffer ahead ([above](#starting-work)). The
 handover between engine and server, measured there: 1.14 us for a token's two calls, and 99% within 0.7 us between submit and wait.
 
-Qwen3.5-4B runs in fast mode (12,300 and 191 tok/s), but its answers have not been checked. Not run on a card yet: Qwen3.5 in exact mode, other models, runs of hours, new keys while the engine works, and everything with the server.
+Qwen3.5-4B in fast mode: 12,300 and 191 tok/s, correlation with the CPU engine's exact scores 0.9997 (25 tokens) and 0.9994 (1,303), the same top token. Not run in this mode: other models, and runs of hours.
 
 ### The server on this engine
 
@@ -208,7 +216,12 @@ NVIDIA's root, and checks that confidential mode is on for production and develo
 
 `make test-gpu-cc` tries each of these but the first line's real cards on the model of the card, and holds the worker's launches against those of the test
 program above, byte for byte. With a temperature above 0 the engine draws the token on the CPU, as on every GPU, from scores that it
-fetches out of protected memory. That costs more here than elsewhere and has not been measured.
+fetches out of protected memory. That costs more here than elsewhere (below).
+
+**On a card** (G4, December 23, 2026, Qwen3-4B, exact mode, Ubuntu's stock image): ready 2.5 s after its start. 400 tokens took 1.95 s, and 2.96 s with a
+temperature of 0.7, so a drawn token costs about 2.5 ms more. A second program was refused with a line that says why. With the worker
+killed, the request ended with an error, and the server was ready again within 6 s. The driver logged no error. A message
+changed by the host, a launch that does not end and a refused key change have been tried under the server on the model of the card only.
 
 The evidence for a client (`google-vtpm`) has the GPU's report whichever engine runs. What says that the GPU computed the answers is the
 measured engine: compare its digest with `tie-gpu-cc`'s (`--engine-sha256`).
@@ -390,8 +403,8 @@ What our G4 showed, with Ubuntu's stock image and driver package:
 ### The image for it
 
 `scripts/gpu/cc-image.sh` builds it, on Linux or in a container (Docker), like our other images: a disk that
-starts one signed file and nothing else, and on which only TIE runs. **Built, and started under QEMU without a GPU
-on December 23, 2026. Not yet started on a G4.**
+starts one signed file and nothing else, and on which only TIE runs. **Built, and started on two G4s with our GPU engine
+on December 23, 2026. Not released.**
 
 ```
 firmware, Secure Boot with our keys only
@@ -420,7 +433,7 @@ server.
 | a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
 | the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |
 
-**For Google** (tried on December 23, 2026, without a card):
+**For Google** (tried on December 23, 2026):
 
 ```bash
 gcloud compute images create NAME --source-uri gs://BUCKET/tie-g4.tar.gz \
@@ -460,9 +473,12 @@ image passed its 14 checks from inside, PCR 4, 7, 12 and 13 were what the build 
 came over HTTPS through Google's IAP tunnel; without the token, 401. The real image stopped with "no NVIDIA card". With one digit of the
 signed file changed Google's firmware refused it: "Security Violation".
 
-**Not tested:** the card and everything after "NVIDIA's module finds no card". NVIDIA's daemon and
-`nvidia-smi` start with the image's files and say that there is no driver. The first test on a G4 is whether this kernel, started
-this way, brings up the card. For the card the image is built with `ENGINE=build/gpu/cc/tie-gpu-cc`; the tests use the CPU engine, as there is no card.
+**On a G4**, twice the same evening, built with `ENGINE=build/gpu/cc/tie-gpu-cc`: once as it is (fast mode), once with `SERVER_ENV="TIE_EXACT=1"`. The
+card signed for a fresh number and was made ready, the image fetched Qwen3-4B, checked its SHA-256, and answered. From the VM's start until the server was ready it took
+about 80 and 45 seconds, most of it the model's download. A Mac checked the evidence with everything pinned, and a signed receipt
+([below](#checking-the-evidence-step-by-step)). Fast mode wrote 400 tokens in 1.9 s, exact mode in 2.5 s, both through Google's IAP tunnel.
+
+**Not tested:** hours of work, another driver or kernel, the image's end when the card fails, a model of another family in it.
 
 **Before it is published:** the notices of all it links and ships (`scripts/dist/licenses.sh` does not know this form;
 the packages' own copyright files are on the disk), the offer of the kernel's source that the GPL asks for, NVIDIA's terms for its two
@@ -504,13 +520,8 @@ reasons. Then item 3 is the question.
 **Not released.** There is no image to download and no service that makes this claim. This is the check that a buyer's
 security person would do, with what each step proves, what it does not, and how much of it has run.
 
-**The whole of it has not run in one go.** Its parts have, on December 23, 2026:
-
-| part | ran on | not yet |
-|---|---|---|
-| the evidence and the check below | a G4, with Ubuntu's stock image and the CPU engine | with our image's values |
-| our image, its PCR 4, 7, 12 and 13 | Google VMs without a GPU; the values read off the serial console | on a G4 |
-| the GPU engine | a G4, in a test program | under the server |
+**It has run as a whole**, on December 23, 2026: our image on two G4s, one after the other, checked from a Mac with every value below pinned, the second in exact mode
+with a signed receipt. The keys that signed the image were made for tests, and nobody outside has done the check.
 
 ### What you need first
 
@@ -546,9 +557,20 @@ check fails. The command ends with 0 only if no line says `FAIL`. Read the `warn
 | 7. NVIDIA certified the key of the GPU's report, and the report is for this nonce and these measurements | A genuine NVIDIA GPU signed it now, for a server with this TLS key, model and engine | See the next two sections |
 | 8. The engine's digest is `tie-gpu-cc`'s | The engine cannot run the model on the CPU: without a card that works it gives an error | The GPU does not sign answers. This is what the program does, by its source and its tests |
 
-For one answer, ask for a receipt (`"receipt": true`) and check it against the saved evidence with `tie-attest receipt`
-([RECEIPTS.md](RECEIPTS.md#signed-receipts)). It proves that this server signed this output for this request with this model. The
-GPU has no part in that signature.
+**For one answer**, ask for a receipt (`"receipt": true`; the server has to run in exact mode) and check it against the saved evidence:
+
+```bash
+tie-attest receipt --receipt ANSWER.json --evidence DIR --request REQUEST.json   # and the platform and pins as above
+```
+
+It proves that this server signed this output for this request with this model. The GPU has no part in that signature. Two things to know:
+
+- `REQUEST.json` has to be the bytes that were sent. `curl -d @FILE` leaves out the line end; `--data-binary @FILE` does not.
+- **The receipt covers the answer's tokens, not its text.** Change a word in the saved answer and this check still passes.
+  `tie replay` finds that: it computes the answer again, on any machine with the model, a CPU too, and compares the text.
+
+On our G4 the receipt named the same output, by its SHA-256, as the CPU engine's 80 tokens for that prompt on another machine.
+That is the strongest check here, as it needs nobody's word. It shows that the answer is right, not where it was computed.
 
 ### What the GPU's report leaves out
 
@@ -582,9 +604,14 @@ What stays open:
 
 ### Try to break it
 
-A check that never fails proves little. On the G4 each of these failed, on a line of its own: the platform not named, no boot log, no GPU
-report, another nonce, another PCR 4, and one byte changed in the quote, its signature, the GPU's report, its certificates or Google's. In
-our tests only, not on the G4: another engine, server or model, a TLS key of another connection, a VM not in production.
+A check that never fails proves little. Each of these failed on evidence from a G4, on a line of its own:
+
+- with our image and GPU engine: another digest for the engine, the server and the model; no model named; another PCR 4; another nonce;
+  the TLS key of another connection; one digit changed in the receipt; another request with it
+- with Ubuntu's image: the platform not named, no boot log, no GPU report, and one byte changed in the quote, its signature, the GPU's report,
+  its certificates or Google's
+
+In our tests only: a VM that is not in production, a report of a GPU for another server.
 
 ### Before you give anybody the evidence
 
@@ -680,9 +707,9 @@ hang left to explain.
 
 ## Before this is more than a proof
 
-1. The system image on a real G4 ([above](#the-image-for-it)).
-2. The engine on protected memory, on a real card ([above](#go-and-the-assembly-worker)), and the server on top of it.
-3. Sampling: with a temperature the CPU needs the scores of every token, 0.6 MB, which would cross encrypted.
-4. The order at start: report checked, then the model sent.
+1. What the image needs before it is published ([above](#the-image-for-it)): licences, a place for the signing key, new kernels.
+2. Runs of hours, and key changes that come by themselves.
+3. NVIDIA's reference values and revocation in `tie-attest`.
+4. Sampling: with a temperature the scores of every token, 0.6 MB, cross encrypted, about 2.5 ms a token.
 5. One driver (595) and one card were tried. The channel structure is different from
    driver 610 on; the probe has only the older one. Hopper needs its own key rotation.

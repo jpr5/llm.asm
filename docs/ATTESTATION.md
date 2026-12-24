@@ -736,8 +736,8 @@ No CPU vendor signs, so it does not protect against Google. It has the rank of
 > evidence, and Google's signature covers it, so it cannot be cut out. Everyone who may ask the
 > server for evidence, or to whom you give a saved one, can read them. The server prints them at its start.
 
-**It does not say that the GPU computed the answers.** The server has not run TIE's engine for such a card on a real one
-yet ([GPU-CC.md](GPU-CC.md)); the one that attested on the G4 computed on the CPU. What each check proves, and what it leaves
+**It does not say that the GPU computed the answers.** What says so is the digest of the measured
+engine, with the boot values pinned: `tie-gpu-cc` runs the model on the GPU only ([GPU-CC.md](GPU-CC.md#the-server-on-this-engine)), and no release has it yet. What each check proves, and what it leaves
 open, is [there too](GPU-CC.md#checking-the-evidence-step-by-step).
 
 ```
@@ -849,8 +849,8 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   [`google-vtpm`](#google-cloud-with-an-nvidia-gpu).
 - Developer mode was off there, by the driver's word. No field of the report is
   known to say so.
-- The server has no GPU engine for a card in confidential mode yet, so it answers there from the
-  CPU. A test program runs one ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
+- The engine for a card in confidential mode is in no release yet, so a released server answers there from the
+  CPU. The engine ran on December 23, 2026 ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
 
 ## Limits and unknowns
 
@@ -1293,6 +1293,11 @@ them with the quote:
   chains a certificate that Google gave a VM of its own to the pinned root (samples:
   `testdata/GOOGLE-SAMPLES.md`). The call for the GPU's report runs against a made-up driver, its structures compared
   with NVIDIA's headers.
+- `google-vtpm` with our system image and the GPU engine, on two g4-standard-48 Confidential VMs (AMD SEV, Spot), us-central1-f and us-central1-b,
+  December 23, 2026, 4:58 to 5:03 pm and 6:00 to 6:02 pm Pacific, Unsloth's Qwen3-4B Q4_K_M. `tie-attest` on a Mac passed every check with PCR 4, 7, 12 and 13, engine,
+  server, model and manifest pinned, also while the server was answering. On the second, in exact mode, a signed receipt passed, and its output was
+  the CPU engine's by SHA-256. What was refused is in [GPU-CC.md](GPU-CC.md#try-to-break-it). A changed word in the answer's text is not refused: the receipt covers the
+  tokens ([RECEIPTS.md](RECEIPTS.md)).
 - `google-vtpm` on a g4-standard-48 Confidential VM (AMD SEV, Spot), us-east5-a, Ubuntu 24.04 (kernel
   7.0.0-1022-gcp), driver 595.112.07, December 23, 2026, 10:12 to 10:16 am Pacific. The server ran as an ordinary user,
   with TLS, on the CPU, with a made-up model of 40 MB. Evidence takes 0.17 s, the GPU's signature included. `tie-attest`

@@ -218,9 +218,9 @@ ARM64 and x86-64 CPUs gave.
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file) | does not start; on an L4 the same answers, 5 of 5 | does not start; on an L4 sensible answers, 3 of 3 ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
-| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and

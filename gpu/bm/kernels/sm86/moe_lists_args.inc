@@ -394,26 +394,24 @@ x_ml_glu:
     push rsi
     push r9
     push r8
-    mov dword [rel xm_tile],5           ; tiles of 32 tokens
     cmp r8d,WT_Q4_0
     je .q40
     test dword [rel ops_mode],PM_NEW    ; (else those that a card has run)
     jz .ran
-    mov dword [rel xm_tile],6           ; (exact_gemms.inc's: 64)
     cmp r8d,WT_MXFP4
     je .mx
     cmp r8d,WT_Q4_K
     je .q4
     QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
     jmp .kind
+.q40:
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
+    jmp .kind
 .q4:
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
-    jmp .kind
-.q40:
-    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
     jmp .kind
 .ran:
     cmp r8d,WT_MXFP4
@@ -444,7 +442,9 @@ x_ml_glu:
     mov [rdi+0x188],esi
     mov [rdi+0x18c],r9d
     mov eax,r9d
+    push r8
     call ml_stride
+    pop r8
     mov [rdi+0x190],eax
     imul eax,esi
     mov [rdi+0x1c0],eax                 ; an expert's bytes
@@ -454,11 +454,13 @@ x_ml_glu:
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
-    mov r9d,[rbx+OPA_ROWS]
-    mov ecx,[rel xm_tile]
-    dec r9d
-    shr r9d,cl
-    lea ecx,[r9+1]
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,31
+    shr ecx,5
+    cmp r8d,WT_Q4_0                     ; (k_x_gt_q40: 32 tokens a tile)
+    je .grid
+    call x_gm_tiles
+.grid:
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d
@@ -472,11 +474,9 @@ p_ml_few:
     test eax,eax
     jz .r
     xor eax,eax
-    cmp dword [rdi+OPA_WT2],WT_MXFP4    ; (.gv's)
-    je .w2
-    cmp dword [rdi+OPA_WT2],WT_Q8_0
+    mov ecx,[rdi+OPA_WT]                ; (one kernel for up and down)
+    cmp ecx,[rdi+OPA_WT2]
     jne .r
-.w2:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
 .r: ret
@@ -503,7 +503,7 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     mov [rdi+0x170],rax
     mov rax,[r12+OC_Q8E_XS]
     mov [rdi+0x178],rax
-    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K rows' alone)
+    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K's)
     mov [rdi+0x180],rax
     mov [rdi+0x188],r13d                ; gate's rows and up's
     mov [rdi+0x19c],r13d                ; slots apart

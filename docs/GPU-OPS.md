@@ -2262,8 +2262,8 @@ no card has run its kernels right yet (the CPU engines run it)", and the Go
 server stops with it. For a test, `TIE_FAST=t` takes the fast ones and
 `TIE_EXACT=t` the exact ones: tieops reads both, tie-gpu the first. When a card
 has run a row, it becomes a `ROW` or an `EROW`, and the model leaves
-`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's fast rows, gpt-oss's and
-the Mamba-2 models' but Nemotron 3 Nano 4B's.
+`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's fast rows, gpt-oss's
+and the Mamba-2 models' but Nemotron 3 Nano 4B's.
 A model that ran on some GPUs only is kept to them by `x_ran`
 (`exact_moe_args.inc`): the mixtures of experts and Nemotron 3 Nano 4B in exact
 mode, Muse Glimmer in both.
@@ -2733,6 +2733,13 @@ rows, the file's Q4_K rows and MXFP4 rows (`k_x_gr_q80`, `_q4k`, `_q6k`, `_q4kg`
 It asks for 1,024 weights of a row at once, a 32-block a lane, with the next 1,024 on
 the way, and the four chains of the contract go through the lanes, eight steps a chunk.
 
+`k_x_gr_iq4xs` reads a file's IQ4_XS rows with the bytes of the Q8_0 rows that the
+contract makes of them, without making them: a block of 32 has at most 16 different
+weights, so the lane works out the new scale and 16 codes and picks each weight's code
+by its four bits.  Qwen4's experts take it for a few tokens.  For a chunk the rows are
+made first, by the same steps in `k_x_cvg_iq4xs` under test, with the next super-block
+on the way, and by `k_x_cvf_iq4xs` otherwise.
+
 The kernels before them give a row eight lanes, or a warp 128 weights at a time, so
 the memory sees many short pieces of many rows.  An L4 (300 GB/s, December 24, 2026)
 read weights at these rates while a model wrote:
@@ -3062,6 +3069,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_embed_q4f`, `k_x_geglu`, `k_x_rope_g256`, `_g512` | `gemma_kernels.inc` | exact mode, KV in 32 bits |
 | `k_g_rope_256`, `_512` | `gemma_kernels.inc` | fast mode, KV in FP16 |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
+| `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory; under test |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |

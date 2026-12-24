@@ -6,7 +6,7 @@
 ; for; or it is a nemotron_h (Nemotron 3 Nano 4B), in exact mode on a GPU that
 ; x_ran names (exact_moe_args.inc). Else 0, and for a file with a Mamba-2 mixer why,
 ; in ops_why. Keeps rdi
-extern s_untested
+extern s_untested, s_fast_off
 p_nh:
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .y

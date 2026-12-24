@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 const checkout = "../../../"
@@ -191,17 +193,24 @@ func TestTextAsPython(t *testing.T) {
 	in, _ := json.Marshal(texts)
 	f := t.TempDir() + "/texts"
 	os.WriteFile(f, in, 0o644)
-	var there [][3]string
+	var there [][4]string
 	script(t, fmt.Sprintf(`
-import base64
+import base64, unicodedata
 out = []
 for b in json.load(open(%q)):
     s = base64.b64decode(b).decode("utf-8", "replace")
-    out.append((s, "%%r" %% s, json.dumps({"b": s, "a": [], "c": {}, "d": [1, None, True]}, indent=1, sort_keys=True, ensure_ascii=False)))
+    out.append((s, "%%r" %% s, json.dumps({"b": s, "a": [], "c": {}, "d": [1, None, True]}, indent=1, sort_keys=True, ensure_ascii=False),
+                "new" if any(unicodedata.category(c) == "Cn" for c in s) else ""))
 print(json.dumps(out))`, f), &there)
 	for i, b := range texts {
 		s := decode(b)
 		j := dumpJSON((&Object{}).Set("b", s).Set("a", []any{}).Set("c", &Object{}).Set("d", []any{1, nil, true}), jsonStyle{sorted: true})
+		// a character that one of the two is too old to know is shown by the other
+		if there[i][3] != "" || strings.IndexFunc(s, func(r rune) bool {
+			return !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.C)
+		}) >= 0 {
+			continue
+		}
 		if s != there[i][0] || repr(s) != there[i][1] || j != there[i][2] {
 			t.Errorf("% x: %q %s %s\nPython: %q %s %s", b, s, repr(s), j, there[i][0], there[i][1], there[i][2])
 		}

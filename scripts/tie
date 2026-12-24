@@ -37,7 +37,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       Azure's Radeon PRO V710 on TIE's own driver, AMD's firmware in the image;
       Qwen3-4B and Qwen3-8B (docs/GPU-AMD.md). Else the same GGUFs as
       the disk; the model is one file in the image (no parts, no FAT32 limit).
-      --ple FILE: a Qwen4 model's second file, its PLE table (container only)
+      --ple FILE: a Qwen4 model's second file, its PLE table
       --skip-reference: no reference answer (no docker at hand)
 
   scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest]
@@ -1140,8 +1140,6 @@ def gpu_check(report, disk=True, fams=()):
                           "(but with TIE_FAST=t, for a test): the CPU images run it" % why)
         else:
             engine += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
-    if disk and arch == "qwen4exp":
-        raise Refused("a Qwen4 model needs its PLE table, a second file the no-OS disk has no place for: --form container")
     bad = sorted(set(report["tensor_types"]) - types)
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
@@ -1234,7 +1232,7 @@ def gpu_firmware_pin():
     return fw
 
 
-def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
+def build_gpu(rowname, fams, weights, m, out, env, model_name, engine, ple=None):
     """The no-OS GPU disk image of each family: the EFI first (its sha256
     goes into the manifest), then the licences with that manifest, then the
     disk (scripts/gpu/image.sh)."""
@@ -1258,7 +1256,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
         run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
         img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam))
         e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi,
-                 REVISION=m["engine"]["revision"])
+                 REVISION=m["engine"]["revision"], **({"PLE": os.path.abspath(ple)} if ple else {}))
         say("+ sh scripts/gpu/image.sh %s %s" % (fam, img))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "image.sh"), fam, img], env=e).returncode:
             raise Refused("scripts/gpu/image.sh %s failed" % fam)
@@ -1513,9 +1511,9 @@ def build_user(a):
     if GPU_AMD in fams and gpu_v710(report, g):
         raise Refused(gpu_v710(report, g))
     arch = report["architecture"]
-    if a.ple and not (gpu_container and arch == "qwen4exp"):
-        raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
-    if gpu_container and arch == "qwen4exp" and not (a.ple and os.path.isfile(a.ple)):
+    if a.ple and not (fams and arch == "qwen4exp"):
+        raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY")
+    if fams and arch == "qwen4exp" and not (a.ple and os.path.isfile(a.ple)):
         raise Refused("a Qwen4 model needs its PLE table: --ple FILE")
     weights = os.path.join(out, name + ".gguf")
     if fixed is not None:
@@ -1618,12 +1616,10 @@ def build_user(a):
             e2.pop("STEPS", None)
             run_dist("publish-aws.sh", [name], e2)
     gpus = []
-    if fams and gpu_container:
+    if fams:
         if a.ple:
             m["model"]["ple"] = {"file": os.path.basename(a.ple), "sha256": sha256_of(a.ple), "bytes": os.path.getsize(a.ple)}
-        gpus = build_gpu_container(name, fams, weights, m, out, env, name, engine, a.ple)
-    elif fams:
-        gpus = build_gpu(name, fams, weights, m, out, env, name, engine)
+        gpus = (build_gpu_container if gpu_container else build_gpu)(name, fams, weights, m, out, env, name, engine, a.ple)
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():
@@ -2473,7 +2469,7 @@ def main(argv):
     b.add_argument("--row", help="a row of scripts/dist/models.tsv (the release)")
     b.add_argument("--form", choices=["server", "eval", "raw", "gpu", "container"], default="server")
     b.add_argument("--gpu", default="", help="the no-OS GPU image for these GPU families: " + ", ".join(GPU_FAMILIES))
-    b.add_argument("--ple", metavar="FILE", help="a Qwen4 model's PLE table, its second GGUF (GPU container)")
+    b.add_argument("--ple", metavar="FILE", help="a Qwen4 model's PLE table, its second GGUF (with --gpu)")
     b.add_argument("--skip-reference", action="store_true", help="no reference answer (no docker for the engine)")
     b.add_argument("--dry-run", action="store_true")
     b.add_argument("--name")

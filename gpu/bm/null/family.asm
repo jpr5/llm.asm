@@ -139,7 +139,10 @@ null_submit:
 null_wait:
     mov eax,1
     ret
-null_fill_qmd:
+null_fill_qmd:                          ; NULL_ADA: the pack takes it for an Ada card (kh_sm89)
+%ifdef NULL_ADA
+    mov byte [rdi+51*4+3],0x89
+%endif
     ret
 null_sm_count:                          ; no GPU: unknown; NULL_SMS=80: an A10G's, for the models that start
     mov eax,NULL_SMS                    ; on the GPUs that have run them alone

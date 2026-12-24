@@ -540,9 +540,8 @@ second GGUF, whose tensors `gguf_index` lists after the model's with layout
 `ops.inc`'s out slots for ops 20-26; the keys `ldx=` (`conv_l2`, `hc_act`,
 `hc_add`) and `ldz=` (`gated_norm`) and `delta`'s A6. Metal reads each
 activation's row stride itself and ignores them. The GPU container maps the
-table with `--ple` (the server's `PLE_PATH`); the no-OS disk has no place for a
-second file, so a Qwen4 file is not served there (`ops_probe`: the table is
-missing).
+table with `--ple` (the server's `PLE_PATH`); the no-OS image has it on its disk
+as `PLE.GGUF` and keeps it in memory (`x86/baremetal/platform/ple.asm`).
 
 The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
 `k_moe_gate_up_swiglu_iq4xs` for one token and up to 15 rows,

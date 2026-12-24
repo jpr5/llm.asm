@@ -25,12 +25,12 @@
 %define NV_ATTRS        0x00040004      ; AUTHWRITE AUTHREAD, ordinary
 %define ALG_SHA512      0x000D
 %define CC_NSM_REQUEST  0x20000001      ; TPM2_VENDOR_AWS_NSM_REQUEST
-%define NDIG            4
+%define NDIG            4               ; config, manifest, model, firmware; a Qwen4 model's table fifth
 
 extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len, g_tsc_stall_hz
 extern acpi_find, kputs, g_ob, ob_s
 extern cb_u32, cb_start, cb_pw, cb_send
-extern g_pg_on, g_pg_sha
+extern g_pg_on, g_pg_sha, g_ple_mem, g_ple_len
 extern tpm_nv_read, tpm_nv_define, tpm_nv_undefine, tpm_nv_write, tpm_say
 
 ; EXTEND i, event: digest i into PCR 15
@@ -144,12 +144,23 @@ attest_efi_files:
     EXTEND  1, ev_manifest
     EXTEND  2, ev_model
     EXTEND  3, ev_firmware
+    mov     qword [rel g_ndig], NDIG
+    mov     rdi, [rel g_ple_mem]
+    test    rdi, rdi
+    jz      .files
+    mov     rsi, [rel g_ple_len]
+    lea     rdx, [rel g_dig + 128]
+    call    sha_of
+    EXTEND  4, ev_ple
+    inc     qword [rel g_ndig]
+.files:
     call    log_copy
     lea     rsi, [rel g_dig]            ; (the log's own digests are of the digests)
     lea     rdi, [rel g_att_dig]
-    mov     ecx, NDIG * 32
+    mov     ecx, (NDIG + 1) * 32
     rep     movsb
-    mov     qword [rel g_att_ndig], NDIG
+    mov     rax, [rel g_ndig]
+    mov     [rel g_att_ndig], rax
     EPUTS   "attest: PCR 15: config, manifest, model and GPU firmware, in "
     rdtsc
     shl     rdx, 32
@@ -345,7 +356,9 @@ g_req_len       equ $ - g_req
 
 section .bss
 alignb 16
-g_dig:          resb NDIG * 32          ; SHA-256 of config, manifest, model, firmware
+g_dig:          resb (NDIG + 1) * 32    ; SHA-256 of config, manifest, model, firmware, PLE table
+g_ndig:         resq 1
+alignb 16
 g_sum:          resb 32
 g_have_cfg:     resq 1
 g_fw:           resq 1                  ; the GPU's firmware as the family read it, or 0

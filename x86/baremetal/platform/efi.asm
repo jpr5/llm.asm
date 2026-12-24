@@ -54,9 +54,10 @@ extern g_tsc_stall_hz, g_tramp_page
 section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
-global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_tmp2
+global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_efi_model, g_tmp2
 %ifdef BM_NITRO
 extern pg_load                          ; pager.asm: a model larger than the memory for it
+extern ple_load                         ; ple.asm: a second file
 %endif
 global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
 extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
@@ -202,6 +203,16 @@ efi_entry:
 
     ; ---- payload file: the engine's load step reads what it needs through
     ; efi_file_read; an engine that does not gets the whole file in memory ----
+%ifdef BM_NITRO
+    call    env_fill                    ; a Qwen4 model's table comes first: it has to stay
+    mov     r13, rax                    ; in memory (ple.asm)
+    xor     r15d, r15d
+    xor     r14d, r14d
+    mov     rdi, r13
+    call    ple_load
+    test    rax, rax
+    js      .vf_fail
+%endif
     lea     rax, [rel g_cfg]
     mov     r13, [rax + CFG_MODEL]
     lea     rdi, [rel s_loading]

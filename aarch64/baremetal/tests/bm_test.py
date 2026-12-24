@@ -1257,6 +1257,22 @@ def cmd_receipt(args):
         json.dump({"engine": {"version": "1.2.3", "revision": "abc-dirty"}}, f)
     cfg = ("mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\nmodel_sha256=%s\nengine_version=1.2.3\n"
            "engine_commit=abc-dirty\n" % (smp, sha))
+    second, ple = (), ()
+    if args.ple:                # a Qwen4 model's second file, on the disk in the same parts (x86/baremetal/platform/ple.asm)
+        pcrc = os.path.join(tmp, "p.crc")
+        make_crc(args, args.ple, pcrc, part=args.part)
+        with open(args.ple, "rb") as f:
+            table = f.read()
+        step = args.part or len(table)
+        for i in range(0, len(table), step):
+            with open(os.path.join(tmp, "ple.%d" % (i // step)), "wb") as f:
+                f.write(table[i:i + step])
+            second += (("PLE.GGUF" + (".%d" % (i // step + 1) if i else ""), f.name),)
+        with open(pcrc, "rb") as f:
+            cfg += "ple=PLE.GGUF\nple_sha256=%s\nple_crc=%s\n" % (hashlib.sha256(table).hexdigest(), f.read()[31:27:-1].hex())
+        second += (("PLE.CRC", pcrc),)
+        ple = ("-ple", args.ple)
+        os.environ["EXTRA_BYTES"] = str(len(table) + (1 << 20))
     created = re.compile(rb'"created":[0-9]+')
 
     def receipt(r):
@@ -1269,12 +1285,12 @@ def cmd_receipt(args):
         fails += not ok
 
     bport, gport = free_port(), free_port()
-    m = Machine(args, cfg + "engine=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc)
+    m = Machine(args, cfg + "engine=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
     go = None
     try:
         m.wait_for(b"http: listening")
         gpu = "/gpu/" in str(args.efi)              # (the image's GPU engine sizes its own context, as with auto)
-        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")) + (("-ctx", "auto") if gpu else ()))
+        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")) + (("-ctx", "auto") if gpu else ()) + ple)
         full = ("max_tokens past the context", {"messages": [U("hello")], "max_tokens": 8192, "seed": 2, "receipt": True})
         for name, body in RECEIPT_REQUESTS + ([full] if gpu else []):
             stream = isinstance(body, dict) and body.get("stream", False)
@@ -1313,7 +1329,7 @@ def cmd_receipt(args):
             go.wait()
     for name, extra, want in (("fast mode", "engine=--fast\nmodel_crc=%s\n" % check, b"engine=--exact"),
                               ("another check file", "engine=--exact\nmodel_crc=00000000\n", b"model_crc=")):
-        m = Machine(args, cfg + extra, smp, model, args.machine[0], net_port=bport, crc=crc)
+        m = Machine(args, cfg + extra, smp, model, args.machine[0], net_port=bport, crc=crc, tweak=second)
         try:
             m.wait_for(b"http: listening")
             a = post(bport, "/v1/chat/completions", RECEIPT_REQUESTS[0][1])
@@ -2193,6 +2209,7 @@ def main():
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
     ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
+    ap.add_argument("--ple", help="receipt: a Qwen4 model's PLE table, the image's second file")
     ap.add_argument("--part", type=int, default=0, help="receipt: the model in parts of this many bytes (whole 64 KiB blocks)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",

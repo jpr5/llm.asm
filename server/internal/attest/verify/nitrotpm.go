@@ -197,7 +197,9 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 	if bare {
 		r.add(ev.PCR == bareMetalPCR, "the measurement PCR is %d, the image's", bareMetalPCR)
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha512.Size384)), "measurements start from zero")
-		r.add(attest.CheckEventsAre(ev.Events, attest.GPUImageEvents) == nil, "events: %s", eventNames(ev.Events))
+		// a Qwen4 model has its PLE table measured after them
+		r.add(attest.CheckEventsAre(ev.Events, attest.GPUImageEvents) == nil ||
+			attest.CheckEventsAre(ev.Events, append(slices.Clone(attest.GPUImageEvents), "ple")) == nil, "events: %s", eventNames(ev.Events))
 	} else {
 		r.add(err == nil && len(base) == sha512.Size384, "PCR %d base value given", ev.PCR)
 		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))

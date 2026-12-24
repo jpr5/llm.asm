@@ -7,7 +7,8 @@
 #   no-OS image bm_test.py receipt under QEMU, its model in one file and in
 #               parts: the container's receipts byte for byte; and with the null
 #               family as an A10G Muse Glimmer's and gpt-oss's, whose prompts have
-#               the date and whose replies the image filters
+#               the date and whose replies the image filters; as an L4 Qwen4's, with
+#               its second file (x86/baremetal/platform/ple.asm)
 #   pager       the no-OS image with a model larger than the memory for it
 #               (x86/baremetal/platform/pager.asm): the receipts again, in one
 #               file and in parts, and gpu/vfio/pager_test.py, where the disk changes
@@ -43,6 +44,14 @@ BM_FAMFLAGS=-DNULL_SMS=80 sh scripts/gpu/vfio.sh null
 for f in synth-mu-g16 synth-gptoss; do
 	python3 aarch64/baremetal/tests/bm_test.py receipt --arch x86 --efi build/gpu/bm/null/BOOTX64.EFI --linux $gpu \
 		--model "$m/$f.gguf" --smp 1 --mem 4G --timeout 400 || rc=1
+done
+# Qwen4 with its second file, as on an L4, which has run it
+mkdir -p "$m/lib"
+python3 tests/exact/models_test.py --lib-dir "$m/lib" --save "$m" --only qwen4-ud > /dev/null
+BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/vfio.sh null
+for part in 0 4194304; do
+	python3 aarch64/baremetal/tests/bm_test.py receipt --arch x86 --efi build/gpu/bm/null/BOOTX64.EFI --linux $gpu \
+		--model "$m/qwen4-ud.gguf" --ple "$m/qwen4-ud.gguf.ple" --part $part --smp 1 --mem 4G --timeout 400 || rc=1
 done
 export IMAGE_MIB=600                    # clusters of 4 KiB and more, as on the real disks
 make -s -B baremetal-gpu-objs BM_GPU_FLAGS=-DPG_TEST_FRAMES=4

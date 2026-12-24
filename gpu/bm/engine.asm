@@ -236,6 +236,13 @@ engine_init:
     mov [rel g_gguf_len],rax
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
+    mov rax,[rbx+ENV_PLE]               ; the no-OS image's second file (the container's worker
+    test rax,rax                        ; sets g_ple itself)
+    jz .one_file
+    mov [rel g_ple],rax
+    mov rax,[rbx+ENV_PLE_LEN]
+    mov [rel g_ple+8],rax
+.one_file:
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
     ; (0: the whole prompt, the default; the model engines chunk it at 512
     ; themselves). The k_rmsnorm_256 race that made long calls wrong is

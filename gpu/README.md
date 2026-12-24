@@ -253,8 +253,8 @@ server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 (5.35 GB, stored in two parts), Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B;
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one.
-Qwen4-35B-A3B has no no-OS image; it ran in the container on December 23, both files
-mounted.
+Qwen4-35B-A3B's no-OS image has not booted on a card yet; the model ran in the container on
+December 23, both files mounted.
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
@@ -316,8 +316,9 @@ mounted.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
-- Qwen4 needs its PLE table, a second file: container only (`scripts/tie build ...
-  --ple FILE`).  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
+- Qwen4 needs its PLE table, a second file (`scripts/tie build ... --ple FILE`).  The no-OS
+  image keeps the table in memory, 11.5 GB, and reads the model in pieces where it has to.
+  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
   The context is 2,048 tokens.
 

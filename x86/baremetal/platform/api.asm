@@ -40,7 +40,7 @@ section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
 global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
 global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
-extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
+extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, rc_effort, plat_date
 extern sha256_init, sha256_update, sha256_final
 extern api_vec, vec_done, vec_finalize, vec_path
 
@@ -447,7 +447,7 @@ api_chat:
     mov     [rel c_effort], rcx
     cmp     rdx, 8                      ; a level's name, for the one a prompt always has
     jae     .next
-    mov     [rel c_level_len], rdx
+    mov     qword [rel c_level], 0
     lea     rdi, [rel c_level]
     mov     rsi, rax
     mov     rcx, rdx
@@ -988,10 +988,17 @@ api_chat:
     test    eax, eax
     jz      .effort_ok
     mov     rcx, [rel g_engine_info + EI_THINK]
+    cmp     eax, 2
+    jne     .effort_0
+    push    rax
+    push    rcx
+    call    same_level                  ; the level that its prompt has anyway is no change
+    pop     rcx
+    pop     rax
+    jz      .effort_ok
+.effort_0:
     test    ecx, 16
     jz      .effort_1
-    call    fixed_level                 ; the level that its prompt always has is no change
-    jz      .effort_ok
     FAIL    "unsupported_parameter", "reasoning_effort", "this image does not take reasoning_effort for this model"
 .effort_1:
     cmp     eax, 1
@@ -2986,23 +2993,25 @@ js_skip:
     pop     rbx
     ret
 
-; fixed_level() -> ZF set: c_level is the reasoning effort that this model's prompt always
-; has here (receipt.asm writes it): gpt-oss's medium, Muse Glimmer's xhigh
-fixed_level:
-    mov     rax, [rel g_engine_info + EI_TMPL]
-    mov     rcx, 'medium'
-    mov     edx, 6
-    cmp     eax, 13
-    je      .is
-    mov     rcx, 'xhigh'
-    mov     edx, 5
-    cmp     eax, 21
-    jne     .r
-.is:
-    cmp     [rel c_level_len], rdx
-    jne     .r
-    cmp     [rel c_level], rcx
-.r: ret
+; same_level() -> ZF set: c_level is the reasoning effort that this model's prompt has here
+; anyway, with this request's think switch (rc_effort)
+same_level:
+    mov     rax, [rel c_think]
+    test    rax, rax
+    jns     .think
+    mov     rax, [rel g_engine_info + EI_THINK]
+    shr     eax, 2
+.think:
+    mov     edi, eax
+    and     edi, 1
+    call    rc_effort
+    test    rax, rax
+    jz      .no
+    cmp     rax, [rel c_level]
+    ret
+.no:
+    or      eax, 1                      ; ZF clear
+    ret
 
 ; day_of(rdi = text, rsi = bytes) -> rax = days from 1970-01-01 to YYYY-MM-DD, or 0: it is
 ; no such date after that one
@@ -3197,8 +3206,7 @@ c_n_bad:        resq 1
 c_stop_bad:     resq 1
 c_tools_bad:    resq 1
 c_effort:       resq 1                  ; reasoning_effort: 0 absent, 1 none, 2 a level
-c_level_len:    resq 1                  ; that level, if its name is short
-c_level:        resq 1
+c_level:        resq 1                  ; that level, if its name is short
 c_has_day:      resq 1                  ; prompt_date: present
 c_day:          resq 1                  ; days since 1970, 0: no date
 c_model:        resq 1

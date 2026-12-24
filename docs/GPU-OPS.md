@@ -2868,6 +2868,11 @@ an assumed Q4_K_M mix of types.  It asked for this much:
 | 12B | 8.7 GiB | 9.2 GiB | 11.3 GiB | 12.2 GiB |
 | 31B | 22.4 GiB | 24.6 GiB | 30.0 GiB | 34.5 GiB |
 | 26B-A4B | 18.0 GiB | 18.6 GiB | 18.6 GiB | 19.8 GiB |
+| 26B-A4B, Unsloth's UD-Q4_K_M file | 18.7 GiB | 19.4 GiB | 19.2 GiB | 20.4 GiB |
+
+The last row is the real file.  Its attention, dense feed-forward and embedding
+are Q8_0, the experts' gate and up Q4_K, their down matrices Q5_1.  26B-A4B fits
+a 24 GB card.
 
 The 31B's weights take 20.2 GiB in the form the kernels read.  With the caches
 and buffers that is about all a 24 GB card has, even at 4,096 tokens, so plan on
@@ -2909,8 +2914,9 @@ Checked without a GPU:
   engine's bytes.  A generated token's are the bytes of the contract's model (`ref_steps.py`).  One
   prompt goes on past the ring's end.
 - `make test-gpu-gemma-fast`: fast mode's logits of such a prompt and of a
-  generated token, near the CPU engine's.  The test allows 0.02 of the logits'
-  spread, or 8 times what the CPU's own fast mode is off.
+  generated token, near the exact ones.  The test allows 0.005 of the logits'
+  spread for a prompt and 0.03 for a generated token, or 8 times what the CPU's
+  own fast mode is off.
 - `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are
   the CPU engine's and its launches are tieops'.  What it cannot serve is
   refused, and so are these models without `TIE_FAST=t`.  Files with the real models' shapes have a kernel for every

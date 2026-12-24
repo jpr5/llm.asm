@@ -40,7 +40,7 @@ grids:
       - name: Qwen3
         cells: {cpu: released, nvidia: released, v100: released, blackwell: next, v710: next, apple: released}
       - name: Qwen3.5
-        cells: {cpu: released, nvidia: released, v100: none, blackwell: next, v710: progress, apple: released}
+        cells: {cpu: released, nvidia: released, v100: none, blackwell: next, v710: none, apple: released}
       - name: Qwen3 Embedding and Reranker
         cells: {cpu: released, nvidia: released, v100: none, blackwell: next, v710: none, apple: none}
       - name: Llama 3, Mistral
@@ -48,16 +48,22 @@ grids:
       - name: Qwen2.5, Phi-4-mini, Granite 3, 4.1 and 4.2, SmolLM2-1.7B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3-30B-A3B
-        cells: {cpu: released, nvidia: released, v100: none, blackwell: progress, v710: none, apple: none}
+        cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3.5-35B-A3B
-        cells: {cpu: released, nvidia: released, v100: none, blackwell: fast+progress, v710: none, apple: released}
+        cells: {cpu: released, nvidia: released, v100: none, blackwell: fast, v710: none, apple: released}
       - name: Qwen4-35B-A3B
         cells: {cpu: released, nvidia: fast+progress, v100: none, blackwell: none, v710: none, apple: released}
         notes: {cpu: from source}
+      - name: Qwen3.8-27B
+        cells: {cpu: progress, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+      - name: Muse Glimmer 1.5 30B
+        cells: {cpu: progress, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: gpt-oss-20b
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Gemma 4
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+      - name: Nemotron 3.5 Lightning 30B
+        cells: {cpu: progress, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Nemotron 3, Granite 4.0-H
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3-Next, Kev
@@ -104,9 +110,6 @@ grids:
         cells: {aws_amd: released, aws_arm: released, gcp_amd: released, gcp_intel: released, azure_amd: released, azure_intel: released}
       - name: No-OS image, CPU
         cells: {aws_amd: none, aws_arm: none, gcp_amd: none, gcp_intel: next, azure_amd: released, azure_intel: progress}
-      - name: System image, NVIDIA GPU
-        cells: {aws_amd: none, aws_arm: none, gcp_amd: progress, gcp_intel: none, azure_amd: none, azure_intel: none}
-        notes: {gcp_amd: "works, no download yet"}
 
   - id: answer
     title: Proof of One Answer
@@ -118,11 +121,8 @@ grids:
       nvidia: NVIDIA GPU
       v710: AMD Radeon PRO V710
       apple: Apple GPU
-      attested: Attested GPU image
     rows:
       - name: Receipt anyone can replay
-        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: none, attested: progress}
-        notes: {attested: "works, no download yet"}
+        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: none}
       - name: Signed by the attested server
-        cells: {cpu: released, noos: progress, nvidia: none, v710: none, apple: none, attested: progress}
-        notes: {attested: "works, no download yet"}
+        cells: {cpu: released, noos: progress, nvidia: progress, v710: none, apple: none}

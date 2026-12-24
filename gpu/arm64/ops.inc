@@ -2,11 +2,13 @@
         .equ    WT_F32, 0
         .equ    WT_F16, 1
         .equ    WT_Q8_0, 8
+        .equ    WT_Q3_K, 11
         .equ    WT_Q4_K, 12
         .equ    WT_Q5_K, 13
         .equ    WT_Q6_K, 14
         .equ    WT_BF16, 30
         .equ    WT_IQ4_NL, 20
+        .equ    WT_IQ3_S, 21
         .equ    WT_IQ4_XS, 23
         .equ    WT_MXFP4, 39
         .equ    WT_NONE, 0xffffffff
@@ -230,7 +232,8 @@
         .equ    TR_PROWS, 92
         .equ    TR_ONLY2, 96
         .equ    TR_USED, 100
-        .equ    TR_SIZE, 104
+        .equ    TR_SRCT, 104
+        .equ    TR_SIZE, 112
         .equ    KQ_FX_BYTES, (256 * 128 * 64 * 4)
         .equ    OC_STATE, 0
         .equ    OC_IDS, 8

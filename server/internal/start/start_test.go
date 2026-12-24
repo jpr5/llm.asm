@@ -3,6 +3,7 @@ package start
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,16 +29,22 @@ func TestNoShellCharacters(t *testing.T) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
-	s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x"}
-	for _, c := range Clouds {
-		cmds, err := c.Create(s, "/home/a b/cloud-init.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, a := range cmds {
-			for _, x := range a {
-				if !safeArg.MatchString(x) {
-					t.Errorf("%s: %q", c.ID(), x)
+	for _, kind := range []string{Container, NoOS, GPU} {
+		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Size: "g6.xlarge"}
+		for _, c := range Clouds {
+			cmds, err := c.Create(s, "/home/a b/cloud-init.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := map[bool]string{true: "8443", false: "8080"}[kind == Container]
+			if all := fmt.Sprint(cmds); !strings.Contains(all, port) || !strings.Contains(all, "1.2.3.4/32") || strings.Contains(all, "0.0.0.0") {
+				t.Errorf("%s %s: port %s for 1.2.3.4/32 only: %s", c.ID(), kind, port, all)
+			}
+			for _, a := range cmds {
+				for _, x := range a {
+					if !safeArg.MatchString(x) {
+						t.Errorf("%s: %q", c.ID(), x)
+					}
 				}
 			}
 		}
@@ -116,11 +123,31 @@ func TestAzurePrice(t *testing.T) {
 
 func TestImages(t *testing.T) {
 	defer func(b []byte) { imagesJSON = b }(imagesJSON)
-	imagesJSON = []byte(`{"images":[{"model":"m","image":"r@sha256:x","manifest":"{}\n","server_sha256":"s"}]}`)
-	if i, err := ImageOf("m"); err != nil || i.Manifest != "{}\n" || i.ServerSHA256 != "s" {
-		t.Errorf("%+v %v", i, err)
-	}
-	if _, err := ImageOf("n"); err == nil || !strings.Contains(err.Error(), "start has m") {
+	if _, err := ImageOf(&Server{Model: "m"}); err == nil || !strings.Contains(err.Error(), "built from source") {
 		t.Error(err)
+	}
+	imagesJSON = []byte(`{"images":[{"model":"m","image":"r@sha256:x","manifest":"{}\n","server_sha256":"s"},
+{"model":"m","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-m-g6","owner":"1","expect":{"config":"c"}},
+{"model":"m","kind":"no-os","cloud":"azure","image":"/G/m","expect":{}}]}`)
+	for _, c := range []struct {
+		s    Server
+		want string // the image, or a part of the error
+	}{
+		{Server{Cloud: "azure", Model: "m"}, "r@sha256:x"},
+		{Server{Cloud: "azure", Model: "n"}, "start has m"},
+		{Server{Cloud: "azure", Model: "m", Kind: NoOS}, "/G/m"},
+		{Server{Cloud: "google", Model: "m", Kind: NoOS}, "no such image for google"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.xlarge"}, "tie-m-g6"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6e.2xlarge"}, "tie-m-g6"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g5.xlarge"}, "no such image for aws"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.12xlarge"}, "with one GPU"},
+		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "p5.xlarge"}, "g5, g6 or g6e"},
+	} {
+		if i, err := ImageOf(&c.s); i.Image != c.want && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%+v: %+v %v", c.s, i, err)
+		}
+	}
+	if i, _ := ImageOf(&Server{Model: "m"}); i.Manifest != "{}\n" || i.ServerSHA256 != "s" {
+		t.Errorf("%+v", i)
 	}
 }

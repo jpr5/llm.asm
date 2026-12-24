@@ -24,8 +24,12 @@ import (
 // Tag is the key of the mark. Its value is the server's name.
 const Tag = "tie-start"
 
-// Port is where the container serves https, the only port opened, and only to Server.Allow.
-const Port = 8443
+// The kinds of server.
+const (
+	Container = ""      // Ubuntu, Docker and the attesting container
+	NoOS      = "no-os" // the no-OS image, on a confidential VM
+	GPU       = "gpu"   // the no-OS GPU image, on AWS with NitroTPM
+)
 
 // Server is one that start made, or is about to. It is kept in server.json.
 type Server struct {
@@ -37,11 +41,15 @@ type Server struct {
 	Region  string `json:"region"`
 	Zone    string `json:"zone,omitempty"` // Google
 	Size    string `json:"size"`
+	Kind    string `json:"kind,omitempty"`
 
 	Model        string `json:"model"`
 	Image        string `json:"image"`
 	ServerSHA256 string `json:"server_sha256,omitempty"`
 	EngineSHA256 string `json:"engine_sha256,omitempty"`
+	Owner        string `json:"owner,omitempty"`    // AWS: whose AMI Image names
+	ImageID      string `json:"image_id,omitempty"` // AWS: the AMI of that name
+	Machine      string `json:"machine,omitempty"`  // AWS: the instance's id, which its evidence names
 
 	Allow   string    `json:"allow"` // CIDR that may connect
 	Address string    `json:"address,omitempty"`
@@ -49,6 +57,42 @@ type Server struct {
 	Price   float64   `json:"price_per_hour,omitempty"` // US dollars, 0: not known
 	Created time.Time `json:"created"`
 	Stopped time.Time `json:"stopped,omitzero"`
+}
+
+// Port is where the server listens, the only port opened, and only to Allow.
+func (s *Server) Port() int {
+	if s.Kind == Container {
+		return 8443
+	}
+	return 8080
+}
+
+// URL: https for the container. The no-OS images have no TLS.
+func (s *Server) URL() string {
+	if s.Kind == Container {
+		return fmt.Sprintf("https://%s:%d", s.Address, s.Port())
+	}
+	return fmt.Sprintf("http://%s:%d", s.Address, s.Port())
+}
+
+// UpPath answers 200, without a token, once the server takes requests.
+func (s *Server) UpPath() string {
+	if s.Kind == Container {
+		return "/readyz"
+	}
+	return "/healthz"
+}
+
+// UserData is what the machine gets at its first boot, and a name for the file.
+func (s *Server) UserData() (string, []byte, error) {
+	switch s.Kind {
+	case NoOS: // exact mode is in the image's measured LLM.CFG
+		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\n"), nil
+	case GPU:
+		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\n"), nil
+	}
+	b, err := CloudInit(s)
+	return "cloud-init.yaml", b, err
 }
 
 // Item is one resource in the cloud.
@@ -72,11 +116,14 @@ type Cloud interface {
 	// SignedIn fills in Account, Label and User. s.Account is what the user asked for;
 	// empty: what the tool is set to, which the caller then shows.
 	SignedIn(context.Context, *Runner, *Server) error
-	// Ready says what would stop Create: quota, a service that is off.
+	// Machine describes the machine to the user.
+	Machine(*Server) string
+	// Ready says what would stop Create: quota, a service that is off, an image that
+	// isn't there or can't prove anything.
 	Ready(context.Context, *Runner, *Server) error
 	// Price is the list price in dollars an hour, 0 when it is not known, and where it is from.
 	Price(context.Context, *Server) (float64, string)
-	// Create: init is the file of CloudInit.
+	// Create: init is the file of UserData.
 	Create(s *Server, init string) ([][]string, error)
 	Address(context.Context, *Runner, *Server) (string, error)
 	// Console is the end of the machine's console, for a server that does not come up.
@@ -86,8 +133,8 @@ type Cloud interface {
 	Left(context.Context, *Runner, *Server) ([]Item, error)
 	Delete(*Server, []Item) [][]string
 	List(context.Context, *Runner, *Server) ([]Found, error)
-	// Root names who can become root in the VM, for the line on what the proof leaves open.
-	Root(*Server) string
+	// Admins names who may change the machine, for the line on what the proof leaves open.
+	Admins(*Server) string
 }
 
 // Clouds in the order they are named.
@@ -213,6 +260,7 @@ var (
 	nameRE   = regexp.MustCompile(`^tie-[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 	regionRE = regexp.MustCompile(`^[a-z0-9-]{3,40}$`)
 	imageRE  = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*(@sha256:[0-9a-f]{64})?$`)
+	diskRE   = regexp.MustCompile(`^[A-Za-z0-9/][A-Za-z0-9._/-]*$`) // a cloud's name for an image
 )
 
 // CheckName: a name that all three clouds take for everything it is given to.
@@ -233,8 +281,10 @@ func (s *Server) Check() error {
 			return fmt.Errorf("%s %q: that is no region or zone", f.what, f.v)
 		}
 	}
-	if !imageRE.MatchString(s.Image) {
+	if s.Kind == Container && !imageRE.MatchString(s.Image) {
 		return fmt.Errorf("--image %q: that is no container image", s.Image)
+	} else if !diskRE.MatchString(s.Image) && s.Kind != Container {
+		return fmt.Errorf("--image %q: that is no machine image", s.Image)
 	}
 	return nil
 }

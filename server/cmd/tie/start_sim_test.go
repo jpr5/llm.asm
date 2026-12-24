@@ -22,6 +22,7 @@ import (
 	"github.com/google/go-tpm/tpm2/transport/simulator"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/start"
 )
 
 type keepOpen struct{ transport.TPMCloser }
@@ -73,7 +74,7 @@ func TestStartToTheEnd(t *testing.T) {
 	w := newWorld(t, h)
 	w.build = w.write("BUILD.JSON", manifest)
 	old := acceptOnly
-	acceptOnly = func(string) []string { return []string{"--allow-no-platform"} }
+	acceptOnly = func(*start.Server) []string { return []string{"--allow-no-platform"} }
 	defer func() { acceptOnly = old }()
 
 	// the server measures the certificate that the test server has

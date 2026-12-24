@@ -31,8 +31,22 @@ func (google) Defaults(s *Server) error {
 	default:
 		s.Region, s.Zone = googleRegion, googleRegion+"-a"
 	}
-	s.Size = "n2d-standard-2"
+	switch s.Kind {
+	case GPU:
+		return errors.New("--gpu is for aws")
+	case NoOS:
+		s.Size = "c3-standard-4" // the no-OS image attests on Intel TDX there
+	default:
+		s.Size = "n2d-standard-2"
+	}
 	return nil
+}
+
+func (google) Machine(s *Server) string {
+	if s.Kind == NoOS {
+		return s.Size + ", a confidential VM on Intel TDX, 4 vCPUs, 16 GB, no operating system"
+	}
+	return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk"
 }
 
 func mark(s *Server) string { return Tag + "=" + s.Name }
@@ -92,6 +106,10 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 	} else if err != nil {
 		return off(err, s)
 	}
+	cpus, kind := 2.0, "N2D_CPUS"
+	if s.Kind == NoOS {
+		cpus, kind = 4, "C3_CPUS"
+	}
 	// a new account has 32 vCPUs in all, and some regions have none of a kind
 	for _, q := range []struct {
 		where string
@@ -111,13 +129,13 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 		}
 		for _, u := range p.Quotas {
 			switch u.Metric {
-			case "N2D_CPUS", "CPUS_ALL_REGIONS", "IN_USE_ADDRESSES", "NETWORKS":
+			case kind, "CPUS_ALL_REGIONS", "IN_USE_ADDRESSES", "NETWORKS":
 			default:
 				continue
 			}
 			need := 1.0
 			if strings.Contains(u.Metric, "CPUS") {
-				need = 2
+				need = cpus
 			}
 			if u.Limit-u.Usage < need {
 				return fmt.Errorf("Google's quota %s of the project %s is %.0f %s, and %.0f are in use: this needs %.0f more.  Ask for more at "+
@@ -133,22 +151,35 @@ func (google) Price(_ context.Context, s *Server) (float64, string) {
 	if s.Region != googleRegion {
 		return 0, ""
 	}
-	const cpu, gb = 0.027502 + 0.0027502, 0.003686 + 0.0003686 // N2D, and on top for a confidential VM
-	const address, disk = 0.005, 0.0041                        // 30 GB of balanced disk, $3 a month
-	return 2*cpu + 8*gb + address + disk, "Google's list price of December 2026, with the disk and the address"
+	const address, disk = 0.005, 0.0041 // 30 GB of balanced disk, $3 a month
+	p := address + disk
+	if s.Kind == NoOS {
+		p += 0.201608 + 4*0.0033982 + 16*0.0004555 // C3, and on top for a confidential VM
+	} else {
+		p += 2*(0.027502+0.0027502) + 8*(0.003686+0.0003686) // N2D, the same
+	}
+	return p, "Google's list price of December 2026, with the disk and the address"
 }
 
 func (g google) Create(s *Server, init string) ([][]string, error) {
+	vm := []string{"compute", "instances", "create", s.Name, "--zone=" + s.Zone, "--machine-type=" + s.Size, "--maintenance-policy=TERMINATE",
+		"--boot-disk-type=pd-balanced", "--no-service-account", "--no-scopes", "--labels=" + mark(s), "--metadata-from-file=user-data=" + init}
+	if s.Kind == NoOS {
+		vm = append(vm, "--image="+base(s.Image), "--confidential-compute-type=TDX", "--no-shielded-secure-boot", "--network-interface=subnet="+s.Name+",nic-type=GVNIC")
+		if i := strings.Index(s.Image, "/"); i > 0 { // PROJECT/IMAGE
+			vm = append(vm, "--image-project="+s.Image[:i])
+		}
+	} else {
+		vm = append(vm, "--image-family=ubuntu-2404-lts-amd64", "--image-project=ubuntu-os-cloud", "--boot-disk-size=30GB",
+			"--confidential-compute-type=SEV_SNP", "--min-cpu-platform=AMD Milan", "--shielded-secure-boot", "--subnet="+s.Name,
+			"--metadata=block-project-ssh-keys=TRUE,enable-oslogin=FALSE")
+	}
 	return [][]string{
 		g.with(s, "compute", "networks", "create", s.Name, "--subnet-mode=custom", "--description="+mark(s)),
 		g.with(s, "compute", "networks", "subnets", "create", s.Name, "--network="+s.Name, "--region="+s.Region, "--range=10.77.0.0/28", "--description="+mark(s)),
 		g.with(s, "compute", "firewall-rules", "create", s.Name, "--network="+s.Name, "--direction=INGRESS", "--action=ALLOW",
-			fmt.Sprintf("--rules=tcp:%d", Port), "--source-ranges="+s.Allow, "--description="+mark(s)),
-		g.with(s, "compute", "instances", "create", s.Name, "--zone="+s.Zone, "--machine-type="+s.Size,
-			"--confidential-compute-type=SEV_SNP", "--min-cpu-platform=AMD Milan", "--maintenance-policy=TERMINATE",
-			"--image-family=ubuntu-2404-lts-amd64", "--image-project=ubuntu-os-cloud", "--boot-disk-size=30GB", "--boot-disk-type=pd-balanced",
-			"--subnet="+s.Name, "--shielded-secure-boot", "--no-service-account", "--no-scopes", "--labels="+mark(s),
-			"--metadata=block-project-ssh-keys=TRUE,enable-oslogin=FALSE", "--metadata-from-file=user-data="+init),
+			fmt.Sprintf("--rules=tcp:%d", s.Port()), "--source-ranges="+s.Allow, "--description="+mark(s)),
+		g.with(s, vm...),
 	}, nil
 }
 
@@ -279,6 +310,6 @@ func (g google) List(ctx context.Context, r *Runner, s *Server) ([]Found, error)
 	return out, nil
 }
 
-func (google) Root(s *Server) string {
+func (google) Admins(s *Server) string {
 	return "whoever may change machines in your Google Cloud project " + s.Account
 }

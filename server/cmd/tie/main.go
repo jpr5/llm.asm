@@ -226,7 +226,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		if err != nil {
 			return e, fmt.Errorf("--expect %s: %v", c.expectFile, err)
 		}
-		e.ImageDigests, e.Manifest = []string{x.ImageDigest}, []byte(x.Manifest)
+		e.ImageDigests, e.Manifest = x.Digests(), []byte(x.Manifest)
 		if err := config("expect", []byte(x.Config)); err != nil {
 			return e, err
 		}

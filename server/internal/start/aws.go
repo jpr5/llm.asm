@@ -16,7 +16,37 @@ type aws struct{}
 func (aws) ID() string    { return "aws" }
 func (aws) Title() string { return "AWS" }
 
+// Family is the GPU image's for a machine type: one GPU, of a kind it has a driver
+// for. tested: tie start has run on it.
+func Family(size string) (family, card string, tested bool, err error) {
+	kind, n, _ := strings.Cut(size, ".")
+	switch n {
+	case "xlarge", "2xlarge", "4xlarge", "8xlarge", "16xlarge":
+	default:
+		return "", "", false, fmt.Errorf("--gpu %q: a machine type with one GPU, for example g6.xlarge", size)
+	}
+	switch kind {
+	case "g5":
+		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", false, nil
+	case "g6":
+		return "nvidia-ad10x", "NVIDIA L4, 24 GB", size == "g6.xlarge", nil
+	case "g6e":
+		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", false, nil
+	}
+	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
+}
+
 func (aws) Defaults(s *Server) error {
+	if s.Kind == NoOS {
+		return errors.New("--no-os is for azure and google; on aws there is --gpu")
+	}
+	if s.Kind == GPU { // no confidential VM, so any region that has the machine and the image
+		if s.Region == "" {
+			s.Region = "us-west-2"
+		}
+		_, _, _, err := Family(s.Size)
+		return err
+	}
 	if s.Region == "" {
 		s.Region = "us-east-2"
 	}
@@ -24,10 +54,22 @@ func (aws) Defaults(s *Server) error {
 		return errors.New("on aws --region is us-east-2 or eu-west-1: AWS has AMD SEV-SNP in no other")
 	}
 	if s.Zone != "" {
-		return errors.New("--zone is for google")
+		return errors.New("--zone is for google, and for aws with --gpu")
 	}
 	s.Size = "m6a.large"
 	return nil
+}
+
+func (aws) Machine(s *Server) string {
+	if s.Kind == GPU {
+		_, card, tested, _ := Family(s.Size)
+		m := s.Size + ", with one " + card + ", no operating system.  It is not a confidential VM"
+		if !tested {
+			m += ".  NOT TESTED YET with tie start"
+		}
+		return m
+	}
+	return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk"
 }
 
 func (aws) with(s *Server, a ...string) []string {
@@ -65,10 +107,50 @@ func (w aws) Ready(ctx context.Context, r *Runner, s *Server) error {
 	if len(v.Vpcs) == 0 {
 		return fmt.Errorf("the account %s has no default VPC in %s.  Make one with \"aws ec2 create-default-vpc --region %s\", then try again", s.Account, s.Region, s.Region)
 	}
+	if s.Kind == GPU {
+		return w.image(ctx, r, s)
+	}
+	return nil
+}
+
+// image finds the AMI and holds it to what it needs: a TPM, which an AMI has from its
+// registration or never.
+func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
+	var d struct {
+		Images []struct{ ImageID, Name, OwnerID, TpmSupport, State string }
+	}
+	args := []string{"ec2", "describe-images", "--output", "json"}
+	if strings.HasPrefix(s.Image, "ami-") {
+		args = append(args, "--image-ids", s.Image)
+	} else {
+		args = append(args, "--owners", s.Owner, "--filters", "Name=name,Values="+s.Image)
+	}
+	if err := r.JSON(ctx, &d, w.with(s, args...)...); err != nil {
+		return err
+	}
+	if len(d.Images) != 1 {
+		return fmt.Errorf("%s has %d images named %s, and this needs one: try another --region", s.Region, len(d.Images), s.Image)
+	}
+	if d.Images[0].TpmSupport != "v2.0" {
+		return fmt.Errorf("the image %s has no TPM, so it can't prove anything.  TIE's images up to v0.8.6 have none: take a later release", s.Image)
+	}
+	s.ImageID = d.Images[0].ImageID
+	// vCPUs of G and VT machines, on demand. Who may not read quotas finds out from AWS later
+	var q struct{ Quota struct{ Value float64 } }
+	if err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", "L-DB2E81BA", "--output", "json")...); err == nil && q.Quota.Value < 4 {
+		return fmt.Errorf("the account %s may have %.0f vCPUs of G machines in %s, and this needs at least 4.  Ask AWS for more: Service Quotas, Amazon EC2, "+
+			"\"Running On-Demand G and VT instances\", in that region", s.Account, q.Quota.Value, s.Region)
+	}
 	return nil
 }
 
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
+	if s.Kind == GPU {
+		if s.Size == "g6.xlarge" && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
+			return 0.8048 + 0.005 + 0.0011, "AWS's list price of December 2026, with the disk and the address"
+		}
+		return 0, ""
+	}
 	if s.Region != "us-east-2" {
 		return 0, ""
 	}
@@ -78,15 +160,22 @@ func (aws) Price(_ context.Context, s *Server) (float64, string) {
 
 func (w aws) Create(s *Server, init string) ([][]string, error) {
 	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=Name,Value=" + s.Name + "}]"
+	vm := []string{"ec2", "run-instances", "--instance-type", s.Size, "--security-groups", s.Name, "--user-data", "file://" + init,
+		"--instance-initiated-shutdown-behavior", "terminate", "--metadata-options", "HttpTokens=required,HttpPutResponseHopLimit=1",
+		"--tag-specifications", "ResourceType=instance," + tags, "ResourceType=volume," + tags}
+	if s.Kind == GPU {
+		vm = append(vm, "--image-id", s.ImageID)
+		if s.Zone != "" {
+			vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
+		}
+	} else {
+		vm = append(vm, "--image-id", "resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id", "--cpu-options", "AmdSevSnp=enabled",
+			"--block-device-mappings", "DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3,DeleteOnTermination=true}")
+	}
 	return [][]string{
 		w.with(s, "ec2", "create-security-group", "--group-name", s.Name, "--description", "made by tie start", "--tag-specifications", "ResourceType=security-group,"+tags),
-		w.with(s, "ec2", "authorize-security-group-ingress", "--group-name", s.Name, "--protocol", "tcp", "--port", fmt.Sprint(Port), "--cidr", s.Allow),
-		w.with(s, "ec2", "run-instances", "--instance-type", s.Size, "--cpu-options", "AmdSevSnp=enabled",
-			"--image-id", "resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id",
-			"--security-groups", s.Name, "--user-data", "file://"+init, "--instance-initiated-shutdown-behavior", "terminate",
-			"--metadata-options", "HttpTokens=required,HttpPutResponseHopLimit=1",
-			"--block-device-mappings", "DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3,DeleteOnTermination=true}",
-			"--tag-specifications", "ResourceType=instance,"+tags, "ResourceType=volume,"+tags),
+		w.with(s, "ec2", "authorize-security-group-ingress", "--group-name", s.Name, "--protocol", "tcp", "--port", fmt.Sprint(s.Port()), "--cidr", s.Allow),
+		w.with(s, vm...),
 	}, nil
 }
 
@@ -118,6 +207,7 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 	}
 	for _, i := range m {
 		if i.PublicIPAddress != "" {
+			s.Machine = i.InstanceID
 			return i.PublicIPAddress, nil
 		}
 	}
@@ -218,6 +308,6 @@ func (w aws) List(ctx context.Context, r *Runner, s *Server) ([]Found, error) {
 	return out, nil
 }
 
-func (aws) Root(s *Server) string {
+func (aws) Admins(s *Server) string {
 	return "whoever may change machines in your AWS account " + s.Account
 }

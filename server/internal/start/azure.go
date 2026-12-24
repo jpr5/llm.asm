@@ -30,8 +30,18 @@ func (azure) Defaults(s *Server) error {
 	if s.Zone != "" {
 		return errors.New("--zone is for google")
 	}
+	if s.Kind == GPU {
+		return errors.New("--gpu is for aws")
+	}
 	s.Size = "Standard_DC2as_v5"
 	return nil
+}
+
+func (azure) Machine(s *Server) string {
+	if s.Kind == NoOS {
+		return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, no operating system"
+	}
+	return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk"
 }
 
 func (azure) SignedIn(ctx context.Context, r *Runner, s *Server) error {
@@ -122,23 +132,29 @@ func (azure) Price(ctx context.Context, s *Server) (float64, string) {
 }
 
 func (azure) Create(s *Server, init string) ([][]string, error) {
-	key, err := throwaway()
-	if err != nil {
-		return nil, err
-	}
 	cmd := func(a ...string) []string {
 		return append(append([]string{"az"}, a...), "--subscription", s.Account, "-o", "none")
+	}
+	vm := []string{"vm", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region, "--size", s.Size, "--nsg", s.Name, "--public-ip-sku", "Standard", "--storage-sku", "StandardSSD_LRS",
+		"--security-type", "ConfidentialVM", "--os-disk-security-encryption-type", "VMGuestStateOnly", "--enable-vtpm", "true"}
+	if s.Kind == NoOS {
+		// Microsoft's keys didn't sign the image. What booted is in the evidence instead
+		vm = append(vm, "--enable-secure-boot", "false", "--image", s.Image, "--specialized", "--user-data", init)
+	} else {
+		// Azure wants an account for its Linux machines. cloud-init makes none, and the key's
+		// private half is gone already.
+		key, err := throwaway()
+		if err != nil {
+			return nil, err
+		}
+		vm = append(vm, "--enable-secure-boot", "true", "--image", "Canonical:ubuntu-24_04-lts:cvm:latest", "--custom-data", init, "--admin-username", "tie", "--ssh-key-values", key)
 	}
 	return [][]string{
 		cmd("group", "create", "-n", s.Name, "-l", s.Region, "--tags", Tag+"="+s.Name),
 		cmd("network", "nsg", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region),
 		cmd("network", "nsg", "rule", "create", "-g", s.Name, "--nsg-name", s.Name, "-n", "tie", "--priority", "1000", "--direction", "Inbound", "--access", "Allow",
-			"--protocol", "Tcp", "--source-address-prefixes", s.Allow, "--destination-port-ranges", strconv.Itoa(Port)),
-		// Azure wants an account for its Linux machines. cloud-init makes none, and the key's
-		// private half is gone already.
-		cmd("vm", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region, "--size", s.Size, "--image", "Canonical:ubuntu-24_04-lts:cvm:latest",
-			"--security-type", "ConfidentialVM", "--os-disk-security-encryption-type", "VMGuestStateOnly", "--enable-vtpm", "true", "--enable-secure-boot", "true",
-			"--admin-username", "tie", "--ssh-key-values", key, "--custom-data", init, "--nsg", s.Name, "--public-ip-sku", "Standard", "--storage-sku", "StandardSSD_LRS"),
+			"--protocol", "Tcp", "--source-address-prefixes", s.Allow, "--destination-port-ranges", strconv.Itoa(s.Port())),
+		cmd(vm...),
 		cmd("vm", "boot-diagnostics", "enable", "-g", s.Name, "-n", s.Name),
 	}, nil
 }
@@ -242,6 +258,6 @@ func (azure) List(ctx context.Context, r *Runner, s *Server) ([]Found, error) {
 	return out, nil
 }
 
-func (azure) Root(s *Server) string {
+func (azure) Admins(s *Server) string {
 	return "whoever may change machines in your Azure subscription " + s.Label
 }

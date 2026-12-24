@@ -16,6 +16,9 @@ import (
 type ImageExpect struct {
 	// ImageDigest is BOOTX64.EFI's Authenticode digest, as a SHA-384 TPM or TDX records it.
 	ImageDigest string `json:"image_digest_sha384"`
+	// ImageDigest256 is the same as a SHA-256, for Azure, whose vTPM quotes its SHA-256
+	// registers. A file without it passes nothing there.
+	ImageDigest256 string `json:"image_digest_sha256,omitempty"`
 	// Config and Manifest are LLM.CFG and BUILD.JSON, byte for byte.
 	Config   string `json:"config"`
 	Manifest string `json:"manifest"`
@@ -32,7 +35,7 @@ func NewImageExpect(efi string, config, manifest []byte) (*ImageExpect, error) {
 			return nil, fmt.Errorf("%s is not UTF-8: it can't be kept as text", name)
 		}
 	}
-	e := &ImageExpect{ImageDigest: d[1], Config: string(config), Manifest: string(manifest)}
+	e := &ImageExpect{ImageDigest: d[1], ImageDigest256: d[0], Config: string(config), Manifest: string(manifest)}
 	return e, e.check()
 }
 
@@ -55,10 +58,21 @@ func (e *ImageExpect) check() error {
 	if b, err := hex.DecodeString(e.ImageDigest); err != nil || len(b) != 48 {
 		return errors.New("image_digest_sha384 is no SHA-384 in hex")
 	}
+	if b, err := hex.DecodeString(e.ImageDigest256); err != nil || len(b) != 32 && len(b) != 0 {
+		return errors.New("image_digest_sha256 is no SHA-256 in hex")
+	}
 	if e.Config == "" || e.Manifest == "" {
 		return errors.New("config and manifest are both needed")
 	}
 	return CheckBareMetalConfig([]byte(e.Config))
+}
+
+// Digests are the boot image's, for Expect.ImageDigests.
+func (e *ImageExpect) Digests() []string {
+	if e.ImageDigest256 == "" {
+		return []string{e.ImageDigest}
+	}
+	return []string{e.ImageDigest256, e.ImageDigest}
 }
 
 // JSON is the file.

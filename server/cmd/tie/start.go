@@ -29,6 +29,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/start"
 )
 
@@ -37,17 +38,23 @@ const question = "In one sentence: what is a confidential virtual machine?"
 // Changed by tests.
 var (
 	myAddressURL = "https://checkip.amazonaws.com"
-	serverURL    = func(s *start.Server) string { return fmt.Sprintf("https://%s:%d", s.Address, start.Port) }
+	serverURL    = (*start.Server).URL
 	pollEvery    = 5 * time.Second
 	upWithin     = 25 * time.Minute
 	lookAfter    = time.Minute
 	runner       = &start.Runner{}
-	// acceptOnly: what the evidence has to be, for the cloud
-	acceptOnly = func(cloud string) []string {
-		if cloud == "azure" {
-			return []string{"--attest-platform", "azure-sev-snp"}
+	// acceptOnly: what the evidence has to be
+	acceptOnly = func(s *start.Server) []string {
+		p := "sev-snp"
+		switch {
+		case s.Cloud == "azure":
+			p = "azure-sev-snp"
+		case s.Cloud == "google" && s.Kind == start.NoOS:
+			p = "tdx"
+		case s.Kind == start.GPU:
+			p = "nitrotpm"
 		}
-		return []string{"--attest-platform", "sev-snp"}
+		return []string{"--attest-platform", p}
 	}
 )
 
@@ -200,10 +207,13 @@ func cmdStart(args []string) (bool, error) {
 	oneVar(fs, &s.Model, "model", "the model, for example qwen3-4b")
 	accountFlag(fs, &s.Account)
 	oneVar(fs, &s.Region, "region", "the cloud's region; default: azure westus, google us-central1, aws us-east-2")
-	oneVar(fs, &s.Zone, "zone", "google: the zone")
+	oneVar(fs, &s.Zone, "zone", "google, and aws with --gpu: the zone")
+	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in, and there is no TLS")
+	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, with the image without an operating system")
 	oneVar(fs, &s.Name, "name", "the server's name, tie-...; default: made from the model's")
-	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with scripts/tie build --attest; needs --manifest")
+	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with scripts/tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect")
 	manifest := oneOf(fs, "manifest", "with --image: its BUILD.JSON")
+	expect := oneOf(fs, "expect", "with --image and --no-os or --gpu: its IMAGE.img.expect.json")
 	oneVar(fs, &s.ServerSHA256, "server-sha256", "with --image: the sha256 of its /server for x86-64")
 	allow := oneOf(fs, "allow", "the IPv4 address or range that may connect; default: this computer's address")
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
@@ -223,27 +233,55 @@ func cmdStart(args []string) (bool, error) {
 	if *yes && !*dry && s.Account == "" {
 		return false, errors.New("--yes needs --account: nobody would see which account it is")
 	}
-	var build []byte
 	switch {
-	case s.Image != "" && *manifest == "":
+	case *noOS && *gpu != "":
+		return false, errors.New("--gpu is without an operating system already: leave out --no-os")
+	case *noOS:
+		s.Kind = start.NoOS
+	case *gpu != "":
+		s.Kind, s.Size = start.GPU, *gpu
+	}
+	proof, file := manifest, "BUILD.JSON"
+	if s.Kind != start.Container {
+		proof, file = expect, "image.expect.json"
+	}
+	var should []byte // what the image has to prove
+	switch {
+	case s.Kind == start.Container && *expect != "", s.Kind != start.Container && (*manifest != "" || s.ServerSHA256 != ""):
+		return false, errors.New("--manifest and --server-sha256 are for the container, --expect is for --no-os and --gpu")
+	case s.Image != "" && *proof == "" && s.Kind == start.Container:
 		return false, errors.New("--image needs --manifest BUILD.JSON: without it nothing says what the image should be")
+	case s.Image != "" && *proof == "":
+		return false, errors.New("--image needs --expect IMAGE.img.expect.json: without it nothing says what the image should be")
 	case s.Image != "":
-		if build, err = os.ReadFile(*manifest); err != nil {
+		if should, err = os.ReadFile(*proof); err != nil {
 			return false, err
 		}
 		if s.Model == "" {
 			s.Model = "own"
 		}
-	case *manifest != "" || s.ServerSHA256 != "":
-		return false, errors.New("--manifest and --server-sha256 go with --image")
+	case *proof != "" || s.ServerSHA256 != "":
+		return false, errors.New("--manifest, --server-sha256 and --expect go with --image")
 	case s.Model == "":
 		return false, errors.New("which model?  For example --model qwen3-4b")
 	default:
-		i, err := start.ImageOf(s.Model)
+		i, err := start.ImageOf(s)
 		if err != nil {
 			return false, err
 		}
-		s.Image, s.ServerSHA256, s.EngineSHA256, build = i.Image, i.ServerSHA256, i.EngineSHA256, []byte(i.Manifest)
+		s.Image, s.ServerSHA256, s.EngineSHA256, s.Owner, should = i.Image, i.ServerSHA256, i.EngineSHA256, i.Owner, []byte(i.Manifest)
+		if s.Kind != start.Container {
+			should = i.Expect
+		}
+	}
+	if s.Kind != start.Container {
+		e, err := verify.ParseImageExpect(should)
+		if err != nil {
+			return false, fmt.Errorf("what the image has to prove: %v", err)
+		}
+		if s.Kind == start.NoOS && !strings.Contains(e.Config, "--exact") {
+			return false, errors.New("this image does not run in exact mode (engine=--exact in its LLM.CFG), so it gives no receipts, and its answers can't be checked")
+		}
 	}
 	if s.Name == "" {
 		s.Name = newName(s.Model)
@@ -288,9 +326,13 @@ func cmdStart(args []string) (bool, error) {
 	say("To create on %s:", c.Title())
 	say("  account  %s", who(s))
 	say("  where    %s", where)
-	say("  machine  %s: %s, a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk", s.Name, s.Size)
+	say("  machine  %s: %s", s.Name, c.Machine(s))
 	say("  runs     %s", s.Image)
-	say("  open     port %d (https), only to %s.  No ssh, no login", start.Port, s.Allow)
+	if s.Kind == start.Container {
+		say("  open     port %d (https), only to %s.  No ssh, no login", s.Port(), s.Allow)
+	} else {
+		say("  open     port %d, only to %s.  No login.  NOT ENCRYPTED: others on the way can read the chat", s.Port(), s.Allow)
+	}
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
@@ -311,14 +353,14 @@ func cmdStart(args []string) (bool, error) {
 	if err := save(s); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "BUILD.JSON"), build, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, file), should, 0o644); err != nil {
 		return false, err
 	}
-	init := filepath.Join(dir, "cloud-init.yaml")
-	conf, err := start.CloudInit(s)
+	name, conf, err := s.UserData()
 	if err != nil {
 		return false, err
 	}
+	init := filepath.Join(dir, name)
 	if err := os.WriteFile(init, conf, 0o600); err != nil {
 		return false, err
 	}
@@ -382,7 +424,11 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	if err := save(s); err != nil {
 		return false, err
 	}
-	say("\nThe machine runs at %s.  It now installs Docker, fetches the image and loads the model: some minutes.", s.Address)
+	if s.Kind == start.Container {
+		say("\nThe machine runs at %s.  It now installs Docker, fetches the image and loads the model: some minutes.", s.Address)
+	} else {
+		say("\nThe machine runs at %s.  It now loads the model.", s.Address)
+	}
 	t := time.Now()
 	if err := waitUp(ctx, c, s); err != nil {
 		if ctx.Err() != nil {
@@ -419,7 +465,7 @@ func pause(ctx context.Context) {
 	}
 }
 
-// waitUp asks /readyz, which needs no token, until the server answers. Who answers
+// waitUp asks for UpPath, which needs no token, until the server answers. Who answers
 // is not known yet: nothing is sent and nothing is believed. Now and then it looks
 // at the console, where a server that can't start says so.
 func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
@@ -427,7 +473,7 @@ func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 	end := time.Now().Add(upWithin)
 	last := "no answer"
 	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
-		req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+"/readyz", nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+s.UpPath(), nil)
 		if err != nil {
 			return err
 		}
@@ -464,7 +510,12 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	if err := os.MkdirAll(evidence, 0o700); err != nil {
 		return false, err
 	}
-	expect := append(acceptOnly(s.Cloud), "--manifest", filepath.Join(dir, "BUILD.JSON"), "--fetch-certs")
+	expect := append(acceptOnly(s), "--fetch-certs")
+	if s.Kind == start.Container {
+		expect = append(expect, "--manifest", filepath.Join(dir, "BUILD.JSON"))
+	} else {
+		expect = append(expect, "--expect", filepath.Join(dir, "image.expect.json"))
+	}
 	if s.ServerSHA256 != "" {
 		expect = append(expect, "--server-sha256", s.ServerSHA256)
 	}
@@ -498,16 +549,27 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
 		return ok, nil
 	}
-	if ok, err := step("The server", "--attest", serverURL(s), "--token", s.Token, "--insecure-tls", "--save", evidence); err != nil || !ok {
+	live := []string{"--attest", serverURL(s), "--token", s.Token, "--save", evidence}
+	if s.Kind == start.Container {
+		live = append(live, "--insecure-tls") // its key is in the evidence
+	}
+	if ok, err := step("The server", live...); err != nil || !ok {
 		return false, err
 	}
-	key, err := os.ReadFile(filepath.Join(evidence, "tls-key.hex"))
-	if err != nil {
-		return false, err
+	// AWS's document names its instance. Another one's proves nothing about ours
+	if s.Machine != "" && s.Kind == start.GPU && !strings.Contains(lines.String(), fmt.Sprintf("document from %q", s.Machine)) {
+		fmt.Printf("  FAIL the evidence is not from %s, the machine that was started\n", s.Machine)
+		return false, nil
 	}
-	pin, err := hex.DecodeString(strings.TrimSpace(string(key)))
-	if err != nil {
-		return false, err
+	var pin []byte
+	if s.Kind == start.Container {
+		key, err := os.ReadFile(filepath.Join(evidence, "tls-key.hex"))
+		if err != nil {
+			return false, err
+		}
+		if pin, err = hex.DecodeString(strings.TrimSpace(string(key))); err != nil {
+			return false, err
+		}
 	}
 
 	if ask == "" {
@@ -536,25 +598,44 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, errors.New("the server's answer has no text")
 	}
 	fmt.Printf("\n  Q: %s\n  A: %s\n\n", indented(ask), indented(a.Choices[0].Message.Content))
-	if ok, err := step("The answer", "--receipt", answer, "--evidence", evidence, "--request", request); err != nil || !ok {
+	// The container signs with a key that the evidence names. A no-OS image has none:
+	// the hardware is asked to sign for this receipt, and that evidence replaces the first
+	from := []string{"--evidence", evidence}
+	if s.Kind != start.Container {
+		from = live
+	}
+	if ok, err := step("The answer", append(from, "--receipt", answer, "--request", request)...); err != nil || !ok {
 		return false, err
 	}
 
 	conf := filepath.Join(dir, "curl.conf")
-	text := fmt.Sprintf("# for curl -K: the token, and the key of the attested server (check of %s)\ninsecure\npinnedpubkey = \"sha256//%s\"\nheader = \"Authorization: Bearer %s\"\nheader = \"Content-Type: application/json\"\n",
-		time.Now().Format("2006-01-02 15:04"), base64.StdEncoding.EncodeToString(pin), s.Token)
+	text := fmt.Sprintf("# for curl -K (check of %s)\nheader = \"Authorization: Bearer %s\"\nheader = \"Content-Type: application/json\"\n", time.Now().Format("2006-01-02 15:04"), s.Token)
+	if pin != nil {
+		text += fmt.Sprintf("# no CA signed the certificate; the key is the attested server's\ninsecure\npinnedpubkey = \"sha256//%s\"\n", base64.StdEncoding.EncodeToString(pin))
+	}
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		return false, err
 	}
+	proved, open := "A genuine AMD confidential VM runs this engine, this server and this model, and gave this answer.",
+		"whoever has root in the VM can fake it, and that is "+c.Admins(s)+"."
+	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat, but not change an answer that you check"
+	switch s.Kind {
+	case start.NoOS:
+		proved = "A genuine confidential VM runs this image, with nothing else in it, and this model, and gave this answer."
+		open = noTLS + "."
+	case start.GPU:
+		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
+		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."
+	}
 	fmt.Printf(`
-A genuine AMD confidential VM runs this engine, this server and this model, and gave this answer.
-What the proof leaves open: whoever has root in the VM can fake it, and that is %s.
+%s
+What the proof leaves open: %s
 
 Saved   %s
 Ask it  %s
 Check   tie verify %s
 Delete  tie stop %s   (%s)
-`, c.Root(s), kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
+`, proved, open, kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
 	return true, nil
 }
 

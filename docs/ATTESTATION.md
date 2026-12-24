@@ -1079,7 +1079,7 @@ tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm
     --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--receipt answer.json --request request.json]
 ```
 
-**One file instead of three.**  A build writes `IMAGE.img.expect.json` beside the image: the boot file's Authenticode SHA-384, `LLM.CFG` and
+**One file instead of three.**  A build writes `IMAGE.img.expect.json` beside the image: the boot file's Authenticode SHA-384 (and its SHA-256, which Azure's vTPM needs), `LLM.CFG` and
 `BUILD.JSON`.  `--expect IMAGE.img.expect.json` compares all three, just as `--efi`, `--config` and `--manifest` do, and can't be given together with them.
 Take the file from whoever built the image, not from the server you check.  `tie expect --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON`
 prints one for the files of an image.  There is none for an image with its token in `LLM.CFG`.

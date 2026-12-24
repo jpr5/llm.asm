@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/start"
 )
 
@@ -82,7 +83,7 @@ func fakeTool() {
 	type m = map[string]any
 	needFile := func(f string) {
 		b, err := os.ReadFile(f)
-		if err != nil || !strings.HasPrefix(string(b), "#cloud-config\n") {
+		if err != nil || !strings.HasPrefix(string(b), "#cloud-config\n") && !strings.HasPrefix(string(b), "TIE_TOKEN=") {
 			die("no user data: " + f)
 		}
 	}
@@ -132,7 +133,7 @@ func fakeTool() {
 	case is("vm boot-diagnostics get-boot-log"):
 		say("starting\r\ntie: the image was \x1b[31mnot found\r\n\x00\x00")
 	case is("vm create"):
-		needFile(opt("--custom-data"))
+		needFile(opt("--custom-data", "--user-data"))
 		put("vm", g, "")
 	case is("network public-ip list"):
 		say([]m{{"ipAddress": "192.0.2.7"}})
@@ -148,10 +149,10 @@ func fakeTool() {
 	case is("compute machine-types describe"):
 		say(m{})
 	case is("compute regions describe"):
-		say(m{"quotas": []m{{"metric": "N2D_CPUS", "limit": 16.0, "usage": 0.0}}})
+		say(m{"quotas": []m{{"metric": "N2D_CPUS", "limit": 16.0, "usage": 0.0}, {"metric": "C3_CPUS", "limit": 4.0, "usage": 0.0}}})
 	case is("compute project-info describe"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
-		say(m{"quotas": []m{{"metric": "CPUS_ALL_REGIONS", "limit": 32, "usage": 32 - len(b)*2}, {"metric": "SNAPSHOTS", "limit": 0, "usage": 0}}})
+		say(m{"quotas": []m{{"metric": "CPUS_ALL_REGIONS", "limit": 32, "usage": 32 - len(b)*4}, {"metric": "SNAPSHOTS", "limit": 0, "usage": 0}}})
 	case strings.HasPrefix(all, "compute "):
 		w := strings.Fields(all)
 		i := slices.IndexFunc(w, func(s string) bool {
@@ -165,7 +166,7 @@ func fakeTool() {
 		case "create":
 			put(kind, w[i+1], opt("--description", "--labels"))
 			if kind == "instances" {
-				needFile(strings.TrimPrefix(opt("--metadata-from-file"), "user-data="))
+				needFile(strings.TrimPrefix(opt("--metadata-from-file"), "user-data=")) // --metadata-from-file=user-data=FILE
 				put("disks", w[i+1], "")
 			}
 		case "delete":
@@ -202,6 +203,12 @@ func fakeTool() {
 
 	case is("sts get-caller-identity"): // aws
 		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
+	case is("ec2 describe-images"):
+		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
+		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm)}}})
+	case is("service-quotas get-service-quota"):
+		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
+		say(m{"Quota": m{"Value": len(b) * 8}})
 	case is("ec2 describe-vpcs"):
 		say(m{"Vpcs": []m{{"VpcId": "vpc-1"}}})
 	case is("ec2 create-security-group"):
@@ -286,8 +293,15 @@ func newWorld(t *testing.T, h http.Handler) *world {
 
 	ts := httptest.NewTLSServer(h)
 	t.Cleanup(ts.Close)
+	plain := httptest.NewServer(h)
+	t.Cleanup(plain.Close)
 	old, oldPoll, oldUp, oldLook := serverURL, pollEvery, upWithin, lookAfter
-	serverURL, pollEvery, upWithin, lookAfter = func(*start.Server) string { return ts.URL }, 10*time.Millisecond, time.Second, 50*time.Millisecond
+	serverURL, pollEvery, upWithin, lookAfter = func(s *start.Server) string {
+		if s != nil && s.Kind != start.Container {
+			return plain.URL
+		}
+		return ts.URL
+	}, 10*time.Millisecond, time.Second, 50*time.Millisecond
 	t.Cleanup(func() { serverURL, pollEvery, upWithin, lookAfter = old, oldPoll, oldUp, oldLook })
 	return w
 }
@@ -576,5 +590,81 @@ func TestStartSaysWhatToDo(t *testing.T) {
 	}
 	if ok, _, errs := w.run(cmdStart, "", "azure", "--model", "qwen3-4b"); ok || !strings.Contains(errs, "built from source") {
 		t.Errorf("a build without images: %v\n%s", ok, errs)
+	}
+}
+
+// The images without an operating system: what is created, what is said, and what is
+// refused. That their proof passes is checked with recorded evidence (internal/attest/verify)
+// and on the clouds.
+func TestStartNoOS(t *testing.T) {
+	read := func(n string) string {
+		b, err := os.ReadFile(testdata + "nitrotpm-bm-" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	e := verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), ImageDigest256: strings.Repeat("5a", 32), Config: read("LLM.CFG") + "engine=--exact\n", Manifest: read("BUILD.JSON")}
+	fast := e
+	fast.Config = read("LLM.CFG")
+	healthy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.Error(w, "no", http.StatusNotFound)
+		}
+	})
+	for _, c := range []struct {
+		what, cloud string
+		expect      verify.ImageExpect
+		args        []string
+		code        bool
+		want        []string // in what is said, and then in what is run
+		run         []string
+	}{
+		{"azure", "azure", e, []string{"--no-os", "--dry-run"}, true, []string{"port 8080", "NOT ENCRYPTED", "no operating system"},
+			[]string{"--specialized", "--enable-secure-boot false", "--user-data ", "--destination-port-ranges 8080"}},
+		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
+			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
+		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
+		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "$0.81"},
+			[]string{"--image-id ami-77", "--instance-type g6.xlarge", "HttpTokens=required"}},
+		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.xlarge"}},
+		{"four GPUs", "aws", fast, []string{"--gpu", "g6.12xlarge", "--dry-run"}, false, []string{"with one GPU"}, nil},
+		{"on azure", "azure", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"--gpu is for aws"}, nil},
+		{"both", "aws", fast, []string{"--gpu", "g6.xlarge", "--no-os"}, false, []string{"leave out --no-os"}, nil},
+		{"fast mode", "azure", fast, []string{"--no-os", "--dry-run"}, false, []string{"does not run in exact mode"}, nil},
+		{"no TIE server", "azure", e, []string{"--no-os", "--yes", "--account", "Test Sub"}, false, []string{"404", "Nothing of it is left"}, nil},
+		{"no TIE server", "google", e, []string{"--no-os", "--yes", "--account", "test-project"}, false, []string{"404", "Nothing of it is left"}, nil},
+		{"no TIE server", "aws", fast, []string{"--gpu", "g6.xlarge", "--yes", "--account", "111122223333"}, false, []string{"404", "Nothing of it is left"}, nil},
+	} {
+		w := newWorld(t, healthy)
+		w.write("tpm", "v2.0")
+		b, err := c.expect.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{c.cloud, "--image", "proj/img", "--expect", w.write("x.expect.json", string(b)), "--allow", "203.0.113.5"}, c.args...)
+		ok, out, errs := w.run(cmdStart, "", args...)
+		if ok != c.code || w.things() != "" {
+			t.Errorf("%s, %s: %v, left %q\n%s", c.cloud, c.what, ok, w.things(), errs)
+		}
+		wants(t, c.cloud+", "+c.what, errs, c.want...)
+		wants(t, c.cloud+", "+c.what, out, c.run...)
+	}
+	b, _ := fast.JSON()
+	args := func(w *world) []string {
+		return []string{"aws", "--gpu", "g6.xlarge", "--dry-run", "--allow", "203.0.113.5", "--image", "tie-x", "--expect", w.write("x.expect.json", string(b))}
+	}
+	w := newWorld(t, healthy) // an AMI from before
+	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "has no TPM, so it can't prove anything") {
+		t.Errorf("no TPM: %v\n%s", ok, errs)
+	}
+	w.write("tpm", "v2.0")
+	w.write("quota", "")
+	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "may have 0 vCPUs of G machines") {
+		t.Errorf("no quota: %v\n%s", ok, errs)
+	}
+	w = newWorld(t, healthy)
+	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {
+		t.Errorf("no expectation: %v\n%s", ok, errs)
 	}
 }

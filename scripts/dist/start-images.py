@@ -9,7 +9,13 @@ builds tie (docs/DISTRIBUTION.md):
 
   scripts/dist/start-images.py qwen3-4b=ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v1.2.3-attest
 
-It reads them from the registry, without a login, as the VM will. An image that was
+An image without an operating system goes in with --machine, which names it in its
+cloud, and the file that its build wrote beside it (scripts/gpu/image.sh):
+
+  --machine qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v1.2.3-amd64-nvidia-ad10x:035136508051=IMAGE.img.expect.json
+  --machine qwen3-4b:no-os:azure::/CommunityGalleries/G/Images/I/Versions/V=IMAGE.img.expect.json
+
+It reads the containers from the registry, without a login, as the VM will. An image that was
 not built with --attest is refused. The model's layer is not downloaded: its sha256
 is in the manifest, and the server measures the file when it starts.
 """
@@ -104,10 +110,33 @@ def image(model, ref):
     return out
 
 
+def machine(spec):
+    """MODEL:KIND:CLOUD:FAMILY:IMAGE[:OWNER]=FILE"""
+    names, eq, path = spec.partition("=")
+    f = names.split(":")
+    if not eq or len(f) not in (5, 6) or not f[0] or (f[1], f[2]) not in (("no-os", "azure"), ("no-os", "google"), ("gpu", "aws")) or not f[4]:
+        raise Refused("--machine %s: want MODEL:no-os|gpu:CLOUD:FAMILY:IMAGE[:OWNER]=FILE" % spec)
+    if f[1] == "gpu" and not (f[3] and len(f) == 6 and re.fullmatch(r"[0-9]{12}", f[5])):
+        raise Refused("--machine %s: an AMI needs its GPU family and its owner's account" % spec)
+    with open(path, encoding="utf-8") as h:
+        e = json.load(h)
+    if not all(isinstance(e.get(k), str) and e[k] for k in ("image_digest_sha384", "config", "manifest")):
+        raise Refused("%s is no IMAGE.img.expect.json" % path)
+    if f[1] == "no-os" and not e.get("image_digest_sha256"):
+        raise Refused("%s has no image_digest_sha256, which Azure needs" % path)
+    out = {"model": f[0], "kind": f[1], "cloud": f[2], "image": f[4], "expect": e}
+    if f[3]:
+        out["family"] = f[3]
+    if len(f) == 6:
+        out["owner"] = f[5]
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--out", default=OUT)
-    p.add_argument("images", nargs="+", metavar="MODEL=REF")
+    p.add_argument("--machine", action="append", default=[], metavar="MODEL:KIND:CLOUD:FAMILY:IMAGE[:OWNER]=FILE")
+    p.add_argument("images", nargs="*", metavar="MODEL=REF")
     a = p.parse_args()
     try:
         l = []
@@ -117,7 +146,12 @@ def main():
                 raise Refused("%r: want MODEL=REGISTRY/NAME:TAG" % i)
             l.append(image(model, ref))
             print("%s: %s" % (model, l[-1]["image"]))
-    except (Refused, urllib.error.URLError, KeyError, ValueError, tarfile.TarError) as e:
+        for m in a.machine:
+            l.append(machine(m))
+            print("%s, %s on %s: %s" % tuple(l[-1][k] for k in ("model", "kind", "cloud", "image")))
+        if not l:
+            raise Refused("no image given")
+    except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError) as e:
         sys.exit("start-images.py: %s" % e)
     with open(a.out + ".new", "w") as f:
         json.dump({"images": l}, f, indent=1)

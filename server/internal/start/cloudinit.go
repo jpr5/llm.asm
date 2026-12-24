@@ -36,7 +36,7 @@ var prepare = func(*cloudConfig) error { return nil }
 // GaveUp is on the console once the service has failed five times and is not tried again.
 const GaveUp = "tie-server-gave-up"
 
-// CloudInit is the user data for s.
+// CloudInit is the user data for a container.
 //
 // The chown names the files and not /run/tie: systemd gives a runtime directory whose
 // owner has changed back to root, with everything in it, before each command.
@@ -46,9 +46,9 @@ func CloudInit(s *Server) ([]byte, error) {
 		device, driver = "/dev/tpmrm0", "" // Azure's paravisor holds the vTPM, inside the hardware's protection
 	}
 	run := []string{"/usr/bin/docker", "run", "--rm", "--name", "tie", "--read-only", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", Port, Port),
+		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", s.Port(), s.Port()),
 		"-v", "/run/tie:/run/tie:ro", "--device", device,
-		"-e", "TIE_ATTEST=1", "-e", "TIE_EXACT=1", "-e", fmt.Sprintf("LISTEN=:%d", Port),
+		"-e", "TIE_ATTEST=1", "-e", "TIE_EXACT=1", "-e", fmt.Sprintf("LISTEN=:%d", s.Port()),
 		"-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token", s.Image}
 	unit := `[Unit]
 Description=TIE server

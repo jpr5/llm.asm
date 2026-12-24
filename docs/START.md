@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: Azure, the container with Qwen3-4B and Qwen3.5-4B, on December 23, 2026.  Google Cloud, AWS and the images without an operating system are written and tested with stand-ins for the clouds' tools, not yet on the clouds.
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -43,6 +43,25 @@ Whoever has root in the VM can fake it.  Nobody can log in, but whoever may chan
 
 On Azure the check fails in a region whose launch measurement TIE has not seen ([the list](ATTESTATION.md#azures-launch-measurements)).  So far that is any but `westus`.
 
+## Without an operating system
+
+```bash
+tie start azure --no-os --model qwen3-4b            # or google
+tie start aws --gpu g6.xlarge --model qwen3-4b      # with an NVIDIA GPU
+```
+
+These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can log in, because there is nothing to log in to.  Instead of a signature, each answer gets [evidence from the hardware](RECEIPTS.md#receipts-of-the-no-os-image).
+
+- **They have no TLS.**  Others between you and the machine can read the chat.  They can't change an answer that you check.
+- **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
+- `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
+
+| cloud | machine | about | default place |
+|---|---|---|---|
+| azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
+| google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
+| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
+
 ## Options
 
 | option | |
@@ -50,7 +69,7 @@ On Azure the check fails in a region whose launch measurement TIE has not seen (
 | `--dry-run` | `start` and `stop`: show the commands and change nothing in the cloud.  The commands go to standard output and nothing else does, so they can be pasted into sh, bash, zsh or, on Windows, PowerShell.  `start --dry-run` writes the machine's setup file, which they use, and remembers the server: after pasting, `tie verify NAME` and `tie stop NAME` work |
 | `--account NAME` | the Azure subscription, Google project or AWS account.  Without it, `start` takes the one your tool is set to, shows it and asks |
 | `--yes` | don't ask.  For `start` it needs `--account` |
-| `--region`, `--zone` | where.  `--zone` is Google's |
+| `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
 | `--name tie-NAME` | the name, instead of one made from the model's |
@@ -70,3 +89,5 @@ tie start azure --image REGISTRY/NAME@sha256:… --manifest BUILD.JSON [--server
 ```
 
 The machine has to be able to pull the image without a login.
+
+Without an operating system, `--image` is your cloud's name for the image (on Google Cloud `PROJECT/IMAGE`, on AWS the AMI's id), and `--expect IMAGE.img.expect.json` says what it has to be ([how to make that file](ATTESTATION.md#on-awss-gpu-instances)).

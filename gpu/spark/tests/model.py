@@ -262,9 +262,12 @@ class Model:
                 raise Wrong("a small buffer that is no notifier")
             attr = struct.unpack_from(U32, p, 24)[0]
             huge, l2 = attr >> 23 & 3 == 3, attr >> 8 & 3 == 2
+            own = attr >> 8 & 3 == 1        # in the GPU's L2, and the CPU's accesses don't look into it
+            if own and not (huge and self.coherent):
+                raise Wrong("memory of the GPU's own that is small, or on a chip that isn't coherent")
             page = 0x200000 if huge else 0x10000
             self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, kind and 13), _8=(U32, 0xC101),
-                                               _24=(U32, 0x3A000000 | 3 * huge << 23 | 2 * l2 << 8), _28=(U32, 5 if l2 else 9), _32=(U32, 6),
+                                               _24=(U32, 0x3A000000 | 3 * huge << 23 | (2 * l2 or own) << 8), _28=(U32, 5 if l2 or own else 9), _32=(U32, 6),
                                                _64=(U64, size), _72=(U64, page), _88=(U64, size - 1)))
             if size & page - 1 or not size:
                 raise Wrong("memory of %d bytes" % size)
@@ -272,6 +275,7 @@ class Model:
                 return 0x51                             # NV_ERR_NO_MEMORY
             if l2 and not self.coherent:
                 raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
+            l2 = "own" if own else l2
             self.how[huge, l2] = self.how.get((huge, l2), 0) + size
             o = {"size": size, "at": self.mem.take(size)}
         elif cls == 0xC56F:

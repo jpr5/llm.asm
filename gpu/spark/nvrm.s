@@ -343,6 +343,9 @@ mem_at:
 1:      tbz     w23, #1, 1f
         orr     w9, w9, #(2 << 8)               // in the GPU's L2, which the CPU's accesses look into
         mov     w10, #5
+        tbz     w23, #5, 1f
+        tbz     w23, #0, 1f
+        eor     w9, w9, #(3 << 8)               // or don't (HOW_OWN)
 1:      stp     w9, w10, [sp, #24]
         mov     w9, #6
         str     w9, [sp, #32]

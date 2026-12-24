@@ -82,7 +82,12 @@ def main():
     new = [any(names[l["at"]] == "k_fused_qk_rope_gqa_f16" for l in m.list) for m in machines]
     t.check("--fast: exact mode and fast mode in turn, which may write other tokens", rc == 0 and not left and new == [False, True] * 3 and
             "1 of 4 answers differ" in out and out.count("its answers are exact mode's") == 2 and out.count("next to nothing: 1.00 us") == 2 and
-            "k_gemm_q4_k_hmma_64x128" in out, (new, out))
+            "k_gemm_q4_k_hmma_64x128" in out and "  19456 x 2560 " in out, (new, out))
+    machines = [gpu() for _ in range(6)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--own"], 0)
+    print(out)
+    big = [{k[1] for k, n in m.how.items() if k[0] and n > 1 << 26} for m in machines]
+    t.check("--own: the large buffers the GPU's own, or none of them", rc == 0 and not left and big[:4] == [{True}, {"own"}, {True}, {"own"}], (big, out))
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
     t.check("a wrong token ends it", rc == 1 and "OTHER TOKENS than" in out and len(left) == 1, out)
     rc, out, log, left = t.job(program, [gpu(), gpu(runs=4000), gpu()], pace, [file], 0)

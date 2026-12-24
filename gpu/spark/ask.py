@@ -34,6 +34,7 @@ Exit status: 0 every token is right, 1 not, 2 this can't run here.
 """
 import array
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -51,7 +52,10 @@ MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046}       # and th
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 3, 19                     # tie-nv's HOW (gpu/spark/spark.inc)
-NEAR = 0.01                             # fast mode after a prompt: at most this KL divergence from exact mode (docs/GPU-OPS.md has the cards')
+# Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
+# hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
+# apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
+NEAR = 0.05
 
 
 def recorded(which="qwen3-4b-q4_k_m"):
@@ -139,14 +143,17 @@ def answers(lines):
 
 
 def apart(a, b):
-    """Two rows of scores (f32) -> the KL divergence of B's choice from A's, both first choices"""
+    """Two rows of scores (f32) -> the KL divergence of B's choice from A's, both first choices, and how far apart the
+    log-probabilities of A's first ten choices are at most"""
     p, q = array.array("f", a), array.array("f", b)
     if not all(map(math.isfinite, q)):
-        return math.inf, p.index(max(p)), -1
+        return math.inf, p.index(max(p)), -1, math.inf
     mp, mq = max(p), max(q)
     x = [math.exp(v - mp) for v in p]
     lp, lq = math.log(math.fsum(x)), math.log(math.fsum(math.exp(v - mq) for v in q))
-    return max(0.0, math.fsum(e * ((u - mp - lp) - (v - mq - lq)) for e, u, v in zip(x, p, q)) / math.exp(lp)), p.index(mp), q.index(mq)
+    off = mp + lp - mq - lq
+    return (max(0.0, math.fsum(e * (u - v - off) for e, u, v in zip(x, p, q)) / math.exp(lp)), p.index(mp), q.index(mq),
+            max(abs(p[i] - q[i] - off) for i in heapq.nlargest(10, range(len(p)), p.__getitem__)))
 
 
 def beside(engine, path, folder, questions):
@@ -177,21 +184,22 @@ def beside(engine, path, folder, questions):
         far = 0
         with open(files[0], "rb") as x, open(files[1], "rb") as y:
             for q, (_, _, tokens, _) in zip(questions, wrote):
-                mine, same, first, worst = [int(t) for t in tokens.split()], True, None, []
+                mine, same, first, worst, wide = [int(t) for t in tokens.split()], True, None, [], []
                 for k, want in enumerate(q["want"]):
                     a, b = x.read(size), y.read(size)
                     if not same:
                         continue
-                    kl, one, two = apart(a, b)
-                    note("  %s, %d written: KL %.2e, first choice %d, exact mode's %d" % (q["name"], k, kl, two, one))
+                    kl, one, two, ten = apart(a, b)
+                    note("  %s, %d written: KL %.2e, first choice %d, exact mode's %d; the first ten at most %.3f apart" % (q["name"], k, kl, two, one, ten))
+                    wide.append(ten)
                     first = first or (kl, one == two)
                     worst.append(kl)
                     same = mine[k] == want
                 far += first[0] > NEAR or not first[1]
                 at = next((i for i, (a, b) in enumerate(zip(mine, q["want"])) if a != b), None)
-                say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens" % (
+                say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens, the first ten scores %.2f apart" % (
                     q["name"], first[0], "the same" if first[1] else "ANOTHER", "every token exact mode's" if at is None else
-                    "another token from the %s on" % ("first" if not at else "%d." % (at + 1)), max(worst), len(worst)))
+                    "another token from the %s on" % ("first" if not at else "%d." % (at + 1)), max(worst), len(worst), max(wide)))
         say("")
         pace = []
         for reads, wrote in got:

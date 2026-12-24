@@ -17,14 +17,15 @@ no setting changed, a summary without private data, the log in
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers.  With `--fast`: how far fast mode's scores are from exact mode's |
-| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode; with `--own`: both with their large buffers in the GPU's L2 cache without the CPU's accesses looking into it |
 | 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
 
 When step 6 ran on December 24, it had only TIE's exact mode to set beside llama.cpp
 and vLLM.  Those two may round as they like and exact mode may not, so that was no fair
 comparison.  A fair one sets TIE's fast mode beside them, and exact mode beside TIE's
-own fast mode, which says what exactness costs.  Step 6 does it so now.  No Spark has
-run fast mode yet, so there are no such numbers.
+own fast mode, which says what exactness costs.  Step 6 does it so now.  Fast mode has
+run on a Spark once, that day: four answers with exact mode's tokens, and scores that
+were at most 0.025 from exact mode's (KL divergence).  Its comparison with the others hasn't run yet.
 
 | File | |
 |---|---|

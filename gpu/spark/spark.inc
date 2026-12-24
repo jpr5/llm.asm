@@ -57,6 +57,8 @@
         .equ    HOW_NEW, 8                      // (gpu/arm64: the kernels under test, new120_rows.inc)
         .equ    HOW_FAST, 3                     // both: the engine's way
         .equ    HOW_ROUND, 16                   // (gpu/arm64: fast mode, which may round as it likes, in place of exact mode)
+        .equ    HOW_OWN, 32                     // with both: buffers of 2 MiB and more are in the GPU's L2 cache, but the CPU's
+                                                // accesses don't look into it: only for what the CPU leaves alone once the GPU runs
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

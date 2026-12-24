@@ -1121,6 +1121,6 @@ global %1
 %else
     HOLD g_chat_pos
     HOLD g_gm_on, g_gm_lt, g_gm_hdg, g_gm_kvg, g_gm_win, g_gm_softcap, g_gm_thetag, g_gm_ropeff, g_gm_emb
-    HOLD g_gm_embq4, g_gm_ready, g_gm_s, g_gm_kva, g_gm_ne, g_gm_nk, g_gm_nf, g_gm_ple, g_gm_plemb
+    HOLD g_mu_on, g_gm_lmq4, g_gm_embq4, g_gm_ready, g_gm_s, g_gm_kva, g_gm_ne, g_gm_nk, g_gm_nf, g_gm_ple, g_gm_plemb
     HOLD g_gm_plprj, g_gm_plnrm, g_go_lt, g_go_win, g_go_yarn, g_go_lm, g_go_ready, g_go_e, g_go_k
 %endif

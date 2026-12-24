@@ -503,6 +503,7 @@
 .equ GMF_MOE,               8           //   experts beside the dense feed-forward (26B-A4B:
                                         //   LT_MOE_ROUTER, LT_MOE_GU (E x 2F: an expert's F gate
                                         //   rows, then its F up rows), LT_MOE_DOWN, their types)
+.equ GMF_GATE,              16          //   attn_gate rows after v's (Muse Glimmer: g_mu_on)
 .equ LT_GM_HID,             304         // the layer's feed-forward width
 .equ LT_GM_KVL,             312         // the layer whose KV cache it reads (itself, or S - 2 / S - 1)
 .equ LT_GM_P2,              320         // 26B-A4B: pre_ffw_norm_2 [dim] (the experts' input norm)

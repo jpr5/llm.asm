@@ -2464,7 +2464,10 @@ run_tokens:
 
     mov     dword [rsp], 0              ; last_tok_unfed = 0
 %if ARCH_GG
-    mov     qword [rel go_state], 0     ; gpt-oss: a reply starts outside any message
+    xor     eax, eax                    ; gpt-oss: a reply starts outside any message,
+    mov     [rel go_state], rax         ; Muse Glimmer in a message's header
+    mov     [rel go_hdr], rax
+    mov     [rel go_shown], rax
 %endif
     xor     r15d, r15d                  ; n_gen = 0
     mov     rbx, [rel opt_max_tok]
@@ -3293,9 +3296,16 @@ spec_batch_ok:
 ; first token names the channel), 2 writing a message, 3 a message not
 ; written; go_fin: the channel is final (2: its name not seen yet). Ids from
 ; g_tpl_seq (arch.asm template 13). aarch64/main.s go_emit.
+; A Muse Glimmer reply (template 19) is messages too: " to=" NAME <|message|>
+; TEXT <|eom|> <|start|> assistant ...; the text of all but those to "self" is
+; written, a blank line between two of them, and with --think those to "self",
+; framed the same way (server/archtmpl.go museFilter). go_state: 0 in a header,
+; go_hdr: how much of "to=self" it ends with, go_shown: a message was written.
 ; ----------------------------------------------------------------------------
 %define GO_SEQ (TPL_ITEMS * 16)         ; bytes of a g_tpl_seq sequence
 go_emit:
+    cmp     qword [rel g_tok_tpl], 19
+    je      .muse
     cmp     qword [rel g_tok_tpl], 13
     jne     tok_write_stdout
     cmp     dword [rel opt_raw], 0
@@ -3374,6 +3384,81 @@ go_emit:
 .ret:
     pop     rbx
     ret
+.muse:
+    cmp     dword [rel opt_raw], 0
+    jne     tok_write_stdout
+    push    rbx
+    mov     rbx, rdi
+    lea     rcx, [rel g_tpl_seq]
+    cmp     rbx, [rcx + 1 * GO_SEQ + 40] ; <|message|>
+    je      .mu_msg
+    cmp     rbx, [rcx + 1 * GO_SEQ + 8] ; <|start|>
+    je      .mu_end
+    cmp     rbx, [rcx + 4 * GO_SEQ + 8] ; <|eom|>
+    je      .mu_end
+    mov     rax, [rel go_state]
+    test    rax, rax
+    jz      .mu_hdr
+    cmp     rax, 2
+    jne     .ret
+    mov     rdi, rbx
+    call    tok_write_stdout
+    jmp     .ret
+.mu_hdr:                                ; the header's text: "to=self" at its end?
+    lea     rax, [rel g_ctx]
+    mov     rcx, [rax + CTX_TOK_OFFS_PTR]
+    mov     edx, [rcx + rbx*4]
+    mov     r8d, [rcx + rbx*4 + 4]
+    mov     rax, [rax + CTX_TOK_BYTES_PTR]
+    lea     r9, [rel go_to_self]
+    mov     r10, [rel go_hdr]
+.mu_h:
+    cmp     edx, r8d
+    jae     .mu_hd
+    mov     cl, [rax + rdx]
+    inc     edx
+    cmp     cl, [r9 + r10]              ; (its byte 7 is 0)
+    jne     .mu_h0
+    inc     r10d
+    cmp     r10d, 7
+    jbe     .mu_h
+.mu_h0:
+    xor     r10d, r10d
+    cmp     cl, 't'
+    sete    r10b
+    jmp     .mu_h
+.mu_hd:
+    mov     [rel go_hdr], r10
+    jmp     .ret
+.mu_msg:
+    cmp     qword [rel go_state], 0
+    jne     .ret
+    mov     qword [rel go_state], 2
+    cmp     qword [rel go_hdr], 7
+    je      .mu_self
+    mov     qword [rel go_fin], 1
+    cmp     qword [rel go_shown], 0
+    mov     qword [rel go_shown], 1
+    je      .ret
+    mov     edi, 1
+    lea     rsi, [rel go_think_close + 9] ; a blank line
+    mov     edx, 2
+    call    sys_write_all
+    jmp     .ret
+.mu_self:
+    mov     qword [rel go_fin], 0
+    mov     qword [rel go_state], 3
+    cmp     dword [rel opt_think], 0
+    je      .ret
+    mov     qword [rel go_state], 2
+    mov     edi, 1
+    lea     rsi, [rel go_think_open]
+    mov     edx, 8
+    call    sys_write_all
+    jmp     .ret
+.mu_end:
+    mov     qword [rel go_hdr], 0
+    jmp     .end
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -6248,6 +6333,7 @@ cmd_nothink:    db "/nothink", 0
 def_prompt:     db "Hello!", 0
 %if ARCH_GG
 env_date:       db "TIE_DATE=", 0
+go_to_self: db "to=self", 0
 go_think_open:  db "<think>", 10
 go_think_close: db 10, "</think>", 10, 10
 %endif
@@ -6348,6 +6434,8 @@ opt_think:        resd 1
 alignb 8
 go_state:         resq 1                ; go_emit
 go_fin:           resq 1
+go_hdr:           resq 1
+go_shown:         resq 1
 %endif
 opt_raw:          resd 1
 opt_chat:         resd 1

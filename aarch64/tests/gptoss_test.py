@@ -70,6 +70,7 @@ TEMPLATE = open(os.path.join(HERE, "gptoss_chat_template.jinja"), "rb").read()
 SPECIALS = [b"<|startoftext|>", b"<|endoftext|>", b"<|reserved_200000|>", b"<|reserved_200001|>", b"<|return|>",
             b"<|constrain|>", b"<|reserved_200004|>", b"<|channel|>", b"<|start|>", b"<|end|>", b"<|message|>",
             b"<|reserved_200009|>", b"<|reserved_200010|>", b"<|reserved_200011|>", b"<|call|>"]
+HARMONY = (b"system", b"user", b"assistant", b"analysis", b"final", b"commentary", b" the", b" model")
 SPECIAL_AT = 1000
 VOCAB = 1100
 DATE = "2026-12-08"
@@ -82,9 +83,9 @@ TOK_TEXTS = [
 
 
 # ---------------------------------------------------------------- files
-def vocabulary(rng):
+def vocabulary(rng, specials=SPECIALS, words=HARMONY):
     """tokens, types, merges: the 256 bytes at their values, merges of common characters and of the
-    harmony words from 256 on, gpt-oss's special tokens (CONTROL) from 1000 on, UNUSED entries after."""
+    words from 256 on, the special tokens (CONTROL; gpt-oss's) from 1000 on, UNUSED entries after."""
     enc = b2u()
     tokens = [b"[PAD%d]" % i for i in range(VOCAB)]
     types = [5] * VOCAB
@@ -94,7 +95,7 @@ def vocabulary(rng):
         tokens[i], types[i], raw[i] = (b"".join(enc[c] for c in text) if t == 1 else text), t, text
     for b in range(256):
         put(b, bytes([b]))
-    for i, sp in enumerate(SPECIALS):
+    for i, sp in enumerate(specials):
         put(SPECIAL_AT + i, sp, 3)
     merges, seen, ids, nxt = [], {tokens[i] for i in raw}, {raw[i]: i for i in raw}, 256
 
@@ -110,7 +111,7 @@ def vocabulary(rng):
                 seen.add(tokens[nxt])
                 nxt += 1
             cur = nw
-    for w in (b"system", b"user", b"assistant", b"analysis", b"final", b"commentary", b" the", b" model"):
+    for w in words:
         word(w)
     pool = list(b" etaoinshrdlucmfwypvbgkTWAHI,.?\n")
     while nxt < 900:

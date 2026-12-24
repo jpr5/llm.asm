@@ -233,6 +233,8 @@ MR_KEY Q4X_13,       "qwen35moe.ple.head_offsets", 2
 MR_KEY Q4X_14,       "qwen35moe.ple.head_vocab_sizes", 2
 MR_KEY Q4X_15,       "qwen35moe.attention.compress_ratios", 2
 MR_KEY Q4X_16,       "qwen35moe.attention.recurrent_layers", 2
+MR_NOTE muse-glimmer: its other keys are those of gemma4 under its own prefix
+MR_KEY MUX,          "gemma4.logit_scale", 1
 
 MR_NOTE ---- families ----
 MR_NOTE Sets of required keys, a bit per key number up to 63: 0 to 14 are general.architecture, the nine of the
@@ -264,6 +266,8 @@ MR_FAMILY QWEN2,     4, "qwen2",          PLAIN, NEED_LLAMA, 3
 MR_FAMILY GRANITE,   5, "granite",        PLAIN, NEED_GRANITE, 3
 MR_FAMILY PHI3,      6, "phi3",           PLAIN, NEED_LLAMA, 3
 MR_FAMILY GEMMA4,    7, "gemma4",         PLAIN, NEED_LLAMA, 1
+MR_NOTE read as gemma4 files: a gate on the attention output, SiLU, no RoPE in the global layers, an LM head
+MR_FAMILY MUSE,      7, "muse-glimmer",   MUSE,  NEED_LLAMA, 1
 MR_FAMILY GPTOSS,    8, "gpt-oss",        PLAIN, NEED_LLAMA, 1
 MR_FAMILY GRANITEH,  9, "granitehybrid",  PLAIN, NEED_GRANITEH, 1
 MR_NOTE read as granitehybrid files: one block a layer, nemotron_h_moe with experts in the FFN blocks
@@ -348,6 +352,8 @@ MR_PROG gm_norm2
 MR_VEC FFN_NORM, DIM, 1
 MR_VEC POST_NORM, DIM, 9
 MR_VEC POST_FFW, DIM, 10
+MR_NOTE gemma4 only
+MR_PROG gm_oscale
 MR_VEC OSCALE, ONE, 11
 MR_NOTE a file with experts (26B-A4B)
 MR_PROG gm_xnorm
@@ -362,6 +368,9 @@ MR_VEC PNORM, DIM, LT_PN_SLOT
 MR_NOTE one of three: attn_v is there, it is not (v is the k projection), the layer reads the KV cache of another
 MR_PROG gm_qkv
 MR_ROWS QKV, DIM, Q4, Q, QDIM, K, KVDIM, V, KVDIM
+MR_NOTE muse-glimmer: the rows of the attention gate after v
+MR_PROG gm_qkvg
+MR_ROWS QKV, DIM, Q4, Q, QDIM, K, KVDIM, V, KVDIM, AGATE, QDIM
 MR_PROG gm_qk
 MR_ROWS QKV, DIM, Q4, Q, QDIM, K, KVDIM
 MR_PROG gm_q

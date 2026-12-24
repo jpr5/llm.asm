@@ -1365,7 +1365,9 @@ run_tokens:
         STQ     x0, tm_decode_start
 
         mov     x25, #0                         // last_tok_unfed = 0
-        STQ     xzr, go_state                   // gpt-oss: a reply starts outside any message
+        STQ     xzr, go_state                   // gpt-oss: a reply starts outside any message,
+        STQ     xzr, go_hdr                     // Muse Glimmer in a message's header
+        STQ     xzr, go_shown
         mov     x23, #0                         // n_gen = 0
         LDQ     x19, opt_max_tok
 .Ldec_lp:
@@ -2521,11 +2523,18 @@ read_stdin_line:
 // go_state: 0 outside a message, 1 after <|channel|> (its first token names
 // the channel), 2 writing a message, 3 a message not written; go_fin: the
 // channel is final. Ids from g_tpl_seq (arch.s template 13).
+// A Muse Glimmer reply (template 19) is messages too: " to=" NAME <|message|> TEXT
+// <|eom|> <|start|> assistant ...; the text of all but those to "self" is written, a
+// blank line between two of them, and with --think those to "self", framed the
+// same way (x86's go_emit). go_state: 0 in a header, go_hdr: how much of "to=self"
+// it ends with, go_shown: a message was written.
 // ----------------------------------------------------------------------------
         .equ    GO_SEQ, TPL_ITEMS * 16          // bytes of a g_tpl_seq sequence
         .type go_emit, %function
 go_emit:
         LDQ     x9, g_tok_tpl
+        cmp     x9, #19
+        b.eq    .Lge_muse
         cmp     x9, #13
         b.ne    tok_write_stdout
         LDQ     w9, opt_raw
@@ -2622,6 +2631,91 @@ go_emit:
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
+.Lge_muse:
+        LDQ     w9, opt_raw
+        cbnz    w9, tok_write_stdout
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        ADDR    x20, g_tpl_seq
+        ldr     x9, [x20, #(1 * GO_SEQ + 40)]   // <|message|>
+        cmp     x19, x9
+        b.eq    .Lge_mu_msg
+        ldr     x9, [x20, #(1 * GO_SEQ + 8)]    // <|start|>
+        cmp     x19, x9
+        b.eq    .Lge_mu_end
+        ldr     x9, [x20, #(4 * GO_SEQ + 8)]    // <|eom|>
+        cmp     x19, x9
+        b.eq    .Lge_mu_end
+        LDQ     x9, go_state
+        cbz     x9, .Lge_mu_hdr
+        cmp     x9, #2
+        b.ne    .Lge_ret
+        mov     x0, x19
+        bl      tok_write_stdout
+        b       .Lge_ret
+.Lge_mu_hdr:                                    // the header's text: "to=self" at its end?
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_TOK_OFFS_PTR]
+        add     x10, x10, x19, lsl #2
+        ldp     w11, w12, [x10]
+        ldr     x10, [x9, #CTX_TOK_BYTES_PTR]
+        LDQ     x13, go_hdr
+        ADDR    x14, go_to_self
+1:
+        cmp     x11, x12
+        b.hs    3f
+        ldrb    w15, [x10, x11]
+        add     x11, x11, #1
+        ldrb    w16, [x14, x13]                 // (its byte 7 is 0)
+        cmp     w15, w16
+        b.ne    2f
+        add     x13, x13, #1
+        cmp     x13, #7
+        b.ls    1b
+2:
+        cmp     w15, #'t'
+        cset    x13, eq
+        b       1b
+3:
+        STQ     x13, go_hdr
+        b       .Lge_ret
+.Lge_mu_msg:
+        LDQ     x9, go_state
+        cbnz    x9, .Lge_ret
+        mov     x12, #2
+        STQ     x12, go_state
+        LDQ     x9, go_hdr
+        cmp     x9, #7
+        b.eq    4f
+        mov     x12, #1
+        STQ     x12, go_fin
+        LDQ     x9, go_shown
+        STQ     x12, go_shown
+        cbz     x9, .Lge_ret
+        mov     x0, #1                          // a blank line
+        ADDR    x1, go_think_close
+        add     x1, x1, #9
+        mov     x2, #2
+        bl      sys_write_all
+        b       .Lge_ret
+4:
+        STQ     xzr, go_fin
+        LDQ     w9, opt_think
+        cbnz    w9, 5f
+        mov     x12, #3
+        STQ     x12, go_state
+        b       .Lge_ret
+5:
+        mov     x0, #1
+        ADDR    x1, go_think_open
+        mov     x2, #8
+        bl      sys_write_all
+        b       .Lge_ret
+.Lge_mu_end:
+        STQ     xzr, go_hdr
+        b       .Lge_end
         .size go_emit, . - go_emit
 
 // ----------------------------------------------------------------------------
@@ -6329,6 +6423,7 @@ cmd_nothink:    .asciz "/nothink"
 
 def_prompt:     .asciz "Hello!"
 env_date:       .asciz "TIE_DATE="
+go_to_self:       .asciz "to=self"
 go_think_open:  .ascii "<think>\n"
 go_think_close: .ascii "\n</think>\n\n"
 msg_nl:         .byte  10
@@ -6455,6 +6550,8 @@ opt_topp:         .skip 4
         .balign 8
 go_state:         .skip 8                       // go_emit
 go_fin:           .skip 8
+go_hdr:           .skip 8
+go_shown:         .skip 8
 opt_think:        .skip 4
 opt_raw:          .skip 4
 opt_chat:         .skip 4

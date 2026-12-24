@@ -186,6 +186,8 @@ pack_layouts:
     dq cv_q5k
     dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
     dq cv_q8
+    dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
+    dq cv_q50
 %ifndef SASS_SM120
     dd WT_MXFP4, 32, 17, 17, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc)
     dq cv_mxfp4
@@ -1535,6 +1537,7 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "dense_args.inc"
+%include "q5_conv.inc"
 %ifndef SASS_SM120
 %include "heads_args.inc"
 %include "moe_lists_args.inc"

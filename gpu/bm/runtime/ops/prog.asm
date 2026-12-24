@@ -660,6 +660,7 @@ gguf_index:
     mov dword [r14+TR_LAY],0
     mov qword [r14+TR_VA2],0
     mov dword [r14+TR_ONLY2],0
+    mov dword [r14+TR_FTYPE],0
     mov dword [r14+TR_PERM],0           ; the file's row order (plan_perm)
     ; file row stride
     mov edi,[r14+TR_TYPE]
@@ -1934,6 +1935,13 @@ place:
     test rax,rax
     jz .bad
     mov r8,rax
+    mov eax,[r8+PL_AS]                  ; rows of another type from here on
+    test eax,eax
+    jz .own
+    mov ecx,[rbx+TR_TYPE]
+    mov [rbx+TR_FTYPE],ecx
+    mov [rbx+TR_TYPE],eax
+.own:
     mov rax,[rbx+TR_NE0]
     xor edx,edx
     mov ecx,[r8+PL_BLK_ELEMS]
@@ -2507,7 +2515,11 @@ up_one:
     push r13
     push r14
     push r15
+    mov edi,[rbx+TR_FTYPE]
+    test edi,edi
+    jnz .ft
     mov edi,[rbx+TR_TYPE]
+.ft:
     call layout_of
     mov r15,rax
     mov r12,[rbx+TR_OFF]
@@ -4949,7 +4961,7 @@ k_think_end:    db "</think>", 0
 gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
-type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
+type_blocks:    dd 0, 1, 4,  1, 1, 2,  6, 32, 22,  8, 32, 34,  12, 256, 144,  13, 256, 176
                 dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data

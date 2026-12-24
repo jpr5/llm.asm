@@ -38,7 +38,7 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
-global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
+global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_fast_row
 
 section .text
 
@@ -822,6 +822,19 @@ select:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ops_fast_row(rdi = OPA) -> rax: fast mode's row for the call, or 0 (why exact mode
+; has none: ops_err stays)
+ops_fast_row:
+    push qword [rel ops_mode]
+    mov dword [rel ops_mode],PM_FAST
+    xor esi,esi
+    xor edx,edx
+    xor ecx,ecx
+    call select
+    pop rcx
+    mov [rel ops_mode],ecx
     ret
 
 ; feat_ok(rdi = OPA or 0, rbx = row) -> ZF: the row can do what the call asks

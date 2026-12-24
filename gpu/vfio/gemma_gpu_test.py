@@ -6,10 +6,11 @@ linked against the tracing NVRM (scripts/gpu/trace/link.sh gpu86), as on an A10G
 front_test.py's to check. Here:
 
   launches  a prompt's launches are tieops' (scripts/gpu/trace/link.sh ops, build/tieops86), one by one, with their
-            arguments, in fast and in exact mode: what tests/exact/gpu checks of tieops holds for the server's engine
+            arguments, in fast mode: what tests/exact/gpu checks of tieops holds for the server's engine
   refused   what the program does not serve does not start, in either mode: exit 78 with the reason on the last
-            line, and (--server) the Go server stops with it. Per-layer embeddings and shared KV layers (E2B, E4B),
-            experts (26B-A4B); and any Gemma 4 on a V100 or a Blackwell card (build/tie-gpu70, build/tie-gpu120),
+            line, and (--server) the Go server stops with it. Exact mode, until a card has run its rows; per-layer
+            embeddings and shared KV layers (E2B, E4B), experts (26B-A4B); and any Gemma 4 on a V100 or a Blackwell
+            card (build/tie-gpu70, build/tie-gpu120),
             whose packs have none of its kernels
 
 make test-gpu-gemma builds what it needs. Small files with random weights (tests/exact/gpu/gen_fam_gguf.py,
@@ -51,7 +52,7 @@ def main():
                            check=True, stdout=subprocess.DEVNULL)
         for name in files:
             path = os.path.join(td, name)
-            for mode in ("--fast", "--exact"):
+            for mode in ("--fast",):
                 for n in (1, 3, 9, 70):
                     d = os.path.join(td, "%s%s%d" % (name, mode, n))
                     os.mkdir(d)
@@ -78,12 +79,15 @@ def main():
         exact = "exact mode was asked for"
         cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
                                                                  hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", no, exact),
+                 ("the 12B's heads", os.path.join(td, files[0]), "tie-gpu86", None, exact),
                  ("experts", save("moe.gguf", hidden=160, moe=(8, 2, 96)), "tie-gpu86", no, exact),
                  ("the 12B's heads on a V100", os.path.join(td, files[0]), "tie-gpu70", "no kernel for one of its operations", exact),
                  ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", "none for its attention heads", exact)]
         for name, path, prog, fast, exact in cases:
             prog = os.path.join(B, prog)
             for mode, why in (("--fast", fast), ("--exact", exact)):
+                if why is None:
+                    continue
                 what = "%s, %s mode" % (name, mode[2:])
                 r = subprocess.run([prog, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, errors="replace", timeout=120)

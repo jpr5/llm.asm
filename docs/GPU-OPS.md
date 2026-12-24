@@ -2613,6 +2613,9 @@ dense family's: every width of these two models is a multiple of 256.
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 
+The exact rows are `XROW`s: no card has run them, so `TIE_EXACT=1` and `--exact`
+do not start with these models, and `TIE_EXACT=t` takes them for a test.
+
 Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
 KV layers) and 26B-A4B (experts).  The V100's pack and the Blackwell build have
 none of these kernels, so Gemma 4 does not start there either.

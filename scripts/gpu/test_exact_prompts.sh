@@ -33,7 +33,8 @@
 # 31B's): one token, generated tokens, a tail, nine tokens, past the window,
 # and 18 in chunks of 8, where the sliding layers' caches (16 rows then) wrap.
 # A generated token reads Q6_K rows there: the contract's own model gives its
-# logits (tests/exact/gpu/ref_steps.py). GEMMA: one of the two files alone.
+# logits (tests/exact/gpu/ref_steps.py). All of these rows
+# are under test until a card has run them (TIE_EXACT=t). GEMMA: g16 or g8 alone.
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
@@ -97,7 +98,7 @@ if [ "${1:-}" = h64 ]; then
 	[ $rc = 0 ]
 elif [ "${1:-}" = gemma ]; then
 	rc=0
-	export STEPS_REF=1
+	export STEPS_REF=1 TIE_EXACT=${TIE_EXACT:-t}    # (rows under test)
 	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" "$out/ids18:8+1" || rc=1; done
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then

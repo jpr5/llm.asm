@@ -141,7 +141,7 @@ default rel
 extern ops_watch
 extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
-extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
+extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_fast_row
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
@@ -338,9 +338,19 @@ no_row_why:
 .width:
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN3
     jne .mode
-    lea rax,[rel s_no_heads]
     cmp dword [rel g_opa+ATA_HDIM],128
-    jne .r
+    je .mode
+    test dword [rel ops_mode],PM_EXACT
+    jz .heads
+    push qword [rel ops_why]            ; fast mode has them: it is the mode
+    lea rdi,[rel g_opa]
+    call ops_fast_row
+    pop qword [rel ops_why]
+    test rax,rax
+    jnz .mode
+.heads:
+    lea rax,[rel s_no_heads]
+    ret
 .mode:
     mov rax,[rel ops_why]               ; the pack's own reason
     test rax,rax

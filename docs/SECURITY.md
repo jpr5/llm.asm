@@ -227,6 +227,11 @@ machine and file, in jinja2's sandbox, never in an image
   for receipts, neither of which protects traffic. Between that load balancer and the instance the token
   and every prompt and completion cross the network in clear text; anyone
   who can read that traffic has the token.
+- **The image with HTTPS of its own**, which is being built and is in no release
+  ([x86/baremetal/tls](../x86/baremetal/tls/README.md)): its private key and the keys of
+  open connections are in the same memory as the engine, so a bug that reads anywhere
+  can read them. They are made at each start, are written nowhere, and a connection's
+  are cleared when it ends.
 - **Little isolation in the image.** One address space and one privilege
   level: no address-space randomisation, no separation between the network
   code and the engine, and the page tables are writable memory, so a bug

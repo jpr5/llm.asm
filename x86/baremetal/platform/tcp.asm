@@ -46,7 +46,7 @@ extern g_net_tx, g_net_ip, g_nic_mtu, g_net_stat, g_power_at, power_late, g_cfg
 extern k_strlen, k_streq, kputs, kputu, g_md_tcp_cap, g_md_tcp_off
 
 %ifdef BM_TLS
-extern tls_tx, tls_bye
+extern tls_tx, tls_bye, tls_forget
 global tcp_reset
 %endif
 
@@ -1276,6 +1276,11 @@ tcp_reset:
 ; tcp_abort(rdi = tcb): reset the connection; the application is done with it
 tcp_abort:
     or      dword [rdi + T_FLAGS], TF_APP_DONE
+%ifdef BM_TLS
+    push    rdi
+    call    tls_forget
+    pop     rdi
+%endif
     jmp     tcp_reset
 
 ; tcp_close(rdi = tcb): send what is queued, then FIN; the application is done

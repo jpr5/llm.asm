@@ -382,6 +382,11 @@ func TestAzureImageOpenEvidence(t *testing.T) {
 			if !strings.Contains(userData, "OPEN=1") {
 				return
 			}
+			for _, q := range []string{"", "?nonce=", "?nonce=x", "?nonce=00", "?nonce=" + strings.Repeat("0", 1000), "?n=1", "?nonce=zz", "?"} {
+				if code, _, b := ask(t, h, "GET", "/v1/attestation"+q, ""); code != 400 { // and doesn't count
+					t.Errorf("%q: %d %.200s", q, code, b)
+				}
+			}
 			good := 0
 			for {
 				code, head, b := ask(t, h, "GET", evidence, "")

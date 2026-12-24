@@ -26,6 +26,7 @@
 %define TL_POOL         32
 %define TL_EVIDENCE     40              ; tls_evidence has let its request through
 %define TL_TURNS        48              ; the turns its handshake has had, up to 2
+%define TL_SEEN         56              ; T_RX_LEN after its last turn: only more is a reason for another
 %define H_START         T_APP + 8       ; http.asm: from when READ_TIMEOUT_S counts
 %define TLS_TURNS       4               ; handshakes in one round, each under 1 ms
 %define TL_SHIFT        1               ; a record here is half a TCP record
@@ -79,8 +80,8 @@ extern plat_alloc, plat_fatal, plat_unix_time, kputs, kputu
 extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip, plat_clock_ns
 
 section .text
-global tls_turn, tls_evidence
-global tls_key, tls_init, g_tls_info, tls_new, tls_pump, tls_text, tls_tx, tls_bye
+global tls_turn, tls_evidence, tls_unasked
+global tls_key, tls_init, g_tls_info, tls_new, tls_pump, tls_text, tls_tx, tls_bye, tls_forget
 global tls_alloc, tls_free, tls_random, tls_time, tls_abort
 
 ; tls_key() -> rax = 0, or why there can't be any HTTPS (a text for the console). Makes the
@@ -367,6 +368,7 @@ tls_new:
     mov     [rbx + TL_TEXT_LEN], rax
     mov     [rbx + TL_EVIDENCE], rax
     mov     [rbx + TL_TURNS], rax
+    mov     [rbx + TL_SEEN], rax
     mov     rdi, [rbx + TL_POOL]
     call    pool_use
     lea     rax, [rel tls_accept]
@@ -385,7 +387,7 @@ tls_new:
     ret
 
 ; tls_turn(): at the start of a round, the next TLS_TURNS connections after the last one
-; whose handshakes have something to read.
+; whose handshakes have something new to read. (Those that ended are TLS_OVER.)
 tls_turn:
     mov     rcx, [rel g_tls_last]
     lea     r8, [rel g_tls]
@@ -399,10 +401,11 @@ tls_turn:
     shl     eax, 6
     cmp     qword [r8 + rax + TL_STATE], TLS_HELLO
     jne     .n
+    mov     rdi, [r8 + rax + TL_SEEN]
     shl     eax, TL_SHIFT
     cmp     dword [r9 + rax + T_STATE], TS_OPEN
     jne     .n
-    cmp     qword [r9 + rax + T_RX_LEN], 0
+    cmp     [r9 + rax + T_RX_LEN], rdi
     je      .n
     bts     r11, rcx
     mov     [rel g_tls_last], rcx
@@ -457,6 +460,19 @@ tls_evidence:
 .r: pop     rbx
     ret
 
+; tls_unasked(rdi = tcb): it asked in a way that keeps no hardware busy (attest.asm: a bad
+; nonce), so it doesn't count
+tls_unasked:
+    call    tl_of
+    xor     ecx, ecx
+    cmp     [rax + TL_EVIDENCE], rcx
+    je      .r
+    mov     [rax + TL_EVIDENCE], rcx
+    cmp     qword [rel g_tls_ev_left], EVIDENCE_BURST
+    jae     .r
+    inc     qword [rel g_tls_ev_left]
+.r: ret
+
 ; tls_pump(rdi = tcb): what TCP has, as far as it goes. -> rax = 1: there may be
 ; more of the request (tls_text), 0: not yet, 2: not yet, and not for want of the
 ; client: its handshake waits for a turn, -1: the connection is over
@@ -478,6 +494,9 @@ tls_pump:
     je      .idle
     cmp     rax, TLS_HELLO
     jne     .mine
+    mov     rax, [r12 + TL_SEEN]        ; nothing new: it's the client that keeps us waiting
+    cmp     [rbx + T_RX_LEN], rax
+    je      .idle
     lea     rcx, [rel g_tls]            ; a handshake waits for its turn
     mov     rdx, r12
     sub     rdx, rcx
@@ -521,6 +540,7 @@ tls_pump:
     mov     rax, [r13 + SP_USED]
     sub     rdx, rax
     mov     [rbx + T_RX_LEN], rdx
+    mov     [r12 + TL_SEEN], rdx
     mov     rdi, [rbx + T_RX]
     lea     rsi, [rdi + rax]
     test    rax, rax
@@ -669,6 +689,7 @@ tls_say:
 
 ; tls_bye(rdi = tcb): tcp_close is about to end the connection. Without this
 ; word the other side can't tell the end of an answer from one that was cut off.
+; Then tls_forget.
 tls_bye:
     push    rbx
     push    r12
@@ -680,7 +701,6 @@ tls_bye:
     mov     r12, rax
     cmp     qword [r12 + TL_STATE], TLS_OPEN
     jne     .r
-    mov     qword [r12 + TL_STATE], TLS_OVER
     test    dword [rbx + T_FLAGS], TF_DEAD
     jnz     .r
     xor     r13d, r13d
@@ -689,11 +709,29 @@ tls_bye:
     mov     r9d, TCP_TX_SIZE
     sub     r9, [rbx + T_TX_LEN]
     call    tls_say
-.r: add     rsp, 8
+.r: mov     rdi, rbx
+    call    tls_forget
+    add     rsp, 8
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; tls_forget(rdi = tcb): the connection is over, and the application is done with it
+; (tls_bye, tcp_abort). Its keys go now, not when somebody else takes the place.
+tls_forget:
+    push    rbx
+    call    tl_of
+    mov     rbx, rax
+    xor     eax, eax
+    mov     [rbx + TL_CONN], rax
+    cmp     [rbx + TL_STATE], rax       ; never looked at: nothing there
+    je      .r
+    mov     qword [rbx + TL_STATE], TLS_OVER
+    mov     rdi, [rbx + TL_POOL]
+    call    pool_use
+.r: pop     rbx
     ret
 
 section .rodata

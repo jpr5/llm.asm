@@ -3477,7 +3477,17 @@ test-tls: tls-sources $(TLS_BUILD)/tls.o
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs x86-64 code: x86_64 host only"; exit 1; }
 	sh $(TLS_DIR)/tests/same.sh $(TLS_BUILD)
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh test $(TLS_BUILD)/tls_test
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
+	$(TLS_BUILD)/tls_hostile cases
 	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
+# Hostile clients found by libFuzzer (clang). What it learned stays in build/tls/corpus
+.PHONY: fuzz-tls
+TLS_FUZZ_SECONDS ?= 600
+fuzz-tls: tls-sources
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh hostile $(TLS_BUILD)/tls_hostile
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fuzz $(TLS_BUILD)/tls_fuzz
+	mkdir -p $(TLS_BUILD)/corpus $(TLS_BUILD)/seeds && $(TLS_BUILD)/tls_hostile seeds $(TLS_BUILD)/seeds
+	cd $(TLS_BUILD) && ./tls_fuzz -max_len=20000 -timeout=10 -max_total_time=$(TLS_FUZZ_SECONDS) -print_final_stats=1 corpus seeds
 # The confidential VM image with HTTPS: BM_TLS (tls.asm) and the object above. Not released.
 #   make baremetal-x86-tls [BMX_ENGINE=echo|asmllm]
 BMX_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx tls,$(BMX_BUILD)/platform-tls/$(o).o)

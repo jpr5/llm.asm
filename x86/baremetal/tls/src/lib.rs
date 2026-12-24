@@ -136,19 +136,31 @@ pub unsafe extern "C" fn tls_certificate(s: *mut Server, ips: *const [u8; 4], n:
     n
 }
 
+/// A connection, and how many records without text have come.
+pub struct Conn {
+    tls: UnbufferedServerConnection,
+    quiet: u8,
+    held: usize, // whole records at the front that rustls has read and still needs: parts of a message
+}
+
+/// More of those end the connection. A client has its hello, "change cipher spec", its Finished and
+/// a goodbye to send, once each, and maybe a new key. Every new key costs three HKDFs, for 27 bytes
+/// from somebody who has shown no token, and a hello in thousands of pieces is read again with each.
+const QUIET: u8 = 32;
+
 /// A connection somebody has made. It is freed with tls_drop, or by throwing away its memory.
 /// # Safety
 /// s is tls_start's, after tls_certificate.
 #[no_mangle]
-pub unsafe extern "C" fn tls_accept(s: *const Server) -> *mut UnbufferedServerConnection {
+pub unsafe extern "C" fn tls_accept(s: *const Server) -> *mut Conn {
     let s = unsafe { &*s };
-    Box::into_raw(Box::new(UnbufferedServerConnection::new(s.config.clone()).unwrap()))
+    Box::into_raw(Box::new(Conn { tls: UnbufferedServerConnection::new(s.config.clone()).unwrap(), quiet: 0, held: 0 }))
 }
 
 /// # Safety
 /// c is tls_accept's, and isn't used again.
 #[no_mangle]
-pub unsafe extern "C" fn tls_drop(c: *mut UnbufferedServerConnection) {
+pub unsafe extern "C" fn tls_drop(c: *mut Conn) {
     drop(unsafe { Box::from_raw(c) })
 }
 
@@ -176,17 +188,19 @@ pub struct Step {
 /// # Safety
 /// c is tls_accept's, and the three buffers of s are apart from each other.
 #[no_mangle]
-pub unsafe extern "C" fn tls_step(c: *mut UnbufferedServerConnection, s: *mut Step) -> i32 {
+pub unsafe extern "C" fn tls_step(c: *mut Conn, s: *mut Step) -> i32 {
     let (c, s) = unsafe { (&mut *c, &mut *s) };
     let received = unsafe { slice::from_raw_parts_mut(s.received, s.received_len) };
     let out = unsafe { slice::from_raw_parts_mut(s.out, s.out_room) };
     let text = unsafe { slice::from_raw_parts_mut(s.text, s.text_room) };
     (s.used, s.out_len, s.text_len) = (0, 0, 0);
     let mut failed = false;
+    let mut end = c.held.min(received.len()); // rustls gets one record more each time, so that they can be counted
+    let mut whole = end; // how far that is whole records
+    let mut before = None; // the text there was before that record
     loop {
-        // once it failed, only the alert is left to fetch
-        let left = if failed { &mut [][..] } else { &mut received[s.used..] };
-        let UnbufferedStatus { discard, state } = c.process_tls_records(left);
+        // once it failed, only the alert is left to fetch. rustls may still hold places in these bytes
+        let UnbufferedStatus { discard, state } = c.tls.process_tls_records(&mut received[s.used..end]);
         let mut done = None;
         match state {
             Ok(ConnectionState::EncodeTlsData(mut e)) => match e.encode(&mut out[s.out_len..]) {
@@ -217,9 +231,24 @@ pub unsafe extern "C" fn tls_step(c: *mut UnbufferedServerConnection, s: *mut St
         if !failed {
             s.used += discard;
         }
-        if let Some(d) = done {
+        let Some(d) = done else { continue };
+        if (d == TLS_OPEN || d == TLS_WAIT) && before.take() == Some(s.text_len) {
+            c.quiet += 1;
+            if c.quiet > QUIET {
+                return TLS_FAILED;
+            }
+        }
+        if !(d == TLS_OPEN || d == TLS_WAIT) || end == received.len() {
+            c.held = whole.max(s.used) - s.used;
             return d;
         }
+        let next = &received[end..];
+        let n = if next.len() < 5 { next.len() } else { 5 + usize::from(u16::from_be_bytes([next[3], next[4]])) };
+        if n <= next.len() && next.len() >= 5 {
+            whole = end + n;
+            before = Some(s.text_len);
+        }
+        end += n.min(next.len());
     }
 }
 
@@ -234,13 +263,13 @@ pub extern "C" fn tls_room(n: usize) -> usize {
 /// # Safety
 /// c is tls_accept's, after TLS_OPEN; text and out are apart from each other.
 #[no_mangle]
-pub unsafe extern "C" fn tls_write(c: *mut UnbufferedServerConnection, text: *const u8, n: usize, end: bool, out: *mut u8, room: usize) -> usize {
+pub unsafe extern "C" fn tls_write(c: *mut Conn, text: *const u8, n: usize, end: bool, out: *mut u8, room: usize) -> usize {
     let c = unsafe { &mut *c };
     let text = if n == 0 { &[][..] } else { unsafe { slice::from_raw_parts(text, n) } };
     let out = unsafe { slice::from_raw_parts_mut(out, room) };
     let mut len = 0;
     loop {
-        match c.process_tls_records(&mut []).state {
+        match c.tls.process_tls_records(&mut []).state {
             // rustls has something to say first, such as a new key
             Ok(ConnectionState::EncodeTlsData(mut e)) => match e.encode(&mut out[len..]) {
                 Ok(n) => len += n,

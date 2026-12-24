@@ -75,8 +75,12 @@ void tls_free(void *p) {
 	memset(b, 0x5a, sizeof *b + b->size);
 	free(b);
 }
-void tls_random(uint8_t *out) { if (getrandom(out, 32, 0) != 32) abort(); }
-uint64_t tls_time(void) { return time(NULL); }
+static uint64_t fixed_random; /* not 0: always the same numbers, and the same time (tls_hostile.c) */
+void tls_random(uint8_t *out) {
+	if (!fixed_random) { if (getrandom(out, 32, 0) != 32) abort(); return; }
+	for (int i = 0; i < 32; i++) out[i] = (fixed_random = fixed_random * 6364136223846793005u + 1442695040888963407u) >> 56;
+}
+uint64_t tls_time(void) { return fixed_random ? 1798000000 : time(NULL); }
 _Noreturn void tls_abort(void) {
 	if (pool == &forever) { fprintf(stderr, "tls_abort outside a connection\n"); abort(); }
 	longjmp(before, 1);

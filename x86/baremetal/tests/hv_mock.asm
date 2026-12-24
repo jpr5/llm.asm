@@ -30,6 +30,14 @@
 ;              generation 2 FADT has none to watch): power_init takes the
 ;              shutdown channel.
 ;
+;
+; With MOCK_TDX (hv_mock_tdx, the confidential VM image's objects) this is an
+; Azure guest on Intel TDX under a paravisor: cvm_detect's findings are preset,
+; hv_tdcall (platform/hv_tdcall.asm) sends {0xFFFF0004, r10, r11, rdx, r8, r12,
+; r13} and takes {r10, r11}, the shared alias (1 << 46 + GPA) maps the same file,
+; and a page made visible to the host can no longer be reached at its own address,
+; as in a TD. NOT TDX: it shows what is asked of whom, by [linux]'s reading.
+;
 ; Between hypercalls the program asks the Python side what to do next with
 ; a call no hypervisor has (control 0xFFFF0001: input = result of the last
 ; command, output = a second value) and gets {command, a, b}:
@@ -65,6 +73,10 @@ default rel
 %define CALL_NEXT       0xFFFF0001
 %define CALL_RDMSR      0xFFFF0002
 %define CALL_WRMSR      0xFFFF0003
+%define CALL_TDCALL     0xFFFF0004
+%define SYS_mprotect    10
+%define ALIAS           (1 << 46)
+%define HVCALL_VISIBILITY 0xDB
 ; ucontext_t: uc_flags 8, uc_link 8, uc_stack 24, then mcontext gregs[]
 %define UC_GREGS        40
 %define G_RDX           12
@@ -75,13 +87,16 @@ default rel
 extern netvsc_probe, netvsc_rx, netvsc_tx, netvsc_mac
 extern hv_ic_init, hv_ic_poll, power_init, power_poll, power_off, power_json
 extern k_atou, g_hv_on
+%ifdef MOCK_TDX
+extern g_cvm_iso, g_cvm_cfg, g_cvm_tdx
+%endif
 
 section .text
 global _start
 global io_in16, io_out16                ; (the confidential VM image's power.asm)
-global hv_hvc, hv_hypercall_page, acpi_find, plat_alloc, plat_clock_ns, plat_exit
+global hv_hvc, hv_tdcall, hv_hypercall_page, acpi_find, plat_alloc, plat_clock_ns, plat_exit
 global cfg_num, con_getc, kputs, kputx, kputu, ob_s, ob_u, g_cfg
-; what cvm.asm takes from the platform (the BM_CVM objects; never used here)
+; what cvm.asm takes from the platform (the BM_CVM objects)
 global g_pml4, g_map_top, g_nx, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 
 ; ---- the hypervisor ---------------------------------------------------------
@@ -134,9 +149,86 @@ dead:                                   ; the other side is gone
 ; input) -> rax = status. Clobbers what the real one may (rcx, rdx, rsi,
 ; r8-r11).
 hv_hvc:
+%ifdef MOCK_TDX
+    push    rdi
+    push    rsi
+    sub     rsp, 8
+    call    call7
+    add     rsp, 8
+    pop     rsi
+    pop     rdi
+    cmp     di, HVCALL_VISIBILITY
+    jne     .r
+    test    ax, ax
+    jnz     .r
+    push    rbx                         ; done: those pages' own addresses are gone
+    push    r12
+    push    r13
+    mov     rbx, rax
+    mov     r12, rsi
+    mov     r13, rdi
+    shr     r13, 48                     ; start index
+.p: mov     rax, rbx
+    shr     rax, 32
+    and     eax, 0xFFF
+    cmp     r13, rax
+    jae     .d
+    mov     rdi, [r12 + 16 + r13 * 8]
+    shl     rdi, 12
+    mov     esi, 4096
+    xor     edx, edx                    ; PROT_NONE
+    mov     eax, SYS_mprotect
+    syscall
+    test    rax, rax
+    jnz     dead
+    inc     r13
+    jmp     .p
+.d: mov     rax, rbx
+    pop     r13
+    pop     r12
+    pop     rbx
+.r: ret
+%else
     push    rdi
     call    call7
     pop     rdi
+    ret
+%endif
+
+; hv_tdcall as platform/hv_tdcall.asm says
+hv_tdcall:
+    sub     rsp, 56 + 24 + 8
+    mov     eax, CALL_TDCALL
+    mov     [rsp], rax
+    mov     [rsp + 8], rdi
+    mov     [rsp + 16], rsi
+    mov     [rsp + 24], rdx
+    mov     [rsp + 32], rcx
+    mov     [rsp + 40], r8
+    mov     [rsp + 48], r9
+    mov     eax, SYS_write
+    mov     edi, 1
+    mov     rsi, rsp
+    mov     edx, 56
+    syscall
+    cmp     rax, 56
+    jne     dead
+    xor     r8d, r8d
+.rd:
+    xor     eax, eax                    ; SYS_read
+    xor     edi, edi
+    lea     rsi, [rsp + 56 + r8]
+    mov     edx, 24
+    sub     edx, r8d
+    syscall
+    test    rax, rax
+    jle     dead
+    add     r8, rax
+    cmp     r8, 24
+    jb      .rd
+    mov     rax, [rsp + 56]
+    mov     rdx, [rsp + 64]
+    add     rsp, 56 + 24 + 8
     ret
 
 ; the SIGSEGV handler: rdi = signal, rsi = siginfo, rdx = ucontext
@@ -148,6 +240,12 @@ segv:
     mov     r12, [rbx + UC_GREGS + G_RIP * 8]
     cmp     byte [r12], 0x0F
     jne     .crash
+%ifdef MOCK_TDX
+    cmp     byte [r12 + 1], 0x20        ; mov rax, cr3
+    je      .cr3
+    cmp     byte [r12 + 1], 0x22        ; mov cr3, rax
+    je      .cr3
+%endif
     cmp     byte [r12 + 1], 0x30        ; wrmsr
     je      .wr
     cmp     byte [r12 + 1], 0x32        ; rdmsr
@@ -178,6 +276,11 @@ segv:
     pop     r12
     pop     rbx
     ret
+%ifdef MOCK_TDX
+.cr3:
+    inc     qword [rbx + UC_GREGS + G_RIP * 8]
+    jmp     .step
+%endif
 .crash:
     lea     rdi, [rel s_crash]
     call    kputs
@@ -355,12 +458,32 @@ _start:
     syscall
     cmp     rax, MEM_BASE
     jne     .bad
+%ifdef MOCK_TDX
+    mov     eax, SYS_mmap               ; the shared alias: the same file (r8)
+    mov     rdi, ALIAS + MEM_BASE
+    mov     esi, MEM_SIZE
+    mov     edx, 3
+    mov     r10d, 0x11
+    xor     r9d, r9d
+    syscall
+    test    rax, rax
+    js      .bad
+%endif
     mov     qword [rel m_heap], HEAP_START
     cmp     r12, 3
     jb      .notrace
     mov     [rel g_cfg + CFG_TRACE], r14
 .notrace:
     mov     qword [rel g_hv_on], 1      ; Hyper-V
+%ifdef MOCK_TDX
+    mov     qword [rel g_cvm_iso], 1
+    mov     dword [rel g_cvm_cfg], 1    ; a paravisor
+    mov     dword [rel g_cvm_cfg + 4], 3 | 1 << 5 | 47 << 6 ; TDX, vTOM bit 47
+    mov     qword [rel g_cvm_tdx], 1
+    mov     qword [rel g_map_top], MEM_BASE + MEM_SIZE
+    lea     rax, [rel m_pml4]
+    mov     [rel g_pml4], rax
+%endif
     lea     rax, [rel segv]             ; struct kernel_sigaction
     mov     [rel m_sa], rax
     mov     qword [rel m_sa + 8], SA_SIGINFO | SA_RESTORER | SA_NODEFER
@@ -477,6 +600,10 @@ m_fadt:         db "FACP"
 
 section .bss
 alignb 8
+%ifdef MOCK_TDX
+alignb 4096
+m_pml4:         resb 4096
+%endif
 m_heap:         resq 1
 m_clock:        resq 1
 m_ob:           resq 1

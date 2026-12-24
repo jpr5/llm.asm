@@ -309,7 +309,8 @@ tok_encode_bpe:
 // uint64 tok_build_chat_prompt(const char *prompt, uint32 *out_toks,
 //                              uint64 max_toks, int raw_mode, int think_mode)
 // x0 = prompt, x1 = out_toks, x2 = max_toks, x3 = raw_mode, x4 = think_mode
-// (raw / think tested as full 64-bit values, as x86 `test r15, r15`).
+// (raw / think tested as full 64-bit values, as x86 `test r15, r15`; think 4: as the
+// file's template has it, on for Granite 4.2 and Nemotron, off for the others).
 // x0 = tokens written, or -1 (TOK_TOO_LONG) when the prompt does not fit.
 // ----------------------------------------------------------------------------
         .type tok_build_chat_prompt, %function
@@ -364,6 +365,7 @@ tok_build_chat_prompt:
         mov     x0, x19
         mov     x2, x20
         mov     x3, x21
+        mov     x4, x23
         bl      tok_tpl_chat
         ADDR    x9, g_spm                       // SentencePiece: the reply's first piece
         ldr     x10, [x9, #SPM_ON]              // loses its leading space (as llama.cpp's
@@ -374,6 +376,48 @@ tok_build_chat_prompt:
         b       .Lcp_ret
 11:
         // Template ids from g_ctx: the v3 header's, or the Qwen3 ids (model_init)
+        // Qwen3.8 with --think, at the start of a conversation: <|im_start|> "system\n", the
+        // reasoning effort (its template's default), <|im_end|> "\n"
+        ADDR    x12, g_ctx
+        ldr     x9, [x12, #CTX_TPL_THINK_NL]
+        cmp     x9, #4
+        b.ne    16f
+        tst     x23, #~4                        // (0 or 4: off)
+        b.eq    16f
+        ADDR    x9, g_tpl_force
+        ldr     x9, [x9]
+        tbz     x9, #63, 14f
+        ADDR    x9, g_chat_pos
+        ldr     x9, [x9]
+        cmp     x9, #0
+        cset    x9, eq
+14:
+        cbz     x9, 16f
+        str     x0, [sp, #56]                   // the user prompt's byte length
+        ldr     w9, [x12, #CTX_TOK_IM_START]
+        str     w9, [x20]
+        ADDR    x0, tok_eff_sys
+        mov     x1, #(tok_eff_sys_e - tok_eff_sys)
+        add     x2, x20, #4
+        sub     x3, x21, #24                    // room for the rest of the template
+        bl      tok_encode_bpe
+        tbnz    x0, #63, .Lcp_ret               // TOK_TOO_LONG
+        ADDR    x12, g_ctx
+        add     x10, x20, x0, lsl #2
+        ldr     w9, [x12, #CTX_TOK_IM_END]
+        str     w9, [x10, #4]
+        ldr     w9, [x12, #CTX_TOK_NL]
+        str     w9, [x10, #8]
+        add     x0, x0, #3
+        add     x20, x20, x0, lsl #2            // the user turn after it
+        sub     x21, x21, x0
+        ldr     x9, [sp, #56]
+        str     x0, [sp, #56]
+        mov     x0, x9
+        b       17f
+16:
+        str     xzr, [sp, #56]
+17:
         // Prefix: <|im_start|> user \n
         ADDR    x12, g_ctx
         ldr     w9, [x12, #CTX_TOK_IM_START]
@@ -414,7 +458,8 @@ tok_build_chat_prompt:
         ldr     x11, [x12, #CTX_TPL_THINK_NL]
         cmp     x11, #2
         b.eq    2f
-        cbnz    x23, 3f
+        tst     x23, #~4                        // (0 or 4: off)
+        b.ne    3f
         ldr     w11, [x12, #CTX_TOK_THINK_START]
         str     w11, [x10, #0]
         ldr     w11, [x12, #CTX_TOK_NL2]
@@ -434,7 +479,8 @@ tok_build_chat_prompt:
         str     w11, [x10, #4]
         add     x9, x9, #2
 2:
-        mov     x0, x9
+        ldr     x0, [sp, #56]                   // (the system turn's tokens before)
+        add     x0, x0, x9
 .Lcp_ret:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -531,7 +577,7 @@ tok_tpl_chat:
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
-        str     x23, [sp, #48]
+        stp     x23, x4, [sp, #48]              // (think_mode)
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
@@ -576,6 +622,18 @@ tok_tpl_chat:
         sub     x2, x22, x23
         bl      tok_tpl_seq
         tbnz    x0, #63, 9f
+        ldr     x9, [sp, #56]                   // thinking on, Granite 4.2 and Nemotron: the
+        cbz     x9, 3f                          // suffix <|im_end|> \n ... <think> </think> ends
+        ADDR    x9, g_tok_tpl                   // in <think> \n
+        ldr     x9, [x9]
+        sub     x9, x9, #16
+        cmp     x9, #1
+        b.hi    3f
+        add     x9, x21, x23, lsl #2
+        ldr     w10, [x9, #4]                   // (its own second token)
+        add     x9, x9, x0, lsl #2
+        stur    w10, [x9, #-4]
+3:
         add     x0, x23, x0
 9:
 .Ltc_ret:
@@ -656,7 +714,7 @@ tok_tpl_chat:
 tok_user_text:
         ADDR    x9, g_tok_tpl
         ldr     x9, [x9]
-        cmp     x9, #19
+        cmp     x9, #TPL_MUSE
         b.ne    tok_encode_bpe
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
@@ -1371,6 +1429,12 @@ g_bpe_bos:                                      // 1 + the BOS id a --raw BPE pr
 g_tok_pretok:                                   // 1 = pre-tokenize as the reference does (the default;
         .quad   1                               // --no-pretok / --pretok), as shared/tokenizer.asm
         .section .rodata
+tok_eff_sys:                                    // Qwen3.8's system turn with thinking on
+        .ascii  "system\nReasoning effort is set to xhigh. Please think carefully through the task, "
+        .ascii  "validate key assumptions, consider plausible alternatives, and prioritize correctness, "
+        .ascii  "consistency, and clarity in the final answer."
+tok_eff_sys_e:
+        .balign 8
 tok_u8len:                                      // UTF-8 length by the lead byte's top 4 bits
         .byte   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4
         .bss

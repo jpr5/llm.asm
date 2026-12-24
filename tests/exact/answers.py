@@ -303,7 +303,8 @@ class Server:
     def chat(self, body):
         """The answer and its receipt; None from an engine that has none.
         Log-probabilities only where the server has them (the no-OS images and
-        the GPU engines do not)."""
+        the GPU engines do not). Thinking off, as when they were recorded."""
+        body = dict({"think": False}, **body)
         while True:
             try:
                 d = json.loads(call(self.url, self.token, "/v1/chat/completions", dict(body, **{k: True for k in self.asks})))

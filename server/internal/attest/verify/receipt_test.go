@@ -101,6 +101,53 @@ func TestSNPReceipt(t *testing.T) {
 		p := strings.Replace(plain, `"},"engine"`, `","ple_sha256":"`+hexSHA("ple")+`"},"engine"`, 1)
 		onlyFail(t, check(string(d.SignReceipt([]byte(p)))), "PLE table")
 	})
+	t.Run("the files beside the model", func(t *testing.T) {
+		at := func(build string, beside ...string) (*attest.Device, *attest.Evidence) { // name, content, ...
+			t.Helper()
+			files := snpFiles(t, "weights")
+			bs := sha256.Sum256([]byte(build))
+			files[2].Digest = bs[:]
+			all := append([]attest.File(nil), files[:4]...)
+			for i := 0; i < len(beside); i += 2 {
+				h := sha256.Sum256([]byte(beside[i+1]))
+				all = append(all, attest.File{Name: beside[i], Digest: h[:]})
+			}
+			d, err := attest.OpenSNP((&fakeSNP{signer: signer, certs: true}).quote, nil, attest.Options{Files: append(all, files[4:]...), Arch: "amd64", Mode: "exact"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev, err := d.Evidence([]byte("whoever asked, whenever, 32 byte"), []byte(build))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d, ev
+		}
+		named := strings.Replace(build, `"}}`, `","ple":{"sha256":"`+hexSHA("table")+`"}}}`, 1)
+		withTable := func(table string) []byte {
+			return []byte(strings.Replace(plain, `"},"engine"`, `","ple_sha256":"`+hexSHA(table)+`"},"engine"`, 1))
+		}
+		run := func(build, measured, inReceipt string, pin map[string]string, more ...string) *Result {
+			d, ev := at(build, append([]string{"ple", measured}, more...)...)
+			e := exp
+			e.Manifest, e.FileSHA256 = []byte(build), pin
+			return VerifyReceipt(d.SignReceipt(withTable(inReceipt)), []byte(request), ev, e)
+		}
+		wantNone(t, run(named, "table", "table", nil))
+		onlyFail(t, run(named, "other table", "other table", nil), "is the manifest's")
+		onlyFail(t, run(named, "table", "other table", nil), "is the measured one")
+		onlyFail(t, run(build, "table", "table", nil), "names no PLE table")
+		wantNone(t, run(build, "table", "table", map[string]string{"ple": strings.ToUpper(hexSHA("table"))}))
+		onlyFail(t, run(build, "table", "table", map[string]string{"ple": hexSHA("other table")}), "is the expected one")
+		r := run(named, "table", "table", nil, "draft", "a draft", "kev", "a head")
+		wantNone(t, r)
+		hasCheck(t, r, "warn", "NOT compared with anything (--draft-sha256)")
+		hasCheck(t, r, "warn", "NOT compared with anything (--kev-sha256)")
+		wantNone(t, run(named, "table", "table", map[string]string{"draft": hexSHA("a draft")}, "draft", "a draft"))
+		onlyFail(t, run(named, "table", "table", map[string]string{"draft": hexSHA("a draft")}, "draft", "another draft"), "measured draft model")
+		e := exp // a manifest that names a table, and a server that has none
+		e.Manifest, e.AnyNonce = []byte(named), true
+		mustFail(t, Verify(ev, e), "(there is none) is the manifest's")
+	})
 	t.Run("another engine version", func(t *testing.T) {
 		onlyFail(t, check(string(d.SignReceipt([]byte(strings.Replace(plain, "1.2.3", "1.2.4", 1))))), "the measured manifest's")
 	})

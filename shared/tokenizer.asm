@@ -48,6 +48,7 @@ extern g_spm
 %ifdef QWEN35
 %ifndef BARE_METAL
 extern g_q4_on                          ; transformer.asm (qwen4.inc): a Qwen4 model
+extern g_chat_pos
 %endif
 %endif
 
@@ -301,6 +302,8 @@ tok_bpe_piece:
 ; uint64 tok_build_chat_prompt(const char *prompt, uint32 *out_toks,
 ;                              uint64 max_toks, int raw_mode, int think_mode)
 ; rdi = prompt, rsi = out_toks, rdx = max_toks, rcx = raw_mode, r8 = think_mode
+; (0 off, 4 as the file's template has it: on for Granite 4.2 and Nemotron, off
+; for the others; any other value on)
 ; Returns total number of tokens written to out_toks, or TOK_TOO_LONG (-1)
 ; when the prompt does not fit.
 ;
@@ -375,6 +378,7 @@ tok_build_chat_prompt_sys:
     mov     rsi, rax
     mov     rdx, r13
     mov     rcx, r14
+    mov     r8, [rsp + 8]               ; think_mode
     call    tok_tpl_chat
     mov     rcx, [rel g_spm + SPM_ON]   ; SentencePiece: the reply's first piece
     xor     edx, edx                    ; loses its leading space (llama.cpp's detokenizer);
@@ -384,6 +388,10 @@ tok_build_chat_prompt_sys:
     jmp     .done
 .qwen_tpl:
 %endif
+    cmp     qword [rsp + 8], 4          ; the built-in template: off by default
+    jne     .think_asked
+    mov     qword [rsp + 8], 0
+.think_asked:
 %ifdef QWEN35
     ; Template ids come from g_ctx (header-driven; Qwen3 legacy ids when the header fields are 0)
     lea     r15, [rel g_ctx]            ; raw_mode no longer needed
@@ -413,6 +421,37 @@ tok_build_chat_prompt_sys:
     sub     r14, rax
     mov     rax, [rsp + 16]
 .q4_sys_done:
+    ; Qwen3.8 with --think, at the start of a conversation: <|im_start|> "system\n", the
+    ; reasoning effort (its template's default), <|im_end|> "\n"
+    cmp     qword [r15 + CTX_TPL_THINK_NL], 4
+    jne     .eff_done
+    cmp     qword [rsp + 8], 0          ; think_mode
+    je      .eff_done
+    cmp     qword [rel g_chat_pos], 0
+    je      .eff
+    cmp     dword [rel g_tpl_new], 0    ; (a request that starts a new one)
+    je      .eff_done
+.eff:
+    mov     [rsp + 16], rax             ; the user prompt's byte length
+    mov     edx, [r15 + CTX_TOK_IM_START]
+    mov     [r13], edx
+    lea     rdi, [rel tok_eff_sys]
+    mov     esi, tok_eff_sys_e - tok_eff_sys
+    lea     rdx, [r13 + 4]
+    lea     rcx, [r14 - 24]             ; room for the rest of the template
+    call    tok_encode_bpe
+    test    rax, rax
+    js      .done                       ; TOK_TOO_LONG
+    mov     edx, [r15 + CTX_TOK_IM_END]
+    mov     [r13 + rax*4 + 4], edx
+    mov     edx, [r15 + CTX_TOK_NL]
+    mov     [r13 + rax*4 + 8], edx
+    add     rax, 3
+    mov     [rsp + 24], rax
+    lea     r13, [r13 + rax*4]          ; the user turn after it
+    sub     r14, rax
+    mov     rax, [rsp + 16]
+.eff_done:
 %endif
 %else
     ; Optional system turn: <|im_start|> system \n {system} <|im_end|> \n
@@ -707,6 +746,8 @@ tok_tpl_items:
     ret
 
 tok_tpl_chat:
+    push    r8                          ; (keeps the stack 16B aligned)
+    push    r8                          ; think_mode
     push    rbx
     push    r12
     push    r13
@@ -764,6 +805,16 @@ tok_tpl_chat:
     call    tok_tpl_seq
     test    rax, rax
     js      .chat_ret
+    cmp     qword [rsp + 40], 0         ; thinking on, Granite 4.2 and Nemotron: the
+    je      .chat_n                     ; suffix <|im_end|> \n ... <think> </think> ends
+    mov     rcx, [rel g_tok_tpl]        ; in <think> \n
+    sub     rcx, 16
+    cmp     rcx, 1
+    ja      .chat_n
+    lea     rcx, [r13 + r15*4]
+    mov     edx, [rcx + 4]              ; (its own second token)
+    mov     [rcx + rax*4 - 4], edx
+.chat_n:
     add     rax, r15
 .chat_ret:
     pop     r15
@@ -771,6 +822,7 @@ tok_tpl_chat:
     pop     r13
     pop     r12
     pop     rbx
+    add     rsp, 16
     ret
 .spm:                                   ; parts: prefix text, the text, suffix text
     sub     rsp, 64
@@ -856,7 +908,7 @@ tok_tpl_chat:
 ; then from it on with a space in its place, put back after.
 tok_user_text:
 %if ARCH_GG
-    cmp     qword [rel g_tok_tpl], 19
+    cmp     qword [rel g_tok_tpl], TPL_MUSE
     jne     tok_encode_bpe
     push    rbx
     push    rbp
@@ -1637,6 +1689,13 @@ tok_u8len:                              ; UTF-8 length by the lead byte's top 4 
 section .rodata
 tok_q4_sys:     db "system", 10, "Reasoning effort is set to off." ; Qwen4's system turn
 tok_q4_sys_e:
+tok_eff_sys:    db "system", 10, "Reasoning effort is set to xhigh. Please think carefully through the task, " ; Qwen3.8's
+                db "validate key assumptions, consider plausible alternatives, and prioritize correctness, "
+                db "consistency, and clarity in the final answer."
+tok_eff_sys_e:
+section .bss
+global g_tpl_new
+g_tpl_new:      resd 1                  ; 1: the request that tok_build_chat_prompt is for starts a conversation
 %endif
 
 section .bss

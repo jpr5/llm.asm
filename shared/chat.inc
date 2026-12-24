@@ -11,6 +11,8 @@
 ; -> rsi, rdx: a token of the reply as the client gets it (server/archtmpl.go
 ; harmonyFilter, museFilter, TrimsReplySpace)
 ; chat_name(rdi = kind) -> rax = its family's name, 0: no such kind
+; chat_thinks(rdi = kind, esi = CRF_* of the model) -> eax = CTH_*: what a request's
+; think switch can do (server/archtmpl.go thinking)
 ; ============================================================================
 %define CR_KIND         0               ; READY's kind (0: Qwen3's layout)
 %define CR_IDS          8               ; -> u32 ids[]
@@ -28,6 +30,10 @@
 %define CRF_THINK       1               ; thinking is on
 %define CRF_OPENS       2               ; kind 0: the prompt then ends in <think> \n (Qwen3.5)
 %define CRF_NOBLOCK     4               ; kind 0: the template has no think block (Qwen3-Next)
+
+%define CTH_ON          1               ; thinking can be turned on
+%define CTH_OFF         2               ; and off
+%define CTH_DEFAULT     4               ; and is on without the switch
 
 %define CF_KIND         0               ; u32; the rest zero when the reply starts
 %define CF_THINK        4               ; u32 thinking is on
@@ -125,7 +131,7 @@ CT_OPS ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, 
 %rotate 1
 %endrep
 %endmacro
-CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, ESC, ESCVIS, INSTR
+CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, AFTEREND, ESC, ESCVIS, INSTR
 %macro CT_BODY 1
     CT_OP   BODY, CTB_%1
 %endmacro
@@ -153,7 +159,7 @@ CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, ESC, ESCVIS, I
 %endrep
 %endmacro
 CT_CONDS USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, NOSTRENGTH
+CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT, NOSTRENGTH
 %macro CT_WHEN 1
     CT_OP   WHEN, CTC_%1
 %endmacro
@@ -334,7 +340,15 @@ align 4
     dd      .w_user - .conds, .w_asst - .conds, .w_sys - .conds, .w_nasst - .conds, .w_asstx - .conds
     dd      .w_sys - .conds, .w_nsys - .conds, .w_sysx - .conds, .w_sysid - .conds, .w_systx - .conds
     dd      .w_think - .conds, .w_nothink - .conds, .w_closed - .conds, .w_opened - .conds
-    dd      .w_turn - .conds, .w_turnend - .conds, .w_nostr - .conds
+    dd      .w_turn - .conds, .w_turnend - .conds, .w_thsys - .conds, .w_thsysx - .conds, .w_nostr - .conds
+.w_thsys:
+    test    esi, CRF_THINK
+    jz      .no
+    jmp     .w_sys
+.w_thsysx:
+    test    esi, CRF_THINK
+    jz      .no
+    jmp     .w_sysx
 .w_user:
     cmp     edx, CM_USER
     je      .op
@@ -457,7 +471,7 @@ align 4
 align 4
 .bodies:
     dd      .piece - .bodies, .b_trim - .bodies, .b_after - .bodies, .b_atrim - .bodies
-    dd      .b_visible - .bodies, .b_reason - .bodies, .b_thoughts - .bodies
+    dd      .b_visible - .bodies, .b_reason - .bodies, .b_thoughts - .bodies, .b_aend - .bodies
     dd      .b_esc - .bodies, .b_escvis - .bodies, .b_instr - .bodies
 .b_instr:
     mov     r8d, ct_esc_e - ct_esc
@@ -488,6 +502,10 @@ align 4
     call    chat_after
 .b_trim:
     call    chat_trim
+    jmp     .piece
+.b_aend:
+    call    chat_after
+    call    chat_trimend
     jmp     .piece
 .b_visible:
     mov     rdi, rsi
@@ -810,7 +828,14 @@ chat_space:
     je      .yes3
     jmp     .no
 
-; chat_trim(rsi, rdx) -> rsi, rdx without white space at either end
+; chat_trim(rsi, rdx) -> rsi, rdx without white space at either end; chat_trimend:
+; at the end
+chat_trimend:
+    push    rbx
+    push    r12
+    test    rdx, rdx
+    jz      chat_trim.r
+    jmp     chat_trim.tail
 chat_trim:
     push    rbx
     push    r12
@@ -859,7 +884,7 @@ chat_reply:
     mov     eax, [rdi + CF_KIND]
     cmp     eax, 13
     je      .harmony
-    cmp     eax, 19
+    cmp     eax, 21
     je      .muse
     cmp     eax, 7                      ; Mistral: SentencePiece's space in front of a reply
     jne     .r
@@ -986,6 +1011,32 @@ chat_reply:
 .mu_end:
     mov     byte [rdi + CF_HDR], 0
     jmp     .end
+
+chat_thinks:
+    mov     eax, CTH_ON | CTH_OFF
+    cmp     edi, 13                     ; gpt-oss
+    je      .r
+    cmp     edi, 18                     ; Qwen4, Ornith 1.5, Qwen3.8, Muse Glimmer
+    jae     .r
+    test    edi, edi
+    jz      .qwen
+    mov     eax, CTH_ON | CTH_DEFAULT
+    cmp     edi, 3                      ; DeepSeek-R1
+    je      .r
+    cmp     edi, 4
+    je      .r
+    mov     eax, CTH_ON | CTH_OFF | CTH_DEFAULT
+    cmp     edi, 16                     ; Granite 4.2, Nemotron
+    je      .r
+    cmp     edi, 17
+    je      .r
+.off:
+    mov     eax, CTH_OFF
+.r: ret
+.qwen:
+    test    esi, CRF_NOBLOCK
+    jnz     .off
+    ret
 
 chat_name:
     xor     eax, eax

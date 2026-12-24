@@ -303,7 +303,8 @@ func TestNitroTPMSim(t *testing.T) {
 		onlyFail(t, Verify(ev, e), "bare-metal image")
 		e2 := *ev
 		e2.Kind = attest.KindBareMetal
-		onlyFail(t, Verify(&e2, expect()), "evidence of the server")
+		mustFail(t, Verify(&e2, expect()), "it holds SHA-256(nonce)") // the no-OS image never has a client's own bytes signed
+		mustFail(t, Verify(&e2, expect()), "events: engine, server")
 		e2 = *ev
 		p := *ev.Platform
 		p.Type = "sev-snp" // called what it is not

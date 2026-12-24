@@ -10,6 +10,8 @@ XROPE_B k_x_rope_b_h64, 64, 1, 0
 XROPE_P k_x_rope_p_h64, 64
 XATTN k_x_attn_h64, 0, 64
 XATTN k_x_attn_t_h64, 1, 64
+XATTN k_x_attn_w_h64, 0, 64, 1
+XATTN k_x_attn_tw_h64, 1, 64, 1
 %assign xb_nv 2
 XATTNB k_x_attn_b_h64
 XATTNC k_x_attn_c_h64

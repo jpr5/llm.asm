@@ -41,7 +41,7 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 - An OpenAI-compatible server, plus decisions, embeddings and reranking ([server/README.md](server/README.md))
 - Standard GGUF files, loaded as they are, on CPUs too
 - Apple GPUs, through a native macOS program ([docs/METAL.md](docs/METAL.md))
-- `tie build`, which turns your own fine-tuned model into the same images we ship
+- `scripts/tie build`, which turns your own fine-tuned model into the same images we ship
 
 **What's still llm.asm:** the original x86-64 engine, the NVIDIA drivers and many of the GPU kernels, and the idea of booting straight into a model.  Details and credits: [Upstream and license](#upstream-and-license).
 
@@ -64,7 +64,7 @@ Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the 
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
-scripts/tie verify --attest https://your-server
+tie verify --attest https://your-server
 ```
 
 **Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on CPUs, on NVIDIA GPUs and on the Radeon PRO V710, and one made on any of them replays on the others.
@@ -76,9 +76,11 @@ scripts/tie replay answer.json request.json --url http://localhost:8080
 A receipt shows that an answer follows from its input.  On a server that attests, it's also signed with a key that the evidence names, so saved evidence shows later which engine and model gave the answer.  Neither shows when.
 
 ```bash
-scripts/tie verify --attest https://your-server --save evidence/
-scripts/tie verify --receipt answer.json --evidence evidence/
+tie verify --attest https://your-server --save evidence/
+tie verify --receipt answer.json --evidence evidence/
 ```
+
+`tie` comes from `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
 
 More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).
 
@@ -142,7 +144,7 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 | | |
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
-| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `scripts/tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
 | **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Build it yourself, or, with a release later than v0.8.6, take Qwen3-4B's ready-made: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |

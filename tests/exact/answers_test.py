@@ -133,6 +133,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.embeds:                         # the GPU engine on an embedding model
             return self.send(400, b'{"error":{"code":"invalid_value","message":"engine rejected the request: this model computes embeddings only (/v1/embeddings)"}}')
+        assert body.pop("think") is False
         want = body.pop("receipt", False)
         if body.pop("logprobs", None) and not self.logprobs:
             return self.send(400, b'{"error":{"code":"invalid_value","message":"engine rejected the request: logprobs and top_logprobs are not supported by the GPU engine"}}')

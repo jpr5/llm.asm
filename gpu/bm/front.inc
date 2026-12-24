@@ -19,4 +19,5 @@
 %define FI_EOS2         8
 %define FI_LIMIT        12              ; u32 ids the sampler may pick (the first N)
 %define FI_KIND         16              ; u32 chat template (server/archtmpl.go), 0: Qwen's ChatML
-%define FI_SIZE         20
+%define FI_THINK        20              ; u32 what a think switch can do (bm.inc EI_THINK)
+%define FI_SIZE         24

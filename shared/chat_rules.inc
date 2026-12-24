@@ -9,13 +9,14 @@ CT_NOTE CT_ID n: the special token n of READY. It ends the piece of text before 
 CT_NOTE CT_LIT text, CT_ROLE, CT_BODY how: text into the piece. CT_CUT ends the piece: a piece is one TEXT segment
 CT_NOTE CT_ROLE GEMMA: the role, model for an assistant. CT_DATE: today, YYYY-MM-DD
 CT_NOTE CT_BODY: the text of the message. RAW as it is, TRIM without white space at its ends, AFTER what follows its
-CT_NOTE last end-of-think tag, AFTERTRIM that, trimmed, VISIBLE that without leading newlines, REASON what is before the
+CT_NOTE last end-of-think tag, AFTERTRIM that, trimmed, AFTEREND that without white space at its end, VISIBLE that without leading newlines, REASON what is before the
 CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, trimmed. ESC with a space in each
 CT_NOTE start of a special token and in the media placeholders, ESCVIS VISIBLE and ESC, INSTR ESC with strength for the
 CT_NOTE effort of Reasoning effort, all three Muse Glimmer
 CT_NOTE CT_SEP text: the text, but not the first time
 CT_NOTE CT_EACH to CT_NEXT: once per message left. CT_TAKE: this message is done with. CT_AGAIN: from the first one again
-CT_NOTE CT_WHEN condition to CT_END: only if it holds. They do not nest. FIRSTSYS: the message at hand is a system message.
+CT_NOTE CT_WHEN condition to CT_END: only if it holds. They do not nest. FIRSTSYS: the message at hand is a system message
+CT_NOTE THINKSYS: that, and thinking is on
 CT_NOTE NOSTRENGTH: the piece so far names no reasoning strength
 CT_NOTE CT_TURNS: refuse messages that are not user and assistant in turn. CT_DONE: the prompt is complete
 
@@ -97,6 +98,11 @@ CT_TEXT qwen4_high
 CT_S "system"
 CT_B 10
 CT_S "Reasoning effort is set to high."
+CT_TEXT effort_xhigh
+CT_S "system"
+CT_B 10
+CT_S "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, "
+CT_S "consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
 CT_TEXT muse1
 CT_S "You are an open source large language model trained by Meta Superintelligence Labs"
 CT_B 10
@@ -555,8 +561,8 @@ CT_LIT assistant
 CT_ID 1
 CT_DONE
 
-CT_NOTE ---- 16 Granite 4.2: ChatML with a system turn, a closed think block before every answer. 17 Nemotron 3: the
-CT_NOTE same after a BOS ----
+CT_NOTE ---- 16 Granite 4.2, Nemotron 3.5: ChatML with a system turn, a closed think block before every earlier answer,
+CT_NOTE an open one for the reply when thinking is on. 17 Nemotron 3: the same after a BOS ----
 CT_KIND 16, "granite-4"
 CT_ID 0
 CT_LIT system_nl
@@ -574,7 +580,7 @@ CT_CUT
 CT_WHEN ASST
 CT_ID 2
 CT_ID 3
-CT_BODY AFTERTRIM
+CT_BODY AFTEREND
 CT_END
 CT_WHEN NOTASST
 CT_BODY RAW
@@ -585,7 +591,12 @@ CT_NEXT
 CT_ID 0
 CT_LIT assistant_nl
 CT_ID 2
+CT_WHEN THINK
+CT_LIT nl
+CT_END
+CT_WHEN NOTHINK
 CT_ID 3
+CT_END
 CT_DONE
 CT_KIND 17, "nemotron-3"
 CT_ID 0
@@ -605,7 +616,7 @@ CT_CUT
 CT_WHEN ASST
 CT_ID 3
 CT_ID 4
-CT_BODY AFTERTRIM
+CT_BODY AFTEREND
 CT_END
 CT_WHEN NOTASST
 CT_BODY RAW
@@ -616,7 +627,12 @@ CT_NEXT
 CT_ID 1
 CT_LIT assistant_nl
 CT_ID 3
+CT_WHEN THINK
+CT_LIT nl
+CT_END
+CT_WHEN NOTHINK
 CT_ID 4
+CT_END
 CT_DONE
 
 CT_NOTE ---- 18 Qwen4: the reasoning effort off, or high with thinking ----
@@ -655,8 +671,107 @@ CT_ID 3
 CT_END
 CT_DONE
 
-CT_NOTE ---- 19 Muse Glimmer, reasoning strength 512 (the default of its template) ----
-CT_KIND 19, "muse-glimmer"
+CT_NOTE ---- 19 Qwen3.5 layout whose earlier answers keep their think block (Ornith 1.5), 20 the same with the
+CT_NOTE reasoning effort first when thinking is on (Qwen3.8). READY has no kind for them: its last word is 3, 4 ----
+CT_KIND 19, "qwen3"
+CT_EACH
+CT_ID 0
+CT_WHEN USER
+CT_ID 4
+CT_END
+CT_WHEN ASST
+CT_ID 5
+CT_END
+CT_WHEN SYSTEM
+CT_LIT system
+CT_END
+CT_ID 6
+CT_WHEN ASST
+CT_ID 2
+CT_LIT nl
+CT_BODY REASON
+CT_LIT nl
+CT_ID 3
+CT_LIT nl2
+CT_BODY AFTERTRIM
+CT_END
+CT_WHEN NOTASST
+CT_BODY RAW
+CT_END
+CT_ID 1
+CT_ID 6
+CT_NEXT
+CT_ID 0
+CT_ID 5
+CT_ID 6
+CT_ID 2
+CT_WHEN NOTHINK
+CT_ID 7
+CT_ID 3
+CT_ID 7
+CT_END
+CT_WHEN THINK
+CT_ID 6
+CT_END
+CT_DONE
+CT_KIND 20, "qwen3"
+CT_WHEN THINK
+CT_ID 0
+CT_LIT effort_xhigh
+CT_END
+CT_WHEN THINKSYS_TEXT
+CT_LIT nl2
+CT_BODY TRIM
+CT_END
+CT_WHEN THINKSYS
+CT_TAKE
+CT_END
+CT_WHEN THINK
+CT_ID 1
+CT_ID 6
+CT_END
+CT_EACH
+CT_ID 0
+CT_WHEN USER
+CT_ID 4
+CT_END
+CT_WHEN ASST
+CT_ID 5
+CT_END
+CT_WHEN SYSTEM
+CT_LIT system
+CT_END
+CT_ID 6
+CT_WHEN ASST
+CT_ID 2
+CT_LIT nl
+CT_BODY REASON
+CT_LIT nl
+CT_ID 3
+CT_LIT nl2
+CT_BODY AFTERTRIM
+CT_END
+CT_WHEN NOTASST
+CT_BODY RAW
+CT_END
+CT_ID 1
+CT_ID 6
+CT_NEXT
+CT_ID 0
+CT_ID 5
+CT_ID 6
+CT_ID 2
+CT_WHEN NOTHINK
+CT_ID 7
+CT_ID 3
+CT_ID 7
+CT_END
+CT_WHEN THINK
+CT_ID 6
+CT_END
+CT_DONE
+CT_NOTE ---- 21 Muse Glimmer, reasoning strength 512 (the default of its template) ----
+CT_KIND 21, "muse-glimmer"
 CT_ID 0
 CT_ID 1
 CT_LIT system
@@ -694,4 +809,4 @@ CT_NEXT
 CT_ID 1
 CT_LIT assistant
 CT_DONE
-CT_KIND 20, "end"
+CT_KIND 22, "end"

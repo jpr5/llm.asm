@@ -88,12 +88,13 @@ class Publish(unittest.TestCase):
     def setUp(self):
         self.needs, self.cond = publish_job()
 
-    def publishes(self, tag="v0.9.0", gpu_rows=True, v710_rows=True, **results):
+    def publishes(self, tag="v0.9.0", gpu_rows=True, v710_rows=True, attest_rows=True, **results):
         n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag,
              "vars.DIST_AMI_ROLE_ARN": "x", "vars.DIST_AZURE_CLIENT_ID": "x", "vars.DIST_GCP_WIF_PROVIDER": "x",
              "vars.DIST_PUBLISH_WITHOUT_GPU": results.pop("without_gpu", ""),
              "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows else "[]",
-             "needs.plan.outputs.v710_rows": "r" if gpu_rows and v710_rows else ""}
+             "needs.plan.outputs.v710_rows": "r" if gpu_rows and v710_rows else "",
+             "needs.plan.outputs.attest": "m=r" if attest_rows else ""}
         n.update({"needs.%s.result" % j: "success" for j in self.needs})
         for j, r in results.items():
             j = j.replace("_", "-")
@@ -126,6 +127,12 @@ class Publish(unittest.TestCase):
     def test_no_gpu_rows(self):
         self.assertTrue(self.publishes(gpu_rows=False, gpu="skipped", gpu_container="skipped", gpu_container_amd="skipped"))
         self.assertTrue(self.publishes(v710_rows=False, gpu_container_amd="skipped"))
+
+    def test_tie_goes_with_the_attesting_images(self):
+        self.assertFalse(self.publishes(tie="skipped"))
+        self.assertTrue(self.publishes(attest_rows=False, tie="skipped"))
+        self.assertFalse(self.publishes(attest_rows=False, tie="failure"))
+        self.assertFalse(self.publishes(tie="failure", without_gpu="v0.9.0"))
 
 
 if __name__ == "__main__":

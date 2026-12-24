@@ -145,7 +145,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 	base, err := hex.DecodeString(ev.PCRBase)
 	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
 	if bare {
-		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.add(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents) == nil, "events: %s", eventNames(ev.Events))
 	} else {
 		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
 	}
@@ -169,7 +169,8 @@ func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 		return
 	}
 	rd := td.GetReportData()
-	r.add(bytes.HasPrefix(rd, attest.QualifyingData(exp.Nonce)), "quote is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
+	qd, what := exp.signed()
+	r.add(bytes.HasPrefix(rd, qd), "quote is %s: REPORT_DATA starts with %s", exp.fresh(), what)
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
 
 	if bare {

@@ -87,7 +87,7 @@ func env(name, def string) string {
 }
 
 // errNoAttest: TIE_ATTEST on a server built without -tags attest.
-var errNoAttest = errors.New("this image was built without attestation; build with tie build --attest")
+var errNoAttest = errors.New("this image was built without attestation; build with scripts/tie build --attest")
 
 // errNoReceipts: TIE_RECEIPTS, a setting of old builds.
 var errNoReceipts = errors.New(`TIE_RECEIPTS is no longer a setting: a request asks for its receipt ("receipt": true), and a server with TIE_ATTEST=1 signs it (docs/RECEIPTS.md)`)

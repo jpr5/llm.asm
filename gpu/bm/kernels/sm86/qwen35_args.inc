@@ -305,11 +305,24 @@ p_qgate:
     test dword [rdi+ATA_FLAGS],ATF_QGATE
     setnz al
     ret
-p_gated:
+p_gated:                                ; and as many query heads a KV head as a power of
+    xor eax,eax                         ; two: the kernels take the KV head by a shift
+    test dword [rdi+ATA_FLAGS],ATF_GATE ; (q_attn_common)
+    jz .r
+    push rdx
+    push rcx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div dword [rdi+ATA_NKV]
+    lea ecx,[rax-1]
+    and ecx,eax
+    or ecx,edx
     xor eax,eax
-    test dword [rdi+ATA_FLAGS],ATF_GATE
-    setnz al
-    ret
+    test ecx,ecx
+    setz al
+    pop rcx
+    pop rdx
+.r: ret
 p_hd256:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
@@ -325,9 +338,10 @@ p_hd128:
 
 ; k_flash256_half: B >= 16, head 256, FP16 KV, position and B multiples of 16
 p_flash:
-    xor eax,eax
-    test dword [rdi+ATA_FLAGS],ATF_GATE
+    call p_gated
+    test eax,eax
     jz .r
+    xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
     jne .r
     cmp dword [rdi+OPA_ROWS],16
@@ -339,9 +353,10 @@ p_flash:
     mov eax,1
 .r: ret
 p_attn_pf:
-    xor eax,eax
-    test dword [rdi+ATA_FLAGS],ATF_GATE
+    call p_gated
+    test eax,eax
     jz .r
+    xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
     jne .r
     cmp dword [rdi+OPA_ROWS],16
@@ -349,9 +364,10 @@ p_attn_pf:
 .r: ret
 ; the striped decode attention: at most 4 rows, from position 512 on
 p_stripes:
-    xor eax,eax
-    test dword [rdi+ATA_FLAGS],ATF_GATE
+    call p_gated
+    test eax,eax
     jz .r
+    xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
     jne .r
     cmp dword [rdi+OPA_ROWS],4

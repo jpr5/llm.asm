@@ -41,6 +41,7 @@ var testArch = map[uint32]struct {
 	tplMuse:    {202048, 200008, 200001, []uint32{200000, 200022, 200023, 200008, 200007}},
 	// Nemotron 3 Nano 4B: <s>, <|im_start|>, <|im_end|>, <think>, </think>
 	tplChatMLBos: {131072, 11, 0, []uint32{1, 10, 11, 12, 13}},
+	tplChatMLTh:  {131072, 11, 0, []uint32{10, 11, 12, 13}}, // Nemotron 3.5
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -224,7 +225,7 @@ func TestArchTemplates(t *testing.T) {
 		// Nemotron 3: the BOS, an empty system turn, <think></think> opening every reply
 		{tplChatMLBos,
 			`[1 10]"system\n"[11]"\n"[10]"user\n""What is the capital of France?"[11]"\n"[10]"assistant\n"[12 13]`,
-			`[1 10]"system\n Be brief. "[11]"\n"[10]"user\n"" Hi "[11]"\n"[10]"assistant\n"[12 13]"Hello."[11]"\n"` +
+			`[1 10]"system\n Be brief. "[11]"\n"[10]"user\n"" Hi "[11]"\n"[10]"assistant\n"[12 13]"\n\nHello."[11]"\n"` +
 				`[10]"user\n""What is the capital of France?"[11]"\n"[10]"assistant\n"[12 13]`},
 		// gpt-oss: a first system message as the developer message's instructions;
 		// an answer in the final channel, without its reasoning
@@ -237,6 +238,9 @@ func TestArchTemplates(t *testing.T) {
 	for _, c := range cases {
 		info := archInfo(c.kind)
 		for _, think := range []bool{false, true} { // no thinking switch: the same either way
+			if _, off, _ := info.thinking(); think && c.kind == tplChatMLBos && off {
+				continue // (TestThinkTemplate)
+			}
 			if got := dumpSegs(BuildPromptFor(info, user, think)); got != c.one {
 				t.Errorf("kind %d, one message:\n got %s\nwant %s", c.kind, got, c.one)
 			}
@@ -285,6 +289,114 @@ func TestArchTemplates(t *testing.T) {
 	} {
 		if got := dumpSegs(BuildPromptFor(archInfo(kind), sys, false)); got != want {
 			t.Errorf("kind %d, system messages:\n got %s\nwant %s", kind, got, want)
+		}
+	}
+}
+
+// TestThinkTemplate: Granite 4.2's and Nemotron's templates, thinking on and
+// off: what the files' own templates give in jinja2 (enable_thinking true and
+// false; the three render alike, Nemotron 3 after <s>).
+func TestThinkTemplate(t *testing.T) {
+	text := map[uint32]string{1: "<s>", 10: "<|im_start|>", 11: "<|im_end|>", 12: "<think>", 13: "</think>"}
+	turn := func(answer string) []Message {
+		return []Message{{"user", "q1"}, {"assistant", answer}, {"user", "q2"}}
+	}
+	const sys, q1, q2 = "<|im_start|>system\n<|im_end|>\n", "<|im_start|>user\nq1<|im_end|>\n", "<|im_start|>user\nq2<|im_end|>\n"
+	for _, c := range []struct {
+		msgs []Message
+		want string
+	}{
+		{[]Message{{"user", "q1"}}, sys + q1},
+		{[]Message{{"system", " sys \n"}, {"user", " q1 "}}, "<|im_start|>system\n sys \n<|im_end|>\n<|im_start|>user\n q1 <|im_end|>\n"},
+		{turn("hi"), sys + q1 + "<|im_start|>assistant\n<think></think>hi<|im_end|>\n" + q2},
+		{turn(""), sys + q1 + "<|im_start|>assistant\n<think></think><|im_end|>\n" + q2},
+		{turn(" \n hi  "), sys + q1 + "<|im_start|>assistant\n<think></think> \n hi<|im_end|>\n" + q2},
+		{turn("<think>\nr\n</think>\n\nhi \n"), sys + q1 + "<|im_start|>assistant\n<think></think>\n\nhi<|im_end|>\n" + q2},
+	} {
+		for kind, bos := range map[uint32]string{tplChatMLTh: "", tplChatMLBos: "<s>"} {
+			for think, end := range map[bool]string{false: "<think></think>", true: "<think>\n"} {
+				got := ""
+				for _, s := range BuildPromptFor(archInfo(kind), c.msgs, think) {
+					got += string(s.Text)
+					for _, id := range s.Tokens {
+						got += text[id]
+					}
+				}
+				if want := bos + c.want + "<|im_start|>assistant\n" + end; got != want {
+					t.Errorf("kind %d, thinking %v:\n got %q\nwant %q", kind, think, got, want)
+				}
+			}
+		}
+	}
+}
+
+// TestThinkSwitch: thinking as the template has it, turned on and off, and
+// refused where the model cannot.
+func TestThinkSwitch(t *testing.T) {
+	const on, off = `,"think":true`, `,"think":false`
+	kwOn, kwOff := `,"chat_template_kwargs":{"enable_thinking":true}`, `,"chat_template_kwargs":{"enable_thinking":false}`
+	const none, low, qwen38 = `,"reasoning_effort":"none"`, `,"reasoning_effort":"low"`, 1000
+	const js = `,"response_format":{"type":"json_object"}`
+	for _, c := range []struct {
+		kind  uint32 // 0: Qwen3, 1000: Qwen3.8
+		body  string
+		think bool
+		param string // of the refusal
+	}{
+		{tplChatMLBos, "", true, ""}, {tplChatMLBos, on, true, ""}, {tplChatMLBos, off, false, ""},
+		{tplChatMLTh, "", true, ""}, {tplChatMLTh, kwOff, false, ""}, {tplChatMLTh, off + kwOn, true, ""},
+		{tplChatMLTh, js, false, ""}, {tplChatMLTh, on + js, false, "response_format"},
+		{0, "", false, ""}, {0, on, true, ""}, {0, kwOff, false, ""},
+		{tplGptOss, "", false, ""}, {tplGptOss, on, true, ""},
+		{tplLlama31, "", false, ""}, {tplLlama31, off, false, ""}, {tplLlama31, on, false, "think"}, {tplGemma4, kwOn, false, "chat_template_kwargs"},
+		{tplR1Think, "", true, ""}, {tplR1Think, on, true, ""}, {tplR1Think, js, true, ""}, {tplR1, off, false, "think"},
+		{tplChatMLBos, `,"reasoning_effort":"low"`, false, "reasoning_effort"}, {0, `,"reasoning_effort":"low"`, false, "reasoning_effort"},
+		{qwen38, "", false, ""}, {qwen38, on, true, ""}, {qwen38, kwOff, false, ""}, {qwen38, none, false, ""}, {qwen38, off + none, false, ""},
+		{qwen38, on + none, false, "reasoning_effort"}, {qwen38, off + low, false, "reasoning_effort"}, {qwen38, low, true, ""},
+		{qwen38, on + low, true, ""}, {qwen38, kwOn + `,"reasoning_effort":"medium"`, true, ""}, {qwen38, on + `,"reasoning_effort":"high"`, true, ""},
+		{qwen38, on + `,"reasoning_effort":"xhigh"`, true, ""}, {qwen38, on + `,"reasoning_effort":"off"`, false, "reasoning_effort"},
+		{qwen38, `,"reasoning_effort":""`, false, "reasoning_effort"}, {qwen38, js, false, ""}, {qwen38, low + js, false, "response_format"},
+		{tplGptOss, `,"reasoning_effort":"low"`, false, ""}, {tplGptOss, none, false, "reasoning_effort"},
+		{tplLlama31, `,"reasoning_effort":"medium"`, false, "reasoning_effort"}, {tplLlama31, none, false, ""},
+		{tplChatMLBos, none, false, ""}, {tplChatMLTh, off + none, false, ""}, {tplChatMLTh, kwOn + none, false, "reasoning_effort"},
+		{0, none, false, ""}, {tplR1Think, none, false, "reasoning_effort"}, {tplQwen4, none, false, ""},
+	} {
+		var info ReadyInfo
+		if c.kind == qwen38 {
+			info.Tmpl = &TemplateIDs{ImStart: 1, ImEnd: 2, ThinkStart: 3, ThinkEnd: 4, User: 5, Assistant: 6, NL: 7, NL2: 8, ThinkNL: true, KeepThink: true, SysEffort: true}
+		} else if c.kind == tplQwen4 { // (readyArch has no frame of it)
+			info = archInfo(tplChatMLTh)
+			info.Arch.Kind = tplQwen4
+		} else if c.kind != 0 {
+			info = archInfo(c.kind)
+		}
+		var req chatRequest
+		if err := json.Unmarshal([]byte(`{"messages":[{"role":"user","content":"a"}]`+c.body+`}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{eng: &fakeEngine{arch: info.Arch, tmpl: info.Tmpl}, cfg: Config{DefaultMaxTokens: 16, DefaultTopP: 1, MaxMessages: 8}}
+		p, e := s.parseChat(&req)
+		if (e != nil) != (c.param != "") || (e != nil && e.param != c.param) {
+			t.Errorf("kind %d %s: error %+v, want one about %q", c.kind, c.body, e, c.param)
+		} else if e == nil && p.gen.Think != c.think {
+			t.Errorf("kind %d %s: thinking %v", c.kind, c.body, p.gen.Think)
+		} else if e == nil && c.kind == qwen38 {
+			// the system turn names the effort asked for, xhigh without one, and none with thinking off
+			effort, says := "", ""
+			if c.think {
+				effort, says = "xhigh", effortXhigh
+				if req.ReasoningEffort != nil {
+					effort = *req.ReasoningEffort
+					says = effortText[effort]
+				}
+			}
+			var text strings.Builder
+			for _, s := range p.gen.Segments {
+				text.Write(s.Text)
+			}
+			if p.effort != effort || strings.Contains(text.String(), "Reasoning effort") != (says != "") || !strings.Contains(text.String(), says) {
+				t.Errorf("Qwen3.8 %s: effort %q, want %q; prompt %q", c.body, p.effort, effort, text.String())
+			}
 		}
 	}
 }
@@ -394,7 +506,8 @@ func TestArchFakeEngine(t *testing.T) {
 				eng = NewPool([]poolWorker{sup.View(0), sup.View(1)})
 			}
 			_, ts := newTestServer(t, eng, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
-			want := dumpSegs(BuildPromptFor(archInfo(kind), convFor(kind), false))
+			_, _, think := archInfo(kind).thinking()
+			want := dumpSegs(BuildPromptFor(archInfo(kind), convFor(kind), think))
 
 			resp, m := post(t, ts, string(body))
 			if resp.StatusCode != 200 {

@@ -3340,9 +3340,9 @@ BMX_ENGINE   ?= echo
 BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/attest.o) $(BMX_BUILD)/platform-gpu/nitro.o: $(BMX_DIR)/platform/evidence.inc
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
+$(foreach d,platform-cvm platform-tdxsim platform-tls,$(BMX_BUILD)/$(d)/attest.o) $(BMX_BUILD)/platform-gpu/nitro.o: $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -3460,6 +3460,49 @@ test-tls: tls-sources $(TLS_BUILD)/tls.o
 	sh $(TLS_DIR)/tests/same.sh $(TLS_BUILD)
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh test $(TLS_BUILD)/tls_test
 	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
+# The confidential VM image with HTTPS: BM_TLS (tls.asm) and the object above. Not released.
+#   make baremetal-x86-tls [BMX_ENGINE=echo|asmllm]
+BMX_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx tls,$(BMX_BUILD)/platform-tls/$(o).o)
+$(BMX_BUILD)/platform-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TLS $< -o $@
+define BMX_TLS_RULES
+$(BMX_BUILD)/tls-$(1)/image.elf: $$(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) -o $$@
+$(BMX_BUILD)/tls-$(1)/BOOTX64.EFI: $(BMX_BUILD)/tls-$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+endef
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_TLS_RULES,$(t))))
+# and one whose connections run out of memory with the first long record
+$(BMX_BUILD)/tls-small/image.elf: $(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TLS -DTLS_POOL=8192 $(BMX_DIR)/platform/tls.asm -o $(dir $@)tls.o
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(filter-out %/tls.o,$(BMX_TLS_OBJS)) $(dir $@)tls.o $(TLS_BUILD)/tls.o $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/tls-small/BOOTX64.EFI: $(BMX_BUILD)/tls-small/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+.PHONY: baremetal-x86-tls test-baremetal-tls-x86
+baremetal-x86-tls: $(BMX_BUILD)/tls-$(BMX_ENGINE)/BOOTX64.EFI
+# That image in QEMU: the ordinary images' tests over HTTPS, and HTTPS itself
+BMX_TLS_TEST = $(PYTHON) $(BMX_DIR)/tests/tls_test.py
+BMX_TLS_ARGS = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/tls-echo/BOOTX64.EFI
+BMX_TLS_ENG = $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI
+test-baremetal-tls-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI \
+		$(BMX_BUILD)/tls-small/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(TLS_BUILD)/client $(TLS_DIR)/tests/client.go
+	$(BMX_TLS_TEST) https $(BMX_TLS_ARGS) --go-client $(TLS_BUILD)/client \
+		--small-efi $(BMX_BUILD)/tls-small/BOOTX64.EFI --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+	$(BMX_TLS_TEST) echo $(BMX_TLS_ARGS) --smp $(BM_TEST_SMP)
+	$(BMX_TLS_TEST) tcp $(BMX_TLS_ARGS)
+	$(BMX_TLS_TEST) sec $(BMX_TLS_ARGS) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+	$(BMX_TLS_TEST) server --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_TLS_ENG) --linux $(TARGET) \
+		--run "$(X86_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
+	$(BMX_TLS_TEST) multi $(BMX_TLS_ARGS) --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) \
+		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin $(BMX_MULTI_ARGS)
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS

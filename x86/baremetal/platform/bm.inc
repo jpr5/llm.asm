@@ -388,3 +388,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %endif
 %define TCP_RX_SIZE     1114112         ; one request: a 1 MiB GENERATE frame's text and the JSON around it
 %define TCP_TX_SIZE     65536
+%ifdef BM_TLS                           ; what TCP received is encrypted, and the request a copy
+%define TCP_RAW_SIZE    131072          ; (tls.asm): room for a window and a record
+%else
+%define TCP_RAW_SIZE    TCP_RX_SIZE
+%endif

@@ -2,6 +2,7 @@
 //
 //	client signatures          lines "POINT MESSAGE SIGNATURE", hex: each is good, and none is with a changed message
 //	client https URL CERT.pem  a request over HTTPS, trusting that certificate alone
+//	client get URL CERT.pem    the same with the image: prints the answer
 package main
 
 import (
@@ -89,12 +90,32 @@ func https(url, file string) {
 	fmt.Printf("%d bytes there and back, %s, %s; without the file it refuses\n", len(out), tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite))
 }
 
+func get(url, file string) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		fail("%v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(b)
+	c := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	r, err := c.Get(url)
+	if err != nil {
+		fail("%v", err)
+	}
+	defer r.Body.Close()
+	if _, err := io.Copy(os.Stdout, r.Body); err != nil {
+		fail("%v", err)
+	}
+}
+
 func main() {
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "signatures":
 		signatures()
 	case len(os.Args) == 4 && os.Args[1] == "https":
 		https(os.Args[2], os.Args[3])
+	case len(os.Args) == 4 && os.Args[1] == "get":
+		get(os.Args[2], os.Args[3])
 	default:
 		os.Exit(2)
 	}

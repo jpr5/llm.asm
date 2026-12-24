@@ -53,6 +53,9 @@ extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power
 %ifdef BM_ATTEST
 extern attest_http
 %endif
+%ifdef BM_TLS
+extern tls_init, tls_new, tls_pump, tls_text
+%endif
 
 section .text
 global http_serve, http_reply, http_error, http_log, err_body
@@ -83,6 +86,9 @@ http_serve:
     test    r13, r13
     jz      .no_mem
     call    api_init
+%ifdef BM_TLS
+    call    tls_init
+%endif
     mov     rdi, [rel g_cfg + CFG_TOKEN] ; the token, which an attacker does not
     test    rdi, rdi                    ; have, into the ISN and cookie keys
     jz      .mixed
@@ -263,11 +269,29 @@ http_conn:
 .first:
     cmp     qword [rbx + H_START], 0    ; the request has READ_TIMEOUT_S from the
     jne     .look                       ; first look, however slowly it trickles in
+%ifdef BM_TLS                           ; and so does the handshake
+    mov     rdi, rbx
+    call    tls_new
+    test    rax, rax
+    jnz     .close
+%endif
     call    plat_clock_ns
     mov     [rbx + H_START], rax
 .look:
+%ifdef BM_TLS
+    mov     rdi, rbx
+    call    tls_pump
+    test    rax, rax
+    js      .close
+    jz      .wait
+    mov     rdi, rbx
+    call    tls_text
+    mov     r12, rax
+    mov     r13, rdx
+%else
     mov     r12, [rbx + T_RX]
     mov     r13, [rbx + T_RX_LEN]
+%endif
     ; end of the header block
     xor     r14d, r14d
     mov     rcx, r13

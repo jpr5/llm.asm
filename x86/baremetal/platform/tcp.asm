@@ -45,6 +45,11 @@ extern plat_alloc, plat_clock_ns, k_memcpy, inet_sum, ip_send, net_poll
 extern g_net_tx, g_net_ip, g_nic_mtu, g_net_stat, g_power_at, power_late, g_cfg
 extern k_strlen, k_streq, kputs, kputu, g_md_tcp_cap, g_md_tcp_off
 
+%ifdef BM_TLS
+extern tls_tx, tls_bye
+global tcp_reset
+%endif
+
 section .text
 global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
 global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port
@@ -81,7 +86,7 @@ tcp_init:
     call    tcp_cap_apply
     lea     rbx, [rel g_tcbs]
     xor     r12d, r12d
-.l: mov     edi, TCP_RX_SIZE
+.l: mov     edi, TCP_RAW_SIZE
     call    plat_alloc
     test    rax, rax
     jz      .fail
@@ -161,7 +166,7 @@ tcp_xmit:
     shl     eax, 2                      ; data offset in the high nibble
     mov     [r14 + 12], al
     mov     [r14 + 13], r12b
-    mov     eax, TCP_RX_SIZE            ; window: room left for the request
+    mov     eax, TCP_RAW_SIZE           ; window: room left for the request
     sub     rax, [rbx + T_RX_LEN]
     mov     ecx, 0xFFFF
     cmp     rax, rcx
@@ -939,7 +944,7 @@ tcp_input:
     mov     [rbx + T_MAC], eax
     mov     ax, [rcx + 10]
     mov     [rbx + T_MAC + 4], ax
-    mov     qword [rbx + T_RX_LEN], TCP_RX_SIZE ; window 0
+    mov     qword [rbx + T_RX_LEN], TCP_RAW_SIZE ; window 0
     test    qword [rsp + TI_FLAGS], F_ACK
     jz      .refuse_noack
     mov     dword [rbx + T_RCV_NXT], 0
@@ -1101,7 +1106,7 @@ tcp_input:
     mov     rbp, rax
     sub     r10, rax                    ; new bytes
     mov     r11, [rbx + T_RX_LEN]
-    mov     ecx, TCP_RX_SIZE
+    mov     ecx, TCP_RAW_SIZE
     sub     rcx, r11                    ; room
     cmp     r10, rcx
     cmova   r10, rcx
@@ -1275,6 +1280,11 @@ tcp_abort:
 
 ; tcp_close(rdi = tcb): send what is queued, then FIN; the application is done
 tcp_close:
+%ifdef BM_TLS
+    push    rdi
+    call    tls_bye
+    pop     rdi
+%endif
     mov     eax, [rdi + T_FLAGS]
     or      eax, TF_FIN_QUEUED | TF_APP_DONE
     mov     [rdi + T_FLAGS], eax
@@ -1294,6 +1304,9 @@ tcp_close:
 
 ; tcp_write(rdi = tcb, rsi = data, rdx = length) -> rax = bytes queued (maybe 0)
 tcp_write:
+%ifdef BM_TLS
+    jmp     tls_tx                      ; nothing goes out in the clear
+%endif
     push    rbx
     push    r12
     sub     rsp, 8

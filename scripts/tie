@@ -1869,6 +1869,8 @@ def verify_attest(a):
         args += ["--image-digest", d]
     if a.config:
         args += ["--config", os.path.abspath(a.config)]
+    if a.expect:
+        args += ["--expect", os.path.abspath(a.expect)]
     for k in ("model", "ple"):          # the file itself: its digest is what the check compares
         if getattr(a, k):
             if getattr(a, k + "_sha256"):
@@ -1898,10 +1900,10 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "expect", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256",
-                "efi", "image_digest", "config", "allow_no_platform", "evidence", "request", "at"),
+                "efi", "image_digest", "config", "expect", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2302,6 +2304,9 @@ def main(argv):
     v.add_argument("--image-digest", action="append", metavar="HEX",
                    help="with --attest or --receipt, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX and on AWS SHA-384)")
     v.add_argument("--config", metavar="FILE", help="with --attest or --receipt, the no-OS image: the LLM.CFG it has to run with")
+    v.add_argument("--expect", metavar="FILE",
+                   help="with --attest or --receipt, the no-OS image: boot image, LLM.CFG and build manifest in one file, IMAGE.img.expect.json, "
+                        "in place of --efi, --image-digest, --config and --manifest")
     v.add_argument("--model-sha256", metavar="HEX",
                    help="with --attest or --receipt: the model file's sha256; needed when the manifest names no model")
     v.add_argument("--ple", metavar="FILE", help="with --attest or --receipt: the PLE table you expect, a Qwen4 model's second file")

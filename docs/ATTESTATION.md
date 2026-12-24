@@ -1079,6 +1079,11 @@ scripts/tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform 
     --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--receipt answer.json --request request.json]
 ```
 
+**One file instead of three.**  A build writes `IMAGE.img.expect.json` beside the image: the boot file's Authenticode SHA-384, `LLM.CFG` and
+`BUILD.JSON`.  `--expect IMAGE.img.expect.json` compares all three, just as `--efi`, `--config` and `--manifest` do, and can't be given together with them.
+Take the file from whoever built the image, not from the server you check.  `tie expect --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON`
+prints one for the files of an image.  There is none for an image with its token in `LLM.CFG`.
+
 **Tested** with `make test-baremetal-nitro-x86`: the platform of the GPU image with a test engine in place of the GPU's, a software TPM that answers
 AWS's command, and a test root in place of AWS's.  Evidence and receipts pass.  A changed image, model, GPU firmware or `LLM.CFG` starts and
 serves, and fails exactly its own check.  What ran on AWS is [below](#tested).

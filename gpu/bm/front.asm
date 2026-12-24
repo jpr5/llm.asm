@@ -1176,8 +1176,12 @@ STR t_smol,     "system", 10, "You are a helpful AI assistant named SmolLM, trai
 STR t_granite3, "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
 STR t_granite4, "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
 ; FI_THINK by the chat template's kind (server/archtmpl.go thinking, shared/chat.inc
-; chat_thinks): 1 on, 2 off, 4 on without the switch; 8 levels of effort, 16 it always reasons
-think_kinds:    db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 27, 2, 2, 7, 7, 3
+; chat_thinks): 1 on, 2 off, 4 on without the switch; 8 levels of effort, 16 it always reasons.
+; One for every kind that arch.asm knows (22, Inkling 2, is the last), rendered here or not
+think_kinds:    db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 27, 2, 2, 7, 7, 3, 3, 3, 27, 11
+%if $ - think_kinds != 23
+%error "think_kinds: an entry for each kind"
+%endif
 s_no_tpl:       db "this image does not render the model's chat template", 0
 s_mi_roles:     db "this model's chat template takes only user and assistant messages", 0
 s_mi_turns:     db "this model's chat template needs user and assistant messages in turn, from a user message", 0

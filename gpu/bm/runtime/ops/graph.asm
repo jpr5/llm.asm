@@ -1333,7 +1333,8 @@ out_slots:
     db 1 << 2           ; GEGLU
     db 1 << 2           ; ADD_BIAS
     db 1 << 2           ; NORM_MUL
-    db 0, 0             ; -
+    db 1 << 2           ; SGATE
+    db 0                ; -
     db 1 << 2           ; CONV_SSM
     db (1 << 2) | (1 << 3)  ; SSM_SCAN: out; A3 the steps and decays
     db 1 << 2           ; SSM_NORM

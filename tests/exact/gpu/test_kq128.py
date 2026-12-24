@@ -8,7 +8,8 @@ audit: they are the reference here) on the same rows:
   static           every fixed-latency result and predicate against its first
                    reader on every path of the image (audit_exact.py's pass, integer
                    results 6 cycles), stalls, alignment, scoreboard waits
-  whole tiles      k_kq4_imma_128 / k_kq6_imma_128 = the 64 x 128 kernel, bit for bit
+  whole tiles      k_kq4_imma_128 / k_kq6_imma_128 = the 64 x 128 kernel, bit for bit; the
+                   kq4g kernels, on the GGUF's blocks, = the same on the same weights' rows
   operand reuse    every mark is on an operand the very next instruction reads again
   stream-K         + k_kq_fixup_128: the same values to rounding, whatever order
                    the CTAs run in, down to ranges of one step
@@ -68,6 +69,22 @@ def rows_q4k(M, K, rng):
     return out, nb * 176
 
 
+def rows_q4kg(M, K, rng):
+    """rows_q4k's weights as the GGUF's blocks: {d, dmin, scales[12], codes[128]}; one d and dmin a block"""
+    nb = K // 256
+    p, _ = rows_q4k(M, K, rng)
+    g = p[:, K // 2:K // 2 + K // 8].reshape(M, nb, 4, 8)
+    g[:, :, 1:, :4] = g[:, :, :1, :4]
+    s, m = (g[:, :, :, a:a + 2].reshape(M, nb, 8).astype(np.uint8) for a in (4, 6))
+    b = np.zeros((M, nb, 144), np.uint8)
+    b[:, :, :4] = g[:, :, 0, :4]
+    b[:, :, 4:8] = s[:, :, :4] | (s[:, :, 4:] >> 4) << 6
+    b[:, :, 8:12] = m[:, :, :4] | (m[:, :, 4:] >> 4) << 6
+    b[:, :, 12:16] = s[:, :, 4:] & 15 | (m[:, :, 4:] & 15) << 4
+    b[:, :, 16:] = p[:, :K // 2].reshape(M, nb, 128)
+    return p, b.reshape(M, -1), nb * 144
+
+
 def rows_q6k(M, K, rng):
     nb = K // 256
     stride = (210 * nb + 31) // 32 * 32
@@ -80,6 +97,13 @@ def rows_q6k(M, K, rng):
 
 def setup(mem, wt, M, K, B, rng):
     T = (B + 127) // 128 * 128
+    if wt == "q4kg":                                    # two forms of the same weights: W, and the stride, are pairs
+        r = rng.bit_generator.state
+        W, G, gs = rows_q4kg(M, K, rng)
+        rng.bit_generator.state = r
+        a = setup(mem, "q4k", M, K, B, rng)
+        mem.write(a[0], W.tobytes())
+        return ((a[0], mem.put(G)), (a[1], gs)) + a[2:]
     W, stride = (rows_q4k if wt == "q4k" else rows_q6k)(M, K, rng)
     Wv = mem.put(W)
     Xq = mem.put(rng.integers(-127, 128, T * K).astype(np.int8))
@@ -97,25 +121,35 @@ def order(grid, how):
     return list(reversed(cs)) if how == "rev" else cs
 
 
+KERNELS = {"q4k": ("k_gemm_kq4_imma_64x128", "k_kq4_imma_128", "k_kq4_glu_128", 0xD000),
+           "q4kg": ("k_gemm_kq4_imma_64x128", "k_kq4g_imma_128", "k_kq4g_glu_128", 0xD000),
+           "q6k": ("k_gemm_kq6_imma_64x128", "k_kq6_imma_128", "k_kq6_glu_128", 0xD400)}
+
+
+def pick(v, i):
+    return v[i] if isinstance(v, tuple) else v
+
+
 def gemm64(k, mem, wt, M, K, B, W, stride, Xq, XS, st):
+    W, stride = pick(W, 0), pick(stride, 0)
     Y = mem.zeros(B * M * 4)
     FX = mem.zeros(128 * 64 * 4)
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, 0).q(0x180, st).d(0x188, M).d(0x18c, K)
          .d(0x190, stride).d(0x194, 0).q(0x198, XS).d(0x1a0, 0).d(0x1a4, M // 64).q(0x1a8, FX))
-    k.launch("k_gemm_kq4_imma_64x128" if wt == "q4k" else "k_gemm_kq6_imma_64x128", ((B + 127) // 128, M // 64, 1),
+    k.launch(KERNELS[wt][0], ((B + 127) // 128, M // 64, 1),
              256, p.bytes(), mem, shmem=0x7C00, audit=False)
     return Y
 
 
 def gemm128(k, mem, wt, M, K, B, W, stride, Xq, XS, st, n, how):
+    W, stride = pick(W, 1), pick(stride, 1)
     Y = mem.zeros(B * M * 4)
     FX = mem.zeros(max(n, 1) * 128 * 128 * 4)
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, 0).q(0x180, st).d(0x188, M).d(0x18c, K)
          .d(0x190, stride).d(0x194, 0).q(0x198, XS).d(0x1a0, n).d(0x1a4, M // 128).q(0x1a8, FX)
          .d(0x1b0, 128).d(0x1b4, 0))
     grid = (n, 1, 1) if n else ((B + 127) // 128, M // 128, 1)
-    k.launch("k_kq4_imma_128" if wt == "q4k" else "k_kq6_imma_128", grid, 256, p.bytes(), mem,
-             shmem=0xD000 if wt == "q4k" else 0xD400, ctas=order(grid, how))
+    k.launch(KERNELS[wt][1], grid, 256, p.bytes(), mem, shmem=KERNELS[wt][3], ctas=order(grid, how))
     if n:
         q = (xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64)
              .d(0x180, M // 128).d(0x184, n))
@@ -187,9 +221,9 @@ def main():
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
     new = kernels('%include "kq128.inc"\n')
     try:
-        for wt in os.environ.get("KQ128_TYPES", "q4k q6k").split():
+        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k").split():
             # whole tiles, against the 64 x 128 kernel
-            for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt == "q4k"):
+            for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt != "q6k"):
                 mem = xemu.Memory()
                 a = setup(mem, wt, M, K, B, np.random.default_rng(3))
                 want = mem.get(gemm64(ref, mem, wt, M, K, B, *a[:5]), np.float32, B * M)
@@ -221,11 +255,10 @@ def main():
             p = xemu.Params().q(0x160, q8).q(0x168, sc).q(0x170, Y).q(0x178, st).d(0x180, ff).q(0x188, xs)
             ref.launch("k_swiglu_quant_q8_xs_batch", (T, 1, 1), 256, p.bytes(), mem, audit=False)
             q8b, scb, xsb = mem.zeros(T * ff), mem.zeros(T * ff // 8), mem.zeros(ff // 64 * T * 16)
-            p = (xemu.Params().q(0x160, q8b).q(0x168, Wv).q(0x170, Xq).q(0x178, scb).q(0x180, st).d(0x188, ff)
-                 .d(0x18c, K).d(0x190, stride).q(0x198, XS).d(0x1a0, 0).d(0x1a4, ff // 64).d(0x1b0, 64)
+            p = (xemu.Params().q(0x160, q8b).q(0x168, pick(Wv, 1)).q(0x170, Xq).q(0x178, scb).q(0x180, st).d(0x188, ff)
+                 .d(0x18c, K).d(0x190, pick(stride, 1)).q(0x198, XS).d(0x1a0, 0).d(0x1a4, ff // 64).d(0x1b0, 64)
                  .d(0x1b4, ff - 64).q(0x1b8, xsb))
-            new.launch("k_kq4_glu_128" if wt == "q4k" else "k_kq6_glu_128", (T // 128, ff // 64, 1), 256, p.bytes(),
-                       mem, shmem=0xD000 if wt == "q4k" else 0xD400)
+            new.launch(KERNELS[wt][2], (T // 128, ff // 64, 1), 256, p.bytes(), mem, shmem=KERNELS[wt][3])
             ok &= report("%s gate|up SwiGLU: int8 rows" % wt, mem.read(q8b, T * ff), mem.read(q8, T * ff))
             ok &= report("%s gate|up SwiGLU: scales" % wt, mem.read(scb, T * ff // 8), mem.read(sc, T * ff // 8))
             ok &= report("%s gate|up SwiGLU: XS" % wt, mem.read(xsb, ff // 4 * T), mem.read(xs, ff // 4 * T))

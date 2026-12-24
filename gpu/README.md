@@ -219,6 +219,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
+| Muse Glimmer 1.5 30B (Meta's Q4_K file) | does not start; on an L4 the same answers, 5 of 5 | does not start; on an L4 sensible answers, 3 of 3 ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), on an L4 | the same answers, 5 of 5 | sensible answers |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
@@ -260,8 +261,9 @@ mounted.
 - Qwen3.8-27B runs in fast mode on the A10G, L4 and L40S, and in exact mode on the
   L40S: LM Studio's Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).
   Exact mode makes its own rows of the weights beside the file's, 35 GB together,
-  more than the A10G and L4 have.  Files of the same shape start on the same cards:
-  Qwen3.5-27B and Qwen3.6-27B, which weren't tried.  Files whose `ssm_alpha` is F32,
+  more than the A10G and L4 have.  Files of the same shape start on the same cards;
+  Unsloth's Q4_K_M file of Qwen3.5-27B and LM Studio's of Qwen3.6-27B ran on the L4.
+  Files whose `ssm_alpha` is F32,
   and other files with an MTP block, such as Ornith 1.5's, have not run, so the
   engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
@@ -273,6 +275,11 @@ mounted.
   31B have kernels too.  No card has run those models, so the engine does not start
   with them ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).  gpt-oss doesn't
   start either.
+- Muse Glimmer 1.5 30B runs on the L4, from Meta's Q4_K file, in both modes.  No
+  A10G or L40S has run it, so any other GPU refuses it, and so does an L4 with a
+  file whose matrices are of other types.  The longest prompt that ran there had
+  2,600 tokens.  It's for the container: `scripts/tie build` makes no no-OS image
+  of it ([more](../docs/GPU-OPS.md#muse-glimmer)).
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B runs in exact mode on the L4 alone.  Nemotron 3 Nano 30B-A3B,
@@ -328,7 +335,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the L4
-Qwen4, Gemma 4 26B-A4B and Nemotron 3 Nano 4B too.  Asked for exact mode where it has none, the engine does not
+Qwen4, Gemma 4 26B-A4B, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

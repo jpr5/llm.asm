@@ -30,6 +30,8 @@
 ;     computes them: [0x160] int8 [T][ff], [0x178] f32 scales [T][ff/32],
 ;     [0x1b8] XS [ff/64][T] {sx, sx, ss, ss}; [0x188] ff; one tile a CTA
 ;     ([0x1a0] 0), grid (T / 128, ff / 64); tokens >= B are zeros.
+;   k_kq4g_imma_128 / k_kq4g_glu_128   the Q4_K ones on the GGUF's own blocks
+;     (KH_LG: Qwen3.5's matrices, in place): the same weights give the same bytes
 ;   k_kq_fixup_128   block 512, regs 56: upstream's fixup for 128-row tiles
 ;     (its constant bank, [0x180] M/128).
 ;
@@ -172,7 +174,11 @@
     S_IMAD_R            R11, R62, R16, R8, CTRL_ALU(6)
     S_IMAD_R            R11, R18, R17, R11, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   %3, R11, R5, %3, CTRL_ALU(6)
-%if %6
+%if %6 && KH_LG                         ; in 16s: 9 (k0 >> 2) + 2 (k0 & 3) + 1 = 2 k0 + (k0 >> 2) + 1
+    S_SHF_R_U32_I       R18, R59, 2, CTRL_ALU(6)
+    S_IADD3_R           R18, R18, R59, R59, CTRL_ALU(6)     ; 2 k0 + (k0 >> 2)
+    S_IADD3_I           R19, R18, 1, R9, CTRL_ALU(6)
+%elif %6
     S_IMAD_I            R19, R59, 2, R9, CTRL_ALU(6)        ; 2 k0 + c
 %else
     S_MOV_R             R19, R9, CTRL_ALU(6)
@@ -212,9 +218,69 @@
     S_LDG_E_128         R136, R152, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R140, R154, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R144, R156, 0, CTRL_WR(0, 1)
+%if KH_LG
+    S_LDG_E_128         R148, R158, 0, CTRL_WR(0, 1), PRED_P2   ; the block's head: {d, dmin}, scales[12]
+%else
     S_LDG_E_64          R148, R158, 0, CTRL_WR(0, 1), PRED_P2   ; {d, dmin}, {sc, m} of the row
+%endif
     S_LDG_E_128         R148, R158, 0, CTRL_WR(0, 2), PRED_P3   ; {sx, sx, ss, ss} of the token
 %endmacro
+
+; The GGUF's blocks (KH_LG: 144 bytes for 256 weights, {fp16 d, fp16 dmin,
+; scales[12], codes[128]}).  A step's codes are where the repacked rows have
+; them, but for 16 bytes more every fourth step.
+; KH4G_WRAP piece %1 (0..4): from KH_K, the step just fetched, R206 = 1 when the
+; next one begins a block, else 0, and R207 = the bytes to its codes
+%macro KH4G_WRAP 1
+%if %1 == 0
+    S_LOP3_I            R206, KH_K, 3, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_IADD3_I           R206, R206, 1, RZ, CTRL_ALU(1)
+%elif %1 == 2
+    S_SHF_R_U32_I       R206, R206, 2, CTRL_ALU(1)
+%elif %1 == 3
+    S_SHL_I             R207, R206, 4, CTRL_ALU(1)
+%else
+    S_IADD3_I           R207, R207, 32, RZ, CTRL_ALU(1)
+%endif
+%endmacro
+%macro KH4G_WRAP_ALL 0
+    %assign _u 0
+    %rep 5
+    KH4G_WRAP           _u
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+%endmacro
+
+; the block's 6-bit scales and minimums (registers %2 + 1..3) -> the repacked
+; header's word {sc_lo, sc_hi, m_lo, m_hi} of step R224 in R229, piece %1
+; (0..4, each 6 cycles after the one before). Temps R224..R228, P0, P1
+%macro KH4G_SCALES 2
+%if %1 == 0
+    S_LOP3_I            R225, R224, 1, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R226, R224, 2, LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       R227, (%2 + 1), 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R228, (%2 + 2), 2, CTRL_ALU(1)
+%elif %1 == 1
+    S_ISETP_U32_I       CMP_NE, P1, R225, 0, CTRL_ALU(1)    ; the pair in bytes 2, 3
+    S_ISETP_U32_I       CMP_NE, P0, R226, 0, CTRL_ALU(1)    ; sub-blocks 4..7
+    S_SHF_R_U32_I       R224, (%2 + 3), 4, CTRL_ALU(1)
+    S_LOP3_I            R227, R227, 0x30303030, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R228, R228, 0x30303030, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 2
+    S_LOP3_3I           R225, (%2 + 3), 0x0f0f0f0f, R227, LOP3_AB_OR_C, CTRL_ALU(1)   ; sc4..7
+    S_LOP3_3I           R226, R224, 0x0f0f0f0f, R228, LOP3_AB_OR_C, CTRL_ALU(6)       ; m4..7
+%elif %1 == 3
+    S_LOP3_I            R225, (%2 + 1), 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1), PRED_NP0   ; sc0..3
+    S_LOP3_I            R226, (%2 + 2), 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1), PRED_NP0   ; m0..3
+%else
+    S_PRMT_I            R229, R225, 0x5410, R226, CTRL_ALU(1), PRED_NP1
+    S_PRMT_I            R229, R225, 0x7632, R226, CTRL_ALU(1), PRED_P1
+%endif
+%endmacro
+; the register of the header's word: the prefetched set's (%1 its header's first) or R229
+%define KH4_SCW(r)      ((r) + 1 + KH_LG * (228 - (r)))
 
 ; prefetched step -> the write stage (temps R0..R17)
 %macro KH4_STORE 0
@@ -235,13 +301,22 @@
     S_STS_128           R161, 0, R140, CTRL_RD(5, 1)
     S_STS_128           R161, 0x1000, R144, CTRL_RD(5, 1)
     S_NOP               CTRL_WAIT(2, 1)                     ; bar 1: header / XS
+%if KH_LG
+    S_MOV_R             R224, KH_K, CTRL_ALU(6)
+    %assign _u 0
+    %rep 5
+    KH4G_SCALES         _u, 148
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
+%endif
     S_F16_TO_F32_H0     R16, R148, CTRL_ALU(1), PRED_P2     ; d
     S_F16_TO_F32_H1     R17, R148, CTRL_ALU(1), PRED_P2     ; dmin
-    S_PRMT_I            R12, R149, 0x4440, RZ, CTRL_ALU(1), PRED_P2   ; sc_lo
+    S_PRMT_I            R12, KH4_SCW(148), 0x4440, RZ, CTRL_ALU(1), PRED_P2   ; sc_lo
     S_STS_128           R8, 0, R4, CTRL_RD(5, 1)            ; weights 32 + 16c ..
-    S_PRMT_I            R13, R149, 0x4441, RZ, CTRL_ALU(1), PRED_P2   ; sc_hi
-    S_PRMT_I            R14, R149, 0x4442, RZ, CTRL_ALU(1), PRED_P2   ; m_lo
-    S_PRMT_I            R15, R149, 0x4443, RZ, CTRL_ALU(1), PRED_P2   ; m_hi
+    S_PRMT_I            R13, KH4_SCW(148), 0x4441, RZ, CTRL_ALU(1), PRED_P2   ; sc_hi
+    S_PRMT_I            R14, KH4_SCW(148), 0x4442, RZ, CTRL_ALU(1), PRED_P2   ; m_lo
+    S_PRMT_I            R15, KH4_SCW(148), 0x4443, RZ, CTRL_ALU(1), PRED_P2   ; m_hi
     S_FMUL_I            R17, R17, 0xbf800000, CTRL_ALU(1), PRED_P2    ; -dmin
     S_I2F_S32           R12, R12, CTRL_ALU(1), PRED_P2
     S_STS               R162, 0, R148, CTRL_RD(5, 1), PRED_P3
@@ -258,8 +333,13 @@
 %endmacro
 
 %macro KH4_ADVANCE 0
+%if KH_LG
+    S_IMAD_WIDE_U32_I   R158, R206, 144, R158, CTRL_WAIT(32, 1), PRED_P2
+    S_IMAD_WIDE_U32_R   R152, R207, R174, R152, CTRL_ALU(1)
+%else
     S_IMAD_WIDE_U32_I   R158, R174, 8, R158, CTRL_WAIT(32, 1), PRED_P2
     S_IMAD_WIDE_U32_I   R152, R174, 32, R152, CTRL_ALU(1)
+%endif
     S_IMAD_WIDE_U32_I   R154, R174, 64, R154, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R156, R174, 64, R156, CTRL_ALU(3)
     S_IMAD_WIDE_U32_R   R158, R175, R174, R158, CTRL_ALU(1), PRED_P3   ; XS: next step
@@ -418,7 +498,11 @@
     S_LDG_E_128         (%1 + 4), R154, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 8), R156, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_BRA               %%skip, %4, CTRL_ALU(5)
+%if KH_LG
+    S_LDG_E_128         (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), PRED_P2
+%else
     S_LDG_E_64          (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), PRED_P2
+%endif
     S_LDG_E_128         (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 2), PRED_P3
 %%skip:
 %endmacro
@@ -453,10 +537,10 @@
 %elif %1 == 6
     S_F16_TO_F32_H0     R204, (%2 + 12), CTRL_ALU(1), PRED_P2    ; d
     S_F16_TO_F32_H1     R205, (%2 + 12), CTRL_ALU(1), PRED_P2    ; dmin
-    S_PRMT_I            R200, (%2 + 13), 0x4440, RZ, CTRL_ALU(1), PRED_P2  ; sc_lo
-    S_PRMT_I            R201, (%2 + 13), 0x4441, RZ, CTRL_ALU(1), PRED_P2  ; sc_hi
-    S_PRMT_I            R202, (%2 + 13), 0x4442, RZ, CTRL_ALU(1), PRED_P2  ; m_lo
-    S_PRMT_I            R203, (%2 + 13), 0x4443, RZ, CTRL_ALU(1), PRED_P2  ; m_hi
+    S_PRMT_I            R200, KH4_SCW(%2 + 12), 0x4440, RZ, CTRL_ALU(1), PRED_P2  ; sc_lo
+    S_PRMT_I            R201, KH4_SCW(%2 + 12), 0x4441, RZ, CTRL_ALU(1), PRED_P2  ; sc_hi
+    S_PRMT_I            R202, KH4_SCW(%2 + 12), 0x4442, RZ, CTRL_ALU(1), PRED_P2  ; m_lo
+    S_PRMT_I            R203, KH4_SCW(%2 + 12), 0x4443, RZ, CTRL_ALU(1), PRED_P2  ; m_hi
 %elif %1 == 7
     S_FMUL_I            R205, R205, 0xbf800000, CTRL_ALU(1), PRED_P2  ; -dmin
     S_I2F_S32           R200, R200, CTRL_ALU(1), PRED_P2
@@ -520,6 +604,15 @@
 %elif _j >= KH4_ST
     KH4_STORE_PIECE     (_j - KH4_ST), (208 - 72 * %1), (1 - %1)
 %endif
+%if KH_LG
+%if _j >= 11 && _j <= 15
+    KH4G_WRAP           (_j - 11)
+%elif _j == 18
+    S_IADD3_I           R224, KH_K, -1, RZ, CTRL_ALU(1)     ; the step to store
+%elif _j >= KH4_ST && _j < KH4_ST + 5
+    KH4G_SCALES         (_j - KH4_ST), (208 - 72 * %1 + 12)
+%endif
+%endif
     %assign _j _j + 1
     %endrep
     KH4_ACC             30, 32, %1
@@ -546,9 +639,14 @@
     S_MOV_C0            R158, 0x168, CTRL_ALU(1)
     S_MOV_C0            R159, 0x16c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R158, R11, R5, R158, CTRL_ALU(6)
+%if KH_LG
+    S_SHF_R_U32_I       R12, R59, 2, CTRL_ALU(6)            ; the block's head: + 144 (k0 >> 2)
+    S_IMAD_WIDE_U32_I   R158, R12, 144, R158, CTRL_ALU(6)
+%else
     S_SHF_R_U32_I       R12, R4, 1, CTRL_ALU(6)
     S_IMAD_I            R12, R59, 8, R12, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R158, R12, 1, R158, CTRL_ALU(6)
+%endif
     S_SHL_I             R162, R0, 4, CTRL_ALU(6)
     S_IADD3_I           R162, R162, KH_SCOFF, RZ, CTRL_ALU(4)
     S_BRA               %%sx_done, PRED_PT, CTRL_ALU(5)
@@ -1460,12 +1558,18 @@
 
     KH%1_PREFETCH
     KH%1_STORE
+%if %1 == 4 && KH_LG
+    KH4G_WRAP_ALL
+%endif
     KH%1_ADVANCE
     KH%1_FLIP_ST
     S_IADD3_I           KH_K, KH_K, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P4, KH_K, KH_KEND, CTRL_YLD(13)
 %if %1 == 4
     KH4_PREFETCH_SET    208, 1, PRED_P4, PRED_NP4
+%if KH_LG
+    KH4G_WRAP_ALL
+%endif
 %else
     S_ISETP_U32_R       CMP_LT, P5, KH_K, KH_KEND, CTRL_YLD(13)
     %assign _u 0
@@ -1624,16 +1728,30 @@
 
 ; ---------------------------------------------------------------------------
 global k_kq4_imma_128, k_kq6_imma_128, k_kq4_glu_128, k_kq6_glu_128, k_kq_fixup_128
+%ifndef SASS_SM120
+global k_kq4g_imma_128, k_kq4g_glu_128
+%endif
 %define KH_K            R172
 %define KH_KEND         R173
 %define KH_ONE          R174
 %define KH_XSTEP        R175
+%define KH_LG           0
 align 256
 k_kq4_imma_128:
     KH_GEMM 4, 0
 align 256
 k_kq4_glu_128:
     KH_GEMM 4, 1
+%ifndef SASS_SM120
+%define KH_LG           1                   ; the same on the GGUF's blocks
+align 256
+k_kq4g_imma_128:
+    KH_GEMM 4, 0
+align 256
+k_kq4g_glu_128:
+    KH_GEMM 4, 1
+%define KH_LG           0
+%endif
 %undef KH_K
 %undef KH_KEND
 %undef KH_ONE

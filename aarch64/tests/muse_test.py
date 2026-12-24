@@ -105,8 +105,9 @@ def vocabulary(rng):
 # ---------------------------------------------------------------- files
 def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, window=5, ctx=4096, types=None,
           small=(), cap=20.0, swa_base=True, drop_key=None, drop_tensor=None, extra_keys=(), pattern=None, pre=b"inkling2",
-          template=TEMPLATE, model=b"gpt2", chain=None):
+          template=TEMPLATE, model=b"gpt2", chain=None, blank=False):
     """A muse-glimmer GGUF file in bytes. types: {tensor kind: GGUF type} for the matrices (default Q8_0).
+    blank: the matrices are zeros and not made: (the file up to its tensors, [(offset, bytes)] of the vectors, the file's size).
     chain: {token: the next one}: the layers add nothing, and a token's own embedding is the next one's output row.
     small: the kinds of Q8_0 matrices with small weights.  swa_base: Meta's files name the sliding layers' RoPE base and rope.dimension_count, others do not."""
     types = types or {}
@@ -136,7 +137,10 @@ def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, wind
     tens = []
 
     def mat(name, kind, M, K):
-        t = types.get(kind, T_Q8_0)
+        t = types.get(name, types.get(kind, T_Q8_0))
+        if blank:
+            tens.append((name, t, (K, M), range(M * {T_Q8_0: K // 32 * 34, T_Q4_K: K // 256 * 144, T_Q6_K: K // 256 * 210}[t])))
+            return
         tens.append((name, t, (K, M), (q8_small if kind in small else mk[t])(rng, M, K)))
 
     def vec(name, n, lo=0.6, hi=1.4):
@@ -172,14 +176,21 @@ def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, wind
         tens[1] = tens[1][:3] + (np.concatenate([d.view(np.uint8), q.view(np.uint8)], axis=2).tobytes(),)
         tens = [t[:3] + (bytes(len(t[3])),) if t[0].endswith(("post_attention_norm.weight", "post_ffw_norm.weight")) else t for t in tens]
     tens = [t for t in tens if t[0] != drop_tensor]
-    data, infos = bytearray(), b""
+    data, infos, at, vecs = bytearray(), b"", 0, []
     for name, t, dims, blob in tens:
-        data += b"\0" * (-len(data) % 32)
+        at += -at % 32
         infos += s(name.encode()) + struct.pack("<I", len(dims)) + struct.pack("<%dQ" % len(dims), *dims)
-        infos += struct.pack("<IQ", t, len(data))
-        data += blob
+        infos += struct.pack("<IQ", t, at)
+        if blank:
+            vecs += [(at, blob)] if isinstance(blob, bytes) else []
+        else:
+            data += b"\0" * (at - len(data)) + blob
+        at += len(blob)
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(kv(*k) for k in keys) + infos
-    return head + b"\0" * (-len(head) % 32) + bytes(data)
+    head += b"\0" * (-len(head) % 32)
+    if blank:
+        return head, [(len(head) + o, v) for o, v in vecs], len(head) + at
+    return head + bytes(data)
 
 
 # ---------------------------------------------------------------- reference

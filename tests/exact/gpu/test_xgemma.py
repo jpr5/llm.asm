@@ -32,6 +32,7 @@ def ref():
     p, z, f, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_int
     L.ref_gelu_mul.argtypes = [p, p, z]
     L.ref_softcap.argtypes = [p, z, f]
+    L.ref_sigmoid_mul.argtypes = [p, p, z]
     L.ref_dequant_row.argtypes = [i, p, z, p]
     L.ref_attend_cached.argtypes = [p, p, p, z, z, z, f, z, i, p, p]
     return L

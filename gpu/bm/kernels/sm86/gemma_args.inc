@@ -28,27 +28,37 @@ p_gm_k32_x:
 p_gm_ran:
     test eax,eax
     jz .r
+    cmp dword [rel g_arch_buf+4],'a4'   ; "gemma4"; Muse Glimmer's own rows ask for its GPUs
+    jne .r
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    test dword [rel ops_mode],PM_EXACT
+    jz .fast
     push rdx
     call x_moe_ran
     pop rdx
     test eax,eax
     jz .r
-    test dword [rel ops_mode],PM_XTEST
-    jnz .r
     cmp dword [rdi+OPA_K],2816
     je .r
     lea rax,[rel x_not_ran]
     mov [rel ops_why],rax
     xor eax,eax
 .r: ret
+.fast:                                  ; (no card has run its fast rows right)
+    lea rax,[rel s_untested]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
 
 ; a Q4_K embedding whose rows are the LM head's too stays Q4_K (the other
 ; families' becomes Q8_0 rows: k_x_embed_q4k)
 p_gm_embed:
     xor eax,eax
     cmp dword [rel g_arch_buf],'gemm'
-    jne .r
-    jmp p_x_k256
+    je p_x_k256
+    cmp dword [rel g_arch_buf],'muse'
+    je p_x_k256
 .r: ret
 
 ; RoPE: q, k and v normed, every rotary dim, the head's width
@@ -352,9 +362,13 @@ a_gm_attn1:
     mov rcx,r13
     mov eax,[rsi+ATA_NKV]
     GRID eax,bx,1
+    cmp dword [rsi+ATA_HDIM],128
+    je .n
     cmp dword [rsi+ATA_HDIM],256
     jne .w
     QNEW k_x_attn_gm256, 104, 0x600, 32, 0, 0
+    jmp .m
+.n: QNEW k_x_attn_gm128, 104, 0x600, 32, 0, 0
     jmp .m
 .w: QNEW k_x_attn_gm512, 104, 0x600, 32, 0, 0
 .m: test rax,rax
@@ -432,8 +446,8 @@ a_gm_attnf1:
     pop rbx
     ret
 
-; a chunk's rows: two query heads of a KV head a CTA at 256 (one in a group of
-; one), one at 512; a warp a query head and 64 of its values; 32 tokens
+; a chunk's rows: four query heads of a KV head a CTA at 128, two at 256 (fewer
+; in a smaller group), one at 512; a warp a query head and 64 of its values; 32 tokens
 a_gm_attnf:
     call a_x_attn
     call gm_ldq
@@ -447,13 +461,15 @@ a_gm_attnf:
     pop rdi
     mov r12d,ecx                        ; the group
     pop rcx
-    mov ebx,1
-    cmp dword [rsi+ATA_HDIM],256
-    jne .q
-    cmp r12d,1
-    je .q
-    mov ebx,2
-.q: call gm_attn_tail
+    mov eax,512                         ; 512 / head_dim, the group at most
+    push rdx
+    xor edx,edx
+    div dword [rsi+ATA_HDIM]
+    pop rdx
+    mov ebx,eax
+    cmp ebx,r12d
+    cmova ebx,r12d
+    call gm_attn_tail
     mov r8d,2
     call gm_mask
     mov [rdi+0x1a8],eax

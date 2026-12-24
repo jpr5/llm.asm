@@ -2966,11 +2966,11 @@ FAULT_FILES ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(
 	$(MOE_DIR)/synth-q2-q4km.gguf $(FAULT_DIR)/qwen4/synth-q3-udq4km.gguf
 .PHONY: test-gguf-faults
 test-gguf-faults: $(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
-	for t in gemma muse gptoss granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
+	for t in gemma muse gptoss inkling granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(FAULT_DIR)/phi3 --bin none=true > /dev/null 2>&1 || true
 	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --x86 $(TARGET) --x86-35 $(Q35_TARGET) \
-		--x86-run "$(X86_RUN)" $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/granite/synth-*.gguf \
+		--x86-run "$(X86_RUN)" $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/granite/synth-*.gguf \
 		$(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
 
 .PHONY: test-gguf-x86 test-gguf-real-x86
@@ -3234,15 +3234,15 @@ test-chat-a64: $(BM_BUILD)/chat_drv
 # families' engine tests): CHAT_REQUESTS of bm_test.py to the image and to the Go
 # front end driving the Linux binary; the answers and the token counts must agree.
 CHAT_DIR ?= $(BUILD)/chat-models
-CHAT_FAMILIES := gemma/synth-gm muse/synth-mu gptoss/synth-go granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
+CHAT_FAMILIES := gemma/synth-gm muse/synth-mu gptoss/synth-go inkling/synth-ink granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
                  nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
 CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
                $(GGUF_DIR)/synth-g4-mix.gguf
 CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
-$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gptoss_test.py granite_test.py nemotron_test.py \
+$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gptoss_test.py inkling_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
-	for f in gemma muse gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
-	for f in gemma muse gptoss granite nemotron; do \
+	for f in gemma muse gptoss inkling granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
+	for f in gemma muse gptoss inkling granite nemotron; do \
 		$(PYTHON) $(A64_DIR)/tests/$${f}_test.py --out $(CHAT_DIR)/$$f --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(CHAT_DIR)/phi3 --bin none=true > /dev/null || [ -s $(CHAT_DIR)/phi3/synth-phi3-k.gguf ]
 	$(PYTHON) $(A64_DIR)/tests/spm_test.py --keep $(CHAT_DIR)/spm --bin none=true > /dev/null || [ -s $(CHAT_DIR)/spm/spm-made-rand.gguf ]

@@ -47,6 +47,7 @@ import gen_qwen4_gguf  # noqa: E402
 import golden_sum  # noqa: E402
 import gptoss_test  # noqa: E402
 import granite_test  # noqa: E402
+import inkling_test  # noqa: E402
 import model as ref  # noqa: E402
 import muse_test  # noqa: E402
 import nemotron_test  # noqa: E402
@@ -288,6 +289,25 @@ CASES.update({
     "muse-q4": case(lambda: muse(swa_base=False, **M4), n=24),
     "muse-q6": case(lambda: muse(**dict(M4, types=dict(M4["types"], v=Q6K, o=Q6K, up=Q6K, down=Q6K, emb=Q6K, lm=Q6K))), n=24),
     "ask-muse": case(lambda: muse(**dict(M4, types=dict(M4["types"], down=Q6K, lm=Q6K))), ask=True),
+})
+
+
+def inkling(types=None, **kw):
+    blob = inkling_test.build(rng(7), **kw)
+    if types:
+        head, tens = S.parse(blob)
+        blob = S.emit(head, S.retype(tens, types, 9))
+    return blob
+
+
+CASES.update({
+    # a loop with its messages and control values, attention residuals, a bias per distance, sinks, NVFP4 rows (all their scales)
+    "inkling": case(inkling, n=24), "inkling-f16": case(inkling, n=24, kv=1),
+    "inkling-edge": case(lambda: inkling(edge=True, floor=8, passes=2), n=24),
+    "inkling-window": case(lambda: inkling(layers=2, core=(0, 2), passes=2, window=100, extent=130), n=640, at=(1, 100, 512, 513, 640)),
+    "inkling-mix": case(lambda: inkling(dim=256, ffn=256, q8_from=0, types=dict(attn_q=Q6K, attn_k=Q4K, attn_output=Q4K, token_embd=Q4K, output=Q6K,
+                                                                                ffn_gate_up_exps=Q4K, ffn_down_exps=Q6K)), n=24),
+    "ask-inkling": case(inkling, ask=True),
 })
 KV = ("f32", "f16", "q8")
 

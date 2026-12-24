@@ -14,7 +14,7 @@ each with its reason (shared/model_rules.inc has the rules both loaders are asse
 import argparse, concurrent.futures as cf, hashlib, json, os, random, re, shlex, struct, subprocess, sys, tempfile
 
 SZ = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-ARCHS = ("qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss",
+ARCHS = ("qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "inkling2_loop",
          "granitehybrid", "nemotron_h", "nemotron_h_moe", "mamba", "qwen", "")
 IN_35 = ("qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp")     # what build/asm-llm-qwen35 is for
 # (architecture, fault, x86-64's line, ARM64's line): regular expressions, and why
@@ -22,7 +22,7 @@ KNOWN = [
     # builds: build/asm-llm-qwen35 does not know Gemma 4's tokenizer or the other build's keys
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"neither byte-level BPE nor SentencePiece", r""),
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"is missing or has an unexpected type|without its hyper-connection", r"is missing or has an unexpected type|without its hyper-connection"),
-    (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|muse-glimmer|gpt-oss|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
+    (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|muse-glimmer|gpt-oss|inkling2_loop|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
     # order: a file with two faults (the number contradicts two tensors): x86-64 splits phi3's fused tensors before it looks at a layer
     (r"^phi3", r"^key phi3\.", r"attn_qkv.weight (is missing|does not have the shape)", r"attn_norm.weight (is missing|does not have the shape)"),
     # kernels: the x86-64 Mamba-2 kernels take channels 32 at a time, its line says so

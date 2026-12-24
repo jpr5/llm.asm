@@ -318,8 +318,9 @@ def launches(a, work):
         file = os.path.join(work, name + ".gguf")
         one(name, program, image, trace, file, n, steps, context, work, tape.Trace)
     # a second conversation in one run starts where the first did
-    with open(os.path.join(ROOT, "server", "exact.version")) as f, open(os.path.join(ROOT, "gpu", "chips.tsv")) as c:
-        version, record = f.read().strip(), c.read()
+    gen = generator()
+    version = gen.exact_version()
+    proofs = gen.proofs(version)[1]
     for family, name in (("qwen3", "Q4_K_M"), ("qwen35", "Qwen3.5")):
         if a.only and name != a.only:
             continue
@@ -332,9 +333,10 @@ def launches(a, work):
         said = True
         for chip, called in (((0x1B0, 0xB), "GB20B"), ((0x1B0, 2), "GB202"), ((0x1C0, 1), "unknown (architecture 0x1c0, implementation 0x1)")):
             rc2, o, _ = engine(program, Gpu(image, chip=chip), file, [5], 1, 512, work)
-            ran = "ran\tsm120-exact-%s\t%s\t%s\t" % (version, family, called) in record
-            said = said and rc2 == 0 and "chip: %s, tie-exact/%s: its sm_120 kernels %s" % (
-                called, version, "ran right" if ran else "are not proven") in o
+            words = {None: "are not proven on this chip yet", True: "ran right on this chip before\n",
+                     False: "ran right on this chip before, but some have other bytes now"}
+            state = not proofs[called, family] if (called, family) in proofs else None
+            said = said and rc2 == 0 and "chip: %s, tie-exact/%s: its sm_120 kernels %s" % (called, version, words[state]) in o
         check("%s: the chip is named, and whether it is proven" % name, said, o[:1500])
         check("%s, two prompts in one run: the same launches twice" % name, rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
               out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
@@ -359,6 +361,14 @@ class Recurrent:
             m.wr(va, b"\1" * n)
 
 
+def generator():
+    """gpu/arm64/gen.py (there is another gen.py beside the model)"""
+    spec = importlib.util.spec_from_file_location("arm64_gen", os.path.join(ROOT, "gpu", "arm64", "gen.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    return gen
+
+
 def emulator():
     """-> work() for Gpu: the sm_86 form of each kernel, by name, on the SASS emulator.  A matrix's groups are
     shared out over this machine's cores."""
@@ -369,10 +379,7 @@ def emulator():
     tieops = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
     if not os.path.exists(tieops):
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops.sh")], check=True, stdout=subprocess.DEVNULL)
-    spec = importlib.util.spec_from_file_location("arm64_gen", os.path.join(ROOT, "gpu", "arm64", "gen.py"))
-    gen = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gen)
-    at = {n: v for n, _, v in gen.Obj(tieops).syms if n}
+    at = {n: v for n, _, v in generator().Obj(tieops).syms if n}
     with open(tieops, "rb") as f:
         elf = f.read()
     off, size, num = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)

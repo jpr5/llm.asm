@@ -39,8 +39,10 @@ table of it.  Without PROFILE no launch differs from the x86-64 engine's.
 
 When it starts, it names the chip, by the driver's architecture and implementation
 number and not by the shader model, and says whether its kernels ever ran right on
-that chip: [gpu/chips.tsv](../chips.tsv) is the record, one row for each kernel set,
-family and chip.  A chip without a row is told and used all the same.
+that chip: [gpu/chips.tsv](../chips.tsv) is the record, one row for each run, with
+the kernels that it started and their bytes.  A kernel that has changed since is not
+proven there any more, and the engine says so.  A chip without a row is told and used
+all the same.
 
 ## Tests, without a GPU
 

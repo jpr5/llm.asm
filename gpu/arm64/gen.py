@@ -15,6 +15,7 @@ the engine needs as, ld and python3, no NASM.  They are checked in:
     python3 gpu/arm64/gen.py --check    says whether they are what the sources give
     python3 gpu/arm64/gen.py --unpack DIR    pack120.xz's files and chips.s, for a build
 """
+import hashlib
 import lzma
 import os
 import re
@@ -180,27 +181,60 @@ def unpack(folder):
         at += 40 + n
 
 
-def chips(version):
-    """-> chips.s: the chips of gpu/chips.tsv, and for which families this pack's exact kernels ran right on each"""
-    known, proven = [], {}
+def sums():
+    """kernel -> the first 8 hex digits of its bytes' SHA-256, from the files that are checked in"""
+    with tempfile.TemporaryDirectory() as d:
+        unpack(d)
+        with open(os.path.join(d, "kernels120.bin"), "rb") as f:
+            image = f.read()
+    with open(os.path.join(HERE, "kernels120.inc")) as f:
+        at = {l.split("KO_")[1].split(",")[0]: int(l.split(",")[1], 0) for l in f if " KO_" in l}
+    ends = sorted(at.values()) + [len(image)]
+    return {n: hashlib.sha256(image[a:next(b for b in ends if b > a)]).hexdigest()[:8] for n, a in at.items()}
+
+
+def exact_version():
+    with open(os.path.join(ROOT, "server", "exact.version")) as f:
+        return f.read().strip()
+
+
+def proofs(version):
+    """gpu/chips.tsv -> its chips; (chip, family) -> the kernels whose bytes today did not run right there, [] when all did"""
+    now, known, ran, blind = sums(), [], {}, set()
     with open(os.path.join(ROOT, "gpu", "chips.tsv")) as f:
         for l in f:
             c = l.rstrip("\n").split("\t")
             if c[0] == "chip":
                 known.append((c[1], int(c[2], 0), int(c[3], 0)))
             elif c[0] == "ran" and c[1] == "sm120-exact-" + version:
-                proven[c[3]] = proven.get(c[3], 0) | 1 << CHIP_FAMILIES.index(c[2])
+                k = ran.setdefault((c[3], c[2]), {})
+                if c[8] == "-":
+                    blind.add((c[3], c[2]))
+                    continue
+                for n, s in (x.split("=") for x in c[8].split()):
+                    k[n] = k.get(n, False) or now.get(n) == s
+    return known, {key: sorted(n for n, same in k.items() if not same) + ["(bytes not recorded)"] * (key in blind and not k) for key, k in ran.items()}
+
+
+def chips(version):
+    """-> chips.s: the chips of gpu/chips.tsv, and for which families this pack's exact kernels ran right on each"""
+    known, state = proofs(version)
+    proven, other = {}, {}
+    for (chip, family), changed in state.items():
+        d = other if changed else proven
+        d[chip] = d.get(chip, 0) | 1 << CHIP_FAMILIES.index(family)
     o = ["// chips.s -- written by gen.py from gpu/chips.tsv", "        .section .rodata", "        .balign 8", "        .globl  chips, chips_end, exact_version",
-         "chips:                                          // architecture, implementation; bit n: family n proven; name"]
-    o += ["        .word   0x%x, 0x%x, %d\n        .ascii  \"%s\"\n        .zero   %d" % (a, i, proven.get(n, 0), n, 12 - len(n)) for n, a, i in known]
+         "// architecture, implementation; bit n: family n proven; bit n: it ran, some kernels in other bytes; name", "chips:"]
+    o += ["        .word   0x%x, 0x%x, %d, %d\n        .ascii  \"%s\"\n        .zero   %d" % (
+        a, i, proven.get(n, 0), other.get(n, 0), n, 16 - len(n)) for n, a, i in known]
     o += ["chips_end:", 'exact_version:  .asciz  "%s"' % version, '        .section .note.GNU-stack, "", %progbits']
     return "\n".join(o) + "\n"
 
 
 def main():
     if sys.argv[1:2] == ["--unpack"]:
-        with open(os.path.join(ROOT, "server", "exact.version")) as f, open(os.path.join(sys.argv[2], "chips.s"), "w") as o:
-            o.write(chips(f.read().strip()))
+        with open(os.path.join(sys.argv[2], "chips.s"), "w") as o:
+            o.write(chips(exact_version()))
         return unpack(sys.argv[2])
     check, bad = sys.argv[1:] == ["--check"], 0
     for name, b in parts().items():
@@ -213,6 +247,9 @@ def main():
         else:
             with open(path, "wb") as f:
                 f.write(lzma.compress(b, preset=9 | lzma.PRESET_EXTREME) if name.endswith(".xz") else b)
+    for (chip, family), changed in sorted(proofs(exact_version())[1].items()):     # said, no failure: a chip is not always at hand
+        print("gpu/chips.tsv: %s on %s: %s" % (family, chip, "every kernel that ran right there has the same bytes today" if not changed else
+                                               "not proven with today's bytes: " + " ".join(changed)))
     return 1 if bad else 0
 
 

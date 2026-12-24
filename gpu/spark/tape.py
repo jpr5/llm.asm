@@ -366,7 +366,12 @@ def check():
     for path in sorted(os.listdir(os.path.join(HERE, "tapes"))):
         with lzma.open(os.path.join(HERE, "tapes", path)) as f:
             raw = f.read()
-        launches = spark.Player(raw).launches       # (it stops at a kernel that is not whole)
+        try:
+            launches = spark.Player(raw).launches   # (it stops at a kernel that is not whole, or not the pack's)
+        except spark.Wrong as e:
+            print("tapes/%s: %s" % (path, e))
+            bad += 1
+            continue
         old = sorted({l["name"] for l in launches if l["code"] not in pack})
         print("tapes/%s: %d launches of %d kernels, %s" % (path, len(launches), len({l["name"] for l in launches}),
               "NOT today's: %s; make it again" % " ".join(old) if old else "all today's"))

@@ -17,7 +17,7 @@ no setting changed, a summary without private data, the log in
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers |
-| 5 | `python3 gpu/spark/pace.py FILE` | the same model, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes |
 | 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
 
 | File | |
@@ -42,6 +42,12 @@ submissions had ended.  A run that fails is never repeated by the program.
 A tape comes from the x86-64 engine: its Blackwell build says what it would
 start for the small model, and the repository's SASS emulator computes the
 bytes, with the prompt's scores compared with the CPU engine's.
+
+A tape holds the kernels' bytes.  When a kernel changes, `make test-spark-steps`
+stops and names it; `python3 gpu/spark/tape.py qwen3` or `... qwen35` makes the
+tape again (x86-64 Linux with NASM, half an hour or more).  The new bytes are
+proven on a Spark when step 3 has run there once more:
+`python3 gpu/arm64/gen.py --check` says which are not.
 
 The driver gives system memory in pages of 64 KiB at most, and keeps it out of the
 GPU's L2 cache, unless it is asked.  `g_mem_how` asks for pages of 2 MiB

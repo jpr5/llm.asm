@@ -590,7 +590,7 @@ class Player:
 
     def __init__(self, raw, work=None):
         self.work, self.launches, self.kernels = work, [], []
-        code, last, whole = {}, {}, whole_kernels()
+        code, last, whole, other = {}, {}, whole_kernels(), {}
         for kind, a, size, x, b in tape(raw):
             if kind == 1:
                 last[a] = b
@@ -600,10 +600,16 @@ class Player:
                 code[pc] = last[pc]
                 name = b[:32].rstrip(b"\0").decode()
                 if last[pc] != whole.get(name):
-                    raise Wrong("%s on the tape is not the pack's: %d bytes, not %d" % (name, len(last[pc]), len(whole.get(name, b""))))
+                    have, want = len(last[pc]), len(whole.get(name, b""))
+                    other[name] = "%s on the tape is not the pack's: %d bytes, not %d" % (name, have, want) if have != want else (
+                        "%s on the tape is not the pack's: %d bytes, but others" % (name, have))
                 self.launches.append({"code": last[pc], "name": b[:32].rstrip(b"\0").decode(), "const": last[cva], "regs": q[20] >> 8 & 0x1FF,
                                       "barriers": q[23] >> 27, "shared": q[17] & 0x3FFFF, "grid": (q[12], q[13] & 0xFFFF, q[14] & 0xFFFF),
                                       "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})
+        if other:
+            raise Wrong("; ".join(other[n] for n in sorted(other)) + ".  A kernel has changed since the tape was made (or was cut).  To make it again: "
+                        "python3 gpu/spark/tape.py qwen3, or qwen35 (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
+                        "proves nothing for the new ones: python3 gpu/arm64/gen.py --check says what gpu/chips.tsv still proves")
         for pc, c in code.items():
             self.kernels.append({"code": c, "now": self.now, "run": self.run})
 

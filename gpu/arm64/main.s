@@ -271,7 +271,7 @@ proven:
         ldr     x9, [x20]
         cmp     x9, x22
         b.eq    3f
-        add     x20, x20, #24
+        add     x20, x20, #32
         b       1b
 2:      puts    "unknown (architecture 0x"
         mov     w0, w22
@@ -281,10 +281,11 @@ proven:
         bl      out_hex
         puts    ")"
         mov     w23, #0
+        mov     w24, #0
         b       4f
-3:      add     x0, x20, #12
+3:      add     x0, x20, #16
         bl      out_str
-        ldr     w23, [x20, #8]
+        ldp     w23, w24, [x20, #8]
 4:      puts    ", tie-exact/"
         la      x0, exact_version
         bl      out_str
@@ -292,7 +293,11 @@ proven:
         tbz     w23, #0, 5f
         puts    ": its sm_120 kernels ran right on this chip before\n"
         leave
-5:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
+5:      lsr     w24, w24, w19
+        tbz     w24, #0, 6f
+        puts    ": its sm_120 kernels ran right on this chip before, but some have other bytes now\n"
+        leave
+6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
 
 // pickable(): a Qwen3.5 file's ids from the first trailing UNUSED entry on are

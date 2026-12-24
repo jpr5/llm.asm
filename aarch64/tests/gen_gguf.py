@@ -80,6 +80,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 VOCAB = 151936
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
+T_IQ3_S = 21
 U32, I32, F32, BOOL, STR, ARR = 4, 5, 6, 7, 8, 9
 SPECIALS = {151643: b"<|endoftext|>", 151644: b"<|im_start|>", 151645: b"<|im_end|>"}
 USER_DEF = {151667: b"<think>", 151668: b"</think>"}
@@ -225,6 +226,14 @@ def q2k_tensor(rng, M, K):
                           axis=2).tobytes()
 
 
+def iq3s_tensor(rng, M, K):
+    """Random IQ3_S super-blocks: w = d * (2 sc + 1) * +-(2 k + 1), sc up to 15 and k up to 7."""
+    n = K // 256
+    d = (rng.uniform(0.5, 1.5, (M, n, 1)) / (16 * 8 * np.sqrt(K))).astype(np.float16)
+    return np.concatenate([d.view(np.uint8).reshape(M, n, 2), rng.integers(0, 256, (M, n, 108), dtype=np.uint8)],
+                          axis=2).tobytes()
+
+
 def float_tensor(dtype):
     """Normal weights of deviation 1 / sqrt(K), a few blocks of zeros and one very small block per tensor."""
     def make(rng, M, K):
@@ -237,7 +246,7 @@ def float_tensor(dtype):
     return make
 
 
-MAKE = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q5_K: q5k_tensor, T_Q3_K: q3k_tensor, T_Q2_K: q2k_tensor,
+MAKE = {T_IQ3_S: iq3s_tensor, T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q5_K: q5k_tensor, T_Q3_K: q3k_tensor, T_Q2_K: q2k_tensor,
         T_F32: float_tensor("<f4"), T_F16: float_tensor("<f2"), T_BF16: float_tensor("bf16")}
 
 
@@ -740,12 +749,17 @@ def main():
     #   q8   both, every matrix Q8_0 ("conv": the .asmbin has the head and no MTP block)
     #   q9   Qwen3.8-27B's head counts (24 on 4 KV heads, 48 value heads on 16 key heads), layer pattern
     #        (attention in every fourth) and a Q4_K_M file's types, the head Q6_K
+    #   q11  IQ3_S matrices beside Q5_K ones, as Unsloth's files of Qwen3.8-27B have some
     #   q10  Ornith-1.5-9B's: 16 on 4, 32 value heads on 16
     tpl = {f: open(os.path.join(HERE, f + "_chat_template.jinja"), "rb").read() for f in ("qwen38", "ornith15")}
     q4km = dict({p: T_Q4_K for p in proj35}, **{emb: T_Q4_K, "attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K,
                                                 "blk.2.ffn_down.weight": T_Q6_K, "blk.1.attn_qkv.weight": T_Q6_K})
     for name, f, kind, seed, kw in (
             ("synth-q8-head.gguf", "qwen38", "conv", 7, dict(head=T_Q8_0, mtp=1)),
+            ("synth-q11-iq3s.gguf", "qwen38", "conv", 7, dict(big35, ab=T_Q8_0, head=T_Q5_K, mtypes=dict(
+                {p: T_Q5_K for p in proj35}, **{"attn_gate.weight": T_IQ3_S, "ffn_up.weight": T_IQ3_S,
+                                                "blk.1.ffn_down.weight": T_IQ3_S, "blk.2.ffn_gate.weight": T_IQ3_S,
+                                                "attn_q.weight": T_IQ3_S}))),
             ("synth-q9-27b.gguf", "qwen38", "mixed35", 8, dict(
                 shape=(256, 512, 4, 24, 4, 256), interval=4, lin_heads=48, key_heads=16, rot=64, ab=T_Q8_0,
                 mtypes=q4km, head=T_Q6_K, mtp=1)),

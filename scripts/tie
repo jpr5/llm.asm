@@ -136,10 +136,10 @@ TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8:
               18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
               25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
               39: "MXFP4"}
-MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS"}
+MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS", "IQ3_S"}
 # MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
-K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
+K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS", "IQ3_S"}
 # the GPU images (--gpu): their families (scripts/gpu/bm.sh), and per GGUF
 # architecture the graph program of TIE's op runtime that serves it and the
 # tensor types that program reads (gpu/bm/runtime/ops/families/*.asm, "types");
@@ -517,7 +517,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
             pass
         elif tn not in MATRIX_OK:
             problems.append("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "
-                            "Q5_0, Q5_1, IQ4_NL, IQ4_XS, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
+                            "Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
                             % (name, tn))
         elif tn in K_TYPES and dims[0] % 256:
             problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name, tn, dims[0]))

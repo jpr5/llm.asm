@@ -112,7 +112,7 @@ def main():
     ok(good, "a template without a program in the bare-metal images is refused for --raw")
     ok(tie.check(os.path.join(d, "synth-sm1.gguf"))[0]["template"]["kind"] == 8, "... and not for the containers")
     tie.template_programs = programs
-    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18}
+    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18, 19, 20}      # (19, 20: Qwen3.5's by its READY)
     ok(have == want, "the bare-metal images have a program for every template the engines know: %s" % sorted(have ^ want))
 
     # the memory estimate against what the images had in use on EC2

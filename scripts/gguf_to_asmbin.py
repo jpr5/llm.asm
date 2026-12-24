@@ -46,6 +46,7 @@ from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's e
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
 import os
+import re
 import struct
 import sys
 
@@ -56,15 +57,15 @@ HT_BITS, FIB_MULT = 19, 0x9E3779B97F4A7C15
 HT_SIZE, HT_MASK = 1 << HT_BITS, (1 << HT_BITS) - 1
 MAX_SEQ_LEN = 4096                      # export_weights.py's default
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
-T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS = 6, 7, 20, 23
+T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS, T_IQ3_S = 6, 7, 20, 23, 21
 # bytes of a block in the file and weights in it
 BLOCK = {T_F32: (4, 1), T_F16: (2, 1), T_BF16: (2, 1), T_Q8_0: (34, 32), T_Q2_K: (84, 256), T_Q3_K: (110, 256),
          T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q5_0: (22, 32),
-         T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256)}
+         T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256), T_IQ3_S: (110, 256)}
 IQ4_VALUES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.float32)
 SRC_ROW = {t: (lambda K, b=b, n=n: K // n * b) for t, (b, n) in BLOCK.items()}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
-              20: "IQ4_NL", 23: "IQ4_XS", 30: "BF16"}
+              20: "IQ4_NL", 21: "IQ3_S", 23: "IQ4_XS", 30: "BF16"}
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
 # texts of the template tokens, in the order of the v3 header fields (the newline tokens in the BPE alphabet)
@@ -305,6 +306,15 @@ def float_rows(blk, t):
             s_ = np.arange(8)
             d = d * ((((lo >> (4 * s_)) & 15) | (((hi >> (2 * s_)) & 3) << 4)) - 32).astype(np.float32)
         return (d[..., None] * k).astype(np.float32).reshape(n, -1)
+    if t == T_IQ3_S:                    # (d * (2 sc + 1)) * +-(2 k + 1), k from the format's table of rows of four
+        rows = np.array([int(x, 16) for x in re.findall(r"0x([0-9a-f]{4})", open(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "shared", "iq3s_grid.inc")).read())], np.uint32)
+        i = b[:, :, 2:66].astype(np.uint32) | np.unpackbits(b[:, :, 66:74], axis=2, bitorder="little").astype(np.uint32) << 8
+        k = ((rows[i][..., None] >> (4 * np.arange(4, dtype=np.uint32))) & 15).reshape(n, nsb, 8, 32)
+        neg = np.unpackbits(b[:, :, 74:106], axis=2, bitorder="little").reshape(n, nsb, 8, 32)
+        sc = np.stack([b[:, :, 106:110] & 15, b[:, :, 106:110] >> 4], axis=3).reshape(n, nsb, 8)
+        d = half(b[:, :, 0:2]) * (2 * sc.astype(np.float32) + 1)
+        return (d[..., None] * np.where(neg, -1, 1) * (2 * k.astype(np.float32) + 1)).astype(np.float32).reshape(n, -1)
     if t in (T_Q4_K, T_Q5_K):
         d, dmin = half(b[:, :, 0:2]), half(b[:, :, 2:4])
         sc, mn = k4_scales(b[:, :, 4:16])

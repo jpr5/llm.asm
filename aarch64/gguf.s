@@ -5820,6 +5820,7 @@ gg_item_ba:
         CONV_ENTRY gg_c_q5_1, MF_GG_Q5_1
         CONV_ENTRY gg_c_iq4nl, MF_GG_IQ4_NL
         CONV_ENTRY gg_c_iq4xs, MF_GG_IQ4_XS
+        CONV_ENTRY gg_c_iq3s, MF_GG_IQ3_S
 
         .type gg_conv_rows, %function
 gg_conv_rows:
@@ -6429,6 +6430,58 @@ gg_d_iq4xs:
         subs    x7, x7, #1
         b.ne    1b
         ret     x15
+
+// gg_d_iq3s: an IQ3_S super-block {fp16 d, 64 row numbers, their ninth bits (8 bytes), 256 signs
+// (32 bytes), eight scales of four bits} -> 256 floats. Row number r stands for four digits k
+// (gg_iq3s), sub-block s of 32 weights has eight of them:
+//     w = (d * (2 sc[s] + 1)) * (2 k + 1), or minus that where the sign is set.  Leaf.
+gg_d_iq3s:
+        ldr     h1, [x0]
+        fcvt    s1, h1                          // d
+        ldur    x8, [x0, #66]                   // the ninth bits
+        ldur    w9, [x0, #106]                  // the scales
+        add     x2, x0, #2
+        add     x3, x0, #74                     // signs
+        ADDR    x4, gg_iq3s
+        mov     x5, #0                          // row number i
+1:
+        tst     x5, #7
+        b.ne    2f
+        and     w10, w9, #15
+        lsr     w9, w9, #4
+        lsl     w10, w10, #1
+        add     w10, w10, #1
+        scvtf   s0, w10
+        fmul    s0, s1, s0                      // d * (2 sc + 1)
+2:
+        ldrb    w10, [x2, x5]
+        and     w11, w8, #1
+        lsr     x8, x8, #1
+        orr     w10, w10, w11, lsl #8
+        ldrh    w10, [x4, x10, lsl #1]
+        lsr     x11, x5, #1
+        ldrb    w11, [x3, x11]
+        tbz     x5, #0, 3f
+        lsr     w11, w11, #4
+3:
+        mov     x12, #4
+4:
+        and     w13, w10, #15
+        lsl     w13, w13, #1
+        add     w13, w13, #1
+        tst     w11, #1
+        cneg    w13, w13, ne
+        scvtf   s2, w13
+        fmul    s2, s0, s2
+        str     s2, [x1], #4
+        lsr     w10, w10, #4
+        lsr     w11, w11, #1
+        subs    x12, x12, #1
+        b.ne    4b
+        add     x5, x5, #1
+        cmp     x5, #64
+        b.lo    1b
+        ret
 
 // gg_d_iq16(s0 scale, x2 16 code bytes, x1 out): 32 weights s0 * k[q], the low
 // nibbles' 16, then the high ones'; x1 and x2 move past them. Clobbers x3 - x6, s2, s3.
@@ -7909,6 +7962,14 @@ gg_s_think:     .byte   7
 gg_mtypes:
         MR_READ MR_FMT
         .byte   0xFF
+        .balign 2
+.macro  IQ3_NOTE text:vararg
+.endm
+.macro  IQ3_ROWS rows:vararg
+        .hword  \rows
+.endm
+gg_iq3s:
+        .include "iq3s_grid.inc"
 gg_iq4_kv:                                      // the values of IQ4_NL and IQ4_XS codes
         .byte   -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
 // GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
@@ -7975,7 +8036,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
         .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
-        .quad   gg_c_iq4xs
+        .quad   gg_c_iq4xs, gg_c_iq3s
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -7998,6 +8059,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     gg_d_q5_1, 0, MR_TB_Q5_1, MR_TN_Q5_1, 0  // Q5_1
         FMT     gg_d_iq4nl, 0, MR_TB_IQ4_NL, MR_TN_IQ4_NL, 0  // IQ4_NL
         FMT     gg_d_iq4xs, 0, MR_TB_IQ4_XS, MR_TN_IQ4_XS, 0  // IQ4_XS
+        FMT     gg_d_iq3s, 0, MR_TB_IQ3_S, MR_TN_IQ3_S, 0  // IQ3_S
 gg_families:
         MR_READ MR_FAMTAB
         .quad   0

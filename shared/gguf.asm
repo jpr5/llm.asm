@@ -43,7 +43,7 @@
 ; keys, checks and lines of aarch64/gguf.s.
 ;
 ; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
-; Q2_K, IQ4_NL, IQ4_XS, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
+; Q2_K, IQ4_NL, IQ4_XS, IQ3_S, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
 ; projection group (q|k|v, o, gate|up, down) that is Q4_K in some layers
 ; only (a Q4_K_M file's attn_v and ffn_down) gets the Q8_0 slot in every
 ; layer: Q4_K rows from its start in the layers where all the group's
@@ -7550,7 +7550,7 @@ gg_k4_scale:
     ret
 
 ; gg_fdec(rsi = file row, rdi = float32 out, edx = K, ecx = type): F32, F16,
-; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS -> weights, by the operations of gguf_to_asmbin.py
+; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS, IQ3_S -> weights, by the operations of gguf_to_asmbin.py
 ; float_rows in their order: (d * sc) * q - (dmin * m), no FMA.
 gg_fdec:
     push    rbx
@@ -7575,6 +7575,8 @@ gg_fdec:
     je      .iq4nl
     cmp     ecx, GT_IQ4_XS
     je      .iq4xs
+    cmp     ecx, GT_IQ3_S
+    je      .iq3s
     mov     r12, rsi
     mov     r13, rdi
     shr     ebx, 8                      ; super-blocks
@@ -7801,6 +7803,67 @@ gg_fdec:
     add     r12, 136
     dec     ebx
     jnz     .iqx_b
+    jmp     .ret
+.iq3s:                                  ; IQ3_S: d at 0, 64 row numbers at 2, their ninth bits
+    mov     r12, rsi                    ; at 66, 256 signs at 74, eight scales at 106:
+    mov     r13, rdi                    ; (d * (2 sc + 1)) * (2 k + 1), or minus that
+    shr     ebx, 8
+.i3_b:
+    movzx   edi, word [r12]
+    call    gg_h2f
+    movss   [rsp], xmm0
+    xor     ebp, ebp                    ; row of four weights
+.i3_g:
+    test    ebp, 7
+    jnz     .i3_s
+    mov     ecx, ebp                    ; a scale per 32 weights
+    shr     ecx, 3
+    mov     eax, [r12 + 106]
+    lea     ecx, [rcx * 4]
+    shr     eax, cl
+    and     eax, 15
+    lea     eax, [rax * 2 + 1]
+    cvtsi2ss xmm4, eax
+    mulss   xmm4, [rsp]
+.i3_s:
+    xor     eax, eax
+    bt      [r12 + 66], ebp             ; (64 bits: the ninth of each number)
+    adc     eax, eax
+    shl     eax, 8
+    mov     al, [r12 + rbp + 2]
+    lea     rdx, [rel gg_iq3s]
+    movzx   r14d, word [rdx + rax * 2]
+    mov     ecx, ebp
+    shr     ecx, 1
+    movzx   r15d, byte [r12 + rcx + 74] ; its four signs
+    test    ebp, 1
+    jz      .i3_lo
+    shr     r15d, 4
+.i3_lo:
+    xor     ecx, ecx
+.i3_w:
+    mov     eax, r14d
+    and     eax, 15
+    lea     eax, [rax * 2 + 1]
+    mov     edx, eax
+    neg     edx
+    test    r15d, 1
+    cmovnz  eax, edx
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm4
+    movss   [r13], xmm0
+    add     r13, 4
+    shr     r14d, 4
+    shr     r15d, 1
+    inc     ecx
+    cmp     ecx, 4
+    jb      .i3_w
+    inc     ebp
+    cmp     ebp, 64
+    jb      .i3_g
+    add     r12, 110
+    dec     ebx
+    jnz     .i3_b
     jmp     .ret
 .iq16:                                  ; 32 weights xmm4 * k[q] of the 16 bytes at rsi -> r13:
                                         ; the low nibbles' 16, then the high ones'
@@ -9995,6 +10058,17 @@ MR_READ MR_GROUPS
 gg_fmt:
 MR_READ MR_FMT
     db 0xFF, 0, 0, 0
+%macro IQ3_NOTE 0+
+%endmacro
+%macro IQ3_ROWS 1-*
+%rep %0
+    dw      %1
+%rotate 1
+%endrep
+%endmacro
+align 2
+gg_iq3s:
+%include "iq3s_grid.inc"
 gg_iq4_kv:      db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 ; IQ4 codes' values
 gg_s_gpt2:      db "gpt2"
 gg_hexdig:      db "0123456789ABCDEF"

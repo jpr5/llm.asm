@@ -196,8 +196,20 @@ class Refused(Exception):
     pass
 
 
+def plain(text):
+    """Text for the terminal. What a model file says (tensor names, tokens, keys, templates) is part of many lines here,
+    and a control character in it could move the cursor or change the terminal: those are written as escapes."""
+    return re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]",
+                  lambda m: "\\u%04x" % ord(m.group()), str(text))
+
+
+def name_of(raw):
+    """A name out of a model file: short, and on one line."""
+    return printable(raw)[:200]
+
+
 def say(*a):
-    print(*a, flush=True)
+    print(*map(plain, a), flush=True)
 
 
 def printable(s):
@@ -272,12 +284,16 @@ class GGUFHeader:
         for _ in range(n_tensors):
             name = self.string().decode("utf-8", "replace")
             nd = self.u("<I")
-            if nd > 4:
-                raise Refused("tensor %s has %d dimensions" % (name, nd))
+            if not 1 <= nd <= 4:
+                raise Refused("tensor %s has %d dimensions" % (name_of(name), nd))
+            if name in self.tensors:
+                raise Refused("the tensor %s is in the file twice" % name_of(name))
             dims = [self.u("<Q") for _ in range(nd)]
             self.tensors[name] = (dims, self.u("<I"), self.u("<Q"))
         self.ti_end = self.f.tell()
         self.align = self.kv.get("general.alignment", 32)
+        if "general.alignment" in self.kv and (self.kv_type["general.alignment"] != 4 or not self.align or self.align & self.align - 1):
+            raise Refused("general.alignment is not a power of two (UINT32)")
         self.data = (self.ti_end + self.align - 1) // self.align * self.align
         if self.data > self.size:
             raise Refused("the file ends inside its header")
@@ -303,6 +319,8 @@ class GGUFHeader:
             return self.string()
         if t == 9:
             et, n = self.u("<I"), self.u("<Q")
+            if et == 9:
+                raise Refused("an array of arrays")
             if n > 1 << 24:
                 raise Refused("an array of %d entries" % n)
             if et in self.SCALARS:
@@ -320,6 +338,35 @@ class GGUFHeader:
     def s(self, key):
         v = self.kv.get(key)
         return v.decode("utf-8", "replace") if isinstance(v, bytes) else v
+
+    def must_be(self, key, what):
+        """The value of key, or None without it: what is "a number" (a whole one), "numbers" (that, or an array of them),
+        "an array of numbers", "text" or "texts" (an array)."""
+        v = self.kv.get(key)
+        whole = lambda x: isinstance(x, int) and not isinstance(x, bool)
+        good = {"a number": whole(v), "numbers": whole(v) or isinstance(v, list) and v and all(map(whole, v)),
+                "an array of numbers": isinstance(v, list) and all(map(whole, v)),
+                "text": isinstance(v, bytes), "texts": isinstance(v, list) and all(isinstance(x, bytes) for x in v)}
+        if v is not None and not good[what]:
+            raise Refused("%s is not %s" % (name_of(key), what))
+        return v
+
+    def arch(self):
+        self.must_be("general.architecture", "text")
+        return self.s("general.architecture")
+
+    def check_types(self):
+        """The keys this program calculates with have values it can calculate with."""
+        p = "%s." % self.arch()
+        for k in ("block_count", "embedding_length", "nextn_predict_layers", "attention.key_length", "full_attention_interval"):
+            self.must_be(p + k, "a number")
+        for k in ("feed_forward_length", "attention.head_count", "attention.head_count_kv"):
+            self.must_be(p + k, "numbers")
+        self.must_be("general.file_type", "a number")
+        self.must_be("tokenizer.ggml.tokens", "texts")
+        for k in ("tokenizer.ggml.model", "tokenizer.chat_template"):
+            self.must_be(k, "text")
+        self.must_be("tokenizer.ggml.token_type", "an array of numbers")
 
     def write_with(self, out, key, new_bytes):
         """A copy of the file with the string value of key replaced: the header
@@ -435,9 +482,46 @@ def _conversations():
             [{"role": "user", "content": "<think>not a tag</think>"}], [sy]]
 
 
+TPL_SECONDS, TPL_MEMORY, TPL_TEXT = 30, 1 << 30, 1 << 20      # what a template may use, and write in one test case
+
+
 def render_all(template):
     """Render the template on every test case, as Hugging Face does (jinja2,
-    sandboxed: the template can read the messages and nothing else)."""
+    sandboxed: the template can read the messages and nothing else). A
+    template is a program somebody else wrote: it runs in a process of its
+    own, with a limit on time and memory."""
+    try:
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), "render-template"], input=template, capture_output=True,
+                           timeout=2 * TPL_SECONDS)
+        rc, out = r.returncode, r.stdout
+    except subprocess.TimeoutExpired:
+        rc, out = 1, b""
+    try:
+        out = json.loads(out)
+    except ValueError:
+        raise Refused("the chat template does not come to an end in %d seconds and %d MiB of memory" % (TPL_SECONDS, TPL_MEMORY >> 20))
+    if rc:
+        raise Refused(str(out))
+    return out
+
+
+def render_child(template):
+    """render_all's process: the renderings as JSON, or status 1 and why there are none."""
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (TPL_SECONDS, TPL_SECONDS))
+        resource.setrlimit(resource.RLIMIT_AS, (TPL_MEMORY, TPL_MEMORY))
+    except (ImportError, ValueError, OSError):      # (macOS has no limit on memory; Windows has none of this)
+        pass
+    try:
+        out = render_cases(template)
+    except (Refused, UnicodeDecodeError) as e:
+        out = str(e)
+    say(json.dumps(out))
+    return isinstance(out, str)
+
+
+def render_cases(template):
     try:
         from jinja2.sandbox import ImmutableSandboxedEnvironment
         import jinja2.ext
@@ -459,7 +543,18 @@ def render_all(template):
     env.filters["tojson"] = lambda x, **kw: json.dumps(x, ensure_ascii=False, **{k: v for k, v in kw.items() if k == "indent"})
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = lambda fmt: "01 Jan 2026"
-    t = env.from_string(template.decode("utf-8"))
+    for hole in ("{{ ('{0.__class__}'|attr('format'))(1) }}", "{{ call('{0.__class__}'.format) }}"):
+        try:                            # (jinja2 before 3.1.6, where the distribution has not mended it)
+            leaks = "class" in env.from_string(hole).render(call=lambda f: f(1))
+        except Exception:
+            leaks = False
+        if leaks:
+            raise Refused("the sandbox of the jinja2 installed here has a known hole, and the template is somebody else's program: "
+                          "pip install -U jinja2 (3.1.6 or newer)")
+    try:
+        t = env.from_string(template.decode("utf-8"))
+    except jinja2.TemplateError as e:
+        raise Refused("the chat template is no jinja2 template: %s" % e)
     out = []
     for conv in _conversations():
         for gen in (True, False):
@@ -468,9 +563,12 @@ def render_all(template):
                 if think is not None:
                     kw["enable_thinking"] = think
                 try:
-                    out.append(t.render(**kw))
+                    text = t.render(**kw)
                 except Exception as e:  # a template may refuse a case; the refusal is part of its behaviour
-                    out.append("<error %s: %s>" % (type(e).__name__, e))
+                    text = "<error %s: %s>" % (type(e).__name__, e)
+                if len(text) > TPL_TEXT:
+                    raise Refused("the chat template writes %d characters for a short conversation" % len(text))
+                out.append(text)
     return out
 
 
@@ -490,11 +588,12 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     is recorded: these lines are early and plain, the engine is the authority."""
     g = GGUFHeader(path)
     problems, notes = [], []
-    arch = g.s("general.architecture")
+    arch = g.arch()
     report = {"file": os.path.basename(path), "bytes": g.size, "architecture": arch,
               "tensors": len(g.tensors), "keys": len(g.kv)}
     if arch not in ARCH_BUILD:
         raise Refused("general.architecture is %r: the engines read %s" % (arch, ", ".join(sorted(ARCH_BUILD))))
+    g.check_types()
     p = arch + "."
     for k in ("block_count", "embedding_length", "attention.head_count") + (
             ("full_attention_interval",) if arch in ("qwen35", "qwen35moe") else ()):
@@ -532,16 +631,16 @@ def check(path, template_as=None, for_raw=False, quiet=False):
         types[tn] = types.get(tn, 0) + 1
         if len(dims) < 2:
             if tn not in ("F32", "F16", "BF16"):
-                problems.append("vector %s has type %s (F32 expected)" % (name, tn))
+                problems.append("vector %s has type %s (F32 expected)" % (name_of(name), tn))
             continue
         if tn == "MXFP4" and arch == "gpt-oss" and MXFP4_OK.match(name):
             pass
         elif tn not in MATRIX_OK:
             problems.append("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "
                             "Q4_0, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
-                            % (name, tn))
+                            % (name_of(name), tn))
         elif tn in K_TYPES and dims[0] % 256:
-            problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name, tn, dims[0]))
+            problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name_of(name), tn, dims[0]))
     report["tensor_types"] = dict(sorted(types.items()))
     report["next_layers"] = mtp
     report["tensor_type"] = {name: TYPE_NAMES.get(t, "type %d" % t) for name, (_, t, _) in g.tensors.items()}
@@ -581,8 +680,8 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     # chat template
     tpl = g.kv.get("tokenizer.chat_template")
     fam = family_of(arch)
-    tinfo = {"bytes": len(tpl) if tpl else 0, "sha256": hashlib.sha256(tpl).hexdigest() if tpl else None,
-             "fnv1a64": "%016x" % fnv1a64(tpl) if tpl else None, "action": "kept"}
+    tinfo = {"bytes": len(tpl) if tpl else 0, "sha256": hashlib.sha256(tpl).hexdigest() if tpl is not None else None,
+             "fnv1a64": "%016x" % fnv1a64(tpl) if tpl is not None else None, "action": "kept"}
     fixed = None
     if fam:
         known_t = known_template_texts()[fam]
@@ -2282,6 +2381,8 @@ def replay(a):
 
 # ------------------------------------------------------------------ main
 def main(argv):
+    if argv == ["render-template"]:     # (render_all's child)
+        return render_child(sys.stdin.buffer.read())
     ap = argparse.ArgumentParser(prog="tie", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="check a GGUF file against the engine's rules")
@@ -2427,8 +2528,9 @@ def main(argv):
             return 0
         if a.cmd == "raw-memory":
             g = GGUFHeader(a.model)
-            if g.s("general.architecture") not in ARCH_BUILD:
-                raise Refused("general.architecture is %r" % g.s("general.architecture"))
+            if g.arch() not in ARCH_BUILD:
+                raise Refused("general.architecture is %r" % g.arch())
+            g.check_types()
             say("%d" % raw_gib(raw_memory_of(g, a.arch)))
             return 0
         if a.cmd == "build":
@@ -2439,7 +2541,7 @@ def main(argv):
             return build_user(a)
         return verify(a)
     except Refused as e:
-        sys.stderr.write("tie: %s\n" % e)
+        sys.stderr.write("tie: %s\n" % plain(e))
         return 2
 
 

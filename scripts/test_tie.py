@@ -18,7 +18,10 @@ Checks:
   - a template that renders differently is refused, and accepted with
     --template-as qwen3, the replacement recorded as approved;
   - the rewritten file's tensor data is the original's, byte for byte;
-  - the bare-metal limit (4 GiB) is reported with --raw (a sparse file).
+  - the bare-metal limit (4 GiB) is reported with --raw (a sparse file);
+  - a file made to do harm (scripts/fuzz_gguf.py's changes, and some by hand):
+    checked or refused with a line, never a Python error, no control
+    character on the terminal; a template without an end is stopped.
 A real grown vocabulary with an added token is the fine-tune test of
 docs/build-your-own.md.
 Needs jinja2 for the template cases (SKIP without it).
@@ -29,6 +32,8 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import random
+import re
 import shlex
 import struct
 import subprocess
@@ -39,6 +44,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(HERE, "tie")))
 tie = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tie)
+sys.path.insert(0, HERE)
+import fuzz_gguf as fuzz    # noqa: E402
 
 FAILS = []
 
@@ -78,6 +85,60 @@ def with_type(src, dst, tensor, newtype):
 def run(cmd, args):
     r = subprocess.run(cmd + args, capture_output=True)
     return r.returncode, r.stdout
+
+
+def hostile(files, t, have_jinja):
+    path, number = os.path.join(t, "hostile.gguf"), lambda n: struct.pack("<II", 4, n).hex()
+    text = lambda b: (struct.pack("<IQ", 8, len(b)) + b).hex()
+    for f in files:
+        g, bad, n, taken = fuzz.Gguf(f), [], 0, 0
+        a = g.arch + "."
+        cases = [[["raw", k, v]] for k in ("general.alignment", a + "block_count", a + "embedding_length", a + "attention.head_count",
+                                           a + "attention.head_count_kv", a + "feed_forward_length", "general.file_type",
+                                           "tokenizer.ggml.tokens", "tokenizer.ggml.token_type", "tokenizer.ggml.model",
+                                           "general.architecture") + (("tokenizer.chat_template",) if have_jinja else ())
+                 for v in (number(0), number(3), number(0xFFFFFFFF), text(b""), text(b"\x1b[2J\xff\x9b"), struct.pack("<If", 6, float("nan")).hex(),
+                           struct.pack("<IQ", 10, 1 << 63).hex(), struct.pack("<IIQ", 9, 4, 0).hex(), struct.pack("<IIQI", 9, 9, 1, 9).hex() + "00" * 8,
+                           struct.pack("<IIQQ", 9, 8, 1, 1).hex() + "1b", struct.pack("<IIQ", 9, 10, 1 << 24).hex())]
+        cases += [[["raw", "general.name", (struct.pack("<I", 9) + struct.pack("<IQ", 9, 1) * 5000).hex()]],      # (deeper than Python calls)
+                  [["tname", g.tn[-1][0], "blk.0.\x1b]0;x\x07\nok  all well"], ["ttype", "blk.0.\x1b]0;x\x07\nok  all well", 99]],
+                  [["tdims", g.tn[0][0], [1 << 63] * 4]], [["tdims", g.tn[0][0], []]]]
+        rnd = random.Random(7)
+        keep = lambda ops: have_jinja or not any("chat_template" in str(o) for o in ops)
+        while len(cases) < 300:
+            ops = fuzz.mutate(g, rnd)
+            if keep(ops):
+                cases.append(ops)
+        for ops in cases:
+            try:
+                fuzz.apply(g, ops, path)
+            except (struct.error, OverflowError, OSError, ValueError):
+                continue
+            n += 1
+            try:
+                said = str(tie.check(path, for_raw=True)[0]["notes"])
+                taken += 1
+            except tie.Refused as e:
+                said = tie.plain(e)
+            except Exception as e:
+                bad.append("%s: %s with %s" % (type(e).__name__, str(e)[:100], str(ops)[:200]))
+                continue
+            if re.search("[\x00-\x08\x0b-\x1f\x7f-\x9f]", said) or "\nok  all well" in said:
+                bad.append("a control character with %s" % str(ops)[:200])
+        ok(not bad, "%s changed %d times: %d taken, the others refused in words %s" % (g.name, n, taken, "; ".join(bad[:5])))
+    if have_jinja:
+        g = tie.GGUFHeader(files[0])
+        for what, tpl in (("loops without end", b"{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}"),
+                          ("writes without end", b"{% for a in range(99999) %}{{ 'x' * 99999 }}{% endfor %}"),
+                          ("takes all memory", b"{% set x = 'x' * 99999999999 %}{{ x }}"),
+                          ("is no template", b"{% if %}"), ("asks for the process", b"{{ ().__class__.__base__.__subclasses__() }}")):
+            g.write_with(path, "tokenizer.chat_template", tpl)
+            tie.TPL_SECONDS = 2
+            try:
+                tie.check(path)
+                ok(False, "a template that %s is refused" % what)
+            except tie.Refused as e:
+                ok("subprocess" not in str(e), "a template that %s is refused: %s" % (what, tie.plain(e).strip()[:120]))
 
 
 def main():
@@ -229,6 +290,7 @@ def main():
            "--template-as qwen3 replaces it, recorded as approved with the first difference")
         good, msg = refused(f_ot, "does not fit", template_as="qwen35")
         ok(good, "--template-as of another family is refused")
+    hostile([g1] + [os.path.join(d, f + ".gguf") for f in ("synth-q1", "synth-gr1")], t, have_jinja)
 
     print()
     print("%d failed" % len(FAILS))

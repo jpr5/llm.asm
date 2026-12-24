@@ -5634,6 +5634,10 @@ gg_walk_go:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     .no_lm
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB                 ; (checked after the layers: gg_check_emb)

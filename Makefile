@@ -3983,6 +3983,14 @@ test-gpu-gemma-server:
 	sh scripts/gpu/test_gemma.sh server
 test-gpu-gemma-fast:
 	sh scripts/gpu/test_gemma.sh fast
+# The same for Muse Glimmer (MUSE=g16 or mix: one of the two files alone)
+.PHONY: test-exact-gpu-prompts-muse test-gpu-muse-kernels test-gpu-muse-fast
+test-exact-gpu-prompts-muse: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh muse
+test-gpu-muse-kernels:
+	sh scripts/gpu/test_muse.sh kernels
+test-gpu-muse-fast:
+	sh scripts/gpu/test_muse.sh fast
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

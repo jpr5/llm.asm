@@ -1086,12 +1086,15 @@ kv_find_typed:
     sub rax,4
 .r: ret
 
-; meta_value(rdi = key) -> rax = u32 or f32 bits, CF = 0; CF = 1 absent
+; meta_value(rdi = key) -> rax = u32 or f32 bits, CF = 0; CF = 1 absent. A BOOL
+; array of at most 64 entries: its bits, entry i as bit i
 prog_gguf_meta:
 meta_value:
     call kv_find
     test rax,rax
     jz .no
+    cmp edx,9
+    je .bits
     cmp edx,6
     je .f32
     cmp edx,12
@@ -1134,6 +1137,25 @@ meta_value:
 .f64:
     cvtsd2ss xmm0,[rax]
     movd eax,xmm0
+    clc
+    ret
+.bits:
+    cmp dword [rax],7
+    jne .no
+    mov rcx,[rax+4]
+    cmp rcx,64
+    ja .no
+    lea rdx,[rax+12]
+    xor eax,eax
+.bit:
+    dec rcx
+    js .bdone
+    add rax,rax
+    cmp byte [rdx+rcx],0
+    je .bit
+    inc rax
+    jmp .bit
+.bdone:
     clc
     ret
 .no:
@@ -2143,6 +2165,8 @@ mark_groups:
     add r14,rbp                         ; past the name
     cmp dword [rel g_arch_buf],'gemm'
     je .gemma
+    cmp dword [rel g_arch_buf],'muse'
+    je .muse
     mov rax,'q.weight'
     cmp [r14-8],rax
     je .qkv
@@ -2201,6 +2225,12 @@ mark_groups:
     jmp .l
 .gemma:
     call mark_gemma
+    jmp .l
+.muse:
+    mov rax,'q.weight'
+    cmp [r14-8],rax
+    jne .gemma
+    call mark_muse
     jmp .l
 .r: pop r14
     pop r13
@@ -2296,6 +2326,56 @@ mark_gemma:
     jz .mark
     mov dword [rbx+TR_ONLY2],1
     jmp .mark
+
+; mark_muse(r12 = an attn_q's record, rbp, r14 as mark_gemma's): Muse Glimmer's
+; q, k, v and attn_gate are one matrix to the CPU engines: the file's rows
+; where all four are Q4_K, else the Q8_0 rows of each. The rest: mark_gemma
+mark_muse:
+    push rbx
+    push r15
+    mov rax,'n_q.weig'
+    cmp [r14-10],rax
+    jne .r
+    mov byte [r14-8],'k'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .r
+    mov r13,rax
+    mov byte [r14-8],'v'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .r
+    mov rbx,rax
+    mov rax,'gate.wei'                  ; "attn_gate.weight": three bytes longer
+    mov [r14-8],rax
+    mov word [r14],'gh'
+    mov byte [r14+2],'t'
+    lea rdi,[rel g_mgname]
+    lea esi,[rbp+3]
+    call t_find
+    test rax,rax
+    jz .r
+    mov r15,rax
+    cmp dword [r12+TR_TYPE],WT_Q4_K
+    jne .mix
+    cmp dword [r13+TR_TYPE],WT_Q4_K
+    jne .mix
+    cmp dword [rbx+TR_TYPE],WT_Q4_K
+    jne .mix
+    cmp dword [r15+TR_TYPE],WT_Q4_K
+    je .r
+.mix:
+    mov dword [r12+TR_ONLY2],1
+    mov dword [r13+TR_ONLY2],1
+    mov dword [rbx+TR_ONLY2],1
+    mov dword [r15+TR_ONLY2],1
+.r: pop r15
+    pop rbx
+    ret
 
 ; size_context: positions for the KV cache. A host's context (bm_env
 ; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
@@ -3307,6 +3387,9 @@ alloc_ropes:
 ; tables), [max_seq][dims/2]. The table's extras (g_ro_idx; the CPU engines'
 ; arch_rope_freqs and arch_rope_cs): rot, the frequencies over the first rot
 ; dims (theta ^ (-2i / rot)) and cos 1, sin 0 in the columns past rot / 2;
+; rot = 0, no frequencies: every cos 1 and sin 0, for a layer without RoPE
+; (at least 512 rows then, so that the table also has a row of ones for
+; norm's ones=);
 ; freqs, each inverse frequency divided (binary64) by the tensor's f32
 ; value; factor, cos and sin times it (binary32) unless it is 0 or 1
 rope_static:
@@ -3318,6 +3401,15 @@ rope_static:
     call rope_extras
     test rax,rax
     jnz .oom
+    mov rax,[rel g_max_seq]
+    mov [rel g_rope_rows],rax
+    cmp qword [rel g_rope_rot],0
+    jne .freqs
+    cmp rax,512
+    jae .nodivs
+    mov qword [rel g_rope_rows],512
+    jmp .nodivs
+.freqs:
     lea rdi,[rel inv_freq]
     mov rsi,[rel g_rope_rot]
     movd xmm0,[rel g_rope_theta]
@@ -3342,10 +3434,11 @@ rope_static:
     call rope_yarn
     test rax,rax
     jnz .oom
+.nodivs:
     mov r12,[rel g_rope_dims]
     shl r12,1                           ; bytes per position (dims/2 x 4)
     mov r13,r12
-    imul r13,[rel g_max_seq]
+    imul r13,[rel g_rope_rows]
     lea rdi,[r13*2]
     xor esi,esi
     call fam_alloc
@@ -3360,9 +3453,9 @@ rope_static:
     mov r14,rax                         ; positions per piece
     xor r15d,r15d
 .piece:
-    cmp r15,[rel g_max_seq]
+    cmp r15,[rel g_rope_rows]
     jae .done
-    mov rax,[rel g_max_seq]
+    mov rax,[rel g_rope_rows]
     sub rax,r15
     cmp rax,r14
     cmova rax,r14
@@ -3384,7 +3477,9 @@ rope_static:
     lea r8,[r15+rcx]
     mov rcx,[rel g_rope_rot]
     shr rcx,1
+    jz .nocs
     call compute_rope_cs
+.nocs:
     pop rsi
     pop rdi
     mov rcx,[rel g_rope_rot]
@@ -3672,13 +3767,11 @@ rope_extras:
     cmp edi,-1
     je .f
     call eval
-    test eax,eax
-    jz .bad
     test eax,1
     jnz .bad
     cmp rax,[rel g_rope_dims]
     ja .bad
-    mov [rel g_rope_rot],rax
+    mov [rel g_rope_rot],rax            ; (0: no RoPE)
 .f: mov edi,[rbx+4]
     cmp edi,-1
     je .a
@@ -5093,6 +5186,7 @@ g_st_va:        resq MAX_ST
 g_st_bytes:     resq MAX_ST
 g_st_off:       resq MAX_ST * MAX_LAYERS ; a layer's part of the state (-1: none)
 g_ro_cos:       resq MAX_RO
+g_rope_rows:    resq 1
 g_ro_sin:       resq MAX_RO
 g_stk:          resq 3
 g_views:        resq 64
@@ -5105,7 +5199,7 @@ g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
 alignb 8
-g_mgname:       resb MG_NAME            ; mark_groups' other names
+g_mgname:       resb MG_NAME + 8        ; mark_groups' other names
 alignb 8
 ops_why:        resq 1                  ; no_row_why's: the pack's own reason, or 0
 g_name:         resb 64

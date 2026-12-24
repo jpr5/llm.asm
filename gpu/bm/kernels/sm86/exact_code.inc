@@ -33,6 +33,7 @@ pack_code_start:
 %include "gemma_attn.inc"
 %include "gemma_fast.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
+%include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

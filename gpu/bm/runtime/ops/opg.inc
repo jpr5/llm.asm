@@ -44,8 +44,11 @@
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add softcap geglu
-;                               add_bias;
+;                               add_bias sgate;
 ;                               the keys below)
+;
+;   norm's ones=R in place of weight=T: weights 1, a row of the table of a
+;   rope R with rot=0 (every cos 1 and sin 0: a layer without RoPE takes it)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
 ;   own among them (0: all). An expression, so any layers may have one:
@@ -54,7 +57,8 @@
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
-; metaf / metaf_or for f32 values ('@' is "<general.architecture>."),
+; metaf / metaf_or for f32 values ('@' is "<general.architecture>."; a BOOL
+; array of at most 64 entries is its bits, entry i as bit i),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
 ; rounded once), + - * / % << >> == != < <= > >= && || ! and
@@ -183,6 +187,8 @@ OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
 %define OPG_KO_norm_weight      48
 %define OPG_KK_norm_weight      6
+%define OPG_KO_norm_ones        48
+%define OPG_KK_norm_ones        9
 %define OPG_KO_norm_eps         56
 %define OPG_KK_norm_eps         2
 %define OPG_KO_norm_flags       60
@@ -1957,6 +1963,7 @@ OPG_HCKEYS hc_add
  %unmacro softcap 1+
  %unmacro geglu 1+
  %unmacro add_bias 1+
+ %unmacro sgate 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2178,6 +2185,10 @@ OPG_HCKEYS hc_add
 %macro add_bias 1+
  OPG_STMT %1
  OPG_OP add_bias, 28
+%endmacro
+%macro sgate 1+
+ OPG_STMT %1
+ OPG_OP sgate, 29
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

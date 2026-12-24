@@ -107,6 +107,7 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "heads_rows.inc"
 %include "gemma_rows.inc"
 %include "gptoss_rows.inc"
+%include "muse_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
 ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
@@ -212,7 +213,7 @@ align 4
 ; the ops whose producer the runtime holds until its consumer says which
 ; form it reads (a norm that can also write Q8_1, a chunk's attention or
 ; SwiGLU that can write the GEMM's input form)
-pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU)
+pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU) | (1 << OP_SGATE)
 
 section .text
 
@@ -1473,6 +1474,7 @@ pack_derive:
 %include "heads_args.inc"
 %include "gemma_args.inc"
 %include "gptoss_args.inc"
+%include "muse_args.inc"
 %endif
 %include "kq128_args.inc"
 %ifdef SASS_SM120

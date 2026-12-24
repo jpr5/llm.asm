@@ -281,6 +281,14 @@ def build_gptoss(rng, edge=False):
     return go.build(rng, dim=320, heads=8, kvh=1, layers=3, experts=8, used=4, ffn=192, window=5)
 
 
+def build_muse(rng, heads, kvh, types):
+    """aarch64/tests/muse_test.py's files with heads of 128: three layers with a window of 6, a full one without RoPE;
+    a soft cap of 0.5, which the logits reach"""
+    import muse_test as mt
+    q4 = dict((k, g.T_Q4_K) for k in ("emb", "lm", "q", "k", "v", "agate", "o", "gate", "up", "down"))
+    return mt.build(rng, mt.vocabulary(rng), dim=256, hidden=512, layers=4, heads=heads, kvh=kvh, hd=128, window=6, cap=0.5, types=dict(q4, **types))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -310,7 +318,9 @@ def main():
                            [("emb", g.T_Q6_K), ("blk.1.ffn_down.weight", g.T_Q8_0)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_q", "0.attn_k", "0.attn_v", "0.attn_output", "0.ffn_gate", "0.ffn_up",
                                "2.attn_q", "2.attn_k")]))),
-                       ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True))):
+                       ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
+                       ("synth-mu-g16.gguf", lambda r: build_muse(r, 16, 1, {})),
+                       ("synth-mu-mix.gguf", lambda r: build_muse(r, 4, 2, dict(v=g.T_Q6_K, down=g.T_Q6_K, lm=g.T_Q6_K, emb=g.T_Q8_0)))):
         if a.only not in (None, name):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))

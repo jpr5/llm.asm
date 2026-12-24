@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | gemma | q3moe | q35moe | gptoss] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | phi3 | h64 | gemma | q3moe | q35moe | gptoss | muse] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -38,6 +38,9 @@
 # prompts and a chunk past the window with two generated tokens; and
 # synth-gptoss-e.gguf (32 experts, subnormal scales, blocks of zeros, a window
 # of 3, groups of 4 query heads).
+# muse: Muse Glimmer's layers (heads of 128, a window of 6 with RoPE, or neither),
+# synth-mu-g16.gguf (the 30B's 16 query heads to a KV head, every matrix Q4_K) and
+# synth-mu-mix.gguf (2, Q6_K among the types), as gemma's. MUSE: g16 or mix alone.
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
@@ -73,6 +76,10 @@ gemma)
 	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf"
 	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
+muse)
+	out=$out-muse; cpu=${CPU_ENGINE:-$top/build/asm-llm}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256
+	model="$out/synth-mu-g16.gguf $out/synth-mu-mix.gguf"
+	[ -z "${MUSE:-}" ] || model=$out/synth-mu-$MUSE.gguf ;;
 groups)
 	out=$out-groups; cpu=${CPU_ENGINE:-$top/build/asm-llm}; model=$out/yarn.gguf ;;
 *)
@@ -102,6 +109,11 @@ if [ "${1:-}" = h64 ]; then
 	prompts "$out/synth-q2-h64.gguf" 3+2 9 || rc=1
 	[ $rc = 0 ]
 elif [ "${1:-}" = gemma ]; then
+	rc=0
+	export STEPS_REF=1
+	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done
+	[ $rc = 0 ]
+elif [ "${1:-}" = muse ]; then
 	rc=0
 	export STEPS_REF=1
 	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done

@@ -123,8 +123,9 @@
 %define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
 %define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
 %define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
-%define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
+%define OP_COUNT        30      ; (graph.asm out_slots: ops 0 .. 29)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
+%define OP_SGATE        29      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top

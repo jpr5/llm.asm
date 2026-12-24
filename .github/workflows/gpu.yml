@@ -283,6 +283,37 @@ jobs:
       - run: make test-gpu-gemma-kernels
       - run: make test-gpu-gemma-fast
 
+  prompts-muse:
+    name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [g16, mix]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-exact-gpu-prompts-muse
+        env:
+          MUSE: ${{ matrix.file }}
+
+  muse:
+    name: Muse Glimmer on the GPU engine without a GPU (kernels' hazards and values, fast logits)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-gpu-muse-kernels
+      - run: make test-gpu-muse-fast
+
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest

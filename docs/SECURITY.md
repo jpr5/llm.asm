@@ -156,10 +156,18 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 
 Container (`server/`):
 
-- Limits: 10 s for request headers, 60 s for the request, 64 kB of
+- Limits: 10 s for request headers, 60 s for the request, and a body that
+  must keep coming (10 s, then 64 kB a second); 64 kB of
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
   waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
   `WRITE_TIMEOUT` per write to the client.
+- Connections: `MAX_CONNECTIONS` (2048) open at once. One more takes the
+  place of the one that has waited longest without a request in work, so a client that
+  opens connections and leaves them takes neither the memory nor the last
+  place. Test: `TestConnectionFlood`.
+- Slow work for one client: evidence is made one at a time and four more
+  requests may wait; the first receipt, which reads the whole model file, is waited
+  for by four requests that hold no admission place. More get 503.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's
   nesting, number of objects, values and array elements are checked
@@ -402,3 +410,9 @@ didn't cover:
 | finding | where | status |
 |---|---|---|
 | `API_KEY=` with an empty value (a secret that did not arrive) served everyone; an empty `TLS_CLIENT_CA` asked nobody for a certificate (releases up to v0.8.6) | `server/main.go` | fixed (the server does not start) |
+| any number of connections, each with its memory, for a client that opens them and sends nothing | `server/connlimit.go` | fixed (`MAX_CONNECTIONS`, the longest waiting one goes) |
+| the first request for a receipt reads the whole model file; requests that waited for that held the admission places of everyone, with no time limit | `server/receipt.go` | fixed |
+| one client could queue any number of requests for evidence, up to seconds each on Azure, and they were worked off after it had gone | `server/attest.go`, `auth.go` | fixed (one at a time, four wait) |
+| bodies sent a byte at a time held all admission places for 60 s | `server/admit.go` | fixed (10 s, then 64 kB a second); a client with the token can still take every place, as every slot |
+| `/v1/embeddings` and `/v1/rerank` encoded a request's whole frame again for each input before it had a place in the queue (0.4 s for 1 MB) | `server/embeddings.go`, `rerank.go` | fixed |
+| a signed `MODEL_URL` was logged with its signature | `server/fetch.go` | fixed |

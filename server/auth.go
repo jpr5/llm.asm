@@ -5,6 +5,7 @@ package main
 // with ATTEST_OPEN=1, the evidence.
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
@@ -62,6 +63,34 @@ func requireAPIKey(key string, open *evidenceLimit, next http.Handler) http.Hand
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// evidenceWaiting: requests for evidence that may wait for the one being answered.
+const evidenceWaiting = 4
+
+// turns lets one request through at a time and a few wait; the rest are
+// turned away. The TPM takes up to seconds for one answer: without this one
+// client could queue up hours of work for it, also after it has gone.
+type turns struct{ wait, one chan struct{} }
+
+func newTurns(waiting int) turns {
+	return turns{make(chan struct{}, waiting+1), make(chan struct{}, 1)}
+}
+
+// take -> the function that ends the turn; nil: too many wait, or ctx ended.
+func (t turns) take(ctx context.Context) func() {
+	select {
+	case t.wait <- struct{}{}:
+	default:
+		return nil
+	}
+	select {
+	case t.one <- struct{}{}:
+		return func() { <-t.one; <-t.wait }
+	case <-ctx.Done():
+		<-t.wait
+		return nil
+	}
 }
 
 // evidenceLimit holds back requests for evidence without a token, from all clients

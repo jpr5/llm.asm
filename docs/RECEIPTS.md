@@ -70,7 +70,8 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 - the evidence names that key;
 - the measured model (and PLE table) is the manifest's, and the one you gave;
 - the receipt's model (and PLE table) is the measured one, and its engine version and commit are those of the measured build manifest;
-- with `--request`, the receipt was made for that request, byte for byte.
+- with `--request`, the receipt was made for that request, byte for byte;
+- when the file is the whole answer, its text and why it ended are the receipt's.  A message with anything else in it, or a second answer, fails: the receipt doesn't cover that.
 
 **The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
 
@@ -79,14 +80,14 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 ### What a verified receipt proves
 
 - This receipt was made by a process that held a key measured, on an AMD SEV-SNP or Intel TDX confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`. On [Google Cloud with an NVIDIA GPU](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) it is Google, and `--attest-platform google-vtpm`.) The key existed only in that server's memory.
-- Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens.
+- Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens and of the answer's text.
 
 ### What it still does not prove
 
 - **That nobody with root in the VM interfered.** Root can read the key from the server's memory, or run another program that has the right digests measured with a key of its own. Someone who rents a confidential VM can do that too, so evidence is worth what you know of the VM it came from: save it yourself, from a server you or someone you trust runs. [ATTESTATION.md](ATTESTATION.md#limits-and-unknowns) has the whole list.
 - **When the answer was given.** `created` is signed, but it is still the server's clock. The key puts the answer after that start of the server, no more.
 - **That the answer is right.**
-- **That the text you hold is the answer.** The receipt has the fingerprint of the answer's tokens, not of its text. `tie replay` with the whole answer compares the text.
+- **For a receipt from v0.8.6 or earlier, that the text you hold is the answer.**  It has the fingerprint of the tokens, not of the text, and the check says so.  `tie replay` with the whole answer compares the text.
 
 A replay and a signature answer different questions. `tie replay` shows that the answer follows from the model and the request, and trusts nobody. The signature shows which server gave it. `tie replay` reads signed receipts and leaves the signature alone.
 
@@ -124,7 +125,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
  "input":{"sha256":"…"},
  "prompt":{"sha256":"…","tokens":27},
  "settings":{"temperature":0.7,"top_p":0.95,"seed":5241258477405124,"max_tokens":40,"thinking":false,"context":2048,"kv":"f32"},
- "output":{"sha256":"…","tokens":24,"finish_reason":"stop"},
+ "output":{"sha256":"…","tokens":24,"finish_reason":"stop","text_sha256":"…"},
  "created":1797987043}
 ```
 
@@ -145,6 +146,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen4) |
 | `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |
 | `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop` or `length`) |
+| `output.text_sha256` | SHA-256 of the answer's text ([which bytes](#the-text)).  Receipts from v0.8.6 and earlier don't have it |
 | `created` | the answer's `created`: Unix time in seconds |
 | `signature` | only from a server that attests: [its signature](#the-signature) |
 
@@ -153,6 +155,18 @@ What else a request can hold (`response_format`, `logit_bias`) is covered by `in
 **Encodings.** Every fingerprint is a SHA-256 in 64 lowercase hex digits. A token sequence is hashed as its ids in order, each as 4 bytes, little-endian, with nothing between, before or after. The receipt itself is JSON with no blanks and the keys in the order above, so the container and the bare-metal images write the same bytes for the same facts (the example is broken into lines for reading).
 
 A receipt can be checked without TIE's tools: hash the request, hash the model file, run them, and hash the token ids.
+
+### The text
+
+`output.text_sha256` is over `choices[0].message.content`: the string after JSON decoding, as UTF-8, with nothing added.  How the JSON was written (`<` or `\u003c`) makes no difference.  The bytes aren't normalized, so an `é` in one code point and one in two give different fingerprints.
+
+- **Streaming**: the `delta.content` strings of all chunks, joined in order.  It's the same text and the same fingerprint as without `stream`.
+- **Thoughts and tool calls**: TIE has no fields of its own for them.  What the model writes, `<think>` and `<tool_call>` blocks included, is in `content`, and so in the fingerprint.  Taking them out before you compare changes it.
+- **Stop strings**: TIE refuses them, other than the model's own end of turn, so nothing is cut off the text for them.  The end-of-turn token itself isn't in the text.
+- **Bytes that aren't UTF-8**: a token can hold half a letter, and a model can write bytes that never become one.  Each such byte is one U+FFFD (`EF BF BD`) in the answer, and a letter that the end of the answer cuts off is a single one.  The fingerprint is over what you get, U+FFFD included.
+- **An empty answer** has the SHA-256 of nothing, `e3b0c442…7852b855`.
+
+To check a streamed answer by hand, put its text in a file without a newline at the end and run `sha256sum`.  The server, the x86 image and the ARM image are held to one list of cases, [`tests/receipt/text.json`](../tests/receipt/text.json).
 
 ## The model's fingerprint
 
@@ -195,6 +209,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 |---|---|
 | `make test-server` (`receipt_test.go`) | the receipt's exact bytes, streamed and not; off by default; refused in fast mode, by an engine that cannot give the prompt's tokens and after the model file changed; gpt-oss's date; the arithmetic version against the golden suite |
 | `make test-attest` | signed receipts against the TPM simulator, go-sev-guest's test signer and the recorded evidence, through the server's API and `tie verify --receipt`: a good one, streamed and not; a changed one, field by field; one from another start; one whose model, PLE table, engine version or request is another; an unsigned one; evidence with the key written in; an expired certificate; receipts and evidence recorded on confidential VMs on AWS, Azure and Google Cloud (SEV-SNP, and Intel TDX on the last two) and on AWS Graviton, each over two starts of the server ([what was run where](ATTESTATION.md#tested)) |
+| `make test-receipt-text-x86`, `test-receipt-text-a64` | the text and its fingerprint in the bare-metal images, whole and in pieces, on the cases of `tests/receipt/text.json`; `make test-server` runs the same cases through the server |
 | `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `tie replay` matching, and naming each changed field and a changed text |
 | `make test-sha256-x86`, `test-sha256-a64` | the bare-metal SHA-256: the official vectors, and Python's `hashlib` on 361 random messages, with the CPU's SHA instructions and without |
 | `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, replays in both directions, the refusals |

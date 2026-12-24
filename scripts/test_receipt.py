@@ -110,6 +110,7 @@ def main():
         req = json.dumps(body).encode()
         answer = json.loads(s.post(req)[1])
         rec = answer["receipt"]
+        ok(rec["output"]["text_sha256"] == hashlib.sha256(answer["choices"][0]["message"]["content"].encode()).hexdigest(), "the text's fingerprint")
         again = json.dumps(dict(body, seed=rec["settings"]["seed"], stream=True)).encode()
         ev = [e[6:] for e in s.post(again)[1].decode().split("\n\n") if e]
         st = json.loads(ev[-2])["receipt"]
@@ -123,6 +124,10 @@ def main():
         bad["choices"][0]["message"]["content"] += "."
         rc, out = tie(bad, req, s.url)
         ok(rc == 1 and out.startswith("NO MATCH: text"), "replay of an answer whose text was changed: " + out.splitlines()[0][:70])
+        old = json.loads(json.dumps(answer))
+        del old["receipt"]["output"]["text_sha256"]
+        rc, out = tie(old, req, s.url)
+        ok(rc == 0 and "and the same text" in out.splitlines()[0], "replay of a receipt from before text_sha256: " + out.splitlines()[0][:40])
         rc, out = tie(dict(rec, signature={"alg": "ed25519", "key": "", "value": ""}), req, s.url)
         ok(rc == 0 and out.startswith("MATCH") and "does not check the receipt's signature" in out, "replay of a signed receipt: the same, and says so")
         for path, val in (("arithmetic", "tie-exact/0.9"), ("engine.version", "0.0.1"), ("model.sha256", "0" * 64), ("settings.seed", 7)):

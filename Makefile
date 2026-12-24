@@ -3225,6 +3225,17 @@ $(BM_BUILD)/sha256_drv: $(BM_BUILD)/sha256_drv.o $(BM_BUILD)/platform/sha256.o
 test-sha256-a64: $(BM_BUILD)/sha256_drv
 	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(A64_RUN)"
 
+# an answer's text as a client gets it and its hash in the receipt: platform/http.s and receipt.s in a
+# Linux program that calls nothing else of theirs, on the cases of tests/receipt/text.json
+.PHONY: test-receipt-text-a64
+$(BM_BUILD)/text_drv.o: $(BM_DIR)/tests/text_drv.s $(BM_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+$(BM_BUILD)/text_drv: $(BM_BUILD)/text_drv.o $(addprefix $(BM_BUILD)/platform/,http.o receipt.o sha256.o util.o)
+	$(A64_LD) --unresolved-symbols=ignore-all $^ -o $@
+test-receipt-text-a64: $(BM_BUILD)/text_drv
+	$(PYTHON) $(BM_DIR)/tests/text_test.py --bin $< --run "$(A64_RUN)"
+
 # power.s's scan of the ACPI tables on tables built by the test (QEMU's and an
 # AWS Graviton's layout), as a Linux program
 $(BM_BUILD)/power_scan.o: $(BM_DIR)/tests/power_scan.s $(BM_DIR)/platform/bm.inc
@@ -3547,6 +3558,16 @@ $(BMX_BUILD)/sha256_drv: $(BMX_BUILD)/sha256_drv.o $(BMX_BUILD)/platform/sha256.
 	$(X86_LD) $^ -o $@
 test-sha256-x86: $(BMX_BUILD)/sha256_drv
 	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(BMX_MOCK_RUN)"
+
+# test-receipt-text-a64's x86 twin
+.PHONY: test-receipt-text-x86
+$(BMX_BUILD)/text_drv.o: $(BMX_DIR)/tests/text_drv.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/text_drv: $(BMX_BUILD)/text_drv.o $(addprefix $(BMX_BUILD)/platform/,http.o receipt.o sha256.o util.o)
+	$(X86_LD) --unresolved-symbols=ignore-all $^ -o $@
+test-receipt-text-x86: $(BMX_BUILD)/text_drv
+	$(PYTHON) $(BM_DIR)/tests/text_test.py --bin $< --run "$(BMX_MOCK_RUN)"
 
 # platform/clock_pick.asm: which figure for the TSC's frequency is used, on real machines' figures
 .PHONY: test-clock-x86

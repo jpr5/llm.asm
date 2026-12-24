@@ -69,6 +69,7 @@ func TestSimBareMetalForged(t *testing.T) {
 	}
 	linux := [][]byte{digest("shim"), digest("grub"), digest("linux")}
 
+	quoted, receipt := attest.QualifyingData(nonce), ""
 	// make extends done into a new vTPM, quotes pcrs, and serves log beside it.
 	make_ := func(t *testing.T, pcr int, pcrs []int, done, log []LogEvent) *attest.Evidence {
 		p := newParavisor(t, attest.HCLReportTypeSNP)
@@ -99,9 +100,9 @@ func TestSimBareMetalForged(t *testing.T) {
 		}
 		selection := tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(sel...)}}}
 		q, err := tpm2.Quote{SignHandle: tpm2.AuthHandle{Handle: attest.AzureAKHandle, Name: ak.Name, Auth: tpm2.PasswordAuth(nil)},
-			QualifyingData: tpm2.TPM2BData{Buffer: attest.QualifyingData(nonce)}, InScheme: tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull}, PCRSelect: selection}.Execute(p.TPMCloser)
+			QualifyingData: tpm2.TPM2BData{Buffer: quoted}, InScheme: tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull}, PCRSelect: selection}.Execute(p.TPMCloser)
 		do(t, 0, err)
-		ev := &attest.Evidence{Schema: attest.Schema, Kind: attest.KindBareMetal, Nonce: hex.EncodeToString(nonce), Arch: "amd64", PCR: pcr,
+		ev := &attest.Evidence{Schema: attest.Schema, Kind: attest.KindBareMetal, Nonce: hex.EncodeToString(nonce), Receipt: receipt, Arch: "amd64", PCR: pcr,
 			PCRBase: strings.Repeat("00", 32), PCRs: map[string]string{}, AK: &attest.Key{Public: tpm2.Marshal(pub)},
 			Quote: &attest.Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}, Build: []byte(snpManifest()), EventLog: logOf(log),
 			Platform: &attest.Platform{Type: attest.PlatformAzureSNP, HCLReport: hcl, UserData: hex.EncodeToString(attest.UserData(nonce)),
@@ -129,6 +130,19 @@ func TestSimBareMetalForged(t *testing.T) {
 	genuine := append(boot(image), tie(15)...)
 	t.Run("the image itself", func(t *testing.T) { wantOK(t, Verify(make_(t, 15, all, genuine, genuine), exp)) })
 
+	t.Run("for a receipt", func(t *testing.T) { // the quote covers it, the paravisor's report the nonce as ever
+		plain, rec := make_(t, 15, all, genuine, genuine), unsigned(model, "request")
+		h := sha256.Sum256([]byte(rec))
+		quoted, receipt = attest.ReceiptBinding(nonce, h), hex.EncodeToString(h[:])
+		defer func() { quoted, receipt = attest.QualifyingData(nonce), "" }()
+		ev := make_(t, 15, all, genuine, genuine)
+		wantOK(t, VerifyReceipt([]byte(rec), nil, ev, exp))
+		mustFail(t, Verify(ev, exp), "this was made for a receipt too")
+		mustFail(t, VerifyReceipt([]byte(rec), nil, plain, exp), "made for a nonce alone")
+		plain.Receipt, ev.Receipt = ev.Receipt, ""
+		onlyFail(t, VerifyReceipt([]byte(rec), nil, plain, exp), "quote covers the hash of the nonce and the receipt")
+		onlyFail(t, Verify(ev, exp), "quote covers SHA-256(nonce)")
+	})
 	t.Run("PCR 4 beside the quote, not in it", func(t *testing.T) {
 		ran := append(boot(linux...), tie(15)...)
 		onlyFail(t, Verify(make_(t, 15, []int{15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")

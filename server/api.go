@@ -932,9 +932,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	info.stop = finishReason(done.Stop)
 	s.metrics.Request(http.StatusOK)
+	text := validUTF8(out)
+	p.receipt.text(text)
 	choice := map[string]any{
 		"index":         0,
-		"message":       map[string]any{"role": "assistant", "content": validUTF8(out)},
+		"message":       map[string]any{"role": "assistant", "content": text},
 		"finish_reason": finishReason(done.Stop),
 	}
 	if p.logprobs {
@@ -1063,6 +1065,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 			pending = nil
 		}
 		if text := u.push(p.cut(&trim, id, b)); text != "" {
+			p.receipt.text(text)
 			return send(content(text))
 		}
 		return nil
@@ -1116,6 +1119,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	if text := u.flush(); text != "" || len(entries) > 0 {
+		p.receipt.text(text)
 		_ = send(content(text))
 	}
 	info.stop = finishReason(done.Stop)

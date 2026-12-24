@@ -1314,8 +1314,8 @@ them with the quote:
 - `google-vtpm` with our system image and the GPU engine, on two g4-standard-48 Confidential VMs (AMD SEV, Spot), us-central1-f and us-central1-b,
   December 23, 2026, 4:58 to 5:03 pm and 6:00 to 6:02 pm Pacific, Unsloth's Qwen3-4B Q4_K_M. `tie-attest` on a Mac passed every check with PCR 4, 7, 12 and 13, engine,
   server, model and manifest pinned, also while the server was answering. On the second, in exact mode, a signed receipt passed, and its output was
-  the CPU engine's by SHA-256. What was refused is in [GPU-CC.md](GPU-CC.md#try-to-break-it). A changed word in the answer's text is not refused: the receipt covers the
-  tokens ([RECEIPTS.md](RECEIPTS.md)).
+  the CPU engine's by SHA-256. What was refused is in [GPU-CC.md](GPU-CC.md#try-to-break-it). A changed word in the answer's text was not refused: that receipt covered the
+  tokens only. Receipts made since cover [the text](RECEIPTS.md#the-text) too.
 - `google-vtpm` on a g4-standard-48 Confidential VM (AMD SEV, Spot), us-east5-a, Ubuntu 24.04 (kernel
   7.0.0-1022-gcp), driver 595.112.07, December 23, 2026, 10:12 to 10:16 am Pacific. The server ran as an ordinary user,
   with TLS, on the CPU, with a made-up model of 40 MB. Evidence takes 0.17 s, the GPU's signature included. `tie-attest`

@@ -145,7 +145,7 @@ func TestSNPReceipt(t *testing.T) {
 		wantNone(t, run(named, "table", "table", map[string]string{"draft": hexSHA("a draft")}, "draft", "a draft"))
 		onlyFail(t, run(named, "table", "table", map[string]string{"draft": hexSHA("a draft")}, "draft", "another draft"), "measured draft model")
 		e := exp // a manifest that names a table, and a server that has none
-		e.Manifest = []byte(named)
+		e.Manifest, e.AnyNonce = []byte(named), true
 		mustFail(t, Verify(ev, e), "(there is none) is the manifest's")
 	})
 	t.Run("another engine version", func(t *testing.T) {

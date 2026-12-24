@@ -153,6 +153,7 @@ func (p *Platform) HasTDQuote() bool {
 type Evidence struct {
 	Schema   string            `json:"schema"`
 	Nonce    string            `json:"nonce"`
+	Receipt  string            `json:"receipt,omitempty"` // SHA-256 of the receipt it was asked for (ReceiptBinding)
 	Arch     string            `json:"arch"`
 	PCR      int               `json:"pcr,omitempty"`
 	PCRBase  string            `json:"pcr_base"`
@@ -218,6 +219,21 @@ func CheckEventNames(events []Event) error {
 // so a nonce of any length fits the TPM's limit.
 func QualifyingData(nonce []byte) []byte {
 	s := sha256.Sum256(nonce)
+	return s[:]
+}
+
+// A nonce has 16 to 64 bytes. The upper limit is also what keeps the two
+// things apart that the hardware signs in the same place: SHA-256 of a nonce,
+// and ReceiptBinding, a SHA-256 of 79 bytes.
+const MinNonce, MaxNonce = 16, 64
+
+// ReceiptBinding is what the no-OS image has the hardware sign in place of
+// QualifyingData(nonce) when it is asked for evidence for a receipt it wrote:
+// SHA-256 of a tag, of the nonce's SHA-256 and of the receipt's. The image has
+// no TLS and no key of its own; this ties the answer to its evidence.
+func ReceiptBinding(nonce []byte, receipt [sha256.Size]byte) []byte {
+	b := append([]byte("TIE receipt v1\x00"), QualifyingData(nonce)...)
+	s := sha256.Sum256(append(b, receipt[:]...))
 	return s[:]
 }
 

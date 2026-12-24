@@ -8,6 +8,8 @@
 ;   rc_begin(rdi = rc, rsi = sha256 of the request)
 ;   rc_prompt(rdi = rc, rsi = token ids, rdx = bytes)   the engine's PROMPT frames
 ;   rc_token(rdi = rc, esi = token id)                  one generated token
+;   rc_text(rdi = rc)                   the answer's text that utf8_push has just put
+;                                       in g_utf: what the client gets, piece by piece
 ;   rc_write(rdi = rc, rsi = created)   "receipt":{...} at g_ob, of the request
 ;                                       in g_gen
 ;
@@ -21,10 +23,10 @@
 
 extern k_streq, k_strlen, ob_s, ob_u, ob_c, ob_json, fmt_g32
 extern sha256_init, sha256_update, sha256_final
-extern g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_check
+extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_check
 
 section .text
-global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write, plat_date
+global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
 
 rc_unavailable:
     lea     rax, [s_m_mode]
@@ -81,6 +83,8 @@ rc_begin:
     call    sha256_init
     lea     rdi, [rbx + RC_OUTPUT]
     call    sha256_init
+    lea     rdi, [rbx + RC_TEXT]
+    call    sha256_init
     pop     rbx
     ret
 
@@ -100,6 +104,12 @@ rc_token:
     call    sha256_update
     pop     rsi
     ret
+
+rc_text:
+    add     rdi, RC_TEXT
+    mov     rsi, [g_utf]
+    mov     rdx, [g_utf_len]
+    jmp     sha256_update
 
 ; S "text": a literal at g_ob
 %macro  S 1
@@ -259,6 +269,9 @@ rc_write:
     cmp     qword [g_gen + GR_STOP], GS_STOP
     cmovne  rdi, rax
     call    ob_s
+    S       '","text_sha256":"'
+    lea     rdi, [rbx + RC_TEXT]
+    call    .digest
     S       '"},"created":'
     mov     rdi, r12
     call    ob_u

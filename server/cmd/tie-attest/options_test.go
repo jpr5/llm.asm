@@ -96,6 +96,7 @@ func TestOptionsNeverDropped(t *testing.T) {
 		{"NVIDIA's kept, but not fetched", gpu, []string{"--save", "nvidia.json"}, 2, "--save goes with --fetch-certs"},
 		{"NVIDIA's of another GPU", gpu, []string{"--nvidia-collateral", other}, 1, "(NV_GPU_CC_DRIVER_GB202_595.112.07): not there"},
 		{"NVIDIA's not asked for", gpu, nil, 0, "NOT compared with the values NVIDIA publishes"},
+		{"a nonce too long", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json", "--nonce", strings.Repeat("ab", 65)}, nil, 2, "16 to 64 bytes"},
 		{"no nonce", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json"}, nil, 2, "16 to 64 bytes"},
 	} {
 		if code, out := runWith(t, os.Args[0], append(append([]string(nil), c.base...), c.more...)...); code != c.code || !strings.Contains(out, c.want) {
@@ -131,7 +132,8 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(rec, "--at", "2026-12-23", "--kev-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured Kev head (there is none)"},
 		{append(rec, "--save", "x"), 2, "--save needs --attest URL"},
 		{append(rec, "--insecure-tls"), 2, "--insecure-tls needs --attest URL"},
-		{append(rec, "--attest", "http://x"), 2, "give --attest or --receipt, not both"},
+		{append(rec, "--attest", "http://x"), 2, "--evidence needs --receipt FILE"},
+		{append(rec[:2:2], "--attest", "http://x", "--at", "2026-12-23"), 2, "--at needs --receipt FILE"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--model", model, "--url", "http://127.0.0.1:1"}, 2, "give --attest alone: it does not check --url"},
 		{[]string{"--model", model, "--manifest", model, "--ple", model}, 2, "--ple needs --attest URL or --receipt FILE"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--url", "http://127.0.0.1:1", "--image", "x"}, 2, "it does not check --url or --image"},

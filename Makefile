@@ -3782,8 +3782,8 @@ test-spark-steps-emu:
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
 # The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
 # x86-64 engine's, for a small Qwen3; needs nasm, numpy, x86-64 Linux, aarch64
-# binutils (TOOL=prefix) and qemu-aarch64. -emu: the whole model on the SASS
-# emulator, the CPU engine's scores (hours)
+# binutils (TOOL=prefix) and qemu-aarch64. -emu: two whole models on the SASS
+# emulator, the CPU engine's scores (half an hour)
 .PHONY: test-arm64-engine test-arm64-engine-emu
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check

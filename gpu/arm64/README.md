@@ -38,5 +38,7 @@ build against the tracing driver, with the same files and prompts.  Launch by
 launch the kernel, its descriptor and every argument must be the same, addresses
 buffer by buffer, and so must the converted weights.
 
-`make test-arm64-engine-emu`: the whole small Qwen3, every kernel on the SASS
-emulator, and the scores after the prompt are the CPU engine's bytes.  Hours.
+`make test-arm64-engine-emu`: two small Qwen3 files from start to end, every
+kernel on the SASS emulator.  All 151,936 scores after the prompt, and after each
+written token where they can be compared, are the CPU engine's bytes, and so are
+the tokens.  About half an hour.

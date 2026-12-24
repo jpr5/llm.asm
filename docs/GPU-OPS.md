@@ -2481,10 +2481,9 @@ and `make test-gpu-gated` runs the five kernels on the emulator for groups of 1
 to 8.  A chunk's gates come from `k_x_gate35` when the value heads are no power
 of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
 shape, `synth-q35-27b.gguf`, with the CPU engine.  The engine starts with a 27B
-file in fast mode on an L4, where one has run, and only if its `ssm_alpha` is
-quantized (`q35_untried` and `q35_ran` in `runtime/ops/prog.asm`).  It refuses
-such files on other cards and in exact mode, and other files with an MTP block
-everywhere, and `scripts/tie build --gpu` refuses what no card starts with.  For a
+file where one has run, fast mode on the A10G, L4 and L40S and exact mode on the
+L40S, and only if its `ssm_alpha` is quantized (`q35_untried` and `q35_ran` in
+`runtime/ops/prog.asm`).  It refuses other files with an MTP block everywhere, and `scripts/tie build --gpu` refuses what no card starts with.  For a
 test, `TIE_FAST=t` starts fast mode (tieops, tie-gpu) and `TIE_EXACT=t` exact mode
 (tieops).  F32 `ssm_alpha` and
 `ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
@@ -2510,30 +2509,41 @@ types and the 27B's shape, are on the emulator as close to the CPU engine's as t
 plain file's.
 
 <a id="qwen38-27b"></a>
-Qwen3.8-27B on an L4 (g2-standard-4, Thu Dec 24, 2026, session q38-card; NVIDIA
-595.112.07), LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes,
-fast mode.  Its logits against the CPU engine's exact ones, over the whole
-vocabulary:
+Qwen3.8-27B on the cards (Thu Dec 24, 2026; NVIDIA 595.112.07; sessions q38-card on
+an L4, g2-standard-4, and tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge),
+LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes.
 
-| after | KL divergence | correlation | largest difference | most likely token |
-|---|---|---|---|---|
-| a prompt of 1,536 tokens | 7.0e-6 | 0.99983 | 0.22 | the same |
-| a prompt of 1,520 tokens | 1.1e-3 | 0.99979 | 0.28 | the same |
-| 8 tokens written after it | 1.6e-4 | | 0.38 | the same |
-| 16 tokens written after it | 7.4e-6 | | 0.20 | the same |
+Exact mode, on the L40S: the CPU engine's bytes in the logits after prompts of 1,536
+and 1,520 tokens and after 8 and 16 tokens written, and its text for the five
+recorded requests, one of them sampled, one a conversation and one a long prompt.
 
-Five requests through the server, one of them sampled, one a conversation and
-one a long prompt, gave the text of the CPU engine's exact mode.  tok/s, against
-llama.cpp v1.2.0 with flash attention off / on (`tieops lbench`, `llama-bench`):
+Fast mode against the CPU engine's exact logits, over the whole vocabulary; the
+most likely token is the same everywhere.  KL divergence / largest difference:
 
-| | TIE | llama.cpp (fa 0 / 1) |
-|---|---|---|
-| 512-token prompt | 710 | 828 / 631 |
-| 4,096-token prompt | 651 | 796 / 829 |
-| 128 tokens written | 14.8 | 14.9 / 14.9 |
+| after | A10G | L4 | L40S |
+|---|---|---|---|
+| a prompt of 1,536 tokens | 1.2e-5 / 0.22 | 7.0e-6 / 0.22 | 6.4e-6 / 0.20 |
+| a prompt of 1,520 tokens | 1.4e-3 / 0.25 | 1.1e-3 / 0.28 | 1.6e-3 / 0.27 |
+| 8 tokens written after it | 1.5e-4 / 0.36 | 1.6e-4 / 0.38 | 8.2e-5 / 0.29 |
+| 16 tokens written after it | 1.8e-5 / 0.21 | 7.4e-6 / 0.20 | 6.9e-6 / 0.18 |
 
-Of a 512-token chunk of the long prompt, the matrix products take 75%, the
-attention 9% and the delta rule 9%.
+The five requests gave the CPU engine's text on the L4 and the L40S.  On the A10G
+the sampled one left it after 195 characters.
+
+tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention off / on
+(`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
+
+| | 512-token prompt | 4,096-token prompt | 128 tokens written |
+|---|---|---|---|
+| L40S, exact | 1,286 | 1,112 | 25.1 |
+| L40S, fast | 2,560 | 2,348 | 40.3 |
+| L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
+| A10G, fast | 1,202 | 1,110 | 28.1 |
+| L4, fast | 710 | 651 | 14.8 |
+| L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
+
+Of a 512-token chunk of the long prompt, the matrix products take 75% in fast mode,
+the attention 9% and the delta rule 9%.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run
@@ -2555,8 +2565,7 @@ the same up to there.) Speed, `lbench 512 128`, ms, exact / fast:
 | L4 | 227 / 113 | 2,702 / 1,601 |
 | L40S | 83.5 / 36.6 | 1,220 / 618 |
 
-Other Qwen3.5 sizes and other files' types have not been run in exact mode on
-a GPU.
+Of the other sizes, [Qwen3.8-27B](#qwen38-27b) has run in exact mode on a GPU.
 
 ### tie-exact/0.2 on the cards
 

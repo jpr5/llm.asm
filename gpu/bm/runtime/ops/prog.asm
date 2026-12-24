@@ -531,19 +531,26 @@ q35_untried:
     pop rbx
     ret
 
-; q35_ran(r12d = query heads a KV head, r13d = ssm_alpha's type) -> eax 1: fast mode of
-; this shape has run on this GPU: Qwen3.8-27B's (6 query heads a KV head, 3 value heads a
-; key head, with an MTP block or without) with a quantized ssm_alpha, on the L4 (58 SMs)
+; q35_ran(r12d = query heads a KV head, r13d = ssm_alpha's type) -> eax 1: this shape has
+; run on this GPU in the mode asked for: Qwen3.8-27B's (6 query heads a KV head, 3 value
+; heads a key head, with an MTP block or without) with a quantized ssm_alpha, in fast mode
+; on the A10G, L4 and L40S (80, 58 and 142 SMs), in exact mode on the L40S (it needs 35 GB)
 q35_ran:
     push rbx
-    test dword [rel ops_mode],PM_EXACT
-    jnz .no
     cmp r12d,6
     jne .no
     cmp r13d,WT_F32
     je .no
-    cmp dword [rel gpu_sm_count],58
+    mov eax,[rel gpu_sm_count]
+    cmp eax,142
+    je .gpu
+    test dword [rel ops_mode],PM_EXACT
+    jnz .no
+    cmp eax,80
+    je .gpu
+    cmp eax,58
     jne .no
+.gpu:
     lea rdi,[rel s_k_hk]
     call meta_value
     jc .no
@@ -5730,7 +5737,7 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
-                db "(a 27B file with a quantized ssm_alpha starts on an L4 in fast mode; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+                db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
 s_k_nh:         db "@attention.head_count", 0
 s_k_nkv:        db "@attention.head_count_kv", 0

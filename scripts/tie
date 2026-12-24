@@ -1118,16 +1118,16 @@ def gpu_check(report, disk=True, fams=()):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
-    l4 = False                                  # a kind that has run on the L4 alone
+    b27 = False                                 # the 27B's shape: not on every card, nor in both modes on each
     if arch in ("qwen35", "qwen35moe"):         # (runtime/ops/prog.asm q35_untried, q35_ran)
         nh, nkv = report.get("heads") or 0, report.get("kv_heads") or 0
         why = ("it has an MTP block" if report.get("next_layers") else
                "it has %d query heads to %d KV heads" % (nh, nkv) if nkv and nh // nkv & (nh // nkv - 1) else "")
-        l4 = bool(why) and arch == "qwen35" and nh == 6 * nkv
-        if l4 and report["tensor_type"].get("blk.0.ssm_alpha.weight") == "F32":
-            l4, why = False, "a 27B file with F32 ssm_alpha"
-        if l4:
-            engine += "; this file starts on an NVIDIA L4 only, in fast mode"
+        b27 = bool(why) and arch == "qwen35" and nh == 6 * nkv
+        if b27 and report["tensor_type"].get("blk.0.ssm_alpha.weight") == "F32":
+            b27, why = False, "a 27B file with F32 ssm_alpha"
+        if b27:
+            engine += "; this file starts in fast mode on an NVIDIA A10G, L4 or L40S, in exact mode on an L40S only"
         elif why:
             raise Refused("a Qwen3.5 file of this kind (%s) has not run on a GPU yet, so the engine does not start with it "
                           "(but with TIE_FAST=t, for a test): the CPU images run it" % why)
@@ -1139,7 +1139,7 @@ def gpu_check(report, disk=True, fams=()):
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
                       % (arch, ", ".join(bad), ", ".join(sorted(types))))
-    if l4 or arch not in ("qwen35", "qwen35moe"):       # those have the other engine
+    if b27 or arch not in ("qwen35", "qwen35moe"):       # those have the other engine
         why = gpu_tensors(report, prog)
         if why:
             raise Refused(why + ": the CPU images run it")

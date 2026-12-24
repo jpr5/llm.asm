@@ -256,14 +256,14 @@ mounted.
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
   widths do not start, and `scripts/tie build --gpu` refuses them.
 - Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.
-- Qwen3.8-27B runs in fast mode on the L4, whose 24 GB hold LM Studio's
-  Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).  Files of the
-  same shape start there too: Qwen3.5-27B and Qwen3.6-27B, which weren't tried.
-  Other cards, exact mode, files whose `ssm_alpha` is F32 and other files with an
-  MTP block, such as Ornith 1.5's, have not run, so the engine does not start.
-  For a test on a card, `TIE_FAST=t` starts it in fast mode.  Exact mode makes
-  its own rows of the weights beside the file's, 35 GB together.
-  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
+- Qwen3.8-27B runs in fast mode on the A10G, L4 and L40S, and in exact mode on the
+  L40S: LM Studio's Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).
+  Exact mode makes its own rows of the weights beside the file's, 35 GB together,
+  more than the A10G and L4 have.  Files of the same shape start on the same cards:
+  Qwen3.5-27B and Qwen3.6-27B, which weren't tried.  Files whose `ssm_alpha` is F32,
+  and other files with an MTP block, such as Ornith 1.5's, have not run, so the
+  engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
+  With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
   Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
 - Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, with
   heads of 256 and 512.  No card has run them yet, so they are switched off: the

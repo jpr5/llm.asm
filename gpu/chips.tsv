@@ -28,6 +28,7 @@ ran	sm86-exact-0.2	qwen3	AD104	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact
 ran	sm86-exact-0.2	qwen35	AD104	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"	-
 ran	sm86-exact-0.2	qwen3	AD102	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"	-
 ran	sm86-exact-0.2	qwen35	AD102	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"	-
+ran	sm86-exact-0.2	qwen35	AD102	1c777afa	595.112.07	2026-12-24	docs/GPU-OPS.md, Qwen3.8-27B: logits of two prompts and 16 decode steps, five recorded answers	-
 ran	sm120-exact-0.2	qwen3	GB202	51c13662	610.43.02	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"	-
 ran	sm120-exact-0.2	qwen35	GB202	51c13662	610.43.02	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"	-
 ran	sm120-exact-0.1	qwen3	GB203	-	610.43.02	2026-12-22	docs/GPU-OPS.md, "The SM120 build (Blackwell)"	-

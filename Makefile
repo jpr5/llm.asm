@@ -355,7 +355,7 @@ $(TEST_JGRAM): $(BUILD)/test_jgram.o $(BUILD)/jgram.o
 test-jgram-x86: $(TEST_JGRAM)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
 
-test-jgram: $(TEST_JGRAM) $(A64_JGRAM_TEST)
+test-jgram: $(TEST_JGRAM) $(BUILD)/a64/jgram_test
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 
 # The schema compiler fuzzed against the reference, with time and memory
@@ -1307,7 +1307,7 @@ TP_SPIN        ?= normal
 TP_ARGS        ?=
 TP_STRESS_OBJS := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_XDIR)/matmul.o \
                   $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/pretok.o \
-                  $(A64_BUILD)/arch.o
+                  $(A64_BUILD)/tokenizer.o $(A64_BUILD)/arch.o
 TP_STRESS_BIN  := $(if $(filter tiny,$(TP_SPIN)),$(A64_TINY),$(A64_BUILD))/tp_stress
 TP_RUN_ARGS     = -t $(TP_THREADS) -s $(TP_SECONDS) -i $(TP_ITERS) -m $(TP_MIX) -z $(TP_SIZE) \
                   -p $(TP_PAUSE_US) -P $(TP_PAUSE_EVERY) -r $(TP_REINIT) -S $(TP_SEED) $(TP_ARGS)
@@ -1340,7 +1340,7 @@ $(A64_BUILD)/cpus_probe-fixed: $(A64_BUILD)/cpus_probe.o $(A64_BUILD)/threads_fi
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
 
 .PHONY: test-cpus-a64
-test-cpus-a64: $(A64_BUILD)/cpus_probe $(A64_BUILD)/cpus_probe-fixed $(A64_TARGET) $(WORKER_DEP)
+test-cpus-a64: $(A64_BUILD)/cpus_probe $(A64_BUILD)/cpus_probe-fixed $(A64_TARGET) $(BUILD)/synth/models.json
 	$(PYTHON) $(A64_DIR)/tests/cpus_test.py --probe $(A64_BUILD)/cpus_probe \
 		--probe-fixed $(A64_BUILD)/cpus_probe-fixed --bin $(A64_TARGET) \
 		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --run "$(A64_RUN)"

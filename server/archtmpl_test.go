@@ -39,6 +39,7 @@ var testArch = map[uint32]struct {
 	tplGemma4N: {262144, 106, 1, []uint32{2, 105, 106}},
 	tplGptOss:  {201088, 200002, 200012, []uint32{200006, 200008, 200007, 200005}},
 	tplMuse:    {202048, 200008, 200001, []uint32{200000, 200022, 200023, 200008, 200007}},
+	tplInkling: {200058, 200006, 200006, []uint32{200002, 200004, 200010, 200000, 200006, 200008}},
 	// Nemotron 3 Nano 4B: <s>, <|im_start|>, <|im_end|>, <think>, </think>
 	tplChatMLBos: {131072, 11, 0, []uint32{1, 10, 11, 12, 13}},
 	tplChatMLTh:  {131072, 11, 0, []uint32{10, 11, 12, 13}}, // Nemotron 3.5
@@ -187,6 +188,10 @@ func TestArchTemplates(t *testing.T) {
 			`[128000 128006]"system"[128007]"\n\n""Be brief."[128009 128006]"user"[128007]"\n\n""Hi"` +
 				`[128009 128006]"assistant"[128007]"\n\n""<think>\nx\n</think>\n\nHello."[128009 128006]"user"[128007]"\n\n"` +
 				`"What is the capital of France?"[128009 128006]"assistant"[128007]"\n\n"`},
+		{tplInkling,
+			`[200002 200004]"Thinking effort level: 0.9"[200010 200000 200004]"What is the capital of France?"[200010]`,
+			`[200002 200004]" Be brief. "[200010 200002 200004]"Thinking effort level: 0.9"[200010 200000 200004]" Hi "` +
+				`[200010 200001 200004]"Hello. "[200010 200006 200000 200004]"What is the capital of France?"[200010]`},
 		{tplR1,
 			`[151646 151644]"What is the capital of France?"[151645]`,
 			`[151646]" Be brief. "[151644]" Hi "[151645]"\n\nHello. "[151643 151644]"What is the capital of France?"[151645]`},
@@ -254,6 +259,9 @@ func TestArchTemplates(t *testing.T) {
 		want := c.one
 		if c.kind == tplMistral { // the same text, the user's text open
 			want = `[1 3]"  What is the capital of France?"" "[4]`
+		}
+		if c.kind == tplInkling { // and the answer's message
+			want = strings.TrimSuffix(want, "]") + ` 200001 200004]`
 		}
 		if got := dumpSegs(append(prefix, reply...)); got != want {
 			t.Errorf("kind %d, open prompt:\n got %s\nwant %s", c.kind, got, want)
@@ -360,6 +368,8 @@ func TestThinkSwitch(t *testing.T) {
 		{tplLlama31, `,"reasoning_effort":"medium"`, false, "reasoning_effort"}, {tplLlama31, none, false, ""},
 		{tplChatMLBos, none, false, ""}, {tplChatMLTh, off + none, false, ""}, {tplChatMLTh, kwOn + none, false, "reasoning_effort"},
 		{0, none, false, ""}, {tplR1Think, none, false, "reasoning_effort"}, {tplQwen4, none, false, ""},
+		{tplInkling, "", false, ""}, {tplInkling, on, true, ""}, {tplInkling, none, false, ""}, {tplInkling, on + low, true, ""}, {tplInkling, js, false, ""},
+		{tplInkling, `,"reasoning_effort":"max"`, false, ""}, {tplInkling, `,"reasoning_effort":"off"`, false, "reasoning_effort"},
 	} {
 		var info ReadyInfo
 		if c.kind == qwen38 {
@@ -454,9 +464,10 @@ func fakeArchWorker(mode string) {
 			id uint32
 			b  string
 		}
-		for _, tk := range map[int][]lead{ // the reply in its final channel (harmony), to the user (Muse Glimmer)
-			tplGptOss: {{200005, "<|channel|>"}, {43, "final"}, {200008, "<|message|>"}},
-			tplMuse:   {{43, " to"}, {44, "=user"}, {200023, "<|message|>"}}}[kind] {
+		for _, tk := range map[int][]lead{ // the reply in its final channel (harmony), to the user (Muse Glimmer), of text (Inkling 2)
+			tplGptOss:  {{200005, "<|channel|>"}, {43, "final"}, {200008, "<|message|>"}},
+			tplMuse:    {{43, " to"}, {44, "=user"}, {200023, "<|message|>"}},
+			tplInkling: {{200001, "<|message_model|>"}, {200004, "<|content_text|>"}}}[kind] {
 			send(slot, frameToken, append(le.AppendUint32(le.AppendUint32(nil, tk.id), uint32(len(tk.b))), tk.b...))
 		}
 		tok := le.AppendUint32(le.AppendUint32(nil, 42), uint32(len(text)))
@@ -769,6 +780,49 @@ func TestMusePrompt(t *testing.T) {
 	}
 	if got := dumpSegs(reply); got != `[200008 200022]"assistant"" to=user"[200023]` {
 		t.Errorf("open prompt, reply: %s", got)
+	}
+}
+
+// Inkling 2's reply: the messages of text; with thinking on, the thoughts too, framed as a Qwen3
+// reply's; a tool call's content never.
+func TestInklingFilter(t *testing.T) {
+	const model, text, end, thinking, tool = 200001, 200004, 200010, 200008, 200015
+	type tok struct {
+		id uint32
+		b  string
+	}
+	reply := []tok{{model, "<|message_model|>"}, {thinking, "<|content_thinking|>"}, {1, "Let me"}, {2, " think."}, {end, "<|end_message|>"},
+		{model, "<|message_model|>"}, {3, "find"}, {tool, "<|content_invoke_tool_json|>"}, {4, "{}"}, {end, "<|end_message|>"},
+		{model, "<|message_model|>"}, {text, "<|content_text|>"}, {5, "Paris"}, {6, "."}, {end, "<|end_message|>"}}
+	for think, want := range map[bool]string{false: "Paris.", true: "<think>\nLet me think.\n</think>\n\nParis."} {
+		f, out := archInfo(tplInkling).Arch.NewFilter(think), []byte(nil)
+		for _, tk := range reply {
+			out = append(out, f.cut(tk.id, []byte(tk.b))...)
+		}
+		if string(out) != want {
+			t.Errorf("think %v: %q, want %q", think, out, want)
+		}
+	}
+}
+
+// response_format: the prompt opens the answer's message where a reply is messages, and all of the
+// reply is the answer.
+func TestAnswerOpen(t *testing.T) {
+	for kind, want := range map[uint32]string{
+		tplGptOss:  `"assistant"[200005]"final"[200008]`,
+		tplMuse:    `"assistant"" to=user"[200023]`,
+		tplInkling: `[200010 200001 200004]`,
+		tplLlama31: `"assistant"[128007]"\n\n"`,
+	} {
+		a := *archInfo(kind).Arch
+		a.Answer = true
+		if got := dumpSegs(a.Prompt([]Message{{"user", "x"}})); !strings.HasSuffix(got, want) {
+			t.Errorf("kind %d: %s, want %s at its end", kind, got, want)
+		}
+		trim, p := spaceTrim{on: a.TrimsReplySpace()}, parsedChat{filter: a.NewFilter(false)}
+		if got := string(p.cut(&trim, 60, []byte("{}"))); got != "{}" {
+			t.Errorf("kind %d: the answer %q", kind, got)
+		}
 	}
 }
 

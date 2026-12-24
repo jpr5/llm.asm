@@ -8650,6 +8650,14 @@ gg_tpl_compile:
         str     x0, [x9, #CTX_EOS_2]
         ADDR    x9, g_gg
         ldr     x10, [x9, #GG_TPLK]
+        cmp     x10, #TPL_INK                   // Inkling 2: a front end takes <|message_model|> for the
+        b.ne    9f                              // id after <|message_user|> (READY has room for six ids)
+        ldr     x11, [x20, #(1 * TPL_ITEMS * 16 + 8)]
+        add     x11, x11, #1
+        ldr     x12, [x20, #(4 * TPL_ITEMS * 16 + 24)]
+        cmp     x11, x12
+        b.ne    7f
+9:
         ADDR    x9, g_tok_tpl
         str     x10, [x9]
         ldp     x23, x25, [sp, #48]

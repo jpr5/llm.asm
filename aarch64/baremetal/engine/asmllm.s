@@ -399,8 +399,9 @@ engine_info:
         mov     x30, x13
         mov     w9, w0
         LDG     x0, g_kind
-        cmp     x0, #13                         // gpt-oss, Muse Glimmer: levels of effort, and they
-        ccmp    x0, #21, #4, ne                 // always reason
+        cmp     x0, #13                         // gpt-oss, Muse Glimmer, Inkling 2: levels of effort, and
+        ccmp    x0, #21, #4, ne                 // they always reason
+        ccmp    x0, #22, #4, ne
         b.ne    1f
         orr     w9, w9, #24
 1:      cmp     x0, #20                         // Qwen3.8: levels of effort
@@ -499,7 +500,12 @@ build_generate:
         add     x11, x11, x22, lsl #4           // CF_SIZE
         stp     w9, w10, [x11]                  // CF_KIND, CF_THINK
         str     xzr, [x11, #CF_STATE]
-        LDG     x11, g_crf
+        ldr     w9, [x19, #GR_GKIND]            // structured output, where a reply is messages: the
+        cbz     w9, 1f                          // answer's is open
+        orr     x10, x10, #CRF_ANSWER
+        mov     w9, #0x102                      // (and CF_CHAN)
+        strh    w9, [x11, #CF_STATE]
+1:      LDG     x11, g_crf
         orr     x10, x10, x11
         ADRL    x11, g_date
         stp     x10, x11, [x0, #CR_FLAGS]       // and CR_DATE

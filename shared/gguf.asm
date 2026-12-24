@@ -10682,6 +10682,14 @@ gg_tpl_compile:
     test    rax, rax
     js      .special
     mov     [rel gg_hdr + GH_EOS_2], eax
+    cmp     qword [rel gg_tplk], TPL_INK ; Inkling 2: a front end takes <|message_model|> for the
+    jne     .ids_ok                     ; id after <|message_user|> (READY has room for six ids)
+    lea     rcx, [rel g_tpl_seq]
+    mov     rax, [rcx + 1 * TPL_ITEMS * 16 + 8]
+    inc     rax
+    cmp     rax, [rcx + 4 * TPL_ITEMS * 16 + 24]
+    jne     .special
+.ids_ok:
     pop     r15
     pop     r14
     pop     r13

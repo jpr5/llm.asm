@@ -24,7 +24,7 @@ func TestNotComparedIsSaid(t *testing.T) {
 		return strings.Join(w, "\n")
 	}
 	w := warnings(Expect{})
-	for _, want := range []string{"the build manifest is the server's own", "NOT compared with anything: it is the program that answers", "SEV-SNP firmware level NOT judged", "not pinned (the cloud's guest firmware"} {
+	for _, want := range []string{"the build manifest is the server's own", "NOT compared with anything: it is the program that answers", "AMD's certificates not checked for revocation", "not pinned (the cloud's guest firmware"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("no warning %q in\n%s", want, w)
 		}
@@ -33,7 +33,6 @@ func TestNotComparedIsSaid(t *testing.T) {
 	e := bmExpect(t, bmNonce)
 	e.ConfigSHA256 = ""
 	r := Verify(bm, e)
-	hasCheck(t, r, "warn", "PCR 2 not pinned")
 	hasCheck(t, r, "warn", "LLM.CFG NOT compared")
 	if w := warnings(Expect{Manifest: ev.Build, ServerSHA256: ev.Events[1].SHA256, SNPMeasurements: []string{awsMeasurement}}); strings.Contains(w, "ompared") || strings.Contains(w, "manifest") {
 		t.Errorf("everything was given, and still:\n%s", w)

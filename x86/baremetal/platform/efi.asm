@@ -62,9 +62,12 @@ extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
 global efi_puthex, efi_putu
 extern cvm_probe_efi
 %endif
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 global efi_puthex, efi_putu
-extern attest_efi_cfg, attest_efi_files, tdx_detect
+extern attest_efi_cfg, attest_efi_files
+%endif
+%ifdef BM_CVM
+extern tdx_detect, cvm_detect
 %ifdef BM_TDXSIM
 extern tdx_sim_efi, tdx_sim_acpi
 %endif
@@ -109,7 +112,8 @@ efi_entry:
     mov     rbx, [rel g_efi_systab]
     mov     r12, [rbx + ST_BOOT]
 %ifdef BM_CVM
-    call    tdx_detect                  ; before anything that differs in a TDX guest
+    call    cvm_detect                  ; before anything that differs in a
+    call    tdx_detect                  ; confidential VM
 %endif
 
     lea     rdi, [rel s_banner]
@@ -163,7 +167,7 @@ efi_entry:
 .cfg_read:
     mov     rcx, r13
     call    [r13 + F_CLOSE]
-%ifdef BM_CVM
+%ifdef BM_ATTEST
     lea     rdi, [rel g_cfg_buf]        ; measured as read (cfg_parse changes it)
     mov     rsi, r14
     call    attest_efi_cfg
@@ -256,8 +260,21 @@ efi_entry:
     test    rax, rax
     js      .vf_fail
 .load:
+%ifdef BM_CVM
+    test    r15, r15                    ; whole into memory first: what is measured
+    jnz     .load_whole                 ; (attest.asm) is then what the engine gets,
+.load_copy:                             ; whatever the disk says next
+%endif
     mov     rdi, r13
     call    engine_load
+%ifdef BM_CVM
+    mov     [rel g_payload_spent], rax  ; LOAD_DONE is 0
+    test    r15, r15
+    jz      .load_said
+    test    rax, rax
+    jg      .load_ok                    ; LOAD_WHOLE: it is there already
+.load_said:
+%endif
     test    rax, rax
     jz      .load_ok
     jns     .load_whole
@@ -304,6 +321,11 @@ efi_entry:
     mov     rax, [rel g_tmp]
     mov     [rel g_payload], rax
     mov     [rel g_payload_len], r14
+%ifdef BM_CVM
+    lea     rax, [rel efi_copy_read]
+    mov     [r13 + ENV_READ], rax
+    jmp     .load_copy
+%endif
 .load_ok:
     lea     rdi, [rel s_nl]
     call    efi_puts
@@ -401,8 +423,21 @@ efi_entry:
 %ifdef BM_CVMPROBE
     call    cvm_probe_efi
 %endif
-%ifdef BM_CVM
+%ifdef BM_ATTEST
     call    attest_efi_files            ; the manifest, the model, the event log
+%endif
+%ifdef BM_CVM
+    cmp     qword [rel g_payload], 0    ; a file the engine made its own image of
+    je      .kept                       ; (GGUF): measured, and not needed again
+    cmp     qword [rel g_payload_spent], 0
+    jne     .kept
+    mov     rdi, [rel g_payload]
+    mov     rsi, [rel g_payload_len]
+    call    efi_pages_free
+    xor     eax, eax
+    mov     [rel g_payload], rax
+    mov     [rel g_payload_len], rax
+.kept:
 %endif
 
     lea     rdi, [rel s_exit_bs]
@@ -599,6 +634,28 @@ efi_file_read:
     pop     rbx
     pop     rbp
     ret
+
+%ifdef BM_CVM
+; efi_copy_read(rdi = offset, rsi = length, rdx = destination) -> 0, or -1: the
+; same from the copy in memory (g_payload)
+efi_copy_read:
+    mov     rax, [rel g_payload_len]
+    cmp     rdi, rax
+    ja      .no
+    sub     rax, rdi
+    cmp     rsi, rax
+    ja      .no
+    mov     rcx, rsi
+    mov     rsi, [rel g_payload]
+    add     rsi, rdi
+    mov     rdi, rdx
+    rep     movsb
+    xor     eax, eax
+    ret
+.no:
+    mov     rax, -1
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; For the model check (verify.asm): memory given back before ExitBootServices,
@@ -1175,6 +1232,9 @@ g_efi_root:     resq 1
 g_efi_model:    resq 1                  ; payload file, while it is open
 g_payload:      resq 1
 g_payload_len:  resq 1
+%ifdef BM_CVM
+g_payload_spent: resq 1                 ; 0: the engine has its own image of it
+%endif
 g_load:         resb LOAD_SIZE          ; the load step's figures (bm.inc)
 g_epoch_base:   resq 1
 g_epoch_tsc:    resq 1

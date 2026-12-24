@@ -50,7 +50,7 @@ func TestSimBareMetalForged(t *testing.T) {
 	image := digest("the genuine BOOTX64.EFI")
 	nonce := []byte(strings.Repeat("n", 32))
 	exp := Expect{Nonce: nonce, roots: roots, Manifest: []byte(snpManifest()), SNPMeasurements: []string{snpMeasurement},
-		ImageDigests: []string{hex.EncodeToString(image)}, ConfigSHA256: hexSHA(config), Now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}
+		ImageDigests: []string{hex.EncodeToString(image)}, ConfigSHA256: hexSHA(config), PCRs: map[int]string{2: strings.Repeat("00", 32)}, Now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}
 
 	// what the firmware records when it boots an image, and what the image does
 	event := func(pcr, kind uint32, sum, data []byte) LogEvent {
@@ -69,6 +69,7 @@ func TestSimBareMetalForged(t *testing.T) {
 	}
 	linux := [][]byte{digest("shim"), digest("grub"), digest("linux")}
 
+	quoted, receipt := attest.QualifyingData(nonce), ""
 	// make extends done into a new vTPM, quotes pcrs, and serves log beside it.
 	make_ := func(t *testing.T, pcr int, pcrs []int, done, log []LogEvent) *attest.Evidence {
 		p := newParavisor(t, attest.HCLReportTypeSNP)
@@ -99,9 +100,9 @@ func TestSimBareMetalForged(t *testing.T) {
 		}
 		selection := tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(sel...)}}}
 		q, err := tpm2.Quote{SignHandle: tpm2.AuthHandle{Handle: attest.AzureAKHandle, Name: ak.Name, Auth: tpm2.PasswordAuth(nil)},
-			QualifyingData: tpm2.TPM2BData{Buffer: attest.QualifyingData(nonce)}, InScheme: tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull}, PCRSelect: selection}.Execute(p.TPMCloser)
+			QualifyingData: tpm2.TPM2BData{Buffer: quoted}, InScheme: tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull}, PCRSelect: selection}.Execute(p.TPMCloser)
 		do(t, 0, err)
-		ev := &attest.Evidence{Schema: attest.Schema, Kind: attest.KindBareMetal, Nonce: hex.EncodeToString(nonce), Arch: "amd64", PCR: pcr,
+		ev := &attest.Evidence{Schema: attest.Schema, Kind: attest.KindBareMetal, Nonce: hex.EncodeToString(nonce), Receipt: receipt, Arch: "amd64", PCR: pcr,
 			PCRBase: strings.Repeat("00", 32), PCRs: map[string]string{}, AK: &attest.Key{Public: tpm2.Marshal(pub)},
 			Quote: &attest.Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}, Build: []byte(snpManifest()), EventLog: logOf(log),
 			Platform: &attest.Platform{Type: attest.PlatformAzureSNP, HCLReport: hcl, UserData: hex.EncodeToString(attest.UserData(nonce)),
@@ -129,9 +130,25 @@ func TestSimBareMetalForged(t *testing.T) {
 	genuine := append(boot(image), tie(15)...)
 	t.Run("the image itself", func(t *testing.T) { wantOK(t, Verify(make_(t, 15, all, genuine, genuine), exp)) })
 
+	// the quote covers the receipt, the paravisor's report the nonce as ever
+	var plain, bound *attest.Evidence // one simulator at a time
+	rec := unsigned(model, "request")
+	h := sha256.Sum256([]byte(rec))
+	t.Run("for a nonce", func(t *testing.T) { plain = make_(t, 15, all, genuine, genuine) })
+	quoted, receipt = attest.ReceiptBinding(nonce, h), hex.EncodeToString(h[:])
+	t.Run("for a receipt", func(t *testing.T) {
+		bound = make_(t, 15, all, genuine, genuine)
+		wantOK(t, VerifyReceipt([]byte(rec), nil, bound, exp))
+		mustFail(t, Verify(bound, exp), "this was made for a receipt too")
+		mustFail(t, VerifyReceipt([]byte(rec), nil, plain, exp), "made for a nonce alone")
+		plain.Receipt, bound.Receipt = bound.Receipt, ""
+		onlyFail(t, VerifyReceipt([]byte(rec), nil, plain, exp), "quote covers the hash of the nonce and the receipt")
+		onlyFail(t, Verify(bound, exp), "quote covers SHA-256(nonce)")
+	})
+	quoted, receipt = attest.QualifyingData(nonce), ""
 	t.Run("PCR 4 beside the quote, not in it", func(t *testing.T) {
 		ran := append(boot(linux...), tie(15)...)
-		onlyFail(t, Verify(make_(t, 15, []int{15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")
+		onlyFail(t, Verify(make_(t, 15, []int{2, 15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")
 	})
 	t.Run("what really booted under another event type", func(t *testing.T) {
 		ran := append(append(boot(linux...), event(4, evEFIBootSvcsApp, image, nil)), tie(15)...)

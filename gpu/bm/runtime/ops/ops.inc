@@ -367,6 +367,7 @@
 %define TR_PROWS        92              ; u32 partial: the rows it applies to
 %define TR_ONLY2        96              ; u32 1: exact mode reads its Q8_0 rows alone
                                         ; (mark_groups), as if it were a Q8_0 tensor
+%define TR_USED         100             ; u32 1: a tensor the program reads
 %define TR_SIZE         104
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)

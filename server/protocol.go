@@ -490,7 +490,8 @@ func parseReady(p []byte) (ReadyInfo, error) {
 		Threads: u(7), Pool: u(8), Slots: slots, Features: features}
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
-			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) == 1, NoThink: u(18) == 2}
+			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0 && u(18) != 2, NoThink: u(18) == 2,
+			KeepThink: u(18) == 3 || u(18) == 4, SysEffort: u(18) == 4}
 	}
 	if len(p) == 64 {
 		ri.Arch = &ArchTemplate{Kind: u(9)}

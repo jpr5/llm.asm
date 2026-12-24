@@ -61,11 +61,14 @@ type GPUMeasurement struct {
 	Value string `json:"value"` // hex
 }
 
+const gpuNotShown = "not shown by the GPU report: that confidential mode is on, which machine the GPU is in, or that it computed any answer"
+
 type gpuReport struct {
 	nonce        []byte
 	signed, sig  []byte
 	measurements []GPUMeasurement
 	opaque       map[uint16][]byte
+	kinds        map[uint16]uint16 // the value types, where the report gives them
 }
 
 var errShort = errors.New("cut short")
@@ -81,7 +84,7 @@ func parseGPUReport(b []byte) (*gpuReport, error) {
 	if rsp[0] != spdmVersion || rsp[1] != spdmMeasurements {
 		return nil, fmt.Errorf("the response starts with %x, not SPDM 1.1 MEASUREMENTS", rsp[:2])
 	}
-	g := &gpuReport{nonce: req[4:36], opaque: map[uint16][]byte{}}
+	g := &gpuReport{nonce: req[4:36], opaque: map[uint16][]byte{}, kinds: map[uint16]uint16{}}
 	blocks := int(rsp[4])
 	recLen := int(rsp[5]) | int(rsp[6])<<8 | int(rsp[7])<<16
 	rest := rsp[8:]
@@ -144,6 +147,9 @@ func parseGPUReport(b []byte) (*gpuReport, error) {
 			return nil, fmt.Errorf("opaque field %d is there twice", t)
 		}
 		g.opaque[t] = opaque[head : head+n]
+		if head == 6 {
+			g.kinds[t] = binary.LittleEndian.Uint16(opaque[2:])
+		}
 		opaque = opaque[head+n:]
 	}
 	return g, nil
@@ -201,8 +207,8 @@ func certNamesFirmware(c *x509.Certificate, digest []byte) bool {
 }
 
 // gpuSigner checks the chain and returns the certificate that signs reports and
-// the chip's name.
-func gpuSigner(chain string, roots *x509.CertPool, now time.Time) (*x509.Certificate, string, error) {
+// the chip's name. path is from that certificate up to the root.
+func gpuSigner(chain string, roots *x509.CertPool, now time.Time) (path []*x509.Certificate, chip string, err error) {
 	certs := pemBlocks(chain)
 	if len(certs) < 2 {
 		return nil, "", errors.New("no certificate chain")
@@ -231,7 +237,7 @@ func gpuSigner(chain string, roots *x509.CertPool, now time.Time) (*x509.Certifi
 	if m == nil {
 		return nil, "", fmt.Errorf("%q is an NVIDIA device but not a GPU", paths[0][1].Subject.CommonName)
 	}
-	return leaf, m[1], nil
+	return paths[0], m[1], nil
 }
 
 func checkGPUSignature(leaf *x509.Certificate, g *gpuReport) error {
@@ -246,29 +252,86 @@ func checkGPUSignature(leaf *x509.Certificate, g *gpuReport) error {
 	return nil
 }
 
+// GPUField is one of NVIDIA's own fields in a report.
+type GPUField struct {
+	Kind  uint16 // the value's type; 0 where the report gives none
+	Value []byte
+}
+
+// GPUFacts is what a report says, for a comparison with NVIDIA's published
+// values (GPUReference).
+type GPUFacts struct {
+	Chip         string              // from the certificate: "GH100", "GB20X"
+	VBIOS        string              // 98.02.C4.00.02
+	Chain        []*x509.Certificate // from the one that signs reports up to NVIDIA's root
+	Measurements []GPUMeasurement
+	Fields       map[uint16]GPUField
+	Now          time.Time
+}
+
+// GPUReference compares a report, whose signature, chain and nonce are checked,
+// with what NVIDIA publishes, and gives its lines of the verdict. It is a
+// package of its own (nvrim), so that what it needs is in tie alone.
+type GPUReference interface {
+	CheckGPU(GPUFacts) []Check
+}
+
+func gpuFacts(g *gpuReport, path []*x509.Certificate, chip string, now time.Time) GPUFacts {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	f := GPUFacts{Chip: chip, VBIOS: g.vbios(), Chain: path, Measurements: g.measurements, Fields: map[uint16]GPUField{}, Now: now}
+	for t, v := range g.opaque {
+		f.Fields[t] = GPUField{g.kinds[t], v}
+	}
+	return f
+}
+
+// ReadGPU reads a report without checking its signature or nonce: enough to
+// know what to ask NVIDIA for.
+func ReadGPU(rep *attest.GPUReport, now time.Time) (GPUFacts, error) {
+	g, err := parseGPUReport(rep.Report)
+	if err != nil {
+		return GPUFacts{}, err
+	}
+	path, chip, err := gpuSigner(rep.Chain, nil, now)
+	if err != nil {
+		return GPUFacts{}, err
+	}
+	return gpuFacts(g, path, chip, now), nil
+}
+
 // checkGPU adds the lines for a GPU report that must carry nonce.
 func checkGPU(r *Result, rep *attest.GPUReport, nonce []byte, nonceIs string, exp Expect) *gpuReport {
 	g, err := parseGPUReport(rep.Report)
 	if !r.add(err == nil, "GPU report parses%s", errSuffix(err)) {
 		return nil
 	}
-	leaf, chip, err := gpuSigner(rep.Chain, exp.nvidiaRoots, exp.Now)
+	path, chip, err := gpuSigner(rep.Chain, exp.nvidiaRoots, exp.Now)
 	if !r.add(err == nil, "GPU report: the key that signs it is certified by NVIDIA for a GPU%s", errSuffix(err)) {
 		return g
 	}
+	leaf := path[0]
 	err = checkGPUSignature(leaf, g)
-	r.add(err == nil, "GPU report signed by that key%s", errSuffix(err))
-	r.add(bytes.Equal(g.nonce, nonce), "GPU report made for %s", nonceIs)
-	r.add(certNamesFirmware(leaf, g.opaque[gpuFWID]), "GPU report comes from the firmware the key was made for")
+	good := r.add(err == nil, "GPU report signed by that key%s", errSuffix(err))
+	good = r.add(bytes.Equal(g.nonce, nonce), "GPU report made for %s", nonceIs) && good
+	good = r.add(certNamesFirmware(leaf, g.opaque[gpuFWID]), "GPU report comes from the firmware the key was made for") && good
 	r.note("info", "GPU: NVIDIA %s, driver %s, VBIOS %s (as the report says)", chip, g.text(gpuDriverVersion), g.vbios())
+	if exp.GPUReference != nil {
+		if good { // else what follows would be about somebody's bytes
+			r.Checks = append(r.Checks, exp.GPUReference.CheckGPU(gpuFacts(g, path, chip, exp.Now))...)
+		}
+		r.note("warn", gpuNotShown)
+		return g
+	}
 	h := sha512.New384()
 	for _, m := range g.measurements {
 		fmt.Fprintf(h, "%d %s\n", m.Index, m.Value)
 	}
-	r.note("warn", "GPU measurements NOT compared with the values NVIDIA publishes: tampered or outdated GPU firmware would pass here (%d values, digest %s)",
+	r.note("warn", "GPU measurements NOT compared with the values NVIDIA publishes: tampered or outdated GPU firmware would pass here (%d values, digest %s; --fetch-certs)",
 		len(g.measurements), short(hex.EncodeToString(h.Sum(nil))))
-	r.note("warn", "GPU certificates not checked for revocation")
-	r.note("warn", "not shown by the GPU report: that confidential mode is on, which machine the GPU is in, or that it computed any answer")
+	r.note("warn", "GPU certificates not checked for revocation (--fetch-certs)")
+	r.note("warn", gpuNotShown)
 	return g
 }
 

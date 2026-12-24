@@ -5,7 +5,8 @@
 ;   messages (role system | developer | user | assistant; content a string or
 ;   an array of {"type":"text","text":...}), max_tokens,
 ;   max_completion_tokens, temperature, top_p, seed, stream,
-;   stream_options.include_usage, think, chat_template_kwargs.enable_thinking,
+;   stream_options.include_usage, think, chat_template_kwargs.enable_thinking (else as the
+;   model's template has it), reasoning_effort (none: thinking off; else refused),
 ;   model, receipt; n must be 1; stop, tools and logprobs are refused.
 ;
 ; The request is parsed in place (strings are unescaped where they lie in the
@@ -39,7 +40,7 @@ section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
 global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
 global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
-extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write
+extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write
 extern sha256_init, sha256_update, sha256_final
 extern api_vec, vec_done, vec_finalize, vec_path
 
@@ -116,6 +117,7 @@ api_chat:
     xor     esi, esi
     mov     edx, C_SIZE
     call    k_memset
+    mov     qword [rel c_think], -1
     mov     qword [rel c_think_kw], -1
     lea     rdi, [rel c_sha]            ; the body as received: the parser
     call    sha256_init                 ; unescapes strings where they lie
@@ -159,6 +161,7 @@ api_chat:
     KEY     "stream", .k_stream
     KEY     "stream_options", .k_stream_opts
     KEY     "think", .k_think
+    KEY     "reasoning_effort", .k_effort
     KEY     "chat_template_kwargs", .k_kwargs
     KEY     "n", .k_n
     KEY     "stop", .k_stop
@@ -429,6 +432,19 @@ api_chat:
 .k_stop:
     lea     rbp, [rel c_stop_bad]
     jmp     .raw
+.k_effort:
+    call    js_str
+    test    rax, rax
+    jz      .bad_json
+    mov     ecx, 2                      ; a level
+    cmp     rdx, 4
+    jne     .effort_set
+    cmp     dword [rax], 'none'
+    jne     .effort_set
+    mov     ecx, 1
+.effort_set:
+    mov     [rel c_effort], rcx
+    jmp     .next
 .k_tools:
     lea     rbp, [rel c_tools_bad]
 .raw:
@@ -800,6 +816,36 @@ api_chat:
     je      .stop_ok
     FAIL    "invalid_value", "n", "only n = 1 is supported"
 .stop_ok:
+    lea     rcx, [rel s_kwargs]         ; the think switch: chat_template_kwargs', else
+    mov     rax, [rel c_think_kw]       ; think, else reasoning_effort none
+    test    rax, rax
+    jns     .think_one
+    lea     rcx, [rel s_think]
+    mov     rax, [rel c_think]
+    test    rax, rax
+    jns     .think_one
+    cmp     qword [rel c_effort], 1
+    jne     .think_ok
+    test    qword [rel g_engine_info + EI_THINK], 16
+    jnz     .think_ok
+    lea     rcx, [rel s_effort]
+    xor     eax, eax
+.think_one:
+    mov     [rel c_think], rax
+    mov     edi, 400
+    lea     rdx, [rel s_unsupported]
+    lea     r8, [rel s_m_think_off]
+    mov     r9, [rel g_engine_info + EI_THINK]
+    test    eax, eax
+    jnz     .think_on
+    test    r9d, 2
+    jz      .fail
+    jmp     .think_ok
+.think_on:
+    lea     r8, [rel s_m_think_on]
+    test    r9d, 1
+    jz      .fail
+.think_ok:
     cmp     qword [rel c_stop_bad], 0
     je      .tools_ok
     FAIL    "unsupported_parameter", "stop", "stop sequences are not supported"
@@ -841,12 +887,11 @@ api_chat:
     mov     [rbp + GR_GKIND], edx
     test    edx, edx
     jz      .rf_set
-    mov     rax, [rel c_think]
-    mov     rcx, [rel c_think_kw]
-    cmp     rcx, -1
-    cmovne  rax, rcx
-    test    eax, 1
-    jnz     .rf_think
+    cmp     qword [rel c_think], 1      ; (asked for: without the switch it is off here)
+    je      .rf_think
+    test    qword [rel g_engine_info + EI_THINK], 2
+    jz      .rf_set
+    mov     qword [rel c_think], 0
 .rf_set:
     mov     rax, [rel c_rf_schema_len]
     mov     [rbp + GR_SCHEMA_LEN], eax
@@ -921,10 +966,36 @@ api_chat:
     cmovz   rax, rcx
 .seed_set:
     mov     [rbp + GR_SEED], rax
-    mov     rax, [rel c_think]
-    mov     rcx, [rel c_think_kw]
-    cmp     rcx, -1
-    cmovne  rax, rcx
+    mov     rax, [rel c_effort]
+    test    eax, eax
+    jz      .effort_ok
+    mov     rcx, [rel g_engine_info + EI_THINK]
+    test    ecx, 16
+    jz      .effort_1
+    FAIL    "unsupported_parameter", "reasoning_effort", "this image does not take reasoning_effort for this model"
+.effort_1:
+    cmp     eax, 1
+    jne     .effort_2
+    cmp     qword [rel c_think], 1
+    jne     .effort_ok
+    FAIL    "invalid_value", "reasoning_effort", "reasoning_effort none contradicts the think switch"
+.effort_2:
+    test    ecx, 1
+    jnz     .effort_3
+    FAIL    "unsupported_parameter", "reasoning_effort", "thinking cannot be turned on for this model"
+.effort_3:
+    test    ecx, 8
+    jz      .effort_4
+    FAIL    "unsupported_parameter", "reasoning_effort", "this image takes only none: turn thinking on or off with think"
+.effort_4:
+    FAIL    "unsupported_parameter", "reasoning_effort", "this model has no levels of reasoning effort: turn thinking on or off with think"
+.effort_ok:
+    mov     rax, [rel c_think]          ; 1, 0, or -1: as the model does without the switch
+    test    rax, rax
+    jns     .think_set
+    mov     rax, [rel g_engine_info + EI_THINK]
+    shr     eax, 2
+.think_set:
     and     eax, 1
     mov     [rbp + GR_FLAGS], rax
     mov     qword [rbp + GR_RESULT], 0
@@ -1826,6 +1897,8 @@ job_finalize:
 .whole:
     mov     edi, 1
     call    utf8_push
+    mov     rdi, r15
+    call    receipt_text
     call    ob_reset
     lea     rdi, [rel s_r_a]
     call    ob_s
@@ -1911,6 +1984,8 @@ job_finalize:
 .s_rest:
     mov     edi, 1                      ; what is left of a cut-off sequence
     call    utf8_push
+    mov     rdi, r15
+    call    receipt_text
     cmp     qword [rel g_utf_len], 0
     je      .s_final
     call    sse_content
@@ -2245,18 +2320,29 @@ emit_collect:
     pop     r12
     ret
 emit_stream:
-    sub     rsp, 8
+    push    rbx
+    mov     rbx, rdi
     call    emit_collect
     test    rax, rax
     jnz     .r
     xor     edi, edi
     call    utf8_push
+    mov     rdi, rbx
+    call    receipt_text
     xor     eax, eax
     cmp     qword [rel g_utf_len], 0
     je      .r
     call    sse_content
-.r: add     rsp, 8
+.r: pop     rbx
     ret
+
+; receipt_text(rdi = job): the text in g_utf, which goes to the client, into the job's receipt
+receipt_text:
+    cmp     qword [rdi + J_RC + RC_ON], 0
+    je      .r
+    add     rdi, J_RC
+    jmp     rc_text
+.r: ret
 
 ; rf_check() -> rax = 0, or which response_format refusal (1 .. 5, api_chat);
 ; rdx = GR_GKIND. A schema is compacted in place (as json.Compact).
@@ -2876,6 +2962,12 @@ s_max_tokens:   db "max_tokens", 0
 s_max_ctokens:  db "max_completion_tokens", 0
 s_include_usage: db "include_usage"
 s_enable_thinking: db "enable_thinking"
+s_think:        db "think", 0
+s_effort:       db "reasoning_effort", 0
+s_kwargs:       db "chat_template_kwargs", 0
+s_unsupported:  db "unsupported_parameter", 0
+s_m_think_on:   db "thinking cannot be turned on for this model", 0
+s_m_think_off:  db "thinking cannot be turned off for this model", 0
 s_empty:        db 0
 s_messages_idx: db "messages[", 0
 s_sfx_role:     db "].role", 0
@@ -2961,6 +3053,7 @@ c_receipt:      resq 1
 c_n_bad:        resq 1
 c_stop_bad:     resq 1
 c_tools_bad:    resq 1
+c_effort:       resq 1                  ; reasoning_effort: 0 absent, 1 none, 2 a level
 c_model:        resq 1
 c_model_len:    resq 1
 c_rf_on:        resq 1                  ; response_format: present

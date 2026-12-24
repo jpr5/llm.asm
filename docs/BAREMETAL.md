@@ -131,15 +131,15 @@ The engine recognises the file's template when it loads it and says which one it
 READY frame: a kind and the ids of the template's special tokens. The image has a program for
 every kind, one table for ARM64 and x86-64 (`shared/chat_rules.inc`, run by `aarch64/chat.inc`
 and `shared/chat.inc`): Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, DeepSeek-R1, ChatML, Mistral,
-SmolLM2, Granite 3 and 4, Phi-4-mini, Gemma 4, gpt-oss, Nemotron 3. System messages, several
-turns, the think block and what is left out of a reply (gpt-oss's channel names) are the Go
+SmolLM2, Granite 3 and 4, Phi-4-mini, Gemma 4, Muse Glimmer, gpt-oss, Nemotron 3. System messages, several
+turns, the think block and what is left out of a reply (gpt-oss's channel names, Muse Glimmer's recipients) are the Go
 server's, byte for byte: `make test-chat-a64` and `test-chat-x86` compare the two on random
 conversations, `make test-baremetal-chat-a64` and `-x86` boot a small file of each family.
 A reply ends at the tokens the engine has for the family.
 
 An engine that names a kind the image has no program for is refused chat, never answered from
 another template: the console says so at start, and `POST /v1/chat/completions` gives a 400 with
-the same reason. `scripts/tie check --raw` and `tie build --raw` name the template they found
+the same reason. `scripts/tie check --raw` and `scripts/tie build --raw` name the template they found
 and refuse such a file. `/v1/rerank` is for files with Qwen3's template and refused for others,
 here and in `server/`.
 
@@ -479,7 +479,7 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
 
 - The receipts of both machines name the whole file's SHA-256 and differ from
   the Linux server's only in `created` and, where the request gave none, the
-  seed. `tie replay` of the ARM64 machine's two answers on an x86-64 one (the
+  seed. `scripts/tie replay` of the ARM64 machine's two answers on an x86-64 one (the
   image of Dec 22): `MATCH`.
 - m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
   the model does not fit in 8 GiB.
@@ -1181,7 +1181,8 @@ controller). `CVM=1` runs the x86 confidential VM image
 ([BAREMETAL-X86.md](BAREMETAL-X86.md#the-confidential-vm-image)): built with
 `make baremetal-image-x86-cvm` (`LICENSES_DIR=dir` puts its `BUILD.JSON` on
 the volume), always with the token in the user data, the sizes
-`Standard_DC2as_v5`, `DC2ads_v5`; `3-launch.sh` makes a Compute Gallery
+`Standard_DC2as_v5`, `DC2ads_v5` (`VM_SIZE=Standard_DC2es_v6` for Intel TDX,
+`LOCATION=westus`); `3-launch.sh` makes a Compute Gallery
 image definition of security type `ConfidentialVMSupported` in the rig's
 group and boots a confidential VM from it (guest state encrypted, vTPM on,
 Secure Boot off).

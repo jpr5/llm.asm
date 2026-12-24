@@ -315,17 +315,18 @@ class Tokenizer:
             self.rank.setdefault((a, b), r)
         pre = kv.get("tokenizer.ggml.pre", b"").decode()
         if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact", "gpt-4o", "dbrx",
-                       "granite-docling", "tekken", "pixtral"):
+                       "granite-docling", "tekken", "pixtral", "inkling2"):
             raise SystemExit("arch_ref.py: pre-tokenizer %r not implemented" % pre)
         self.gpt2 = pre in ("smollm", "refact", "granite-docling")
         self.gpt2_digits = pre != "granite-docling"
-        self.gpt4o = pre in ("gpt-4o", "tekken", "pixtral")
+        self.gpt4o = pre in ("gpt-4o", "tekken", "pixtral", "inkling2")
         self.tekken = pre in ("tekken", "pixtral")    # gpt-4o's without contractions, single digits
         self.num3 = pre in ("llama-bpe", "dbrx")      # dbrx: Llama 3's expression, no ignore_merges
         self.ignore_merges = pre in ("llama-bpe", "tekken", "pixtral")
         # llama.cpp: tekken / pixtral add a BOS unless the file says not to
-        self.bos = [kv.get("tokenizer.ggml.bos_token_id", 1)] if self.tekken and \
-            kv.get("tokenizer.ggml.add_bos_token", True) else []
+        # (inkling2, Muse Glimmer: when the file says so)
+        self.bos = [kv.get("tokenizer.ggml.bos_token_id", 1)] if (self.tekken or pre == "inkling2") and \
+            kv.get("tokenizer.ggml.add_bos_token", self.tekken) else []
         self.special = sorted((t for t, ty in zip(self.tokens, self.types) if ty in (3, 4) and t),
                               key=len, reverse=True)
         self.alpha = byte_alphabet()
@@ -513,10 +514,10 @@ def tokenizer(g):
     raise SystemExit("arch_ref.py: tokenizer model %r not implemented" % model)
 
 
-def template_env(today=False, drop_items=False):
+def template_env(today=False, drop_items=False, date=None):
     """The jinja2 environment Hugging Face renders chat templates in (transformers'
     chat_template_utils), on any jinja2 from 2.10 on. drop_items: remove a built-in items filter
-    first (a test of the stand-in that an older jinja2 gets)."""
+    first (a test of the stand-in that an older jinja2 gets). date: what strftime_now gives."""
     import datetime
     import json
     import jinja2
@@ -536,8 +537,15 @@ def template_env(today=False, drop_items=False):
             raise TypeError("can only get item pairs from a mapping")
         return iter(value.items())
 
+    class Generation(jinja2.ext.Extension):          # {% generation %}: marks the assistant's text, writes it as it is
+        tags = {"generation"}
+
+        def parse(self, parser):
+            next(parser.stream)
+            return parser.parse_statements(("name:endgeneration",), drop_needle=True)
+
     env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
-                                                       extensions=[jinja2.ext.loopcontrols])
+                                                       extensions=[jinja2.ext.loopcontrols, Generation])
     if drop_items:
         env.filters.pop("items", None)
     env.filters["tojson"] = tojson
@@ -545,19 +553,22 @@ def template_env(today=False, drop_items=False):
     env.globals["raise_exception"] = raise_exception
     if today:
         env.globals["strftime_now"] = lambda fmt: datetime.datetime.now().strftime(fmt)
+    if date:
+        env.globals["strftime_now"] = lambda fmt: date
     return env
 
 
 def chat_prompt(g, prompt, think=None, today=False, drop_items=False):
     """The file's chat template for one user message and the generation prompt. think: None for the
-    engine's default (a Qwen3 file: enable_thinking false; other files get no enable_thinking)."""
+    engine's default (a Qwen3 file: enable_thinking false; other files get no enable_thinking:
+    Granite 4.2's and Nemotron's templates think then)."""
     kv = g.kv
     toks = kv["tokenizer.ggml.tokens"]
     bos = toks[kv["tokenizer.ggml.bos_token_id"]].decode() if "tokenizer.ggml.bos_token_id" in kv else ""
     eos = toks[kv["tokenizer.ggml.eos_token_id"]].decode() if "tokenizer.ggml.eos_token_id" in kv else ""
     t = template_env(today, drop_items).from_string(kv["tokenizer.chat_template"].decode())
     extra = {}
-    if think is None and kv["general.architecture"] in (b"qwen3", b"nemotron_h", b"nemotron_h_moe"):
+    if think is None and kv["general.architecture"] == b"qwen3":
         think = False
     if think is not None:
         extra["enable_thinking"] = think

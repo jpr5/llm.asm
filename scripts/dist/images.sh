@@ -47,6 +47,9 @@ rows = list(csv.DictReader(open(tsv), delimiter="\t"))
 def vkey(v):
     m = re.match(r"(\d+)\.(\d+)\.(\d+)(.*)", v)
     return (int(m[1]), int(m[2]), int(m[3]), m[4] == "", m[4]) if m else (0, 0, 0, False, v)
+# the images for confidential VMs (ATTEST=1) are named under the ordinary one they stand beside
+attest = {t for t in tags if t.startswith("server-") and t.endswith("-attest")}
+tags = [t for t in tags if t not in attest]
 used, out = set(), []
 GPU = {"gpu": "gpu-nvidia-", "gpu-amd-v710": "container-amd-v710"}     # kind: the form its rows list
 for kind in ("server", "eval", "gpu", "gpu-amd-v710"):
@@ -84,6 +87,11 @@ for kind in ("server", "eval", "gpu", "gpu-amd-v710"):
             extra.append("versions " + " ".join("v" + v for v in vers))
         if extra:
             out.append("  " + "; ".join(extra))
+        proof = sorted((t[len(moving) + 2:-len("-attest")] for t in attest if t.startswith(moving + "-v")), key=vkey) if kind == "server" else []
+        if proof:
+            attest -= {moving + "-attest"} | {moving + "-v" + v + "-attest" for v in proof}
+            out.append("  for confidential VMs, with proof of what it runs (tie start): %s, versions %s" % (
+                ":" + moving + "-v" + proof[-1] + "-attest", " ".join("v" + v for v in proof)))
         if kind == "server" and r["kind"] == "fetch":
             out.append("  docker run --rm -p 8080:8080 -v " + project + "-models:/models " + ref)
         elif kind == "server":
@@ -102,7 +110,7 @@ if imports:
     out.append("  versions " + " ".join("v" + v for v in imports))
     out.append("  docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE " + ref + " qwen3-0.6b-q8_0 --region us-west-2")
     out.append("")
-other = [t for t in tags if t not in used]
+other = [t for t in tags if t not in used] + sorted(attest)
 print("%s container images (linux/amd64, linux/arm64; GPU: linux/amd64), cosign-signed: %s/blob/main/docs/DISTRIBUTION.md" % (project.upper(), src))
 print()
 print("\n".join(out).rstrip("\n"))

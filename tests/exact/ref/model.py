@@ -170,7 +170,7 @@ class Model:
         g = self.g
         self.kv, self.cache = g.kv, kv
         self.arch = g.kv["general.architecture"].decode()
-        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "gpt-oss": GptOss, "qwen35": Qwen35,
+        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "muse-glimmer": Muse, "gpt-oss": GptOss, "qwen35": Qwen35,
                           "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4}.get(self.arch, Model)
         self.dim, self.layers = self.k("embedding_length"), self.k("block_count")
         self.eps = F(self.k("attention.layer_norm_rms_epsilon"))
@@ -606,6 +606,52 @@ class Gemma(Model):
         z = self.head(self.final(x))
         if self.cap:
             LIB.ref_softcap(P(z), len(z), self.cap)
+        return z
+
+
+class Muse(Model):
+    """Muse Glimmer: Gemma's two kinds of layer, with a gate on the attention's output."""
+
+    def make_rope(self):
+        return Rope(freqs(self.hd, F(self.k("rope.freq_base_swa", self.k("rope.freq_base")))), pairs=True)
+
+    def make_layer(self, l):
+        b, n = "blk.%d." % l, {}
+        for x, name in (("an", "attn_norm"), ("qn", "attn_q_norm"), ("kn", "attn_k_norm"), ("fn", "ffn_norm"), ("pa", "post_attention_norm"),
+                        ("pf", "post_ffw_norm")):
+            n[x] = self.vec(b + name + ".weight")
+        names = "attn_q", "attn_k", "attn_v", "attn_gate"               # one matrix to the engine
+        to_q8 = any(self.typ(b + x + ".weight") != 12 for x in names)
+        n["q"], n["k"], n["v"], n["g"] = (self.mat(b + x + ".weight", to_q8=to_q8) for x in names)
+        n["o"] = self.mat(b + "attn_output.weight")
+        n["gate"], n["up"] = self.pair(b + "ffn_gate.weight", b + "ffn_up.weight", False)
+        n["down"] = self.mat(b + "ffn_down.weight", True)
+        return n
+
+    def embed(self, t):
+        return rmsnorm(self.emb.row(t), np.ones(self.dim, F), self.eps)
+
+    def layer(self, l, x, pos, gen):
+        n, st, swa, post = self.L[l], self.state[l], self.k("attention.sliding_window_pattern")[l], F(1e-8)
+        h = rmsnorm(x, n["an"], self.eps)
+        q, k = (np.stack([rmsnorm(r, n[w], self.eps) for r in n[c](h, gen).reshape(-1, self.hd)]) for c, w in (("q", "qn"), ("k", "kn")))
+        if swa:
+            q, k = self.rope(q, self.heads, self.hd, pos), self.rope(k, self.kvh, self.hd, pos)
+        st.append((k, n["v"](h, gen).reshape(self.kvh, -1)))
+        lo = max(pos + 1 - self.k("attention.sliding_window"), 0) if swa else 0
+        K, V = np.stack([s[0] for s in st[lo:]], 1), np.stack([s[1] for s in st[lo:]], 1)
+        o = np.concatenate([attend(q[i], K[i * self.kvh // self.heads], V[i * self.kvh // self.heads], self.scale, self.cache, lo)
+                            for i in range(self.heads)])
+        g = n["g"](h, gen)
+        LIB.ref_sigmoid_mul(P(o), P(g), len(o))
+        x = x + rmsnorm(n["o"](o, gen), n["pa"], post)
+        return x + rmsnorm(self.ffn(n, x, gen), n["pf"], post)
+
+    def out(self, x):
+        z = self.head(self.final(x)) * F(self.k("logit_scale"))
+        cap = F(self.k("final_logit_softcapping", 0.0))
+        if cap:
+            LIB.ref_softcap(P(z), len(z), cap)
         return z
 
 

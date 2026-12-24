@@ -22,10 +22,12 @@
 ;                   the kernel's RSRC2 asks, where gfx11 kernels read them
 ;   COMPUTE_PGM_RSRC1   no DX10_CLAMP / IEEE_MODE bits
 ; RDNA4 has no gfx11 WMMA forms (its WMMAs take other operand layouts): the
-; gfx11 WMMA kernels are not this pack's. gfx12's software hazards are
-; gfx11's (LLVM's GCNHazardRecognizer: the transcendental use wait, which
-; gfx11's kernels already carry as s_waitcnt_depctr, here s_wait_alu), so the
-; _HZ_* hooks the generator writes are empty.
+; gfx11 WMMA kernels are not this pack's.
+; NOT RESOLVED: gfx12's scalar register hazard (LLVM's VALUReadSGPRHazard: an
+; SGPR a VALU has read, written by a SALU, then read again, wants s_wait_alu
+; sa_sdst(0) between). LLVM 20 adds such waits to every kernel of the pack
+; (tests/hazards.py gfx12), so none is ready for a card. The _HZ_* hooks the
+; generator writes are empty.
 ; Records keep gfx11's spelling but for the waits and the barrier, which are
 ; recorded as gfx12 writes them; tests/isarec12.py renders them as gfx12
 ; assembly for llvm-mc -mcpu=gfx1201, and tests' emulator (gfx11's, with
@@ -160,7 +162,7 @@
 %endmacro
 
 ; ------------------------------------------------------------- hazards
-; gfx12's are gfx11's, which the kernels resolve themselves: no hooks
+; gfx12's are not resolved yet (header): the hooks are empty
 %macro _HZ_VMEM 1
 %endmacro
 %macro _HZ_LDS 0
@@ -239,7 +241,7 @@
 %endmacro
 
 ; s_waitcnt_depctr (gfx11's form; gfx12 spells it s_wait_alu)
-%define DEPCTR_VA_VDST0         0x0f9f
+%define DEPCTR_VA_VDST0         0x0fff
 %macro s_waitcnt_depctr 1
 %%p:
     _SOPP 0x08, %1

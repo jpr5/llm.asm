@@ -89,9 +89,9 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Check | Refused when |
 |---|---|
 | Container | not GGUF version 3 |
-| Architecture | `general.architecture` is not one of `qwen3`, `qwen35`, `qwen35moe`, `llama`, `qwen2`, `granite`, `phi3`, `gemma4` |
+| Architecture | `general.architecture` is not one of `qwen3`, `qwen35`, `qwen35moe`, `llama`, `qwen2`, `granite`, `phi3`, `gemma4`, `muse-glimmer` |
 | Shapes | dims not multiples of 32, head dim not a multiple of 32, query heads not a multiple of KV heads, more than 255 layers, a matrix row over 32,768 values |
-| Weight types | a type the engine has no conversion for (Q4_0, Q5_0, IQ formats, ...), or a K type on rows that are not multiples of 256 |
+| Weight types | a type the engine has no conversion for (Q4_1, the 1- to 3-bit IQ formats, ...), or a K type on rows that are not multiples of 256 |
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
 
@@ -99,9 +99,9 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 
 ## Chat templates
 
-The engine never runs a chat template. It has the templates of the families it reads built in and renders those itself, and it refuses a file whose `tokenizer.chat_template` is not one it knows: a Qwen3 or Qwen3.5 file's by hash, the other families' by the special tokens and fixed texts the template writes. `tie check` prints which one it found. The bare-metal images render the same templates ([BAREMETAL.md](BAREMETAL.md#chat-templates)). That keeps template code, which is a small program, out of the engine and out of the image.
+The engine never runs a chat template. It has the templates of the families it reads built in and renders those itself, and it refuses a file whose `tokenizer.chat_template` is not one it knows: a Qwen3 or Qwen3.5 file's by hash, the other families' by the special tokens and fixed texts the template writes. `scripts/tie check` prints which one it found. The bare-metal images render the same templates ([BAREMETAL.md](BAREMETAL.md#chat-templates)). That keeps template code, which is a small program, out of the engine and out of the image.
 
-Fine-tuning tools often save a template of their own: reformatted, a comment added, a tool-call branch rewritten. for a Qwen3 or Qwen3.5 file `tie build` handles that like this:
+Fine-tuning tools often save a template of their own: reformatted, a comment added, a tool-call branch rewritten. for a Qwen3 or Qwen3.5 file `scripts/tie build` handles that like this:
 
 1. **Known by hash**: kept.
 2. **Not known, but renders the same**: the file's template and each known one are rendered on 78 conversations (system, user and assistant turns, with and without the generation prompt, thinking on, off and unset). If one known template gives the same text in every case, the file gets that template's exact text (the header is rewritten; the tensor data is copied unchanged), and the manifest records the original's sha256 and `"action": "replaced-equivalent"`.
@@ -111,7 +111,7 @@ Why this is safe: the rendering in step 2 happens once, at build time, on your m
 
 ## Added tokens and grown vocabularies
 
-The vocabulary is read from the file, so tokens a fine-tune adds load like any other. `tie check` lists the control and user-defined tokens that are not Qwen's own. Two things to know:
+The vocabulary is read from the file, so tokens a fine-tune adds load like any other. `scripts/tie check` lists the control and user-defined tokens that are not Qwen's own. Two things to know:
 
 - The model can write an added token, and the engine prints its text, control tokens included (the proof fine-tune below answers `<|tie_ok|> Try to go to bed at the same time every night.`). Only the end-of-turn tokens stop the answer.
 - Text in a prompt is not split into special tokens: `<|my_token|>` typed into a message is read as ordinary text, not as the token's id ([MODELS.md](MODELS.md#tokenizer)).
@@ -123,11 +123,9 @@ A resized embedding (more rows than the base model) loads if the GGUF's vocabula
 | Type | |
 |---|---|
 | Q8_0, Q4_K (and the Q4_K tensors of Q4_K_M) | run as they are |
-| Q6_K, Q5_K, Q3_K, Q2_K, F16, BF16, F32 | load, but become Q8_0 at load: Q8_0's memory and speed |
-| Q4_0 | refused. Quantize to Q4_K_M instead (about the same size, closer to the original); for Qwen3 checkpoints `scripts/export_weights.py --quant q4_0` writes the engine's own Q4_0 file |
+| Q6_K, Q5_K, Q5_0, Q5_1, Q3_K, Q2_K, IQ4_NL, IQ4_XS, F16, BF16, F32 | load, but become Q8_0 at load: Q8_0's memory and speed |
+| Q4_0 | loads with the file's exact weights, as Q8_0 rows: Q8_0's memory and speed. If you quantize yourself, take Q4_K_M (about the same size, closer to the original); for Qwen3 checkpoints `scripts/export_weights.py --quant q4_0` writes the engine's own Q4_0 file, which runs as it is |
 | anything else | refused |
-
-GGUF Q4_0 is refused rather than converted: the engine's Q4_0 rows have another block layout, so reading them means a repacking loader in both assembly engines and the bare-metal image for a type Q4_K_M does better.
 
 ## The build manifest
 
@@ -192,4 +190,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `scripts/tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

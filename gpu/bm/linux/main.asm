@@ -1038,10 +1038,13 @@ ids:
     jae .ptd
     lea rax,[rel genbuf]
     mov edi,[rax+r12*4]
+    cmp edi,-1                          ; no token (a result that is not finite): no text
+    je .pn
     call [rel ops+LO_PIECE]
     mov rsi,rax
     mov edi,1
     call sys_write_all
+.pn:
     inc r12
     jmp .pt
 .ptd:

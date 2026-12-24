@@ -1,0 +1,127 @@
+name: Suites
+
+# The ARM engine against what the x86 engine recorded, natively on arm64
+# (make golden-pack, then make test-a64-native), and the x86 suites that no other
+# workflow runs. By hand, once for each batch of branches, and on pull requests to
+# main: not on every push, because GitHub's queue is what everything waits for.
+# Generated models only: nothing is downloaded.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: suites-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    name: record the x86 engine (golden-pack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make -j"$(nproc)" golden-pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: golden-a64
+          path: build/golden-a64.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  arm64:
+    name: arm64 ${{ matrix.part }}
+    needs: record
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # worker, q35-worker, export (worker.yml) and pretok (models.yml) run elsewhere.
+        # targets: with the recordings too, after the suites
+        include:
+          - part: files and server
+            suites: gguf slots server q35-server
+            targets: test-nemotron-a64 test-spec-a64 test-long-prompt-a64 test-math-a64
+          - part: kernels and answers
+            suites: kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress batch rss bigfile q35-e2e q35-fast q35-rt q35-ref v3-cross cli portable portable-e2e
+            targets: test-e2e-a64-tiny test-rt-plant-a64 test-q4-plant-a64 test-fast-bugs-a64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2
+      - uses: actions/download-artifact@v7
+        with:
+          name: golden-a64
+          path: golden
+      - name: make test-a64-native
+        run: make test-a64-native GOLDEN="$PWD/golden/golden-a64.tar.gz" NATIVE_SUITES="${{ matrix.suites }}"
+      - name: Run ${{ matrix.targets }}
+        run: |
+          set +e
+          g=$PWD/build/golden-native
+          for t in ${{ matrix.targets }}; do
+            start=$(date +%s)
+            make "$t" A64_PREFIX= A64_RUN= GOLDEN="$g/golden" GOLDEN_E2E="$g/golden-e2e" \
+              GOLDEN_RSS="$g/golden-rss" GOLDEN_Q35="$g/golden-q35" > "build/native-logs/$t.log" 2>&1
+            rc=$?
+            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
+            [ "$rc" = 0 ] || { tail -40 "build/native-logs/$t.log"; exit "$rc"; }
+          done
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suites-arm64-${{ strategy.job-index }}
+          path: build/native-logs/
+          if-no-files-found: ignore
+
+  x86:
+    name: x86 engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2 \
+            binutils-aarch64-linux-gnu qemu-user
+      # the ones that need the recordings make them (about two minutes)
+      - name: Run the suites
+        run: |
+          set +e
+          mkdir -p build/ci-logs
+          for t in test-q8b test-q4kv test-q4kf test-cli-x86 pretok-check test-threads-x86 test-long-prompt-x86 \
+              test-spec-x86 test-kev-export test-nemotron-x86 test-server-x86 test-slots-x86 test-gguf-x86 \
+              test-v3-cross test-point-cross test-score-cross test-q35-server-x86 test-bigfile test-nemotron-cross; do
+            start=$(date +%s)
+            make -j"$(nproc)" "$t" > "build/ci-logs/$t.log" 2>&1
+            rc=$?
+            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
+            [ "$rc" = 0 ] || { tail -40 "build/ci-logs/$t.log"; exit "$rc"; }
+          done
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suites-x86
+          path: build/ci-logs/
+          if-no-files-found: ignore

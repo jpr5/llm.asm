@@ -2,7 +2,7 @@
 
 A static Go binary (standard library only; built with `-tags attest` it
 adds go-tpm for attestation, docs/ATTESTATION.md; the verifier
-`cmd/tie-attest` is a separate binary) that runs `asm-llm --worker` as a
+`cmd/tie` is a separate binary) that runs `asm-llm --worker` as a
 supervised child process and serves an OpenAI-compatible API. Either engine
 works: the AArch64 port or the original x86-64 build; both speak the same
 worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
@@ -29,7 +29,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/systemone` | typed questions about a state, answered by a Kev decision model (a trained pointer head, no generation), in the request and response shape of Kev's own server: [Kev decision models](#kev-decision-models-v1systemone). Only with `-kev-head` |
 | `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
-| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3 or gemma4 GGUF file its file name without `.gguf`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
+| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3, gemma4 or muse-glimmer GGUF file its file name without `.gguf`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
 | `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: the engine, server, manifest and model digests, the receipt key's (and with TLS the certificate's key) measured at start, and evidence over the nonce (16 to 64 bytes) rooted in AMD's chain: on an Azure confidential VM a vTPM quote and the SEV-SNP report that ties the vTPM to it, on AWS and Google Cloud an SEV-SNP report carrying the nonce and the measurements, on Google Cloud's Intel TDX VMs a TD quote with the same, rooted in Intel's chain; on AWS Graviton a NitroTPM document rooted in AWS's chain instead ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off or not built in |
 | `GET /healthz` | liveness: 200 while the process runs |
@@ -48,7 +48,7 @@ content as a string or an array of `text` parts; the last message must be
 [docs/STRUCTURED.md](../docs/STRUCTURED.md): the reply is then a JSON value
 of the schema; a schema outside it is a 400 with code `invalid_schema`),
 `receipt` (`true`: a replay receipt with the answer, exact mode only, signed when the server attests,
-[docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss: the date its
+[docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the
 prompt carries, `YYYY-MM-DD`, default today),
 `stop` (only the
 texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
@@ -61,7 +61,7 @@ OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 two its chat template names: `<|im_end|>` and `<|endoftext|>` for Qwen3,
 Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` for
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
-for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4; neither is in
+for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4, `<|eot|>` and `<|end_of_text|>` for Muse Glimmer; neither is in
 `content`) and `length` at
 `max_tokens` or when the context (`CTX_LEN`) is full. `usage` reports the
 engine's prompt and generated token counts.
@@ -89,7 +89,7 @@ sampled from. Values below -9999 are reported as -9999.
 
 ### Thinking
 
-Off by default, as in the CLI: the prompt ends with an empty
+For Qwen's models it is off by default, as in the CLI: the prompt ends with an empty
 `<think>\n\n</think>\n\n` block and the model answers directly. `"think":
 true` or `"chat_template_kwargs": {"enable_thinking": true}` leaves it out;
 the model then writes its reasoning as `<think>...</think>` at the start of
@@ -97,11 +97,31 @@ the model then writes its reasoning as `<think>...</think>` at the start of
 messages everything up to the last `</think>` is dropped, as in the Qwen3
 template.
 
-Llama 3.x, SmolLM2, Qwen2.5, Granite, Phi-4-mini and Gemma 4 files have no thinking switch (Gemma 4's stays off): `think` changes
-nothing. DeepSeek-R1 distills always reason first; their `<think>...</think>`
+For Nemotron 3 and 3.5 and Granite 4.2 it is on by default, as in their
+templates: the prompt ends in `<think>\n`, so `content` starts with the
+reasoning, then has the closing `</think>` and the answer. `"think": false`
+or `"enable_thinking": false` turns it off. Reasoning counts towards
+`max_tokens`, so give it room. A request with a `response_format` and no
+switch gets no reasoning.
+
+DeepSeek-R1 distills always reason first; their `<think>...</think>`
 text is passed through in `content` as Qwen3's is (with the later R1
-template the prompt already ends in `<think>\n`, so `content` starts with
-the reasoning and holds only the closing `</think>`).
+template the prompt already ends in `<think>\n`, as above).
+
+The switch is never ignored. Where a model can't do what it asks, the answer
+is a 400 with the code `unsupported_parameter`: turning thinking on for Llama
+3.x, Mistral, SmolLM2, Qwen2.5, Qwen3-Next Instruct, Granite before 4.2,
+Phi-4-mini and Gemma 4 (whose thinking isn't offered), and turning it off for
+DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
+
+`"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
+`low`, `medium` and `high` (it always reasons, so not `none`), Qwen4 `low`,
+`high`, `xhigh` and `off`. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
+its template's default; a level turns thinking on there, and `high` is another
+name for `xhigh`. The other models have no levels and answer any other value
+with a 400; use `think` there. `none` together with a switch that turns
+thinking on is a 400 too, and so is a level for Qwen3.8 with one that turns it
+off. The no-OS images take `none` alone; Qwen3.8 thinks at `xhigh` there.
 
 ### Prompt construction
 
@@ -121,7 +141,7 @@ with and without thinking (`make test-q35-server`, on a synthetic model).
 The rendering of system messages and earlier assistant turns for Qwen3.5 was
 not compared with the Hugging Face chat template.
 
-A Llama 3.x, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x, Phi-4-mini or Gemma 4 GGUF file brings its own
+A Llama 3.x, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x, Phi-4-mini, Gemma 4 or Muse Glimmer GGUF file brings its own
 template, which the engine recognizes when it loads the file
 ([aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs)).
 Its READY frame then names the template's kind and the ids of its special
@@ -141,6 +161,8 @@ special tokens as ids, role names and the template's other text as text.
 | Granite 3.0 / 3.1 | `<\|start_of_role\|>system<\|end_of_role\|>` with the first system message or Granite's default one ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."), then every other message as `<\|start_of_role\|>role<\|end_of_role\|>` content, each followed by `<\|end_of_text\|>` and a space; no tools or documents. `<\|end_of_text\|>` is token 0 of Granite's vocabulary, so READY's third id is 0 |
 | Phi-4-mini (phi3) | every message as `<\|role\|>` content `<\|end\|>` (`<\|system\|>`, `<\|user\|>`, `<\|assistant\|>`), no newlines, contents as they are, no default system message; the prompt ends in `<\|assistant\|>` |
 | Gemma 4 (gemma4) | `<bos>`, then every message as `<\|turn>role\n` content `<turn\|>\n` with the role `model` for an assistant, contents trimmed, an earlier answer without its thought channels (`<\|channel>...<channel\|>`), answers in a row as one turn; the prompt ends in `<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off; kind 12, a template without that channel, ends in `<\|turn>model\n`). One request at a time: READY grants one slot |
+| Granite 4.2, Nemotron 3 and 3.5 | (Nemotron 3: `<s>`, then) `<\|im_start\|>system\n` the first system message or nothing `<\|im_end\|>\n`, then every message as `<\|im_start\|>role\n` content `<\|im_end\|>\n`; an earlier answer after `<think></think>`, without its reasoning and without white space at its end; the prompt ends in `<\|im_start\|>assistant\n<think>\n`, with thinking off in `<\|im_start\|>assistant\n<think></think>` |
+| Muse Glimmer (muse-glimmer) | `<\|begin_of_text\|>`, one system message (model identity, knowledge cutoff, date, the first system message, `Reasoning strength: N.`, the recipients), then every message as `<\|start\|>role<\|message\|>` content `<\|eot\|>`, an earlier answer as `<\|start\|>assistant to=user<\|message\|>` without its reasoning; the prompt ends in `<\|start\|>assistant`. `<\|`, `<image>` and `<video>` in a content are written `< \|`, `< image>` and `< video>`, as the file's template does. Of the reply, the messages to `user` and `commentary` are the `content`; `think` adds the ones to `self` between `<think>` and `</think>`. `reasoning_effort` is `low`, `medium`, `high` or `xhigh` (the default). One request at a time |
 
 A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and

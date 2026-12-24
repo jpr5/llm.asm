@@ -535,6 +535,16 @@ arch_tpls:
     dq      tc_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
     ; 17 template 16 after the BOS token <s> (Nemotron 3: add_bos_token)
     dq      tn_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
+    ; 18 Qwen4 (the Qwen3.5 build and ARM64: no rule of this build gives it)
+    dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
+    ; 19, 20: chat_rules.inc's programs for Ornith 1.5 and Qwen3.8, no file's kind
+    dq      0, 0, 0, 0, 0, 0, 0
+    dq      0, 0, 0, 0, 0, 0, 0
+    ; 21 Muse Glimmer: the system message as the file's template writes it with no
+    ; tools and no system message of the caller's, today's date ('D'), the
+    ; default reasoning strength; the reply is messages to "self", "commentary"
+    ; and "user" and ends at <|eot|> (<|eom|> ends a message, not the turn)
+    dq      tmg_start, tmg_pre, tmg_suf, tmg_close, tmg_more, tmg_eot, tmg_eos
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -771,6 +781,38 @@ tho_more:
     db      0
 tho_ret: TX "<|return|>"
 tho_call: TX "<|call|>"
+
+; (each text ends where the word split does: the pieces give the ids of the whole)
+tmg_start:
+    TS      "<|begin_of_text|>"
+    TS      "<|start|>"
+    TT      "system"
+    TS      "<|message|>"
+    TT      `You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: `
+    db      'D', 0
+    TT      `.\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working,`
+    TT      ` including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply;`
+    TT      ` do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".`
+    TS      "<|eot|>"
+    db      0
+tmg_pre:
+    TS      "<|start|>"
+    TT      "user"
+    TS      "<|message|>"
+    db      0
+tmg_suf:
+    TS      "<|eot|>"
+    TS      "<|start|>"
+    TT      "assistant"
+    db      0
+tmg_close:
+    TS      "<|eot|>"
+    db      0
+tmg_more:
+    TS      "<|eom|>"
+    db      0
+tmg_eot: TX "<|eot|>"
+tmg_eos: TX "<|end_of_text|>"
 
 section .data
 align 8

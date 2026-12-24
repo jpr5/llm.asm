@@ -17,6 +17,7 @@
     v_div_scale_f32     %4, VCC, %3, %3, %2         ; d scaled
     v_div_scale_f32     %5, VCC, %2, %3, %2         ; n scaled; VCC: scaled
     v_rcp_f32           %6, %4
+    s_waitcnt_depctr    DEPCTR_VA_VDST0             ; (isa.inc)
     v_fma_f32           %7, %4, %6, F_ONE, 1        ; -d rcp + 1
     v_fma_f32           %6, %7, %6, %6
     v_mul_f32           %7, %5, %6
@@ -35,6 +36,7 @@
     v_mul_f32_e64       %3, %2, lit(0x4f800000)     ; x 2^32
     v_cndmask_b32_e64   %3, %2, %3, %7              ; the scaled x
     v_sqrt_f32          %1, %3
+    s_waitcnt_depctr    DEPCTR_VA_VDST0
     v_add_nc_u32        %4, km(1), %1               ; one ulp down
     v_add_nc_u32        %5, k(1), %1                ; one ulp up
     v_fma_f32           %6, %4, %1, %3, 1           ; -down s + x

@@ -310,9 +310,10 @@ func TestTDXSim(t *testing.T) {
 func TestTDXReceipt(t *testing.T) {
 	f := newFakeTDX()
 	exp := f.expect()
+	exp.Nonce = nil
 	d := f.open(t, "weights")
-	ev := must(d.Evidence([]byte("whoever asked"), nil))
-	other := must(f.open(t, "weights").Evidence([]byte("whoever asked"), nil))
+	ev := must(d.Evidence([]byte("whoever asked it"), nil))
+	other := must(f.open(t, "weights").Evidence([]byte("whoever asked it"), nil))
 	const request = `{"messages":[]}`
 	signed := d.SignReceipt([]byte(unsigned("weights", request)))
 	if r := VerifyReceipt(signed, []byte(request), ev, exp); !r.OK() {

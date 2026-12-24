@@ -7,6 +7,8 @@
 //   rc_begin(x0 = rc, x1 = sha256 of the request)
 //   rc_prompt(x0 = rc, x1 = token ids, x2 = bytes)   the engine's PROMPT frames
 //   rc_token(x0 = rc, w1 = token id)                 one generated token
+//   rc_text(x0 = rc)                  the answer's text that utf8_push has just put
+//                                     in g_utf: what the client gets, piece by piece
 //   rc_write(x0 = rc, x1 = created)   "receipt":{...} at g_ob, of the request
 //                                     in g_gen
 //
@@ -20,7 +22,7 @@
         .include "bm.inc"
 
         .text
-        .global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write, plat_date
+        .global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
 
 rc_unavailable:
         stp     x29, x30, [sp, #-48]!
@@ -78,6 +80,8 @@ rc_begin:
         bl      sha256_init
         add     x0, x19, #RC_OUTPUT
         bl      sha256_init
+        add     x0, x19, #RC_TEXT
+        bl      sha256_init
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -102,6 +106,12 @@ rc_token:
         bl      sha256_update
         ldp     x29, x30, [sp], #32
         ret
+
+rc_text:
+        add     x0, x0, #RC_TEXT
+        LDG     x1, g_utf
+        LDG     x2, g_utf_len
+        b       sha256_update
 
 // S label: a string of .rodata at g_ob
         .macro  S label
@@ -224,11 +234,18 @@ rc_write:
         tst     x9, #GRF_THINK
         csel    x0, x0, x10, ne
         bl      ob_s
-        ldr     w0, [x21, #GR_DAY]              // gpt-oss: what its system message says
+        ldr     w0, [x21, #GR_DAY]              // gpt-oss, Muse Glimmer: what the system message says
         cbz     w0, 2f
         add     x1, sp, #96
         bl      plat_date
         strb    wzr, [sp, #106]
+        S       s_effort
+        ldr     x9, [x22, #EI_TMPL]
+        ADRL    x0, s_medium
+        ADRL    x10, s_xhigh
+        cmp     x9, #21
+        csel    x0, x10, x0, eq
+        bl      ob_s
         S       s_day
         add     x0, sp, #96
         bl      ob_s
@@ -255,6 +272,12 @@ rc_write:
         cmp     x9, #GS_STOP
         csel    x0, x0, x10, eq
         bl      ob_s
+        add     x0, x19, #RC_TEXT
+        add     x1, sp, #96
+        bl      sha256_final
+        add     x0, sp, #96
+        bl      ob_hex
+        S       s_created
         mov     x0, x20
         bl      ob_u
         mov     w0, #'}'
@@ -319,12 +342,16 @@ s_top_p:        .asciz ",\"top_p\":"
 s_seed:         .asciz ",\"seed\":"
 s_max:          .asciz ",\"max_tokens\":"
 s_think:        .asciz ",\"thinking\":"
-s_day:          .asciz ",\"reasoning_effort\":\"medium\",\"prompt_date\":\""
+s_effort:       .asciz ",\"reasoning_effort\":\""
+s_medium:       .asciz "medium"
+s_xhigh:        .asciz "xhigh"
+s_day:          .asciz "\",\"prompt_date\":\""
 s_context:      .asciz ",\"context\":"
 s_kv:           .asciz ",\"kv\":"
 s_output:       .asciz "},\"output\":{\"sha256\":\""
-s_stop:         .asciz ",\"finish_reason\":\"stop\"},\"created\":"
-s_length:       .asciz ",\"finish_reason\":\"length\"},\"created\":"
+s_stop:         .asciz ",\"finish_reason\":\"stop\",\"text_sha256\":\""
+s_length:       .asciz ",\"finish_reason\":\"length\",\"text_sha256\":\""
+s_created:      .asciz "\"},\"created\":"
 s_true:         .asciz "true"
 s_false:        .asciz "false"
 s_unknown:      .asciz "unknown"

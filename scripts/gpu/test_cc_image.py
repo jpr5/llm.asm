@@ -282,8 +282,11 @@ class Tests:
             self.check(len(wrong) > 4 and all(replay(w) != got for w in wrong), "a log with one bit of any digest changed would fail (%d tried)" % len(wrong))
             self.check("not used: ENGINE_PATH" in said, "a setting that is not ours in the user data is not used")
             self.check(m.request("/v1/models", token=None)[0] == 401 and m.request("/v1/models", token="other")[0] == 401, "no token, wrong token: 401")
-            status, a = m.request("/v1/chat/completions", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4})
+            status, a = m.request("/v1/chat/completions", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, "receipt": True})
             self.check(status == 200 and a["usage"]["completion_tokens"] > 0, "an answer over HTTPS with the token", m)
+            engine, built = (a or {}).get("receipt", {}).get("engine", {}), json.loads(read(self.test + "/BUILD.JSON"))["engine"]
+            self.check(engine.get("version") == built["version"] != "" and engine.get("commit") == built["revision"] != "",
+                       "its receipt names the engine that the build does: %s, %s" % (engine.get("version"), engine.get("commit")))
             self.check(not m.has(TOKEN), "the token is not on the console")
             seen = len(m.log)
             for line in ("", "root", "", "id", "echo $((40+2))"):

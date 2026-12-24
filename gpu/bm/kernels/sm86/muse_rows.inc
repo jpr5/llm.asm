@@ -17,6 +17,6 @@ XROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_
 XROW OP_SGATE, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_x_glu, 0, k_x_sgate, 56, 0x400, 256, 1, a_x_sgate, 0, 0, 0
 ; ---- fast: the FP16 cache
 ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_rope, 0, k_g_rope_pn, 72, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW
-ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_attf, 0, k_g_attn1_128, 112, 0x2100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
+ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_attf1, 0, k_g_attn1_128, 112, 0x2100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_attf, 0, k_g_attn_128, 128, 0xC000, 256, 1, a_gm_attnf, 0, 26, 0, PM_WINDOW
 ROW OP_SGATE, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_g_sgate, 24, 0x400, 256, 1, a_mu_sgate, 0, 0, 0

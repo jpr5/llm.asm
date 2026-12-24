@@ -48,6 +48,10 @@ p_mu_att1:                              ; (the kernel's warps: a group of 16)
     jmp p_gm_att1
 .r: ret
 
+p_mu_attf1:                             ; one token: the dense rows have it in a pair
+    mov ecx,128                         ; with RoPE alone, which this RoPE is not
+    jmp p_gm_attf
+
 p_mu_attf:
     call p_mu_wide
     test eax,eax

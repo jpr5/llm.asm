@@ -607,6 +607,61 @@
     S_ISUB_R            %1, %2, %1, CTRL_ALU(6)
 %endmacro
 
+; XB_FILL in two halves, for tiles ahead: XB_ASK base64, tile: the warp's rows of it into
+; R98 .. R111 (xb_nv 2: pairs four apart), addresses at R114 .. R127 (scoreboards 4, 3);
+; XB_PUT: into the tile at XB_TILE + R240, once they are there, and the CTA's barrier
+%macro XB_ASK 2
+    S_IMAD_I            R4, %2, 32, R16, CTRL_ALU(1)
+    S_IADD3_I           R5, R18, -1, RZ, CTRL_ALU(5)
+    S_IADD3_R           R4, R4, R1, RZ, CTRL_ALU(6)            ; t of row w
+    %assign _k 0
+    %rep 4
+    S_IADD3_I           (48 + _k), R4, (8 * _k), RZ, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    %assign _k 0
+    %rep 4
+    S_IMIN_U32_R        (48 + _k), (48 + _k), R5, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    %assign _k 0
+    %rep 4
+    S_IMAD_I            (48 + _k), (48 + _k), (32 * xb_nv), R0, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(8, 2)
+    %assign _k 0
+    %rep 4
+    S_IMAD_WIDE_U32_I   (114 + 4 * _k), (48 + _k), 4, %1, CTRL_ALU(2)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _k 0
+    %rep 4
+    %assign _s 0
+    %rep xb_nv
+    S_LDG_E             (98 + 4 * _k + _s), (114 + 4 * _k), (128 * _s), CTRL_WR_RD_WAIT(4, 3, 0, 1)
+    %assign _s (_s + 1)
+    %endrep
+    %assign _k (_k + 1)
+    %endrep
+%endmacro
+%macro XB_PUT 0
+    S_IMAD_I            R4, R1, (128 * xb_nv), 240, CTRL_ALU(6)
+    S_IMAD_I            R4, R0, (4 * xb_nv), R4, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(16, 1)
+    %assign _k 0
+    %rep 4
+    XB_STSN             R4, (XB_TILE + 1024 * xb_nv * _k), (98 + 4 * _k), CTRL_RD(1, 1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(2, 2)
+    S_BAR_SYNC          CTRL_ALU(6)
+%endmacro
+
 ; XATTNB name, win: k_x_attn_b at heads of 32 xb_nv
 ; win (k_x_attn_bw_h64, xb_nv 2 alone: its registers are the ones such a q
 ; leaves free): exact_attn.inc's window and sinks (its _w kernels): positions
@@ -619,6 +674,9 @@
 ; token's chunks, R75 its first (R8: past its last), R78 R79 the sinks of
 ; queries group and lane & 3, R82 R83 R86 R87 c, R90 off, R91 the chunk's first
 ; tile, R94 the tile's first position less the token's, R95 m ? m + 31 : 0
+; Its tiles take turns in two places of shared memory (R240: 0 or 0x2000), the next
+; one's rows on the way (XB_ASK) while the warps read this one. A tile has one barrier,
+; not two: the one before a place is filled again has every warp done reading it
 %macro XATTNB 1-2 0
 align 256
 %1:
@@ -726,6 +784,7 @@ align 256
     %endrep
     S_NOP               CTRL_ALU(2)
     %if %2
+    S_MOV_I             240, 0, CTRL_ALU(1)
     S_MOV_C0            R4, 0x1a8, CTRL_ALU(1)
     S_MOV_C0            R5, 0x1ac, CTRL_ALU(1)
     S_IMAD_I            R36, R2, 4, R30, CTRL_ALU(1)           ; query group
@@ -786,8 +845,20 @@ align 256
     S_MOV_I             R21, 0, CTRL_ALU(6)
     %endif
     ; ---- the scores and the lanes' max
+    %if %2
+    XB_ASK              R10, R21
+.sc_lp:
+    XB_PUT
+    S_IADD3_I           R4, R21, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R4, R20, CTRL_YLD(13)
+    S_BRA               .sc_asked, PRED_NP0, CTRL_ALU(5)
+    S_MOV_R             R5, R4, CTRL_ALU(6)
+    XB_ASK              R10, R5
+.sc_asked:
+    %else
 .sc_lp:
     XB_FILL R10
+    %endif
     %if %2
     S_IMAD_I            R94, R21, 32, RZ, CTRL_ALU(6)
     S_ISUB_R            R94, R94, R90, CTRL_ALU(6)
@@ -834,8 +905,18 @@ align 256
 .sc_next:
     S_IADD3_I           R21, R21, 1, RZ, CTRL_WAIT(2, 6)
     S_ISETP_U32_R       CMP_LT, P0, R21, R20, CTRL_YLD(13)
+    %if %2
+    S_LOP3_I            R23, R23, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            240, 240, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_BRA               .sc_lp, PRED_P0, CTRL_ALU(5)
+    S_ISETP_U32_I       CMP_NE, P0, R9, 0, CTRL_YLD(13)
+    S_BRA               .sc_done, PRED_P0, CTRL_ALU(5)
+    XB_ASK              R12, R91                               ; the first of the values
+.sc_done:
+    %else
     S_BAR_SYNC          CTRL_ALU(6)                            ; the tile is read
     S_BRA               .sc_lp, PRED_P0, CTRL_ALU(5)
+    %endif
     S_ISETP_U32_I       CMP_EQ, P0, R17, 0, CTRL_YLD(13)
     S_BRA               .v, PRED_P0, CTRL_ALU(5)
     %if %2
@@ -922,14 +1003,24 @@ align 256
     %endrep
     S_NOP               CTRL_ALU(5)
 .v_lp:
+    %if %2
+    XB_PUT
+    S_IADD3_I           R4, R21, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R4, R20, CTRL_YLD(13)
+    S_BRA               .v_asked, PRED_NP0, CTRL_ALU(5)
+    S_MOV_R             R5, R4, CTRL_ALU(6)
+    XB_ASK              R12, R5
+.v_asked:
+    %else
     XB_FILL R12
+    %endif
     %if %2
     S_IMAD_I            R94, R21, 32, RZ, CTRL_ALU(6)
     S_ISUB_R            R94, R94, R90, CTRL_ALU(6)
     S_IADD3_I           R4, R94, 31, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_GE, P4, R4, R95, CTRL_ALU(1)       ; none of this token's
     S_ISETP_U32_R       CMP_LT, P0, R94, R67, CTRL_ALU(1)      ; all 32
-    S_IMAD_I            R36, R0, (4 * xb_nv), RZ, CTRL_ALU(1)
+    S_IMAD_I            R36, R0, (4 * xb_nv), 240, CTRL_ALU(1)
     S_IMAD_I            R37, R94, 16, R6, CTRL_YLD(13)
     %else
     S_IMAD_I            R4, R21, 32, RZ, CTRL_ALU(6)           ; t
@@ -1004,7 +1095,12 @@ align 256
 .v_next:
     S_IADD3_I           R21, R21, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P0, R21, R20, CTRL_YLD(13)
+    %if %2
+    S_LOP3_I            R23, R23, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            240, 240, 0x2000, LOP3_XOR, CTRL_ALU(1)
+    %else
     S_BAR_SYNC          CTRL_ALU(6)
+    %endif
     S_BRA               .v_lp, PRED_P0, CTRL_ALU(5)
     ; the chunk's o: out itself (one chunk), or out_i = fma(a_c, o_i, out_i)
     S_ISETP_U32_I       CMP_EQ, P0, R17, 0, CTRL_ALU(1)

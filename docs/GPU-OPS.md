@@ -2437,7 +2437,8 @@ which thread holds what:
   thread holds. Past one chunk the scores are still computed twice.
   `k_x_attn_bw_h64` is the same with a window and sinks: a CTA's tiles go from
   its first token's first position to its last token's last, and each token
-  takes the positions of its own window from them.
+  takes the positions of its own window from them. Its tiles take turns in two
+  places, the next one's rows on the way while the warps read this one.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which

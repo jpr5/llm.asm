@@ -510,6 +510,7 @@
                                         //   rows, then its F up rows), LT_MOE_DOWN, their types)
 .equ GMF_GATE,              16          //   attn_gate rows after v's (Muse Glimmer: g_mu_on)
 .equ TPL_MUSE,              21          // Muse Glimmer's chat template (arch.s arch_tpls)
+.equ TPL_INK,               22          // Inkling 2's
 .equ LT_GM_HID,             304         // the layer's feed-forward width
 .equ LT_GM_KVL,             312         // the layer whose KV cache it reads (itself, or S - 2 / S - 1)
 .equ LT_GM_P2,              320         // 26B-A4B: pre_ffw_norm_2 [dim] (the experts' input norm)

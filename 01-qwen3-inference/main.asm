@@ -2868,6 +2868,8 @@ run_spec:
     mov     eax, WE_TYPE                ; Granite 4.0-H: no speculative steps (the
     cmp     qword [rel g_gh_on], 0      ; Mamba-2 state cannot go back to a KV position)
     jne     .err
+    cmp     qword [rel g_gm_on], 3      ; Inkling 2: nor can its conv histories
+    je      .err
 %endif
     test    dword [rbx], SF_PROMPT
     jz      .cont
@@ -3314,7 +3316,10 @@ spec_batch_ok:
 ; is written, and with --think the other channels' text too, each between
 ; "<think>\n" and "\n</think>\n\n" (the shape a Qwen3 reply with thinking
 ; has). Control tokens are never written. Every other reply:
-; tok_write_stdout. go_state: 0 outside a message, 1 after <|channel|> (its
+; tok_write_stdout. An Inkling 2 reply (template 22) is messages too:
+; <|message_model|> <|content_text|> TEXT <|end_message|>, thoughts with
+; <|content_thinking|>, other contents never written.
+; go_state: 0 outside a message, 1 after <|channel|> (its
 ; first token names the channel), 2 writing a message, 3 a message not
 ; written; go_fin: the channel is final (2: its name not seen yet). Ids from
 ; g_tpl_seq (arch.asm template 13). aarch64/main.s go_emit.
@@ -3328,13 +3333,36 @@ spec_batch_ok:
 go_emit:
     cmp     qword [rel g_tok_tpl], TPL_MUSE
     je      .muse
+    cmp     qword [rel g_tok_tpl], TPL_INK
+    je      .own
     cmp     qword [rel g_tok_tpl], 13
     jne     tok_write_stdout
+.own:
     cmp     dword [rel opt_raw], 0
     jne     tok_write_stdout
     push    rbx
     mov     rbx, rdi
     lea     rcx, [rel g_tpl_seq]
+    cmp     qword [rel g_tok_tpl], 13
+    je      .harmony
+    cmp     rbx, [rcx + 1 * GO_SEQ + 24] ; <|content_text|>
+    je      .text
+    cmp     rbx, [rcx + 4 * GO_SEQ + 8] ; <|content_thinking|>
+    je      .thoughts
+    cmp     rbx, [rcx + 2 * GO_SEQ + 8] ; <|end_message|>
+    je      .end
+    cmp     qword [rel go_state], 2
+    jne     .ret
+    mov     rdi, rbx
+    call    tok_write_stdout
+    jmp     .ret
+.text:
+    mov     qword [rel go_fin], 1
+    jmp     .msg_open
+.thoughts:
+    mov     qword [rel go_fin], 0
+    jmp     .msg_open
+.harmony:
     cmp     rbx, [rcx + 4 * GO_SEQ + 8] ; <|channel|>
     je      .chan
     cmp     rbx, [rcx + 1 * GO_SEQ + 40] ; <|message|>
@@ -3378,6 +3406,7 @@ go_emit:
 .msg:
     cmp     qword [rel go_state], 1
     jne     .ret
+.msg_open:
     mov     eax, 2
     cmp     qword [rel go_fin], 1
     je      .msg_set

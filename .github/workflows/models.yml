@@ -44,6 +44,8 @@ jobs:
         run: make test-muse-x86
       - name: make test-gptoss-x86
         run: make test-gptoss-x86
+      - name: make test-inkling-x86
+        run: make test-inkling-x86
       - name: make test-spm-x86
         run: make test-spm-x86
       - name: make test-pretok-x86

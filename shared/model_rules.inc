@@ -33,6 +33,7 @@ MR_TYPE IQ3_S,  21, 256, 110, 1
 MR_TYPE IQ4_XS, 23, 256, 136, 1
 MR_TYPE BF16,   30, 32,  64,  1
 MR_TYPE MXFP4,  39, 32,  17,  0
+MR_TYPE NVFP4,  40, 64,  36,  0
 
 MR_NOTE ---- limits: experts, experts per token, expert width (moe.inc, gemma.inc, gptoss.inc on both) ----
 MR_LIMIT MOE_MAX_E, 512
@@ -43,6 +44,16 @@ MR_LIMIT GM_MAX_K,  16
 MR_LIMIT GO_MAX_E,  256
 MR_LIMIT GO_MAX_K,  16
 MR_LIMIT GO_MAX_F,  4096
+MR_NOTE inkling.inc on both: also KV heads, relative_length, control values, visits (a layer counts once per pass) and
+MR_NOTE attention residual states
+MR_LIMIT IK_MAX_E,  512
+MR_LIMIT IK_MAX_K,  32
+MR_LIMIT IK_MAX_F,  4096
+MR_LIMIT IK_MAX_KV, 64
+MR_LIMIT IK_MAX_REL, 64
+MR_LIMIT IK_MAX_RANK, 256
+MR_LIMIT IK_MAX_V,  128
+MR_LIMIT IK_MAX_ST, 64
 MR_NOTE the longest string taken from a file
 MR_LIMIT GG_MAX_STR, 0x100000
 
@@ -119,6 +130,36 @@ MR_KIND PNC,       "ple_norm_conv.weight", 2
 MR_KIND PNK,       "ple_norm_key.weight", 2
 MR_KIND PNQ,       "ple_norm_query.weight", 2
 MR_KIND PVAL,      "ple_value.weight", 2
+MR_KIND QCLIP,     "attn_q_clip.weight", 1
+MR_KIND RCLIP,     "attn_rel_clip.weight", 1
+MR_KIND REL,       "attn_rel.weight", 1
+MR_KIND RELB,      "attn_rel_bias.weight", 1
+MR_KIND SINKP,     "attn_sink_proj.weight", 1
+MR_KIND KCONV,     "attn_k_conv.weight", 1
+MR_KIND VCONV,     "attn_v_conv.weight", 1
+MR_KIND OCONV,     "attn_post_conv.weight", 1
+MR_KIND FCONV,     "ffn_post_conv.weight", 1
+MR_KIND KCP,       "attn_k_conv_proj.weight", 1
+MR_KIND VCP,       "attn_v_conv_proj.weight", 1
+MR_KIND QIN,       "attn_q_inp_norm.weight", 1
+MR_KIND KIN,       "attn_k_inp_norm.weight", 1
+MR_KIND VIN,       "attn_v_inp_norm.weight", 1
+MR_KIND ARQ,       "attn_res_query.weight", 1
+MR_KIND FRQ,       "ffn_res_query.weight", 1
+MR_KIND GSCALE_X,  "ffn_gate_up_exps.scale", 1
+MR_KIND LMQ,       "loop_msg_query.weight", 1
+MR_KIND LQD,       "loop_q_ctrl_down.weight", 1
+MR_KIND LQF,       "loop_q_ctrl_forget.weight", 1
+MR_KIND LQG,       "loop_q_ctrl_gain.weight", 1
+MR_KIND LKD,       "loop_k_ctrl_down.weight", 1
+MR_KIND LKF,       "loop_k_ctrl_forget.weight", 1
+MR_KIND LKG,       "loop_k_ctrl_gain.weight", 1
+MR_KIND LVD,       "loop_v_ctrl_down.weight", 1
+MR_KIND LVF,       "loop_v_ctrl_forget.weight", 1
+MR_KIND LVG,       "loop_v_ctrl_gain.weight", 1
+MR_KIND LFD,       "loop_ffn_ctrl_down.weight", 1
+MR_KIND LFF,       "loop_ffn_ctrl_forget.weight", 1
+MR_KIND LFG,       "loop_ffn_ctrl_gain.weight", 1
 
 MR_NOTE ---- metadata keys, in the order of their numbers (KEY_*). MR_NINE: the names every family has under its
 MR_NOTE own prefix. MR_KEYS9: a family with that prefix, KEY_id + 1 to KEY_id + 9 ----
@@ -238,6 +279,35 @@ MR_NOTE the MTP blocks after the layers of a qwen35 or qwen35moe (KEY_Q4X_10) fi
 MR_KEY Q35_NEXTN,    "qwen35.nextn_predict_layers", 2
 MR_NOTE muse-glimmer: its other keys are those of gemma4 under its own prefix
 MR_KEY MUX,          "gemma4.logit_scale", 1
+MR_KEYS9 IK9,     "inkling2_loop", 1
+MR_KEY IKX,          "inkling2_loop.loop.start", 1
+MR_KEY IKX_1,        "inkling2_loop.loop.end", 1
+MR_KEY IKX_2,        "inkling2_loop.loop.count", 1
+MR_KEY IKX_3,        "inkling2_loop.loop.gate_rank", 1
+MR_KEY IKX_4,        "inkling2_loop.loop.varying", 1
+MR_KEY IKX_5,        "inkling2_loop.attn_res.block_size", 1
+MR_KEY IKX_6,        "inkling2_loop.attention.relative_length", 1
+MR_KEY IKX_7,        "inkling2_loop.attention.relative_extent", 1
+MR_KEY IKX_8,        "inkling2_loop.attention.sliding_window", 1
+MR_KEY IKX_9,        "inkling2_loop.expert_count", 1
+MR_KEY IKX_10,       "inkling2_loop.expert_used_count", 1
+MR_KEY IKX_11,       "inkling2_loop.attention.log_scale_floor", 1
+MR_KEY IKX_12,       "inkling2_loop.attention.log_scale_alpha", 1
+MR_KEY IKX_13,       "inkling2_loop.attention.qk_clip", 1
+MR_KEY IKX_14,       "inkling2_loop.attention.relative_clip", 1
+MR_KEY IKX_15,       "inkling2_loop.activation.situ_beta", 1
+MR_KEY IKX_16,       "inkling2_loop.activation.situ_linear_beta", 1
+MR_KEY IKX_17,       "inkling2_loop.expert_weights_scale", 1
+MR_KEY IKX_18,       "inkling2_loop.final_logit_softcapping", 1
+MR_KEY IKX_19,       "inkling2_loop.shortconv.l_cache", 1
+MR_KEY IKX_20,       "inkling2_loop.rope.dimension_count", 1
+MR_KEY IKX_21,       "inkling2_loop.expert_feed_forward_length", 1
+MR_KEY IKX_22,       "inkling2_loop.vocab_size_unpadded", 1
+MR_KEY IKX_23,       "inkling2_loop.attention.value_length", 1
+MR_KEY IKX_24,       "inkling2_loop.attention.key_length_swa", 1
+MR_KEY IKX_25,       "inkling2_loop.attention.value_length_swa", 1
+MR_KEY IKX_26,       "inkling2_loop.attention.sliding_window_pattern", 1
+MR_KEY IKX_27,       "inkling2_loop.vocab_size", 1
 
 MR_NOTE ---- families ----
 MR_NOTE Sets of required keys, a bit per key number up to 63: 0 to 14 are general.architecture, the nine of the
@@ -255,6 +325,8 @@ MR_NOTE and the five ssm keys
 MR_SET NEED_GRANITEH, NEED_GRANITE | (0x1F << KEY_Q35_FIRST)
 MR_NOTE no scales, and no rope.freq_base: its attention has no RoPE
 MR_SET NEED_NEMOTRON, (NEED_LLAMA | (0x1F << KEY_Q35_FIRST)) & ~(1 << 9)
+MR_NOTE no rope.freq_base: its attention knows distances another way
+MR_SET NEED_INKLING,  NEED_LLAMA & ~(1 << 9)
 MR_NOTE id, number (GA_*), general.architecture, variant of it (PLAIN: none), required keys, x86 build
 MR_FAMILY QWEN3,     1, "qwen3",          PLAIN, NEED_QWEN3, 3
 MR_FAMILY QWEN35,    2, "qwen35",         PLAIN, NEED_QWEN35, 3
@@ -276,6 +348,7 @@ MR_FAMILY GRANITEH,  9, "granitehybrid",  PLAIN, NEED_GRANITEH, 1
 MR_NOTE read as granitehybrid files: one block a layer, nemotron_h_moe with experts in the FFN blocks
 MR_FAMILY NEMOTRON,  9, "nemotron_h",     NEMO1, NEED_NEMOTRON, 1
 MR_FAMILY NEMOMOE,   9, "nemotron_h_moe", NEMO2, NEED_NEMOTRON, 1
+MR_FAMILY INKLING,   10, "inkling2_loop", PLAIN, NEED_INKLING, 1
 
 MR_NOTE ---- chat templates the built-in one stands for: set, FNV-1a (64 bit) of the text, build ----
 MR_NOTE Qwen3: Qwen/Qwen3-0.6B-GGUF (4100 bytes), Unsloth (4761), Unsloth Qwen3-0.6B (4905)
@@ -425,6 +498,68 @@ MR_ROWS XDOWN, F, MX, DOWN_EXPS, EDIM
 MR_PROG go_q8
 MR_ROWS XGU, DIM, XQ8, GATE_EXPS, EF, UP_EXPS, EF
 MR_ROWS XDOWN, F, XQ8, DOWN_EXPS, EDIM
+
+MR_NOTE ---- inkling2_loop. HIDDEN is F. Widths: REL (relative_length), RDIM (heads * REL), RANK (control values)
+MR_NOTE DIM2 (2 * dim), DYN (4 * KV heads), THREE, FOUR.
+MR_NOTE MR_TRN: an F32 matrix, its rows and columns changed in the engine (MR_CONV with another width): tensor, weights per row, rows, slot
+MR_NOTE MR_FB: an F32 or BF16 matrix, float32 in the engine: tensor, weights per row, rows, slot
+MR_NOTE MR_TAB: attn_rel_bias, [distance][REL] in the file: by REL value in the engine, the furthest distance first
+MR_NOTE zeros after the nearest one: tensor, weights per row, rows (EXT: the distances of the layer), slot ----
+MR_NOTE a sliding-window layer
+MR_PROG ik_swa
+MR_VEC ATTN_NORM, DIM, 0
+MR_NOTE another one
+MR_PROG ik_full
+MR_VEC QIN, DIM, 0
+MR_VEC KIN, DIM, 1
+MR_VEC VIN, DIM, 2
+MR_FB KCP, DIM, DYN, 17
+MR_FB VCP, DIM, DYN, 18
+MR_PROG ik_vecs
+MR_VEC FFN_NORM, DIM, 3
+MR_VEC FRQ, DIM, 5
+MR_CONV KCONV, KVDIM, 8
+MR_CONV VCONV, KVDIM, 9
+MR_CONV OCONV, DIM, 10
+MR_CONV FCONV, DIM, 11
+MR_F32M QCLIP, HEAD, HEADS, 12
+MR_F32M RCLIP, REL, HEADS, 13
+MR_TAB RELB, REL, EXT, 14
+MR_FB SINKP, DIM, HEADS, 16
+MR_F32M ROUTER, DIM, E, 32
+MR_VEC PROBS_B, E, 33
+MR_NOTE every layer but the first
+MR_PROG ik_resq1
+MR_VEC ARQ, DIM, 4
+MR_PROG ik_resq3
+MR_F32M ARQ, DIM, THREE, 4
+MR_NOTE a layer of the loop
+MR_PROG ik_loop
+MR_F32M LMQ, DIM, FOUR, 19
+MR_F32M LQD, DIM2, RANK, 20
+MR_TRN LQF, RANK, DIM, 21
+MR_TRN LQG, RANK, DIM, 22
+MR_F32M LKD, DIM2, RANK, 23
+MR_TRN LKF, RANK, DIM, 24
+MR_TRN LKG, RANK, DIM, 25
+MR_F32M LVD, DIM2, RANK, 26
+MR_TRN LVF, RANK, DIM, 27
+MR_TRN LVG, RANK, DIM, 28
+MR_F32M LFD, DIM2, RANK, 29
+MR_TRN LFF, RANK, DIM, 30
+MR_TRN LFG, RANK, DIM, 31
+MR_PROG ik_attn
+MR_ROWS IWM, DIM, Q8, Q, QDIM, REL, RDIM, AGATE, QDIM, K, KVDIM, V, KVDIM
+MR_ROWS O, QDIM, Q8, O, DIM
+MR_NOTE the experts. Rules XNV: NVFP4 rows as they are, Q4_K ones too, any other type as Q8_0. XNV8: NVFP4 as they are, else Q8_0
+MR_PROG ik_exps
+MR_ROWS XGU, DIM, XNV, GU_EXPS, E2F
+MR_ROWS XDOWN, F, XNV8, DOWN_EXPS, EDIM
+MR_NOTE each where the file has it (beside NVFP4 rows)
+MR_PROG ik_gscale
+MR_VEC GSCALE_X, E, 36
+MR_PROG ik_dscale
+MR_VEC DSCALE, E, 37
 
 MR_NOTE ---- Mamba-2 (granitehybrid, nemotron_h). Widths: CH (inner + 2 groups * state), SSMH (its heads) and
 MR_NOTE INNER, GSIZE (inner / groups), GROUPS, SINROWS (inner + CH + SSMH). An attention layer is std_qkv and std_o.

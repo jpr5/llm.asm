@@ -13,7 +13,7 @@ FORM OUTDIR` assembles them from this directory for one row of
 | `NVIDIA-Nemotron-Open-Model-License.txt` | `WEIGHTS-LICENSE.TXT` (Nemotron 3 Nano rows) | Nemotron 3 Nano weights: the licence text as NVIDIA's page has it (v. December 15, 2025) |
 | `BSD-3-Clause-Go.txt` | `GO-LICENSE.TXT` | the Go runtime and standard library linked into `/server`: the `LICENSE` file of the Go distribution |
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
-| `notices/tie-attest.txt` | nothing yet | the modules in `tie-attest`, which you build from source (`make tie-attest`) and no image carries; for whoever passes the program on |
+| `notices/tie.txt` | the program `tie` of a release, as `tie-NOTICE.txt` | the modules in `tie`; no image carries it |
 
 What the fragments state, and where it was read:
 

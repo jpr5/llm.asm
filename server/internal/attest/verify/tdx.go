@@ -145,7 +145,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 	base, err := hex.DecodeString(ev.PCRBase)
 	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
 	if bare {
-		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.add(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents) == nil, "events: %s", eventNames(ev.Events))
 	} else {
 		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
 	}
@@ -248,6 +248,9 @@ func verifyTDQuote(r *Result, p *attest.Platform, boot bool, exp Expect) tdBody 
 	}
 
 	if o := td.GetMrOwner(); len(o) > 0 && !zero(o) {
+		if p.Type == attest.PlatformTDX { // Azure's names the VM in the runtime data
+			r.machine = hex.EncodeToString(o)
+		}
 		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone)", o)
 	}
 	return td

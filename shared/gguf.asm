@@ -43,7 +43,7 @@
 ; keys, checks and lines of aarch64/gguf.s.
 ;
 ; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
-; Q2_K, IQ4_NL, IQ4_XS, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
+; Q2_K, IQ4_NL, IQ4_XS, IQ3_S, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
 ; projection group (q|k|v, o, gate|up, down) that is Q4_K in some layers
 ; only (a Q4_K_M file's attn_v and ffn_down) gets the Q8_0 slot in every
 ; layer: Q4_K rows from its start in the layers where all the group's
@@ -91,6 +91,8 @@ extern g_arch_emb
 extern g_arch_attsc
 extern g_arch_logit
 extern g_gm_on
+extern g_mu_on
+extern g_gm_lmq4
 extern g_gm_lt
 extern g_gm_hdg
 extern g_gm_kvg
@@ -194,6 +196,8 @@ global g_q4cr
 %define MR_TPL_qwen3    6               ; the hashes of a template set
 %define MR_TPL_qwen35   7
 %define MR_TPL_qwen4    8
+%define MR_TPL_qwen35k  14
+%define MR_TPL_qwen35e  15
 %define MR_FAMTEXT      12              ; the names of the families, and gg_families (FAM_*)
 %define MR_FAMTAB       13
 %define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
@@ -316,6 +320,8 @@ mr_f_%1_e:
     dq      gg_nemo, 1, 0
 %elifidn %4, NEMO2
     dq      gg_nemo, 2, 0
+%elifidn %4, MUSE
+    dq      gg_muse, 1, 0
 %else
     dq      0, 0, 0
 %endif
@@ -1643,6 +1649,16 @@ gg_parse:
     mov     r14, rdx
 .no_nm_alias:
 %endif
+%ifndef QWEN35
+    cmp     qword [rel gg_muse], 0      ; muse-glimmer: its keys are read as the gemma4
+    je      .no_mu_alias                ; ones
+    mov     rdi, r13
+    mov     rsi, r14
+    call    gg_alias_mu
+    mov     r13, rax
+    mov     r14, rdx
+.no_mu_alias:
+%endif
     lea     rbx, [rel gg_keys]
     xor     ebp, ebp                    ; key index
 .find:
@@ -1666,6 +1682,8 @@ gg_parse:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
 %ifndef QWEN35
+    cmp     ebp, KEY_MUX                ; muse-glimmer's logit_scale
+    je      .kv_mux
 %if GH_ON
     cmp     ebp, KEY_GHX
     jae     .kv_ghx
@@ -1674,6 +1692,8 @@ gg_parse:
     jae     .kv_yarn
 %endif
 %ifdef QWEN35
+    cmp     ebp, KEY_Q35_NEXTN
+    je      .kv_nextn
     cmp     ebp, KEY_Q4X                ; qwen4exp's own keys (under the qwen35moe prefix)
     jae     .kv_q4
     cmp     ebp, KEY_MOE                ; qwen35moe.*: keys 1..9 and 16..22 under its
@@ -1686,6 +1706,14 @@ gg_parse:
     jb      .pfx
     sub     ebp, KEY_Q35_FIRST + 7 - 1
     jmp     .pfx
+.kv_nextn:                              ; qwen35.nextn_predict_layers: the place of qwen35moe's
+    or      qword [rel gg_pfx], 2
+    call    gg_u32                      ; value type
+    cmp     eax, 4
+    jne     .kv_type
+    call    gg_u32
+    mov     [rel g_q4k + Q4K_NEXTN*8], rax
+    jmp     .kv
 .kv_moe:                                ; expert_count, expert_used_count, expert_feed_forward_length,
     or      [rel gg_pfx], rcx           ; expert_shared_feed_forward_length (UINT32)
     call    gg_u32                      ; value type
@@ -2029,6 +2057,13 @@ gg_parse:
     test    eax, eax
     setnz   al
     mov     [rel gg_ghrope], rax
+    jmp     .kv
+.kv_mux:                                ; logit_scale: FLOAT32
+    call    gg_u32                      ; value type
+    cmp     eax, 6
+    jne     .kv_type
+    call    gg_u32
+    mov     [rel gg_muls], rax
     jmp     .kv
 .gm_swa:
     mov     [rel gg_gm_nswa], r13
@@ -2474,6 +2509,14 @@ gg_parse:
     mov     ebx, 8
     test    eax, eax
     jnz     .pre_ok
+    mov     rdi, r13                    ; Muse Glimmer: o200k's expression (its merges
+    mov     rsi, r14                    ; make every token: llama.cpp's whole-token rule
+    lea     rdx, [rel gg_s_inkling2]    ; for it changes nothing)
+    mov     ecx, 8
+    call    gg_eq
+    mov     ebx, 5
+    test    eax, eax
+    jnz     .pre_ok
 %endif
     mov     rdi, r13                    ; Phi-4-mini: o200k's expression (pretok.asm)
     mov     rsi, r14
@@ -2544,7 +2587,19 @@ gg_parse:
     cmp     qword [rel gg_q4x], 0       ; qwen4exp: its own keys, the shape qwen4.inc runs
     je      .q4_ok
     call    gg_q4_check
+    jmp     .next_ok
 .q4_ok:
+    mov     rcx, [rel g_q4k + Q4K_NEXTN*8] ; the MTP blocks of a qwen35 or qwen35moe file: not
+    test    rcx, rcx                    ; run, block_count becomes the trunk's
+    jz      .next_ok
+    sub     [rel gg_val + 1*8], rcx
+    ja      .next_ok
+    mov     eax, KEY_Q35_NEXTN
+    mov     ecx, KEY_Q4X_10
+    cmp     qword [rel gg_moe], 0
+    cmovne  eax, ecx
+    jmp     gg_fail_key
+.next_ok:
     cmp     qword [rel gg_next], 0      ; qwen3next without full_attention_interval
     je      .interval_ok                ; (Unsloth's Instruct files): 4, as llama.cpp takes it
     bt      qword [rel gg_have], KEY_Q35_FIRST + 5
@@ -2678,6 +2733,8 @@ gg_parse:
     cmp     qword [rel gg_spm], 0       ; SentencePiece: llama files only
     je      .not_spm
 %ifndef QWEN35
+    cmp     qword [rel gg_muse], 0      ; (muse-glimmer: byte-level BPE)
+    jne     .spm_arch
     xor     eax, eax                    ; (gemma4's vocabulary: gemma4 files, and they
     cmp     ebx, GA_GEMMA4              ; have no other)
     sete    al
@@ -2693,7 +2750,10 @@ gg_parse:
 .not_spm:
 %ifndef QWEN35
     cmp     ebx, GA_GEMMA4
+    jne     .not_gm_bpe
+    cmp     qword [rel gg_muse], 0
     je      .spm_arch
+.not_gm_bpe:
 %endif
     cmp     ebx, GA_LLAMA
     jb      .tpl_hash
@@ -2737,6 +2797,31 @@ gg_parse:
     jne     .tpl
     jmp     .tensors
 .tpl_bad:
+%ifdef QWEN35
+    cmp     ebx, 2                      ; Qwen3.5's again, for templates that write more:
+    jne     .tpl_none                   ; {hash, HDR_FLAG2_*}
+    mov     rcx, [rel gg_next]
+    or      rcx, [rel gg_q3m]
+    or      rcx, [rel gg_q4x]
+    jnz     .tpl_none
+    lea     rcx, [rel gg_templates35k]
+    mov     edx, HDR_FLAG2_KEEP_THINK
+.tpl_k:
+    mov     r8, [rcx]
+    add     rcx, 8
+    test    r8, r8
+    jz      .tpl_k_end
+    cmp     r8, [rel gg_tplh]
+    jne     .tpl_k
+    mov     [rel gg_tplf2], edx
+    jmp     .tensors
+.tpl_k_end:
+    test    edx, HDR_FLAG2_EFFORT
+    jnz     .tpl_none
+    or      edx, HDR_FLAG2_EFFORT       ; (the second list is right after the first)
+    jmp     .tpl_k
+.tpl_none:
+%endif
     FAIL    gg_e_template
 
     ; ---- tensor table ----
@@ -3443,7 +3528,8 @@ gg_alias_nm:
     inc     r8d
     cmp     r8d, r11d
     jb      .c15
-    jmp     .copy
+    dec     r11d                        ; (its dot)
+    jmp     .to
 .short:
     mov     r11d, 10                    ; "nemotron_h", then a dot
     cmp     rsi, 11
@@ -3458,27 +3544,61 @@ gg_alias_nm:
     jb      .c10
     cmp     byte [rdi + r11], '.'
     jne     .ret
-    inc     r11d
-.copy:
+.to:
+    lea     r10, [rel gg_s_graniteh]
+    mov     r8d, 13
+    jmp     gg_alias_to
+.ret:
+    ret
+%endif
+
+%ifndef QWEN35
+; gg_alias_mu(rdi = name, rsi = length) -> rax, rdx: a muse-glimmer.* name as the
+; same key under gemma4., as gg_alias_nm. Leaf; clobbers r8-r11.
+gg_alias_mu:
+    mov     rax, rdi
+    mov     rdx, rsi
+    cmp     rsi, 13
+    jbe     .ret
+    lea     r10, [rel gg_s_muse]        ; "muse-glimmer."
+    xor     r8d, r8d
+.c:
+    mov     r9b, [rdi + r8]
+    cmp     r9b, [r10 + r8]
+    jne     .ret
+    inc     r8d
+    cmp     r8d, 13
+    jb      .c
+    mov     r11d, 12
+    lea     r10, [rel gg_s_gemma4]
+    mov     r8d, 6
+    jmp     gg_alias_to
+.ret:
+    ret
+
+; gg_alias_to(rdi = name, rsi = length, r11 = where its first dot is, r10, r8 = another
+; prefix and its length) -> rax, rdx: that prefix and the name from its dot on, in
+; gg_name; the name as it is where that is longer than 63 bytes (rax, rdx hold
+; it already). Leaf; clobbers r8-r11.
+gg_alias_to:
     mov     r9, rsi
-    sub     r9, r11                     ; the rest after the prefix
-    lea     r8, [r9 + 14]               ; "granitehybrid." + rest
-    cmp     r8, 63
+    sub     r9, r11                     ; the rest from the dot on
+    add     r9, r8
+    cmp     r9, 63
     ja      .ret
     push    rsi
     push    rdi
     push    rcx
+    mov     rdx, r9
+    mov     rcx, r8
+    mov     rsi, r10
     lea     r10, [rel gg_name]
-    mov     rdx, r8
-    lea     rsi, [rel gg_s_graniteh]
     mov     rdi, r10
-    mov     ecx, 13
     rep     movsb
-    mov     byte [rdi], '.'
-    inc     rdi
+    mov     rcx, rdx
+    sub     rcx, r8
     mov     rsi, [rsp + 8]
     add     rsi, r11
-    mov     rcx, r9
     rep     movsb
     mov     byte [rdi], 0
     pop     rcx
@@ -3532,8 +3652,7 @@ gg_fail_key:
 
 ; ----------------------------------------------------------------------------
 ; gg_classify(rdi = name, rsi = length) -> rax = index of the tensor's record,
-; or -1 for a tensor the engine does not read. "output.weight" fails in a
-; Qwen3.5 file.
+; or -1 for a tensor the engine does not read.
 ; ----------------------------------------------------------------------------
 gg_classify:
     push    rbx
@@ -3564,14 +3683,8 @@ gg_classify:
     call    gg_eq
     test    eax, eax
     jz      .ropef
-    mov     r12d, TN_OUT                ; an untied LM head: not in a Qwen3.5 file
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; (qwen35moe files have one)
-    jne     .ret
-%endif
-    cmp     qword [rel gg_arch], 2
-    jne     .ret
-    FAIL    gg_e_untied
+    mov     r12d, TN_OUT                ; an untied LM head
+    jmp     .ret
 .ropef:
     mov     rdi, rbx
     mov     rsi, rbp
@@ -4161,6 +4274,8 @@ gg_header:
     je      .flags2
     or      dword [rbx + GH_FLAGS2], HDR_FLAG2_NO_THINK
 .flags2:
+    mov     eax, [rel gg_tplf2]         ; a template that writes more
+    or      [rbx + GH_FLAGS2], eax
     cmp     qword [rel gg_q3m], 0       ; qwen3moe: no output gate; Qwen3's template
     je      .flags2_q3m                 ; (--think appends nothing)
     mov     dword [rbx + GH_FLAGS2], HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_THINK_Q3
@@ -4531,8 +4646,31 @@ gg_gh_layer:
 ; cache (gemma.inc). Refused: per-layer embeddings (E2B, E4B), shared KV
 ; layers, experts (26B-A4B), a partial RoPE on the sliding-window layers,
 ; v heads unlike k heads. rbx = gg_hdr. Leaf except gg_fail.
+; A muse-glimmer file: the same two kinds of layer, one head width and base for
+; both (its global layers have no RoPE: gemma.inc).
 ; ----------------------------------------------------------------------------
 gg_header_gm:
+    cmp     qword [rel gg_muse], 0
+    je      .not_mu
+    mov     rax, [rel gg_val + 7*8]     ; muse-glimmer: one head width, one RoPE base
+    mov     [rel gg_gm], rax            ; unless the file names the sliding layers'
+    bts     qword [rel gg_gmhave], 0
+    bts     qword [rel gg_gmhave], 3
+    jc      .mu_base
+    mov     rax, [rel gg_val + 9*8]
+    mov     [rel gg_gm + 3*8], rax
+.mu_base:
+    mov     eax, KEY_MUX
+    mov     rcx, [rel gg_muls]          ; logit_scale: a positive number
+    test    rcx, rcx
+    jz      gg_fail_key
+    cmp     rcx, 0x7F800000
+    jae     .shape
+    mov     rcx, [rel gg_gm + 9*8]      ; no per-layer embeddings, shared KV layers or
+    or      rcx, [rel gg_gm + 10*8]     ; experts
+    or      rcx, [rel gg_gm + 11*8]
+    jnz     .shape
+.not_mu:
     mov     rax, [rel gg_gmhave]        ; key_length_swa, freq_base_swa,
     and     eax, 0xC9                   ; sliding_window, sliding_window_pattern
     cmp     eax, 0xC9
@@ -4954,6 +5092,8 @@ gg_layer_mix:
 %if ARCH_GG
     cmp     qword [rel gg_arch], GA_GEMMA4 ; gemma4: sliding-window layers with a KV
     jne     .mix_t                      ; cache of their own only (the copy has
+    cmp     qword [rel gg_muse], 0      ; (muse-glimmer: its gate rows have no place there)
+    jne     .no
     cmp     rdi, [rel gg_gm_s]          ; their shape)
     jae     .no
     lea     r10, [rel gg_gm_swa]
@@ -5453,6 +5593,25 @@ gg_walk_gm:
     call    gg_e_vec
     PAD64
     WPOS_TO [rbx + GH_SIZE]
+    cmp     qword [rel gg_muse], 0      ; muse-glimmer: past the image its LM head,
+    je      .not_mu                     ; Q4_K rows where the file has them; no
+    lea     rax, [rel gg_tens]          ; divisors, byte-level BPE
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
+    jne     .mu_lm
+    mov     edi, TN_OUT                 ; (it has to have one: names it as missing)
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, r14d
+    xor     ecx, ecx
+    mov     r8d, 1
+    call    gg_e_mat
+.mu_lm:
+    call    gg_walk_lm
+    PAD64
+    cmp     byte [rel gg_dry], 0
+    jne     gg_walk_ret
+    call    gg_tpl_compile
+    jmp     gg_walk_ret
+.not_mu:
     PAD64                               ; past the image: the global layers' divisors
     WPOS_TO [rel gg_x_gmff]
     mov     edi, TN_ROPEF
@@ -5553,6 +5712,10 @@ gg_gm_layer:
     je      .flags
     or      edx, GMF_V
 .flags:
+    cmp     qword [rel gg_muse], 0      ; muse-glimmer: q, k, v and gate rows
+    je      .flags_set
+    or      edx, GMF_V | GMF_GATE
+.flags_set:
     mov     [rax + GM_FL], rdx
     MR_READ MR_P_gm_norm1
     GM_AT   GM_KN
@@ -5562,6 +5725,10 @@ gg_gm_layer:
     MR_READ MR_P_gm_knorm
 .no_kn:
     MR_READ MR_P_gm_norm2
+    cmp     qword [rel gg_muse], 0
+    jne     .no_os
+    MR_READ MR_P_gm_oscale
+.no_os:
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_MOE
     jz      .v_moe
@@ -5590,12 +5757,17 @@ gg_gm_layer:
     mov     rdx, [rax + GM_FL]
     test    edx, GMF_SH
     jnz     .q
+    test    edx, GMF_GATE
+    jnz     .qkvg
     test    edx, GMF_V
     jz      .qk
     MR_READ MR_P_gm_qkv
     jmp     .ffn
 .qk:
     MR_READ MR_P_gm_qk
+    jmp     .ffn
+.qkvg:
+    MR_READ MR_P_gm_qkvg
     jmp     .ffn
 .q:
     MR_READ MR_P_gm_q
@@ -5634,6 +5806,10 @@ gg_walk_go:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     .no_lm
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB                 ; (checked after the layers: gg_check_emb)
@@ -5956,7 +6132,7 @@ gg_walk35:
     mov     esi, r14d
     call    gg_e_vec
 .onorm_done:
-    lea     rax, [rel gg_tens]          ; qwen35moe: its untied output.weight as Q8_0 rows
+    lea     rax, [rel gg_tens]          ; an untied output.weight as Q8_0 rows
     cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0 ; after the final norm, at off_lm_head
     je      .no_lm                      ; with the tied flag clear (the v3 untied head)
     PAD64
@@ -7577,7 +7753,7 @@ gg_k4_scale:
     ret
 
 ; gg_fdec(rsi = file row, rdi = float32 out, edx = K, ecx = type): F32, F16,
-; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS -> weights, by the operations of gguf_to_asmbin.py
+; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS, IQ3_S -> weights, by the operations of gguf_to_asmbin.py
 ; float_rows in their order: (d * sc) * q - (dmin * m), no FMA.
 gg_fdec:
     push    rbx
@@ -7602,6 +7778,8 @@ gg_fdec:
     je      .iq4nl
     cmp     ecx, GT_IQ4_XS
     je      .iq4xs
+    cmp     ecx, GT_IQ3_S
+    je      .iq3s
     mov     r12, rsi
     mov     r13, rdi
     shr     ebx, 8                      ; super-blocks
@@ -7828,6 +8006,67 @@ gg_fdec:
     add     r12, 136
     dec     ebx
     jnz     .iqx_b
+    jmp     .ret
+.iq3s:                                  ; IQ3_S: d at 0, 64 row numbers at 2, their ninth bits
+    mov     r12, rsi                    ; at 66, 256 signs at 74, eight scales at 106:
+    mov     r13, rdi                    ; (d * (2 sc + 1)) * (2 k + 1), or minus that
+    shr     ebx, 8
+.i3_b:
+    movzx   edi, word [r12]
+    call    gg_h2f
+    movss   [rsp], xmm0
+    xor     ebp, ebp                    ; row of four weights
+.i3_g:
+    test    ebp, 7
+    jnz     .i3_s
+    mov     ecx, ebp                    ; a scale per 32 weights
+    shr     ecx, 3
+    mov     eax, [r12 + 106]
+    lea     ecx, [rcx * 4]
+    shr     eax, cl
+    and     eax, 15
+    lea     eax, [rax * 2 + 1]
+    cvtsi2ss xmm4, eax
+    mulss   xmm4, [rsp]
+.i3_s:
+    xor     eax, eax
+    bt      [r12 + 66], ebp             ; (64 bits: the ninth of each number)
+    adc     eax, eax
+    shl     eax, 8
+    mov     al, [r12 + rbp + 2]
+    lea     rdx, [rel gg_iq3s]
+    movzx   r14d, word [rdx + rax * 2]
+    mov     ecx, ebp
+    shr     ecx, 1
+    movzx   r15d, byte [r12 + rcx + 74] ; its four signs
+    test    ebp, 1
+    jz      .i3_lo
+    shr     r15d, 4
+.i3_lo:
+    xor     ecx, ecx
+.i3_w:
+    mov     eax, r14d
+    and     eax, 15
+    lea     eax, [rax * 2 + 1]
+    mov     edx, eax
+    neg     edx
+    test    r15d, 1
+    cmovnz  eax, edx
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm4
+    movss   [r13], xmm0
+    add     r13, 4
+    shr     r14d, 4
+    shr     r15d, 1
+    inc     ecx
+    cmp     ecx, 4
+    jb      .i3_w
+    inc     ebp
+    cmp     ebp, 64
+    jb      .i3_g
+    add     r12, 110
+    dec     ebx
+    jnz     .i3_b
     jmp     .ret
 .iq16:                                  ; 32 weights xmm4 * k[q] of the 16 bytes at rsi -> r13:
                                         ; the low nibbles' 16, then the high ones'
@@ -8935,7 +9174,8 @@ gg_walk_ext:
 ; ----------------------------------------------------------------------------
 ; gg_walk_lm: output.weight, when the file has one (an untied LM head: llama,
 ; qwen2, qwen3), as Q8_0 rows at gg_wpos (gg_x_lm); Q4_K is refused, as the
-; ARM64 engine refuses it. Both passes of gg_walk.
+; ARM64 engine refuses it, but in a muse-glimmer file, whose forward pass has
+; Q4_K rows for it (gg_lmt: their type). Both passes of gg_walk.
 ; ----------------------------------------------------------------------------
 gg_walk_lm:
     push    rbx
@@ -8947,6 +9187,10 @@ gg_walk_lm:
     je      .mat
     cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q4_K
     jne     .mat
+%ifndef QWEN35
+    cmp     qword [rel gg_muse], 0
+    jne     .mat
+%endif
     FAIL    gg_e_outq4
 .mat:
     PAD64
@@ -8956,6 +9200,14 @@ gg_walk_lm:
     mov     edx, [rbx + GH_DIM]
     mov     ecx, ET_Q8
     mov     r8d, 1
+%ifndef QWEN35
+    lea     rax, [rel gg_tens]          ; Q4_K (muse-glimmer): Q4_K rows
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q4_K
+    jne     .not_q4
+    mov     ecx, ET_Q4K
+.not_q4:
+    mov     [rel gg_lmt], ecx
+%endif
     lea     rax, [rel gg_tens]          ; fast mode, Q6_K: the file's rows
     cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q6_K
     jne     .q8
@@ -9641,11 +9893,18 @@ gg_publish:
     cmove   eax, ecx
     mov     [rel g_tok_gpt4o], rax
     xor     eax, eax                    ; tekken: a BOS before --raw text too (llama.cpp's
-    cmp     rdx, 8                      ; add_bos for tekken, unless the file says no)
+    cmp     qword [rel gg_muse], 0      ; add_bos for tekken, unless the file says no);
+    jne     .bos_mu                     ; muse-glimmer: where the file says so
+    cmp     rdx, 8
     jne     .bos_set
     mov     rdx, [rel gg_have]
     bt      rdx, KEY_ADDBOS
     jnc     .bos_on
+    cmp     qword [rel gg_addbos], 0
+    je      .bos_set
+    jmp     .bos_on
+.bos_mu:
+    mov     rdx, [rel gg_have]
     cmp     qword [rel gg_addbos], 0
     je      .bos_set
 .bos_on:
@@ -9695,9 +9954,12 @@ gg_publish:
     ; the global layers' shape and RoPE, the window, the scales
     xor     eax, eax
     mov     [rel g_arch_flags], rax
-    mov     [rel g_tok_num3], rax
     mov     [rel g_tok_gpt2], rax
+    cmp     qword [rel gg_muse], 0      ; (muse-glimmer: gpt-4o's word split, above)
+    jne     .gm_tok
+    mov     [rel g_tok_num3], rax
     mov     [rel g_tok_gpt4o], rax
+.gm_tok:
     mov     [rel g_arch_rot], rax
     mov     [rel g_arch_af], eax
     mov     rcx, [rel gg_img]
@@ -9736,6 +9998,17 @@ gg_publish:
     mov     [rel g_gm_thetag], eax
     mov     rax, [rel gg_x_gmff]
     add     rax, rcx
+    mov     rdx, [rel gg_muse]
+    mov     [rel g_mu_on], rdx
+    mov     esi, [rel g_gm_embq4]       ; the LM head's rows: the embedding's,
+    test    rdx, rdx
+    jz      .gm_lm
+    xor     eax, eax                    ; or muse-glimmer's own; no divisors
+    mov     esi, [rel gg_lmt]
+    mov     rdx, [rel gg_muls]
+    mov     [rel g_arch_logit], edx     ; logit_scale (arch_logits)
+.gm_lm:
+    mov     [rel g_gm_lmq4], esi
     mov     [rel g_gm_ropeff], rax
     cvtsi2ss xmm0, dword [rel gg_hdr + GH_DIM] ; sqrtf(dim), as llama.cpp scales
     sqrtss  xmm0, xmm0                  ; the embedding
@@ -10029,6 +10302,17 @@ MR_READ MR_GROUPS
 gg_fmt:
 MR_READ MR_FMT
     db 0xFF, 0, 0, 0
+%macro IQ3_NOTE 0+
+%endmacro
+%macro IQ3_ROWS 1-*
+%rep %0
+    dw      %1
+%rotate 1
+%endrep
+%endmacro
+align 2
+gg_iq3s:
+%include "iq3s_grid.inc"
 gg_iq4_kv:      db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 ; IQ4 codes' values
 gg_s_gpt2:      db "gpt2"
 gg_hexdig:      db "0123456789ABCDEF"
@@ -10074,6 +10358,8 @@ gg_s_qwen4exp:  db "qwen4exp"
 gg_s_think:     db 7, "<think>"
 %else
 gg_s_gemma4:    db "gemma4"
+gg_s_muse:      db "muse-glimmer."
+gg_s_inkling2:  db "inkling2"
 gg_s_yarn:      db "yarn"
 gg_s_graniteh:  db "granitehybrid"
 gg_s_nemoh:     db "nemotron_h_moe."
@@ -10103,6 +10389,11 @@ gg_templates35:
 MR_READ MR_TPL_qwen35
     dq 0
 %ifdef QWEN35
+gg_templates35k:                        ; HDR_FLAG2_KEEP_THINK, then with HDR_FLAG2_EFFORT
+MR_READ MR_TPL_qwen35k
+    dq 0
+MR_READ MR_TPL_qwen35e
+    dq 0
 ; qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
 gg_q4names:
     dq gg_n_ohcn, gg_n_ohcn_e - gg_n_ohcn, TN_OHCN
@@ -10210,6 +10501,9 @@ gg_tpl_rules:
     db      13                          ; gpt-oss: the harmony format
     NEEDLE  "<|start|>"
     NEEDLE  "<|channel|>"
+    db      TPL_MUSE                    ; Muse Glimmer: messages to a recipient
+    NEEDLE  "<|start|>"
+    NEEDLE  "assistant to=self<|message|>"
     db      7
     NEEDLE  "[INST]"
     NEEDLE  "[/INST]"
@@ -10229,12 +10523,11 @@ gg_e_meta:      db "error: GGUF metadata is malformed, or the file ends inside i
 gg_e_mem:       db "error: not enough memory for the model", 10, 0
 gg_e_read:      db "error: cannot read the model file", 10, 0
 gg_e_range:     db "error: a tensor in the model header lies outside the file", 10, 0
-gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
 gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
 gg_e_tokmodel:  db "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)", 10, 0
 gg_e_gmple:     db "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)", 10, 0
 gg_e_gmmoe:     db "error: Gemma 4 experts the engine does not run (at most 256, 16 per token, width in blocks of 32)", 10, 0
-gg_e_gmshape:   db "error: Gemma 4 layer shapes the engine does not run (head widths, KV heads per layer, sliding-window pattern)", 10, 0
+gg_e_gmshape:   db "error: Gemma 4 or Muse Glimmer layer shapes the engine does not run (head widths, KV heads per layer, sliding-window pattern)", 10, 0
 gg_e_gmrank:    db "error: Gemma 4 merges: a merge names a text that is no token, or too many merges", 10, 0
 gg_e_spmarch:   db "error: GGUF file with a SentencePiece tokenizer (tokenizer.ggml.model llama) that is not a llama file", 10, 0
 gg_e_scores:    db "error: GGUF tokenizer: scores and tokens differ in number", 10, 0
@@ -10254,8 +10547,8 @@ gg_e_lingroup:  db "error: GGUF file with fewer Gated DeltaNet key heads than va
 gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses", 10, 0
 gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
-gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)", 10, 0
-gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss)", 10, 0
+gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)", 10, 0
+gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer)", 10, 0
 gg_e_gomoe:     db "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 32 up to 4096)", 10, 0
 gg_e_goshape:   db "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)", 10, 0
 gg_e_gscale:    db "error: GGUF granite scales must be positive numbers", 10, 0
@@ -10274,7 +10567,7 @@ gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (Nemotron-H with expe
 gg_e_nm:        db "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)", 10, 0
 gg_e_ssm:       db "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads, 32-channel multiples)", 10, 0
 %if ARCH_GG && GM_ON == 0
-gg_e_isa:       db "error: Gemma 4, gpt-oss, Granite 4.0-H and Nemotron-H require the AVX2 build with FAST_Q8=1", 10, 0
+gg_e_isa:       db "error: Gemma 4, Muse Glimmer, gpt-oss, Granite 4.0-H and Nemotron-H require the AVX2 build with FAST_Q8=1", 10, 0
 %endif
 %ifdef QWEN35
 gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)", 10, 0
@@ -10327,6 +10620,7 @@ gg_g_logit:     resd 1
                 resd 1
 gg_p3:          resq 3                  ; phi3: rope.dimension_count, attn_factor (f32 bits), original_context_length; 0: absent
 gg_yarn:        resq 3                  ; qwen3: 1 rope.scaling.type yarn, factor (f32 bits), original_context_length
+gg_tplf2:       resd 2                  ; HDR_FLAG2_* of the chat template
 gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
 gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
 gg_x_ropeff:    resq 1
@@ -10382,6 +10676,10 @@ gg_moehave:     resq 1                  ; bit i: value i of gg_moev was read
 gg_d2:          resq 1                  ; gg_tensor: the third dimension wanted (0: none)
 %else
 gg_d2:          resq 1
+gg_muse:        resq 1                  ; 1: general.architecture muse-glimmer (gg_arch GA_GEMMA4)
+gg_lmt:         resd 1                  ; engine type of the LM head's rows (gg_walk_lm)
+                resd 1
+gg_muls:        resq 1                  ; its logit_scale (f32 bits), 0: not read
 gg_gm_nff:      resq 1                  ; gemma4: entries of gg_gm_ffa (0: feed_forward_length was one number)
 gg_gm_ffa:      resd MODEL_MAX_LAYERS   ; feed_forward_length per layer
 gg_gm_s:        resq 1                  ; layers with a KV cache of their own (the rest read layer S - 2 / S - 1)

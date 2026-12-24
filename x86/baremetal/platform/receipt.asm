@@ -13,7 +13,7 @@
 ;   rc_write(rdi = rc, rsi = created)   "receipt":{...} at g_ob, of the request
 ;                                       in g_gen
 ;   rc_known(rdi = sha256 of a receipt) -> eax = 1: it is one of the last RC_KEPT
-;                                       that rc_write wrote (attest.asm; BM_CVM)
+;                                       that rc_write wrote (evidence.asm)
 ;
 ; The model's fingerprint is not worked out here: the image's LLM.CFG has it
 ; (model_sha256=) with the CRC of the model check file it was made with
@@ -30,7 +30,7 @@ extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_che
 %define RC_KEPT         1024            ; a power of two
 
 section .text
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 global rc_known
 %endif
 global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
@@ -249,13 +249,19 @@ rc_write:
     test    qword [g_gen + GR_FLAGS], GRF_THINK
     cmovz   rdi, rax
     call    ob_s
-    mov     edi, [g_gen + GR_DAY]       ; gpt-oss: what its system message says
+    mov     edi, [g_gen + GR_DAY]       ; gpt-oss, Muse Glimmer: what the system message says
     test    edi, edi
     jz      .no_day
     mov     rsi, rsp
     call    plat_date
     mov     byte [rsp + 10], 0
-    S       ',"reasoning_effort":"medium","prompt_date":"'
+    S       ',"reasoning_effort":"'
+    lea     rdi, [s_medium]
+    lea     rax, [s_xhigh]
+    cmp     qword [g_engine_info + EI_TMPL], 21
+    cmove   rdi, rax
+    call    ob_s
+    S       '","prompt_date":"'
     mov     rdi, rsp
     call    ob_s
     mov     edi, '"'
@@ -288,7 +294,7 @@ rc_write:
     mov     edi, '}'
     call    ob_c
     mov     qword [rbx + RC_ON], 0
-%ifdef BM_CVM
+%ifdef BM_ATTEST
     lea     rdi, [g_rc_sha]             ; the receipt's own sha256, for evidence that names it
     call    sha256_init
     lea     rdi, [g_rc_sha]
@@ -324,7 +330,7 @@ rc_write:
     mov     [g_ob], rax
     ret
 
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 rc_known:
     mov     rcx, [g_rc_count]
     mov     eax, RC_KEPT
@@ -396,5 +402,7 @@ s_false:        db "false", 0
 s_stop:         db "stop", 0
 s_length:       db "length", 0
 s_unknown:      db "unknown", 0
+s_medium:       db "medium", 0
+s_xhigh:        db "xhigh", 0
 s_m_mode:       db "receipts need exact mode: start the image with engine=--exact in LLM.CFG", 0
 s_m_model:      db "this image has no checked fingerprint of its model file (model_sha256= and model_crc= in LLM.CFG, and MODEL.CRC)", 0

@@ -19,14 +19,51 @@
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
+; x_experts() -> rax: the tensor record of the file's first layer with experts
+; (its down matrices), 0: none
+x_experts:
+    push rbx
+    push r12
+    sub rsp,40
+    xor ebx,ebx
+.l: mov dword [rsp],'blk.'
+    lea rdi,[rsp+4]
+    mov eax,ebx
+    xor edx,edx
+    mov ecx,10
+    div ecx
+    test eax,eax
+    jz .u
+    add al,'0'
+    stosb
+.u: lea eax,[rdx+'0']
+    stosb
+    lea rsi,[rel x_exps]
+    mov ecx,x_exps_n
+    rep movsb
+    mov rsi,rdi
+    mov rdi,rsp
+    sub rsi,rdi
+    call t_find
+    test rax,rax
+    jnz .r
+    inc ebx
+    cmp ebx,99
+    jbe .l
+    xor eax,eax
+.r: add rsp,40
+    pop r12
+    pop rbx
+    ret
+x_exps:     db ".ffn_down_exps.weight"
+x_exps_n    equ $ - x_exps
+
 ; x_moe_alloc() -> rax 0 | -1: the scratch, for a file with experts
 x_moe_alloc:
     sub rsp,8
     mov qword [rel xm_q8],0
     mov qword [rel xm_cv],0
-    lea rdi,[rel moe_name]
-    mov esi,moe_name_n
-    call t_find
+    call x_experts
     test rax,rax
     jz .ok
     mov edi,XM_CODES + 2 * XM_SCALES + XM_LISTS + XM_LOGITS + XM_CV

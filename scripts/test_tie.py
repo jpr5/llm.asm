@@ -112,7 +112,7 @@ def main():
     ok(good, "a template without a program in the bare-metal images is refused for --raw")
     ok(tie.check(os.path.join(d, "synth-sm1.gguf"))[0]["template"]["kind"] == 8, "... and not for the containers")
     tie.template_programs = programs
-    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18}
+    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18, 19, 20}      # (19, 20: Qwen3.5's by its READY)
     ok(have == want, "the bare-metal images have a program for every template the engines know: %s" % sorted(have ^ want))
 
     a, b = next((a, b) for k, a, b in tie.template_rules() if k == 16)
@@ -156,8 +156,17 @@ def main():
                 ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
                 ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
             have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
-            why = tie.gpu_tensors(dict(architecture=arch, layers=2, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
+            why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
+
+        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
+                               (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):
+            why = None
+            try:
+                tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, next_layers=0, tensor_types={"Q4_K": 1}, bytes=1), **change))
+            except tie.Refused as e:
+                why = str(e)
+            ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
 
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:

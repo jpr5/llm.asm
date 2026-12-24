@@ -52,14 +52,37 @@ func stripThink(s string) string {
 	return s
 }
 
+// splitThink: an assistant message's reasoning and its answer, both trimmed.
+func splitThink(s string) (reasoning, answer string) {
+	if i := strings.LastIndex(s, "</think>"); i >= 0 {
+		reasoning = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s[:i]), "<think>"))
+		s = s[i+len("</think>"):]
+	}
+	return reasoning, strings.TrimSpace(s)
+}
+
+// effortText: what Qwen3.8's template says of each reasoning effort. Its
+// default is xhigh, "high" is another name for it, and "medium" says nothing.
+var effortText = map[string]string{
+	"": effortXhigh, "xhigh": effortXhigh, "high": effortXhigh, "medium": "",
+	"low": "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.",
+}
+
+const effortXhigh = "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, " +
+	"consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
+
 // TemplateIDs are the template token ids of an .asmbin v3 model (Qwen3.5),
 // from the engine's READY frame. Limit is the number of ids the engine may
 // generate. ThinkNL: with thinking enabled the prompt ends in "<think>\n"
 // (Qwen3.5); Qwen3 appends nothing. NoThink: the template opens no think
 // block at all (Qwen3-Next Instruct and Coder), with thinking on or off.
+// KeepThink: every earlier assistant message has its think block, empty or
+// not (Ornith 1.5, Qwen3.8). SysEffort: with thinking on the system turn
+// starts with the reasoning effort (Qwen3.8); Effort is the one asked for.
 type TemplateIDs struct {
 	ImStart, ImEnd, ThinkStart, ThinkEnd, User, Assistant, NL, NL2, Limit uint32
-	ThinkNL, NoThink                                                      bool
+	ThinkNL, NoThink, KeepThink, SysEffort                                bool
+	Effort                                                                string
 }
 
 // qwen3IDs is the template of v1 / v2 models (their READY frame has no ids).
@@ -78,11 +101,13 @@ func BuildPrompt(msgs []Message, think bool) []Segment {
 // text for the engine to encode. For one user message this gives the tokens
 // of the CLI's `asm-llm -p TEXT`, with and without --think.
 //
-// A Llama 3.x / Qwen2 GGUF file has a template of its own (archtmpl.go); it
-// has no thinking switch (DeepSeek-R1 distills always think).
+// A Llama 3.x / Qwen2 GGUF file has a template of its own (archtmpl.go);
+// ReadyInfo.thinking says which of them have a thinking switch.
 func BuildPromptFor(info ReadyInfo, msgs []Message, think bool) []Segment {
 	if info.Arch != nil {
-		return info.Arch.Prompt(msgs)
+		a := *info.Arch
+		a.Think = think
+		return a.Prompt(msgs)
 	}
 	if info.Tmpl == nil {
 		return BuildPrompt(msgs, think)
@@ -92,7 +117,7 @@ func BuildPromptFor(info ReadyInfo, msgs []Message, think bool) []Segment {
 
 // buildPrompt: system is the id of "system", 0 = send the role name as text.
 func buildPrompt(ids *TemplateIDs, system uint32, msgs []Message, think bool) []Segment {
-	segs, toks := renderMessages(ids, system, msgs, false)
+	segs, toks := renderMessages(ids, system, msgs, false, think)
 	toks = append(toks, generationPrompt(ids, think)...)
 	return append(segs, Segment{Kind: segTokens, Tokens: toks})
 }
@@ -128,7 +153,7 @@ func openPrompt(info ReadyInfo, msgs []Message) (prefix, reply []Segment) {
 		return info.Arch.OpenPrompt(msgs)
 	}
 	ids, system := templateFor(info)
-	prefix, toks := renderMessages(ids, system, msgs, true)
+	prefix, toks := renderMessages(ids, system, msgs, true, false)
 	if len(toks) > 0 {
 		prefix = append(prefix, Segment{Kind: segTokens, Tokens: toks})
 	}
@@ -177,16 +202,33 @@ func endTexts(info ReadyInfo) []string {
 // renderMessages renders the turns; toks are the ids not yet in a segment.
 // With openLast the last message is left open: its closing <|im_end|>\n is
 // not added, so more text can follow in the same turn.
-func renderMessages(ids *TemplateIDs, system uint32, msgs []Message, openLast bool) (segs []Segment, toks []uint32) {
+func renderMessages(ids *TemplateIDs, system uint32, msgs []Message, openLast, think bool) (segs []Segment, toks []uint32) {
 	flush := func() {
 		if len(toks) > 0 {
 			segs = append(segs, Segment{Kind: segTokens, Tokens: toks})
 			toks = nil
 		}
 	}
-	for i, m := range msgs {
+	text := func(s string) {
+		flush()
+		segs = append(segs, Segment{Kind: segText, Text: []byte(s)})
+	}
+	first := 0
+	if e := effortText[ids.Effort]; ids.SysEffort && think && e != "" {
+		if len(msgs) > 0 && msgs[0].Role == "system" && !(openLast && len(msgs) == 1) {
+			first = 1
+			if msgs[0].Content != "" {
+				e += "\n\n" + strings.TrimSpace(msgs[0].Content)
+			}
+		}
+		toks = append(toks, ids.ImStart)
+		text("system\n" + e)
+		toks = append(toks, ids.ImEnd, ids.NL)
+	}
+	for i := first; i < len(msgs); i++ {
+		m := msgs[i]
 		content := m.Content
-		if m.Role == "assistant" {
+		if m.Role == "assistant" && !ids.KeepThink {
 			content = stripThink(content)
 		}
 		toks = append(toks, ids.ImStart)
@@ -202,7 +244,13 @@ func renderMessages(ids *TemplateIDs, system uint32, msgs []Message, openLast bo
 			segs = append(segs, Segment{Kind: segText, Text: []byte(m.Role)})
 		}
 		toks = append(toks, ids.NL)
-		if content != "" {
+		if m.Role == "assistant" && ids.KeepThink {
+			r, c := splitThink(content)
+			toks = append(toks, ids.ThinkStart)
+			text("\n" + r + "\n")
+			toks = append(toks, ids.ThinkEnd)
+			text("\n\n" + c)
+		} else if content != "" {
 			flush()
 			segs = append(segs, Segment{Kind: segText, Text: []byte(content)})
 		}

@@ -81,6 +81,9 @@ type Expect struct {
 	AllowNoPlatform bool
 	// FetchCerts: let go-sev-guest fetch a missing VCEK from AMD's KDS.
 	FetchCerts bool
+	// AMDRevocation: AMD's revocation list for the chip's product line, DER
+	// (FetchAMDRevocation); nil: not checked, and a warning says so.
+	AMDRevocation []byte
 	// GPUReference: NVIDIA's reference values and revocation answers for the
 	// GPU's report; nil: not compared, and warnings say so.
 	GPUReference GPUReference
@@ -88,6 +91,12 @@ type Expect struct {
 	// connection to the server was made with; the measured tls event must
 	// equal it. Empty: the tls event, if any, is reported only.
 	TLSKey string
+	// MachineID: the machine it has to be, by the cloud's own name for it, which has to
+	// come from the cloud and not from the server: on Azure the VM's id (vmId), on AWS
+	// (nitrotpm) the instance's, on Google Cloud's TDX PROJECTNUMBER/ZONE/INSTANCEID.
+	MachineID string
+	// MachineSecret: what whoever started the machine gave it (attest.MachineBinding).
+	MachineSecret []byte
 	// ImageDigests: accepted Authenticode digests (hex) of the bare-metal
 	// image's BOOTX64.EFI (ImageDigestsFile): SHA-256s, checked against PCR 4's
 	// boot application events, and on platform tdx SHA-384s, against RTMR1's.
@@ -128,6 +137,7 @@ type Result struct {
 	Checks      []Check
 	PCRValue    []byte
 	ModelSHA256 string
+	machine     string // as the signed part of the evidence names it: checkMachine
 }
 
 // OK: no check failed.
@@ -229,6 +239,7 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		r.add(false, "GPU report present (google-vtpm claims a genuine GPU)")
 	}
 	verifyGPU(r, ev, exp)
+	checkMachine(r, ev, exp)
 	return r
 }
 
@@ -333,7 +344,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		// measured by the firmware into a PCR that is zero at boot: no
 		// base to take on trust
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
-		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.add(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents) == nil, "events: %s", eventNames(ev.Events))
 	} else {
 		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
 		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
@@ -462,7 +473,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by the chip's VCEK, chained to AMD's root%s", errSuffix(err))
 	checkSNPPolicy(r, rep.GetPolicy())
-	noteSNPFirmware(r, rep.GetReportedTcb())
+	checkAMD(r, rep, chain.VcekCert, abi.VcekReportSigner, exp)
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
 	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements, false)
 	return rep.GetReportData()
@@ -489,6 +500,7 @@ func verifyRuntimeData(r *Result, ev *attest.Evidence, runtimeData []byte, akPub
 		}
 	}
 	r.add(match, "runtime data's HCLAkPub is the key that signed the quote")
+	r.machine, _ = rt.VMConfiguration["vmUniqueId"].(string)
 	if len(rt.VMConfiguration) > 0 {
 		keys := make([]string, 0, len(rt.VMConfiguration))
 		for k := range rt.VMConfiguration {
@@ -532,8 +544,12 @@ func errSuffix(err error) string {
 
 func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	events := map[string]attest.Event{}
+	nothing := sha256.Sum256(nil)
 	for _, e := range ev.Events {
 		events[e.Name] = e
+		if e.Absent && !strings.EqualFold(e.SHA256, hex.EncodeToString(nothing[:])) {
+			r.add(false, "measured %s is said to be absent, but %s is the SHA-256 of something", e.Name, short(e.SHA256)) // nobody signs the word
+		}
 	}
 	man, src := exp.Manifest, "the given manifest"
 	if man == nil {
@@ -557,6 +573,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 					SHA256 string `json:"sha256"`
 				} `json:"ple"`
 			} `json:"model"`
+			GPU struct {
+				Firmware struct {
+					SHA256 string `json:"sha256"`
+				} `json:"firmware"`
+			} `json:"gpu"`
 			Reference struct {
 				Platform     string `json:"platform"`
 				EngineSHA256 string `json:"engine_sha256"`
@@ -573,6 +594,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				r.add(has && ple.SHA256 == m.Model.PLE.SHA256, "measured PLE table %s is the manifest's %s", orNone(ple.SHA256), short(m.Model.PLE.SHA256))
 			} else if has && exp.FileSHA256["ple"] == "" {
 				r.add(false, "the build manifest names no PLE table: the measured one, %s, is compared with nothing (--ple-sha256)", ple.SHA256)
+			}
+			if fw, has := events["firmware"]; has && m.GPU.Firmware.SHA256 != "" {
+				r.add(fw.SHA256 == m.GPU.Firmware.SHA256, "measured GPU firmware %s is the manifest's %s", short(fw.SHA256), short(m.GPU.Firmware.SHA256))
+			} else if has && !fw.Absent {
+				r.add(false, "the build manifest names no GPU firmware: the measured one, %s, is compared with nothing", fw.SHA256)
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
@@ -600,6 +626,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		} else if has && (f.name != "ple" || man == nil) {
 			r.note("warn", "measured %s %s NOT compared with anything (--%s-sha256)", f.what, short(e.SHA256), f.name)
 		}
+	}
+	if fw, has := events["firmware"]; has && !fw.Absent && man == nil {
+		r.note("warn", "measured GPU firmware %s NOT compared with anything (--manifest)", short(fw.SHA256))
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")

@@ -263,8 +263,12 @@ a_x4_conv:
 p_x4_delta:                             ; [beta | alpha] rows, A6 a scratch
     xor eax,eax
     cmp dword [rdi+OPA_A3+12],NO_ACT
-    jne p_x35_delta
-    ret
+    je .r
+    mov ecx,[rdi+DTA_NV]
+    lea r8d,[rcx-1]
+    test ecx,r8d                        ; (k_x_gate4: a power of two)
+    jz p_x35_delta
+.r: ret
 
 a_x4_delta:
     push rbx

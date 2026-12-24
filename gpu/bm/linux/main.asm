@@ -48,7 +48,8 @@
 ; memory that the CPU caches, as the container does (family.asm: the model's
 ; upload takes seconds, not most of a minute); TIE_EXACT=1 records in exact
 ; mode (PM_EXACT pack rows only: an op without one stops the run);
-; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
+; TIE_EXACT=t also takes the exact rows under test (PM_XTEST), TIE_FAST=t the
+; fast ones (PM_FTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them). TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
@@ -248,6 +249,16 @@ _start:
     mov [rel ops_mode],eax
     jmp .env
 .maxseq4:
+    mov rax,'TIE_FAST'                  ; TIE_FAST=t: fast mode's rows that no card has
+    cmp [rsi],rax                       ; run too (PM_FTEST; exact mode wins)
+    jne .maxseq4b
+    cmp word [rsi+8],'=t'
+    jne .env
+    test dword [rel ops_mode],2 | 4
+    jnz .env
+    mov dword [rel ops_mode],1 | 8
+    jmp .env
+.maxseq4b:
     mov rax,'TIE_CHUN'                  ; TIE_CHUNK=N: prompt chunks of N
     cmp [rsi],rax                       ; tokens at most (1..512)
     jne .maxseq5
@@ -1038,10 +1049,13 @@ ids:
     jae .ptd
     lea rax,[rel genbuf]
     mov edi,[rax+r12*4]
+    cmp edi,-1                          ; no token (a result that is not finite): no text
+    je .pn
     call [rel ops+LO_PIECE]
     mov rsi,rax
     mov edi,1
     call sys_write_all
+.pn:
     inc r12
     jmp .pt
 .ptd:

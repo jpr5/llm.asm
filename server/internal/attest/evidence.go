@@ -33,10 +33,11 @@ const Schema = "tie.attestation/v1"
 // The measurements, in the order they are extended into the PCR. The first
 // four are always there; ple (a Qwen4 model's table), draft and kev only when
 // the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate),
+// machine when it was given a secret (MachineBinding),
 // receipt (ReceiptSignature.KeyDigest of the receipt key) not from servers older than it.
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"ple", "draft", "kev", "tls", ReceiptEvent}
+	OptionalEvents = []string{"ple", "draft", "kev", "tls", MachineEvent, ReceiptEvent}
 )
 
 // KindBareMetal marks evidence from the bare-metal image on an Azure
@@ -45,18 +46,22 @@ var (
 // left boot services (EV_IPL events "tie:config", "tie:manifest",
 // "tie:model", each the SHA-256 of the file), the image itself is in PCR 4
 // (its Authenticode digest, measured by the firmware), and the TCG event
-// log comes with the evidence.
+// log comes with the evidence. On AWS (nitro.asm) the same with NitroTPM.
 const KindBareMetal = "baremetal"
 
 // BareMetalEvents are the bare-metal image's measurements, in order.
 var BareMetalEvents = []string{"config", "manifest", "model"}
 
-// CheckBareMetalEventNames: exactly BareMetalEvents, in order.
-func CheckBareMetalEventNames(events []Event) error {
-	if len(events) != len(BareMetalEvents) {
-		return fmt.Errorf("%d events, want %d", len(events), len(BareMetalEvents))
+// GPUImageEvents are those of the no-OS GPU image on AWS (nitro.asm): the GPU's
+// firmware, which the image loads, too.
+var GPUImageEvents = []string{"config", "manifest", "model", "firmware"}
+
+// CheckEventsAre: exactly these events, in order.
+func CheckEventsAre(events []Event, names []string) error {
+	if len(events) != len(names) {
+		return fmt.Errorf("%d events, want %d", len(events), len(names))
 	}
-	for i, n := range BareMetalEvents {
+	for i, n := range names {
 		if events[i].Name != n {
 			return fmt.Errorf("event %d is %q, want %q", i, events[i].Name, n)
 		}

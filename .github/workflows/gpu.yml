@@ -119,7 +119,7 @@ jobs:
   programs:
     name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install nasm and numpy
@@ -127,6 +127,11 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm python3-numpy
       - run: make test-gpu-programs
+      - run: make test-spark-look
+      # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
+      - run: |
+          sudo apt-get install -y --no-install-recommends binutils binutils-aarch64-linux-gnu qemu-user
+          make test-spark-hello test-spark-steps test-arm64-engine
       - run: make test-gpu-accuracy
       # The exact kernels on upstream's SM86 emulator: the static pass over the
       # whole image, then the emulator tests' cases with every hazard collected
@@ -141,6 +146,8 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
+      # Fast mode's gated attention, for 1 to 8 query heads a KV head
+      - run: make test-gpu-gated
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
@@ -202,6 +209,18 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35
+
+  prompts-q35-27b:
+    name: Qwen3.8-27B's shape, exact prompt and decode logits on the SASS emulator against the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-exact-gpu-prompts-q35-27b
 
   prompts-groups:
     name: YaRN scaling, and layers of mixed types, exact logits on the SASS emulator against the CPU engine's
@@ -394,3 +413,26 @@ jobs:
       # A damaged model file in fast mode, on the three AMD packs
       - run: make test-gpu-finite FINITE_OPTS=--amd
         timeout-minutes: 25
+      # the V710 driver's own kernels against llvm-mc (seconds)
+      - run: make amdvf-verify-isa
+        timeout-minutes: 5
+
+  # The two other AMD packs as gfx11's: forms against llvm-mc, kernels and exact prompts on
+  # the wave32 emulator
+  gfx1x:
+    name: ${{ matrix.gfx }} backend (forms, kernels and exact prompts on the wave32 emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        gfx: [gfx10, gfx12]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm llvm-20
+      - run: make test-${{ matrix.gfx }}-isa
+      - run: make test-${{ matrix.gfx }}-kernels
+      - run: make test-${{ matrix.gfx }}-prompts

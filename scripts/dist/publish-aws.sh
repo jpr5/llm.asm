@@ -273,6 +273,8 @@ else
 	fi
 	set --
 	[ "$IMDS_SUPPORT" = none ] || set -- --imds-support "$IMDS_SUPPORT"
+	# the GPU image attests with NitroTPM (docs/ATTESTATION.md); an AMI can't get one later
+	[ -z "${GPU_FAMILY:-}" ] || set -- "$@" --tpm-support v2.0
 	cap AMI aws ec2 register-image --name "$AMI_NAME" --description "$DESC" \
 		--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
 		--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \

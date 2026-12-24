@@ -168,6 +168,8 @@ extern sys_openat_wr
 extern q35_moe_dump_fd
 %ifndef BARE_METAL
 extern g_q4_on                          ; shared/qwen4.inc: a Qwen4 model
+extern g_tpl_new                        ; tokenizer.asm
+global g_chat_pos
 %endif
 %endif
 %if ARCH_GG
@@ -314,7 +316,7 @@ _start:
     mov     qword [rel opt_max_tok], 128
     mov     qword [rel opt_threads], 0  ; 0 = auto-detect available CPUs
     mov     qword [rel opt_ctx_len], 2048
-    mov     dword [rel opt_think], 0
+    mov     dword [rel opt_think], 4    ; as the file's template has it (tok_build_chat_prompt)
     mov     dword [rel opt_raw], 0
     mov     dword [rel opt_chat], 0
     mov     dword [rel opt_has_prompt], 0
@@ -413,8 +415,16 @@ _start:
     lea     rsi, [rel flg_think]
     call    str_eq
     test    eax, eax
-    jz      .chk_raw
+    jz      .chk_nothink
     mov     dword [rel opt_think], 1
+    jmp     .arg_next
+.chk_nothink:
+    mov     rdi, r14
+    lea     rsi, [rel flg_nothink]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_raw
+    mov     dword [rel opt_think], 0
     jmp     .arg_next
 
 .chk_raw:
@@ -1840,12 +1850,24 @@ worker_main:
 .seg_force:
     mov     [rel g_tpl_force], rax
 %endif
+%ifdef QWEN35
+    mov     eax, [rbx]                  ; the same for a Qwen3.5 template with a system turn
+    and     eax, WF_RESET
+    test    r14, r14
+    jz      .seg_new
+    xor     eax, eax
+.seg_new:
+    mov     [rel g_tpl_new], eax
+%endif
     xor     ecx, ecx                    ; raw = 0
     mov     r8d, [rbx]
     and     r8d, WF_THINK
     call    tok_build_chat_prompt
 %if ARCH_GG
     mov     qword [rel g_tpl_force], -1
+%endif
+%ifdef QWEN35
+    mov     dword [rel g_tpl_new], 0
 %endif
     mov     edi, WE_PROMPT_LEN          ; TOK_TOO_LONG: a GGUF template gives the
     test    rax, rax                    ; text less room than the 16 above
@@ -2464,7 +2486,10 @@ run_tokens:
 
     mov     dword [rsp], 0              ; last_tok_unfed = 0
 %if ARCH_GG
-    mov     qword [rel go_state], 0     ; gpt-oss: a reply starts outside any message
+    xor     eax, eax                    ; gpt-oss: a reply starts outside any message,
+    mov     [rel go_state], rax         ; Muse Glimmer in a message's header
+    mov     [rel go_hdr], rax
+    mov     [rel go_shown], rax
 %endif
     xor     r15d, r15d                  ; n_gen = 0
     mov     rbx, [rel opt_max_tok]
@@ -3293,9 +3318,16 @@ spec_batch_ok:
 ; first token names the channel), 2 writing a message, 3 a message not
 ; written; go_fin: the channel is final (2: its name not seen yet). Ids from
 ; g_tpl_seq (arch.asm template 13). aarch64/main.s go_emit.
+; A Muse Glimmer reply (template 21) is messages too: " to=" NAME <|message|>
+; TEXT <|eom|> <|start|> assistant ...; the text of all but those to "self" is
+; written, a blank line between two of them, and with --think those to "self",
+; framed the same way (server/archtmpl.go museFilter). go_state: 0 in a header,
+; go_hdr: how much of "to=self" it ends with, go_shown: a message was written.
 ; ----------------------------------------------------------------------------
 %define GO_SEQ (TPL_ITEMS * 16)         ; bytes of a g_tpl_seq sequence
 go_emit:
+    cmp     qword [rel g_tok_tpl], TPL_MUSE
+    je      .muse
     cmp     qword [rel g_tok_tpl], 13
     jne     tok_write_stdout
     cmp     dword [rel opt_raw], 0
@@ -3350,8 +3382,8 @@ go_emit:
     cmp     qword [rel go_fin], 1
     je      .msg_set
     mov     eax, 3
-    cmp     dword [rel opt_think], 0
-    je      .msg_set
+    cmp     dword [rel opt_think], 1
+    jne     .msg_set
     mov     edi, 1                      ; --think: an analysis message, framed
     lea     rsi, [rel go_think_open]
     mov     edx, 8
@@ -3374,6 +3406,81 @@ go_emit:
 .ret:
     pop     rbx
     ret
+.muse:
+    cmp     dword [rel opt_raw], 0
+    jne     tok_write_stdout
+    push    rbx
+    mov     rbx, rdi
+    lea     rcx, [rel g_tpl_seq]
+    cmp     rbx, [rcx + 1 * GO_SEQ + 40] ; <|message|>
+    je      .mu_msg
+    cmp     rbx, [rcx + 1 * GO_SEQ + 8] ; <|start|>
+    je      .mu_end
+    cmp     rbx, [rcx + 4 * GO_SEQ + 8] ; <|eom|>
+    je      .mu_end
+    mov     rax, [rel go_state]
+    test    rax, rax
+    jz      .mu_hdr
+    cmp     rax, 2
+    jne     .ret
+    mov     rdi, rbx
+    call    tok_write_stdout
+    jmp     .ret
+.mu_hdr:                                ; the header's text: "to=self" at its end?
+    lea     rax, [rel g_ctx]
+    mov     rcx, [rax + CTX_TOK_OFFS_PTR]
+    mov     edx, [rcx + rbx*4]
+    mov     r8d, [rcx + rbx*4 + 4]
+    mov     rax, [rax + CTX_TOK_BYTES_PTR]
+    lea     r9, [rel go_to_self]
+    mov     r10, [rel go_hdr]
+.mu_h:
+    cmp     edx, r8d
+    jae     .mu_hd
+    mov     cl, [rax + rdx]
+    inc     edx
+    cmp     cl, [r9 + r10]              ; (its byte 7 is 0)
+    jne     .mu_h0
+    inc     r10d
+    cmp     r10d, 7
+    jbe     .mu_h
+.mu_h0:
+    xor     r10d, r10d
+    cmp     cl, 't'
+    sete    r10b
+    jmp     .mu_h
+.mu_hd:
+    mov     [rel go_hdr], r10
+    jmp     .ret
+.mu_msg:
+    cmp     qword [rel go_state], 0
+    jne     .ret
+    mov     qword [rel go_state], 2
+    cmp     qword [rel go_hdr], 7
+    je      .mu_self
+    mov     qword [rel go_fin], 1
+    cmp     qword [rel go_shown], 0
+    mov     qword [rel go_shown], 1
+    je      .ret
+    mov     edi, 1
+    lea     rsi, [rel go_think_close + 9] ; a blank line
+    mov     edx, 2
+    call    sys_write_all
+    jmp     .ret
+.mu_self:
+    mov     qword [rel go_fin], 0
+    mov     qword [rel go_state], 3
+    test    dword [rel opt_think], 1    ; (4: --think not given)
+    jz      .ret
+    mov     qword [rel go_state], 2
+    mov     edi, 1
+    lea     rsi, [rel go_think_open]
+    mov     edx, 8
+    call    sys_write_all
+    jmp     .ret
+.mu_end:
+    mov     qword [rel go_hdr], 0
+    jmp     .end
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -6180,6 +6287,7 @@ flg_n:          db "-n", 0
 flg_t:          db "-t", 0
 flg_c:          db "-c", 0
 flg_think:      db "--think", 0
+flg_nothink:    db "--no-think", 0
 flg_raw:        db "--raw", 0
 flg_tokens:     db "--tokens", 0
 flg_temp:       db "--temp", 0
@@ -6248,6 +6356,7 @@ cmd_nothink:    db "/nothink", 0
 def_prompt:     db "Hello!", 0
 %if ARCH_GG
 env_date:       db "TIE_DATE=", 0
+go_to_self: db "to=self", 0
 go_think_open:  db "<think>", 10
 go_think_close: db 10, "</think>", 10, 10
 %endif
@@ -6304,7 +6413,8 @@ msg_usage:
     db "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),", 10
     db "                       lowered to what the memory available holds of the KV cache", 10
     db "  --chat               Interactive multi-turn chat (preserves KV-cache)", 10
-    db "  --think              Enable Qwen3 <think> reasoning mode", 10
+    db "  --think, --no-think  Reason first, or answer directly (default: directly; Granite 4.2", 10
+    db "                       and Nemotron reason, as their templates have it)", 10
     db "  --raw                Do not wrap prompt in Qwen3 chat template", 10
     db "  --tokens <csv>       Pass exact comma-separated token IDs", 10
     db "  --temp <float>       Temperature (0.0 = greedy, default: 0.0)", 10
@@ -6348,6 +6458,8 @@ opt_think:        resd 1
 alignb 8
 go_state:         resq 1                ; go_emit
 go_fin:           resq 1
+go_hdr:           resq 1
+go_shown:         resq 1
 %endif
 opt_raw:          resd 1
 opt_chat:         resd 1

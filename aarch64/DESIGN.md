@@ -1478,9 +1478,8 @@ and 4 reserved bytes. Both engines read it through the same code as a version
 (x86 `CTX_LMHEAD_PTR`, ARM a Q8_0 matrix of its own at `CTX_LM_PTR`), with
 upstream's checks at upstream's place (after the file size). The
 exporter writes version 4 (`--q4-version 3` for the earlier header, which
-is read for a transition only); `make test-compat` holds it
-to upstream's bytes and runs each side's files in the other side's engine,
-`make test-q4-v4-a64` compares the two headers on the ARM engines.
+is read for a transition only); `make test-export` holds it
+to upstream's bytes, `make test-q4-v4-a64` compares the two headers on the ARM engines.
 
 The rule, for a file with magic `ASML` and version 3 (u32 at offset 4):
 
@@ -3326,8 +3325,10 @@ block's own fp16 scale), so the engine computes with the file's weights.
 expression without the contractions, `\p{N}` one digit at a time, and the
 whole-token rule (`GG_PRE` 8, `g_tok_gpt4o` 2). The file asks for a BOS:
 template 17 is template 16 after `<s>`, and a `--raw` prompt starts with it
-(`g_bpe_bos`). The template's thinking default is on; as for Granite 4.2 the
-engine opens the reply with `<think></think>` (thinking off).
+(`g_bpe_bos`); a file whose `add_bos_token` is false (Nemotron 3.5) has 16. The
+template thinks by default, as Granite 4.2's does, and so does the engine: the
+reply opens with `<think>\n`, with `--no-think` with `<think></think>`
+(`tok_tpl_chat`).
 
 ### exp at large negative arguments
 
@@ -4324,7 +4325,7 @@ The Go server learns the template from the worker's READY frame (its kind
 and special-token ids, "Worker mode") and writes the conversation in it
 itself (`server/archtmpl.go`), as it does for Qwen3.
 
-Not done: `--think` changes nothing for these files; a DeepSeek-R1 distill's earlier reasoning stays in the
+Not done: `--think` changes nothing for these files but Granite 4.2's and Nemotron's; a DeepSeek-R1 distill's earlier reasoning stays in the
 KV cache across `--chat` turns (its template drops it from the history).
 
 ### SentencePiece and Mistral v0.3
@@ -4647,6 +4648,37 @@ text only. The forward pass is llama.cpp's `gemma4` graph
   (`q8b_pf_supported`) and nothing else: one sequence, no `--batch` and no
   `--slots` for these files, and no draft checking for speculative
   decoding (the SPEC frame's prompt step reports 0 drafts per pass).
+
+## Muse Glimmer (muse-glimmer)
+
+`general.architecture` = `muse-glimmer`, `tokenizer.ggml.pre` = `inkling2`:
+Meta's Muse Glimmer 1.5 30B, text only. The forward pass is llama.cpp's
+`muse-glimmer` graph (`src/models/muse-glimmer.cpp`). It runs as a variant of
+Gemma 4's (`gemma_forward`, `gg_muse` / `GG_MUSE` at load, `g_mu_on` after it),
+in the same two files.
+
+- `gg_parse`: a `muse-glimmer.*` key is read as the `gemma4.*` key of the same
+  name (`gg_alias_mu`); `logit_scale` is its own (`KEY_MUX`). `gg_header_gm`
+  gives the global layers the sliding ones' head width.
+- `gg_plan`: a layer's first matrix is q | k | v | `attn_gate` (`GMF_GATE`),
+  its global layers have an `attn_v`, and it has no `layer_output_scale`. The LM
+  head has a slot of its own, with its own row type (`g_gm_lmq4`), and the
+  embedding stays Q4_K rows where the file has them. With `--fast-native` the
+  copy of q | k beside a Q6_K v isn't made: the gate rows have no place in it.
+- Forward pass, where it differs: `gm_emb_in` (RMSNorm with a row of ones,
+  `gm_onesd`, in place of the scale by sqrt(dim)), RoPE on neighbouring pairs in
+  the sliding layers and none in the full ones, no norm of v, the attention's
+  scale (`gm_attsc`), `gm_gate` (the heads' outputs times sigmoid of the gate
+  rows' product, before W_o), the after-norms' epsilon (`gm_epsp`), SiLU
+  (`gm_act_mul`), and the logits' scale before the softcap.
+- Tokenizer: byte-level BPE with gpt-4o's word split. `tok_user_text` writes
+  `<|` in a prompt's text as `< |` (and breaks `<image>` and `<video>`), as the
+  template's own macro does; the pieces end where the word split ends too.
+- Chat template 21 (`shared/chat_rules.inc`): READY's ids are
+  `<|begin_of_text|>`, `<|start|>`, `<|message|>`, `<|eot|>`, `<|eom|>`. The reply
+  filter (`go_emit`, `chat.inc`, the server's `museFilter`) reads each message's
+  header, writes the messages to `user` and `commentary`, and the ones to `self`
+  only with thinking on.
 
 ## gpt-oss (gpt-oss)
 

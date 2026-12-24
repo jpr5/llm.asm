@@ -2,7 +2,7 @@
 ; gpu/bm/linux/front.asm -- the GPU engine's front end (gpu/bm/front.asm) as a
 ; Linux program, for its test (gpu/vfio/front_test.py): the no-OS image's
 ; conversations as token ids, without a GPU or an image to boot.
-;   front MODEL.gguf   then on stdin, any number of
+;   front MODEL.gguf   writes a u32, FI_THINK; then on stdin, any number of
 ;       {u32 messages, u32 think, messages x {u32 role (0 system, 1 user,
 ;       2 assistant), u32 bytes, text}}
 ;   and on stdout for each: {i32 ids, or -1 (too long), -2 (refused)}, ids
@@ -70,6 +70,12 @@ _start:
     mov eax,231
     syscall
 .ready:
+    mov rsi,[rbx+FE_DATA]
+    add rsi,FI_THINK
+    mov edx,4
+    mov edi,1
+    mov eax,1
+    syscall
 .conv:
     lea rdi,[rel head]
     mov esi,8

@@ -77,18 +77,28 @@ func writeFile(t *testing.T, name string, b []byte) string {
 }
 
 // boot starts QEMU with a disk made of image, cfg as LLM.CFG, the files of
-// dir/LICENSES and the model "weights".
+// dir/LICENSES and dir/ROOT, and the model "weights" (or dir/weights).
 func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGuest {
 	t.Helper()
 	m := &qemuGuest{t: t, serial: filepath.Join(dir, "serial"), exited: make(chan struct{})}
 	disk := filepath.Join(dir, "disk.img")
-	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, writeFile(t, filepath.Join(dir, "llm.cfg"), []byte(cfg)), writeFile(t, filepath.Join(dir, "m"), []byte("weights")), "MODEL.BIN")
+	weights, err := os.ReadFile(filepath.Join(dir, "weights"))
+	if err != nil {
+		weights = []byte("weights")
+	}
+	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, writeFile(t, filepath.Join(dir, "llm.cfg"), []byte(cfg)), writeFile(t, filepath.Join(dir, "m"), weights), "MODEL.BIN")
 	mk.Env = append(os.Environ(), "BOOT_NAME=BOOTX64.EFI", "LICENSES_DIR="+filepath.Join(dir, "LICENSES"))
 	if strings.Contains(cfg, "model_crc=") {
 		mk.Env = append(mk.Env, "MODEL_CRC="+writeFile(t, filepath.Join(dir, "m.crc"), weightsCRC()))
 	}
 	if out, err := mk.CombinedOutput(); err != nil {
 		t.Fatalf("mkimage: %v\n%s", err, out)
+	}
+	root, _ := filepath.Glob(filepath.Join(dir, "ROOT", "*"))
+	for _, f := range root {
+		if out, err := exec.Command("mcopy", "-i", disk+"@@1M", f, "::/").CombinedOutput(); err != nil {
+			t.Fatalf("mcopy: %v\n%s", err, out)
+		}
 	}
 	fw := os.Getenv("TIE_FW")
 	vars := writeFile(t, filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))

@@ -742,7 +742,7 @@ What runs under QEMU, without TDX:
 
 | test | what it shows |
 |---|---|
-| `make test-baremetal-tdx-x86` | a test image in which `x86/baremetal/tests/tdx_sim.asm` takes the place of the TDX module, the host and the firmware, with virtio-net for the card. It boots on 1 to 4 cores, in four- and five-level paging, chats while a quote is on its way, and serves evidence that `tie-attest`'s checks pass. A host that gives an error, an old quote, a wrong length, or nothing for a minute gets a 500, and the next request works again. A log or a mailbox in the image's own memory is refused; a page taken away stops the machine |
+| `make test-baremetal-tdx-x86` | a test image in which `x86/baremetal/tests/tdx_sim.asm` takes the place of the TDX module, the host and the firmware, with virtio-net for the card. It boots on 1 to 4 cores, in four- and five-level paging, chats while a quote is on its way, and serves evidence that `tie`'s checks pass. A host that gives an error, an old quote, a wrong length, or nothing for a minute gets a 500, and the next request works again. A log or a mailbox in the image's own memory is refused; a page taken away stops the machine |
 | `make test-gvnic-x86` | the gVNIC driver against a device model, in every queue format, also as a TDX guest sees shared memory: the model crashes a driver that touches an address meant for the card, and stops at one meant for the image |
 
 #### On a c3-standard-4

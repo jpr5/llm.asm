@@ -1,0 +1,730 @@
+package main
+
+// tie start, list, stop against stand-ins for az, gcloud and aws: this test binary
+// under their names. They keep what was created in a directory, so a test can see what
+// is left, and can be told to fail at one command.
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/start"
+)
+
+// ---- the stand-ins
+
+func isFakeTool() bool {
+	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
+	case "az", "gcloud", "aws":
+		return os.Getenv("FAKE_CLOUD") != ""
+	}
+	return false
+}
+
+func opt(names ...string) string {
+	for i, a := range os.Args {
+		for _, n := range names {
+			if a == n && i+1 < len(os.Args) {
+				return os.Args[i+1]
+			}
+			if v, ok := strings.CutPrefix(a, n+"="); ok {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func fakeTool() {
+	dir := os.Getenv("FAKE_CLOUD")
+	all := strings.Join(os.Args[1:], " ")
+	log, _ := os.OpenFile(filepath.Join(dir, "log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	fmt.Fprintln(log, strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"), all)
+	log.Close()
+	die := func(s string) { fmt.Fprintln(os.Stderr, s); os.Exit(1) }
+	if b, err := os.ReadFile(filepath.Join(dir, "fail")); err == nil {
+		at, text, _ := strings.Cut(string(b), "|")
+		if strings.HasPrefix(all, at) {
+			if strings.HasPrefix(text, "once: ") {
+				os.Remove(filepath.Join(dir, "fail"))
+			}
+			die(text)
+		}
+	}
+	path := func(kind, name string) string { return filepath.Join(dir, kind+"~"+name) }
+	put := func(kind, name, mark string) {
+		if _, err := os.Stat(path(kind, name)); err == nil {
+			die(kind + " " + name + " already exists")
+		}
+		os.WriteFile(path(kind, name), []byte(mark), 0o644)
+	}
+	del := func(kind, name string) {
+		if os.Remove(path(kind, name)) != nil {
+			die(kind + " " + name + " was not found")
+		}
+	}
+	list := func(kind string) (out [][2]string) {
+		m, _ := filepath.Glob(path(kind, "*"))
+		for _, f := range m {
+			b, _ := os.ReadFile(f)
+			out = append(out, [2]string{strings.SplitN(filepath.Base(f), "~", 2)[1], string(b)})
+		}
+		return
+	}
+	say := func(v any) { json.NewEncoder(os.Stdout).Encode(v) }
+	type m = map[string]any
+	needFile := func(f string) {
+		b, err := os.ReadFile(f)
+		if err != nil || !strings.HasPrefix(string(b), "#cloud-config\n") && !strings.HasPrefix(string(b), "TIE_TOKEN=") {
+			die("no user data: " + f)
+		}
+	}
+	is := func(p string) bool { return strings.HasPrefix(all+" ", p+" ") }
+
+	switch g := opt("-g", "-n"); { // az
+	case is("account show"):
+		if opt("--subscription") == "nope" {
+			die("ERROR: Subscription 'nope' not found. Check the spelling and casing and try again.")
+		}
+		name := "Test Sub"
+		if b, err := os.ReadFile(filepath.Join(dir, "label")); err == nil {
+			name = string(b)
+		}
+		say(m{"id": "sub-1", "name": name, "state": "Enabled", "user": m{"name": "me@example.com"}})
+	case is("vm list-usage"):
+		limit, _ := os.ReadFile(filepath.Join(dir, "quota"))
+		say([]m{{"name": m{"value": "cores"}, "currentValue": "0", "limit": "60"},
+			{"name": m{"value": "standardDCASv5Family"}, "currentValue": "0", "limit": string(limit)}})
+	case is("group exists"):
+		_, err := os.Stat(path("group", opt("-n")))
+		fmt.Println(err == nil)
+	case is("group show"):
+		b, _ := os.ReadFile(path("group", g))
+		k, v, _ := strings.Cut(string(b), "=")
+		say(m{"name": g, "tags": m{k: v}})
+	case is("group list"):
+		out := []m{}
+		for _, i := range list("group") {
+			if k, v, _ := strings.Cut(i[1], "="); k == opt("--tag") {
+				out = append(out, m{"name": i[0], "location": "westus", "tags": m{k: v}})
+			}
+		}
+		say(out)
+	case is("group create"):
+		put("group", g, opt("--tags"))
+	case is("group delete"):
+		del("group", g)
+		for _, k := range []string{"nsg", "vm"} {
+			os.Remove(path(k, g))
+		}
+	case is("resource list"):
+		out := []m{}
+		for _, i := range append(list("nsg"), list("vm")...) {
+			out = append(out, m{"name": i[0], "type": "Microsoft.X/things"})
+		}
+		say(out)
+	case is("network nsg create"):
+		put("nsg", g, "")
+	case is("network nsg rule create"), is("vm boot-diagnostics enable"):
+	case is("vm boot-diagnostics get-boot-log"):
+		say("starting\r\ntie: the image was \x1b[31mnot found\r\n\x00\x00")
+	case is("vm create"):
+		needFile(opt("--custom-data", "--user-data"))
+		put("vm", g, "")
+	case is("network public-ip list"):
+		say([]m{{"ipAddress": "192.0.2.7"}})
+	case is("vm show"):
+		say(m{"vmId": "0a0a0a0a-1111-2222-3333-444444444444"})
+	case is("vm list"):
+		if len(list("vm")) > 0 {
+			say([]m{{"powerState": "VM running", "publicIps": "192.0.2.7"}})
+		}
+
+	case is("config list"): // gcloud
+		say(m{"core": m{"account": "me@example.com", "project": os.Getenv("FAKE_PROJECT")}})
+	case is("projects describe"):
+		say(m{"name": "Test Project", "projectNumber": "123"})
+	case is("compute machine-types describe"):
+		say(m{})
+	case is("compute regions describe"):
+		say(m{"quotas": []m{{"metric": "N2D_CPUS", "limit": 16.0, "usage": 0.0}, {"metric": "C3_CPUS", "limit": 4.0, "usage": 0.0}}})
+	case is("compute project-info describe"):
+		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
+		say(m{"quotas": []m{{"metric": "CPUS_ALL_REGIONS", "limit": 32, "usage": 32 - len(b)*4}, {"metric": "SNAPSHOTS", "limit": 0, "usage": 0}}})
+	case strings.HasPrefix(all, "compute "):
+		w := strings.Fields(all)
+		i := slices.IndexFunc(w, func(s string) bool {
+			return s == "create" || s == "list" || s == "delete" || s == "describe" || s == "get-serial-port-output"
+		})
+		kind := strings.Join(w[1:i], "-")
+		if opt("--project") == "" || opt("--account") == "" {
+			die("a silent default")
+		}
+		switch w[i] {
+		case "create":
+			put(kind, w[i+1], opt("--description", "--labels"))
+			if kind == "instances" {
+				needFile(strings.TrimPrefix(opt("--metadata-from-file"), "user-data=")) // --metadata-from-file=user-data=FILE
+				put("disks", w[i+1], "")
+			}
+		case "delete":
+			del(kind, w[i+1])
+			if kind == "instances" {
+				del("disks", w[i+1])
+			}
+		case "get-serial-port-output":
+			fmt.Println("tie-server-gave-up")
+		case "describe":
+			say(m{"id": "456", "name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
+		case "list":
+			out := []m{}
+			for _, x := range list(kind) {
+				if f, ok := strings.CutPrefix(opt("--filter"), "name="); ok && !strings.Contains(x[0], f) {
+					continue
+				}
+				e := m{"name": x[0], "description": x[1], "status": "RUNNING"}
+				if k, v, ok := strings.Cut(x[1], "="); kind == "instances" && ok {
+					e["labels"], e["description"] = m{k: v}, ""
+				}
+				if kind == "instances" {
+					e["networkInterfaces"] = []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}
+				}
+				if kind == "instances" || kind == "disks" {
+					e["zone"] = "https://x/zones/us-central1-a"
+				} else if kind == "networks-subnets" {
+					e["region"] = "https://x/regions/us-central1"
+				}
+				out = append(out, e)
+			}
+			say(out)
+		}
+
+	case is("sts get-caller-identity"): // aws
+		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
+	case is("ec2 describe-images"):
+		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
+		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm)}}})
+	case is("service-quotas get-service-quota"):
+		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
+		say(m{"Quota": m{"Value": len(b) * 8}})
+	case is("ec2 describe-vpcs"):
+		say(m{"Vpcs": []m{{"VpcId": "vpc-1"}}})
+	case is("ec2 create-security-group"):
+		put("sg", opt("--group-name"), "")
+	case is("ec2 authorize-security-group-ingress"):
+	case is("ec2 run-instances"):
+		needFile(strings.TrimPrefix(opt("--user-data"), "file://"))
+		put("ec2", opt("--security-groups"), "")
+	case is("ec2 describe-instances"):
+		in := []m{}
+		for _, x := range list("ec2") {
+			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": "192.0.2.9", "State": m{"Name": "running"}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
+		}
+		say(m{"Reservations": []m{{"Instances": in}}})
+	case is("ec2 describe-volumes"):
+		say(m{"Volumes": []m{}})
+	case is("ec2 describe-security-groups"):
+		out := []m{}
+		for _, x := range list("sg") {
+			tags := []m{{"Key": "tie-start", "Value": x[0]}}
+			if x[1] == "foreign" {
+				tags = nil
+			}
+			out = append(out, m{"GroupId": "sg-1", "GroupName": x[0], "Tags": tags})
+		}
+		say(m{"SecurityGroups": out})
+	case is("ec2 terminate-instances"):
+		for _, x := range list("ec2") {
+			del("ec2", x[0])
+		}
+	case is("ec2 wait"):
+	case is("ec2 delete-security-group"):
+		for _, x := range list("sg") {
+			del("sg", x[0])
+		}
+	default:
+		die("the stand-in knows no " + all)
+	}
+}
+
+// ---- the tests
+
+type world struct {
+	t         *testing.T
+	dir, home string
+	build     string
+}
+
+// newWorld puts the stand-ins first on PATH and a server of ts's behind every address.
+func newWorld(t *testing.T, h http.Handler) *world {
+	t.Helper()
+	w := &world{t: t, dir: t.TempDir(), home: filepath.Join(t.TempDir(), "a home")}
+	bin := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"az", "gcloud", "aws"} {
+		if runtime.GOOS == "windows" {
+			b, _ := os.ReadFile(self)
+			err = os.WriteFile(filepath.Join(bin, n+".exe"), b, 0o755)
+		} else {
+			err = os.Symlink(self, filepath.Join(bin, n))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_CLOUD", w.dir)
+	t.Setenv("FAKE_PROJECT", "test-project")
+	t.Setenv("TIE_HOME", w.home)
+	t.Setenv("AWS_PROFILE", "")
+	w.write("quota", "4")
+	w.build = w.write("BUILD.JSON", `{"engine":{"version":"1","revision":"r"}}`)
+
+	prices := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"Items":[{"retailPrice":0.0917,"productName":"Linux","type":"Consumption","unitOfMeasure":"1 Hour","currencyCode":"USD"}]}`)
+	}))
+	t.Cleanup(prices.Close)
+	start.AzurePrices = prices.URL
+
+	ts := httptest.NewTLSServer(h)
+	t.Cleanup(ts.Close)
+	plain := httptest.NewServer(h)
+	t.Cleanup(plain.Close)
+	old, oldPoll, oldUp, oldLook := serverURL, pollEvery, upWithin, lookAfter
+	serverURL, pollEvery, upWithin, lookAfter = func(s *start.Server) string {
+		if s != nil && s.Kind != start.Container {
+			return plain.URL
+		}
+		return ts.URL
+	}, 10*time.Millisecond, time.Second, 50*time.Millisecond
+	t.Cleanup(func() { serverURL, pollEvery, upWithin, lookAfter = old, oldPoll, oldUp, oldLook })
+	return w
+}
+
+func (w *world) write(name, s string) string {
+	p := filepath.Join(w.dir, name)
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+	return p
+}
+
+// things: what exists in the cloud.
+func (w *world) things() string {
+	m, _ := filepath.Glob(filepath.Join(w.dir, "*~*"))
+	for i := range m {
+		m[i] = filepath.Base(m[i])
+	}
+	return strings.Join(m, " ")
+}
+
+func (w *world) log() string {
+	b, _ := os.ReadFile(filepath.Join(w.dir, "log"))
+	os.Remove(filepath.Join(w.dir, "log"))
+	return string(b)
+}
+
+// run runs a command of this program in this process.
+func (w *world) run(f func([]string) (bool, error), stdin string, args ...string) (ok bool, out, errs string) {
+	w.t.Helper()
+	files := [3]*os.File{}
+	for i := range files {
+		files[i], _ = os.CreateTemp(w.t.TempDir(), "io")
+	}
+	io.WriteString(files[0], stdin)
+	files[0].Seek(0, 0)
+	old := [3]*os.File{os.Stdin, os.Stdout, os.Stderr}
+	os.Stdin, os.Stdout, os.Stderr = files[0], files[1], files[2]
+	oldShow := showTo
+	showTo = os.Stdout
+	ok, err := f(args)
+	os.Stdin, os.Stdout, os.Stderr, showTo = old[0], old[1], old[2], oldShow
+	o, _ := os.ReadFile(files[1].Name())
+	e, _ := os.ReadFile(files[2].Name())
+	for _, f := range files {
+		f.Close()
+	}
+	if err != nil {
+		return false, string(o), string(e) + "tie: " + err.Error()
+	}
+	return ok, string(o), string(e)
+}
+
+func (w *world) own(cloud string, more ...string) []string {
+	return append([]string{cloud, "--image", "ghcr.io/x/y:1", "--manifest", w.build, "--allow", "203.0.113.5"}, more...)
+}
+
+func wants(t *testing.T, what, got string, want ...string) {
+	t.Helper()
+	for _, s := range want {
+		if !strings.Contains(got, s) {
+			t.Errorf("%s: no %q in\n%s", what, s, got)
+		}
+	}
+}
+
+var accounts = map[string]string{"azure": "Test Sub", "google": "test-project", "aws": "111122223333"}
+
+// up answers /readyz, and nothing else as a TIE server would.
+var up = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/readyz" {
+		http.Error(w, "no", http.StatusNotFound)
+	}
+})
+
+func TestStartDryRun(t *testing.T) {
+	for id := range accounts {
+		w := newWorld(t, up)
+		ok, out, errs := w.run(cmdStart, "", w.own(id, "--dry-run", "--name", "tie-a")...)
+		if !ok || w.things() != "" {
+			t.Fatalf("%s: %v, there is %q\n%s", id, ok, w.things(), errs)
+		}
+		if l := w.log(); strings.Contains(l, " create ") || strings.Contains(l, "run-instances") {
+			t.Errorf("%s: a dry run created something:\n%s", id, l)
+		}
+		wants(t, id, errs, accounts[id], "203.0.113.5/32", "tie stop tie-a", "$0.10")
+		tool := map[string]string{"azure": "az ", "google": "gcloud ", "aws": "aws "}[id]
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			if !strings.HasPrefix(l, tool) { // nothing but commands: it can be pasted
+				t.Errorf("%s: %q is no command", id, l)
+			}
+		}
+		// pasted by hand it is the same server: verify, list and stop know it
+		s, err := load("tie-a")
+		if err != nil || s.Token == "" || s.Allow != "203.0.113.5/32" {
+			t.Errorf("%s: %+v %v", id, s, err)
+		}
+	}
+}
+
+func TestStartAsksFirst(t *testing.T) {
+	for _, in := range []string{"", "\n", "y\n", "no\n"} {
+		w := newWorld(t, up)
+		ok, _, errs := w.run(cmdStart, in, w.own("azure")...)
+		if ok || w.things() != "" || !strings.Contains(errs, "nothing was created") {
+			t.Errorf("%q: %v %q\n%s", in, ok, w.things(), errs)
+		}
+		if es, _ := os.ReadDir(w.home); len(es) != 0 {
+			t.Errorf("%q: something was kept: %v", in, es)
+		}
+	}
+	w := newWorld(t, up)
+	if ok, _, errs := w.run(cmdStart, "", w.own("azure", "--yes")...); ok || !strings.Contains(errs, "--yes needs --account") || w.log() != "" {
+		t.Errorf("--yes without an account: %v\n%s", ok, errs)
+	}
+}
+
+// Whatever goes wrong on the way, nothing stays.
+func TestStartCleansUp(t *testing.T) {
+	down := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "loading", http.StatusServiceUnavailable) })
+	for _, c := range []struct {
+		what, cloud, fail string
+		h                 http.Handler
+		want              string
+	}{
+		{"the first command", "azure", "group create|no rights", up, "no rights"},
+		{"the machine", "azure", "vm create|no capacity", up, "no capacity"},
+		{"the machine", "google", "compute instances create|ZONE_RESOURCE_POOL_EXHAUSTED", up, "EXHAUSTED"},
+		{"the subnet", "google", "compute networks subnets create|quota", up, "quota"},
+		{"the machine", "aws", "ec2 run-instances|InsufficientInstanceCapacity", up, "InsufficientInstanceCapacity"},
+		{"it never comes up", "azure", "", down, "\n  tie: the image was \\x1b[31mnot found\n"},
+		{"it can't start", "google", "", down, "the server does not start in the machine"},
+		{"no TIE server", "azure", "", up, "404"},
+		{"no TIE server", "google", "", up, "404"},
+		{"no TIE server", "aws", "", up, "404"},
+	} {
+		w := newWorld(t, c.h)
+		if c.fail != "" {
+			w.write("fail", c.fail)
+		}
+		ok, out, errs := w.run(cmdStart, "", w.own(c.cloud, "--yes", "--account", accounts[c.cloud], "--name", "tie-b")...)
+		if ok || w.things() != "" {
+			t.Errorf("%s, %s: %v, left %q\n%s", c.cloud, c.what, ok, w.things(), errs)
+		}
+		wants(t, c.cloud+", "+c.what, errs, c.want, "Nothing of it is left", "no server was started")
+		if strings.Contains(out+errs, "\x1b") {
+			t.Errorf("%s, %s: the console reaches the terminal as it is", c.cloud, c.what)
+		}
+		if s, err := load("tie-b"); err != nil || s.Token != "" || s.Stopped.IsZero() {
+			t.Errorf("%s, %s: kept %+v %v", c.cloud, c.what, s, err)
+		}
+		if exists(filepath.Join(w.home, "tie-b", "cloud-init.yaml")) {
+			t.Errorf("%s, %s: the user data with the token is still there", c.cloud, c.what)
+		}
+	}
+}
+
+// When it can't clean up, it says what is left and where.
+func TestStartSaysWhatIsLeft(t *testing.T) {
+	for id, fail := range map[string]string{"azure": "group delete|locked", "google": "compute networks delete|in use", "aws": "ec2 delete-security-group|DependencyViolation"} {
+		w := newWorld(t, up)
+		w.write("fail", fail)
+		ok, _, errs := w.run(cmdStart, "", w.own(id, "--yes", "--account", accounts[id], "--name", "tie-c")...)
+		if ok || w.things() == "" {
+			t.Fatalf("%s: %v %q", id, ok, w.things())
+		}
+		wants(t, id, errs, "STILL THERE", accounts[id], "tie stop tie-c", fail[strings.Index(fail, "|")+1:])
+		os.Remove(filepath.Join(w.dir, "fail"))
+		if ok, _, errs := w.run(cmdStop, "yes\n", "tie-c"); !ok || w.things() != "" {
+			t.Errorf("%s: stop afterwards: %v, left %q\n%s", id, ok, w.things(), errs)
+		}
+	}
+}
+
+func TestListAndStop(t *testing.T) {
+	for id := range accounts {
+		w := newWorld(t, up)
+		// --keep: the check fails here, and the machine stays
+		if ok, _, errs := w.run(cmdStart, "", w.own(id, "--yes", "--account", accounts[id], "--name", "tie-d", "--dry-run")...); !ok {
+			t.Fatalf("%s: %s", id, errs)
+		}
+		s, _ := load("tie-d")
+		c, _ := start.ByID(id)
+		cmds, err := c.Create(s, filepath.Join(w.home, "tie-d", "cloud-init.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range cmds { // as if they had been pasted
+			if _, err := runner.Run(t.Context(), a...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, out, errs := w.run(cmdList, "")
+		wants(t, id+" list", out+errs, "tie-d", "running", "192.0.2.", accounts[id])
+		_, out, _ = w.run(cmdList, "", id)
+		wants(t, id+" list "+id, out, "tie-d", "running")
+
+		before := w.things()
+		w.log()
+		ok, out, errs := w.run(cmdStop, "", "tie-d", "--dry-run")
+		if !ok || w.things() != before || !strings.Contains(out, "delete") || !strings.Contains(errs, "Nothing was changed") {
+			t.Errorf("%s stop --dry-run: %v\n%s%s", id, ok, out, errs)
+		}
+		if ok, _, errs := w.run(cmdStop, "no\n", "tie-d"); ok || w.things() != before || !strings.Contains(errs, "nothing was deleted") {
+			t.Errorf("%s: a no: %v %q", id, ok, w.things())
+		}
+		os.RemoveAll(filepath.Join(w.home, "tie-d")) // another computer
+		if ok, _, errs := w.run(cmdStop, "yes\n", "tie-d"); ok || !strings.Contains(errs, "--cloud CLOUD") {
+			t.Errorf("%s: %v %s", id, ok, errs)
+		}
+		if ok, _, errs := w.run(cmdStop, "yes\n", "tie-d", "--cloud", id, "--account", accounts[id]); !ok || w.things() != "" {
+			t.Errorf("%s: %v, left %q\n%s", id, ok, w.things(), errs)
+		}
+		if ok, _, errs := w.run(cmdStop, "yes\n", "tie-d"); !ok || !strings.Contains(errs, "There is nothing of tie-d") {
+			t.Errorf("%s: a second time: %v %s", id, ok, errs)
+		}
+	}
+}
+
+// Something of the same name that start did not make is neither used nor deleted.
+func TestLeavesOthersAlone(t *testing.T) {
+	for id, thing := range map[string]string{"azure": "group~tie-e", "google": "networks~tie-e", "aws": "sg~tie-e"} {
+		w := newWorld(t, up)
+		w.write(thing, "foreign")
+		ok, _, errs := w.run(cmdStart, "", w.own(id, "--yes", "--account", accounts[id], "--name", "tie-e")...)
+		if ok || !strings.Contains(errs, "was not made by tie start") || w.things() != thing {
+			t.Errorf("%s start: %v %q\n%s", id, ok, w.things(), errs)
+		}
+		ok, _, errs = w.run(cmdStop, "yes\n", "tie-e", "--cloud", id, "--account", accounts[id])
+		if ok || !strings.Contains(errs, "was not made by tie start") || w.things() != thing {
+			t.Errorf("%s stop: %v %q\n%s", id, ok, w.things(), errs)
+		}
+	}
+	w := newWorld(t, up)
+	w.write("disks~tie-e", "")
+	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-e", "--cloud", "google", "--account", "test-project"); ok || w.things() == "" {
+		t.Errorf("a disk that is somebody's: %v %s", ok, errs)
+	}
+}
+
+func TestStartSaysWhatToDo(t *testing.T) {
+	for _, c := range []struct {
+		what, cloud, fail string
+		args              []string
+		want              string
+	}{
+		{"not signed in", "azure", "account show|ERROR: Please run 'az login' to setup account.", nil, `Run "az login"`},
+		{"signed out", "google", "projects describe|Please run: $ gcloud auth login", nil, `Run "gcloud auth login"`},
+		{"signed out", "aws", "sts|Unable to locate credentials", nil, `Run "aws login"`},
+		{"another account", "aws", "", []string{"--account", "999"}, "signed in to the account 111122223333, not 999"},
+		{"no such subscription", "azure", "", []string{"--account", "nope"}, "'nope' not found"},
+		{"the service is off", "google", "compute instances list|SERVICE_DISABLED", nil, "gcloud services enable compute.googleapis.com --project=test-project"},
+		{"everyone", "azure", "", []string{"--allow", "0.0.0.0/0"}, "not everyone"},
+		{"a name for a shell", "azure", "", []string{"--name", "tie-a;rm"}, "is no name for a server"},
+		{"a region for a shell", "azure", "", []string{"--region", "$(x)"}, "no region or zone"},
+		{"a region without it", "aws", "", []string{"--region", "us-west-2"}, "us-east-2 or eu-west-1"},
+		{"a word too many", "azure", "", []string{"x", "--region", "eastus"}, `"x" is no option`},
+		{"no such cloud", "ibm", "", nil, "azure, google or aws"},
+	} {
+		w := newWorld(t, up)
+		if c.fail != "" {
+			w.write("fail", c.fail)
+		}
+		args := w.own(c.cloud, "--dry-run")
+		if slices.Contains(c.args, "--allow") {
+			args = slices.DeleteFunc(args, func(s string) bool { return s == "--allow" || s == "203.0.113.5" })
+		}
+		if ok, _, errs := w.run(cmdStart, "", append(args, c.args...)...); ok || !strings.Contains(errs, c.want) {
+			t.Errorf("%s, %s: %v, want %q\n%s", c.cloud, c.what, ok, c.want, errs)
+		}
+	}
+	w := newWorld(t, up)
+	w.write("quota", "0")
+	if ok, _, errs := w.run(cmdStart, "", w.own("azure", "--dry-run")...); ok || !strings.Contains(errs, "have 0 of its DCasv5 machines") {
+		t.Errorf("no quota: %v\n%s", ok, errs)
+	}
+	w.write("quota", "")
+	if ok, _, errs := w.run(cmdStart, "", w.own("google", "--dry-run")...); ok || !strings.Contains(errs, "CPUS_ALL_REGIONS of the project test-project is 32 in all regions together, and 32 are in use") {
+		t.Errorf("no quota at Google: %v\n%s", ok, errs)
+	}
+	t.Setenv("PATH", t.TempDir())
+	for id, want := range map[string]string{"azure": "https://aka.ms/azure-cli", "google": "https://cloud.google.com/sdk", "aws": "https://aws.amazon.com/cli"} {
+		if ok, _, errs := w.run(cmdStart, "", w.own(id)...); ok || !strings.Contains(errs, want) {
+			t.Errorf("%s: no tool: %v\n%s", id, ok, errs)
+		}
+	}
+	if ok, _, errs := w.run(cmdStart, "", "azure", "--model", "qwen3-4b"); ok || !strings.Contains(errs, "built from source") {
+		t.Errorf("a build without images: %v\n%s", ok, errs)
+	}
+}
+
+// The images without an operating system: what is created, what is said, and what is
+// refused. That their proof passes is checked with recorded evidence (internal/attest/verify)
+// and on the clouds.
+func TestStartNoOS(t *testing.T) {
+	read := func(n string) string {
+		b, err := os.ReadFile(testdata + "nitrotpm-bm-" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	e := verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), ImageDigest256: strings.Repeat("5a", 32), Config: read("LLM.CFG") + "engine=--exact\n", Manifest: read("BUILD.JSON")}
+	fast := e
+	fast.Config = read("LLM.CFG")
+	healthy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.Error(w, "no", http.StatusNotFound)
+		}
+	})
+	for _, c := range []struct {
+		what, cloud string
+		expect      verify.ImageExpect
+		args        []string
+		code        bool
+		want        []string // in what is said, and then in what is run
+		run         []string
+	}{
+		{"azure", "azure", e, []string{"--no-os", "--dry-run"}, true, []string{"port 8080", "NOT ENCRYPTED: the token and the chats can be read on the way", "no operating system"},
+			[]string{"--specialized", "--enable-secure-boot false", "--user-data ", "--destination-port-ranges 8080"}},
+		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
+			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
+		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
+		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "$0.81"},
+			[]string{"--image-id ami-77", "--instance-type g6.xlarge", "HttpTokens=required"}},
+		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.xlarge"}},
+		{"four GPUs", "aws", fast, []string{"--gpu", "g6.12xlarge", "--dry-run"}, false, []string{"with one GPU"}, nil},
+		{"on azure", "azure", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"--gpu is for aws"}, nil},
+		{"both", "aws", fast, []string{"--gpu", "g6.xlarge", "--no-os"}, false, []string{"leave out --no-os"}, nil},
+		{"fast mode", "azure", fast, []string{"--no-os", "--dry-run"}, false, []string{"does not run in exact mode"}, nil},
+		{"no TIE server", "azure", e, []string{"--no-os", "--yes", "--account", "Test Sub"}, false, []string{"404", "Nothing of it is left"}, nil},
+		{"no TIE server", "google", e, []string{"--no-os", "--yes", "--account", "test-project"}, false, []string{"404", "Nothing of it is left"}, nil},
+		{"no TIE server", "aws", fast, []string{"--gpu", "g6.xlarge", "--yes", "--account", "111122223333"}, false, []string{"404", "Nothing of it is left"}, nil},
+	} {
+		w := newWorld(t, healthy)
+		w.write("tpm", "v2.0")
+		b, err := c.expect.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{c.cloud, "--image", "proj/img", "--expect", w.write("x.expect.json", string(b)), "--allow", "203.0.113.5", "--plain-http"}, c.args...)
+		ok, out, errs := w.run(cmdStart, "", args...)
+		if ok != c.code || w.things() != "" {
+			t.Errorf("%s, %s: %v, left %q\n%s", c.cloud, c.what, ok, w.things(), errs)
+		}
+		wants(t, c.cloud+", "+c.what, errs, c.want...)
+		wants(t, c.cloud+", "+c.what, out, c.run...)
+	}
+	b, _ := fast.JSON()
+	args := func(w *world) []string {
+		return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--dry-run", "--allow", "203.0.113.5", "--image", "tie-x", "--expect", w.write("x.expect.json", string(b))}
+	}
+	w := newWorld(t, healthy) // an AMI from before
+	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "has no TPM, so it can't prove anything") {
+		t.Errorf("no TPM: %v\n%s", ok, errs)
+	}
+	w.write("tpm", "v2.0")
+	w.write("quota", "")
+	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "may have 0 vCPUs of G machines") {
+		t.Errorf("no quota: %v\n%s", ok, errs)
+	}
+	w = newWorld(t, healthy)
+	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--plain-http", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {
+		t.Errorf("no expectation: %v\n%s", ok, errs)
+	}
+}
+
+// A place whose firmware TIE has not seen is named before the question, not after the check.
+func TestStartSaysUntested(t *testing.T) {
+	e, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n", Manifest: "{}"}).JSON()
+	hex48 := strings.Repeat("5a", 48)
+	for _, c := range []struct {
+		args []string
+		want string // before the question; empty: nothing
+	}{
+		{[]string{"azure"}, ""},
+		{[]string{"azure", "--region", "eastus"}, "NOT TESTED in eastus.  On Azure, TIE has only been tested in westus."},
+		{[]string{"azure", "--region", "eastus", "--snp-measurement", hex48}, ""},
+		{[]string{"google", "--zone", "europe-west4-a"}, ""}, // the container's check takes it, with a warning
+		{[]string{"google", "--no-os"}, ""},
+		{[]string{"google", "--no-os", "--zone", "europe-west4-a"}, "NOT TESTED in europe-west4-a.  On Google Cloud, TIE has only been tested in us-central1-a."},
+		{[]string{"aws"}, ""},
+	} {
+		w := newWorld(t, up)
+		args := append(c.args, "--allow", "203.0.113.5", "--image", "x/y")
+		if slices.Contains(args, "--no-os") {
+			args = append(args, "--plain-http", "--expect", w.write("e", string(e)))
+		} else {
+			args = append(args, "--manifest", w.build)
+		}
+		_, _, errs := w.run(cmdStart, "no\n", args...)
+		before, _, asked := strings.Cut(errs, "Create it?")
+		if !asked || c.want == "" && strings.Contains(before, "NOT TESTED") || !strings.Contains(before, c.want) {
+			t.Errorf("%q: want %q before the question\n%s", c.args, c.want, errs)
+		}
+	}
+	w := newWorld(t, up)
+	for _, args := range [][]string{{"--snp-measurement", "5a"}, {"--tdx-measurement", hex48}} {
+		if ok, _, errs := w.run(cmdStart, "", append(w.own("azure", "--dry-run"), args...)...); ok || !strings.Contains(errs, "96 hex digits") {
+			t.Errorf("%q: %v\n%s", args, ok, errs)
+		}
+	}
+}
+
+// Azure can be busy with the machine it has just made. That is no reason to delete it.
+func TestStartGoesOn(t *testing.T) {
+	for _, c := range []struct{ fail, want string }{
+		{"vm boot-diagnostics enable|once: (ConflictingConcurrentWriteNotAllowed) Please retry later.", "done  az vm boot-diagnostics enable"},
+		{"vm create|once: (ConflictingConcurrentWriteNotAllowed) Please retry later.", "done  az vm create"},
+		{"vm boot-diagnostics enable|no rights", "skip  az vm boot-diagnostics enable"},
+	} {
+		w := newWorld(t, up)
+		w.write("fail", c.fail)
+		_, _, errs := w.run(cmdStart, "", w.own("azure", "--yes", "--account", "Test Sub")...)
+		wants(t, c.fail, errs, c.want, "The server is up")
+	}
+}

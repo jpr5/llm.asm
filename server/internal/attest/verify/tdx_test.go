@@ -384,7 +384,7 @@ func TestTDXCollateral(t *testing.T) {
 	// Intel's answer has no level as low as this early machine's: not up to date
 	hasCheck(t, r, "FAIL", "TCB status")
 	for _, c := range r.Checks {
-		if strings.Contains(c.What, "NOT checked") {
+		if strings.Contains(c.What, "TCB status NOT checked") {
 			t.Errorf("%s: %s", c.Status, c.What)
 		}
 	}

@@ -8,4 +8,4 @@ copy of `testing/testdata/rim/NV_GPU_DRIVER_GH100_550.90.07.xml` from
 repository has no `NOTICE` file). NVIDIA made and signed it. The tests use it.
 
 `../rim-root.pem`, "NVIDIA CoRIM signing Root CA", is `server/cert/rim_root.pem`
-there and the last certificate of the file. It is built into `tie-attest`.
+there and the last certificate of the file. It is built into `tie`.

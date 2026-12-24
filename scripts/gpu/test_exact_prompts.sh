@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | q3moe | q35moe | q4 | gptoss] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | q3moe | q35moe | q4 | gptoss] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -15,6 +15,9 @@
 # of Unsloth's Qwen3.5-4B Q4_K_M: Q5_K qkv and ssm_out, Q8_0 alpha and beta),
 # with a decode step after the three tokens. Its LM head's CTAs are 4 rows,
 # not 8: the first 256 logits.
+# q35-27b: synth-q35-27b.gguf (Qwen3.8-27B's shape: 6 query heads a KV head, a
+# number of value heads that is no power of two, F32 and Q4_K alpha and beta, an
+# untied head, an MTP block), and 20 tokens.
 # phi3: synth-phi3-g4.gguf (Phi-4-mini's types: Q5_K attn_qkv, Q6_K ffn_down),
 # with a decode step: the CPU engines keep a phi3 file's Q6_K matrices as Q8_0
 # rows alone, so a generated token reads those too.
@@ -36,11 +39,11 @@
 # 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
 # prompts and a chunk past the window with two generated tokens; and
 # synth-gptoss-e.gguf (32 experts, subnormal scales, blocks of zeros, a window
-# of 3, groups of 4 query heads).
+# of 3, groups of 4 query heads); and synth-gptoss-q8.gguf (Q8_0 experts).
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
-# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q3moe, q35moe, q4:
+# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q35-27b, q3moe, q35moe, q4:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
 # missing). x86-64 Linux (the traced tieops is an x86-64 program); needs
@@ -53,6 +56,9 @@ case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35-g4.gguf; cases="1 3+1 5:4 9"; export EMU_LOGITS=256 ;;
+q35-27b)
+	out=$out-q35-27b; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/synth-q35-27b.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;    # (rows under test)
 q3moe)
 	out=$out-q3moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q3moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
@@ -64,7 +70,7 @@ q4)
 	model=$out/qwen4-ud.gguf; cases=${CASES:-3+1 20:16+1}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
 gptoss)
 	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
-	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
+	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf $out/synth-gptoss-q8.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;
@@ -107,6 +113,7 @@ elif [ "${1:-}" = gptoss ]; then
 	for n in 1 3 5 9 20; do seq -s , 30 37 $((30 + 37 * (n - 1))) > "$out/ids$n"; done
 	prompts "$out/synth-gptoss.gguf" "$out/ids1" "$out/ids5:4" "$out/ids9+2" "$out/ids20" || rc=1
 	prompts "$out/synth-gptoss-e.gguf" "$out/ids3+1" "$out/ids20" || rc=1
+	prompts "$out/synth-gptoss-q8.gguf" "$out/ids3+1" || rc=1
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

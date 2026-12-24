@@ -24,7 +24,7 @@ func TestAttestNotBuilt(t *testing.T) {
 	if _, _, err := parseConfig([]string{"-attest"}, io.Discard); !errors.Is(err, errNoAttest) {
 		t.Fatalf("-attest: got %v", err)
 	}
-	if !strings.Contains(errNoAttest.Error(), "tie build --attest") {
+	if !strings.Contains(errNoAttest.Error(), "scripts/tie build --attest") {
 		t.Fatalf("message: %v", errNoAttest)
 	}
 	s, _ := newTestServer(t, newFake("Hi"), nil)

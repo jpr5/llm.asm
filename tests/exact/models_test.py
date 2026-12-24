@@ -48,6 +48,7 @@ import golden_sum  # noqa: E402
 import gptoss_test  # noqa: E402
 import granite_test  # noqa: E402
 import model as ref  # noqa: E402
+import muse_test  # noqa: E402
 import nemotron_test  # noqa: E402
 import phi3_test  # noqa: E402
 import spec_test  # noqa: E402
@@ -276,6 +277,21 @@ CASES.update({
         "emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh")}, up_exps=Q40, down_exps=Q40)), n=20),
     "ask-nemotron-35": case(lambda: nemotron(moe=True, heads=16, kvh=1, F=160, types=dict({k: Q8 for k in (
         "emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh")}, up_exps=Q40, down_exps=Q40)), ask=True),
+})
+
+
+def muse(**kw):
+    return muse_test.build(rng(7), muse_test.vocabulary(rng()), **kw)
+
+
+M4 = dict(dim=256, hidden=512, layers=4, heads=16, hd=32, types={k: Q4K for k in ("emb", "lm", "q", "k", "v", "agate", "o", "gate", "up", "down")})
+CASES.update({
+    # an attention gate, layers without rotation, two epsilons, small numbers before the after-norms, eight heads to a KV head
+    "muse": case(lambda: muse(small=("o", "down"), cap=0.25), n=24), "muse-f16": case(muse, n=24, kv=1),
+    "muse-window": case(lambda: muse(pattern=(1, 0), layers=2, window=100), n=640),
+    "muse-q4": case(lambda: muse(swa_base=False, **M4), n=24),
+    "muse-q6": case(lambda: muse(**dict(M4, types=dict(M4["types"], v=Q6K, o=Q6K, up=Q6K, down=Q6K, emb=Q6K, lm=Q6K))), n=24),
+    "ask-muse": case(lambda: muse(**dict(M4, types=dict(M4["types"], down=Q6K, lm=Q6K))), ask=True),
 })
 KV = ("f32", "f16", "q8")
 

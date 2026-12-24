@@ -32,12 +32,18 @@ CPU engine:
                       and 2 value heads) in 0 and 2, gated attention (4 heads of 256 on 1 KV
                       head) in 1; attn_qkv and ssm_out Q5_K, ssm_alpha and ssm_beta Q8_0,
                       ffn_down Q6_K (Q4_K in 2), attn_v and the tied embedding Q6_K
+  synth-q35-27b.gguf  qwen35 in the shape of Qwen3.8-27B (lmstudio-community's Q4_K_M types): synth-q35-g4's
+                      sizes, but 12 heads on 2 KV heads (6 a KV head), 2 key and 6 value heads (no
+                      power of two), ssm_alpha and ssm_beta F32 in 0 and Q4_K in 2, attn_qkv Q6_K in
+                      0, the rest Q4_K, a Q4_K embedding, an untied Q6_K output.weight, and an MTP
+                      block after the layers
   synth-q3moe-g4.gguf  qwen3moe (Qwen's Qwen3-30B-A3B Q4_K_M types): dim 512, 2 layers, 8 heads of 128 on 1 KV
                       head, 8 experts of 256, 3 a token; the experts' down rows Q6_K in 0, Q4_K in 1,
                       attn_v Q6_K in 0, a Q4_K embedding, an untied Q6_K output.weight
   synth-gptoss.gguf    gpt-oss (OpenAI's gpt-oss-20b's types: Q8_0 attention, MXFP4 experts): dim 320, 3 layers, 8 heads
                        of 64 on 1 KV head, a window of 5 on layers 0 and 2, 8 experts of width 192, 4 a token
   synth-gptoss-e.gguf  the same with 32 experts, dim 192, 4 heads, a window of 3, subnormal scales and zero blocks
+  synth-gptoss-q8.gguf  one layer of it with Q8_0 experts
   synth-q35moe-g4.gguf  qwen35moe (Unsloth's Qwen3.5-35B-A3B Q4_K_M types): dim 512, 2 layers, Gated DeltaNet (1
                       key and 2 value heads) in 0, gated attention (8 heads of 256 on 1 KV head) in 1;
                       16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
@@ -184,13 +190,14 @@ def build_phi3(rng):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
-def build_q35(rng):
-    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads."""
-    dim, hidden, layers, heads, kv_heads, hd, hk, hv = 256, 256, 3, 4, 1, 256, 1, 2
+def build_q35(rng, big=False):
+    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads; big: synth-q35-27b."""
+    dim, hidden, layers, heads, kv_heads, hd, hk, hv = (256, 256, 3, 12, 2, 256, 2, 6) if big else (256, 256, 3, 4, 1, 256, 1, 2)
+    blocks = layers + big
     tokens, types, merges = g.vocabulary(rng, q35=True)
     a = "qwen35."
     keys = [("general.architecture", g.STR, b"qwen35"), ("general.name", g.STR, b"synthetic"),
-            (a + "block_count", g.U32, layers), (a + "context_length", g.U32, 2048), (a + "embedding_length", g.U32, dim),
+            (a + "block_count", g.U32, blocks), (a + "context_length", g.U32, 2048), (a + "embedding_length", g.U32, dim),
             (a + "feed_forward_length", g.U32, hidden), (a + "attention.head_count", g.U32, heads),
             (a + "attention.head_count_kv", g.U32, kv_heads), (a + "rope.freq_base", g.F32, 10000000.0),
             (a + "attention.layer_norm_rms_epsilon", g.F32, 1e-6), (a + "attention.key_length", g.U32, hd),
@@ -203,24 +210,32 @@ def build_q35(rng):
             ("tokenizer.ggml.padding_token_id", g.U32, 248055),
             ("tokenizer.chat_template", g.STR, open(os.path.join(g.HERE, "qwen35_chat_template.jinja"), "rb").read()),
             ("general.quantization_version", g.U32, 2), ("general.file_type", g.U32, 15)]
+    if big:
+        keys.append((a + "nextn_predict_layers", g.U32, 1))
     q, kvd, val, conv = heads * hd, kv_heads * hd, hv * 128, (2 * hk + hv) * 128
     F, Q4, Q5, Q6, Q8 = g.T_F32, g.T_Q4_K, g.T_Q5_K, g.T_Q6_K, g.T_Q8_0
-    tens = [("output_norm.weight", F, [dim]), ("token_embd.weight", Q6, [dim, len(tokens)])]
-    for l in range(layers):
+    tens = [("output_norm.weight", F, [dim]), ("token_embd.weight", Q4 if big else Q6, [dim, len(tokens)])]
+    if big:
+        tens.append(("output.weight", Q6, [dim, len(tokens)]))
+    for l in range(blocks):
         b = "blk.%d." % l
         six = Q6 if l != 2 else Q4
         tens += [(b + "attn_norm.weight", F, [dim]), (b + "post_attention_norm.weight", F, [dim]),
                  (b + "ffn_down.weight", six, [hidden, dim]), (b + "ffn_gate.weight", Q4, [dim, hidden]),
                  (b + "ffn_up.weight", Q4, [dim, hidden])]
-        if l == 1:
+        if l % 2 == 1:
             tens += [(b + "attn_q.weight", Q4, [dim, 2 * q]), (b + "attn_k.weight", Q4, [dim, kvd]),
                      (b + "attn_v.weight", Q6, [dim, kvd]), (b + "attn_output.weight", Q4, [q, dim]),
                      (b + "attn_q_norm.weight", F, [hd]), (b + "attn_k_norm.weight", F, [hd])]
         else:
-            tens += [(b + "attn_qkv.weight", Q5, [dim, conv]), (b + "attn_gate.weight", Q4, [dim, val]),
-                     (b + "ssm_alpha.weight", Q8, [dim, hv]), (b + "ssm_beta.weight", Q8, [dim, hv]),
+            ab, five = ((F if l == 0 else Q4), (Q6 if l == 0 else Q4)) if big else (Q8, Q5)
+            tens += [(b + "attn_qkv.weight", five, [dim, conv]), (b + "attn_gate.weight", Q4, [dim, val]),
+                     (b + "ssm_alpha.weight", ab, [dim, hv]), (b + "ssm_beta.weight", ab, [dim, hv]),
                      (b + "ssm_conv1d.weight", F, [4, conv]), (b + "ssm_a", F, [hv]), (b + "ssm_dt.bias", F, [hv]),
-                     (b + "ssm_norm.weight", F, [128]), (b + "ssm_out.weight", Q5, [val, dim])]
+                     (b + "ssm_norm.weight", F, [128]), (b + "ssm_out.weight", Q4 if big else Q5, [val, dim])]
+        if l == layers:                             # the MTP block's own
+            tens += [(b + "nextn.eh_proj.weight", Q4, [2 * dim, dim])]
+            tens += [(b + "nextn.%s.weight" % n, F, [dim]) for n in ("enorm", "hnorm", "shared_head_norm")]
     g.MAKE[Q6] = g.q6k_tensor
     data, infos = bytearray(), b""
     for name, t, dims in tens:
@@ -256,10 +271,18 @@ def build_moe(rng, q3m):
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
 
 
-def build_gptoss(rng, edge=False):
+def build_gptoss(rng, edge=False, q8=False):
     """aarch64/tests/gptoss_test.py's files in the shapes the op runtime's rows take: matrices of 64 k values, k odd
     and even, groups of 8 query heads; edge: subnormal scale bytes, blocks of zeros, groups of 4."""
     import gptoss_test as go
+    if q8:                                              # the experts in Q8_0 rows, like the attention's
+        class Q8:                                       # (a type of its own to go.build, written as Q8_0's number)
+            __index__ = staticmethod(lambda: go.T_Q8_0)
+        mx, go.mxfp4_tensor, go.T_MXFP4 = (go.mxfp4_tensor, go.T_MXFP4), lambda r, M, K, edge=False: go.q8_tensor(r, M, K), Q8()
+        try:
+            return go.build(rng, dim=192, heads=4, kvh=2, layers=1, experts=8, used=3, ffn=128, window=3)
+        finally:
+            go.mxfp4_tensor, go.T_MXFP4 = mx
     if edge:
         return go.build(rng, dim=192, heads=4, kvh=1, layers=2, experts=32, used=4, ffn=256, window=3, edge=True)
     return go.build(rng, dim=320, heads=8, kvh=1, layers=3, experts=8, used=4, ffn=192, window=5)
@@ -285,9 +308,11 @@ def main():
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
     for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
+                       ("synth-q35-27b.gguf", lambda r: build_q35(r, True)),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
-                       ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True))):
+                       ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
+                       ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True))):
         if a.only not in (None, name):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))

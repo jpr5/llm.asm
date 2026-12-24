@@ -8,6 +8,7 @@ package verify
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
@@ -384,7 +385,7 @@ func FuzzEventLog(f *testing.F) {
 			if err == nil {
 				ReplayRTMR(events, rtmrBoot)
 				ran(events)
-				booted(events)
+				booted(events, crypto.SHA256)
 			}
 		}
 	})

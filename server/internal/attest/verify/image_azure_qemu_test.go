@@ -28,12 +28,16 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/go-tpm/tpm2/transport"
+
+	"llm-asm/server/internal/attest"
 )
 
 // emulator serves p as QEMU's external TPM (docs/specs/tpm.rst; the control
 // commands of backends/tpm/tpm_ioctl.h) at a unix socket: a control channel, over
 // which QEMU hands over the socket for the TPM's commands.
-func emulator(t *testing.T, p *paravisor, mu *sync.Mutex, sock string) {
+func emulator(t *testing.T, p transport.TPM, mu *sync.Mutex, sock string) {
 	l := must(net.Listen("unix", sock))
 	t.Cleanup(func() { l.Close() })
 	go func() {
@@ -81,7 +85,7 @@ func emulator(t *testing.T, p *paravisor, mu *sync.Mutex, sock string) {
 	}()
 }
 
-func commands(f *os.File, p *paravisor, mu *sync.Mutex) {
+func commands(f *os.File, p transport.TPM, mu *sync.Mutex) {
 	defer f.Close()
 	for {
 		b := make([]byte, 10)
@@ -177,7 +181,15 @@ func TestAzureTDXImage(t *testing.T) {
 
 	h, cfg := start(t, "metadata=azure\n"+receiptCfg())
 	exp.ConfigSHA256 = hexSHA(cfg)
-	r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp)
+	body := h.fetch(ctx, t, nonce, 200)
+	var ev attest.Evidence
+	if err := json.Unmarshal(body, &ev); err != nil {
+		t.Fatal(err)
+	}
+	// QEMU's firmware loads other drivers than Azure's: refused until they're pinned
+	onlyFail(t, verifyBody(t, body, exp), "--pcr 2="+ev.PCRs["2"])
+	exp.PCRs = map[int]string{2: ev.PCRs["2"]}
+	r := verifyBody(t, body, exp)
 	if !r.OK() {
 		t.Fatalf("%q", failedChecks(r))
 	}

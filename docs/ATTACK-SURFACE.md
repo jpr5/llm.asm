@@ -90,7 +90,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `TIE_TCP_PEER_CONNS=` `tcp_peer_conns=` `TIE_ALLOW_UNPROTECTED_TCP=` `allow_unprotected_tcp=` | 1 3 | a value not understood keeps the default limit | `make test-baremetal-net-a64` `make test-baremetal-net-x86` |
 | `metadata=` `metadata_addr=` `ip=` `gw=` | 3 6 | link-local by default | `make test-baremetal-md-x86` |
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
-| `engine=` `TIE_EXACT=` | 3 10 | an option the engine doesn't know stops the boot | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` |
+| `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` |
 | `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
 | `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
 | `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |
@@ -154,6 +154,9 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | `server/attest_google.go` `server/internal/attest/azure.go` | 6 10 | ask the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` `TestAttestGoogleConfig` |
 | `server/cmd/tie/main.go` | 5 6 10 | asks a server for evidence; no redirects | `TestClientFollowsNoRedirect` `TestPrintable` |
 | `server/cmd/tie/replay.go` | 5 10 | asks a server, or starts one on a loopback port | `TestReplayStartsAServer` `TestReplayHTTPS` |
+| `server/cmd/tie/build.go` `server/internal/imagebuild/build.go` `server/internal/imagebuild/registry.go` | 4 5 6 9 | read a model file, fetch the published engine from a registry by its digest, write an image folder, push it when asked | `TestBuildPartsHeldToTheirDigests` `TestBuildRefusalsAsTheScript` `TestBuildFromURL` `TestBuildPush` |
+| `server/internal/imagebuild/reference.go` `server/internal/imagebuild/template.go` | 5 9 10 | run the engine once for the reference answer, and Python for a chat template TIE doesn't know; a list of arguments, no shell | `TestBuildWithoutDocker` `TestBuildRefusalsAsTheScript` |
+| `server/cmd/tie/verify_image.go` `server/cmd/tie/chip.go` | 5 6 10 | ask a server, or take an image apart | `TestVerifyAsTheScript` |
 | `server/cmd/tie/start.go` `server/internal/start/start.go` | 5 6 10 | run `az`, `gcloud` or `aws` with a list of arguments, no shell; send the token only after the evidence passed | `TestNoShellCharacters` `TestWaitGoesNowhereElse` `TestStartToTheEnd` |
 | `server/internal/start/azure.go` | 6 | asks Azure's public price list | `TestAzurePrice` |
 | `server/internal/nvrim/fetch.go` | 6 10 | asks NVIDIA for reference values and revoked certificates, which are signed | `TestFetch` `TestRefused` |
@@ -183,7 +186,7 @@ Their workflows run on tags and by hand, `signing.yml` also when the signing scr
 <!-- checked: signing-jobs -->
 | job | kinds | what it can do | tests |
 |---|---|---|---|
-| `release.yml: image` `release.yml: importer-build` `release.yml: importer` `release.yml: gpu-container` `release.yml: gpu-container-amd` `gpu-container.yml: build` `release.yml: chart` | 3 6 | push to registries, and sign | `make test-dist` |
+| `release.yml: image` `release.yml: importer-build` `release.yml: importer` `release.yml: gpu-container` `release.yml: gpu-container-amd` `gpu-container.yml: build` `release.yml: chart` `release.yml: parts` | 3 6 | push to registries, and sign | `make test-dist` |
 | `release.yml: raw` `release.yml: gpu` `release.yml: mac` `release.yml: tie` `release.yml: draft` `release.yml: publish` | 3 6 | write to the release, and sign | `make test-dist` |
 | `release.yml: public` `release.yml: boot` `release.yml: prune` `gpu-amis.yml: boot` `gpu-amis.yml: public` | 3 | make, publish and delete AMIs, with a role for this repository's tags | `make test-dist` |
 | `release.yml: azure` `release.yml: boot-azure` `release.yml: prune-azure` `release.yml: gcp` `release.yml: boot-gcp` `release.yml: prune-gcp` `release.yml: room` | 3 | the same on Azure and Google Cloud | `make test-dist` |

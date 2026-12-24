@@ -427,20 +427,8 @@ prof_write:
         stp     w9, w10, [x20, #16]
         ldr     w24, [x19, #GRA_N]
         str     w24, [x20, #24]
-        ldr     w9, [x19, #GRA_SLOT0]           // the last launch writes the number that ended the wait, then
-        add     w9, w9, w24                     // its time: that may take a moment more (250 ms at most)
-        sub     w9, w9, #1
-        add     x9, x23, x9, lsl #4
-        add     x9, x9, #8
-        mrs     x10, cntfrq_el0
-        add     x10, x2, x10, lsr #2
-4:      ldar    x11, [x9]
-        cbnz    x11, 5f
-        isb
-        mrs     x11, cntvct_el0
-        cmp     x11, x10
-        b.lo    4b
-5:      dmb     ishld
+        mrs     x9, cntfrq_el0                  // a launch's time may arrive after the number that ended the wait:
+        add     x28, x2, x9, lsr #2             // each is waited for, 250 ms at most for all
         LDRG    x9, g_prof_last
         stp     x9, x1, [x20, #32]
         mrs     x9, cntfrq_el0
@@ -451,7 +439,14 @@ prof_write:
         add     x26, x26, x25, lsl #10
         add     x23, x23, x25, lsl #4
         LDRG    x27, g_code
-1:      ldp     w9, w10, [x26, #(48 * 4)]       // the kernel, the time, the grid, the block
+1:      add     x9, x23, #8
+5:      ldar    x10, [x9]
+        cbnz    x10, 6f
+        isb
+        mrs     x10, cntvct_el0
+        cmp     x10, x28
+        b.lo    5b
+6:      ldp     w9, w10, [x26, #(48 * 4)]       // the kernel, the time, the grid, the block
         and     w10, w10, #0x1ffff
         orr     x9, x9, x10, lsl #32
         sub     x9, x9, x27

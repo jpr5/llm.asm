@@ -40,7 +40,7 @@ HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "page
        (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
-LATE = []           # graphs whose last launch's time was not there
+LATE = []           # launches whose time was not there: the next one's holds both
 
 
 class Clocks:
@@ -110,9 +110,9 @@ def graphs(path):
             at += RECORD
             code, _, end, x, y, z = struct.unpack_from("<IIQIHH", b, at)
             k = name.get(code, "0x%x" % code)
-            if i == n - 1 and not end:                      # (its time never came: the graph ends with the launch before)
+            if not end:
                 end = last
-                LATE.append(1)
+                LATE.append(k)
             m, _, stride = struct.unpack_from("<III", b, at + 48 + 0x28)
             g["launches"].append((k, end - last, (x, y, z), m * stride * (x if "_mm_" in k else 1) if k.startswith(("k_x_mv_", "k_x_mm_")) else 0))
             last = end
@@ -193,17 +193,20 @@ def runs(engine, path, prompts, profile, questions, clocks):
         status, got, text, seen = go(how, profile)
         if status:
             return status
+        del LATE[:]
         gs = graphs(profile)
         steps = sum(q["n"] for q in questions)
-        note("%d graphs, %d bytes, %d without the last launch's time" % (len(gs), os.path.getsize(profile), len(LATE)))
+        note("%d graphs, %d bytes, %d launches without a time: %s" % (len(gs), os.path.getsize(profile), len(LATE), " ".join(LATE[:9])))
         floor = next((g for g in gs if g["n"] == 500), None)
         turns, at = [], next(i for i, g in enumerate(gs) if g is floor) + 1 if floor else 0
         for q in questions:                             # a prompt's chunks, then a graph for each token but the first
             chunks = -(-len(q["ids"]) // 512)
             turns.append((gs[at:at + chunks], gs[at + chunks:at + chunks + len(q["want"]) - 1]))
             at += chunks + len(q["want"]) - 1
-        if not floor or at != len(gs) or not all(ns >= 0 for g in gs for _, ns, _, _ in g["launches"]):
-            say("  the profile is not whole: %d graphs, %d tokens" % (len(gs), steps))
+        if not floor or at != len(gs) or len(LATE) > sum(g["n"] for g in gs) // 100 or not all(ns >= 0 for g in gs for _, ns, _, _ in g["launches"]):
+            back = [(g["n"], i, k) for g in gs for i, (k, ns, _, _) in enumerate(g["launches"]) if ns < 0]
+            say("  the profile is not whole: %d graphs, %d tokens, %d launches without a time, %d with a wrong one %s" % (
+                len(gs), steps, len(LATE), len(back), back[:3]))
             return 4
         say("  a launch that does next to nothing: %.2f us" % statistics.median(ns / 1000 for _, ns, _, _ in floor["launches"][1:]))
         (_, short), (chunks, late) = turns[len(NAMES):]

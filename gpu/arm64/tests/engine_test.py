@@ -87,8 +87,9 @@ class Gpu(model.Model):
     """The GPU that runs chains of launches: each is kept, and computed if there is something that can"""
     DROPS, CHAINS = (0x1011, 0x10), True
 
-    def __init__(self, image, work=None, **kw):
+    def __init__(self, image, work=None, lose=(), **kw):
         super().__init__([], mem=16 << 30, free_kib=100 << 20, **kw)
+        self.lose = lose                            # launches whose time the program never sees
         self.image, self.work, self.list, self.base = image, work, [], None
 
     def launch(self, va):
@@ -121,7 +122,8 @@ class Gpu(model.Model):
                 if f(size, 2) == 0 and not f(wide, 1):              # four words: a number, the time
                     if told:
                         time.sleep(0.001)                           # (the program may be there first)
-                    self.wr(f(at, 40), struct.pack("<IIQ", f(low, 32), 0, self.clock))
+                    if self.launches not in self.lose:
+                        self.wr(f(at, 40), struct.pack("<IIQ", f(low, 32), 0, self.clock))
                 elif f(size, 2) == 2 and f(wide, 1) and f(bar, 1) and f(624, 2) == 1:
                     self.wr(f(at, 40), struct.pack("<II", f(low, 32), f(low + 32, 32)))
                     told = True

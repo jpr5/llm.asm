@@ -70,6 +70,13 @@ spec:
             {{- if .Values.apiKey.enabled }}
             - name: API_KEY_FILE
               value: /run/secrets/tie/api-key
+            {{- else }}
+            {{- $own := keys .Values.env }}
+            {{- range .Values.extraEnv }}{{ $own = append $own .name }}{{ end }}
+            {{- if not (or (has "API_KEY" $own) (has "API_KEY_FILE" $own) (has "NO_API_KEY" $own)) }}
+            - name: NO_API_KEY
+              value: "1"
+            {{- end }}
             {{- end }}
             {{- with $threads }}
             - name: THREADS

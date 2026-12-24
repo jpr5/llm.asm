@@ -42,6 +42,7 @@ import gen_qwen4_gguf  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
 import gptoss_test  # noqa: E402
 import granite_test  # noqa: E402
+import inkling_test  # noqa: E402
 import muse_test  # noqa: E402
 import nemotron_test  # noqa: E402
 import phi3_test  # noqa: E402
@@ -165,6 +166,10 @@ def gemma(**kw):
     return gemma_test.build(rng(), dim=256, heads=8, softcap=30.0, **dict(dict(hidden=512), **kw))
 
 
+def inkling(**kw):
+    return inkling_test.build(rng(), dim=256, ffn=256, q8_from=0, **kw)
+
+
 def moe(tpl="qwen36", **kw):
     return gen_moe_gguf.build(rng(), template(tpl), **kw)
 
@@ -206,6 +211,8 @@ PATHS = {
     "muse": (0, lambda: muse_test.build(rng(), muse_test.vocabulary(rng()), dim=256, hidden=512, heads=8, layers=4),
              dict(ATTN, agate=("attn_gate",), up=("ffn_up",), down=("ffn_down",), emb=EMB, head=HEAD), ()),
     "gpt-oss": (0, lambda: gptoss_test.build(rng(), dim=256, ffn=256), dict(ATTN, emb=EMB, head=HEAD), EMB + HEAD + QKV + ("attn_output",)),
+    "inkling": (0, inkling, dict(ATTN, agate=("attn_gate",), rel=("attn_rel",), emb=EMB, head=HEAD,
+                                 **{"exps-gu": ("ffn_gate_up_exps",), "exps-down": ("ffn_down_exps",)}), ("ffn_down_exps",)),
     "qwen35": (1, lambda: G.build35(rng(), template("qwen35"), shape=(256, 512, 4, 2, 1, 128), rot=32),
                dict(ATTN, **FFN, **GATED, emb=EMB, ab=("ssm_alpha", "ssm_beta")), EMB + ("ssm_alpha", "ssm_beta")),
     "qwen35moe": (1, moe, dict(v=("attn_v",), head=HEAD, **EXPS, **SHEXP, **{"dn-out": ("ssm_out",)}),

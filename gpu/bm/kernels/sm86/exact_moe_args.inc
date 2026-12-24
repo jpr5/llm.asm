@@ -367,7 +367,7 @@ x_moe_ran:
     lea rbx,[rel x_ran]
 .l: cmp dword [rbx],0
     je .no
-    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe": the 5th .. 8th bytes
+    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp": the 5th .. 8th bytes
     cmp ecx,[rbx]
     jne .n
     cmp edx,[rbx+4]
@@ -397,6 +397,7 @@ x_ran:
     dd '35mo', 1, 58                    ; Qwen3.5-35B-A3B
     dd '35mo', 0, 80
     dd '35mo', 1, 142
+    dd '4exp', 1, 58                    ; Qwen4-35B-A3B
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text
@@ -474,8 +475,14 @@ a_xmr:
 ; the sum in ascending expert id (k_x_moe_sum) into OUT
 p_xmg:
     xor eax,eax
-    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    mov ecx,[rdi+OPA_WT1]
+    cmp ecx,[rdi+OPA_WT]
     jne .r
+    cmp ecx,WT_IQ4_XS                   ; (exact_q4_rows.inc's rows)
+    je .gu
+    cmp ecx,WT_Q4_K
+    jne .r
+.gu:
     mov ecx,[rdi+OPA_WT2]
     cmp ecx,WT_Q4_K
     je .t
@@ -937,6 +944,8 @@ x_mg_grp:
     ret
 ; .gu(rax = the matrix, ecx = its place in a slot of A4) -> rax the launch or 0
 .gu:
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je x4_gu_grp                        ; (exact_q4_args.inc)
     push rax
     push rcx
     sub rsp,8

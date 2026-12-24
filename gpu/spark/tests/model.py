@@ -46,6 +46,12 @@ class Memory:
         self.map = mmap.mmap(self.file.fileno(), size)
         self.next = 0
 
+    def forget(self):
+        """All of it zeros again, and no disk taken"""
+        size = len(self.map)
+        self.file.truncate(0)
+        self.file.truncate(size)
+
     def take(self, size):
         o, self.next = self.next, self.next + (size + 0xFFFF & ~0xFFFF)
         assert self.next <= len(self.map)
@@ -60,12 +66,15 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
-        self.no_images = no_images
+        self.no_images, self.no_huge = no_images, no_huge
+        self.how = {}                   # (pages of 2 MiB, in the GPU's L2) -> bytes given out so
+        self.clock = 1000               # the GPU's, in ns: a microsecond a launch
+        self.chip = chip                # architecture, implementation: a GB20B
         self.get = get                  # does the GPU write its read pointer back?  The Spark did not while a program ran
         self.mem = Memory(mem)
         self.files, self.nfile = {}, 1000
@@ -250,10 +259,17 @@ class Model:
                 return 0x57
             if kind != 13 and size < 32 << 20:
                 raise Wrong("a small buffer that is no notifier")
-            self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, kind and 13), _8=(U32, 0xC101), _24=(U32, 0x3A000000),
-                                               _28=(U32, 9), _32=(U32, 6), _64=(U64, size), _72=(U64, 0x10000), _88=(U64, size - 1)))
-            if size & 0xFFFF or not size:
+            attr = struct.unpack_from(U32, p, 24)[0]
+            huge, l2 = attr >> 23 & 3 == 3, attr >> 8 & 3 == 2
+            page = 0x200000 if huge else 0x10000
+            self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, kind and 13), _8=(U32, 0xC101),
+                                               _24=(U32, 0x3A000000 | 3 * huge << 23 | 2 * l2 << 8), _28=(U32, 5 if l2 else 9), _32=(U32, 6),
+                                               _64=(U64, size), _72=(U64, page), _88=(U64, size - 1)))
+            if size & page - 1 or not size:
                 raise Wrong("memory of %d bytes" % size)
+            if huge and self.no_huge:
+                return 0x51                             # NV_ERR_NO_MEMORY
+            self.how[huge, l2] = self.how.get((huge, l2), 0) + size
             o = {"size": size, "at": self.mem.take(size)}
         elif cls == 0xC56F:
             self.obj(parent, 0xA06C)
@@ -294,6 +310,10 @@ class Model:
             for i in range(0, len(b[2]), 8):
                 k = struct.unpack_from(U32, b[2], i)[0]
                 struct.pack_into(U32, b[2], i + 4, {0x0C: self.sm, 0x09: self.tpcs, 0x20: 2}[k])
+        elif cmd == 0x20801701:
+            self.obj(h, 0x2080)
+            self.same("MC_GET_ARCH_INFO", p, bytes(16))
+            struct.pack_into("<III", p, 0, *self.chip, 0xA1)
         elif cmd == 0x2080014A:
             self.obj(h, 0x2080)
             self.same("GET_GID_INFO", p, pack(268, _4=(U32, 2), _8=(U32, 16)))
@@ -448,9 +468,10 @@ class Model:
         g[sub, m] = v
         if sub == 0:
             if m == 0x6C:
-                if v != 0x01100001:
+                if v not in (0x01100001, 0x03100001):       # a release of 64 bits, or that and the time
                     raise Wrong("SEM_EXECUTE 0x%x" % v)
-                self.wr(g[0, 0x5C] | g[0, 0x60] << 32, struct.pack(U64, g[0, 0x64] | g[0, 0x68] << 32))
+                self.wr(g[0, 0x5C] | g[0, 0x60] << 32, struct.pack(U64, g[0, 0x64] | g[0, 0x68] << 32) +
+                        (struct.pack(U64, self.clock) if v >> 25 & 1 else b""))
             elif m not in (0x5C, 0x60, 0x64, 0x68, 0x20):
                 raise Wrong("host method 0x%x" % m)
             return
@@ -557,7 +578,7 @@ def whole_kernels():
         with open(os.path.join(t, "kernels120.bin"), "rb") as f:
             image = f.read()
     with open(os.path.join(d, "kernels120.inc")) as f:
-        at = {l.split("KO_")[1].split(",")[0]: int(l.split(",")[1], 0) for l in f if ".equ" in l}
+        at = {l.split("KO_")[1].split(",")[0]: int(l.split(",")[1], 0) for l in f if " KO_" in l}
     ends = sorted(at.values()) + [len(image)]
     return {n: image[a:next(b for b in ends if b > a)] for n, a in at.items()}
 
@@ -569,7 +590,7 @@ class Player:
 
     def __init__(self, raw, work=None):
         self.work, self.launches, self.kernels = work, [], []
-        code, last, whole = {}, {}, whole_kernels()
+        code, last, whole, other = {}, {}, whole_kernels(), {}
         for kind, a, size, x, b in tape(raw):
             if kind == 1:
                 last[a] = b
@@ -579,10 +600,16 @@ class Player:
                 code[pc] = last[pc]
                 name = b[:32].rstrip(b"\0").decode()
                 if last[pc] != whole.get(name):
-                    raise Wrong("%s on the tape is not the pack's: %d bytes, not %d" % (name, len(last[pc]), len(whole.get(name, b""))))
+                    have, want = len(last[pc]), len(whole.get(name, b""))
+                    other[name] = "%s on the tape is not the pack's: %d bytes, not %d" % (name, have, want) if have != want else (
+                        "%s on the tape is not the pack's: %d bytes, but others" % (name, have))
                 self.launches.append({"code": last[pc], "name": b[:32].rstrip(b"\0").decode(), "const": last[cva], "regs": q[20] >> 8 & 0x1FF,
                                       "barriers": q[23] >> 27, "shared": q[17] & 0x3FFFF, "grid": (q[12], q[13] & 0xFFFF, q[14] & 0xFFFF),
                                       "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})
+        if other:
+            raise Wrong("; ".join(other[n] for n in sorted(other)) + ".  A kernel has changed since the tape was made (or was cut).  To make it again: "
+                        "python3 gpu/spark/tape.py qwen3, or qwen35 (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
+                        "proves nothing for the new ones: python3 gpu/arm64/gen.py --check says what gpu/chips.tsv still proves")
         for pc, c in code.items():
             self.kernels.append({"code": c, "now": self.now, "run": self.run})
 

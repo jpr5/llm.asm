@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | q3moe | q35moe | gptoss] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | q3moe | q35moe | q4 | gptoss] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -15,6 +15,9 @@
 # of Unsloth's Qwen3.5-4B Q4_K_M: Q5_K qkv and ssm_out, Q8_0 alpha and beta),
 # with a decode step after the three tokens. Its LM head's CTAs are 4 rows,
 # not 8: the first 256 logits.
+# q35-27b: synth-q35-27b.gguf (Qwen3.8-27B's shape: 6 query heads a KV head, a
+# number of value heads that is no power of two, F32 and Q4_K alpha and beta, an
+# untied head, an MTP block), and 20 tokens.
 # phi3: synth-phi3-g4.gguf (Phi-4-mini's types: Q5_K attn_qkv, Q6_K ffn_down),
 # with a decode step: the CPU engines keep a phi3 file's Q6_K matrices as Q8_0
 # rows alone, so a generated token reads those too.
@@ -28,6 +31,10 @@
 # on, the GEMMs by expert.
 # q35moe: synth-q35moe-g4.gguf (Qwen3.5-35B-A3B's types: Q8_0 projections and a
 # shared expert, Q5_K and Q6_K down rows), the same prompts.
+# q4: the golden suite's qwen4-ud.gguf and its table of n-gram rows (the types of
+# Unsloth's UD-IQ4_XS of Qwen4-35B-A3B: IQ4_XS and Q4_K experts, Q5_K, Q6_K and BF16
+# matrices): a few tokens and a decode step; a chunk of 16 (the GEMMs by expert), one of
+# 4 and a decode step. The emulator takes long over this file; CASES="1 5:4 20" for more.
 # gptoss: synth-gptoss.gguf (gpt-oss's shapes: MXFP4 experts, rows of 320 and
 # 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
 # prompts and a chunk past the window with two generated tokens; and
@@ -36,7 +43,7 @@
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
-# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q3moe, q35moe:
+# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q35-27b, q3moe, q35moe, q4:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
 # missing). x86-64 Linux (the traced tieops is an x86-64 program); needs
@@ -49,12 +56,18 @@ case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35-g4.gguf; cases="1 3+1 5:4 9"; export EMU_LOGITS=256 ;;
+q35-27b)
+	out=$out-q35-27b; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/synth-q35-27b.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;    # (rows under test)
 q3moe)
 	out=$out-q3moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q3moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
 q35moe)
 	out=$out-q35moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
+q4)
+	out=$out-q4; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/qwen4-ud.gguf; cases=${CASES:-3+1 20:16+1}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
 gptoss)
 	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf $out/synth-gptoss-q8.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
@@ -75,6 +88,9 @@ mkdir -p "$out"
 if [ "${1:-}" = groups ]; then
 	mkdir -p "$out/lib"
 	for m in yarn load-groups; do python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only $m; done > "$out/gguf.log"
+elif [ "${1:-}" = q4 ]; then
+	mkdir -p "$out/lib"
+	python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only qwen4-ud > "$out/gguf.log"
 elif [ -n "${1:-}" ]; then
 	for m in $model; do python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only "${m##*/}"; done > "$out/gguf.log"
 elif [ ! -f "$model" ]; then

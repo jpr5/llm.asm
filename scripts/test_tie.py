@@ -18,6 +18,8 @@ Checks:
   - a template that renders differently is refused, and accepted with
     --template-as qwen3, the replacement recorded as approved;
   - the rewritten file's tensor data is the original's, byte for byte;
+  - with --tie, the compiled tie says the same of every generated file, byte for byte, or refuses
+    one that this script takes by accident;
   - the bare-metal limit (4 GiB) is reported with --raw (a sparse file).
 A real grown vocabulary with an added token is the fine-tune test of
 docs/build-your-own.md.
@@ -29,6 +31,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -85,6 +88,7 @@ def main():
     ap.add_argument("--dir", required=True)
     ap.add_argument("--bin", required=True)
     ap.add_argument("--run", default="")
+    ap.add_argument("--tie", help="the compiled tie (make tie)")
     a = ap.parse_args()
     eng = shlex.split(a.run) + [a.bin]
     d = a.dir
@@ -99,6 +103,21 @@ def main():
                       ("bad-nokey", "no qwen3.block_count")):
         good, msg = refused(os.path.join(d, f + ".gguf"), needle)
         ok(good, "%s refused: %s" % (f, msg.strip().splitlines()[0][:100]))
+
+    if a.tie:
+        env = dict(os.environ, TIE_SCRIPT_ONLY="1")
+        both = [[os.path.abspath(a.tie)], [sys.executable, os.path.join(HERE, "tie")]]
+        files, differ = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".gguf")], []
+        for f in files:
+            for args in (["check", "--raw", f], ["check", "--json", "--raw", f], ["raw-memory", f, "arm64"], ["raw-memory", f, "amd64"]):
+                one, two = (subprocess.run(c + args, capture_output=True, env=env) for c in both)
+                # a value of the wrong kind stops this script with a traceback, and of two values for a key it takes the last
+                stricter = one.returncode == 2 and two.returncode != 2 and re.search(rb"not a whole number|is in the file twice", one.stderr)
+                if not stricter and (one.returncode, one.stdout, one.stderr) != (two.returncode, two.stdout, two.stderr):
+                    differ.append(" ".join(args))
+                    print("%s\nthe compiled tie: exit %d\n%s%s\nscripts/tie: exit %d\n%s%s"
+                          % ((args, one.returncode, one.stdout.decode(), one.stderr.decode(), two.returncode, two.stdout.decode(), two.stderr.decode())))
+        ok(files and not differ, "the compiled tie says the same of %d files" % len(files))
 
     # the other families: the template's kind, and that a bare-metal image has a program for it
     for f, kind, name in (("synth-sm1", 8, "smollm2"), ("synth-gr1", 9, "granite-3")):
@@ -158,6 +177,15 @@ def main():
             have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
+
+        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
+                               (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):
+            why = None
+            try:
+                tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, next_layers=0, tensor_types={"Q4_K": 1}, bytes=1), **change))
+            except tie.Refused as e:
+                why = str(e)
+            ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
 
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:

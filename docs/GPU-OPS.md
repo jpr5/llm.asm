@@ -286,7 +286,7 @@ without `TIE_PROF`:
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
 
-Exact mode of these two families is for the GPUs it has run on: `x_ran`
+Exact mode of these two families, and of Qwen4, is for the GPUs it has run on: `x_ran`
 (`exact_moe_args.inc`) lists architecture, Ada or not, and SM count (L4 58,
 A10G 80, L40S 142). On any other GPU `TIE_EXACT=1` does not start,
 with a line that says why; `TIE_EXACT=t` runs it for a check there, and an
@@ -487,8 +487,77 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions,
-exact mode.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions.
+
+#### Qwen4 in exact mode
+
+The rows are `kernels/sm86/exact_q4_rows.inc`, their writers `exact_q4_args.inc`, the
+kernels `exact_q4.inc`: the arithmetic of [EXACT.md](EXACT.md) ("Qwen4") for the tensor
+types of Unsloth's UD-IQ4_XS.  They have run on an L4, so `x_ran` lists that one; on any
+other GPU `TIE_EXACT=1` refuses a Qwen4 file, and `TIE_EXACT=t` runs it for a check.
+
+| op | exact row |
+|---|---|
+| `hc_pre` | `k_x_norm4`: the exact norm, a weight row a stream |
+| `hc_act`, `hc_mix`, `hc_add` | `k_x_hc_act` (SiLU), `k_x_hc_mix`, `k_x_hc_add`: the logistic function in binary64, as the CPU engines compute it |
+| `ple_mix` | `k_x_norm4` for the keys, the streams and the gated value, `k_x_ple_gate` (the dot in 32 lanes), `k_x_ple_conv` and `k_x_ple_hist` |
+| `conv_l2`, `delta`, `gated_norm` | Qwen3.5's exact kernels with a row stride (`k_x_conv4`, `k_x_gate4`, `k_x_gnorm4`); the output gate is a sigmoid |
+| `gate_add` | `k_x_gate_fma`: one fma onto the experts' sum |
+| `matmul` M = 64 n + 4 | the GEMM on the first M - 4 rows, `k_x_mv_q80n` a token on the last 4 |
+| `embed` Q5_K | `k_x_embed_q5kg` |
+| `quant` BF16 | `k_x_cv_bf16`: Q8_0 rows made once, after the upload |
+| `moe_glu` IQ4_XS | `k_x_cvf_iq4xs` makes the Q8_0 rows of the experts a chunk needs in a scratch buffer, as many at a time as fit, and the Q8_0 products read them |
+| the rest | Qwen3.5's exact rows and those of the experts; the n-gram rows' copy and the "every cell" index are fast mode's |
+
+The context ends at `top_k` (2,048), not at `top_k + 3`: one token's attention has a faster
+kernel for caches of whole tiles of 32 positions.  One that `TIE_MAX_SEQ` sets can be any
+length up to that.
+
+On an L4 (Google g2-standard-4, December 24, 2026), UD-IQ4_XS and its table, 2,040 tokens
+of text from this repository's docs, all 248,320 logits after each of 2,605 calls against
+the CPU engine's (the same on x86-64 and ARM64): the same bytes each time.  The calls:
+
+| calls | |
+|---|---|
+| one token at a time | 2,040 |
+| 3 tokens, then 5 at a time | 409 |
+| 16 at a time | 128 |
+| 17, then 100 at a time | 22 |
+| 512 at a time | 4 |
+| 2,039, then one | 2 |
+
+The five recorded requests ([EXACT.md](EXACT.md#reference-answers)) through the server and
+`tie-gpu` gave the recorded texts, and the small file below its prompts' logits at contexts
+of 64 and 50.  Speed, with `lbench` (512 or 1,920 tokens; 128 written), llama.cpp v1.2.0
+with `-ngl 99 -ot per_layer_token_embd=CPU` on the same files:
+
+| tokens/s | prompt of 512 | prompt of 1,920 | writing |
+|---|---|---|---|
+| exact | 850 | 803 | 37.6 |
+| fast | 1,520 | 1,503 | 66.5 |
+| llama.cpp v1.2.0 | 1,555 ± 277 | 2,469 | 64.3 |
+
+TIE's are from the second run on: the first prompt after a start is slower (512 tokens in
+0.89 s and 0.59 s).  Exact mode took at most 20,106 MiB on the card.  A decode step is 1,705
+launches, a chunk of 512 is 2,543.  In a chunk 32% of the time is the experts' Q8_0 products
+and 24% making their rows.  The machine has 16 GB of memory, and the table is 11.5: these
+runs held it there.  Left on the disk, the first 512 tokens took 6 s, while their rows were
+read.
+
+Checked without a GPU:
+
+- `tests/exact/gpu/test_x4.py` runs each new kernel but the embedding's on the SASS
+  emulator against the contract's reference, byte for byte, under the audit (`make
+  test-exact-gpu-audit`).
+- A generated file of those types with its table (`tests/exact/models_test.py`'s
+  `qwen4-ud`: rows of 512, eight query heads on one KV head, 16 experts), whole prompts on
+  the emulator against the CPU engine: one id, three and a decode step, five in chunks of
+  four, 20 in one chunk, 20 in chunks of 16 and a decode step.  The first 512 logits are
+  the CPU engine's bytes each time, also with a scratch buffer that holds five experts'
+  rows.  `make test-exact-gpu-prompts-q4` runs the second and the last.
+- A file with the real one's matrix shapes and types and four layers: every launch of
+  prompts of 1, 15, 16, 512, 600 and 2,040 ids and of three decode steps is recorded, not
+  run.  (It doesn't show how many launches 40 layers take.)
 
 ## Weights and activations
 
@@ -540,7 +609,9 @@ source declares:
 - `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
   [types T...]`: the GGUF types the program and its pack serve. A file with
   another type, a missing tensor or an unknown architecture is not served
-  (`ops_probe`), and the host may run another engine for it.
+  (`ops_probe`), and the host may run another engine for it. Types after the
+  word `test` have only rows that no card has run: without `TIE_FAST=t` or
+  `TIE_EXACT=t` they count as another type.
 - `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
   recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
@@ -764,9 +835,8 @@ differs from sm86:
 |---|---|---|
 | Qwen3-4B | runs | runs |
 | Qwen3.5-4B | runs | runs |
-| other dense Qwen3, Qwen3.5 but 27B | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
+| other dense Qwen3, Qwen3.5 | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
-| Qwen3.5-27B, Qwen3.6-27B | does not start: 6 query heads a KV head | does not start |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
 
@@ -2253,8 +2323,8 @@ How the exact rows map the CPU engines' choices:
 
 `qwen35.asm`'s exact rows on sm86 (`exact_q35_rows.inc`; kernels
 `exact_q35.inc`, writers and predicates `exact_q35_args.inc`) serve a file
-with Q4_K, Q5_K and Q6_K matrices and Q8_0 `ssm_alpha` / `ssm_beta`
-(Unsloth's Qwen3.5-4B Q4_K_M). The matrices are read from rows made on the
+with Q4_K, Q5_K and Q6_K matrices and Q8_0, F32 or Q4_K `ssm_alpha` /
+`ssm_beta` (Unsloth's Qwen3.5-4B Q4_K_M). The matrices are read from rows made on the
 GPU at load (`x35_derive`), beside the file's blocks: Q4_K as the dense
 pack's rows (`LAY_Q4ROWS`), Q6_K and Q5_K as Q8_0 rows (`LAY_Q8ROWS`; the
 CPU loaders' integer and float routes). Prompts, decode and the LM head all
@@ -2265,11 +2335,11 @@ have:
 
 | op | exact row |
 |---|---|
-| `matmul` (`ssm_alpha`, `ssm_beta`) | `k_x_dot_q8g`: f32 dots over the Q8_0 blocks as floats, 32 lanes and the tree; at most 64 rows. A file with another type there is refused in exact mode |
+| `matmul` (`ssm_alpha`, `ssm_beta`) | `k_x_dot_q8g`, `k_x_dot_f32g`, `k_x_dot_q4kg`: f32 dots over the file's Q8_0, F32 or Q4_K blocks as floats, 32 lanes and the tree; at most 64 rows. A file with another type there is refused in exact mode |
 | `conv_l2` | `k_x_conv35`: a warp a head and token, the 4-tap fma chain, silu, the q / k norms; then `k_x_cstate35`, the state after the chunk |
 | `delta` | `k_x_gate35`: decay and beta in binary64 as the CPU's; then `k_x_delta35`: a CTA a value head, its 128 x 128 state in registers, the chunk's tokens one after another |
 | `gated_norm` | `k_x_gnorm35` |
-| `rope_kv`, `attention` | `k_x_rope35`, `k_x_attn35` and (a group of 4, a prompt) `k_x_attn35_t`: heads of 256, 64 rotary dims, the output gate; the attention steps are `k_x_attn`'s |
+| `rope_kv`, `attention` | `k_x_rope35`, `k_x_attn35` and (a group of 4, a prompt) `k_x_attn35_t`; for groups of 4, 6, 7 and 8 `k_x_attn35_b` (a prompt) and `k_x_attn35_c` (one token): heads of 256, 64 rotary dims, the output gate; the attention steps are `k_x_attn`'s |
 | `ffn_glu` | gate and up by the Q4_K GEMM or GEMV, `k_x_swiglu` |
 
 The per-run RoPE rows (`rope_angles`) are the CPU engines' binary64
@@ -2288,6 +2358,42 @@ upstream's emulator does not have its instructions). `gen_fam_gguf.py`'s
 test-exact-gpu-prompts-q35` compares its logits on the emulator with the CPU
 engine's for prompts of 1, 5 (a one-token tail) and 9 ids and for the decode
 step after 3.
+
+The 27B files (Qwen3.5, Qwen3.6, Qwen3.8) have 24 query heads on 4 KV heads and
+48 value heads on 16 key heads.  In a group of 6, two CTAs of `k_x_attn35_b`
+and `_c` take query heads 0 to 3 and 2 to 5: both write the same bytes for
+heads 2 and 3, and chunk records that don't fit in shared memory go to rows
+that the other one doesn't write.  Fast mode runs upstream's gated attention,
+whose kernels take a query head's KV head by a shift: `scripts/gpu/kv_group.py`
+rewrites that in the build tree as a multiplication by the group's reciprocal,
+and `make test-gpu-gated` runs the five kernels on the emulator for groups of 1
+to 8.  A chunk's gates come from `k_x_gate35` when the value heads are no power
+of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
+shape, `synth-q35-27b.gguf`, with the CPU engine.  No 27B file has run on a card, nor one with an MTP block, so
+the engine starts with neither (`q35_untried` in `runtime/ops/prog.asm`), and
+`scripts/tie build --gpu` refuses them.  For a test, `TIE_FAST=t` starts fast mode
+(tieops, tie-gpu) and `TIE_EXACT=t` exact mode (tieops).  F32 `ssm_alpha` and
+`ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
+them a file of another shape goes to upstream's Qwen3.5 engine, as before.
+
+Unsloth's UD files keep each matrix in a type of its own.  Fast mode reads those of
+Qwen3.8-27B's UD-Q4_K_M and UD-Q4_K_XL, all by `TROW`s (exact mode has no rows
+for them):
+
+- IQ4_XS and IQ4_NL matrices stay in the GGUF's blocks.  `kernels/sm86/iq4.inc`
+  has a GEMV for one token and upstream's prompt GEMM with loaders of its own; a
+  prompt's last chunk takes the GEMM too, however short it is.  The codes come out
+  of registers: a permutation with the nibbles as its selector.
+- Q3_K and IQ3_S matrices are rewritten as Q6_K blocks while they are uploaded
+  (`runtime/ops/recode.inc`).  Every weight stays the same; a row takes 210 bytes
+  for 256 weights in place of 110, beside the file's.
+- `ffn_gate` and `ffn_up` of two types, or in a type that has no launch for both,
+  take a launch each (`q_glu_two`).
+
+`make test-gpu-iq4` compares the kernels and the rewriting with the CPU engines'
+reference decoder.  Whole prompts of `synth-q35-ud.gguf`, a small file with these
+types and the 27B's shape, are on the emulator as close to the CPU engine's as the
+plain file's.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run
@@ -2580,7 +2686,8 @@ Fast mode and the container were not run in pairs on the L4 or the L40S.
 ### How it plugs in
 
 - `PE_MODE`: `PM_FAST` 1, `PM_EXACT` 2 (certified exact on the pack's
-  GPUs), `PM_XTEST` 4 (an exact row under test, taken only when a test
+  GPUs), `PM_FTEST` 8 (a fast row that no card has run, `TROW`, taken with `TIE_FAST=t`),
+  `PM_XTEST` 4 (an exact row under test, taken only when a test
   harness sets that bit in `ops_mode`). A row whose kernel already keeps the
   contract (copies, integer-only steps) carries `PM_FAST | PM_EXACT`. Fast
   and exact rows of one op sit in one table; the row order within a mode is

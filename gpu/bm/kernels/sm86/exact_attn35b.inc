@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/exact_attn35b.inc - exact_attnb.inc's attention for heads of
-; 256 with an output gate (Qwen3.5, groups of 4 query heads): the same steps
+; 256 with an output gate (Qwen3.5, groups of 4, 6, 7 or 8): the same steps
 ; and layouts, a row two rows of 128, q in shared memory instead of registers;
 ; at the end out = fl(fl(num out) / fl(e + 1)), e = exp(-|g|), num = g < 0 (its
 ; sign bit) ? e : 1.
@@ -10,6 +10,7 @@
 ; k_x_attn35_c, k_x_attn35_m: one token, a CTA a chunk of 512 positions, then
 ;   the merge and the gate. grids (nkv, chunks of the cache), (nkv), block
 ;   128, shared 0x6000 and 0x1000, regs 248 and 88; c0: k_x_attn35's, and
+;   (all three: nkv twice for groups of 6, 7 and 8, exact_attnb.inc: c0[0x1b4])
 ;   [0x1b0] u32 chunks of the cache  [0x1b8] their outputs f32 [kv][chunk][4]
 ;   [256]  [0x1c0] records [kv][chunk] {M [4], S [4]}
 ; Shared (b): scores [512][4] at 8192 warp, q [4][256] at XB5_Q + 4096 warp, the
@@ -23,6 +24,28 @@
 %define XB5_TILE    0xC000
 %define XB5_REC     0x14000
 %define XB5_CQ      0x2000
+
+; XB5_QHEAD d, t: d = the first of CTA R2's four query heads: 4 R2, less what
+; the CTAs up to it (its KV head's second one: itself too) take twice; t scratch
+%macro XB5_QHEAD 2
+    S_MOV_C0            %1, 0x1b4, CTRL_ALU(1)
+    S_IADD3_I           %2, R2, 1, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I       %1, %1, 16, CTRL_ALU(1)
+    S_SHF_R_U32_I       %2, %2, 1, CTRL_ALU(6)
+    S_IMAD_R            %1, %1, %2, RZ, CTRL_ALU(1)
+    S_IMAD_I            %2, R2, 4, RZ, CTRL_ALU(6)
+    S_ISUB_R            %1, %2, %1, CTRL_ALU(6)
+%endmacro
+
+; XB5_SCR d, t: d = the bytes from the CTA's output row to the first head no other
+; CTA writes: its records of later chunks (two heads' bytes at most) go there
+%macro XB5_SCR 2
+    S_MOV_C0            %1, 0x1b4, CTRL_ALU(1)
+    S_LOP3_I            %2, R2, 1, LOP3_AND, CTRL_ALU(6)
+    S_SHF_R_U32_I       %1, %1, 16, CTRL_ALU(6)
+    S_IMAD_R            %1, %1, %2, RZ, CTRL_ALU(6)
+    S_IMAD_I            %1, %1, 1024, RZ, CTRL_ALU(6)
+%endmacro
 
 ; XB5_FILL base64: XB_FILL for rows of 256 and 4 warps: warp w rows w, w + 4, ..
 %macro XB5_FILL 1
@@ -128,7 +151,8 @@ k_x_attn35_b:
     S_IADD3_I           R22, R22, XB5_REC, RZ, CTRL_ALU(1)
     S_IMAD_I            R23, R31, 16, R23, CTRL_ALU(6)
     S_IADD3_I           R23, R23, XB5_TILE, RZ, CTRL_ALU(1)
-    ; the K and V heads, the output row, q (row b, head 4 kv + query)
+    ; the K and V heads, the output row, q (row b, the CTA's first head + query)
+    XB5_QHEAD           R46, R47
     S_MOV_C0            R41, 0x1b4, CTRL_ALU(6)
     S_LOP3_R            R41, R2, R41, XB_ANDN, CTRL_ALU(6)     ; the KV head times CTAs a head
     S_IMAD_R            R41, R41, R34, RZ, CTRL_ALU(1)
@@ -138,7 +162,7 @@ k_x_attn35_b:
     S_MOV_C0            R13, 0x17c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R41, 1, R10, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R12, R41, 1, R12, CTRL_ALU(2)
-    S_IMAD_I            R42, R2, 1024, RZ, CTRL_ALU(6)
+    S_IMAD_I            R42, R46, 256, RZ, CTRL_ALU(6)
     S_IMAD_R            R43, R39, R33, R42, CTRL_ALU(1)
     S_IMAD_R            R44, R39, R32, R42, CTRL_ALU(1)
     S_MOV_C0            R28, 0x160, CTRL_ALU(1)
@@ -148,10 +172,12 @@ k_x_attn35_b:
     S_IADD3_R           R44, R44, R0, RZ, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R28, R43, 4, R28, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R104, R44, 4, R104, CTRL_ALU(6)
+    XB5_SCR             R44, R45
+    S_IMAD_WIDE_U32_I   R28, R44, 1, R28, CTRL_ALU(6)
     ; the lane's q in shared, the gate's rows (b, column 512 qhead + 256 + i)
     S_IMAD_I            R112, R1, 4096, RZ, CTRL_ALU(1)
     S_MOV_C0            R45, 0x1a8, CTRL_ALU(1)
-    S_IMAD_I            R42, R2, 2048, R0, CTRL_ALU(4)
+    S_IMAD_I            R42, R46, 512, R0, CTRL_ALU(4)
     S_IMAD_I            R112, R31, 16, R112, CTRL_ALU(1)
     S_MOV_C0            R26, 0x1a0, CTRL_ALU(1)
     S_MOV_C0            R27, 0x1a4, CTRL_ALU(4)
@@ -418,7 +444,12 @@ k_x_attn35_b:
     %endrep
     %assign _q (_q + 1)
     %endrep
-    S_IMAD_WIDE_U32_I   R4, R0, 4, R28, CTRL_ALU(2)
+    XB5_SCR             R20, R21                               ; the output row again:
+    S_ISUB_R            R21, RZ, R20, CTRL_ALU(1)              ;   R28:R29 - R20 + 4 lane
+    S_ISETP_U32_I       CMP_NE, P0, R20, 0, CTRL_YLD(13)
+    S_IMAD_WIDE_U32_I   R4, R21, 1, R28, CTRL_ALU(6)
+    S_IADD3_I           R5, R5, -1, RZ, CTRL_ALU(6), PRED_P0
+    S_IMAD_WIDE_U32_I   R4, R0, 4, R4, CTRL_ALU(2)
     S_NOP               CTRL_WAIT(1, 4)
     %assign _j 0
     %rep 32
@@ -472,7 +503,8 @@ k_x_attn35_c:
     S_MOV_C0            R13, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R104, 0x168, CTRL_ALU(1)
     S_MOV_C0            R105, 0x16c, CTRL_ALU(1)
-    S_IMAD_I            R44, R2, 1024, R0, CTRL_ALU(6)
+    XB5_QHEAD           R44, R41
+    S_IMAD_I            R44, R44, 256, R0, CTRL_ALU(6)
     S_MOV_C0            R41, 0x1b4, CTRL_ALU(6)
     S_LOP3_R            R41, R2, R41, XB_ANDN, CTRL_ALU(6)     ; the KV head times CTAs a head
     S_IMAD_R            R41, R41, R34, RZ, CTRL_ALU(1)
@@ -665,12 +697,13 @@ k_x_attn35_m:
     S_IADD3_R           R43, R41, R0, RZ, CTRL_ALU(6)
     S_IMAD_I            R43, R43, 8, R1, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R43, 4, R10, CTRL_ALU(1)          ; record of chunk lane
-    S_IMAD_I            R44, R2, 1024, R0, CTRL_ALU(6)
+    XB5_QHEAD           R45, R44
+    S_IMAD_I            R44, R45, 256, R0, CTRL_ALU(6)
     S_IMAD_I            R44, R1, 256, R44, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R28, R44, 4, R28, CTRL_ALU(1)          ; out
     S_MOV_C0            R14, 0x1a0, CTRL_ALU(1)
     S_MOV_C0            R15, 0x1a4, CTRL_ALU(1)
-    S_IMAD_I            R45, R2, 2048, R0, CTRL_ALU(6)
+    S_IMAD_I            R45, R45, 512, R0, CTRL_ALU(6)
     S_IMAD_I            R45, R1, 512, R45, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R14, R45, 4, R14, CTRL_ALU(1)          ; q | gate
     S_MOV_I             R9, 1, CTRL_ALU(1)

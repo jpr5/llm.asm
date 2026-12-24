@@ -480,6 +480,11 @@ arch_tpls:
         // and "user" and ends at <|eot|> (<|eom|> ends a message, not the turn)
         .quad   tmg_start, tmg_pre, tmg_suf, tmg_close, tmg_more, tmg_eot, tmg_eos
 
+        // 22 Inkling 2: the thinking effort the file's template has by default, no
+        // generation prompt (the model names its messages); the reply ends at
+        // <|content_model_end_sampling|> (<|end_message|> ends a message)
+        .quad   ti_start, ti_pre, ti_suf, ti_close, ti_more, ti_end, ti_end
+
         // (each text ends where the word split does: the pieces give the ids of the whole)
 tmg_start:
         TS      "<|begin_of_text|>"
@@ -761,6 +766,27 @@ tho_close:
 tho_more:
         TS      "<|channel|>"
         .byte   0
+ti_start:
+        TS      "<|message_system|>"
+        TS      "<|content_text|>"
+        TT      "Thinking effort level: 0.9"
+        TS      "<|end_message|>"
+        .byte   0
+ti_pre:
+        TS      "<|message_user|>"
+        TS      "<|content_text|>"
+        .byte   0
+ti_suf:
+        TS      "<|end_message|>"
+        .byte   0
+ti_close:
+        TS      "<|content_model_end_sampling|>"
+        .byte   0
+ti_more:
+        TS      "<|content_thinking|>"
+        TS      "<|message_model|>"
+        .byte   0
+ti_end: TX      "<|content_model_end_sampling|>"
 tho_ret: TX     "<|return|>"
 tho_call: TX    "<|call|>"
 

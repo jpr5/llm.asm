@@ -7,6 +7,9 @@
 # or the model in model/ (model/model.path: where it lies). A Qwen4 model's PLE
 # table: TIE_PLE, or model/ple/, or model/ple.path.
 #
+# No token is asked for on this Mac alone (127.0.0.1).  With a LISTEN that others
+# reach, or -listen, it needs API_KEY, or NO_API_KEY=1.
+#
 # Fast mode unless TIE_EXACT=1 (exact mode: the CPU engines' bytes); the model's
 # own context (CTX_LEN auto: up to 65,536 tokens) unless CTX_LEN says
 # otherwise. Every other setting is the server's own (-help).
@@ -49,4 +52,10 @@ export ENGINE_PATH="$d/bin/tie-metal" MODEL_PATH="$m" MODEL_NAME="${MODEL_NAME:-
 export SLOTS="${SLOTS:-1}" WORKERS="${WORKERS:-1}" LISTEN="${LISTEN:-127.0.0.1:8080}"
 export CTX_LEN="${CTX_LEN:-auto}"
 export BUILD_MANIFEST="${BUILD_MANIFEST:-$d/licenses/BUILD.JSON}"
+if [ -z "${API_KEY+x}${API_KEY_FILE+x}${NO_API_KEY+x}" ]; then
+    case "$LISTEN $*" in
+    *-listen* | *-api-key*) ;;
+    127.0.0.1:* | localhost:* | "[::1]:"*) export NO_API_KEY=1 ;;
+    esac
+fi
 exec "$d/bin/server" "$@"

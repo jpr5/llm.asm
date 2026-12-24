@@ -737,10 +737,18 @@ k_x_mv_q6k:
 ; ---- Q8_0 (the pack's widened rows: K int8 codes | K/32 f16 scales) ------
 ; F[p] = fma(float(T_b), fl(ws_b xs_b), F[p]) for the 4 floor(K/128) blocks,
 ; then the tail blocks' chain t in lane 0 (from +0), y = fl(fold(F) + t).
-align 256
-k_x_mv_q80:
+; XMV80 1 (exact_q4.inc): token ctaid.y of a chunk, Y's rows c0[0x19c] floats apart
+%macro XMV80 1
     X_ENTRY
     XGV_PROLOGUE
+    %if %1
+    S_S2R               R41, SR_CTAID_Y, CTRL_WR(0, 1)         ; the token
+    S_MOV_C0            R42, 0x19c, CTRL_ALU(6)                ; ldy
+    S_NOP               CTRL_WAIT(1, 6)
+    S_IMAD_WIDE_U32_R   R14, R41, R25, R14, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R16, R41, 4, R16, CTRL_ALU(1)
+    S_IMAD_R            R1, R41, R42, R1, CTRL_ALU(6)
+    %endif
     S_IMAD_I            R28, R2, 32, RZ, CTRL_ALU(6)
     S_IMAD_I            R28, R3, 4, R28, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R10, R28, R4, R8, CTRL_ALU(6)          ; codes
@@ -805,6 +813,10 @@ k_x_mv_q80:
     S_FADD_R            R6, R6, R7, CTRL_ALU(6)
     XGV_STORE           R6
     S_END_KERNEL
+%endmacro
+align 256
+k_x_mv_q80:
+    XMV80 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_swiglu: y = silu(gate) * up (docs/EXACT.md "SwiGLU"): e = exp(-|g|),

@@ -93,6 +93,12 @@ extern g_arch_logit
 extern g_gm_on
 extern g_mu_on
 extern g_gm_lmq4
+extern g_ik_lt
+extern g_ik_h
+extern g_ik_en
+extern g_ik_oq
+extern g_ik_lm
+extern g_ik_ready
 extern g_gm_lt
 extern g_gm_hdg
 extern g_gm_kvg
@@ -301,7 +307,7 @@ mr_f_%1_e:
 %elif MR_PASS == MR_FAMTAB
 %assign mr_ga %2
 %if ARCH_GG
-%if GM_ON == 0 && (mr_ga == GA_GEMMA4 || mr_ga == GA_GPTOSS)
+%if GM_ON == 0 && (mr_ga == GA_GEMMA4 || mr_ga == GA_GPTOSS || mr_ga == GA_INKLING)
 %assign mr_ga 0
 %elif GH_ON == 0 && mr_ga == GA_GRANITEH
 %assign mr_ga 0
@@ -357,6 +363,7 @@ mr_f_%1_e:
 %define LAY_GH          3               ; Mamba-2 layers, Nemotron-H experts: gg_gh_lt (GHL_*), r13 the entry
 %define LAY_Q35         4               ; Qwen3.5: the layer's slots in gg_tab, r13 the entry
 %define LAY_Q4          5               ; qwen4exp's own tensors: q4_lt (Q4L_*), r13 the entry
+%define LAY_IK          6               ; Inkling 2: gg_ik_lt (IK_*), r13 the entry
 %assign mr_lay LAY_STD
 %macro MR_AT 2                          ; %1: a tensor or a group, %2 its slot (LAY_Q35)
 %if mr_lay == LAY_GM
@@ -370,6 +377,9 @@ mr_f_%1_e:
     WPOS_TO [r13 + 8 + (%2)*8]
 %elif mr_lay == LAY_Q4
     Q4PTR   Q4L_%1
+%elif mr_lay == LAY_IK
+    PAD64
+    WPOS_TO [r13 + MRF_IK_%1]
 %endif
 %endmacro
 %define MRF_GM_ATTN_NORM GM_AN
@@ -436,6 +446,46 @@ mr_f_%1_e:
 %define MRB_GH_SOUT     GHL_WT + 1
 %define MRB_GH_XUP      GHL_EWT
 %define MRB_GH_XDOWN    GHL_EWT + 1
+%define MRF_IK_ATTN_NORM IK_AN
+%define MRF_IK_QIN      IK_AN
+%define MRF_IK_KIN      IK_AK
+%define MRF_IK_VIN      IK_AV
+%define MRF_IK_KCP      IK_TK
+%define MRF_IK_VCP      IK_TV
+%define MRF_IK_FFN_NORM IK_FN
+%define MRF_IK_FRQ      IK_FQ
+%define MRF_IK_KCONV    IK_CK
+%define MRF_IK_VCONV    IK_CV
+%define MRF_IK_OCONV    IK_CO
+%define MRF_IK_FCONV    IK_CF
+%define MRF_IK_QCLIP    IK_QC
+%define MRF_IK_RCLIP    IK_RC
+%define MRF_IK_RELB     IK_TAB
+%define MRF_IK_SINKP    IK_SP
+%define MRF_IK_ROUTER   IK_RT
+%define MRF_IK_PROBS_B  IK_PB
+%define MRF_IK_ARQ      IK_AQ
+%define MRF_IK_LMQ      IK_MQ
+%define MRF_IK_IWM      IK_WM
+%define MRF_IK_IWO      IK_WO
+%define MRF_IK_IXGU     IK_GU
+%define MRF_IK_IXDN     IK_DN
+%define MRF_IK_GSCALE_X IK_GS
+%define MRF_IK_DSCALE   IK_DS
+%define MRF_IK_LQD      IK_CT + 0
+%define MRF_IK_LQF      IK_CT + 8
+%define MRF_IK_LQG      IK_CT + 16
+%define MRF_IK_LKD      IK_CT + 24
+%define MRF_IK_LKF      IK_CT + 32
+%define MRF_IK_LKG      IK_CT + 40
+%define MRF_IK_LVD      IK_CT + 48
+%define MRF_IK_LVF      IK_CT + 56
+%define MRF_IK_LVG      IK_CT + 64
+%define MRF_IK_LFD      IK_CT + 72
+%define MRF_IK_LFF      IK_CT + 80
+%define MRF_IK_LFG      IK_CT + 88
+%define MRB_IK_IXGU     IK_WT
+%define MRB_IK_IXDN     IK_WT + 1
 %define LT_ROUTER_SLOT  12
 %define LT_SHG_SLOT     13
 %define MRF_Q35_O       3
@@ -468,6 +518,8 @@ mr_f_%1_e:
     mov     %1, [rbx + GH_HEADS]
 %elif mr_lay == LAY_GO
     MR_W_X  %1, %2, [rel gg_go], r15d
+%elif mr_lay == LAY_IK
+    MR_W_IK %1, %2
 %elif mr_lay == LAY_GH
     MR_W_GH %1, %2
 %elif mr_lay == LAY_Q35
@@ -494,6 +546,29 @@ mr_f_%1_e:
     mov     %1, [rel gg_gm + 9*8]
 %else
     MR_W_X  %1, %2, [rel gg_gm + 11*8], [rel gg_gm + 13*8]
+%endif
+%endmacro
+%macro MR_W_IK 2                        ; gg_ik_layer's
+%ifidn %2, REL
+    mov     %1, [rel gg_ik + 6*8]
+%elifidn %2, RDIM
+    mov     %1, [rel gg_ik + 6*8]
+    imul    %1, [rbx + GH_HEADS]
+%elifidn %2, EXT
+    mov     %1, [r13 + IK_EXT]
+%elifidn %2, RANK
+    mov     %1, [rel gg_ik + 3*8]
+%elifidn %2, DIM2
+    lea     %1, [r14*2]
+%elifidn %2, DYN
+    mov     %1, [rbx + GH_KV_HEADS]
+    shl     %1, 2
+%elifidn %2, THREE
+    mov     %1, 3
+%elifidn %2, FOUR
+    mov     %1, 4
+%else
+    MR_W_X  %1, %2, [rel gg_ik + 9*8], r15d
 %endif
 %endmacro
 %macro MR_W_GH 2                        ; gg_gh_layer's, gg_nme_ext's
@@ -695,9 +770,40 @@ mr_f_%1_e:
     lea     edi, [r12 + K_%1]
 %if mr_lay == LAY_GH
     call    gg_gh_conv
+%elif mr_lay == LAY_IK
+    MR_W    esi, %2
+    mov     edx, 4
+    call    gg_e_trn
 %else
     call    gg_e_conv
 %endif
+%endif
+%endmacro
+%macro MR_TRN 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    edx, %2
+    MR_W    esi, %3
+    call    gg_e_trn
+%endif
+%endmacro
+%macro MR_FB 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, %3
+    call    gg_e_fb
+%endif
+%endmacro
+%macro MR_TAB 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    edx, %2
+    MR_W    esi, %3
+    call    gg_e_tab
 %endif
 %endmacro
 %macro MR_F16M 4
@@ -766,6 +872,10 @@ mr_f_%1_e:
 %assign mr_x 1
 %elifidn %3, MX
 %assign mr_x 1
+%elifidn %3, XNV
+%assign mr_x 1
+%elifidn %3, XNV8
+%assign mr_x 1
 %else
 %assign mr_x 0
 %endif
@@ -781,6 +891,8 @@ mr_f_%1_e:
 %elif mr_lay == LAY_GO && mr_x
     mov     rax, [rel gg_go_cur]
     mov     [rax + GO_WT + MRB_GO_%1], cl
+%elif mr_lay == LAY_IK && mr_x
+    mov     [r13 + MRB_IK_%1], cl
 %elif mr_lay == LAY_GH
 %ifidn %3, XQ5
     mov     [r13 + MRB_GH_%1], al       ; (gg_nme_et: 1 for Q5_0)
@@ -802,6 +914,8 @@ mr_f_%1_e:
 %define mr_wk %2
 %ifidn %3, MX
 %define mr_em gg_e_mx
+%elif mr_lay == LAY_IK
+%define mr_em gg_e_nvm
 %else
 %define mr_em gg_e_mat
 %endif
@@ -829,6 +943,16 @@ mr_f_%1_e:
     xor     ecx, ecx
 %elifidn %1, MX
     mov     ecx, ET_MX
+%elifidn %1, XNV
+    lea     edi, [r12 + K_%2]
+    call    gg_nv_et
+%elifidn %1, XNV8
+    lea     edi, [r12 + K_%2]
+    call    gg_nv_et
+    cmp     ecx, ET_NV
+    je      %%nv
+    xor     ecx, ecx
+%%nv:
 %elifidn %1, XQ5
     lea     edi, [r12 + K_%2]
     call    gg_nme_et
@@ -929,7 +1053,9 @@ MR_READ MR_NUM
 %define TN_OHCU         (TN_EMB + 10)
 %define TN_COUNT        (TN_EMB + 11)
 %else
-%define TN_COUNT        (TN_EMB + 8)
+%define TN_IKEN         (TN_EMB + 8)    ; inkling2_loop: token_embd_norm.weight, output_res_query.weight
+%define TN_IKOQ         (TN_EMB + 9)
+%define TN_COUNT        (TN_EMB + 10)
 %endif
 %define TN_PER_LAYER    mr_kinds        ; (model_rules.inc MR_KIND)
 %ifndef QWEN35                          ; the default build's names for some of them
@@ -948,6 +1074,8 @@ MR_READ MR_NUM
 %endif
 %define KEY_SEEN        64              ; keys from here on have no gg_have bit (none is required)
 %define ET_MX           5               ; MXFP4 rows (matmul_mx.inc)
+%define ET_NV           7               ; NVFP4 rows (matmul_nv.inc)
+%define GG_NIK          28              ; inkling2_loop's own keys (KEY_IKX, gg_ik)
 
 ; header fields (the build's constants.inc defines some of them for one build only)
 %define GH_MAGIC        0
@@ -1682,6 +1810,8 @@ gg_parse:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
 %ifndef QWEN35
+    cmp     ebp, KEY_IK9                ; inkling2_loop.*: keys 1..9 under its prefix (bit 9),
+    ja      .kv_ik                      ; then its own (gg_ik)
     cmp     ebp, KEY_MUX                ; muse-glimmer's logit_scale
     je      .kv_mux
 %if GH_ON
@@ -1899,6 +2029,82 @@ gg_parse:
     jmp     .kv
 .go_bad:
     FAIL    gg_e_ropescale
+.kv_ik:
+    mov     ecx, 512
+    cmp     ebp, KEY_IKX
+    jae     .ik_own
+    sub     ebp, KEY_IK9
+    cmp     ebp, 5                      ; head_count, head_count_kv: one number for every
+    je      .ik_heads                   ; layer, or an array of the same
+    cmp     ebp, 6
+    jne     .pfx
+.ik_heads:
+    or      [rel gg_pfx], rcx
+    bts     qword [rel gg_have], rbp
+    call    gg_u32                      ; value type
+    mov     r15d, eax
+    cmp     eax, 4
+    je      .kv_u32
+    cmp     eax, 9
+    jne     .kv_type
+    call    gg_u32                      ; element type: UINT32 or INT32
+    and     eax, ~1
+    cmp     eax, 4
+    jne     .kv_type
+    call    gg_u64                      ; count
+    cmp     rax, MODEL_MAX_LAYERS
+    ja      .kv_type
+    mov     r13, rax
+    xor     r14d, r14d
+    lea     rcx, [rel gg_val]
+    mov     qword [rcx + rbp*8], 0
+.ik_h:
+    cmp     r14, r13
+    jae     .kv
+    call    gg_u32
+    lea     rcx, [rel gg_val]
+    test    r14, r14
+    jz      .ik_h1
+    cmp     rax, [rcx + rbp*8]
+    je      .ik_hn
+    xor     eax, eax                    ; not the same: 0, refused by the header checks
+.ik_h1:
+    mov     [rcx + rbp*8], rax
+.ik_hn:
+    inc     r14
+    jmp     .ik_h
+.ik_own:                                ; UINT32; loop.varying BOOL; the pattern an array
+    or      [rel gg_pfx], rcx           ; of BOOL; clips, scales, betas FLOAT32
+    call    gg_u32                      ; value type
+    mov     r15d, eax
+    sub     ebp, KEY_IKX
+    bts     qword [rel gg_ikhave], rbp
+    cmp     ebp, 26
+    jne     .ik_num
+    mov     ebp, 7                      ; (gemma4's: gg_gm_swa)
+    jmp     .kv_gm_arr
+.ik_num:
+    cmp     ebp, 4
+    jne     .ik_n4
+    cmp     r15d, 7
+    jne     .kv_type
+    mov     edi, 1
+    call    gg_adv
+    movzx   eax, byte [rax]
+    jmp     .ik_put
+.ik_n4:
+    lea     ecx, [rbp - 12]             ; 12 .. 18: FLOAT32
+    mov     eax, 4
+    mov     edx, 6
+    cmp     ecx, 7
+    cmovb   eax, edx
+    cmp     r15d, eax
+    jne     .kv_type
+    call    gg_u32
+.ik_put:
+    lea     rcx, [rel gg_ik]
+    mov     [rcx + rbp*8], rax
+    jmp     .kv
 .not_go:
     cmp     ebp, KEY_GEMMA              ; gemma4.*: keys 1..9 under its prefix (bit 6),
     jbe     .not_gm                     ; then its own (gg_gm)
@@ -2509,12 +2715,13 @@ gg_parse:
     mov     ebx, 8
     test    eax, eax
     jnz     .pre_ok
-    mov     rdi, r13                    ; Muse Glimmer: o200k's expression (its merges
-    mov     rsi, r14                    ; make every token: llama.cpp's whole-token rule
-    lea     rdx, [rel gg_s_inkling2]    ; for it changes nothing)
+    mov     rdi, r13                    ; Inkling 2, Muse Glimmer: gpt-4o's expression
+    mov     rsi, r14                    ; with the whole-token rule (no merge of Muse
+                                        ; Glimmer's needs it)
+    lea     rdx, [rel gg_s_inkling2]
     mov     ecx, 8
     call    gg_eq
-    mov     ebx, 5
+    mov     ebx, 9
     test    eax, eax
     jnz     .pre_ok
 %endif
@@ -2729,6 +2936,16 @@ gg_parse:
     add     eax, KEY_GOX
     jmp     gg_fail_key
 .go_keys:
+    cmp     ebx, GA_INKLING             ; inkling2_loop: its own keys but loop.varying,
+    jne     .ik_keys                    ; rope.dimension_count and the other widths
+    mov     rax, [rel gg_ikhave]
+    not     rax
+    and     eax, 0xC6FFFEF & ~(1 << 20)
+    jz      .ik_keys
+    bsf     eax, eax
+    add     eax, KEY_IKX
+    jmp     gg_fail_key
+.ik_keys:
 %endif
     cmp     qword [rel gg_spm], 0       ; SentencePiece: llama files only
     je      .not_spm
@@ -2913,6 +3130,11 @@ gg_parse:
 .go_moe_bad:
     FAIL    gg_e_gomoe
 .go_moe_ok:
+    cmp     qword [rel gg_arch], GA_INKLING ; inkling2_loop: hidden_dim is the experts' width
+    jne     .ik_f
+    mov     rax, [rel gg_ik + 21*8]
+    mov     [rel gg_val + 4*8], rax
+.ik_f:
 %endif
 %ifdef QWEN35
     cmp     qword [rel gg_moe], 0       ; qwen35moe: the experts' shape (moe.inc limits); the
@@ -3727,6 +3949,24 @@ gg_classify:
     mov     r12d, TN_PLEN
     test    eax, eax
     jnz     .ret
+%ifndef QWEN35
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_iken]
+    mov     ecx, gg_n_iken_e - gg_n_iken
+    call    gg_eq
+    mov     r12d, TN_IKEN
+    test    eax, eax
+    jnz     .ret
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_ikoq]
+    mov     ecx, gg_n_ikoq_e - gg_n_ikoq
+    call    gg_eq
+    mov     r12d, TN_IKOQ
+    test    eax, eax
+    jnz     .ret
+%endif
 %endif
 %ifdef QWEN35
     lea     r13, [rel gg_q4names]       ; qwen4exp's global tensors
@@ -3844,6 +4084,16 @@ gg_tname:
     mov     edx, gg_n_plen_e - gg_n_plen
     cmp     edi, TN_PLEN
     je      .ret
+%ifndef QWEN35
+    lea     rsi, [rel gg_n_iken]
+    mov     edx, gg_n_iken_e - gg_n_iken
+    cmp     edi, TN_IKEN
+    je      .ret
+    lea     rsi, [rel gg_n_ikoq]
+    mov     edx, gg_n_ikoq_e - gg_n_ikoq
+    cmp     edi, TN_IKOQ
+    je      .ret
+%endif
 %ifdef QWEN35
     lea     rax, [rel gg_q4names]       ; qwen4exp's global tensors
 .q4n:
@@ -3936,6 +4186,24 @@ gg_tensor:
     imul    r8, r14
     jmp     .shape
 .mx:
+    cmp     esi, GT_BF16                ; BF16 (Inkling 2's small matrices)
+    jne     .nv
+    lea     r9, [r13*2]
+    mov     r8, r9
+    imul    r8, r14
+    jmp     .shape
+.nv:
+    cmp     esi, GT_NVFP4               ; NVFP4 (its experts): 36 bytes per 64
+    jne     .mxf
+    test    r13d, 63
+    jnz     .type
+    mov     r9, r13
+    shr     r9, 6
+    imul    r9, r9, 36
+    mov     r8, r9
+    imul    r8, r14
+    jmp     .shape
+.mxf:
     cmp     esi, GT_MXFP4               ; MXFP4 (gpt-oss's experts): 17 bytes per 32
     jne     .f32
     test    r13d, 31
@@ -4170,6 +4438,10 @@ gg_header:
     jne     .not_go
     call    gg_header_go
 .not_go:
+    cmp     qword [rel gg_arch], GA_INKLING ; inkling2_loop: the shape inkling.inc runs
+    jne     .not_ik
+    call    gg_header_ik
+.not_ik:
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: the Mamba-2 shape
     jne     .not_gh
     call    gg_header_gh
@@ -4922,6 +5194,141 @@ gg_header_go:
     FAIL    gg_e_goshape
 
 ; ----------------------------------------------------------------------------
+; gg_header_ik: an inkling2_loop file (Inkling 2 Mini): the shape inkling.inc
+; runs. dim and the experts' width a multiple of 64 (a block of NVFP4), heads a
+; multiple of 32 wide up to 256; the loop begins with a block of attention
+; residuals; no varying loop, no RoPE; four taps. GH_LAYERS stays the file's
+; layers until gg_walk_ik is done. The checks and line of aarch64/gguf.s
+; gg_header_ik. rbx = gg_hdr. Leaf except gg_fail.
+; ----------------------------------------------------------------------------
+gg_header_ik:
+    lea     r9, [rel gg_ik]
+    mov     r8, [rel gg_ikhave]
+    mov     rcx, [rel gg_val + 7*8]     ; key_length, and the other widths, where they are
+    test    rcx, rcx
+    jz      .shape
+    test    ecx, 31
+    jnz     .shape
+    cmp     rcx, 256
+    ja      .shape
+    mov     eax, 23                     ; value_length, key_length_swa, value_length_swa
+.w:
+    bt      r8, rax
+    jnc     .wn
+    cmp     [r9 + rax*8], rcx
+    jne     .shape
+.wn:
+    inc     eax
+    cmp     eax, 26
+    jb      .w
+    cmp     qword [r9 + 4*8], 0         ; loop.varying
+    jne     .shape
+    cmp     qword [r9 + 20*8], 0        ; rope.dimension_count
+    jne     .shape
+    cmp     qword [r9 + 19*8], 4        ; shortconv.l_cache
+    jne     .shape
+    mov     rax, [rel gg_val + 3*8]     ; dim
+    test    rax, rax
+    jz      .shape
+    test    eax, 63
+    jnz     .shape
+    mov     rax, [rel gg_val + 6*8]     ; KV heads
+    dec     rax
+    cmp     rax, IK_MAX_KV
+    jae     .shape
+    mov     rax, [r9 + 6*8]             ; relative_length
+    test    eax, 7
+    jnz     .shape
+    dec     rax
+    cmp     rax, IK_MAX_REL
+    jae     .shape
+    mov     rax, [r9 + 3*8]             ; gate_rank
+    dec     rax
+    cmp     rax, IK_MAX_RANK
+    jae     .shape
+    mov     rax, [r9 + 7*8]             ; relative_extent, sliding_window: 1 .. 2^20
+    dec     rax
+    shr     rax, 20
+    jnz     .shape
+    mov     rax, [r9 + 8*8]
+    dec     rax
+    shr     rax, 20
+    jnz     .shape
+    cmp     qword [r9 + 11*8], 0        ; log_scale_floor
+    je      .shape
+    mov     eax, 12                     ; the numbers: positive, finite
+.f:
+    mov     rdx, [r9 + rax*8]
+    dec     rdx
+    cmp     rdx, 0x7F7FFFFF
+    jae     .shape
+    inc     eax
+    cmp     eax, 19
+    jb      .f
+    mov     rax, [r9 + 22*8]            ; vocab_size_unpadded: the tokens; vocab_size: the
+    cmp     rax, [rel gg_tok_n]         ; rows of the embedding and the output matrix
+    jne     .shape
+    cmp     [r9 + 27*8], rax
+    jb      .shape
+    mov     r10, [rel gg_val + 1*8]     ; layers
+    cmp     r10, MODEL_MAX_LAYERS
+    ja      .shape
+    cmp     [rel gg_gm_nswa], r10       ; the pattern: one per layer
+    jne     .shape
+    mov     rcx, [r9]                   ; the loop: start < end <= layers
+    mov     r11, [r9 + 8]
+    cmp     r11, r10
+    ja      .shape
+    cmp     rcx, r11
+    jae     .shape
+    mov     r8, [r9 + 5*8]              ; block_size: the loop begins one
+    test    r8, r8
+    jz      .shape
+    mov     rax, rcx
+    xor     edx, edx
+    div     r8
+    test    rdx, rdx
+    jnz     .shape
+    sub     r11, rcx                    ; its layers
+    mov     rax, [r9 + 2*8]             ; count
+    dec     rax
+    cmp     rax, IK_MAX_V
+    jae     .shape
+    imul    rax, r11
+    add     rax, r10                    ; visits
+    cmp     rax, IK_MAX_V
+    ja      .shape
+    mov     [rel gg_ik_nv], rax
+    lea     rax, [r10 + r11]            ; states: at most one per block of the layers and of the
+    xor     edx, edx                    ; loop's once more, and what ik_ready adds
+    div     r8
+    add     rax, 5
+    cmp     rax, IK_MAX_ST
+    ja      .shape
+    mov     rax, [r9 + 9*8]             ; the experts
+    lea     r8, [rax - 1]
+    cmp     r8, IK_MAX_E
+    jae     .moe
+    mov     rcx, [r9 + 10*8]
+    lea     r8, [rcx - 1]
+    cmp     r8, IK_MAX_K
+    jae     .moe
+    cmp     rcx, rax
+    ja      .moe
+    mov     rdx, [r9 + 21*8]
+    test    rdx, rdx
+    jz      .moe
+    test    edx, 63
+    jnz     .moe
+    cmp     rdx, IK_MAX_F
+    ja      .moe
+    ret
+.shape:
+    FAIL    gg_e_ikshape
+.moe:
+    FAIL    gg_e_ikmoe
+
+; ----------------------------------------------------------------------------
 ; gg_phi3: a phi3 file (Phi-4-mini). attn_qkv is q | k | v and ffn_up is
 ; gate | up: each is checked whole, then its parts stand in the records of
 ; attn_q, attn_k, attn_v, ffn_gate, ffn_up as rows of the file's tensor, so
@@ -5009,6 +5416,8 @@ gg_prescan:
     je      .done
 %ifndef QWEN35
     cmp     qword [rel gg_arch], GA_GPTOSS ; gpt-oss: its own weight types (gg_walk_go)
+    je      .done
+    cmp     qword [rel gg_arch], GA_INKLING ; Inkling 2's (gg_walk_ik)
     je      .done
     cmp     qword [rel gg_arch], GA_GEMMA4 ; gemma4: its own weight types (gg_walk_gm);
     je      .gm                         ; here --fast-native's copies only
@@ -5292,6 +5701,8 @@ gg_walk:
     je      gg_walk_gm
     cmp     qword [rel gg_arch], GA_GPTOSS
     je      gg_walk_go
+    cmp     qword [rel gg_arch], GA_INKLING
+    je      gg_walk_ik
 %endif
     mov     qword [rel gg_wpos], 128
     PAD64
@@ -5895,6 +6306,437 @@ gg_go_layer:
     ret
 %assign mr_lay LAY_STD
 
+; ----------------------------------------------------------------------------
+; gg_walk_ik: an Inkling 2 image (gg_walk's frame: rbx = gg_hdr, r14 = dim, r15
+; = the experts' width F): the tokenizer section and the embedding (Q8_0 rows) as
+; for any file, every layer once (gg_ik_layer; gg_ik_lt keeps where each tensor
+; is), the final norm; past the image token_embd_norm, output_res_query and
+; output.weight (Q8_0 rows). The header then says how many layers run (gg_ik_nv:
+; the loop's once per pass), its stride a share of what they take. Both passes.
+; ----------------------------------------------------------------------------
+gg_walk_ik:
+    mov     qword [rel gg_wpos], 128
+    mov     rax, [rel gg_val + 1*8]
+    mov     [rbx + GH_LAYERS], eax
+    PAD64
+    WPOS_TO [rbx + GH_OFF_TOK]
+    call    gg_e_tok
+    PAD64
+    WPOS_TO [rbx + GH_OFF_EMBED]
+    mov     edi, TN_EMB                 ; (checked after the layers: gg_check_emb)
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, r14d
+    xor     ecx, ecx                    ; ET_Q8
+    xor     r8d, r8d
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [rbx + GH_OFF_LAYERS]
+    xor     ebp, ebp
+.layer:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .layers_done
+    call    gg_ik_layer
+    inc     ebp
+    jmp     .layer
+.layers_done:
+    PAD64
+    mov     rax, [rel gg_wpos]
+    sub     rax, [rbx + GH_OFF_LAYERS]
+    mov     rcx, [rel gg_ik_nv]
+    mov     [rbx + GH_LAYERS], ecx
+    xor     edx, edx
+    div     rcx
+    and     rax, -64
+    mov     [rbx + GH_STRIDE], rax
+    call    gg_check_emb
+    PAD64
+    WPOS_TO [rbx + GH_OFF_NORM]
+    mov     edi, TN_ONORM
+    mov     esi, r14d
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [rbx + GH_SIZE]
+    WPOS_TO [rel gg_x_iken]
+    mov     edi, TN_IKEN
+    mov     esi, r14d
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [rel gg_x_ikoq]
+    mov     edi, TN_IKOQ
+    mov     esi, r14d
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [rel gg_x_iklm]
+    cmp     byte [rel gg_dry], 0
+    je      .lm
+    mov     edi, TN_OUT
+    mov     esi, -1
+    mov     edx, r14d
+    mov     ecx, [rel gg_ik + 27*8]
+    call    gg_tensor
+.lm:
+    mov     edi, TN_OUT
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, r14d
+    xor     ecx, ecx
+    xor     r8d, r8d
+    call    gg_e_mat
+    cmp     qword [rel gg_pre], 9       ; inkling2: ignore_merges
+    jne     .no_whole
+    call    gg_walk_whole
+.no_whole:
+    cmp     byte [rel gg_dry], 0
+    jne     gg_walk_ret
+    call    gg_tpl_compile
+    jmp     gg_walk_ret
+
+; gg_ik_layer(ebp = layer): one layer, its gg_ik_lt entry filled. Keeps rbx, rbp,
+; r14, r15.
+%assign mr_lay LAY_IK
+gg_ik_layer:
+    push    r12
+    push    r13
+    sub     rsp, 8
+    imul    r12d, ebp, TN_PER_LAYER
+    imul    r13d, ebp, IK_LT_SZ
+    lea     rax, [rel gg_ik_lt]
+    add     r13, rax
+    mov     rdi, r13
+    mov     ecx, IK_LT_SZ / 8
+    xor     eax, eax
+    rep     stosq
+    lea     rcx, [rel gg_gm_swa]
+    cmp     byte [rcx + rbp], 0
+    je      .full
+    mov     qword [r13 + IK_FL], IKF_SWA
+    mov     rax, [rel gg_ik + 8*8]
+    mov     [r13 + IK_EXT], rax
+    MR_READ MR_P_ik_swa
+    mov     rax, [r13 + IK_AN]
+    mov     [r13 + IK_AK], rax
+    mov     [r13 + IK_AV], rax
+    test    ebp, ebp
+    jz      .vecs
+    MR_READ MR_P_ik_resq1
+    jmp     .vecs
+.full:
+    mov     rax, [rel gg_ik + 7*8]
+    mov     [r13 + IK_EXT], rax
+    MR_READ MR_P_ik_full
+    test    ebp, ebp
+    jz      .vecs
+    MR_READ MR_P_ik_resq3
+.vecs:
+    MR_READ MR_P_ik_vecs
+    cmp     rbp, [rel gg_ik]            ; in the loop
+    jb      .no_loop
+    cmp     rbp, [rel gg_ik + 8]
+    jae     .no_loop
+    MR_READ MR_P_ik_loop
+.no_loop:
+    MR_READ MR_P_ik_attn
+    MR_READ MR_P_ik_exps
+    REC     K_GSCALE_X
+    call    gg_rec
+    cmp     qword [rax + TN_SEEN], 0
+    je      .no_gs
+    MR_READ MR_P_ik_gscale
+.no_gs:
+    REC     K_DSCALE
+    call    gg_rec
+    cmp     qword [rax + TN_SEEN], 0
+    je      .no_ds
+    MR_READ MR_P_ik_dscale
+.no_ds:
+    add     rsp, 8
+    pop     r13
+    pop     r12
+    ret
+%assign mr_lay LAY_STD
+
+; gg_nv_et(edi = record) -> ecx = the engine's type for a stack of experts:
+; NVFP4 and Q4_K rows as they are, else Q8_0 rows
+gg_nv_et:
+    call    gg_rec
+    mov     rax, [rax + TN_TYPE]
+    xor     ecx, ecx
+    mov     edx, ET_NV
+    cmp     rax, GT_NVFP4
+    cmove   ecx, edx
+    mov     edx, ET_Q4K
+    cmp     rax, GT_Q4_K
+    cmove   ecx, edx
+    ret
+
+; gg_e_nvm(edi = record, esi = rows, edx = K, ecx = engine type, r8d = 1): gg_e_mat,
+; or NVFP4 rows (a stack of gg_d2 matrices) as the engine reads them
+; (matmul_nv.inc): each row's code bytes, then its K/16 scale bytes, bit 7 clear
+; and 0x7F (not a number) as 0, as llama.cpp reads them.
+gg_e_nvm:
+    cmp     ecx, ET_NV
+    jne     gg_e_mat
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_NVFP4
+    mov     edx, r12d
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    mov     edi, ebx
+    call    gg_rec
+    mov     rbx, rax
+    mov     rdi, [rel gg_img]
+    add     rdi, [rel gg_wpos]
+    xor     r13d, r13d                  ; row
+.row:
+    cmp     r13d, ebp
+    jae     .adv
+    mov     r14, rdi
+    mov     rdi, rbx
+    mov     rdx, [rbx + TN_SRS]
+    mov     rsi, r13
+    imul    rsi, rdx
+    call    gg_src
+    mov     rsi, rax
+    mov     rdi, r14
+    mov     r8, r12
+    shr     r8, 1
+    add     r8, rdi                     ; the row's scale bytes
+    mov     ecx, r12d
+    shr     ecx, 6
+.blk:
+    mov     eax, [rsi]
+    mov     edx, 4
+.sc:
+    mov     r9d, eax
+    and     r9d, 0x7F
+    cmp     al, 0x7F
+    jne     .sc_ok
+    xor     r9d, r9d
+.sc_ok:
+    mov     [r8], r9b
+    inc     r8
+    shr     eax, 8
+    dec     edx
+    jnz     .sc
+    movdqu  xmm0, [rsi + 4]
+    movdqu  xmm1, [rsi + 20]
+    movdqu  [rdi], xmm0
+    movdqu  [rdi + 16], xmm1
+    add     rsi, 36
+    add     rdi, 32
+    dec     ecx
+    jnz     .blk
+    mov     rdi, r8
+    inc     r13d
+    jmp     .row
+.adv:
+    mov     eax, r12d
+    shr     eax, 1
+    mov     ecx, r12d
+    shr     ecx, 4
+    add     eax, ecx                    ; K / 2 + K / 16
+    imul    rax, rbp
+    add     [rel gg_wpos], rax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_trn(edi = record, esi = rows, edx = K): an F32 matrix, [rows][K] in the
+; file, [K][rows] in the image
+gg_e_trn:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_F32
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    call    gg_rec
+    mov     rbx, rax
+    mov     r14, [rel gg_img]
+    add     r14, [rel gg_wpos]
+    xor     r13d, r13d                  ; row
+.row:
+    cmp     r13d, ebp
+    jae     .adv
+    mov     rdi, rbx
+    mov     rdx, [rbx + TN_SRS]
+    mov     rsi, r13
+    imul    rsi, rdx
+    call    gg_src
+    lea     rdi, [r14 + r13*4]
+    lea     rdx, [rbp*4]
+    mov     ecx, r12d
+.k:
+    mov     esi, [rax]
+    mov     [rdi], esi
+    add     rax, 4
+    add     rdi, rdx
+    dec     ecx
+    jnz     .k
+    inc     r13d
+    jmp     .row
+.adv:
+    mov     eax, ebp
+    imul    rax, r12
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_tab(edi = record, esi = distances, edx = K): attn_rel_bias, F32
+; [distance][K] in the file: [K][IK_ROW(distances)] in the image, the furthest
+; distance first, zeros (the image's own) after the nearest
+gg_e_tab:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_F32
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    call    gg_rec
+    mov     rbx, rax
+    mov     r14, [rel gg_img]
+    add     r14, [rel gg_wpos]
+    xor     r13d, r13d                  ; distance
+.row:
+    cmp     r13d, ebp
+    jae     .adv
+    mov     rdi, rbx
+    mov     rdx, [rbx + TN_SRS]
+    mov     rsi, r13
+    imul    rsi, rdx
+    call    gg_src
+    mov     edi, ebp
+    sub     edi, r13d
+    lea     rdi, [r14 + rdi*4 - 4]
+    lea     rdx, [rbp + 15]
+    and     rdx, -8
+    shl     rdx, 2
+    mov     ecx, r12d
+.k:
+    mov     esi, [rax]
+    mov     [rdi], esi
+    add     rax, 4
+    add     rdi, rdx
+    dec     ecx
+    jnz     .k
+    inc     r13d
+    jmp     .row
+.adv:
+    lea     rax, [rbp + 15]
+    and     rax, -8
+    imul    rax, r12
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_fb(edi = record, esi = K, edx = rows): an F32 or BF16 matrix [rows][K] as
+; float32
+gg_e_fb:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    call    gg_rec
+    mov     r13, rax
+    cmp     qword [r13 + TN_TYPE], GT_BF16
+    jne     .f32
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     edi, ebx
+    mov     esi, GT_BF16
+    mov     edx, ebp
+    mov     ecx, r12d
+    call    gg_tensor
+    jmp     .adv
+.f32:
+    mov     edi, ebx
+    mov     esi, ebp
+    mov     edx, r12d
+    call    gg_e_f32m
+    jmp     .ret
+.write:
+    xor     r14d, r14d                  ; row
+.row:
+    cmp     r14d, r12d
+    jae     .adv
+    mov     rdi, r13
+    mov     rdx, [r13 + TN_SRS]
+    mov     rsi, r14
+    imul    rsi, rdx
+    call    gg_src
+    mov     rdi, r14
+    imul    rdi, rbp
+    shl     rdi, 2
+    add     rdi, [rel gg_wpos]
+    add     rdi, [rel gg_img]
+    xor     ecx, ecx
+.k:
+    movzx   edx, word [rax + rcx*2]
+    shl     edx, 16
+    mov     [rdi + rcx*4], edx
+    inc     ecx
+    cmp     ecx, ebp
+    jb      .k
+    inc     r14d
+    jmp     .row
+.adv:
+    mov     eax, ebp
+    imul    rax, r12
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+.ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
 ; gg_e_mx(edi = record, esi = rows, edx = K): MXFP4 rows (a stack of gg_d2
 ; matrices) as the engine reads them (matmul_mx.inc): each row's code bytes,
 ; then its K/32 scale bytes; no arithmetic. Pass 1 checks the tensor.
@@ -6322,14 +7164,24 @@ gg_check_emb:
     mov     esi, -1
     mov     edx, [rel gg_hdr + GH_DIM]
     mov     ecx, [rel gg_hdr + GH_VOCAB]
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_INKLING ; (inkling2_loop: rows without a token after them)
+    jne     .rows
+    mov     ecx, [rel gg_ik + 27*8]
+.rows:
+%endif
     call    gg_tensor
     add     rsp, 8
     cmp     qword [rel gg_arch], 2      ; (Qwen3.5: converted, as every matrix)
     je      .ret
     cmp     qword [rel gg_arch], GA_GEMMA4 ; (gemma4: converted, as every matrix)
     je      .ret
-    cmp     qword [rel gg_arch], GA_GPTOSS ; (gpt-oss too)
+    cmp     qword [rel gg_arch], GA_GPTOSS ; (gpt-oss, Inkling 2 too)
     je      .ret
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_INKLING
+    je      .ret
+%endif
     mov     edi, TN_EMB
     call    gg_rec
     cmp     qword [rax + TN_TYPE], GT_Q4_K
@@ -9136,15 +9988,7 @@ gg_walk_ext:
     cmp     qword [rel gg_pre], 8
     jne     .spm
 .whole_on:
-    cmp     dword [rbx + GH_VOCAB], 1 << (TOK_WHOLE_BITS - 1) ; the hash at most half full
-    jae     .spm                        ; (a vocabulary this large: merges only)
-    PAD64
-    WPOS_TO [rel gg_x_whole]
-    cmp     byte [rel gg_dry], 0
-    jne     .whole_adv
-    call    gg_whole
-.whole_adv:
-    add     qword [rel gg_wpos], 4 << TOK_WHOLE_BITS
+    call    gg_walk_whole
 .spm:
     cmp     qword [rel gg_spm], 0       ; SentencePiece: its tables (gg_spm_post)
     je      .tpl
@@ -9222,6 +10066,22 @@ gg_walk_lm:
     pop     rbx
     ret
 
+
+; gg_walk_whole (rbx = gg_hdr): the whole-token hash's place (gg_whole), both passes
+gg_walk_whole:
+    cmp     dword [rbx + GH_VOCAB], 1 << (TOK_WHOLE_BITS - 1) ; the hash at most half full
+    jae     .ret                        ; (a vocabulary this large: merges only)
+    PAD64
+    WPOS_TO [rel gg_x_whole]
+    cmp     byte [rel gg_dry], 0
+    jne     .adv
+    sub     rsp, 8
+    call    gg_whole
+    add     rsp, 8
+.adv:
+    add     qword [rel gg_wpos], 4 << TOK_WHOLE_BITS
+.ret:
+    ret
 
 ; ----------------------------------------------------------------------------
 ; gg_whole: llama-bpe's ignore_merges. The whole-token hash at gg_x_whole
@@ -9822,6 +10682,14 @@ gg_tpl_compile:
     test    rax, rax
     js      .special
     mov     [rel gg_hdr + GH_EOS_2], eax
+    cmp     qword [rel gg_tplk], TPL_INK ; Inkling 2: a front end takes <|message_model|> for the
+    jne     .ids_ok                     ; id after <|message_user|> (READY has room for six ids)
+    lea     rcx, [rel g_tpl_seq]
+    mov     rax, [rcx + 1 * TPL_ITEMS * 16 + 8]
+    inc     rax
+    cmp     rax, [rcx + 4 * TPL_ITEMS * 16 + 24]
+    jne     .special
+.ids_ok:
     pop     r15
     pop     r14
     pop     r13
@@ -9875,6 +10743,9 @@ gg_publish:
     PUB     gg_x_lm, g_arch_lm
     PUB     gg_x_whole, g_tok_whole
     mov     rdx, [rel gg_pre]
+    mov     eax, 5                      ; (inkling2: gpt-4o's)
+    cmp     rdx, 9
+    cmove   edx, eax
     xor     eax, eax                    ; llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
     cmp     rdx, 1
     sete    al
@@ -9946,6 +10817,8 @@ gg_publish:
     mov     [rel g_tok_tpl], rax
     cmp     qword [rel gg_arch], GA_GPTOSS
     je      .go
+    cmp     qword [rel gg_arch], GA_INKLING
+    je      .ik
     cmp     qword [rel gg_arch], GA_GRANITEH
     je      .gh
     cmp     qword [rel gg_arch], GA_GEMMA4
@@ -10090,6 +10963,57 @@ gg_publish:
     mov     [rel g_go_k], rax
     mov     dword [rel g_go_ready], 0
     mov     qword [rel g_gm_on], 2
+    ret
+.ik:
+    ; Inkling 2 (inkling.inc): its own forward pass; the layers' tensors at their
+    ; addresses, the header's numbers
+    xor     eax, eax
+    mov     [rel g_arch_flags], rax
+    mov     [rel g_tok_gpt2], rax
+    mov     [rel g_arch_rot], rax
+    mov     [rel g_arch_af], eax
+    mov     rcx, [rel gg_img]
+    lea     rsi, [rel gg_ik_lt]
+    mov     r8, [rel gg_val + 1*8]
+    imul    r8, r8, IK_LT_SZ
+.ik_l:
+    sub     r8, IK_LT_SZ
+    js      .ik_l_done
+    lea     r9, [rsi + r8]
+    xor     r10d, r10d
+.ik_a:
+    cmp     r10d, IK_EXT                ; (a number)
+    je      .ik_n
+    cmp     qword [r9 + r10], 0         ; 0: the layer has no such tensor
+    je      .ik_n
+    add     [r9 + r10], rcx
+.ik_n:
+    add     r10d, 8
+    cmp     r10d, IK_WT
+    jb      .ik_a
+    jmp     .ik_l
+.ik_l_done:
+    mov     [rel g_ik_lt], rsi
+    PUB     gg_x_iken, g_ik_en
+    PUB     gg_x_ikoq, g_ik_oq
+    PUB     gg_x_iklm, g_ik_lm
+    mov     rax, [rel gg_val + 1*8]
+    mov     [rel g_ik_h], rax
+    lea     rsi, [rel gg_ik_order]      ; the rest of g_ik_h: which of gg_ik
+    lea     rdi, [rel g_ik_h + 8]
+    lea     r9, [rel gg_ik]
+.ik_h:
+    movzx   eax, byte [rsi]
+    cmp     eax, 0xFF
+    je      .ik_done
+    mov     rax, [r9 + rax*8]
+    mov     [rdi], rax
+    inc     rsi
+    add     rdi, 8
+    jmp     .ik_h
+.ik_done:
+    mov     dword [rel g_ik_ready], 0
+    mov     qword [rel g_gm_on], 3
     ret
 .gh:
     ; granitehybrid (granite.inc): its Mamba-2 layers' tensors at their addresses
@@ -10504,6 +11428,9 @@ gg_tpl_rules:
     db      TPL_MUSE                    ; Muse Glimmer: messages to a recipient
     NEEDLE  "<|start|>"
     NEEDLE  "assistant to=self<|message|>"
+    db      TPL_INK                     ; Inkling 2
+    NEEDLE  "<|content_model_end_sampling|>"
+    NEEDLE  "Thinking effort level: "
     db      7
     NEEDLE  "[INST]"
     NEEDLE  "[/INST]"
@@ -10548,8 +11475,15 @@ gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at th
 gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
 gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)", 10, 0
-gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer)", 10, 0
+gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)", 10, 0
 gg_e_gomoe:     db "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 32 up to 4096)", 10, 0
+gg_e_ikshape:   db "error: Inkling 2 shapes the engine does not run (widths, the loop, blocks, clips, vocabulary)", 10, 0
+gg_e_ikmoe:     db "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 32 of them per token, expert widths a multiple of 64 up to 4096)", 10, 0
+gg_n_iken:      db "token_embd_norm.weight"
+gg_n_iken_e:
+gg_n_ikoq:      db "output_res_query.weight"
+gg_n_ikoq_e:
+gg_ik_order:    db 0, 1, 2, 3, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 0xFF ; inkling.inc IKH_LS ..
 gg_e_goshape:   db "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)", 10, 0
 gg_e_gscale:    db "error: GGUF granite scales must be positive numbers", 10, 0
 gg_e_ropescale: db "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported", 10, 0
@@ -10612,7 +11546,8 @@ gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen3
 gg_fam:         resq 1                  ; its entry in gg_families
 gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
 gg_pre:         resq 1                  ; tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
-                                        ; 4 smollm / refact, 5 gpt-4o
+                                        ; 4 smollm / refact, 5 gpt-4o, 6 dbrx, 7 granite-docling,
+                                        ; 8 tekken / pixtral, 9 inkling2
 gg_gscale:      resq 4                  ; granite: embedding, residual, attention, logit scale (f32 bits)
 gg_g_emb:       resd 1                  ; gg_granite: es / rs, as, 1 / ls (f32 bits), else 0
 gg_g_att:       resd 1
@@ -10720,6 +11655,13 @@ gg_x_golm:      resq 1                  ; image offset of output.weight (0: none
 gg_go_cur:      resq 1                  ; gg_go_layer: the layer's gg_go_lt entry
 alignb 8
 gg_go_lt:       resb MODEL_MAX_LAYERS * GO_LT_SZ ; the layers' tensors (image offsets until gg_publish)
+gg_ik:          resq GG_NIK             ; inkling2_loop: values of its own keys (u32, or float bits)
+gg_ikhave:      resq 1                  ; bit i: value i of gg_ik was read
+gg_ik_nv:       resq 1                  ; the layers that run, the loop's once per pass
+gg_x_iken:      resq 1                  ; image offsets of token_embd_norm, output_res_query, output.weight
+gg_x_ikoq:      resq 1
+gg_x_iklm:      resq 1
+gg_ik_lt:       resb MODEL_MAX_LAYERS * IK_LT_SZ ; the layers' tensors (image offsets until gg_publish)
 %endif
 gg_qh_t:        resd 1                  ; gg_e_qhalf: weight type
 gg_img:         resq 1

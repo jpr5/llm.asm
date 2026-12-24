@@ -167,16 +167,18 @@ k_x_cv_q4kg:
 %endmacro
 
 ; ----------------------------------------------------------------------------
-; k_x_dot_q8g: ssm_alpha / ssm_beta: y[b][m] = dot(W[m], x[b]) in binary32 with
-; the f32 rows a loader makes of the file's Q8_0 blocks (w = fl(float(q) d)):
-; lane l the chain fma(w_i, x_i, a) over i = l, l + 32, .. from +0, the tree.
-;   grid = (M, B), block 32, regs 32
-;   c0[0x160] Y  [0x168] W (GGUF Q8_0 rows)  [0x170] X (f32)  [0x178] u32 K
+; k_x_dot_q8g, k_x_dot_f32g, k_x_dot_q4kg: ssm_alpha / ssm_beta: y[b][m] =
+; dot(W[m], x[b]) in binary32 with the f32 rows a loader makes of the file's
+; blocks (Q8_0: w = fl(float(q) d); F32: as they are; Q4_K: w = fl(q (d sc) -
+; dmin mn), the products exact): lane l the chain fma(w_i, x_i, a) over i = l,
+; l + 32, .. from +0, the tree.
+;   grid = (M, B), block 32, regs 32 (Q4_K: 48)
+;   c0[0x160] Y  [0x168] W (the file's rows)  [0x170] X (f32)  [0x178] u32 K
 ;   [0x17c] u32 W row stride (bytes)  [0x180] u32 X row stride (floats)
 ;   [0x184] u32 Y row stride (floats)
 ; ----------------------------------------------------------------------------
-align 256
-k_x_dot_q8g:
+; XDOTG_IN: R4:R5 the row, R6:R7 &x[b][lane], R10 K, R14 the chain, R15 1
+%macro XDOTG_IN 0
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -195,6 +197,24 @@ k_x_dot_q8g:
     S_IMAD_WIDE_U32_R   R4, R1, R11, R4, CTRL_ALU(6)           ; the row
     S_IMAD_R            R16, R2, R12, R0, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R16, 4, R6, CTRL_ALU(1)            ; &x[b][lane]
+%endmacro
+; XDOTG_OUT: the tree, lane 0 stores
+%macro XDOTG_OUT 0
+    X5_TREE             R14, R20
+    S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(6)
+    S_IMAD_R            R16, R2, R13, R1, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R16, 4, R4, CTRL_ALU(6)
+    S_STG_E             R4, 0, R14, CTRL_ALU(1)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+%endmacro
+
+align 256
+k_x_dot_q8g:
+    XDOTG_IN
     S_IMAD_WIDE_U32_I   R8, R0, 1, R4, CTRL_ALU(1)             ; row + lane
     S_SHF_R_U32_I       R10, R10, 5, CTRL_ALU(6)               ; blocks
 .lp:
@@ -212,16 +232,86 @@ k_x_dot_q8g:
     S_FFMA_R            R14, R21, R22, R14, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
     S_BRA               .lp, PRED_P0, CTRL_ALU(5)
-    X5_TREE             R14, R20
-    S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
-    S_EXIT              PRED_P0, CTRL_ALU(5)
-    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(6)
-    S_IMAD_R            R16, R2, R13, R1, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R4, R16, 4, R4, CTRL_ALU(6)
-    S_STG_E             R4, 0, R14, CTRL_ALU(1)
-    S_EXIT              PRED_PT, CTRL_ALU(5)
-    S_END_KERNEL
+    XDOTG_OUT
+
+align 256
+k_x_dot_f32g:
+    XDOTG_IN
+    S_IMAD_WIDE_U32_I   R4, R0, 4, R4, CTRL_ALU(1)             ; row + 4 lane
+    S_SHF_R_U32_I       R10, R10, 5, CTRL_ALU(6)
+.lp:
+    S_LDG_E             R21, R4, 0, CTRL_WR(0, 1)              ; w
+    S_LDG_E             R22, R6, 0, CTRL_WR(0, 2)              ; x
+    S_IADD3_I           R10, R10, -1, RZ, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_IMAD_WIDE_U32_I   R4, R15, 128, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R15, 128, R6, CTRL_ALU(1)
+    S_FFMA_R            R14, R21, R22, R14, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
+    S_BRA               .lp, PRED_P0, CTRL_ALU(5)
+    XDOTG_OUT
+
+; a turn a super-block of 256: sub-block j (values 32 j + lane) the nibble j & 1
+; of byte 16 + 32 (j >> 1) + lane; sc and mn as k_x_cv_q4kg takes them apart
+align 256
+k_x_dot_q4kg:
+    XDOTG_IN
+    S_IMAD_WIDE_U32_I   R8, R0, 1, R4, CTRL_ALU(1)             ; row + lane
+    S_SHF_R_U32_I       R10, R10, 8, CTRL_ALU(6)               ; super-blocks
+.lp:
+    S_LDG_E             R31, R4, 0, CTRL_WR(0, 1)              ; d | dmin
+    S_LDG_E             R32, R4, 4, CTRL_WR(0, 1)
+    S_LDG_E             R33, R4, 8, CTRL_WR(0, 1)
+    S_LDG_E             R34, R4, 12, CTRL_WR(0, 1)
+    %assign _j 0
+    %rep 4
+    S_LDG_E_U8          (24 + _j), R8, (16 + 32 * _j), CTRL_WR(1, 1)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep 8
+    S_LDG_E             (16 + _j), R6, (128 * _j), CTRL_WR(2, 1)
+    %assign _j (_j + 1)
+    %endrep
+    S_IADD3_I           R10, R10, -1, RZ, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(7, 1)
+    S_IMAD_WIDE_U32_I   R4, R15, 144, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R15, 144, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R15, 1024, R6, CTRL_ALU(1)
+    S_LOP3_I            R40, R32, 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1)    ; sc 0..3
+    S_LOP3_I            R41, R33, 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1)    ; mn 0..3
+    S_SHF_R_U32_I       R42, R32, 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R43, R33, 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R44, R34, 4, CTRL_ALU(1)
+    S_LOP3_I            R45, R34, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(5)
+    S_LOP3_I            R42, R42, 0x30303030, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R43, R43, 0x30303030, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R44, R44, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_F16_TO_F32_H1     R35, R31, CTRL_ALU(5)                          ; dmin
+    S_LOP3_R            R42, R42, R45, LOP3_OR, CTRL_ALU(1)            ; sc 4..7
+    S_LOP3_R            R43, R43, R44, LOP3_OR, CTRL_ALU(1)            ; mn 4..7
+    S_F16_TO_F32_H0     R31, R31, CTRL_ALU(1)                          ; d
+    S_LOP3_I            R35, R35, 0x80000000, LOP3_XOR, CTRL_ALU(6)
+    %assign _j 0
+    %rep 8
+    S_SHF_R_U32_I       R36, (40 + 2 * (_j >> 2)), (8 * (_j & 3)), CTRL_ALU(1)
+    S_SHF_R_U32_I       R37, (41 + 2 * (_j >> 2)), (8 * (_j & 3)), CTRL_ALU(1)
+    S_SHF_R_U32_I       R38, (24 + (_j >> 1)), (4 * (_j & 1)), CTRL_ALU(6)
+    S_LOP3_I            R36, R36, 63, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R37, R37, 63, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R38, R38, 15, LOP3_AND, CTRL_ALU(6)
+    S_I2F_S32           R36, R36, CTRL_ALU(1)
+    S_I2F_S32           R37, R37, CTRL_ALU(1)
+    S_I2F_S32           R38, R38, CTRL_ALU(6)
+    S_FMUL_R            R36, R36, R31, CTRL_ALU(1)                     ; d sc
+    S_FMUL_R            R37, R37, R35, CTRL_ALU(6)                     ; -dmin mn
+    S_FFMA_R            R38, R38, R36, R37, CTRL_ALU(6)                ; w
+    S_FFMA_R            R14, R38, (16 + _j), R14, CTRL_ALU(6)
+    %assign _j (_j + 1)
+    %endrep
+    S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
+    S_BRA               .lp, PRED_P0, CTRL_ALU(5)
+    XDOTG_OUT
 
 ; ----------------------------------------------------------------------------
 ; k_x_conv35: conv4_step, silu and the q / k l2norm of a chunk's rows: per
@@ -235,8 +325,8 @@ k_x_dot_q8g:
 ;   first)  [0x178] Q rows  [0x180] K rows  [0x188] V rows  [0x190] u32 C
 ;   [0x194] u32 key heads  [0x198] u32 V row (floats)  [0x19c] f32 eps
 ; ----------------------------------------------------------------------------
-align 256
-k_x_conv35:
+; XCONV35 1 (exact_q4.inc): X's rows c0[0x1a4] floats apart, not C
+%macro XCONV35 1
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -248,6 +338,9 @@ k_x_conv35:
     S_MOV_C0            R8, 0x170, CTRL_ALU(1)
     S_MOV_C0            R9, 0x174, CTRL_ALU(1)
     S_MOV_C0            R10, 0x190, CTRL_ALU(1)                ; C
+    %if %1
+    S_MOV_C0            R3, 0x1a4, CTRL_ALU(1)
+    %endif
     S_MOV_C0            R11, 0x194, CTRL_ALU(6)                ; hk
     S_NOP               CTRL_WAIT(7, 6)
     S_IMAD_I            R14, R1, 128, R0, CTRL_ALU(6)          ; channel
@@ -265,7 +358,12 @@ k_x_conv35:
     S_SEL_R             R18, R19, R18, P0, CTRL_ALU(1)
     S_SEL_R             R12, R4, R8, P0, CTRL_ALU(1)
     S_SEL_R             R13, R5, R9, P0, CTRL_ALU(5)
+    %if %1
+    S_SEL_R             R15, R3, R10, P0, CTRL_ALU(6)
+    S_IMAD_R            R18, R18, R15, R14, CTRL_ALU(6)
+    %else
     S_IMAD_R            R18, R18, R10, R14, CTRL_ALU(6)
+    %endif
     S_IMAD_WIDE_U32_I   (64 + 2 * (_n & 1)), R18, 4, R12, CTRL_ALU(6)
     %assign _m 0
     %rep 4
@@ -347,13 +445,17 @@ k_x_conv35:
     S_STG_E             R4, 384, R39, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+align 256
+k_x_conv35:
+    XCONV35 0
 
 ; k_x_cstate35: the conv's state after a chunk: its last three input rows (of
 ; the state and the chunk together).
 ;   grid = (ceil(C / 256)), block 256, regs 40; c0[0x160] X  [0x170] state
 ;   [0x190] u32 C  [0x1a0] u32 B
-align 256
-k_x_cstate35:
+; XCSTATE35 1: as XCONV35 1
+%macro XCSTATE35 1
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -362,6 +464,9 @@ k_x_cstate35:
     S_MOV_C0            R8, 0x170, CTRL_ALU(1)
     S_MOV_C0            R9, 0x174, CTRL_ALU(1)
     S_MOV_C0            R10, 0x190, CTRL_ALU(1)                ; C
+    %if %1
+    S_MOV_C0            R3, 0x1a4, CTRL_ALU(1)
+    %endif
     S_MOV_C0            R2, 0x1a0, CTRL_ALU(6)                 ; B
     S_NOP               CTRL_WAIT(3, 6)
     S_IMAD_I            R14, R1, 256, R0, CTRL_ALU(6)
@@ -375,7 +480,12 @@ k_x_cstate35:
     S_SEL_R             R18, R19, R18, P0, CTRL_ALU(1)
     S_SEL_R             R12, R4, R8, P0, CTRL_ALU(1)
     S_SEL_R             R13, R5, R9, P0, CTRL_ALU(5)
+    %if %1
+    S_SEL_R             R15, R3, R10, P0, CTRL_ALU(6)
+    S_IMAD_R            R18, R18, R15, R14, CTRL_ALU(6)
+    %else
     S_IMAD_R            R18, R18, R10, R14, CTRL_ALU(6)
+    %endif
     S_IMAD_WIDE_U32_I   (20 + 2 * _n), R18, 4, R12, CTRL_ALU(6)
     S_LDG_E             (26 + _n), (20 + 2 * _n), 0, CTRL_WR(0, 2)
     S_IMAD_I            R19, R10, _n, R14, CTRL_ALU(6)
@@ -388,6 +498,10 @@ k_x_cstate35:
     S_STG_E             R34, 0, R28, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+align 256
+k_x_cstate35:
+    XCSTATE35 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_gate35: the decay and write strength in binary64, in place over the
@@ -396,7 +510,7 @@ k_x_cstate35:
 ; + 1)), with exp_f64 (k_x_route's) and log_f64 as shared/math.asm has them.
 ;   grid = (ceil(B H / 32)), block 32, regs 104
 ;   c0[0x160] alpha rows [B][H]  [0x168] beta rows  [0x170] nea [H] (ssm_a)
-;   [0x178] dt bias [H]  [0x180] u32 B H  [0x184] u32 H (a power of two)
+;   [0x178] dt bias [H]  [0x180] u32 B H  [0x184] u32 H  [0x188] u32 ceil(2^31 / H)
 ; ----------------------------------------------------------------------------
 %define XD_LN2_LO   0xfefa39ef
 %define XD_LN2_HI   0x3fe62e42
@@ -484,8 +598,9 @@ k_x_cstate35:
     S_DFMA              R68, R68, R66, R70, XDS
     XDW
 %endmacro
-align 256
-k_x_gate35:
+; XGATE35 1 (exact_q4.inc): the alpha and beta rows 2 H apart, the results in rows
+; of their own, dec [B][H] at c0[0x188] and beta at c0[0x190]
+%macro XGATE35 1
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -503,10 +618,28 @@ k_x_gate35:
     S_IMAD_I            R14, R1, 32, R0, CTRL_ALU(6)           ; n = b H + h
     S_ISETP_U32_R       CMP_GE, P0, R14, R12, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
+    %if %1                              ; (H a power of two)
     S_IADD3_I           R13, R13, -1, RZ, CTRL_ALU(6)
     S_LOP3_R            R15, R14, R13, LOP3_AND, CTRL_ALU(6)   ; h
+    S_MOV_C0            R26, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R27, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R28, 0x190, CTRL_ALU(1)
+    S_MOV_C0            R29, 0x194, CTRL_ALU(1)
+    S_ISUB_R            R13, R14, R15, CTRL_ALU(6)             ; b H
+    S_IADD3_R           R13, R13, R14, RZ, CTRL_ALU(6)         ; 2 b H + h
+    S_IMAD_WIDE_U32_I   R26, R14, 4, R26, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R28, R14, 4, R28, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R4, R13, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R13, 4, R6, CTRL_ALU(1)
+    %else
+    S_MOV_C0            R16, 0x188, CTRL_ALU(1)
+    S_SHL_I             R17, R14, 1, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R16, R17, R16, RZ, CTRL_ALU(6)         ; R17 = 2 n R16 >> 32 = b
+    S_IMAD_R            R15, R17, R13, RZ, CTRL_ALU(6)
+    S_ISUB_R            R15, R14, R15, CTRL_ALU(6)             ; h
     S_IMAD_WIDE_U32_I   R4, R14, 4, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R14, 4, R6, CTRL_ALU(1)
+    %endif
     S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R15, 4, R10, CTRL_ALU(6)
     S_LDG_E             R16, R4, 0, CTRL_WR(0, 1)              ; a
@@ -597,10 +730,19 @@ k_x_gate35:
     ; beta
     S_LOP3_I            R17, R17, 0x80000000, LOP3_XOR, CTRL_ALU(6)
     XD_SIGMOID          R25, R17
+    %if %1
+    S_STG_E             R26, 0, R24, CTRL_ALU(1)
+    S_STG_E             R28, 0, R25, CTRL_ALU(1)
+    %else
     S_STG_E             R4, 0, R24, CTRL_ALU(1)
     S_STG_E             R6, 0, R25, CTRL_ALU(1)
+    %endif
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+align 256
+k_x_gate35:
+    XGATE35 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_delta35: the delta rule, a CTA per value head, a thread per value
@@ -763,8 +905,8 @@ k_x_delta35:
 ;   c0[0x160] X rows  [0x168] w [128]  [0x170] Z rows  [0x178] Y rows
 ;   [0x180] u32 M (every row's floats)  [0x184] f32 eps
 ; ----------------------------------------------------------------------------
-align 256
-k_x_gnorm35:
+; XGNORM35 1 (exact_q4.inc): y = o sigmoid(z), Z's rows c0[0x188] floats apart
+%macro XGNORM35 1
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -780,10 +922,19 @@ k_x_gnorm35:
     S_MOV_C0            R12, 0x180, CTRL_ALU(1)
     S_MOV_C0            R13, 0x184, CTRL_ALU(6)
     S_NOP               CTRL_WAIT(7, 6)
+    %if %1
+    S_MOV_C0            R3, 0x188, CTRL_ALU(6)
+    S_IMAD_R            R15, R2, R3, R0, CTRL_ALU(6)
+    S_IMAD_I            R15, R1, 128, R15, CTRL_ALU(6)
+    %endif
     S_IMAD_R            R14, R2, R12, R0, CTRL_ALU(6)
     S_IMAD_I            R14, R1, 128, R14, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R14, 4, R4, CTRL_ALU(1)
+    %if %1
+    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)
+    %else
     S_IMAD_WIDE_U32_I   R8, R14, 4, R8, CTRL_ALU(1)
+    %endif
     S_IMAD_WIDE_U32_I   R10, R14, 4, R10, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R0, 4, R6, CTRL_ALU(6)
     %assign _m 0
@@ -810,13 +961,21 @@ k_x_gnorm35:
     %rep 4
     S_FMUL_R            (20 + _m), (20 + _m), R16, XC
     S_FMUL_R            (20 + _m), (20 + _m), (24 + _m), XC    ; o
+    %if %1
+    XSIGMUL             (20 + _m), (28 + _m), R17, R18, R40
+    %else
     XSILU               (28 + _m), R17, R18, R40
     S_FMUL_R            (20 + _m), (28 + _m), (20 + _m), XC
+    %endif
     S_STG_E             R10, (128 * _m), (20 + _m), CTRL_ALU(1)
     %assign _m (_m + 1)
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+align 256
+k_x_gnorm35:
+    XGNORM35 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_rope35: k_x_rope for head_dim 256 with q interleaved with its gate: per
@@ -1555,8 +1714,8 @@ k_x_ip_q80:
     %endrep
     XGA_LOAD            %1, %2
 %endmacro
-align 256
-k_x_gate_add:
+; XGATE_ADD 1 (exact_q4.inc): OUT = fma(gs, a0, a3) alone
+%macro XGATE_ADD 1
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -1612,10 +1771,16 @@ k_x_gate_add:
     S_IMAD_WIDE_U32_I   R4, R3, 1024, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R3, 1024, R6, CTRL_ALU(1)
     S_FFMA_R            R20, R12, R20, R21, CTRL_ALU(6)
+    %if %1 == 0
     S_FADD_R            R20, R22, R20, CTRL_ALU(6)
+    %endif
     S_STG_E             R8, 0, R20, CTRL_RD(1, 2)
     S_NOP               CTRL_WAIT(2, 6)
     S_IMAD_WIDE_U32_I   R8, R3, 1024, R8, CTRL_YLD(13)
     S_BRA               .lp, PRED_P0, CTRL_ALU(5)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+align 256
+k_x_gate_add:
+    XGATE_ADD 0

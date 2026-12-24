@@ -165,6 +165,8 @@ extern cc_send, cc_back, cc_arm, cc_turn ; op runtime alone, whose calls these a
 %define ES_STACK        (16 << 20)      ; the engine's own stack
 %define MAX_GEN         8192
 %define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
+%define PM_FAST         1
+%define PM_FTEST        8
 %define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
 extern GPU_FAMILY
@@ -347,10 +349,14 @@ engine_init:
     call load_blob
     test rax,rax
     jnz .bad_blob
-    cmp byte [rel g_exact],0
-    je .probe
     mov rax,[rbx+BT_MODE]
+    cmp byte [rel g_exact],0
+    je .fast
     mov dword [r13+rax],PM_EXACT
+.fast:
+    cmp dword [rel g_exact_ask],3       ; a test of fast rows that no card has run
+    jne .probe
+    mov dword [r13+rax],PM_FAST | PM_FTEST
 .probe:
     mov rax,[rel g_ple]                 ; Qwen4's second file, in host memory
     mov rcx,[rbx+BT_PLE]
@@ -1390,7 +1396,8 @@ g_sample:       resb 1
 g_trim:         resb 1                  ; the reply's first piece loses its leading space
 g_exact:        resb 1                  ; exact mode
 alignb 4
-g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none
+g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 3 fast with the rows
+                                        ; that no card has run (TIE_FAST=t), 0 none
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens
 g_pack:         resb 1                  ; the kernel pack the GPU takes (PACK_*)

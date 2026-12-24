@@ -17,6 +17,7 @@
 ;            llq       it does (answers as a c7g.xlarge did)
 ;            llq256    LLQ, but TX queues under 256 entries are refused
 ;            llqhost   LLQ offered, every LLQ queue refused: host memory
+;            depthN    every completion queue is made with N entries, whatever was asked for
 ; ============================================================================
 
 bits 64
@@ -360,7 +361,11 @@ ena_wr32:
     mov     rcx, [rel m_ncq]
     mov     [rbp + 8], cx               ; cq_idx
     mov     ax, [rbx + 6]
-    mov     [rbp + 10], ax              ; actual depth = requested
+    cmp     qword [rel m_depth], 0      ; actual depth = requested, or depthN's
+    jl      .dep
+    mov     ax, [rel m_depth]
+.dep:
+    mov     [rbp + 10], ax
     mov     rax, [rbx + 12]
     lea     rdx, [rel m_txcq]
     cmp     byte [rbx + 5], 2           ; entry size in words: 2 = TX, 4 = RX
@@ -542,6 +547,22 @@ _start:
     xor     r13d, r13d
     cmp     rbx, 2
     jb      .mode
+    cmp     byte [r12], 'd'             ; depthN
+    jne     .nd
+    xor     eax, eax
+    lea     rcx, [r12 + 5]
+.num:
+    movzx   edx, byte [rcx]
+    test    edx, edx
+    jz      .nset
+    lea     eax, [rax + rax * 4]
+    lea     eax, [rdx + rax * 2 - '0']
+    inc     rcx
+    jmp     .num
+.nset:
+    mov     [rel m_depth], rax
+    jmp     .mode
+.nd:
     cmp     byte [r12], 'l'
     jne     .mode
     mov     r13d, 1
@@ -692,6 +713,9 @@ section .rodata
 align 2
 lengths:        dw 60, 96, 97, 128, 1514
 
+section .data
+align 8
+m_depth:        dq -1                   ; depthN
 section .bss
 alignb 16
 g_ena_regs:     resq 1

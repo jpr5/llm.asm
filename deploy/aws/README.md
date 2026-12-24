@@ -53,6 +53,23 @@ copy: [docker/README.md](../../docker/README.md#memory)), plus up to about
 470 MB of KV cache as the context fills at `CTX_LEN=2048`. The template's
 2048 MiB covers both.
 
+## Bearer token
+
+The server doesn't start without a token.  The task takes it as `API_KEY` from
+AWS Secrets Manager.  Make one, and put the ARN it prints in
+`<API_KEY_SECRET_ARN>`:
+
+```bash
+(umask 077; openssl rand -hex 32 | tr -d '\n' > api-key)
+aws secretsmanager create-secret --name asm-llm-api-key --secret-string file://api-key \
+  --query ARN --output text --region <REGION> --profile <PROFILE>
+```
+
+The task execution role needs `secretsmanager:GetSecretValue` on that ARN.
+Clients send `Authorization: Bearer` and the token; the health checks need none.
+For a server that's open to everyone who reaches the load balancer, take
+`secrets` out and set `NO_API_KEY` to `1` in `environment`.
+
 ## Load balancer
 
 - Target group: target type `ip`, protocol HTTP, port 8080, health check path

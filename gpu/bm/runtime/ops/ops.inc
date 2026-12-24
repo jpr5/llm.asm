@@ -34,11 +34,13 @@
 %define WT_F32          0
 %define WT_F16          1
 %define WT_Q8_0         8
+%define WT_Q3_K         11
 %define WT_Q4_K         12
 %define WT_Q5_K         13
 %define WT_Q6_K         14
 %define WT_BF16         30
 %define WT_IQ4_NL       20
+%define WT_IQ3_S        21
 %define WT_IQ4_XS       23
 %define WT_MXFP4        39
 %define WT_NONE         0xffffffff
@@ -312,6 +314,7 @@
 %define PM_FAST         1
 %define PM_EXACT        2
 %define PM_XTEST        4
+%define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode
@@ -368,7 +371,8 @@
 %define TR_ONLY2        96              ; u32 1: exact mode reads its Q8_0 rows alone
                                         ; (mark_groups), as if it were a Q8_0 tensor
 %define TR_USED         100             ; u32 1: a tensor the program reads
-%define TR_SIZE         104
+%define TR_SRCT         104             ; u32 the file's type of a tensor rewritten as Q6_K (recode.inc), or 0
+%define TR_SIZE         112
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)
 

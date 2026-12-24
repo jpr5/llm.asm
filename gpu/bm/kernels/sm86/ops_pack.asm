@@ -167,6 +167,7 @@ ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_
 ; the last row of a chunk (the head reads one row)
 ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
 %include "exact_rows.inc"
+%include "exact_q4_rows.inc"
 %include "exact_q35_rows.inc"
 %include "dense_rows.inc"
 pack_table_end:
@@ -1486,7 +1487,8 @@ pack_tail_batch:
 
 ; pack_ctx_max() -> rax: the positions its rows serve at most (0: any): with
 ; an indexer (Qwen4), those where every cell is attended (p_qsa), top_k +
-; kpool - 1; in exact mode a qwen35moe file, whose groups of 8 query heads only
+; kpool - 1 (exact mode: whole tiles of 32, as k_x_attn35_c's cache has them: top_k);
+; in exact mode a qwen35moe file, whose groups of 8 query heads only
 ; k_x_attn35_b and k_x_attn35_c read: the largest context whose logits were
 ; compared with the CPU engine's (p_x35_att_c has room for 127 chunks of 512)
 extern prog_gguf_meta
@@ -1496,6 +1498,9 @@ pack_ctx_max:
     jc .any
     mov eax,eax
     add rax,3                           ; kpool 4 (families/qwen4.asm)
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    and eax,-32
     ret
 .any:
     xor eax,eax
@@ -1535,6 +1540,7 @@ pack_derive:
 %include "exact_args.inc"
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
+%include "exact_q4_args.inc"
 %include "dense_args.inc"
 %ifndef SASS_SM120
 %include "heads_args.inc"

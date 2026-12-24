@@ -14,6 +14,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
@@ -136,6 +137,8 @@ type receiptRun struct {
 // receiptFacts are those of the server: the same in every receipt.
 type receiptFacts struct {
 	once   sync.Once
+	done   chan struct{} // closed when the files are hashed
+	wait   chan struct{} // places for requests that wait for it
 	err    error
 	model  receiptModel
 	engine receiptEngine
@@ -163,7 +166,7 @@ func statModel(cfg Config) []modelFile {
 }
 
 func newReceiptFacts(cfg Config) *receiptFacts {
-	f := &receiptFacts{kv: kvMode(cfg.EngineArgs), files: cfg.modelFiles}
+	f := &receiptFacts{kv: kvMode(cfg.EngineArgs), files: cfg.modelFiles, done: make(chan struct{}), wait: make(chan struct{}, receiptWaiters)}
 	if f.files == nil {
 		f.files = statModel(cfg)
 	}
@@ -188,24 +191,38 @@ func kvMode(engineArgs string) string {
 	return kv
 }
 
+// receiptWaiters: requests that may wait for the model file to be hashed; more
+// are answered 503.
+const receiptWaiters = 4
+
+var errReceiptBusy = errors.New("the model file is being read for its fingerprint and other requests wait for that; retry later")
+
 // receiptLoad is the server's facts, worked out at the first receipt: the
 // model file is read and hashed then, not at start, so a server nobody asks
-// for a receipt pays nothing. The files are looked at again for every receipt:
-// an engine that was restarted has loaded what the path holds now.
-func (s *Server) receiptLoad() (*receiptFacts, error) {
+// for a receipt pays nothing. That takes minutes for a large model. A request that
+// waits for it hands back its admission place (admitted), so that requests
+// without a receipt go on, and waits no longer than ctx. The files are looked
+// at again for every receipt: an engine that was restarted has loaded what the
+// path holds now.
+func (s *Server) receiptLoad(ctx context.Context, admitted func()) (*receiptFacts, error) {
 	f := s.receipts
-	f.once.Do(func() {
-		t0 := time.Now()
-		f.engine = engineIdentity(s.build)
-		f.model.Name = s.cfg.ModelName
-		sums := []*string{&f.model.SHA256, &f.model.PLE}
-		for i, m := range f.files {
-			if *sums[i], f.err = m.hash(); f.err != nil {
-				return
-			}
+	f.once.Do(func() { go s.receiptHash() })
+	select {
+	case <-f.done:
+	default:
+		select {
+		case f.wait <- struct{}{}:
+			defer func() { <-f.wait }()
+		default:
+			return nil, errReceiptBusy
 		}
-		s.log.Info("receipts: model file hashed", "sha256", f.model.SHA256, "ms", time.Since(t0).Milliseconds())
-	})
+		admitted()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -215,6 +232,22 @@ func (s *Server) receiptLoad() (*receiptFacts, error) {
 		}
 	}
 	return f, nil
+}
+
+// receiptHash works the facts out, once.
+func (s *Server) receiptHash() {
+	f := s.receipts
+	defer close(f.done)
+	t0 := time.Now()
+	f.engine = engineIdentity(s.build)
+	f.model.Name = s.cfg.ModelName
+	sums := []*string{&f.model.SHA256, &f.model.PLE}
+	for i, m := range f.files {
+		if *sums[i], f.err = m.hash(); f.err != nil {
+			return
+		}
+	}
+	s.log.Info("receipts: model file hashed", "sha256", f.model.SHA256, "ms", time.Since(t0).Milliseconds())
 }
 
 func (m modelFile) hash() (string, error) {
@@ -280,9 +313,16 @@ var errNoPromptIDs = &apiError{http.StatusBadRequest, "invalid_request_error", "
 
 // startReceipt prepares a receipt for a parsed request: raw is the body as
 // received. The engine is asked for the prompt's token ids.
-func (s *Server) startReceipt(raw []byte, p *parsedChat) (*receiptRun, *apiError) {
-	f, err := s.receiptLoad()
-	if err != nil {
+func (s *Server) startReceipt(ctx context.Context, admitted func(), raw []byte, p *parsedChat) (*receiptRun, *apiError) {
+	f, err := s.receiptLoad(ctx, admitted)
+	switch {
+	case errors.Is(err, errReceiptBusy):
+		return nil, &apiError{http.StatusServiceUnavailable, "server_error", "receipt_not_ready", "receipt", err.Error()}
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, &apiError{http.StatusGatewayTimeout, "server_error", "timeout", "receipt", "timed out while the model file was read for its fingerprint; retry later"}
+	case errors.Is(err, context.Canceled):
+		return nil, errShuttingDown // or the client is gone
+	case err != nil:
 		s.log.Error("receipts: no model fingerprint", "err", err)
 		msg := "the model file could not be read for its fingerprint"
 		if errors.Is(err, errModelChanged) {

@@ -679,6 +679,8 @@ emb_inputs:
     MS      " items; at most 2048"
     jmp     .fail
 .loop:
+    cmp     r15, VIN_MAX                ; what was counted is not what is read: malformed
+    jae     .json
     WS
     cmp     byte [r12], '"'
     jne     .ids
@@ -689,7 +691,7 @@ emb_inputs:
     jz      .empty
     call    .put_text
     jmp     .sep
-.ids:
+.ids:                                   ; (a list goes on only as it was counted: .loop, VIN_MAX)
     cmp     byte [r12], '['
     jne     .elem
     mov     rdi, r15
@@ -706,6 +708,10 @@ emb_inputs:
     inc     r12
     cmp     eax, ','
     je      .loop
+    cmp     eax, ']'                    ; the list ends where js_raw found its end
+    jne     .json
+    cmp     r12, r13
+    jne     .json
     jmp     .done
 .elem:
     mov     rdi, r15
@@ -925,8 +931,13 @@ rr_docs:
     jne     .shape
     call    doc_text                    ; rax = text or 0, rdx = length
     test    rax, rax
-    jz      .shape
+    jnz     .put
+    cmp     rdx, -1
+    je      .badjson
+    jmp     .shape
 .put:
+    cmp     r15, DOC_MAX                ; what was counted is not what is read: malformed
+    jae     .badjson
     test    rdx, rdx
     jz      .empty
     mov     [r14], rax
@@ -939,6 +950,10 @@ rr_docs:
     inc     r12
     cmp     eax, ','
     je      .l
+    cmp     eax, ']'                    ; the list ends where js_raw found its end
+    jne     .badjson
+    cmp     r12, r13
+    jne     .badjson
     mov     [rel g_vreq + V_N], r15
     xor     eax, eax
     jmp     .ret
@@ -980,7 +995,8 @@ rr_docs:
 
 ; doc_text: the cursor on '{' -> rax = the string of its last "text" key (0 if
 ; none, null, or once one was not a string), rdx = its length; the cursor
-; past '}'. rbx = text (-1: poisoned), rbp = length.
+; past '}'. rax = 0, rdx = -1: malformed (js_raw, which has passed over it, looks
+; at quotes and brackets only). rbx = text (-1: poisoned), rbp = length.
 doc_text:
     push    rbx
     push    rbp
@@ -996,14 +1012,20 @@ doc_text:
 .l: WS
     call    js_str
     test    rax, rax
-    jz      .end
+    jz      .mal
     mov     r14, rax
     mov     r15, rdx
     WS
-    inc     r12                         ; ':'
+    cmp     r12, r13
+    jae     .mal
+    cmp     byte [r12], ':'
+    jne     .mal
+    inc     r12
     WS
     KEY     "text", .text
     call    js_skip
+    test    eax, eax
+    jnz     .mal
     jmp     .sep
 .text:
     call    js_null
@@ -1017,6 +1039,8 @@ doc_text:
     cmp     byte [r12], '"'
     jne     .poison                     ; not a string: the whole object fails
     call    js_str
+    test    rax, rax
+    jz      .mal
     cmp     rbx, -1
     je      .sep
     mov     rbx, rax
@@ -1024,13 +1048,22 @@ doc_text:
     jmp     .sep
 .poison:
     call    js_skip
+    test    eax, eax
+    jnz     .mal
     mov     rbx, -1
 .sep:
     WS
+    cmp     r12, r13
+    jae     .mal
     movzx   eax, byte [r12]
     inc     r12
     cmp     eax, ','
     je      .l
+    cmp     eax, '}'
+    je      .end
+.mal:
+    xor     ebx, ebx
+    mov     rbp, -1
     jmp     .end
 .close:
     inc     r12
@@ -1806,6 +1839,11 @@ vec_finalize:
     add     rax, [r15 + V_IN]
     mov     rdi, [rax]
     mov     rsi, [rax + 8]
+    call    json_room                   ; as a JSON string it can be six times as long
+    add     rax, [rel g_ob]
+    sub     rax, [rel g_resp]
+    cmp     rax, OUT_LIMIT
+    ja      .toobig
     call    ob_json
     mov     edi, '}'
     call    ob_c
@@ -1815,6 +1853,14 @@ vec_finalize:
     mov     rcx, [rsp + 16]
     inc     rcx
     jmp     .o1
+.toobig:
+    mov     edi, 413
+    lea     rsi, [rel s_t_invalid]
+    lea     rdx, [rel s_too_large]
+    xor     ecx, ecx
+    lea     r8, [rel s_m_too_large]
+    call    vec_fail_job
+    jmp     .ret
 .oe:
     lea     rdi, [rel s_rr_usage]
     call    ob_s
@@ -1827,6 +1873,43 @@ vec_finalize:
     add     rsp, 24
     RESTORE
     ret
+
+; json_room(rdi = bytes, rsi = length) -> rax = at least the bytes that ob_json
+; makes of them (six for a control character and < > &, two for a quote, a
+; backslash and each byte of U+2028). Leaf; clobbers rcx, rdx.
+json_room:
+    mov     eax, 2
+    xor     edx, edx
+.l: cmp     rdx, rsi
+    jae     .r
+    movzx   ecx, byte [rdi + rdx]
+    inc     rdx
+    cmp     ecx, 0x20
+    jb      .six
+    cmp     ecx, '&'
+    je      .six
+    cmp     ecx, '<'
+    je      .six
+    cmp     ecx, '>'
+    je      .six
+    cmp     ecx, '"'
+    je      .two
+    cmp     ecx, '\'
+    je      .two
+    cmp     ecx, 0xE2
+    je      .four
+    inc     rax
+    jmp     .l
+.two:
+    add     rax, 2
+    jmp     .l
+.four:
+    add     rax, 4
+    jmp     .l
+.six:
+    add     rax, 6
+    jmp     .l
+.r: ret
 
 ; vec_fail_job(edi, rsi, rdx, rcx, r8): the error answer of a job (into its
 ; answer buffer: no connection needed)

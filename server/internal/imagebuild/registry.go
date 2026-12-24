@@ -1,0 +1,364 @@
+package imagebuild
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// A container registry, as the OCI distribution specification has it: blobs read by
+// their digest, and an image written.
+
+const (
+	typeIndex    = "application/vnd.oci.image.index.v1+json"
+	typeManifest = "application/vnd.oci.image.manifest.v1+json"
+	typeConfig   = "application/vnd.oci.image.config.v1+json"
+	typeLayer    = "application/vnd.oci.image.layer.v1.tar"
+)
+
+var (
+	registryHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+	repoName     = regexp.MustCompile(`^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`)
+	tagName      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	digestName   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	challengeKey = regexp.MustCompile(`(\w+)="([^"]*)"`)
+)
+
+type registry struct {
+	host, repo string
+	login      bool // use the login that docker or podman keeps for the host
+	auth       string
+	http       *http.Client
+}
+
+// newRegistry for HOST/REPO. This machine's own registry speaks plain HTTP.
+func newRegistry(name string, login bool) (*registry, error) {
+	host, repo, _ := strings.Cut(name, "/")
+	if !registryHost.MatchString(host) || !repoName.MatchString(repo) {
+		return nil, refuse("%q is no repository: want REGISTRY/OWNER/NAME, in lower case", name)
+	}
+	return &registry{host: host, repo: repo, login: login, http: &http.Client{Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 10 * time.Minute, TLSHandshakeTimeout: 30 * time.Second,
+		DialContext: (&net.Dialer{Timeout: 30 * time.Second}).DialContext}}}, nil
+}
+
+func localHost(host string) bool {
+	h, _, err := net.SplitHostPort(host)
+	if err != nil {
+		h = host
+	}
+	ip := net.ParseIP(h)
+	return h == "localhost" || ip != nil && ip.IsLoopback()
+}
+
+// at is the host that serves the registry: Docker Hub's has another name than its images.
+func (r *registry) at() string {
+	if r.host == "docker.io" {
+		return "registry-1.docker.io"
+	}
+	return r.host
+}
+
+func (r *registry) url(path string) string {
+	scheme := "https"
+	if localHost(r.host) {
+		scheme = "http"
+	}
+	return scheme + "://" + r.at() + "/v2/" + r.repo + "/" + path
+}
+
+// do sends a request, and once more with what the registry asks for when it wants a
+// login. body makes the request's body, which is needed anew each time.
+func (r *registry) do(method, address string, header map[string]string, size int64, body func() io.ReadCloser) (*http.Response, error) {
+	for try := 0; ; try++ {
+		var b io.ReadCloser
+		if body != nil {
+			b = body()
+		}
+		req, err := http.NewRequest(method, address, nil)
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
+			req.Body, req.ContentLength, req.GetBody = b, size, func() (io.ReadCloser, error) { return body(), nil }
+		}
+		req.Header.Set("User-Agent", "tie-build")
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		if r.auth != "" && req.URL.Host == r.at() { // an upload can lead elsewhere
+			req.Header.Set("Authorization", r.auth)
+		}
+		resp, err := r.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusUnauthorized || try > 0 {
+			return resp, nil
+		}
+		resp.Body.Close()
+		if err := r.authorize(resp.Header.Get("WWW-Authenticate")); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// authorize gets what the registry's challenge asks for.
+func (r *registry) authorize(challenge string) error {
+	kind, rest, _ := strings.Cut(challenge, " ")
+	user, secret, err := "", "", error(nil)
+	if r.login {
+		if user, secret, err = storedLogin(r.host); err != nil {
+			return err
+		}
+	}
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+secret))
+	if strings.EqualFold(kind, "basic") {
+		if user == "" {
+			return fmt.Errorf("%s wants a login: docker login %s", r.host, r.host)
+		}
+		r.auth = basic
+		return nil
+	}
+	p := map[string]string{}
+	for _, m := range challengeKey.FindAllStringSubmatch(rest, -1) {
+		p[m[1]] = m[2]
+	}
+	u, err := url.Parse(p["realm"])
+	if !strings.EqualFold(kind, "bearer") || err != nil || u.Scheme != "https" && !(u.Scheme == "http" && localHost(r.host) && localHost(u.Host)) {
+		return fmt.Errorf("%s asks for a login that tie doesn't know", r.host)
+	}
+	q := u.Query()
+	if p["service"] != "" {
+		q.Set("service", p["service"])
+	}
+	scope := "repository:" + r.repo + ":pull"
+	if r.login {
+		scope += ",push"
+	}
+	q.Set("scope", scope)
+	u.RawQuery = q.Encode()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	if err != nil {
+		return err
+	}
+	if user != "" {
+		req.Header.Set("Authorization", basic)
+	}
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	var t struct {
+		Token  string
+		Access string `json:"access_token"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(b, &t) != nil || t.Token+t.Access == "" {
+		return fmt.Errorf("%s gives no access to %s: %s (docker login %s)", r.host, r.repo, resp.Status, r.host)
+	}
+	if t.Token == "" {
+		t.Token = t.Access
+	}
+	r.auth = "Bearer " + t.Token
+	return nil
+}
+
+var helperName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// storedLogin is what `docker login` or `podman login` keeps for a registry; no user
+// when there is none.
+func storedLogin(host string) (user, secret string, err error) {
+	home, _ := os.UserHomeDir()
+	dir := os.Getenv("DOCKER_CONFIG")
+	if dir == "" {
+		dir = filepath.Join(home, ".docker")
+	}
+	files := []string{filepath.Join(dir, "config.json"), os.Getenv("REGISTRY_AUTH_FILE"),
+		filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "containers", "auth.json"), filepath.Join(home, ".config", "containers", "auth.json")}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var c struct {
+			Auths      map[string]struct{ Auth string }
+			CredsStore string
+			Helpers    map[string]string `json:"credHelpers"`
+		}
+		if err := json.Unmarshal(b, &c); err != nil {
+			return "", "", fmt.Errorf("%s: %v", f, err)
+		}
+		names := []string{host, "https://" + host}
+		if host == "docker.io" {
+			names = append(names, "https://index.docker.io/v1/", "index.docker.io")
+		}
+		for _, n := range names {
+			helper := c.Helpers[n]
+			if helper == "" {
+				helper = c.CredsStore
+			}
+			if a := c.Auths[n].Auth; a != "" {
+				d, err := base64.StdEncoding.DecodeString(a)
+				u, s, ok := strings.Cut(string(d), ":")
+				if err != nil || !ok {
+					return "", "", fmt.Errorf("%s: the login for %s can't be read", f, host)
+				}
+				return u, s, nil
+			}
+			if helperName.MatchString(helper) {
+				x := exec.Command("docker-credential-"+helper, "get")
+				x.Stdin = strings.NewReader(n)
+				out, err := x.Output()
+				var got struct{ Username, Secret string }
+				if err == nil && json.Unmarshal(out, &got) == nil && got.Username != "" && got.Username != "<token>" {
+					return got.Username, got.Secret, nil
+				}
+			}
+		}
+	}
+	return "", "", nil
+}
+
+// failure is a registry's refusal, as a sentence.
+func failure(resp *http.Response) error {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
+	resp.Body.Close()
+	return fmt.Errorf("%s %s: %s %s", resp.Request.Method, resp.Request.URL.Redacted(), resp.Status, strings.TrimSpace(string(b)))
+}
+
+// again tries what a registry can fail at for a moment.
+func again(f func() error) error {
+	var err error
+	for i, wait := range []time.Duration{0, time.Second, 5 * time.Second} {
+		time.Sleep(wait)
+		if err = f(); err == nil || i == 2 || errors.As(err, new(final)) {
+			return err
+		}
+	}
+	return err
+}
+
+// final is an error that another try would not change.
+type final struct{ error }
+
+func status(resp *http.Response) error {
+	err := failure(resp)
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return err
+	}
+	return final{err}
+}
+
+// blob reads a small blob, whose digest it has to have.
+func (r *registry) blob(digest string, most int64) (b []byte, err error) {
+	err = again(func() error {
+		resp, err := r.do("GET", r.url("blobs/"+digest), nil, 0, nil)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return status(resp)
+		}
+		defer resp.Body.Close()
+		if b, err = io.ReadAll(io.LimitReader(resp.Body, most+1)); err != nil {
+			return err
+		}
+		if digestOf(b) != digest {
+			return fmt.Errorf("%s: the registry gave other bytes", digest)
+		}
+		return nil
+	})
+	return b, err
+}
+
+func digestOf(b []byte) string {
+	h := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
+func (r *registry) has(path string) (bool, error) {
+	var there bool
+	err := again(func() error {
+		resp, err := r.do("HEAD", r.url(path), map[string]string{"Accept": typeIndex + ", " + typeManifest +
+			", application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"}, 0, nil)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if there = resp.StatusCode == http.StatusOK; there || resp.StatusCode == http.StatusNotFound {
+			return nil
+		}
+		return status(resp)
+	})
+	return there, err
+}
+
+// pushBlob uploads a blob in one piece, unless the registry has it.
+func (r *registry) pushBlob(b *blob) error {
+	if there, err := r.has("blobs/" + b.Digest); err != nil || there {
+		return err
+	}
+	return again(func() error {
+		resp, err := r.do("POST", r.url("blobs/uploads/"), nil, 0, nil)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusAccepted {
+			return status(resp)
+		}
+		resp.Body.Close()
+		to, err := resp.Location()
+		if err != nil {
+			return err
+		}
+		if to.Scheme != "https" && !localHost(to.Host) {
+			return final{fmt.Errorf("%s wants the upload over plain HTTP", r.host)}
+		}
+		q := to.Query()
+		q.Set("digest", b.Digest)
+		to.RawQuery = q.Encode()
+		if resp, err = r.do("PUT", to.String(), map[string]string{"Content-Type": "application/octet-stream"}, b.Size, b.open); err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusCreated {
+			return status(resp)
+		}
+		return resp.Body.Close()
+	})
+}
+
+func (r *registry) pushManifest(at, mediaType string, m []byte) error {
+	return again(func() error {
+		resp, err := r.do("PUT", r.url("manifests/"+at), map[string]string{"Content-Type": mediaType}, int64(len(m)),
+			func() io.ReadCloser { return io.NopCloser(bytes.NewReader(m)) })
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusCreated {
+			return status(resp)
+		}
+		return resp.Body.Close()
+	})
+}

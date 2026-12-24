@@ -32,6 +32,9 @@
         { "name": "SHUTDOWN_TIMEOUT", "value": "25s" },
         { "name": "LOG_FORMAT", "value": "json" }
       ],
+      "secrets": [
+        { "name": "API_KEY", "valueFrom": "<API_KEY_SECRET_ARN>" }
+      ],
       "healthCheck": {
         "command": ["CMD", "/server", "-healthcheck"],
         "interval": 15,

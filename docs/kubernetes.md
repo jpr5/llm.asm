@@ -35,7 +35,8 @@ Your own token: `--set apiKey.existingSecret=NAME` (key `api-key`, or set
 `apiKey.existingSecretKey`), or `--set apiKey.value=...`. The server reads it
 at start, so restart the pods after changing it:
 `kubectl -n tie rollout restart deployment/tie`. `apiKey.enabled=false`
-leaves the API open to anyone who can reach the Service.
+leaves the API open to anyone who can reach the Service; the chart then sets
+`NO_API_KEY=1`, without which the server does not start.
 
 ## CPUs, threads and memory
 

@@ -1032,6 +1032,8 @@ def cmd_chat(args):
             for what, body in CHAT_REQUESTS:
                 stream = body.get("stream", False)
                 a, b = (digest(*post(p, "/v1/chat/completions", body)[:3], stream) for p in (bport, gport))
+                if family == "inkling-2" and "reasoning_effort" in body:    # (none is a level there, and the image takes no levels)
+                    b = (400, "invalid_request_error", "unsupported_parameter", "reasoning_effort")
                 if a != b:
                     print("FAIL %s, %s\n  bare metal %s\n  go + linux %s" % (name, what, a, b))
                     bad += 1
@@ -1059,7 +1061,7 @@ def start_go(args, model, threads, port, extra=()):
     # must not add --fast-prompt by itself on a host CPU that has AMX or AMD AVX-512 VNNI
     cmd = [args.go_server, "--listen", "127.0.0.1:%d" % port, "--engine", args.linux,
            "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads),
-           "-exact"] + list(extra)
+           "-exact", "-no-api-key"] + list(extra)
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + 120
     while time.time() < end:
@@ -1207,10 +1209,15 @@ VEC_REQUESTS = [
     ("/v1/rerank", "top_n 0", {"query": "q", "documents": ["a"], "top_n": 0}),
     ("/v1/rerank", "1025 documents", {"query": "q", "documents": ["a"] * 1025}),
     ("/v1/rerank", "another model", {"query": "q", "documents": ["a"], "model": "nope"}),
+    # malformed inside a document (tests/vec_attack.c has them long)
+    ("/v1/rerank", "a letter after a document's text", '{"query":"q","documents":[{"text":"a"x,"b","b"}]}'),
+    ("/v1/rerank", "a bad escape in a document", '{"query":"q","documents":[{"text":"a","\\q,"b","b"}]}'),
+    ("/v1/embeddings", "a letter after an input", '{"input":["a"x,"b"]}'),
 ]
 # messages that differ by design: the image's own text for an unknown model,
 # and Go's decoder's text for a value of the wrong type
-VEC_OWN_MESSAGE = ("another model", "documents not a list")
+VEC_OWN_MESSAGE = ("another model", "documents not a list", "a letter after a document's text", "a bad escape in a document",
+                   "a letter after an input")
 # more than one engine frame: 600 inputs (512 a frame) and 300 documents (292 a frame)
 VEC_SPLIT = [
     ("/v1/embeddings", "600 inputs (two frames)", {"input": [[i % 50 + 1] for i in range(600)]}),
@@ -1322,7 +1329,8 @@ def vec_compare(args, bport, gport):
             if name not in VEC_OWN_MESSAGE:
                 da = da + (json.loads(a[2])["error"].get("message"),)
                 db = db + (json.loads(b[2])["error"].get("message"),)
-            ok = da == db
+            # what is inside the documents is read last: a model that is no reranker is said first
+            ok = da == db or path == "/v1/rerank" and name in VEC_OWN_MESSAGE and da[2] == "not_a_reranker" and db[0] == 400
             info = str(da)[:100]
         print("%s %-14s %-36s %d %s" % ("ok  " if ok else "FAIL", path[4:], name, a[0], info))
         if not ok:

@@ -52,11 +52,16 @@ type Server struct {
 	TDX     string `json:"tdx_measurement,omitempty"`
 	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
-	Machine string `json:"machine,omitempty"`  // AWS: the instance's id, which its evidence names
+	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
+	// Azure's vmId, an AWS instance's id, on Google Cloud PROJECTNUMBER/ZONE/INSTANCEID
+	Machine string `json:"machine,omitempty"`
 
-	Allow   string    `json:"allow"` // CIDR that may connect
-	Address string    `json:"address,omitempty"`
-	Token   string    `json:"token,omitempty"`
+	Allow   string `json:"allow"` // CIDR that may connect
+	Address string `json:"address,omitempty"`
+	Token   string `json:"token,omitempty"`
+	// Secret goes to the machine with the token and stays when the machine is gone: with it,
+	// what was saved still shows that it was this machine (attest.MachineBinding)
+	Secret  string    `json:"machine_secret,omitempty"`
 	Price   float64   `json:"price_per_hour,omitempty"` // US dollars, 0: not known
 	Created time.Time `json:"created"`
 	Stopped time.Time `json:"stopped,omitzero"`

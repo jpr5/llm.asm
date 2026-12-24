@@ -49,6 +49,7 @@ type Config struct {
 	Slots              int
 	CtxLen             int
 	QueueSize          int
+	MaxConns           int // open connections (connlimit.go)
 	MaxPending         int // requests that may be read and parsed at once; 0: Workers*Slots+QueueSize
 	RequestTimeout     time.Duration
 	ShutdownTimeout    time.Duration
@@ -69,6 +70,7 @@ type Config struct {
 	TLSReload          time.Duration
 	APIKey             string // the bearer token itself, from -api-key or the file
 	APIKeyFile         string
+	NoAPIKey           bool   // NO_API_KEY: no bearer token, on purpose
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
 	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
 	Attest             bool   // TIE_ATTEST: measure at start, serve GET /v1/attestation (attest.go)
@@ -77,6 +79,9 @@ type Config struct {
 	AttestEventLog     string // google-vtpm: the firmware's boot log
 	AttestTSM          string // configfs-tsm report entry for tdx, "" = make them
 	AttestPCR          int    // PCR the measurements are extended into (8..15)
+	AttestOpen         bool   // GET /v1/attestation without the token
+	AttestMachineFile  string // the secret that the machine was started with (attest.MachineBinding)
+	AttestMachine      []byte // what is in it, read by startAttestation
 }
 
 func env(name, def string) string {
@@ -91,6 +96,35 @@ var errNoAttest = errors.New("this image was built without attestation; build wi
 
 // errNoReceipts: TIE_RECEIPTS, a setting of old builds.
 var errNoReceipts = errors.New(`TIE_RECEIPTS is no longer a setting: a request asks for its receipt ("receipt": true), and a server with TIE_ATTEST=1 signs it (docs/RECEIPTS.md)`)
+
+// emptyProtection: a setting that protects the server, given but empty (a
+// secret that did not arrive, a variable the shell does not have), is an error
+// and never means "off". Without a bearer token on purpose: NO_API_KEY=1.
+func emptyProtection(c Config, given map[string]bool) error {
+	for _, p := range []struct{ flag, env, v, without string }{
+		{"api-key", "API_KEY", c.APIKey, "set NO_API_KEY=1 to serve everyone who reaches the port"},
+		{"api-key-file", "API_KEY_FILE", c.APIKeyFile, "set NO_API_KEY=1 to serve everyone who reaches the port"},
+		{"tls-cert", "TLS_CERT", c.TLSCert, "leave it out to serve plain HTTP"},
+		{"tls-key", "TLS_KEY", c.TLSKey, "leave it out to serve plain HTTP"},
+		{"tls-client-ca", "TLS_CLIENT_CA", c.TLSClientCA, "leave it out to ask nobody for a client certificate"},
+		{"attest-machine-secret-file", "ATTEST_MACHINE_SECRET_FILE", c.AttestMachineFile, "leave it out to attest without it"},
+	} {
+		if p.v != "" || c.NoAPIKey && (p.env == "API_KEY" || p.env == "API_KEY_FILE") {
+			continue
+		}
+		name := p.env
+		if given[p.flag] {
+			name = "-" + p.flag
+		} else if _, set := os.LookupEnv(p.env); !set {
+			continue
+		}
+		return fmt.Errorf("%s is given but empty, so the server does not start (did a secret not arrive?): give it a value, or %s", name, p.without)
+	}
+	if c.NoAPIKey && (c.APIKey != "" || c.APIKeyFile != "") {
+		return errors.New("NO_API_KEY=1 (-no-api-key) and a token are both given: leave one of them out")
+	}
+	return nil
+}
 
 func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	var c Config
@@ -154,12 +188,15 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.AttestPlatform, "attest-platform", "ATTEST_PLATFORM", "auto", "-attest evidence: auto (on arm64 nitrotpm; on x86-64 tdx or sev-snp when the guest gives such reports, else azure), azure (the vTPM of an Azure confidential VM, AMD or Intel), sev-snp (SNP reports from /dev/sev-guest: AWS, Google Cloud), tdx (Intel TDX quotes from configfs-tsm: Google Cloud), nitrotpm (an AWS instance's NitroTPM: signed by AWS, not a confidential VM), google-vtpm (a Google Cloud VM with an NVIDIA GPU in confidential mode: Google says that this VM booted this, and NVIDIA says that this GPU is genuine; never chosen by auto. PRIVACY: Google's certificate names the project and the VM in clear text, to everyone who gets the evidence)")
 	str(&c.AttestEventLog, "attest-event-log", "ATTEST_EVENT_LOG", "/sys/kernel/security/tpm0/binary_bios_measurements", "google-vtpm: the firmware's boot log")
 	str(&c.AttestTSM, "attest-tsm", "ATTEST_TSM", "", "tdx: directory of one configfs-tsm report entry made beforehand and mounted here (a container); default: the server makes entries in /sys/kernel/config/tsm/report")
+	fs.BoolVar(&c.AttestOpen, "attest-open", envTrue("ATTEST_OPEN"), "GET /v1/attestation needs no token, so that a client can check the server before it sends one. Whoever reaches the port then sees the evidence: the build manifest, the digests, the machine's id on Azure, the project on google-vtpm (env ATTEST_OPEN=1)")
+	str(&c.AttestMachineFile, "attest-machine-secret-file", "ATTEST_MACHINE_SECRET_FILE", "", "file with a secret of 64 hex digits that whoever started this machine keeps: it is measured together with the TLS key, so that they can tell this machine from another (needs -attest and -tls-cert)")
 	// not through str: the usage text shows a default, and the token must not appear there
 	c.APIKey = os.Getenv("API_KEY")
 	fs.Func("api-key", "bearer token: require 'Authorization: Bearer <token>' except on /healthz and /readyz (env API_KEY)", func(v string) error {
 		c.APIKey = v
 		return nil
 	})
+	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
@@ -168,6 +205,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
+	num(&c.MaxConns, "max-connections", "MAX_CONNECTIONS", 2048, "open connections; one more takes the place of the one that has waited longest without a request in work")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
@@ -215,9 +253,17 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if err := fs.Parse(args); err != nil {
 		return c, false, err
 	}
-	fs.Visit(func(f *flag.Flag) { c.startupSet = c.startupSet || f.Name == "startup-timeout" })
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	c.startupSet = c.startupSet || given["startup-timeout"]
+	if err := emptyProtection(c, given); err != nil {
+		return c, false, err
+	}
 	if fs.NArg() > 0 {
 		return c, false, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if err := clearSwitches(); err != nil {
+		return c, false, err
 	}
 	c.MaxBodyBytes = int64(maxBody)
 	if c.ModelName == "" {
@@ -238,6 +284,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("draft-p-min must be 0..1")
 	case c.QueueSize < 0:
 		return c, false, errors.New("queue must be >= 0")
+	case c.MaxConns < 1:
+		return c, false, errors.New("max-connections must be >= 1")
 	case c.MaxPending < 0:
 		return c, false, errors.New("max-pending must be >= 0")
 	case c.MaxBodyBytes < 1024:
@@ -272,6 +320,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("attest-platform must be auto, azure, sev-snp, tdx, nitrotpm or google-vtpm")
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
 		return c, false, errors.New("attest-pcr must be 8..15")
+	case (c.AttestOpen || c.AttestMachineFile != "") && !c.Attest:
+		return c, false, errors.New("attest-open and attest-machine-secret-file need -attest")
+	case c.AttestMachineFile != "" && c.TLSCert == "":
+		return c, false, errors.New("attest-machine-secret-file needs tls-cert: it is measured with the TLS key")
 	}
 	if c.APIKeyFile != "" {
 		key, err := readAPIKey(c.APIKeyFile)
@@ -476,15 +528,19 @@ func probe(c Config) int {
 	return 0
 }
 
+// readTimeout: a whole request, headers and body, has arrived by then.
+const readTimeout = 60 * time.Second
+
 func newHTTPServer(cfg Config, h http.Handler, tlsConf *tls.Config, baseCtx context.Context, log *slog.Logger) *http.Server {
 	hs := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
+		ReadTimeout:       readTimeout,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ConnContext:       connContext,
 		TLSConfig:         tlsConf,
 	}
 	if tlsConf != nil {
@@ -504,6 +560,10 @@ func main() {
 	}
 	if healthcheck {
 		os.Exit(probe(cfg))
+	}
+	if err := protected(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "server:", err)
+		os.Exit(2)
 	}
 	var handler slog.Handler = slog.NewTextHandler(os.Stderr, nil)
 	if cfg.LogFormat == "json" {
@@ -674,7 +734,7 @@ func main() {
 		log.Warn("the bearer token crosses the network in clear text: API_KEY is set, TLS is off and the listen address is not loopback")
 	}
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- serve(hs, ln) }()
+	go func() { serveErr <- serve(hs, limitConns(ln, cfg.MaxConns)) }()
 
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)

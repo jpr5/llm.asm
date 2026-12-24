@@ -93,6 +93,7 @@ sh scripts/gpu/v710-host.sh
 Run it:
 
 ```sh
+export API_KEY=$(openssl rand -hex 32)     # the bearer token
 docker run -d --name tie -p 8080:8080 -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
   --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
   --mount type=bind,source=/sys/bus/pci/devices/0002:00:00.0/resource0_wc,target=/bar0 IMAGE

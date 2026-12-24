@@ -33,6 +33,12 @@ name: Release images
 #                           tag, space separated (the tags end in -attest). With it
 #                           the `tie` job builds the program `tie`, which starts
 #                           those images on confidential VMs. Unset: neither
+#   DIST_PARTS              yes: also publish the engine, the server and the boot files of
+#                           the release on their own, as the image parts-vVERSION, which
+#                           `tie build` then takes them from (the `parts` job; it goes with
+#                           DIST_ATTEST_ROWS, as `tie` does). Unset: `tie build` takes the
+#                           engine and the server out of the server images, and makes no
+#                           image without an operating system
 #   DIST_PUBLISH_WITHOUT_GPU   a tag, vX.Y.Z: this release is published even if its
 #                           `gpu` jobs or the V710 container failed. Any other release
 #                           waits for them
@@ -237,6 +243,8 @@ jobs:
       dry: ${{ steps.matrix.outputs.dry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # main's list too: the tag's copy may be of an older branch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -404,6 +412,8 @@ jobs:
       COMPARE_REF: ${{ inputs.compare_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Free disk space for the weights
         run: |
@@ -671,7 +681,7 @@ jobs:
             [ "$N" -lt 6 ] || { echo "::error::could not pull $REF"; exit 1; }
             sleep $((N * 20))
           done
-          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
+          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e NO_API_KEY=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
           if sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080; then
             echo "### smoke $ROW ${{ matrix.arch }}: answered" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -684,7 +694,7 @@ jobs:
         run: |
           REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
           docker rm -f smoke-server > /dev/null
-          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e TIE_EXACT=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
+          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e NO_API_KEY=1 -e TIE_EXACT=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
           WAIT=600 sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080 > /dev/null
           if python3 scripts/tie verify --url http://127.0.0.1:8080 --manifest "build/dist/$ROW/BUILD-server.json"; then
             echo "### $ROW ${{ matrix.arch }}: served manifest and exact-mode answer match" >> "$GITHUB_STEP_SUMMARY"
@@ -985,7 +995,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
 
       - name: Tools (cross binutils, nasm, FAT and GPT tools, numpy for the export)
         run: |
@@ -1127,7 +1137,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
 
       - name: Tools (nasm, FAT and GPT tools, numpy for the checks)
         run: |
@@ -1910,6 +1920,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
       - name: Log in
@@ -1958,10 +1970,10 @@ jobs:
   # attaches them. A dry run builds them without images: nothing was pushed.
   tie:
     name: the program tie
-    needs: [plan, draft, image, gpu]
+    needs: [plan, draft, image, gpu, gpu-container, parts]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.attest != '' &&
-      needs.image.result == 'success' &&
+      needs.image.result == 'success' && (needs.parts.result == 'success' || needs.parts.result == 'skipped') &&
       ((github.ref_type == 'tag' && needs.draft.result == 'success') || needs.plan.outputs.dry == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1971,6 +1983,9 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ATTEST_ROWS: ${{ needs.plan.outputs.attest }}
+      MATRIX: ${{ needs.plan.outputs.matrix }}
+      # its GPU container, if the release has one: publish decides whether the release waits
+      GPU_ROWS: ${{ needs.gpu-container.result == 'success' && needs.plan.outputs.gpu_rows || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1978,12 +1993,18 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
       - name: cosign (pinned by its sha256)
         if: github.ref_type == 'tag'
         run: sh scripts/ci/cosign.sh
-      - name: The tests of tie start, list and stop
-        run: cd server && go test -count=1 ./cmd/tie ./internal/start
+      - name: The tests of tie
+        run: cd server && go test -count=1 ./cmd/tie ./internal/start ./internal/imagebuild
+      - name: The parts image's list, if there is one (DIST_PARTS)
+        if: needs.parts.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: parts
+          path: parts
       # A GPU image that failed is left out: publish decides whether the release waits
       - name: What the GPU images have to prove
         if: github.ref_type == 'tag'
@@ -2008,6 +2029,10 @@ jobs:
               MACHINES="${MACHINES:-} $MODEL:gpu:aws:$FAMILY:$AMI:$ACCOUNT=$F"
             done
             export MACHINES
+            # what tie build puts a model beside: the parts image, else the layers of the server images
+            if [ -f parts/parts.json ]; then PARTS=parts/parts.json
+            else PARTS=$(python3 scripts/dist/parts.py --rows "$MATRIX" "$REGISTRY/$OWNER/$IMAGE_NAME" "$VERSION" "$GPU_ROWS"); fi
+            export PARTS
           else
             export NO_IMAGES=1
           fi
@@ -2023,6 +2048,64 @@ jobs:
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
           STEPS="sign upload" sh scripts/dist/tie-program.sh
+
+  # The engine, the server and the boot files of the release as an image of their own,
+  # parts-vVERSION, for `tie build`: only with the variable DIST_PARTS (above).
+  parts:
+    name: the parts for tie build
+    needs: [plan, image, gpu-container]
+    if: >-
+      !cancelled() && vars.DIST_PARTS == 'yes' && github.ref_type == 'tag' &&
+      needs.plan.result == 'success' && needs.image.result == 'success' && needs.plan.outputs.attest != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # keyless signing
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      MATRIX: ${{ needs.plan.outputs.matrix }}
+      # its GPU container, if the release has one: publish decides whether the release waits
+      GPU_ROWS: ${{ needs.gpu-container.result == 'success' && needs.plan.outputs.gpu_rows || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: Boot files, as raw-image.sh builds them
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends make nasm binutils binutils-aarch64-linux-gnu
+          make baremetal-a64 BM_ENGINE=asmllm
+          for e in asmllm asmllm-qwen35; do make baremetal-x86 "BMX_ENGINE=$e"; make baremetal-x86-cvm "BMX_ENGINE=$e"; done
+      - name: Put them together
+        run: |
+          X=build/x86/bm
+          # shellcheck disable=SC2046
+          python3 scripts/dist/parts.py --out parts.json --layout parts \
+            --boot arm64=build/a64/bm/asmllm-dual/BOOTAA64.EFI \
+            --boot "amd64:qwen3=$X/asmllm/BOOTX64.EFI" --boot "amd64:qwen35=$X/asmllm-qwen35/BOOTX64.EFI" \
+            --boot "amd64:qwen3:attest=$X/cvm-asmllm/BOOTX64.EFI" --boot "amd64:qwen35:attest=$X/cvm-asmllm-qwen35/BOOTX64.EFI" \
+            $(python3 scripts/dist/parts.py --rows "$MATRIX" "$REGISTRY/$OWNER/$IMAGE_NAME" "$VERSION" "$GPU_ROWS")
+      - name: Log in to the registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ vars.DIST_REGISTRY }}
+          username: ${{ vars.DIST_REGISTRY == 'ghcr.io' && github.actor || secrets.REGISTRY_USERNAME }}
+          password: ${{ vars.DIST_REGISTRY == 'ghcr.io' && secrets.GITHUB_TOKEN || secrets.REGISTRY_PASSWORD }}
+      - name: Push and sign
+        run: |
+          crane push --index parts "$REGISTRY/$OWNER/$IMAGE_NAME:parts-v$VERSION" --image-refs ref.txt
+          sh scripts/ci/retry.sh cosign sign --yes "$(cat ref.txt)"
+          { echo "### parts-v$VERSION"; echo "\`$(cat ref.txt)\`"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: parts
+          path: parts.json
+          if-no-files-found: error
 
   # Dry run only: the reference answers recorded by each build (amd64 in the
   # image jobs, each architecture natively in the smoke jobs) must be the same

@@ -40,6 +40,7 @@ Q35 = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
 # sass_qwen35_ext.inc; the GGUF-block IMMA GEMMs' HMMA.1684.TF32 and IMMA.16816)
 MACRO_FILES = [os.path.join(DENSE, "sass_sm86.inc"), os.path.join(DENSE, "q4k", "sass_q4k_ext.inc"),
                os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
+               os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "iq4.inc"),
                os.path.join(Q35, "sass_qwen35_ext.inc"), os.path.join(DENSE, "q4k", "kernels_kq_imma_sm86.inc")]
 INC_DIRS = [DENSE + "/", os.path.join(DENSE, "q4k") + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm86") + "/",
             os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]

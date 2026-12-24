@@ -24,6 +24,7 @@ pack_code_start:
 %include "exact_gemvg.inc"
 %include "exact_q35.inc"
 %include "exact_attn35b.inc"
+%include "exact_q4.inc"
 %endif
 %ifndef SASS_SM120                      ; heads of 64 (heads_rows.inc)
 %include "exact_heads.inc"

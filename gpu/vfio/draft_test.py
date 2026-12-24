@@ -5,14 +5,15 @@ The switch TIE_DRAFT, which turns drafting with Qwen4's own layer on (docs/QWEN4
 it isn't meant for, without a GPU: the container's engine linked against the tracing NVRM (scripts/gpu/trace/link.sh
 gpu86, gpu70, gpu120).  make test-gpu-draft-switch builds what it needs.
 
-  values    1 alone turns it on.  Empty, 0, words, blanks, 1 with more behind it, 5,000 characters: the engine starts as
+  values    for the engine by itself 1 alone turns it on.  Empty, 0, words, blanks, 1 with more behind it, 5,000 characters: the engine starts as
             without the setting, launch for launch
   files     a file whose layer is missing, whose header names none, more than one, or a block that isn't there, one
             with a matrix of the layer missing or cut in shape, a model of another family: with TIE_DRAFT=1 the engine
             starts all the same and says that it doesn't draft; a file that is refused is refused with the same words
   cards     a V100 and a Blackwell card, whose kernels have no drafting: TIE_DRAFT=1 changes neither a start nor a
             refusal there
-  server    the Go server in front (--server): ready with each value
+  server    the Go server in front (--server): 1, true, yes and on draft, 0, false, no, off and empty don't, and with
+            anything else it doesn't start and says which setting
 """
 import argparse
 import hashlib
@@ -127,7 +128,8 @@ def main():
                     check("%s on %s: %s, as without TIE_DRAFT=1" % (what, card, "starts" if off[0] == 0 else "refused"),
                           on[0] == off[0] >= 0 and on[2] == off[2] and ON not in on[1] and ("READY" in on[1]) == (on[0] == 0), info(on))
         # ---- behind the server
-        for v in ("1", "", "yes", "1x") if a.server else ():
+        for v in ("1", "yes", " On ", "", "0", "no", "1x", "y", "-1") if a.server else ():
+            yes, no = v.strip().lower() in ("1", "yes", "on"), v in ("", "0", "no")
             log = os.path.join(td, "log")
             env = dict(base, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=q4, PLE_PATH=q4 + ".ple", ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast", CTX_LEN="64",
                        SLOTS="1", WORKERS="1", TIE_DRAFT=v)
@@ -139,9 +141,14 @@ def main():
                         break
                     time.sleep(0.1)
                 p.terminate()
-                p.wait(30)
-            check("the server with TIE_DRAFT=%r: ready, %s" % (v, "drafting" if v == "1" else "no word of drafts"),
-                  "engine ready" in t and (ON in t) == (v == "1") and "restarting" not in t, t.rstrip("\n").split("\n")[-1][:200])
+                rc = p.wait(30)
+            last = t.rstrip("\n").split("\n")[-1][:200]
+            if yes or no:
+                check("the server with TIE_DRAFT=%r: ready, %s" % (v, "drafting" if yes else "no word of drafts"),
+                      "engine ready" in t and (ON in t) == yes and "restarting" not in t, last)
+            else:
+                check("the server with TIE_DRAFT=%r: doesn't start, and says which setting" % v,
+                      rc > 0 and "engine ready" not in t and "TIE_DRAFT=" in last and "neither yes nor no" in last, "%d: %s" % (rc, last))
     print("draft_test: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 

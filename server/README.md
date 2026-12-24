@@ -840,6 +840,7 @@ Every flag has an environment variable; the flag wins.
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
 | `-draft-p-min` | `DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `DRAFT_K`) |
 | `-draft-adapt` | `DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `DRAFT_K` every pass |
+| | `TIE_DRAFT` | off | Qwen4 in the NVIDIA GPU container: tokens drafted with the model's own layer, the same answers sooner ([docs](../docs/QWEN4.md#drafting)); `1` to turn on |
 | `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long one write of an answer may wait for the client to read |

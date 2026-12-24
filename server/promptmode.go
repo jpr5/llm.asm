@@ -165,10 +165,13 @@ func envTrue(name string) bool {
 // clearSwitches: a switch that is set to something that means neither yes nor no
 // stops the start.  TIE_EXACT=y would otherwise be fast mode, and nobody told.
 func clearSwitches() error {
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		if v := os.Getenv(name); strings.TrimSpace(v) != "" && !envTrue(name) && !envFalse(name) {
 			return fmt.Errorf("%s=%.40q is neither yes nor no: 1 (or true, yes, on), or 0 (or false, no, off)", name, v)
 		}
+	}
+	if envTrue("TIE_DRAFT") { // the GPU engine's (Qwen4's own drafts), which reads 1 alone
+		return os.Setenv("TIE_DRAFT", "1")
 	}
 	return nil
 }

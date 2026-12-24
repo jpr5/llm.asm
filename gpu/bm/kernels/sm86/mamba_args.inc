@@ -44,6 +44,23 @@ P_NH p_nh_x_mm, p_x_mm
 P_NH p_nh_few, p_go_few
 P_NH p_nh_norm_q, p_go_norm_q
 
+; a row of 97 to 102 32-blocks: k_x_norm_qf17
+p_nh_norm_qf:
+    mov eax,[rdi+OPA_K]
+    sub eax,3104
+    cmp eax,160
+    ja .no
+    jmp p_nh_norm_q
+.no:
+    xor eax,eax
+    ret
+
+a_nh_norm_qf:
+    call a_go_norm_qf
+    mov dword [rdi+0x1ac],17
+    mov dword [rcx+18*4],(17 << (5+16)) | X_QMD_VERSION     ; block = 32 W
+    ret
+
 p_ssm_conv:
     cmp dword [rdi+OPA_K],4             ; four taps, a bias
     jne .no
@@ -129,6 +146,7 @@ p_ssm_scan:
     pop rdx
     ret
 
+XSP_MIN             equ 4               ; rows from which the staged scan is taken
 a_ssm_scan:
     push rbx
     push r12
@@ -155,6 +173,46 @@ a_ssm_scan:
     mov r12d,[rbx+SSA_P]
     add r12d,31
     shr r12d,5                          ; W: warps a head
+%ifndef SASS_SM120
+    ; a prompt's chunk, on heads of 64 to 128 channels: in stages (exact_scanp.inc)
+    test dword [rel ops_mode],PM_NEW | PM_FTEST
+    jz .old
+    cmp dword [rbx+OPA_ROWS],XSP_MIN
+    jb .old
+    mov eax,[rbx+SSA_P]
+    cmp eax,64
+    jb .old
+    cmp eax,128
+    ja .old
+    mov ecx,[rbx+SSA_N]
+    test ecx,31
+    jnz .old
+    cmp eax,64
+    ja .wide
+    QNEW k_x_ssm_scanp, 232, 0xC400, 256, 26, 0
+    mov r9d,0
+    jmp .staged
+.wide:
+    QNEW k_x_ssm_scanp, 232, 0x14400, 256, 26, 0
+    mov r9d,1
+.staged:
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov [rdi+0x1a8],r9d                 ; W2 - 1
+    mov eax,[rbx+SSA_N]
+    shr eax,5                           ; S
+    mov r8d,eax
+    shl r8d,12
+    add r8d,1024
+    mov [rdi+0x1ac],r8d
+    inc r9d
+    imul eax,r9d
+    shl eax,5+16
+    jmp .block
+.old:
+%endif
     QNEW k_x_ssm_scan, 240, 0x400, 128, 0, 0
     test rax,rax
     jz .r
@@ -162,8 +220,9 @@ a_ssm_scan:
     lea rdi,[rax+256]
     mov eax,r12d
     shl eax,5+16
+.block:
     or eax,X_QMD_VERSION
-    mov [rcx+18*4],eax                  ; block = 32 W
+    mov [rcx+18*4],eax                  ; block = 32 W (32 W2 S)
     mov rax,[rbx+OPA_IN_VA]
     mov [rdi+0x160],rax
     mov rax,[rbx+OPA_A3_VA]
@@ -243,7 +302,13 @@ a_ssm_norm:
     shr eax,8
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
+    test dword [rel ops_mode],PM_NEW | PM_FTEST
+    jz .ran
+    QNEW k_x_norm_grp8, 72, 0x400, 32, 0, 0
+    jmp .new
+.ran:
     QNEW k_x_norm_grp, 64, 0x400, 32, 0, 0
+.new:
     test rax,rax
     jz .r
     mov rcx,rax

@@ -14,7 +14,7 @@ import xemu
 from test_x35 import c, noise
 
 K = None
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba exact_scanp"
 F, P = np.float32, xtest.ptr
 
 
@@ -85,9 +85,9 @@ def t_dt(rng):
     return ok
 
 
-def t_scan(rng):
+def t_scan(rng, name="k_x_ssm_scan", shapes=((6, 32, 16, 2, 3), (8, 32, 16, 1, 1), (4, 64, 128, 1, 2), (8, 80, 128, 8, 2), (2, 48, 32, 2, 4), (2, 32, 64, 1, 2))):
     k, L, ok = kern(), ref(), True
-    for H, Pc, N, G, B in ((6, 32, 16, 2, 3), (8, 32, 16, 1, 1), (4, 64, 128, 1, 2), (8, 80, 128, 8, 2), (2, 48, 32, 2, 4), (2, 32, 64, 1, 2)):
+    for H, Pc, N, G, B in shapes:
         inner, W = H * Pc, (Pc + 31) // 32
         ldx = inner + 2 * G * N + 32
         x, st = noise(rng, (B, ldx), -4, 2), rng.random((B, 2, H)).astype(F)
@@ -101,7 +101,12 @@ def t_scan(rng):
         p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(st)).q(0x170, mem.put(D)).q(0x178, SD).q(0x180, O)
              .d(0x188, ldx).d(0x18c, H).d(0x190, Pc).d(0x194, N).d(0x198, G).d(0x19c, B)
              .d(0x1a0, -(-65536 // (H // G))).d(0x1a4, W))
-        k.launch("k_x_ssm_scan", (H, 1, 1), 32 * W, p.bytes(), mem)
+        w2, stages = (Pc + 63) // 64, N // 32
+        if name == "k_x_ssm_scan":
+            k.launch(name, (H, 1, 1), 32 * W, p.bytes(), mem)
+        else:
+            p.d(0x1a8, w2 - 1).d(0x1ac, 1024 + 4096 * stages)
+            k.launch(name, (H, 1, 1), 32 * w2 * stages, p.bytes(), mem, shmem=1024 + stages * (4096 + 8192 * w2), regs=232)
         out, s = np.zeros((B, H, Pc), F), c(S)
         for h in range(H):
             sh, g = c(s[h]), h // (H // G)
@@ -114,13 +119,18 @@ def t_scan(rng):
             s[h] = sh
         got = mem.get(SD, F, H * W * N * 32).reshape(H, W, N, 32)
         gs = np.stack([got[:, p_ // 32, :, p_ % 32] for p_ in range(Pc)], axis=2)
-        tag = "H=%d P=%d N=%d G=%d B=%d" % (H, Pc, N, G, B)
+        tag = "%sH=%d P=%d N=%d G=%d B=%d" % ("" if name == "k_x_ssm_scan" else "in stages ", H, Pc, N, G, B)
         ok &= xtest.report("scan y " + tag, mem.get(O, F, B * inner), out.reshape(-1))
         ok &= xtest.report("scan S " + tag, gs.reshape(-1), s.reshape(-1))
     return ok
 
 
-def t_norm(rng):
+def t_scanp(rng):
+    return t_scan(rng, "k_x_ssm_scanp", ((2, 64, 128, 1, 40), (4, 64, 128, 2, 9), (2, 80, 128, 1, 17), (2, 64, 32, 1, 8), (2, 128, 64, 2, 15),
+                                         (2, 96, 128, 1, 1), (2, 65, 64, 1, 33)))
+
+
+def t_norm(rng, name="k_x_norm_grp"):
     k, L, ok, eps = kern(), ref(), True, 1e-5
     for M, G, B, ld in ((192, 2, 3, 448), (256, 1, 2, 640), (7680, 8, 1, 7744)):
         n = M // G
@@ -132,7 +142,7 @@ def t_norm(rng):
         k.launch("k_x_ssm_mul", ((M + 255) // 256, B, 1), 256, p.bytes(), mem)
         p = (xemu.Params().q(0x160, O).q(0x168, O).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
              .d(0x188, 0).d(0x18c, G))
-        k.launch("k_x_norm_grp", (B * G, 1, 1), 32, p.bytes(), mem)
+        k.launch(name, (B * G, 1, 1), 32, p.bytes(), mem)
         want = []
         for b in range(B):
             v = c(z[b, :M])
@@ -141,9 +151,13 @@ def t_norm(rng):
                 o = np.zeros(n, F)
                 L.ref_rmsnorm(P(o), P(c(v[g * n:g * n + n])), P(c(w[g * n:g * n + n])), n, F(eps))
                 want.append(o)
-        ok &= xtest.report("gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
+        ok &= xtest.report(name[7:] + " gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
         ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
     return ok
+
+
+def t_norm8(rng):
+    return t_norm(rng, "k_x_norm_grp8")
 
 
 def t_relu2(rng):
@@ -157,7 +171,7 @@ def t_relu2(rng):
     return xtest.report("relu2", mem.get(O, F, B * KK), (m * m).reshape(-1))
 
 
-GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "norm": t_norm, "relu2": t_relu2}
+GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "scanp": t_scanp, "norm": t_norm, "norm8": t_norm8, "relu2": t_relu2}
 F64 = ("dt",)                                          # binary64 kernels (xemu alone runs them)
 
 

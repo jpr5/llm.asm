@@ -37,6 +37,9 @@ pack_code_start:
 %endif
 %include "heads_fast.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
+%ifndef SASS_SM120
+%include "exact_scanp.inc"             ; ... its scan of a chunk, in stages
+%endif
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"
 %include "gemma_attnb.inc"

@@ -427,6 +427,55 @@ k_x_norm_grp:
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 
+; k_x_norm_grp8 (regs 72): the same bytes, with up to sixteen blocks of 32 on their way at once
+; instead of one
+align 256
+k_x_norm_grp8:
+    X_ENTRY
+    XNORM_INV 0, 1
+    S_MOV_C0            R23, 0x18c, CTRL_ALU(6)
+    S_IADD3_I           R23, R23, -1, RZ, CTRL_ALU(6)
+    S_LOP3_R            R23, R27, R23, LOP3_AND, CTRL_ALU(6)   ; g
+    S_IMAD_R            R23, R23, R24, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R23, 4, R6, CTRL_ALU(6)
+    S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(6)
+    %assign _z 16
+    %rep 5
+.y %+ _z:
+    S_ISETP_U32_I       CMP_GE, P1, R30, _z, CTRL_YLD(13)
+    S_BRA               .n %+ _z, PRED_NP1, CTRL_ALU(5)
+    %assign _j 0
+    %rep _z
+    S_LDG_E             (32 + _j), R4, (128 * _j), CTRL_WR(0, 1)
+    S_LDG_E             (48 + _j), R6, (128 * _j), CTRL_WR(0, 2)
+    %assign _j (_j + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R4, R31, (128 * _z), R4, CTRL_WAIT(1, 4)
+    S_IMAD_WIDE_U32_I   R6, R31, (128 * _z), R6, CTRL_ALU(1)
+    %assign _j 0
+    %rep _z
+    S_FMUL_R            (32 + _j), (32 + _j), R22, CTRL_ALU((1 + 5 * (_j == _z - 1)))
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _z
+    S_FMUL_R            (32 + _j), (32 + _j), (48 + _j), CTRL_ALU((1 + 5 * (_j == _z - 1)))
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _z
+    S_STG_E             R2, (128 * _j), (32 + _j), CTRL_RD(2, 2)
+    %assign _j (_j + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R2, R31, (128 * _z), R2, CTRL_WAIT(4, 1)
+    S_IADD3_I           R30, R30, -_z, RZ, CTRL_ALU(6)
+    S_BRA               .y %+ _z, PRED_PT, CTRL_ALU(5)
+.n %+ _z:
+    %assign _z (_z / 2)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
 ; ----------------------------------------------------------------------------
 ; k_x_relu2: out = fl(m m), m = x > 0 ? x : +0 (Nemotron's FFN).
 ;   grid = (ceil(K / 256), B), block 256, regs 24

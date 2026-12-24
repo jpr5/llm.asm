@@ -122,8 +122,9 @@ k_x_quant:
 ; ----------------------------------------------------------------------------
 ; XNORM_INV warps: k_x_norm's prologue and sum of squares: R22 = inv, pointers
 ; R2 y, R4 x, R6 g (+ lane), R24 n, R27 row, R31 = 1; warps 1: R0 the lane,
-; R58 the warp (every warp of the CTA runs the same steps, so the same inv)
-%macro XNORM_INV 1
+; R58 the warp (every warp of the CTA runs the same steps, so the same inv); a second
+; argument 1: shorter rounds of loads for the row's last blocks
+%macro XNORM_INV 1-2 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R2, 0x160, CTRL_ALU(1)
@@ -151,6 +152,31 @@ k_x_quant:
     S_MOV_R             R9, R5, CTRL_ALU(1)
     S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(1)               ; n / 32 iterations
     S_MOV_I             R31, 1, CTRL_ALU(6)
+%if %2
+    ; the same with sixteen, eight, four, two and one
+    %assign _z 16
+    %rep 5
+%%sz %+ _z:
+    S_ISETP_U32_I       CMP_GE, P1, R30, _z, CTRL_YLD(13)
+    S_BRA               %%sx %+ _z, PRED_NP1, CTRL_ALU(5)
+    %assign _j 0
+    %rep _z
+    S_LDG_E             (32 + _j), R8, (128 * _j), CTRL_WR(0, 1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R31, (128 * _z), R8, CTRL_WAIT(1, 6)
+    %assign _j 0
+    %rep _z
+    S_FFMA_R            R20, (32 + _j), (32 + _j), R20, CTRL_ALU(4)
+    %assign _j (_j + 1)
+    %endrep
+    S_IADD3_I           R30, R30, -_z, RZ, CTRL_ALU(6)
+    S_BRA               %%sz %+ _z, PRED_PT, CTRL_ALU(5)
+%%sx %+ _z:
+    %assign _z (_z / 2)
+    %endrep
+%else
     ; sum of squares: sixteen loads in flight, then four, then one
 %%ss16:
     S_ISETP_U32_I       CMP_GE, P1, R30, 16, CTRL_YLD(13)
@@ -191,6 +217,7 @@ k_x_quant:
     S_FFMA_R            R20, R10, R10, R20, CTRL_ALU(6)
     S_IADD3_I           R30, R30, -1, RZ, CTRL_ALU(6)
     S_BRA               %%ss_one, PRED_PT, CTRL_ALU(5)
+%endif
 %%ss_done:
     %assign _d 8
     %rep 2

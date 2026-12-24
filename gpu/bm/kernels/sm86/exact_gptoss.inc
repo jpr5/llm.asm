@@ -226,7 +226,7 @@ k_x_go_act:
 ;   (W = 16), and [0x1b0] f32 fl(1 / n)
 ; The divisions and the square root are Newton steps on a bit seed and one
 ; fused correction: the correctly rounded values, checked for every mantissa
-; (fl(ss / n) for every n = 32 k <= 3072), where nothing leaves the normal
+; (fl(ss / n) for every n = 32 k <= 3264), where nothing leaves the normal
 ; range: ss in [2^-60, 2^100), each block's maximum in [2^-64, 2^120). 1 / s
 ; has one mantissa it misses, all ones. A row or a warp outside takes
 ; k_x_norm_q's own steps, from the start.
@@ -251,8 +251,10 @@ k_x_go_act:
     S_NOP               CTRL_WAIT(1, 1)
 %endmacro
 
+; XNORM_QF name, warps: XNF_P blocks a warp
+%macro XNORM_QF 2
 align 256
-k_x_norm_qf:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R15, SR_CTAID_X, CTRL_WR(1, 1)
@@ -280,7 +282,7 @@ k_x_norm_qf:
     S_SHF_R_U32_I       R16, R14, 5, CTRL_ALU(6)               ; blocks
     S_IMAD_I            R25, R1, 32, R0, CTRL_ALU(1)           ; the first value's column
     S_ISUB_R            R20, R16, R1, CTRL_ALU(6)
-    XNF_EACH            S_ISETP_S32_I CMP_GT, (P1 + _blk), R20, (16 * _blk), CTRL_ALU(1)  ; P1 + k: the row has block w + 16 k
+    XNF_EACH            S_ISETP_S32_I CMP_GT, (P1 + _blk), R20, (%2 * _blk), CTRL_ALU(1)  ; P1 + k: the row has that block
     S_IMAD_R            R26, R15, R22, R25, CTRL_ALU(1)        ; row ldx + column
     S_IMAD_R            R27, R15, R23, R25, CTRL_ALU(1)
     S_IMAD_R            R28, R15, R14, R25, CTRL_ALU(1)        ; row n + column
@@ -289,17 +291,17 @@ k_x_norm_qf:
     S_IMAD_WIDE_U32_I   R2, R27, 4, R2, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R6, R25, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R28, 1, R8, CTRL_ALU(2)
-    S_IMAD_WIDE_U32_I   R10, R29, 4, R10, CTRL_ALU(2)          ; xs, xsum [w][row]; 16 ldb a block
+    S_IMAD_WIDE_U32_I   R10, R29, 4, R10, CTRL_ALU(2)          ; xs, xsum [w][row]; 
     S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_YLD(13)
     %assign _k 0
     %rep XNF_P
-    S_LDG_E             XNF(0, _k), R4, (2048 * _k), CTRL_WR(0, 1), (P1 + _k)
-    S_LDG_E             XNF(1, _k), R6, (2048 * _k), CTRL_WR(1, (1 + _k / 5)), (P1 + _k)
+    S_LDG_E             XNF(0, _k), R4, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    S_LDG_E             XNF(1, _k), R6, (128 * %2 * _k), CTRL_WR(1, (1 + _k / 5)), (P1 + _k)
     %assign _k (_k + 1)
     %endrep
-    S_IMAD_I            R25, R25, 4, RZ, CTRL_ALU(6)           ; shared memory [96 blocks][32]
+    S_IMAD_I            R25, R25, 4, RZ, CTRL_ALU(6)           ; shared memory [blocks][32]
     S_NOP               CTRL_WAIT(1, 2)
-    XNF_EACH            S_STS R25, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5))
+    XNF_EACH            S_STS R25, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5))
     S_NOP               CTRL_WAIT(4, 2)
     S_BAR_SYNC          CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
@@ -315,7 +317,7 @@ k_x_norm_qf:
     %assign _j (_j + 1)
     %endrep
     %assign _k 0
-    %rep XNF_P
+    %rep (XNF_P * %2 + 15) / 16
     S_ISETP_S32_I       CMP_LE, P0, R16, (16 * _k + 16), CTRL_ALU(1)   ; the last sixteen
     %assign _j 0
     %rep 16
@@ -324,11 +326,19 @@ k_x_norm_qf:
     %elif _j == 8
     S_NOP               CTRL_WAIT(16, 1)
     %endif
+    %if 16 * _k + _j < XNF_P * %2
     S_FFMA_R            R20, (42 + _j), (42 + _j), R20, CTRL_ALU(2)
+    %else
+    S_NOP               CTRL_ALU(2)
+    %endif
+    %if 16 * _k + _j + 8 < 104           ; (shared memory's end)
     S_LDS               (42 + ((_j + 8) & 15)), R25, (128 * (16 * _k + _j + 8)), CTRL_WR((4 - _j / 8), 2)
+    %else
+    S_NOP               CTRL_ALU(2)
+    %endif
     %assign _j (_j + 1)
     %endrep
-    %if _k < XNF_P - 1
+    %if _k < (XNF_P * %2 + 15) / 16 - 1
     S_BRA               .sum, PRED_P0, CTRL_ALU(5)
     %endif
     %assign _k (_k + 1)
@@ -439,8 +449,8 @@ k_x_norm_qf:
     XNF_EACH            S_FMUL_R XNF(6, _blk), XNF(0, _blk), XNF(4, _blk), CTRL_ALU(1)
     XNF_EACH            S_FADD_I XNF(6, _blk), XNF(6, _blk), XF_MAGIC, CTRL_ALU(1)
     XNF_EACH            S_MOV_R XNF(1, _blk), XNF(6, _blk), CTRL_ALU(1)
-    XNF_EACH            S_STG_E R2, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
-    XNF_EACH            S_STG_E_U8 R8, (512 * _blk), XNF(6, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    XNF_EACH            S_STG_E R2, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    XNF_EACH            S_STG_E_U8 R8, (32 * %2 * _blk), XNF(6, _blk), CTRL_RD(2, 1), (P1 + _blk)
     ; xsum = fl(float(sum of the codes) xs)
     %assign _d 16
     %rep 5
@@ -454,7 +464,7 @@ k_x_norm_qf:
     S_NOP               CTRL_ALU(1)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     XNF_EACH            S_FMUL_R XNF(1, _blk), XNF(1, _blk), XNF(5, _blk), CTRL_ALU(1)
-    S_IMAD_I            R17, R17, 64, RZ, CTRL_ALU(1)          ; 16 ldb 4
+    S_IMAD_I            R17, R17, (4 * %2), RZ, CTRL_ALU(1)    ; a round of blocks
     S_MOV_I             R21, 1, CTRL_ALU(5)
     %assign _k 0
     %rep XNF_P
@@ -471,6 +481,9 @@ k_x_norm_qf:
     S_NOP               CTRL_WAIT(63, 6)
     XNORM_Q
     S_END_KERNEL
+%endmacro
+XNORM_QF k_x_norm_qf, 16
+XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots: the router's logits l_be = fl(dot_f32(x_b, W_e) + bias_e):

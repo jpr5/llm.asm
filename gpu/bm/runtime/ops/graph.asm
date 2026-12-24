@@ -838,16 +838,41 @@ ops_fast_row:
     ret
 
 ; feat_ok(rdi = OPA or 0, rbx = row) -> ZF: the row can do what the call asks
-; for beyond its op (PM_WINDOW)
+; for beyond its op (PM_WINDOW ..)
 feat_ok:
     xor ecx,ecx
     test rdi,rdi
     jz .t
-    cmp dword [rdi+OPA_OP],OP_ATTENTION
+    mov eax,[rdi+OPA_OP]
+    cmp eax,OP_ATTENTION
+    je .att
+    cmp eax,OP_MOE_ROUTE
+    je .moe
+    cmp eax,OP_MOE_GLU
     jne .t
+.moe:
+    mov edx,[rdi+MOA_FLAGS]             ; (bit 0 alone: every row's)
+    shr edx,1
+    or edx,[rdi+MOA_ACT]
+    or edx,[rdi+MOA_SUM]
+    jnz .moex
+    cmp qword [rdi+MOA_BIAS],0          ; (MOA_BG)
+    jne .moex
+    cmp eax,OP_MOE_GLU
+    jne .t
+    cmp qword [rdi+OPA_W1],0            ; no gate
+    jne .t
+.moex:
+    or ecx,PM_MOEX
+    jmp .t
+.att:
     cmp dword [rdi+ATA_WINDOW],0
-    je .t
+    je .sink
     or ecx,PM_WINDOW
+.sink:
+    cmp qword [rdi+ATA_SINK],0
+    je .t
+    or ecx,PM_SINK
 .t: mov eax,[rbx+PE_MODE]
     not eax
     test eax,ecx
@@ -1291,6 +1316,7 @@ out_slots:
     db (1 << 2) | (1 << 4) | (1 << 5)   ; PLE_MIX: the streams; A4, A5 its scratch
     db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
     db 1 << 2           ; GEGLU
+    db 1 << 2           ; ADD_BIAS
 
 section .data
 align 4

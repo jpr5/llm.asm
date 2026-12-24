@@ -1,0 +1,142 @@
+; ============================================================================
+; kernels/sm86/gptoss_args.inc - argument writers and predicates of
+; gptoss_rows.inc, and the device's MXFP4 rows (exact_gptoss.inc)
+; ============================================================================
+
+; cv_mxfp4(rdi = dst row, rsi = src row, rdx = cols, a multiple of 64): the
+; file's blocks of 32 weights {scale byte, 16 bytes: weight j low, 16 + j
+; high} into 32 bytes per 64 weights {weight j low, 32 + j high}, then the
+; scale bytes; a nibble's magnitude bits renamed as the kernels read them
+cv_mxfp4:
+    movdqu xmm5,[rel go_nib]
+    movdqa xmm6,[rel go_low]
+    mov r8,rdx
+    shr r8,1
+    add r8,rdi                          ; the scale bytes
+    mov rcx,rdx
+    shr rcx,6
+.g: mov al,[rsi]
+    mov [r8],al
+    mov al,[rsi+17]
+    mov [r8+1],al
+    movdqu xmm0,[rsi+1]                 ; weights 0 .. 31
+    movdqu xmm1,[rsi+18]                ; 32 .. 63
+    movdqa xmm2,xmm0
+    psrlw xmm2,4
+    movdqa xmm3,xmm1
+    psrlw xmm3,4
+    pand xmm0,xmm6
+    pand xmm1,xmm6
+    pand xmm2,xmm6
+    pand xmm3,xmm6
+    movdqa xmm4,xmm5
+    pshufb xmm4,xmm0                    ; 0 .. 15
+    movdqa xmm0,xmm5
+    pshufb xmm0,xmm1                    ; 32 .. 47
+    psllw xmm0,4
+    por xmm4,xmm0
+    movdqu [rdi],xmm4
+    movdqa xmm4,xmm5
+    pshufb xmm4,xmm2                    ; 16 .. 31
+    movdqa xmm0,xmm5
+    pshufb xmm0,xmm3                    ; 48 .. 63
+    psllw xmm0,4
+    por xmm4,xmm0
+    movdqu [rdi+16],xmm4
+    add rsi,34
+    add rdi,32
+    add r8,2
+    dec rcx
+    jnz .g
+    ret
+section .rodata
+align 16
+go_nib:         db 0, 1, 2, 3, 4, 6, 5, 7, 8, 9, 10, 11, 12, 14, 13, 15
+go_low:         times 16 db 15
+section .text
+
+; the fast attention kernels with a window and sinks (heads_fast.inc): the plain ones'
+; banks, the window (0x7fffffff: none) and the sinks
+go_window:                              ; (rsi = the attention's OPA) -> eax
+    mov eax,[rsi+ATA_WINDOW]
+    test eax,eax
+    jnz .r
+    mov eax,0x7fffffff
+.r: ret
+a_h_attn_w:
+    call a_h_attn
+    call go_window
+    mov [rdi+0x1a0],eax
+    mov rax,[rsi+ATA_SINK]
+    mov [rdi+0x1a8],rax
+    ret
+a_attn_fused_bw:                        ; r8 = the attention's
+    push r8
+    call a_attn_fused_bias
+    pop r8
+    push rsi
+    mov rsi,r8
+    call go_window
+    mov [rdi+0x1f0],eax
+    mov rax,[rsi+ATA_SINK]
+    mov [rdi+0x1f8],rax
+    pop rsi
+    ret
+
+; a norm that quantizes too, of 128 k + 64 values alone: other models' norms keep theirs
+p_go_norm_q:
+    call p_h_k64
+    test eax,eax
+    jnz p_x_norm_q
+    ret
+
+; a few tokens' Q8_0 matrix of 128 k + 64 values
+p_go_few:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],32
+    jbe p_h_mm64
+    ret
+
+a_add_bias:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x170],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x178],eax
+    add eax,255
+    shr eax,8
+    mov r8d,[rsi+OPA_ADD]
+    and r8d,1
+    mov [rdi+0x17c],r8d
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
+; ---- moe_route with a bias: k_x_go_rdots, then k_x_route (a_xmr's launches)
+p_go_route:
+    xor eax,eax
+    mov ecx,[rdi+OPA_M]
+    cmp ecx,256
+    ja .r
+    test ecx,7
+    jnz .r
+    mov edx,[rdi+MOA_USED]
+    test edx,edx
+    jz .r
+    cmp edx,MOE_MAX_K
+    ja .r
+    cmp edx,ecx
+    ja .r
+    cmp qword [rel xm_q8],0
+    je .r
+    test dword [rdi+OPA_K],31
+    setz al
+.r: ret
+
+a_go_route:
+    mov rax,[rsi+MOA_BIAS]
+    mov [rdi+0x188],rax
+    jmp a_xmr

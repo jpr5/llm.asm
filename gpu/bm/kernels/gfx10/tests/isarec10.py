@@ -69,6 +69,8 @@ def install():
     import kcase
 
     class Emu10(emu.Emu):
+        trans_use = False
+
         def i_s_waitcnt_vscnt(self, wv, r):
             pass
 

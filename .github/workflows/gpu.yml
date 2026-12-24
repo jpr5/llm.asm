@@ -326,9 +326,12 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm llvm-20
       - run: make test-gfx11-isa
         timeout-minutes: 5
+      # the waits RDNA3 and RDNA2 leave to software, LLVM 20's pass the judge
+      - run: make test-gfx-hazards
+        timeout-minutes: 10
       # each kernel's cases in both wave orders and with v_rcp / v_sqrt
       # perturbed (about two minutes)
       - run: make test-gfx11-kernels

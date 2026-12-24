@@ -78,6 +78,8 @@ def install():
     import kcase
 
     class Emu12(emu.Emu):
+        trans_use = False
+
         def i_s_wait_loadcnt(self, wv, r):
             self.flush(wv, vm=r.items[0].value, lgkm=63)
 

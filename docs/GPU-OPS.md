@@ -890,10 +890,13 @@ How the kernels keep the contract (docs/EXACT.md), wave32:
     make test-gfx11-kernels    # each kernel on the emulator against tests/exact/ref
     make test-gfx11-programs   # tieops + blob build, cases through the runner and PM4, replayed
     make test-gfx11-prompts    # exact prompts (1, 3, 5 in chunks of 4, 9 tokens) through tieops on cosim.py against the CPU engine
+    make test-gfx-hazards      # every gfx11 and gfx10 kernel through LLVM's hazard recognizer (LLVM 20 or newer)
 
 `tests/emu.py` is a wave32 emulator of the forms the kernels use, with
 audits (a VMEM / LGKM result read before its `s_waitcnt`, LDS read before
-the barrier, out-of-bounds addresses). `tests/test_kernels.py` runs each
+the barrier, out-of-bounds addresses, and on gfx11 a transcendental's result
+read by a VALU too soon after it without `s_waitcnt_depctr`: LLVM's
+VALUTransUseHazard). `tests/test_kernels.py` runs each
 kernel's cases (tails, ADD forms, several tokens) in both wave orders and
 again with `v_rcp_f32` / `v_sqrt_f32` perturbed by an ulp (the division and
 square root must not depend on them), and compares byte for byte with the
@@ -1948,6 +1951,11 @@ Checks (`make test-gfx10-isa test-gfx10-kernels test-gfx10-prompts`, and the
 | every form (self-test) and every kernel of the image against llvm-mc | the self-test and 16 kernel sources, LLVM 23 (Homebrew) and LLVM 18 (Ubuntu 24.04) | the self-test and 16 kernel sources, LLVM 23 and LLVM 18 |
 | gfx11's kernel cases on the image, both wave orders, perturbed rcp / sqrt | 84 cases, 168 runs, all the reference's bytes | 84 cases, 168 runs, the same |
 | exact prompts through tieops on the emulated GPU against the x86 CPU engine (`synth-g4-mix`, the LM head's first 2,048 logits) | 1, 3, 5 in chunks of 4, 9 tokens: `d4f8ab84`, `ec111ae0`, `f3fdbef0`, `0034c918`, the CPU's bytes (the 9-token prompt through the dot4 GEMMs) | the same four prompts, the same four md5s: the CPU's bytes |
+
+LLVM 20's hazard recognizer (`tests/hazards.py`) adds nothing to gfx10's
+kernels. It adds waits to every gfx12 kernel: `s_wait_alu` where an SGPR that a
+VALU has read is written by a SALU and read again. The gfx12 pack lacks them,
+so don't run it on a card yet.
 
 What only a GPU can settle is gfx11's list ("On the GPU" above) for these
 ISAs, the gfx10 hazard rules as written here, and speed: the GEMMs are a

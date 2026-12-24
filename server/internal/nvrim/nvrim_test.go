@@ -246,6 +246,32 @@ func TestRefused(t *testing.T) {
 			evil := driver(resource(1, "True", hash(98)))
 			w.c.RIMs[driverID] = []byte(strings.Replace(evil, "</SoftwareIdentity>", string(b)+string(sig)+"</SoftwareIdentity>", 1))
 		}, []string{"for driver 595.1.2"}},
+		{"the signed document kept inside its signature", func(w *world) {
+			b := w.c.RIMs[driverID]
+			i := bytes.Index(b, []byte("<ds:Signature "))
+			sig := string(b[i:bytes.Index(b, []byte("</SoftwareIdentity>"))])
+			sig = strings.Replace(sig, "</ds:Signature>", "<ds:Object>"+string(b)+"</ds:Object></ds:Signature>", 1)
+			w.c.RIMs[driverID] = []byte(strings.Replace(driver(resource(1, "True", hash(98))), "</SoftwareIdentity>", sig+"</SoftwareIdentity>", 1))
+		}, []string{"the file was changed"}},
+		{"a second payload beside the signed one", func(w *world) {
+			w.c.RIMs[driverID] = bytes.Replace(w.c.RIMs[driverID], []byte("<ns0:Payload>"),
+				[]byte("<ns0:Payload>"+resource(1, "True", hash(98))+"</ns0:Payload><ns0:Payload>"), 1)
+		}, []string{"the file was changed"}},
+		{"two payloads, signed", func(w *world) {
+			w.c.RIMs[driverID] = w.file(strings.Replace(driver(one), "<ns0:Payload>", "<ns0:Payload>"+one+"</ns0:Payload><ns0:Payload>", 1))
+		}, []string{"two Payload"}},
+		{"a second reference, signed", func(w *world) {
+			w.c.RIMs[driverID] = sign(driver(one), w.l4, []*signer{w.l3, w.root}, func(s *etree.Element) {
+				i := s.FindElement("SignedInfo")
+				i.AddChild(i.FindElement("Reference").Copy())
+			})
+		}, []string{"two Reference"}},
+		{"a second SignedInfo", func(w *world) {
+			b := w.c.RIMs[driverID]
+			i := bytes.Index(b, []byte("<ds:SignedInfo>"))
+			info := b[i : bytes.Index(b, []byte("</ds:SignedInfo>"))+len("</ds:SignedInfo>")]
+			w.c.RIMs[driverID] = bytes.Replace(b, info, append(bytes.Clone(info), info...), 1)
+		}, []string{"two SignedInfo"}},
 		{"a signature over a part", func(w *world) {
 			w.c.RIMs[driverID] = sign(driver(one), w.l4, []*signer{w.l3, w.root}, func(s *etree.Element) { s.FindElement("SignedInfo/Reference").CreateAttr("URI", "#x") })
 		}, []string{"not over the whole document"}},
@@ -326,6 +352,11 @@ func TestTaken(t *testing.T) {
 		"entry 35 while NVDEC0 is off": func(w *world) {
 			w.g.Fields[fieldNVDEC0] = verify.GPUField{Value: []byte{nvdec0Off}}
 			w.g.Measurements[35].Value = hash(0)
+		},
+		// comments aren't signed, so they may be anywhere, and nothing is read from them
+		"comments added after signing": func(w *world) {
+			b := bytes.Replace(w.c.RIMs[driverID], []byte("<ds:DigestValue>"), []byte("<ds:DigestValue><!-- a -->"), 1)
+			w.c.RIMs[driverID] = bytes.Replace(b, []byte("<ns0:Payload>"), []byte("<ns0:Payload><!-- "+resource(1, "True", hash(98))+" -->"), 1)
 		},
 	} {
 		w := newWorld()

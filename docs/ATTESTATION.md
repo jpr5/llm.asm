@@ -402,6 +402,8 @@ The verifier uses:
 | [go-tdx-guest](https://github.com/google/go-tdx-guest) `abi`, `verify` (Google, Apache-2.0) | verifier only: parsing the TD quote, checking its signatures and certificates against Intel's root embedded in it, and Intel's collateral. Its latest tag (v0.3.1, 2024) lacks fixes to the TCB check, so a commit of December 21, 2026 is pinned. It brings go-cose (MPL-2.0), cbor and float16 (MIT) for a quote format TIE does not use |
 | [go-configfs-tsm](https://github.com/google/go-configfs-tsm) `report` (Google, Apache-2.0) | the server's requests for TD quotes |
 | [fxamacker/cbor](https://github.com/fxamacker/cbor) (MIT) | reading and writing CBOR for `nitrotpm`, on both sides; the document's signature is checked with crypto/ecdsa and crypto/sha512, its certificates with crypto/x509 |
+| [goxmldsig](https://github.com/russellhaering/goxmldsig) v1.6.1 (Apache-2.0), [etree](https://github.com/beevik/etree) v1.8.1 (BSD-2-Clause) | verifier only: NVIDIA's reference files are signed XML. etree reads it and goxmldsig puts it into canonical form. Neither decides whether a signature is good: crypto/ecdsa does, over one fixed form of signature, and the values are then read from the bytes that were hashed, not from the file. Both are the versions after their last published advisories (goxmldsig's signature bypass, CVE-2026-33487, among them) |
+| golang.org/x/crypto `ocsp` (BSD-3-Clause) | verifier only: NVIDIA's revocation answers |
 | [go-tpm-tools](https://github.com/google/go-tpm-tools) `simulator` (tests only) | the TCG reference TPM (Microsoft's ms-tpm-20-ref, C, cgo) for `make test-attest` |
 | go-sev-guest `testing` (tests only) | a test-only AMD signer (ARK, ASK, ASVK, VCEK, VLEK) that signs SNP reports for any REPORT_DATA |
 

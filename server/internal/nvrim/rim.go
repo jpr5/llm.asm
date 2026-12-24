@@ -149,23 +149,34 @@ func value(e *etree.Element, tag string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(strings.Join(strings.Fields(c.Text()), ""))
 }
 
-// signed checks the signature and returns the document without it, which is
-// what it covers, and the certificates from the signer's up to the root.
-func signed(b []byte, roots *x509.CertPool, now time.Time) (*etree.Element, []*x509.Certificate, error) {
-	fail := func(err error) (*etree.Element, []*x509.Certificate, error) { return nil, nil, err }
+// parse reads one element and nothing beside it.
+func parse(b []byte) (*etree.Element, error) {
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(b); err != nil {
-		return fail(err)
+		return nil, err
 	}
 	for _, t := range doc.Child {
 		if _, dtd := t.(*etree.Directive); dtd {
-			return fail(errors.New("it has a document type"))
+			return nil, errors.New("it has a document type")
 		}
 	}
 	if len(doc.ChildElements()) != 1 {
-		return fail(errors.New("not one document"))
+		return nil, errors.New("not one document")
 	}
-	root := doc.Root()
+	return doc.Root(), nil
+}
+
+// signed checks the signature and returns what it covers, the document
+// without it, and the certificates from the signer's up to the root. What
+// counts is read again from the very bytes that were signed or hashed, never
+// from the file: SignedInfo's from those the signature is over, the
+// document's from those the digest is of.
+func signed(b []byte, roots *x509.CertPool, now time.Time) (*etree.Element, []*x509.Certificate, error) {
+	fail := func(err error) (*etree.Element, []*x509.Certificate, error) { return nil, nil, err }
+	root, err := parse(b)
+	if err != nil {
+		return fail(err)
+	}
 	sig, err := child(root, nsDsig, "Signature")
 	if err != nil {
 		return fail(err)
@@ -173,25 +184,6 @@ func signed(b []byte, roots *x509.CertPool, now time.Time) (*etree.Element, []*x
 	info, err := child(sig, nsDsig, "SignedInfo")
 	if err != nil {
 		return fail(err)
-	}
-	ref, err := child(info, nsDsig, "Reference")
-	if err != nil {
-		return fail(err)
-	}
-	if err := errors.Join(algorithm(info, "CanonicalizationMethod", algC14N), algorithm(info, "SignatureMethod", algECDSA),
-		algorithm(ref, "DigestMethod", algSHA384)); err != nil {
-		return fail(err)
-	}
-	if u := ref.SelectAttr("URI"); u == nil || u.Value != "" {
-		return fail(errors.New("the signature is not over the whole document"))
-	}
-	trs, err := child(ref, nsDsig, "Transforms")
-	if err != nil {
-		return fail(err)
-	}
-	if t := trs.ChildElements(); len(t) != 2 || t[0].Tag != "Transform" || t[0].SelectAttrValue("Algorithm", "") != algEnveloped ||
-		t[1].Tag != "Transform" || t[1].SelectAttrValue("Algorithm", "") != algC14N {
-		return fail(errors.New("the signature changes the document in a way this check does not take"))
 	}
 
 	// the signer
@@ -254,6 +246,30 @@ func signed(b []byte, roots *x509.CertPool, now time.Time) (*etree.Element, []*x
 		return fail(errors.New("the signature does not verify"))
 	}
 
+	// what it says
+	if info, err = parse(msg); err != nil {
+		return fail(err)
+	}
+	ref, err := child(info, nsDsig, "Reference")
+	if err != nil {
+		return fail(err)
+	}
+	if err := errors.Join(algorithm(info, "CanonicalizationMethod", algC14N), algorithm(info, "SignatureMethod", algECDSA),
+		algorithm(ref, "DigestMethod", algSHA384)); err != nil {
+		return fail(err)
+	}
+	if u := ref.SelectAttr("URI"); u == nil || u.Value != "" {
+		return fail(errors.New("the signature is not over the whole document"))
+	}
+	trs, err := child(ref, nsDsig, "Transforms")
+	if err != nil {
+		return fail(err)
+	}
+	if t := trs.ChildElements(); len(t) != 2 || t[0].Tag != "Transform" || t[0].SelectAttrValue("Algorithm", "") != algEnveloped ||
+		t[1].Tag != "Transform" || t[1].SelectAttrValue("Algorithm", "") != algC14N {
+		return fail(errors.New("the signature changes the document in a way this check does not take"))
+	}
+
 	// and the digest in it over the rest
 	want, err := value(ref, "DigestValue")
 	if err != nil {
@@ -265,6 +281,9 @@ func signed(b []byte, roots *x509.CertPool, now time.Time) (*etree.Element, []*x
 	}
 	if h = sha512.Sum384(msg); string(h[:]) != string(want) {
 		return fail(errors.New("the file was changed: its digest is not the signed one"))
+	}
+	if root, err = parse(msg); err != nil {
+		return fail(err)
 	}
 	return root, paths[0], nil
 }

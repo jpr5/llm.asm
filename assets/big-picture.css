@@ -43,6 +43,8 @@ html:not(.js) .bp-close { display: none; }
 .bp-body h3 { margin: 2.2rem 0 0; font-size: 1.2rem; }
 .bp-caption { margin: 0.25rem 0 0.8rem; color: var(--graphite); font-size: 0.95rem; line-height: 1.5; max-width: 80ch; }
 
+.bp-after { margin: 0.7rem 0 0; color: var(--graphite); font-size: 0.95rem; line-height: 1.5; }
+
 .bp-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.92rem; }
 .bp-legend li { display: flex; align-items: center; gap: 0.5rem; }
 .bp-key { flex: none; display: grid; place-items: center; width: 1.9rem; height: 1.5rem; border-radius: 5px; }

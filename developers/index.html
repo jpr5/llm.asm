@@ -32,7 +32,7 @@
 <script src="/assets/theme.js?v=2"></script>
 <link rel="stylesheet" href="/assets/site.css?v=6">
 <link rel="stylesheet" href="/assets/theme.css?v=2">
-<link rel="stylesheet" href="/assets/big-picture.css?v=1">
+<link rel="stylesheet" href="/assets/big-picture.css?v=2">
 <link rel="stylesheet" href="/assets/field.css?v=2">
 <link rel="stylesheet" href="/developers/dev.css?v=4">
 <script src="/assets/site.js?v=2" defer></script>
@@ -583,7 +583,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">Qwen3.8-27B</th>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -592,7 +592,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">Muse Glimmer 1.5 30B</th>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -646,6 +646,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         </tr>
       </tbody>
     </table>
+    <p class="bp-after">NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU comes later.</p>
     <h3 id="bp-ways">Ways to Run It</h3>
     <p class="bp-caption" id="bp-ways-caption">A no-OS image boots straight into TIE, with no operating system under it.</p>
     <table class="bp-grid bp-cols-4" role="table" aria-labelledby="bp-ways" aria-describedby="bp-ways-caption">
@@ -682,7 +683,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">No-OS image, NVIDIA Blackwell</th>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">Google Cloud</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Your own hardware</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
@@ -723,7 +724,16 @@ docker run -d --name tie --gpus all -p 8080:8080 \
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Google, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">Google, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Azure, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Azure, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">Azure, Intel</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">No-OS image, NVIDIA GPU</th>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">AWS, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span><span class="bp-note">AWS vouches</span></span></td>
+          <td role="cell" class="bp-is-na"><span class="bp-col" aria-hidden="true">AWS, Graviton</span><span class="bp-cell"><span class="bp-word"><span class="sr">Doesn't apply</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Google, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Google, Intel</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Azure, Intel</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
       </tbody>
     </table>
@@ -743,8 +753,8 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">Signed by the attested server</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Container, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">No-OS image, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">No-OS image, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
+          <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>

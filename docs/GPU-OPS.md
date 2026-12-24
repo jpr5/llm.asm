@@ -3226,6 +3226,7 @@ Speed, with `lbench` at a context of 4,096 tokens, llama.cpp v1.2.0 with `-ngl 9
 |---|---|---|---|
 | A10G, exact | 785 | 689 | 25.3 |
 | A10G, fast | 1,335 | 1,300 | 31.7 |
+| A10G, llama.cpp v1.2.0 | 1,322 ± 13 | 1,325 ± 1 | 30.3 |
 | L4, exact | 577 | 502 | 14.2 |
 | L4, fast | 960 | 955 | 16.7 |
 | L4, llama.cpp v1.2.0 | 832 ± 19 | 911 ± 3 | 16.1 |
@@ -3233,10 +3234,9 @@ Speed, with `lbench` at a context of 4,096 tokens, llama.cpp v1.2.0 with `-ngl 9
 | L40S, fast | 3,570 | 3,440 | 44.4 |
 | L40S, llama.cpp v1.2.0 | 3,458 ± 11 | 3,385 ± 33 | 43.9 |
 
-TIE's are from the second run on.  llama.cpp wasn't measured on the A10G.  Most of the
-time goes to the Q4_K products: 89 to 94% of a written token in exact mode, 86 to 88% of
-an exact prompt of 512.  Attention is 15 to 18% of an exact prompt of 2,048.  The L4 is
-held back by its 72 W.
+TIE's are from the second run on.  Most of the time goes to the Q4_K products: 89 to 94%
+of a written token in exact mode, 86 to 88% of an exact prompt of 512.  Attention is 15 to
+18% of an exact prompt of 2,048.  The L4 is held back by its 72 W.
 
 Exact mode's kernels for this model:
 

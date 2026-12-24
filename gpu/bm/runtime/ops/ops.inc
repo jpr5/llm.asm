@@ -457,7 +457,12 @@
 %define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
 %define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
 %define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
-%define OC_SIZE         192
+%define OC_SEQ          192     ; u32 positions of the context
+%define OC_XATT_N       196     ; u32 slots there are at OC_XATT
+%define OC_XATT         200     ; u64 a prompt's attention, chunk by chunk (k_x_attn_p)
+%define OC_SIZE         208
+%define XATT_SLOT       2304    ; bytes of a slot (exact_attnp.inc's XP_SLOT)
+%define XATT_MOST       116508  ; slots at most: 256 MiB
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
 

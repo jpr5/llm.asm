@@ -3977,6 +3977,8 @@ alloc_forms:
     test r12d,FMT_Q8XS | FMT_Q8E
     jz .fx
     ; the pack sizes its own GGUF-block GEMM forms
+    mov eax,[rel g_max_seq]
+    mov [rel ops_ctx+OC_SEQ],eax
     mov edi,[rel ops_ctx+OC_FAM]
     mov rsi,[rel g_maxk]
     call pack_forms_alloc

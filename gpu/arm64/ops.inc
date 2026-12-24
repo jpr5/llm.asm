@@ -299,7 +299,12 @@
         .equ    OC_Q8E, 168
         .equ    OC_Q8E_XS, 176
         .equ    OC_Q8E_XSUM, 184
-        .equ    OC_SIZE, 192
+        .equ    OC_SEQ, 192
+        .equ    OC_XATT_N, 196
+        .equ    OC_XATT, 200
+        .equ    OC_SIZE, 208
+        .equ    XATT_SLOT, 2304
+        .equ    XATT_MOST, 116508
         .equ    MAX_CHUNK, 512
         .equ    GK_DECODE, 0
         .equ    GK_BATCH, 1

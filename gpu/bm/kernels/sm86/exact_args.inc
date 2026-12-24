@@ -106,6 +106,25 @@ pack_forms_alloc:
     test rax,rax
     jnz .oom
 %endif
+%ifndef X_NO_Q35                        ; k_x_attn_p's chunks (exact_attnp.inc): a row of max K
+    test dword [rel ops_mode],PM_XTEST  ; values, and an eighth more, a token and chunk
+    jz .xa
+    mov eax,[rbx+OC_SEQ]
+    add eax,511
+    shr eax,9
+    imul rax,r12
+    mov ecx,XATT_MOST
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [rbx+OC_XATT_N],eax
+    imul rdi,rax,XATT_SLOT
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_XATT],rax
+.xa:
+%endif
     xor eax,eax
     pop r12
     pop rbx
@@ -375,6 +394,38 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call x_att_groups
     GRID eax,r8w,1
     ret
+
+%ifndef X_NO_Q35                        ; (sm70 has no such row)
+; k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)
+a_x_attn_p:
+    call a_x_attn_b
+    mov rax,[rdx+OC_XATT]
+    mov [rdi+0x1a0],rax
+    mov eax,[rsi+ATA_NH]
+    shr eax,2
+    mov [rdi+0x1ac],eax                 ; CTAs in x
+    imul eax,[rsi+OPA_ROWS]
+    imul eax,eax,XATT_SLOT
+    mov [rdi+0x1a8],eax
+    ret
+p_x_att_p:                              ; p_x_att_b, a cache of whole tiles of 32 positions,
+    test dword [rdi+ATA_KVSTRIDE],32 * 512 - 1 ; and slots for the prompt so far
+    jnz .no
+    mov eax,[rsi+OC_START]
+    mov ecx,[rdi+OPA_ROWS]
+    lea eax,[rax+rcx+511]
+    shr eax,9
+    imul eax,ecx
+    mov ecx,[rdi+ATA_NH]
+    shr ecx,2
+    imul rax,rcx
+    mov ecx,[rsi+OC_XATT_N]
+    cmp rax,rcx
+    jbe p_x_att_b
+.no:
+    xor eax,eax
+    ret
+%endif
 
 %ifndef X_NO_Q35                        ; (QNEW: exact_moe_args.inc; sm70 has no such row)
 ; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing

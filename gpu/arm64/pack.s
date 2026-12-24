@@ -310,6 +310,23 @@ a_x_attn_b:                                     // 8 tokens a CTA, a warp a toke
         GRID    w9, w11, w10
         ret     x15
 
+// k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)
+        .globl  a_x_attn_p
+a_x_attn_p:
+        mov     x14, x30
+        bl      a_x_attn_b
+        ldr     x9, [x2, #OC_XATT]
+        str     x9, [x0, #0x1a0]
+        ldr     w9, [x1, #ATA_NH]
+        lsr     w9, w9, #2
+        str     w9, [x0, #0x1ac]                // CTAs in x
+        ldr     w10, [x1, #OPA_ROWS]
+        mul     w9, w9, w10
+        mov     w10, #XATT_SLOT
+        mul     w9, w9, w10
+        str     w9, [x0, #0x1a8]                // bytes a chunk
+        ret     x14
+
 // one token: a CTA a chunk of 512 positions, its outputs and records in
 // FMT_Q8E's int8 rows, then the merge (a second launch)
 a_x_attn_c:
@@ -909,6 +926,24 @@ p_x_att_b:                                      // groups of 4, at most 65,536 p
         cmp     w9, w10
         b.hi    no
         b       p_x_att
+        .globl  p_x_att_p
+p_x_att_p:                                      // p_x_att_b, a cache of whole tiles of 32 positions, and slots for
+        ldr     w9, [x0, #ATA_KVSTRIDE]         // the prompt so far
+        tst     w9, #(32 * 512 - 1)
+        b.ne    no
+        LDRG    w9, ops_ctx + OC_START
+        ldr     w10, [x0, #OPA_ROWS]
+        add     w9, w9, w10
+        add     w9, w9, #511
+        lsr     w9, w9, #9
+        mul     w9, w9, w10
+        ldr     w10, [x0, #ATA_NH]
+        lsr     w10, w10, #2
+        umull   x9, w9, w10
+        LDRG    w10, ops_ctx + OC_XATT_N
+        cmp     x9, x10
+        b.ls    p_x_att_b
+        b       no
 p_x_att_c:                                      // groups of 4, a cache of whole tiles of 32 positions and
         ldr     w9, [x0, #ATA_NKV]              // at most 128 chunks, whose outputs fit FMT_Q8E's rows
         cbz     w9, no

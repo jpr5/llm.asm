@@ -38,7 +38,7 @@ QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_
 PROGRAMS = ["qwen3", "qwen35"]
 CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
 PM_EXACT, PM_XTEST, ROW = 2, 4, 96
-UNDER_TEST = ("k_x_gr_", "k_x_gs_")       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
+UNDER_TEST = ("k_x_gr_", "k_x_gs_", "k_x_attn_p")       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
 
 
 def ops_inc():

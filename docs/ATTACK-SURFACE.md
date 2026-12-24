@@ -196,4 +196,5 @@ Their workflows run on tags and by hand, `signing.yml` also when the signing scr
 - **The GPU engines** while they serve: what one request leaves in a card's memory for the next one.
 - **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.
 - **One client with the token** that takes every place in the queue.  There's no limit per client.
+- **A web page against a server without a token** on your own machine: a page you visit can make your browser send requests to `127.0.0.1`.  It can't read the answers, unless its name is made to point there (DNS rebinding).  The server keeps nothing of others' requests that it could read.
 - **Timing**: what a client can learn about others' requests from how long its own take.

@@ -60,6 +60,29 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
 		}
 	}
+	// an answer that programs read in two ways, or under another name, can't be compared
+	for _, c := range []struct{ what, old, new, want string }{
+		{"another name", `"choices":`, `"Choices":`, `the answer is under "Choices", and not under choices`},
+		{"another name beside it", `"choices":`, `"CHOICES":[],"choices":`, `the answer is under "CHOICES", and not under choices`},
+		{"two answers", `"choices":`, `"choices":[{"message":{"content":"The Rhone"}}],"choices":`, `"choices" is there twice`},
+		{"two texts", `"content":`, `"content":"The Rhone","content":`, `"content" is there twice`},
+		{"two texts, one escaped", `"content":`, `"cont\u0065nt":"The Rhone","content":`, `"content" is there twice`},
+	} {
+		if code, out := replay(strings.Replace(answer, c.old, c.new, 1)); code != 2 || !strings.Contains(out, c.want) || strings.Contains(out, "MATCH") {
+			t.Errorf("%s: exit %d, want 2 and %q:\n%s", c.what, code, c.want, out)
+		}
+	}
+	// and one without words says that they weren't
+	const none = "  note: only the tokens were compared: there is no text in "
+	for _, a := range []string{`{"receipt":` + receipt + `}`, `{"answer":"The Rhone","receipt":` + receipt + `}`,
+		`{"choices":[{"delta":{"content":"The Rhone"}}],"receipt":` + receipt + `}`} {
+		if code, out := replay(a); code != 0 || !strings.Contains(out, none) || strings.Contains(out, "same text") {
+			t.Errorf("%s: exit %d:\n%s", a[:20], code, out)
+		}
+	}
+	if code, out := replay(answer); code != 0 || strings.Contains(out, none) {
+		t.Errorf("the whole answer: exit %d:\n%s", code, out)
+	}
 	if code, out := replay(receipt); code != 0 || strings.Contains(out, "same text") || strings.Count(out, "note:") != 1 || !strings.Contains(out, "is the server's word") {
 		t.Errorf("the receipt alone: exit %d\n%s", code, out)
 	}

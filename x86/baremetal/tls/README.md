@@ -2,7 +2,7 @@
 
 Being built, and in no release.  It is meant for the image with attestation only.  The other no-OS images stay on plain HTTP behind a load balancer.
 
-It works under QEMU and on Azure's confidential VMs, AMD SEV-SNP and Intel TDX, and the image's evidence names its key.  It has not run on Google Cloud, and nobody outside has audited it.
+It works under QEMU and on confidential VMs, Azure's AMD SEV-SNP and Intel TDX and Google Cloud's Intel TDX, and the image's evidence names its key.  Nobody outside has audited it.
 
 | part | whose code | checked how |
 |---|---|---|

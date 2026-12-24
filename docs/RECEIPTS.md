@@ -31,11 +31,11 @@ A request that cannot have a receipt is refused with a 400 and the code `receipt
 ## Replaying
 
 ```bash
-scripts/tie replay answer.json request.json --url http://localhost:8080
+scripts/tie replay answer.json request.json --url http://localhost:8080 --model model.gguf
 scripts/tie replay answer.json request.json --engine build/asm-llm --model model.gguf
 ```
 
-The first asks a running server, a container or a bare-metal image. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
+The first asks a running server, a container or a bare-metal image. `--model` is your copy of the model file: its SHA-256 has to be the receipt's. Without it, that the server ran this file is the server's word, and a note says so. Qwen4 has a second file, its PLE table: `--ple FILE`, in both forms. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
 
 ```
 MATCH: 24 output tokens, sha256 e0ccaf5d2fa07558637034efdb5b19d68671775f5ca427c268c1d34b96df1c9b, and the same text
@@ -60,14 +60,15 @@ Save the evidence once for every start of the server, while it runs. After that 
 
 ```bash
 scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --save evidence/
-scripts/tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON
+scripts/tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON --model model.gguf
 ```
 
-`--receipt` takes the receipt or the whole answer that carried it. `--manifest`, `--snp-measurement` and `--tdx-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. Evidence from Azure whose launch measurement is neither pinned nor [one TIE has seen there](ATTESTATION.md#azures-launch-measurements) fails. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
+`--receipt` takes the receipt or the whole answer that carried it. `--model` is your copy of the model file (or give `--model-sha256`), and `--ple` or `--ple-sha256` the same for Qwen4's PLE table. A manifest that names no model, or no table where one was measured, needs them, or the check fails. `--manifest`, `--snp-measurement` and `--tdx-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. Evidence from Azure whose launch measurement is neither pinned nor [one TIE has seen there](ATTESTATION.md#azures-launch-measurements) fails. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
 
 - the evidence itself, with every check of `tie verify --attest` except that the nonce is a new one and that the TLS key is the connection's: the signature chain of AMD, Intel or AWS, the launch measurement, the measurements, the manifest;
 - the receipt's signature fits the receipt and its key;
 - the evidence names that key;
+- the measured model (and PLE table) is the manifest's, and the one you gave;
 - the receipt's model (and PLE table) is the measured one, and its engine version and commit are those of the measured build manifest;
 - with `--request`, the receipt was made for that request, byte for byte.
 

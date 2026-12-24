@@ -58,6 +58,10 @@ type Expect struct {
 	// manifest's. A manifest that names no model (an image that fetches the
 	// model at start) fails without it.
 	ModelSHA256 string
+	// FileSHA256: the same for the files beside the model, by the name of
+	// their event (ple, draft, kev). A PLE table changes the answers, so one that
+	// neither this nor the manifest names fails, as the model does.
+	FileSHA256 map[string]string
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
 	// bytes). Empty: not pinned; on Azure it must then be one of SeenOnAzure,
 	// elsewhere it is reported with a warning.
@@ -514,6 +518,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		var m struct {
 			Model struct {
 				SHA256 string `json:"sha256"`
+				PLE    struct {
+					SHA256 string `json:"sha256"`
+				} `json:"ple"`
 			} `json:"model"`
 			Reference struct {
 				Platform     string `json:"platform"`
@@ -526,6 +533,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 					"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
 			} else if exp.ModelSHA256 == "" {
 				r.add(false, "the build manifest names no model: measured model %s is compared with nothing (--model-sha256)", events["model"].SHA256)
+			}
+			if ple, has := events["ple"]; m.Model.PLE.SHA256 != "" {
+				r.add(has && ple.SHA256 == m.Model.PLE.SHA256, "measured PLE table %s is the manifest's %s", orNone(ple.SHA256), short(m.Model.PLE.SHA256))
+			} else if has && exp.FileSHA256["ple"] == "" {
+				r.add(false, "the build manifest names no PLE table: the measured one, %s, is compared with nothing (--ple-sha256)", ple.SHA256)
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
@@ -545,6 +557,14 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 	if exp.ModelSHA256 != "" {
 		r.add(strings.EqualFold(events["model"].SHA256, exp.ModelSHA256), "measured model is the expected one")
+	}
+	for _, f := range []struct{ name, what string }{{"ple", "PLE table"}, {"draft", "draft model"}, {"kev", "Kev head"}} {
+		e, has := events[f.name]
+		if want := exp.FileSHA256[f.name]; want != "" {
+			r.add(has && strings.EqualFold(e.SHA256, want), "measured %s %s is the expected one", f.what, orNone(e.SHA256))
+		} else if has && (f.name != "ple" || man == nil) {
+			r.note("warn", "measured %s %s NOT compared with anything (--%s-sha256)", f.what, short(e.SHA256), f.name)
+		}
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")
@@ -579,6 +599,13 @@ func machine(ev *attest.Evidence) (arch string, sure bool) {
 		return "amd64", true
 	}
 	return ev.Arch, false
+}
+
+func orNone(h string) string {
+	if h == "" {
+		return "(there is none)"
+	}
+	return short(h)
 }
 
 func short(h string) string {

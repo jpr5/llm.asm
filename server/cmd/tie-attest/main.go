@@ -15,7 +15,7 @@
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
-// --server-sha256 H, --model-sha256 H, --snp-measurement H (repeatable), --pcr N=H
+// --server-sha256 H, --model-sha256 H, --ple-sha256 H, --draft-sha256 H, --kev-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --attest-platform P (repeatable; default: the confidential
 // VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
@@ -132,6 +132,7 @@ func pins(name string, l list) (map[int]string, error) {
 type common struct {
 	manifest              string
 	engine, server, model string
+	ple, draft, kev       string
 	snp, pcrs, platforms  list
 	efis, images          list
 	config                string
@@ -146,6 +147,9 @@ func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.engine, "engine-sha256", "expected sha256 of the engine binary")
 	oneVar(fs, &c.server, "server-sha256", "expected sha256 of the server binary")
 	oneVar(fs, &c.model, "model-sha256", "expected sha256 of the model file; needed when the manifest names no model")
+	oneVar(fs, &c.ple, "ple-sha256", "expected sha256 of the PLE table, a Qwen4 model's second file; needed when the manifest does not name it")
+	oneVar(fs, &c.draft, "draft-sha256", "expected sha256 of the draft model")
+	oneVar(fs, &c.kev, "kev-sha256", "expected sha256 of the Kev head")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
@@ -160,7 +164,8 @@ func (c *common) flags(fs *flag.FlagSet) {
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
-	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model, SNPMeasurements: c.snp, Platforms: c.platforms,
+	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
+		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
@@ -208,7 +213,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie-attest checks) and runs no tie-attest with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 4
+const checks = 5
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+

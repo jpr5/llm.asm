@@ -590,7 +590,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
 	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
 	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
-	check "publish-aws: no TPM for the CPU image" sh -c "! grep -q 'register-image.*--tpm-support' '$STUB/calls'"
+	check "publish-aws: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
 	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
 	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"

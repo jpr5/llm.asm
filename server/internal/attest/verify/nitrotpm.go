@@ -197,7 +197,11 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 	if bare {
 		r.add(ev.PCR == bareMetalPCR, "the measurement PCR is %d, the image's", bareMetalPCR)
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha512.Size384)), "measurements start from zero")
-		r.add(attest.CheckEventsAre(ev.Events, attest.GPUImageEvents) == nil, "events: %s", eventNames(ev.Events))
+		want := attest.BareMetalEvents
+		if len(ev.Events) == len(attest.GPUImageEvents) { // a GPU's image; the replay below holds the number of events to the PCR
+			want = attest.GPUImageEvents
+		}
+		r.add(attest.CheckEventsAre(ev.Events, want) == nil, "events: %s", eventNames(ev.Events))
 	} else {
 		r.add(err == nil && len(base) == sha512.Size384, "PCR %d base value given", ev.PCR)
 		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
@@ -247,7 +251,7 @@ func verifyNitroBoot(r *Result, ev *attest.Evidence, doc *attest.NitroDocument, 
 		}
 	}
 	r.add(bytes.Equal(pcr4, doc.PCRs[4]), "event log replays to the signed PCR 4")
-	checkBooted(r, "PCR 4", "sha384", booted(log, crypto.SHA384), exp)
+	checkBooted(r, ev, "PCR 4", "sha384", booted(log, crypto.SHA384), exp)
 	checkDrivers(r, attest.PlatformNitroTPM, hex.EncodeToString(doc.PCRs[2]), true, exp)
 	checkConfig(r, ev, exp)
 }

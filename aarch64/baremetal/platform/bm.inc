@@ -152,7 +152,8 @@
 .equ    LOAD_FAILED,    32              // 1: engine_load returned an error; 2: the model check failed
 .equ    LOAD_FAILED_CHECK, 2
 .equ    LOAD_PEAK,      40              // the most LOAD_MEM was during the load step
-.equ    LOAD_SIZE,      48
+.equ    LOAD_WANT,      48              // the last allocation there was no room for, or 0
+.equ    LOAD_SIZE,      56
 .equ    PARTS_MAX,      99              // files a model may be stored in (parts.s)
 
 // --- UART kinds (g_uart_type) ---

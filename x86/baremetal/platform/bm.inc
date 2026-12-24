@@ -12,9 +12,15 @@ bits 64
 default rel
 
 ; An image that attests: the confidential VM image (attest.asm), or with NitroTPM on
-; AWS (nitro.asm)
+; AWS (nitro.asm: BM_NITRO_CPU the CPU engine's image, BM_NITRO a GPU's). BM_COPY: the
+; model is read whole into memory before the engine's load step, which gets it from there
+%ifdef BM_NITRO_CPU
+%define BM_NITRO
+%define BM_COPY
+%endif
 %ifdef BM_CVM
 %define BM_ATTEST
+%define BM_COPY
 %elifdef BM_NITRO
 %define BM_ATTEST
 %endif

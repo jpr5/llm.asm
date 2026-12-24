@@ -548,6 +548,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
 | AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | built and run (g6.xlarge, us-west-2; [below](#on-awss-gpu-instances)); g5 and g6e not tried |
+| AWS | none: the no-OS CPU image on Intel, AMD and Graviton, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS CPU image | **built and run** (c7i, c7a and c7g.xlarge, us-west-2; [below](#on-awss-cpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
@@ -1217,6 +1218,57 @@ prints one for the files of an image.  There is none for an image with its token
 AWS's command, and a test root in place of AWS's.  Evidence and receipts pass.  A changed image, model, GPU firmware or `LLM.CFG` starts and
 serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
 
+### On AWS's CPU instances
+
+The no-OS image for CPUs attests with NitroTPM as [the GPU image](#on-awss-gpu-instances) does: the same evidence, the same
+`tie verify`, the same receipts.  It ran on a c7i.xlarge (Intel), a c7a.xlarge
+(AMD) and a c7g.xlarge (Graviton3) ([Tested](#tested)).  The image is the ordinary one of a release, not the one for confidential VMs.
+
+**AWS vouches** that the instance started this image, with this model and these settings.  With a receipt, that it gave this
+answer to this request.
+
+**Nobody vouches for more than that:**
+
+- **No chip maker signs.**  Neither Intel, AMD nor Arm has a part in it.  If AWS lies, or somebody has AWS's hypervisor in his hands, the evidence is worth nothing.
+- **Nothing is hidden from AWS.**  The instance's memory is not encrypted against it.  Where that matters, use a confidential VM: there AMD or Intel signs.
+- **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.
+- The user data and its token are not measured.
+
+`tie verify` takes it only with `--attest-platform nitrotpm`, and says whose word it is.
+
+| in the document | what it is | the check |
+|---|---|---|
+| PCR 4 | the programs that the firmware started, by Authenticode SHA-384 | the event log replays to it, and everything that ran is the boot file given (`BOOTX64.EFI`, on Graviton `BOOTAA64.EFI`) |
+| PCR 15 | `LLM.CFG`, the build manifest and the model, in this order, from zero | the events served replay to it, and each is compared with what you give |
+| PCR 2 | drivers that the firmware loaded before the image | shown; pin it with `--pcr 2=HEX` |
+| nonce | SHA-256(nonce), or B [for a receipt](#evidence-for-a-receipt) | compared; never your own bytes |
+
+```bash
+tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm --expect IMAGE.img.expect.json \
+    [--receipt answer.json --request request.json]
+```
+
+`scripts/tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
+the server you check.
+
+- **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  `publish-aws.sh` and the import image do that now.  An AMI that exists
+  can't get one, so those of earlier releases give no evidence.  An AMI with a TPM starts only on
+  [AWS's list of instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-prerequisites.html), and not on Outposts, in Local Zones or
+  in Wavelength Zones.  `TPM_SUPPORT=none` makes one without.
+- **Memory at the start.**  The image reads the model whole into memory, hashes it, and gives it to the engine from there.  So the disk can't
+  show one model to the hash and another to the engine.  While a GGUF file loads, that takes the file's size beside the engine's own copy.  If there
+  is no room for both, the image starts as it did before and says on the console that this start gives no evidence.
+- **Receipts need exact mode**: `engine=--exact` in `LLM.CFG`.  The x86-64 images have it.  The ARM64 images start in fast mode, so build one with
+  `EXTRA_CFG="engine=--exact"`.
+- **Outside AWS, and without a TPM,** the image measures nothing, and `/v1/attestation` is a 404.
+- A request for evidence holds up the others while NitroTPM answers, and the document names your instance, as on the GPU instances.
+
+The code is `x86/baremetal/platform/nitro.asm`, shared with the GPU image, and `aarch64/baremetal/platform/nitro.s`.
+
+**Tested** with `make test-baremetal-nitro-x86` and `make test-baremetal-nitro-a64`, under QEMU, with a software TPM that answers AWS's command and a test
+root in place of AWS's.  QEMU's ARM machine has no TPM with the registers of AWS's, so there the driver talks to a test program through a page of
+memory.  A changed image, model or `LLM.CFG` starts and serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
+
 ### On Google Cloud's Intel TDX
 
 Run on a c3-standard-4 ([what was seen](BAREMETAL-X86.md#on-a-c3-standard-4)). There
@@ -1306,6 +1358,14 @@ them with the quote:
   model and the GPU firmware given. Five answers were the ones recorded from the CPU engine, and each receipt got
   evidence that passed. Refused: another boot file, another model, no `--attest-platform`, no token, and from the saved
   files a changed answer, another request, and evidence for a nonce alone. A changed image was not started on AWS.
+- The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
+  December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of
+  2.5 GB in 8 GB of memory, serving 56, 50 and 58 seconds after the instance was asked for.  `tie verify` on a Mac passed with
+  the file that the build wrote beside the image.  Five answers were the recorded ones, and each receipt got evidence that
+  passed.  For two minutes people chatted and one asked for evidence every second: every answer was right and every document
+  passed.  Refused: another image, other settings, another model, no `--attest-platform`, no token, a changed answer or
+  receipt, another request, and evidence for a nonce alone.  After a reboot, and after a stop and a start, new evidence
+  passed.  A changed image was not started on AWS.
 - The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
   2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
   Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and

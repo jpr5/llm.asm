@@ -543,7 +543,7 @@ align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
-x_newe_q4:      dd 1, 58,  1, 142,  -1
+x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
@@ -565,6 +565,8 @@ x_ran:
     dd 0
 ; as x_ran: k_x_norm4f, k_x_dot_q8f (x_newn)
 x_newn_ran:
+    dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd '4exp', 0, 80
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text

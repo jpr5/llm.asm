@@ -173,7 +173,7 @@ def main():
                     if c[2] is False:
                         fuzz.apply(g, [], file)
                         no = run(g)[1]
-                        if name.startswith("tie") and "nv" not in name and "metal" not in name and re.search(b"no kernel|no graph program|has not run on a card", no):
+                        if name.startswith("tie") and "nv" not in name and "metal" not in name and re.search(b"no kernel|no graph program|has not run on (a card|this GPU)", no):
                             print("      %s does not run %s: only that it refuses the others too" % (name, g.name)); continue
                     one(*c)
                 rnd, end = random.Random(a.seed), time.time() + a.seconds / max(1, len(files) * len(engines))

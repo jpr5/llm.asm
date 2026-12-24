@@ -431,7 +431,9 @@ No card has run any of it, and its speed is unknown. An `MROW` is a `TROW` and a
 models in neither mode, and `tie build` has no GPU form for them. `make test-exact-gpu-prompts-mamba` and
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
 `test_xnmoe.py`), then prompts of up to 20 tokens on five small files against the
-CPU engine. `make test-gpu-prompts-mamba` and `test-gpu-prompts-nmoe` hold fast
+CPU engine. One of 520, which crosses a chunk of 512, and a generated token
+after it were run once by hand (December 23, 2026, `synth-nl-g4.gguf`) and gave
+the CPU's logits too. `make test-gpu-prompts-mamba` and `test-gpu-prompts-nmoe` hold fast
 mode's logits close to the CPU's. `test_real_files.py`, a part of `make
 test-gpu-contexts`, records the graphs of the files people download from their
 headers alone, both modes: NVIDIA's 4B, 3.5 Lightning in Q4_0 and Q8_0, a 3 Nano

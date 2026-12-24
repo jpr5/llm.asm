@@ -291,7 +291,7 @@ without `TIE_PROF`:
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
 
-Exact mode of these two families, and of Qwen4, is for the GPUs it has run on: `x_ran`
+Exact mode of these two families, of Qwen4 and of Gemma 4 26B-A4B is for the GPUs it has run on: `x_ran`
 (`exact_moe_args.inc`) lists architecture, Ada or not, and SM count (L4 58,
 A10G 80, L40S 142). On any other GPU `TIE_EXACT=1` does not start,
 with a line that says why; `TIE_EXACT=t` runs it for a check there, and an
@@ -2126,12 +2126,12 @@ expressions), and the scratch forms are `FMT_Q8E` only.
 *Rows that no card has run.* A kernel that only the emulator has run is not
 taken by a normal start. Its fast row is a `TROW` (`PM_FTEST`), its exact row an
 `XROW` (`PM_XTEST`), both in `tie_rows.inc`. A model that needs such a row does
-not start. The engine's last line says: "no card has run this model's GPU
-kernels yet, so they are switched off (the CPU engines run it)", and the Go
+not start. The engine's last line says: "fast mode is switched off for this model:
+no card has run its kernels right yet (the CPU engines run it)", and the Go
 server stops with it. For a test, `TIE_FAST=t` takes the fast ones and
 `TIE_EXACT=t` the exact ones: tieops reads both, tie-gpu the first. When a card
 has run a row, it becomes a `ROW` or an `EROW`, and the model leaves
-`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's and gpt-oss's.
+`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's fast rows and gpt-oss's.
 
 The bare-metal image takes the mode from the user data (`TIE_EXACT=1`) or
 `LLM.CFG` (`engine=--exact`), the VFIO worker from `--exact`:
@@ -2768,8 +2768,9 @@ give the same ids on every prompt.
 
 ## Gemma 4 (12B, 31B, 26B-A4B)
 
-`families/gemma4.asm`, on the dense rows (family id 1).  No card has run it
-yet.  What differs from Qwen3:
+`families/gemma4.asm`, on the dense rows (family id 1).  26B-A4B has run on an L4:
+right in exact mode, wrong in fast mode ("On an L4", below).  The 12B and the 31B
+haven't run on a card.  What differs from Qwen3:
 
 - Two kinds of layer.  Five of six slide over a window of 1,024 positions, with
   heads of 256.  The sixth sees every position, with heads of 512, fewer KV
@@ -2778,7 +2779,9 @@ yet.  What differs from Qwen3:
 - Each kind has its own KV cache, a sliding layer's only as long as its window
   needs ("Shorter caches", below).
 - `v` goes through an RMSNorm without weights (`rope_kv` flag 64).  A global
-  layer has no `attn_v`: its `v` is `k` before the norm and RoPE (flag 128).
+  layer has no `attn_v`: its `v` is `k` before the norm and RoPE (flag 128).  In
+  fast mode the rows between the product and RoPE are then q and k alone, because
+  the Q8_0 prompt GEMMs write rows of M values and no wider ones.
 - The outputs of attention and of the feed-forward are normed before they are
   added (`norm_add`), the gate is GELU (`geglu`), and the logits have a soft cap
   (`softcap`).
@@ -2813,10 +2816,40 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 
-No card has run these rows, so they are switched off: the engine does not start
-with these models, in either mode, and says why, and `scripts/tie build --gpu`
-refuses them.  `TIE_FAST=t` and `TIE_EXACT=t` take the rows for a test ("Rows
-that no card has run", above).
+Exact mode starts with 26B-A4B on an L4 (`x_ran`, and `p_gm_ran` in
+`gemma_args.inc`), and with nothing else of the family.  Fast mode is switched off
+for all of them, and `scripts/tie build --gpu` refuses them.  `TIE_FAST=t` and
+`TIE_EXACT=t` take the rows for a test ("Rows that no card has run", above).
+
+On an L4 (Google g2-standard-8, December 24, 2026), Unsloth's UD-Q4_K_M of
+26B-A4B in exact mode, against the CPU engine:
+
+- All logits after prompts of 1, 40, 700 and 2,600 tokens and after a chat prompt:
+  the same bytes.
+- The five recorded requests ([EXACT.md](EXACT.md#reference-answers)) through the
+  server and `tie-gpu`: the recorded texts.  The logits of generated tokens weren't
+  compared there.
+- The three small files below, prompts of 1 to 600 tokens: 24 of 24 the same bytes.
+  They have the heads of the 12B and of the 31B too.
+
+| tokens/s | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|
+| exact | 1,710 | 1,270 | 38.7 |
+| llama.cpp v1.2.0, flash attention on | 3,087 ± 33 | 2,968 ± 23 | 60.9 |
+| llama.cpp v1.2.0, flash attention off | 2,883 ± 22 | 2,592 ± 5 | 59.3 |
+
+TIE's are `lbench` runs from the second on, at a context of 4,096 tokens.  It took
+at most 19,653 MiB on the card, and 20,857 MiB at 32,768 tokens.  In a prompt chunk
+52% of the time is the experts' and the dense down products, and 23% the other
+matrices.  Of a written token's 25.4 ms, 49% is the dense products (`k_x_mv_q80`) and
+33% the experts'.
+
+Fast mode gave wrong answers on the same card: after 40 tokens the KL divergence
+from exact mode was 15, with another first token.  The global layers have no
+`attn_v`, and RoPE and attention read their rows where the Q8_0 GEMMs hadn't
+written them.  The small files had Q4_K attention, whose GEMMs do write them
+there.  `synth-gm-a4q.gguf` has the real file's types now.  No card has run the
+fix.
 
 Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
 KV layers).  The V100's pack and the Blackwell build have
@@ -2881,7 +2914,7 @@ Checked without a GPU:
   own fast mode is off.
 - `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are
   the CPU engine's and its launches are tieops'.  What it cannot serve is
-  refused, and so are these models without `TIE_FAST=t`.  Files with the real models' shapes have a kernel for every
+  refused, and so is fast mode without `TIE_FAST=t`.  Files with the real models' shapes have a kernel for every
   operation, in both modes.
 
 ## The dense families after Qwen3 (roadmap item 9)

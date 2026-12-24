@@ -18,6 +18,30 @@ p_gm_k32:
     setz al
     ret
 
+; exact mode's: the file has to be one that ran (x_ran), and 26B-A4B is told from
+; its family by its width
+p_gm_few_x:
+    call p_gm_few
+    jmp p_gm_ran
+p_gm_k32_x:
+    call p_gm_k32
+p_gm_ran:
+    test eax,eax
+    jz .r
+    push rdx
+    call x_moe_ran
+    pop rdx
+    test eax,eax
+    jz .r
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    cmp dword [rdi+OPA_K],2816
+    je .r
+    lea rax,[rel x_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+.r: ret
+
 ; a Q4_K embedding whose rows are the LM head's too stays Q4_K (the other
 ; families' becomes Q8_0 rows: k_x_embed_q4k)
 p_gm_embed:

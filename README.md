@@ -45,7 +45,7 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 
 **What's still llm.asm:** the original x86-64 engine, the NVIDIA drivers and many of the GPU kernels, and the idea of booting straight into a model.  Details and credits: [Upstream and license](#upstream-and-license).
 
-**What TIE gives back:** fixes and speedups that help the engine itself are offered to llm.asm.  [31 were merged](https://github.com/alesha-pro/llm.asm/pulls?q=is%3Apr+author%3Ajpr5+is%3Amerged) by December 22, 2026, including the [core of that GPU architecture](https://github.com/alesha-pro/llm.asm/pull/509).
+**What TIE gives back:** fixes and speedups that help the engine itself are offered to llm.asm.
 
 ## Proof
 

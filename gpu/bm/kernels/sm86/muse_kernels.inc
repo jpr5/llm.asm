@@ -275,3 +275,4 @@ k_g_sgate:
 GF_GLUQ8 k_g_sgate_q8, GF_SIG, 1
 
 %include "muse_attn.inc"             ; k_x_attn_q128
+%include "muse_norm.inc"             ; k_x_norm_q13 (exact_gptoss.inc's macros)

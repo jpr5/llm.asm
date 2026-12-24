@@ -10,6 +10,7 @@ import sys
 import numpy as np
 
 import test_xgemma as g
+import test_xgptoss
 import xemu
 import xtest
 
@@ -21,7 +22,8 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
-                          '%include "exact_cv5.inc"\n%include "exact_rope.inc"\n%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "heads_fast.inc"\n'
+                          '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n'
+                          '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_rope.inc"\n%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "heads_fast.inc"\n'
                           '%include "gemma_fast.inc"\n%include "muse_kernels.inc"\n')
     return K
 
@@ -200,7 +202,12 @@ def t_fast(rng):
     return ok
 
 
-GROUPS = {"fast": t_fast, "rope": t_rope, "gate": t_gate, "attn": t_attn, "attnq": t_attnq, "attn1": t_attn1}
+def t_norm(rng):
+    """a row of 6,656 values, normed and quantized by k_x_norm_q13"""
+    return test_xgptoss.t_norm(kern(), xtest.ref(), rng, "k_x_norm_q13", 0x6c00, 124, ((6656, 32, 1e-5), (6656, 64, 0.0)))
+
+
+GROUPS = {"fast": t_fast, "rope": t_rope, "gate": t_gate, "attn": t_attn, "attnq": t_attnq, "attn1": t_attn1, "norm": t_norm}
 
 
 def main():

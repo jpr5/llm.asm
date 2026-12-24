@@ -84,6 +84,12 @@ a_mu_attq:                              ; k_x_attn_g128's bank, a CTA eight toke
     GRID eax,r8w,1
     ret
 
+p_mu_norm_q:                            ; thirteen blocks of 32 for each of sixteen warps
+    xor eax,eax
+    cmp dword [rdi+OPA_K],6656
+    je p_x_norm_q
+    ret
+
 p_mu_att1:                              ; (the kernel's warps: a group of 16)
     call p_mu_wide
     test eax,eax

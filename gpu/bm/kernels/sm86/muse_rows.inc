@@ -14,6 +14,8 @@ EROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_ro
 ; four query heads a warp (muse_attn.inc), no card has run it: ahead of k_x_attn_g128, which
 ; TIE_EXACT=1 takes; the same bytes
 XROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_attq, 0, k_x_attn_q128, 224, 0x16400, 256, 1, a_mu_attq, 0, 26, 0, PM_WINDOW
+; a norm that quantizes too, of 6,656 values (muse_norm.inc): ahead of k_x_norm_q, the same bytes
+XROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_mu_norm_q, 0, k_x_norm_q13, 124, 0x6c00, 32, 1, a_go_norm_qf, 0, 0, 0
 ; one token: a CTA a chunk of 512 positions, then the merge
 EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_att1, 0, k_x_attn_gd128, 128, 0x10A00, 512, 1, a_gm_attn1, 0, 26, 0, PM_WINDOW
 ; any rows: 16 (token, query head) pairs of a KV head a CTA

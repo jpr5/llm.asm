@@ -41,9 +41,10 @@ var (
 		{bulletin: "AMD-SB-3020", snp: map[string]uint8{"Milan": 0x1b, "Genoa": 0x1b},
 			ucode: map[string]uint8{"Milan": 0xde, "Milan-X": 0x45, "Genoa": 0x56, "Genoa-X": 0x51, "Bergamo or Siena": 0x1b}},
 		{bulletin: "AMD-SB-3023", snp: map[string]uint8{"Milan": 0x1b, "Genoa": 0x1b, "Turin": 0x04}},
-		{bulletin: "AMD-SB-3027",
+		{bulletin: "AMD-SB-3027", // from a search engine's copy: not read on AMD's own page yet
 			ucode: map[string]uint8{"Milan": 0xde, "Milan-X": 0x47, "Genoa": 0x56, "Genoa-X": 0x51, "Bergamo or Siena": 0x1b, "Turin": 0x51, "Turin Dense": 0x4e}},
 		{bulletin: "AMD-SB-3033", info: 1 << 5},
+		// from a search engine's copy: not read on AMD's own page yet
 		{bulletin: "AMD-SB-3034", snp: map[string]uint8{"Milan": 0x1d, "Genoa": 0x1c, "Turin": 0x05}},
 		{bulletin: "AMD-SB-3037", snp: map[string]uint8{"Milan": 0x1e, "Genoa": 0x1d, "Turin": 0x06}},
 		{bulletin: "AMD-SB-3038", snp: map[string]uint8{"Milan": 0x1e, "Genoa": 0x1d, "Turin": 0x07}},

@@ -315,7 +315,8 @@ report to them (`server/internal/attest/verify/amd.go`):
 - **The levels come from AMD's certificate too.**  AMD makes a chip's key for its levels and names them in the certificate.  A report
   that claims others fails: an old firmware's key could sign anything.
 - **Which bulletins**: AMD-SB-3019, AMD-SB-3020, AMD-SB-3023, AMD-SB-3027, AMD-SB-3033, AMD-SB-3034, AMD-SB-3037, AMD-SB-3038, AMD-SB-3059 and
-  AMD-SB-3061.  These name something that a report shows.  AMD has bulletins without a level for a report, and nothing here can check those.
+  AMD-SB-3061.  The levels of AMD-SB-3027 and AMD-SB-3034 are from a search engine's copy of AMD's pages, and haven't been compared with the
+  pages themselves yet.  All ten name something that a report shows.  AMD has bulletins without a level for a report, and nothing here can check those.
 - **What we saw** in December 2026: AWS's and Google Cloud's chips (Milan) had every level.  Azure's in westus (Genoa) didn't have the
   four newest, AMD-SB-3037, 3038, 3059 and 3061.
 - **After 180 days** a warning says that the list is old.  A newer `tie` has a newer one.
@@ -324,7 +325,8 @@ report to them (`server/internal/attest/verify/amd.go`):
 chip's product line).  AMD's root has to have signed it, it has to be in date, and the certificate behind the chip's or the cloud's key must not be on
 it.  AMD doesn't revoke single chips.  It raises the level instead.  With `--save` the list is kept as `amd-crl.der` beside the evidence, for
 `tie offline` and `verify --receipt`.  Once it has run out, use `--at` with the day you saved it.  Without the list, or when AMD's service doesn't answer, a
-warning says that nothing was checked.
+warning says that nothing was checked.  On December 23, 2026 it ran against AMD's service with two saved proofs from Azure (DC2as_v5), one of the
+container and one of the no-OS image: neither was revoked, by AMD's list of November 23, 2026.
 
 ### Google Cloud's launch measurements
 
@@ -1476,5 +1478,5 @@ them with the quote:
   signed by a CA (`tie verify` without `--insecure-tls`); a load balancer
   passing TLS through; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
-  events on a real vTPM; `--fetch-certs` against AMD's KDS; `nitrotpm`
+  events on a real vTPM; AMD's revocation list for a cloud's key (VLEK), as on AWS; `nitrotpm`
   on other instance types than c7g.large, on x86-64, and on a kernel before 6.3.

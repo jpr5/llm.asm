@@ -846,10 +846,8 @@ GF_ATTN1 k_g_attn1_512, 512
 ; c0[0x160] gate rows, in and out  [0x168] up rows  [0x170] u32 M  [0x174] u32
 ; both rows' stride (floats)
 ; ----------------------------------------------------------------------------
-; GF_GLU name, gate (GF_GELU or one with its arguments: y, x, the other row's, temps)
-%macro GF_GLU 2
 align 256
-%1:
+k_g_geglu:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(0, 1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
@@ -871,13 +869,10 @@ align 256
     S_LDG_E             R11, R6, 0, CTRL_WR(1, 2)
     S_NOP               CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 2)
-    %2                  R12, R10, R11, R14
+    GF_GELU             R12, R10, R11, R14
     S_STG_E             R4, 0, R12, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
-%endmacro
-
-GF_GLU k_g_geglu, GF_GELU
 
 ; ----------------------------------------------------------------------------
 ; k_g_geglu_q8: a chunk's gate, as the down projection's FMT_Q8 rows (int8 per
@@ -886,8 +881,8 @@ GF_GLU k_g_geglu, GF_GELU
 ;   grid = (B rounded up: s_gx_bpad), block 256, regs 40;
 ;   k_swiglu_quant_q8_batch's bank: c0[0x160] codes  [0x168] scales  [0x170]
 ;   gate | up rows of 2 M  [0x178] state (+16 B)  [0x180] u32 M
-; GF_GLUQ8 name, gate, apart: 1: two activations of M a row, the other one's rows at
-; [0x188]
+; GF_GLUQ8 name, gate (GF_GELU or one with its arguments: y, x, the other row's,
+; temps), apart (1: two activations of M a row, the other one's rows at [0x188])
 ; ----------------------------------------------------------------------------
 %macro GF_GLUQ8 3
 align 256

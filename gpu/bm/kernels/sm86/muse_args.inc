@@ -15,8 +15,26 @@ p_mu_rope:
     mov ecx,[rdi+ATA_FLAGS]
     and ecx,ATF_QKNORM | ATF_PAIRS | ATF_VNORM | ATF_VISK | ATF_BIAS | ATF_QGATE | ATF_GATE
     cmp ecx,ATF_QKNORM | ATF_PAIRS
-    sete al
+    je mu_ran
 .r: ret
+
+; mu_ran() -> eax 1: this GPU has run the model (x_ran, exact_moe_args.inc), in fast mode as
+; in exact mode, or the harness asks for rows under test (TIE_FAST=t, TIE_EXACT=t). Else 0,
+; and why in ops_why
+mu_ran:
+    mov eax,1
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    call x_ran_here
+    test eax,eax
+    jnz .r
+    lea rcx,[rel mu_not_ran]
+    mov [rel ops_why],rcx
+.r: ret
+
+section .data
+mu_not_ran:     db "Muse Glimmer has run on NVIDIA's L4 alone, so it does not start on this GPU (for a test on it: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+section .text
 
 ; attention, where no row before these takes it: a window, or a group of 16
 p_mu_wide:

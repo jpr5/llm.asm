@@ -47,7 +47,11 @@ func gpuEngines() map[string]*gpuEngine {
 }
 
 // gpuHeads: the widths of attention head that the dense families' kernels read.
-var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}}
+var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128},
+	"gemma4": {512}, "muse-glimmer": {128}}
+
+// gpuUntested: families whose kernels no card has run yet, so the engine does not start with them.
+var gpuUntested = []string{"gemma4"}
 
 // shape is what the GPU checks read of a report.
 type shape struct {
@@ -137,10 +141,15 @@ func (s *shape) gpuCheck() (string, error) {
 	if e == nil {
 		var l []string
 		for a := range engines {
-			l = append(l, a)
+			if !slices.Contains(gpuUntested, a) {
+				l = append(l, a)
+			}
 		}
 		slices.Sort(l)
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
+	}
+	if slices.Contains(gpuUntested, s.arch) {
+		return "", refuse("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it", s.arch)
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"
@@ -215,6 +224,14 @@ func (s *shape) blackwell() string {
 		return "fast mode only"
 	}
 	return "fast and exact mode"
+}
+
+// only names the cards that a model is kept to, or is "".
+func (s *shape) only() string {
+	if s.arch == "muse-glimmer" {
+		return "Muse Glimmer starts on an L4 alone, the one card that has run it: any other GPU refuses it"
+	}
+	return ""
 }
 
 // gpuContainer writes the image's archive and gives its line for the summary.
@@ -308,5 +325,8 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	}
 	b.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
 	b.Say("# on an RTX PRO 6000 Blackwell: %s", s.blackwell())
+	if s.only() != "" {
+		b.Say("# %s", s.only())
+	}
 	return fmt.Sprintf("  GPU container (%s): %s (docker load -i; tag %s)", GPULinux, file, ref), nil
 }

@@ -46,23 +46,23 @@ u32 kvb    = 2 + 2 * EXACT
 
 context cap=min(meta_or(@context_length,4096),32768) per_pos=hd*8 cache=2*kvd*kvb*(((swa >> L) % 2) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+3*dim+2*qd+qkvd)*2048+402653184
 
-tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
+tensor  emb      "token_embd.weight"  types q4_k test q6_k q8_0
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
 ltensor q_norm   "blk.%d.attn_q_norm.weight"  types f32
 ltensor k_norm   "blk.%d.attn_k_norm.weight"  types f32
 ltensor pa_norm  "blk.%d.post_attention_norm.weight"  types f32
 ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32
 ltensor pf_norm  "blk.%d.post_ffw_norm.weight"  types f32
-ltensor wq       "blk.%d.attn_q.weight"  types q4_k q5_k q6_k q8_0
-ltensor wk       "blk.%d.attn_k.weight"  types q4_k q5_k q6_k q8_0
-ltensor wv       "blk.%d.attn_v.weight"  types q4_k q5_k q6_k q8_0
-ltensor wg       "blk.%d.attn_gate.weight"  types q4_k q5_k q6_k q8_0
-ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0
-ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q5_k q6_k q8_0
-ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k q8_0
-ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k q8_0
+ltensor wq       "blk.%d.attn_q.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wk       "blk.%d.attn_k.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wv       "blk.%d.attn_v.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wg       "blk.%d.attn_gate.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k test q5_k q6_k q8_0
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k test q5_k q6_k q8_0
 tensor  out_norm "output_norm.weight"  types f32
-tensor  head     "output.weight"  types q4_k q6_k q8_0
+tensor  head     "output.weight"  types q4_k test q6_k q8_0
 
 u32 vocab  = rows(emb)
 

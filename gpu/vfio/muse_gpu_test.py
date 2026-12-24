@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""muse_gpu_test.py [--server SERVER]
+
+Which GPUs and which files Muse Glimmer starts with, without a GPU. An L4 has run it, with every matrix in Q4_K, so:
+
+  starts    on an L4, as a user starts it (no TIE_FAST=t, no TIE_EXACT=t), in both modes: tieops linked against the
+            tracing NVRM as that card (CARD=l4 scripts/gpu/trace/link.sh ops, build/tieops-l4)
+  refused   on an A10G and an L40S, whose kernels are the same, on a V100 and a Blackwell card, whose packs have none;
+            and on an L4 a file with matrices of other types. The container's engine (build/tie-gpu86, -gpu70,
+            -gpu120) exits 78 with the reason on its last line, and (--server) the Go server stops with it
+  test      TIE_FAST=t and TIE_EXACT=t start all of these but the V100 and the Blackwell card
+
+make test-gpu-muse-server builds what it needs. Small files with random weights (tests/exact/gpu/gen_fam_gguf.py).
+"""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+B = os.path.join(ROOT, "build")
+REFUSED = 78
+ALONE = "Muse Glimmer has run on NVIDIA's L4 alone"
+TYPES = "a type the GPU's kernels do not read"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--server", type=os.path.abspath)
+    a = ap.parse_args()
+    bad = 0
+    base = {k: v for k, v in os.environ.items() if k not in ("TIE_FAST", "TIE_EXACT")}
+
+    def check(what, ok, info=""):
+        nonlocal bad
+        bad += not ok
+        print("%s  %s%s" % ("ok  " if ok else "FAIL", what, "  " + info if info else ""), flush=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        def small(name):
+            subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", name],
+                           check=True, stdout=subprocess.DEVNULL)
+            return os.path.join(td, name)
+        q4, mix, ids = small("synth-mu-g16.gguf"), small("synth-mu-mix.gguf"), os.path.join(td, "ids")
+        with open(ids, "w") as f:
+            f.write(",".join(str(300 + 29 * i) for i in range(20)))
+        for card, model, name, why in (("l4", q4, "Q4_K", None), ("l4", mix, "Q4_K, Q6_K and Q8_0", TYPES),
+                                       ("a10g", q4, "Q4_K", ALONE), ("l40s", q4, "Q4_K", ALONE)):
+            for mode, env in (("fast", dict(TIE_EXACT="0")), ("exact", dict(TIE_EXACT="1")),
+                              ("fast, for a test", dict(TIE_EXACT="0", TIE_FAST="t")), ("exact, for a test", dict(TIE_EXACT="t"))):
+                r = subprocess.run([os.path.join(B, "tieops-" + card), model, "ids", ids, "2"], cwd=td, env=dict(base, TIE_MAX_SEQ="1024", **env),
+                                   capture_output=True, text=True, errors="replace", timeout=300)
+                last = r.stderr.rstrip("\n").split("\n")[-1]
+                up = r.returncode == 0 and "ops: ready" in r.stderr
+                check("%s on an %s, %s: %s" % (name, card.upper(), mode, "starts" if not why or "test" in mode else "refused"),
+                      up if not why or "test" in mode else not up and why in r.stderr, "%d: %s" % (r.returncode, last[:200]))
+        for prog, card, why in (("tie-gpu86", "an A10G", ALONE), ("tie-gpu70", "a V100", "kernel"), ("tie-gpu120", "a Blackwell card", "")):
+            prog = os.path.join(B, prog)
+            for mode in ("--fast", "--exact"):
+                what = "the container's engine on %s, %s mode" % (card, mode[2:])
+                r = subprocess.run([prog, "-m", q4, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, env=base, stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, errors="replace", timeout=120)
+                last = r.stderr.rstrip("\n").split("\n")[-1]
+                want = "exact mode was asked for" if mode == "--exact" and why != ALONE else why
+                check("%s: does not start" % what, r.returncode == REFUSED and want in last, "%d: %s" % (r.returncode, last[:240]))
+                if a.server:
+                    env = dict(base, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=q4, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
+                    check("%s: the server stops" % what, r.returncode == 1 and "restarting" not in r.stderr, "%d" % r.returncode)
+    print("muse_gpu_test: %s" % ("%d FAILED" % bad if bad else "ok"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

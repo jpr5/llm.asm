@@ -2133,6 +2133,8 @@ server stops with it. For a test, `TIE_FAST=t` takes the fast ones and
 `TIE_EXACT=t` the exact ones: tieops reads both, tie-gpu the first. When a card
 has run a row, it becomes a `ROW` or an `EROW`, and the model leaves
 `GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's and gpt-oss's.
+A model that ran on some GPUs only is kept to them by `x_ran`
+(`exact_moe_args.inc`): the mixtures of experts in exact mode, Muse Glimmer in both.
 
 The bare-metal image takes the mode from the user data (`TIE_EXACT=1`) or
 `LLM.CFG` (`engine=--exact`), the VFIO worker from `--exact`:
@@ -2882,8 +2884,11 @@ Checked without a GPU:
 ## Muse Glimmer
 
 `families/muse.asm`, on the dense rows (family id 1): Meta's Muse Glimmer 1.5
-30B, text.  No card has run its kernels yet, so they're switched off as Gemma 4's
-are: the engine takes the model with `TIE_FAST=t` or `TIE_EXACT=t` alone.  What
+30B, text.  An L4 has run it with Meta's Q4_K file, in both modes, so it starts
+there and with that type of matrix alone.  On any other GPU `p_mu_rope`
+(`muse_args.inc`) refuses it by the list `x_ran`, and types that didn't run stand
+after `test` in the program.  `TIE_FAST=t` and `TIE_EXACT=t` start both for a test.
+What
 differs from Qwen3:
 
 - Three of four layers slide over a window of 2,048 positions, with RoPE on
@@ -2908,7 +2913,7 @@ and Gemma 4's `gemma_args.inc`.
 | kernels | file | what |
 |---|---|---|
 | `k_x_rope_pn`, `k_g_rope_pn` | `muse_kernels.inc` | the q and k norms, RoPE on adjacent pairs, the KV store; exact and fast |
-| `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows |
+| `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows (a `TROW`: no card has run that one) |
 | `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
 
 The sliding layers' caches are rings of 4,096 rows ("Shorter caches"); the RoPE and
@@ -2918,6 +2923,35 @@ tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24
 
 It's for the GPU container.  The no-OS image refuses it: it hasn't the chat
 template.  Nor do the V100's pack and the Blackwell build have the kernels.
+
+On an L4 (Google g2-standard-4, NVIDIA's driver 595.112.07, December 24, 2026),
+with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256 `ded20b3b`):
+
+- Exact mode through the Go server and `tie-gpu`: the five recorded requests
+  ([EXACT.md](EXACT.md#reference-answers)) gave the recorded tokens, all 184, and
+  the longest prompt has 1,599.
+- Exact mode's logits, all 202,048, after five prompts of 1, 40, 700 and 2,600
+  made-up tokens and of 184 tokens of text: the CPU engine's bytes.  So were those
+  of two small files with random weights, after eight prompts of 1 to 600 tokens each.
+- Fast mode's logits after four of these prompts, against exact mode's: the same
+  first choice each time, KL 2.1e-4 to 4.0e-4.  Its answers to three questions were
+  right and ended by themselves.
+
+Speed, with `lbench` at a context of 4,096 tokens, llama.cpp v1.2.0 with `-ngl 99
+-fa 1` on the same file:
+
+| tokens/s | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|
+| exact | 400 | 332 | 10.3 |
+| fast | 870 | 889 | 16.6 |
+| llama.cpp v1.2.0 | 837 ± 14 | 830 ± 2 | 15.8 |
+
+TIE's are from the second run on.  Nearly all of a written token is the Q4_K GEMVs
+(94% in exact mode, 95% in fast mode).  In exact mode the Q4_K GEMMs are 89% of a
+prompt of 512, and attention is 23% of one of 2,048.
+
+Not run on a card: more than 2,600 tokens, so no sliding layer's ring has gone round
+there, only on the emulator; the image itself under Docker; an A10G or an L40S.
 
 Checked without a GPU:
 

@@ -40,7 +40,7 @@ one() {
 	# enough of the head for the 256 logits compared: a Q6_K one (Granite's) does a row a CTA
 	h=64; case $1 in synth-gh*) h=256 ;; esac
 	s=$(seq -s , 30 27 $((30 + 27 * ($2 - 1)))); echo "$s" > "$d/ids"
-	(cd "$d" && TIE_EXACT=0 TIE_MAX_SEQ=1024 "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
+	(cd "$d" && TIE_FAST=t TIE_MAX_SEQ=1024 "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
 		--head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
 	k=0

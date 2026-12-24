@@ -3802,7 +3802,8 @@ test-gpu-programs:
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	$(PYTHON) tests/exact/gpu/test_kqwhole.py
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
-# exact, or the engine takes a smaller one and says so (no GPU)
+# exact, or the engine takes a smaller one and says so; and the headers of real
+# files fit their graph programs (no GPU)
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
 	$(PYTHON) tests/exact/gpu/test_contexts.py
@@ -4037,6 +4038,22 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
+# logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
+# heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,
+# and the load-time rows of Q5_0, Q5_1 and an expert's K-quants; the Go server's
+# engine: ids, launches, refusals, the real models' shapes; fast mode's logits
+# near the CPU's (GEMMA: g16)
+.PHONY: test-exact-gpu-prompts-gemma test-gpu-gemma-kernels test-gpu-gemma-server test-gpu-gemma-fast
+test-exact-gpu-prompts-gemma: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh gemma
+test-gpu-gemma-kernels:
+	sh scripts/gpu/test_gemma.sh kernels
+test-gpu-gemma-server:
+	sh scripts/gpu/test_gemma.sh server
+test-gpu-gemma-fast:
+	sh scripts/gpu/test_gemma.sh fast
+
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

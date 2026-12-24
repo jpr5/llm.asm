@@ -13,7 +13,8 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS, fast mode only |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
-| Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
+| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | the engine has kernels for the A10G, L4 and L40S, switched off until a card has run them ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
+| Qwen3-Next, Gemma 4 E2B and E4B, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 
 "Engine only" means the GPU engine runs the family from the command line ([docs/GPU-OPS.md](GPU-OPS.md)), and serving it from a GPU image is not checked yet.  What was checked, file by file: [gpu/README.md](../gpu/README.md#what-the-images-serve).

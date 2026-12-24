@@ -24,6 +24,7 @@ prog_table:
     dq prog_nemotronh
     dq prog_nemotronmoe
     dq prog_graniteh
+    dq prog_gemma4
     dq prog_gptoss
 prog_table_end:
 
@@ -68,5 +69,7 @@ align 8
 prog_graniteh:
 %include "graniteh.asm"
 align 8
+prog_gemma4:
+%include "gemma4.asm"
 prog_gptoss:
 %include "gptoss.asm"

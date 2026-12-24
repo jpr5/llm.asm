@@ -56,6 +56,18 @@ CPU engine:
                       the tied embedding Q6_K, the rest Q4_K
   synth-gh-g6.gguf    the same with heads of 128 (h-1b: 2 on 1 KV head), Q6_K attn_v and ffn_down, Q8_0 ssm_in
 
+  synth-gm-g16.gguf   gemma4 (unsloth's gemma-4-12b Q4_K_M types): dim 256, FFN 512, 3 layers: two sliding-window ones
+                      (window 6; 16 heads of 256 on 8 KV heads), one global (16 heads of 512 on 1 KV head, no
+                      attn_v); attn_v and ffn_down Q6_K in layer 0, Q4_K in 1; ffn_down Q6_K in 2; every
+                      other matrix and the tied embedding Q4_K; aarch64/tests/gemma_test.py's vocabulary
+  synth-gm-g8.gguf    gemma4 (the 31B's grouping): 8 heads on 4 KV heads of 256, and on 1 KV head of 512; Q8_0 and
+                      other types: attn_output, ffn_gate and ffn_up Q6_K in layer 0, attn_q, attn_k and attn_v Q6_K
+                      in 0, attn_q and attn_k Q6_K in 2, a Q6_K embedding
+  synth-gm-a4b.gguf   gemma4 (26B-A4B): g16's attention on 8 and 2 KV heads; 16 experts of width 192, 8 used, beside a
+                      dense feed-forward of 320 (the real 704 and 2112 are no multiples of 256 either); the down
+                      matrices, dense and experts': Q5_1 and Q5_1 in layer 0, Q5_0 and Q8_0 in 1, Q8_0 and Q5_0
+                      in 2; the experts' gate | up Q4_K, in layer 1 Q6_K
+
 The others: head dim 128 (h64: 64), FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
 of aarch64/tests/gen_gguf.py (pre smollm and SmolLM2's template for llama,
@@ -279,8 +291,7 @@ def build_nemotron(rng):
 
 def build_nemotron_moe(rng, q40):
     """The same in the shapes of the 30B-A3Bs: q40: Nemotron 3.5 Lightning's Q4_0 file (Q4_0 experts, every other
-    matrix Q8_0), else 3 Nano's Q4_K_M (Q5_0 rows of dim values, Q8_0 the others). The real files have no
-    expert_gating_func."""
+    matrix Q8_0), else 3 Nano's Q4_K_M (Q5_0 rows of dim values, Q8_0 the others). The real files have no expert_gating_func."""
     import nemotron_test as nm
     t = dict.fromkeys(("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh"), g.T_Q8_0) if q40 else {}
     return nm.build(rng, nm.vocabulary(rng), moe=True, dim=384, pattern="MFAF", heads=16, kvh=1, hd=128, H=8, P=64, N=128, G=8, E=16, K=6,
@@ -293,6 +304,27 @@ def build_graniteh(rng, heads, **types):
     t = dict({k: g.T_Q4_K for k in ("in", "q", "k", "v", "o", "gate", "up", "down")}, out_proj=g.T_Q6_K, emb=g.T_Q6_K)
     return gt.build(rng, dim=256, hidden=512, layers=4, attn=(2,), heads=heads, kvh=1, H=8, N=128,
                     vocab=g.arch_vocabulary(rng, "granite", 4099), types=dict(t, **types))
+
+
+def build_gemma(rng, heads, types):
+    import gemma_test as gt
+    vocab, merges = gt.vocabulary()
+    q4 = dict((k, g.T_Q4_K) for k in ("q", "k", "v", "o", "gate", "up", "down"))
+    return gt.build(rng, dim=256, hidden=512, pattern=(1, 1, 0), heads=heads, kvs=heads // 2, hds=256, kvg=1, hdg=512,
+                    window=6, softcap=30.0, vocab=vocab, merges=merges, types=dict(q4, **types))
+
+
+def build_gemma_moe(rng):
+    import gemma_test as gt
+    import nemotron_test as nt
+    gt.MORE_TYPES.update({nt.T_Q5_0: nt.q5_0_tensor, nt.T_Q5_1: nt.q5_1_tensor})
+    vocab, merges = gt.vocabulary()
+    types = dict((k, g.T_Q4_K) for k in ("emb", "q", "k", "v", "o", "gate", "up", "gu_exps"))
+    for l, (d, e) in enumerate(((nt.T_Q5_1, nt.T_Q5_1), (nt.T_Q5_0, g.T_Q8_0), (g.T_Q8_0, nt.T_Q5_0))):
+        types["blk.%d.ffn_down.weight" % l], types["blk.%d.ffn_down_exps.weight" % l] = d, e
+    types["blk.1.ffn_gate_up_exps.weight"] = g.T_Q6_K
+    return gt.build(rng, dim=256, hidden=320, pattern=(1, 1, 0), heads=16, kvs=8, hds=256, kvg=2, hdg=512, moe=(16, 8, 192),
+                    window=6, softcap=30.0, vocab=vocab, merges=merges, types=types)
 
 
 def build_gptoss(rng, edge=False, q8=False):
@@ -334,6 +366,14 @@ def main():
     for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
+                       ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
+                           [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
+                               "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
+                       ("synth-gm-g8.gguf", lambda r: build_gemma(r, 8, dict(
+                           [("emb", g.T_Q6_K), ("blk.1.ffn_down.weight", g.T_Q8_0)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
+                               "0.attn_q", "0.attn_k", "0.attn_v", "0.attn_output", "0.ffn_gate", "0.ffn_up",
+                               "2.attn_q", "2.attn_k")]))),
+                       ("synth-gm-a4b.gguf", build_gemma_moe),
                        ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
                        ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True)),
                        ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),

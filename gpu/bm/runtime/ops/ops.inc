@@ -34,7 +34,8 @@
 %define WT_F32          0
 %define WT_F16          1
 %define WT_Q4_0         2
-%define WT_Q5_0         6               ; (files only: the pack's rows of it are Q8_0's, PL_AS)
+%define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
+%define WT_Q5_1         7               ; (the same)
 %define WT_Q8_0         8
 %define WT_Q4_K         12
 %define WT_Q5_K         13
@@ -43,6 +44,8 @@
 %define WT_IQ4_NL       20
 %define WT_IQ4_XS       23
 %define WT_MXFP4        39
+%define WT_EXPERTS      0x80            ; pack_layouts only: | a type: its rows in a stack of experts
+                                        ;  (perm experts): Q4_K the file's blocks, others Q8_0 rows
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -121,6 +124,11 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
+; Gemma 4
+%define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
+%define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
+%define OP_NORM_MUL     29      ; A2[B, K] = rmsnorm(A0) * NMA_C * NRA_W (0: no weights)
+%define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
 ; Mamba-2 (docs/EXACT.md "Mamba-2")
 %define OP_CONV_SSM     32      ; A2[B, M] = silu(causal conv4 of A0's M columns from CSA_COL
                                 ;  (rows CSA_LDX apart; W0 the taps [M][4], the layer's last
@@ -202,6 +210,8 @@
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
 %define NRF_LAST        1               ; only the last of the B rows
+%define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
+%define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2
@@ -212,6 +222,8 @@
                                         ; rows as llama.cpp's llama files have them
                                         ; (a program that permutes them at upload,
                                         ; perm pairs, asks for halves instead)
+%define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
+%define ATF_VISK        128             ; ROPE_KV: no v rows: v is k before its norm and RoPE
 
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA
@@ -343,6 +355,7 @@
 %define PM_FAST         1
 %define PM_EXACT        2
 %define PM_XTEST        4
+%define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode

@@ -61,6 +61,7 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/start"
 )
 
 // The options. What was asked for is checked or refused: a value that is empty (a
@@ -314,6 +315,27 @@ func fileSHA256(name string) (string, error) {
 // from an earlier release would pass what this one refuses.
 const checks = 7
 
+// A release sets both (scripts/dist/tie-program.sh).
+var version, commit = "", ""
+
+// cmdVersion also names the images that tie start may run.
+func cmdVersion() error {
+	v := "tie, built from source"
+	if version != "" {
+		v = "tie " + version + ", commit " + commit
+	}
+	fmt.Println(v)
+	l, err := start.Images()
+	for _, i := range l {
+		kind := i.Kind
+		if kind == start.Container {
+			kind = "container"
+		}
+		fmt.Printf("  %s: %s\n", strings.Join(strings.Fields(i.Model+" "+kind+" "+i.Cloud+" "+i.Family), " "), i.Image)
+	}
+	return err
+}
+
 func usage() {
 	fmt.Fprint(os.Stderr, `tie: a TIE server of your own on a confidential VM, and the proof of what it runs
 
@@ -326,6 +348,7 @@ func usage() {
   tie verify --receipt FILE --evidence DIR    check a saved answer, without a network
   tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
+  tie version                       this program's release, and the images it can start
 
 start and stop take --dry-run: they show the commands and change nothing in the cloud.
 tie COMMAND --help lists a command's options.
@@ -343,6 +366,8 @@ func main() {
 	case "checks":
 		fmt.Println(checks)
 		return
+	case "version":
+		ok, err = true, cmdVersion()
 	case "start":
 		ok, err = cmdStart(os.Args[2:])
 	case "list":

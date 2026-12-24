@@ -424,7 +424,15 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	say("")
 	for _, a := range cmds {
 		t := time.Now()
-		if _, err := runner.Run(ctx, a...); err != nil {
+		_, err := runner.Run(ctx, a...)
+		for i := 0; i < 6 && start.Later(err) && ctx.Err() == nil; i++ {
+			pause(ctx)
+			_, err = runner.Run(ctx, a...)
+		}
+		if err != nil && start.Optional(a) && ctx.Err() == nil {
+			say("  skip  %-52s the machine's console can't be read: %s", brief(a), printable(err.Error()))
+			continue
+		} else if err != nil {
 			return false, err
 		}
 		say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))

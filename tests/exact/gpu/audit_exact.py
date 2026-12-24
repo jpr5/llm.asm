@@ -7,7 +7,8 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
     cycles to a guard or select) against its first reader on every path from
     its producer (fall-through and branch targets), over the whole image
-  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe and test_x35's cases, plus k_x_copy, run on
+  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe and test_x35's cases, plus k_x_copy, (--only: test_xgemma and
+    test_gemma_fast's too), run on
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
 
@@ -30,6 +31,7 @@ SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n'
        '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gptoss.inc"\n'
+       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_nmoe.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
@@ -207,9 +209,11 @@ def main():
     import test_xnmoe
     import test_x35
     import test_xheads
-    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35):
-        if a.only and mod.__name__ not in a.only.split(","):
-            continue
+    import test_xgemma
+    import test_gemma_fast
+    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_xgemma, test_gemma_fast):
+        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast):
+            continue                    # (Gemma 4's: scripts/gpu/test_gemma.sh kernels)
         sys.argv = [mod.__file__]
         # (k_x_gate35's, k_x_route's, k_x_gate_add's, k_x_ssm_dt's and k_x_nm_route's binary64 instructions are xemu's alone:
         # XEMU_COLLECT=1 test_x35.py gate, test_xmoe.py route gate, test_xmamba.py dt, test_xnmoe.py route)
@@ -234,7 +238,7 @@ def main():
     ok &= not hz
     # the instructions of each kernel of the full image that no case ran
     # (padding and S_END_KERNEL's tail aside)
-    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_")) and "." not in n):
+    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_", "k_g_")) and "." not in n):
         pcs = [pc for pc in k.code if top(k, pc) == kn and k.code[pc].name not in ("?", "S_END_KERNEL")]
         miss = [pc for pc in pcs if (kn, pc - k.syms[kn]) not in ran]
         movs_miss = [pc for pc in miss if k.code[pc].name == "S_MOV_C0"]

@@ -656,8 +656,8 @@ void ref_attend_head(const float *q, const float *k, const float *v, size_t n,
                      size_t hd, float scale, size_t chunk, float *out)
 {
     size_t nc = (n + chunk - 1) / chunk;
-    float sc[1024], o[64][256], ml[64][2] = {{0}};
-    if (chunk > 1024 || nc > 64 || hd > 256) return;
+    float sc[1024], o[64][512], ml[64][2] = {{0}};
+    if (chunk > 1024 || nc > 64 || hd > 512) return;
     for (size_t c = 0; c < nc; c++) {
         size_t t0 = c * chunk, t1 = t0 + chunk < n ? t0 + chunk : n;
         for (size_t t = t0; t < t1; t++) sc[t - t0] = ref_dot_f32(q, k + t * hd, hd) * scale;
@@ -665,7 +665,7 @@ void ref_attend_head(const float *q, const float *k, const float *v, size_t n,
         for (size_t i = 0; i < hd; i++) o[c][i] = 0.0f;
         for (size_t t = t0; t < t1; t++) ref_saxpy(o[c], v + t * hd, hd, sc[t - t0]);
     }
-    ref_attend_merge(&o[0][0], 256, &ml[0][0], nc, hd, 0, out);
+    ref_attend_merge(&o[0][0], 512, &ml[0][0], nc, hd, 0, out);
 }
 
 /* ---- the 8-bit cache (--kv q8) ------------------------------------------- */
@@ -708,9 +708,9 @@ void ref_attend_cached(const float *q, const float *k, const float *v, size_t lo
                        float scale, size_t chunk, int kv, const float *sink, float *out)
 {
     size_t c0 = lo / chunk, nc = (lo + n + chunk - 1) / chunk - c0;
-    float sc[1024], o[64][256], ml[64][2] = {{0}}, row[256], dq[8], dk[8];
+    float sc[1024], o[64][512], ml[64][2] = {{0}}, row[512], dq[8], dk[8];
     int8_t qq[256], kq[256];
-    if (chunk > 1024 || nc > 64 || hd > 256 || (kv == 2 && hd > 128)) return;
+    if (chunk > 1024 || nc > 64 || hd > 512 || (kv == 2 && hd > 128)) return;
     if (kv == 2) ref_kvq_row(q, hd, qq, dq);
     for (size_t c = 0; c < nc; c++) {
         size_t t0 = c ? (c0 + c) * chunk - lo : 0, e = (c0 + c + 1) * chunk - lo, t1 = e < n ? e : n;
@@ -729,7 +729,7 @@ void ref_attend_cached(const float *q, const float *k, const float *v, size_t lo
             ref_saxpy(o[c], vr, hd, sc[t - t0]);
         }
     }
-    ref_attend_merge(&o[0][0], 256, &ml[0][0], nc, hd, sink, out);
+    ref_attend_merge(&o[0][0], 512, &ml[0][0], nc, hd, sink, out);
 }
 
 /* ---- Gemma 4 --------------------------------------------------------------- */

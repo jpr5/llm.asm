@@ -256,6 +256,12 @@ mounted.
   widths do not start, and `scripts/tie build --gpu` refuses them.
 - Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.  The 27B
   files of Qwen3.5 and Qwen3.6 have 6, and are refused.
+- Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, with
+  heads of 256 and 512.  No card has run them yet, so they are switched off: the
+  GPU engine does not start with these models, in either mode, and `scripts/tie
+  build --gpu` refuses them ([what was checked without a
+  card](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).  gpt-oss's are switched off
+  in the same way.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,

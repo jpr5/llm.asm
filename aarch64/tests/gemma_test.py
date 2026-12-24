@@ -212,12 +212,17 @@ def arr(key, et, items):
     return out + np.asarray(items, dtype="<u4").tobytes()
 
 
+MORE_TYPES = {}     # GGUF type: its maker (rng, rows, width), for a caller's other types
+
+
 def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, hds=32, kvg=1, hdg=64,
           window=5, softcap=3.0, vocab=None, merges=None, template=TEMPLATE, types=None, drop_key=None,
-          extra=(), kvg_override=None, no_v_global=True, ctx=4096, ple=0, shared=0, moe=None, drop_tensor=None):
-    """A gemma4 GGUF file in bytes. types: {kind: GGUF type} for the matrices (default Q8_0).
+          extra=(), kvg_override=None, no_v_global=True, ctx=4096, ple=0, shared=0, moe=None, drop_tensor=None,
+          blank=False):
+    """A gemma4 GGUF file in bytes. types: {kind or tensor name: GGUF type} for the matrices (default Q8_0).
     hidden: one width or one per layer; ple: per-layer embedding width (E2B / E4B), shared: layers
-    at the end that read another layer's KV; moe: (experts, used, width) for 26B-A4B's layers."""
+    at the end that read another layer's KV; moe: (experts, used, width) for 26B-A4B's layers. blank: the matrices are zeros and
+    not made: (the file up to its tensors, [(offset, bytes)] of the vectors, the file's size)."""
     types = types or {}
     hid = list(hidden) if isinstance(hidden, (list, tuple)) else [hidden] * len(pattern)
     if vocab is None:
@@ -267,10 +272,13 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
     def mat(name, M, K, kind, E=0):
         if name == drop_tensor:
             return
-        t = types.get(kind, {"router": T_F32, "ple_proj": T_BF16}.get(kind, T_Q8_0))
-        mk = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_K: q5k_tensor,
-              T_F32: float_tensor("<f4"), T_BF16: float_tensor("bf16")}[t]
-        if E:
+        t = types.get(name, types.get(kind, {"router": T_F32, "ple_proj": T_BF16}.get(kind, T_Q8_0)))
+        mk = None if blank else {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_K: q5k_tensor,
+              T_F32: float_tensor("<f4"), T_BF16: float_tensor("bf16"), **MORE_TYPES}[t]
+        if blank:
+            row = {T_Q8_0: K // 32 * 34, T_Q4_K: K // 256 * 144, T_Q6_K: K // 256 * 210, 6: K // 32 * 22, 7: K // 32 * 24, T_F32: K * 4}[t]
+            tensors.append((name, (K, M, E) if E else (K, M), t, range(max(E, 1) * M * row)))
+        elif E:
             tensors.append((name, (K, M, E), t, mk(rng, M * E, K)))
         else:
             tensors.append((name, (K, M), t, mk(rng, M, K)))
@@ -332,6 +340,13 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
         off += (len(data) + 31) // 32 * 32
     out = head + tinfo
     out += b"\0" * ((-len(out)) % 32)
+    if blank:
+        at, vecs = len(out), []
+        for _, _, _, data in tensors:
+            if isinstance(data, bytes):
+                vecs.append((at, data))
+            at += (len(data) + 31) // 32 * 32
+        return out, vecs, at
     for _, _, _, data in tensors:
         out += data + b"\0" * ((-len(data)) % 32)
     return out

@@ -1,13 +1,13 @@
 ; ============================================================================
 ; kernels/sm86/mamba_rows.inc - the Mamba-2 mixer's ops and ReLU^2 (Granite
 ; 4.0-H, Nemotron 3 Nano; docs/EXACT.md "Mamba-2"). Their kernels
-; (exact_mamba.inc) keep the contract's steps, so a row serves both modes;
-; exact mode's are under test until a card has run them. Argument writers and
-; predicates: mamba_args.inc
+; (exact_mamba.inc) keep the contract's steps, so a row serves both modes.
+; No card has run them, so these models start with TIE_FAST=t or TIE_EXACT=t
+; alone. Argument writers and predicates: mamba_args.inc
 ; ============================================================================
-; MROW: fast mode, and exact mode under test
+; MROW: a TROW and an XROW in one (tie_rows.inc)
 %macro MROW 19
-    dd %1, %2, %6, %7, PM_FAST | PM_XTEST, %8
+    dd %1, %2, %6, %7, PM_FTEST | PM_XTEST, %8
     dq %11
     dd %12, %13, %14, %15
     dq %16, %17, %9

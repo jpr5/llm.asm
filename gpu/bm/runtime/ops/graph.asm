@@ -38,7 +38,7 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
-global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
+global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
 
 section .text
 
@@ -281,6 +281,10 @@ record_one:
     shl eax,8
     or eax,2
     mov [rel ops_err],eax
+    lea rdi,[rel ops_refused]
+    mov rsi,r12
+    mov ecx,OPA_SIZE
+    rep movsb
 .fail:
     mov rax,-1
 .ret:
@@ -826,6 +830,19 @@ select:
     pop rbx
     ret
 
+; ops_row_in(rdi = OPA, esi = PM_* modes) -> rax: a row for the call in these modes, or
+; 0 (why ops_mode has none: ops_err stays)
+ops_row_in:
+    push qword [rel ops_mode]
+    mov [rel ops_mode],esi
+    xor esi,esi
+    xor edx,edx
+    xor ecx,ecx
+    call select
+    pop rcx
+    mov [rel ops_mode],ecx
+    ret
+
 ; feat_ok(rdi = OPA or 0, rbx = row) -> ZF: the row can do what the call asks
 ; for beyond its op (PM_WINDOW ..)
 feat_ok:
@@ -1295,7 +1312,8 @@ out_slots:
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; MOE_GLU: out, scratch A3 .. A5
     db 1 << 2           ; GATE_ADD
     db 1 << 2           ; SCALE
-    db 0, 0             ; -
+    db 1 << 2           ; NORM_ADD
+    db 1 << 2           ; SOFTCAP
     db 1 << 2           ; HC_PRE
     db 1 << 2           ; HC_ACT
     db 1 << 2           ; HC_MIX
@@ -1303,9 +1321,10 @@ out_slots:
     db 1 << 2           ; PLE_ROWS
     db (1 << 2) | (1 << 4) | (1 << 5)   ; PLE_MIX: the streams; A4, A5 its scratch
     db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
-    db 0                ; -
+    db 1 << 2           ; GEGLU
     db 1 << 2           ; ADD_BIAS
-    db 0, 0, 0          ; -
+    db 1 << 2           ; NORM_MUL
+    db 0, 0             ; -
     db 1 << 2           ; CONV_SSM
     db (1 << 2) | (1 << 3)  ; SSM_SCAN: out; A3 the steps and decays
     db 1 << 2           ; SSM_NORM
@@ -1327,6 +1346,7 @@ alignb 16
 e_opa:          resb OPA_SIZE
 e_opa2:         resb OPA_SIZE
 g_fopa:         resb OPA_SIZE
+ops_refused:    resb OPA_SIZE           ; the call ops_err's cause 2 is about
 alignb 8
 g_nacts:        resd 1
 g_pending:      resd 1

@@ -4,11 +4,13 @@
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
 ; tokens, at any number of tokens, one included. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    W0's type picks the GEMM (.kind: MXFP4, Q4_0, Q8_0); all matrices alike
+;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q4_0, Q8_0, Q4_K in the
+;              file's blocks); gate and up alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
-;   the sum    ascending expert id by fma, with biases or not
+;   the sum    ascending expert id by fma, with biases or not; or rank order, with a
+;              scale an expert or not (gemma_moe.inc)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
 ; exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
 ; ============================================================================
@@ -17,6 +19,12 @@
 ml_stride:
     cmp r8d,WT_Q4_0
     je .q40
+    cmp r8d,WT_Q4_K
+    jne .mx
+    shr eax,8
+    imul eax,eax,144
+    ret
+.mx:
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
@@ -51,13 +59,21 @@ ml_slot:
 p_ml_glu:
     call ml_slot
     mov ecx,[rdi+OPA_M]
-    cmp dword [rdi+MOA_SUM],0           ; (no kernel for another sum yet)
-    jne .no
     cmp dword [rdi+MOA_ACT],MOA_ACT_RELU2
     je .relu2
-    cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
+    cmp dword [rdi+MOA_SUM],1
     ja .no
-    cmp eax,ecx                         ; both take a gate, and gpt-oss's its biases
+    je .sum
+    cmp qword [rdi+MOA_DS],0            ; (rank order's alone takes scales)
+    jne .no
+    jmp .sum_ok
+.sum:
+    cmp qword [rdi+MOA_BD],0            ; and no biases
+    jne .no
+.sum_ok:
+    cmp dword [rdi+MOA_ACT],MOA_ACT_GELU
+    ja .no
+    cmp eax,ecx                         ; each takes a gate, and gpt-oss's its biases
     je .no
     cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
     jne .types
@@ -71,16 +87,22 @@ p_ml_glu:
     jne .no
     cmp qword [rdi+MOA_BU],0
     jne .no
+    cmp dword [rdi+MOA_SUM],0           ; ascending ids alone, no scales
+    jne .no
+    cmp qword [rdi+MOA_DS],0
+    jne .no
 .types:
+    mov eax,[rdi+OPA_WT2]
+    call .type
+    jne .no
     mov eax,[rdi+OPA_WT]
-    cmp eax,WT_MXFP4
+    call .type
     je .t
-    cmp eax,WT_Q4_0
-    je .t
-    cmp eax,WT_Q8_0
+    cmp eax,WT_Q4_K                     ; (its rows: K / 256 blocks)
     jne .no
-.t: cmp [rdi+OPA_WT2],eax
-    jne .no
+    test dword [rdi+OPA_K],255
+    jnz .no
+.t:
     cmp qword [rdi+OPA_W1],0
     je .shape
     cmp [rdi+OPA_WT1],eax
@@ -116,6 +138,13 @@ p_ml_glu:
     cmp rdx,XM_CODES
     setbe al
     ret
+.type:                                  ; ZF: a type of 32 k values
+    cmp eax,WT_MXFP4
+    je .tr
+    cmp eax,WT_Q4_0
+    je .tr
+    cmp eax,WT_Q8_0
+.tr: ret
 .no:
     xor eax,eax
     ret
@@ -160,10 +189,16 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
-    cmp dword [rbx+MOA_ACT],MOA_ACT_RELU2
-    je .relu2
+    cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
+    je .gelu
+    ja .relu2
     mov eax,ebp
     call x_mg_glu                       ; silu(gate) up (its own bank: k_x_swiglu)
+    jmp .acted
+.gelu:
+    mov eax,ebp
+    call x_mg_gelu                      ; (k_x_swiglu's bank too)
+.acted:
     test rax,rax
     jz .r
     jmp .down
@@ -206,6 +241,7 @@ x_ml_glu:
     xor ecx,ecx
     mov esi,[rbx+OPA_K]                 ; rows
     mov r9d,[rbx+OPA_M]                 ; of
+    mov r8d,[rbx+OPA_WT2]
     call .gm
     test rax,rax
     jz .r
@@ -219,7 +255,9 @@ x_ml_glu:
     mov [rdi+0x198],eax                 ; slots K apart
     mov [rdi+0x1a0],ebp
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
-    ; the sum in ascending expert id
+    ; the sum: in ascending expert id, or by rank
+    cmp dword [rbx+MOA_SUM],0
+    jne .rank
     cmp qword [rbx+MOA_BD],0
     jne .bias
     call x_mg_sum
@@ -233,6 +271,16 @@ x_ml_glu:
     mov rcx,[rbx+MOA_BD]
     mov [rdi+0x190],rcx
     call x_mg_sum_c0
+    jmp .r
+.rank:
+    QNEW k_x_moe_sum_r, 64, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rcx,[rbx+MOA_DS]
+    mov [rdi+0x198],rcx
+    call x_mg_sum_c0
 .r: add rsp,8
     pop rbp
     pop r15
@@ -245,6 +293,7 @@ x_ml_glu:
 ; rax the launch or 0: the tokens' FMT_Q8E rows in
 .gu:
     mov r9d,[rbx+OPA_K]
+    mov r8d,[rbx+OPA_WT]
     call .gm
     test rax,rax
     jz .gr
@@ -264,26 +313,32 @@ x_ml_glu:
 .gr:
     ret
 ; .gm(rax = the matrix, ecx = Y's first float in a slot, esi = an expert's rows, r9d
-; = their length) -> rax the launch or 0, rdi its bank: what gate, up and down share
+; = their length, r8d = their type) -> rax the launch or 0, rdi its bank: what gate,
+; up and down share
 .gm:
     push rax
     push rcx
     push rsi
     push r9
-    sub rsp,8
-    cmp dword [rbx+OPA_WT],WT_MXFP4
+    push r8
+    cmp r8d,WT_MXFP4
     je .mx
-    cmp dword [rbx+OPA_WT],WT_Q4_0
+    cmp r8d,WT_Q4_K
+    je .q4
+    cmp r8d,WT_Q4_0
     je .q40
     QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
     QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
     jmp .kind
+.q4:
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    jmp .kind
 .mx:
     QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
-    add rsp,8
+    pop r8
     pop r9
     pop rsi
     pop rcx
@@ -299,7 +354,6 @@ x_ml_glu:
     mov [rdi+0x188],esi
     mov [rdi+0x18c],r9d
     mov eax,r9d
-    mov r8d,[rbx+OPA_WT]
     call ml_stride
     mov [rdi+0x190],eax
     imul eax,esi

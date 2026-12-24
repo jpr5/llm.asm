@@ -150,7 +150,7 @@
     S_LDG_E_128         _gh, R20, 0, _lc
     S_LDG_E             _gs, R28, 0, _lc
     %endif
-    %if %1 != 4
+    %if %1 < 4 || %1 == 6
     S_LDG_E_128         _gx, R18, _xo, _lc
     S_LDG_E_128         (_gx + 4), R18, 16, _lc
     S_LDG_E             (_gs + 1), R22, 0, _lc

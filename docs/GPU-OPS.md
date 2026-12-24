@@ -489,19 +489,24 @@ against the CPU engine with `--exact` on the same machine:
 - Fast mode, the 4B: KL to exact mode's logits 0.9e-3 to 1.3e-3 after prompts of 100, 106
   and 700 tokens, with the same top token.
 
-Speed with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on
-the same L4 and L40S and file:
+Speed of fast mode with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0
+(`-ngl 99 -fa 1`) on the same L4 and L40S and file:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G, exact | 3,920 | 3,350 | 134.6 |
-| A10G, fast | 5,210 | 5,090 | 138.3 |
-| L4, exact | 3,640 | 3,020 | 77.1 |
-| L4, fast | 4,900 | 4,670 | 79.2 |
-| L4, llama.cpp v1.2.0 | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
-| L40S, exact | 10,270 | 8,920 | 188.6 |
-| L40S, fast | 12,480 | 12,340 | 194.7 |
-| L40S, llama.cpp v1.2.0 | 16,030 ± 711 | 16,375 ± 160 | 221.8 |
+| A10G | 5,210 | 5,090 | 138.3 |
+| L4 | 4,900 | 4,670 | 79.2 |
+| L4, llama.cpp | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
+| L40S | 12,480 | 12,340 | 194.7 |
+| L40S, llama.cpp | 16,030 ± 711 | 16,375 ± 160 | 221.8 |
+
+Exact mode on the same machines, and what it costs against fast mode:
+
+| tokens/s | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|
+| A10G | 3,920 (25%) | 3,350 (34%) | 134.6 (3%) |
+| L4 | 3,640 (26%) | 3,020 (35%) | 77.1 (3%) |
+| L40S | 10,270 (18%) | 8,920 (28%) | 188.6 (3%) |
 
 Of a written token on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
 Q4_K ones 17%, the LM head and the other Q8_0 one 14%.

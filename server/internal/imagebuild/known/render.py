@@ -7,6 +7,13 @@ import json
 import sys
 
 sys.path[:] = [p for p in sys.path if p]
+SECONDS, MEMORY, TEXT = 30, 1 << 30, 1 << 20      # what a template may use, and write in one test case
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (SECONDS, SECONDS))
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))
+except (ImportError, ValueError, OSError):      # macOS has no limit on memory, Windows has none of this
+    pass
 try:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
     import jinja2.ext
@@ -42,6 +49,15 @@ def render_all(template):
     env.filters["tojson"] = lambda x, **kw: json.dumps(x, ensure_ascii=False, **{k: v for k, v in kw.items() if k == "indent"})
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = lambda fmt: "01 Jan 2026"
+    # jinja2 before 3.1.6, where the distribution has not mended it: a template could leave the sandbox
+    for hole in ("{{ ('{0.__class__}'|attr('format'))(1) }}", "{{ call('{0.__class__}'.format) }}"):
+        try:
+            leaks = "class" in env.from_string(hole).render(call=lambda f: f(1))
+        except Exception:
+            leaks = False
+        if leaks:
+            sys.exit("the sandbox of the jinja2 installed here has a known hole, and the template is somebody else's program: "
+                     "pip install -U jinja2 (3.1.6 or newer)")
     t = env.from_string(template.decode("utf-8"))
     out = []
     for conv in conversations():
@@ -51,9 +67,12 @@ def render_all(template):
                 if think is not None:
                     kw["enable_thinking"] = think
                 try:
-                    out.append(t.render(**kw))
+                    text = t.render(**kw)
                 except Exception as e:
-                    out.append("<error %s: %s>" % (type(e).__name__, e))
+                    text = "<error %s: %s>" % (type(e).__name__, e)
+                if len(text) > TEXT:
+                    sys.exit("the chat template writes %d characters for a short conversation" % len(text))
+                out.append(text)
     return out
 
 

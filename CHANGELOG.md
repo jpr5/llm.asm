@@ -22,6 +22,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The no-OS image for confidential VMs on Azure: Azure's host could have made it change its own memory, by the number it gave a VMBus channel or by offering a PCI network card.  Build the image again if you use it.  We don't publish one.
 - `tie replay` and `scripts/tie replay` refuse an answer that programs can read in two ways, with a name given twice or its text under `Choices`.  Before, they compared only the tokens there and said MATCH ([docs](docs/RECEIPTS.md#replaying)).
 - A signed `MODEL_URL` isn't written to the log with its signature any more.
+- **Look into `BUILD.JSON` if you built an image from an address with a login or a signature in it.**  `scripts/tie build` wrote the whole address into that file, which is in the image and which the server gives out at `/v1/build`.  Renew the login if the image is public.  Now the address goes in without it.
+- `scripts/tie verify --image --rerun` doesn't follow a link that the engine in the image leaves in place of its scores.  It led to a file on your computer.
 
 **Added**
 - Meta's Muse Glimmer 1.5 30B, text, from its GGUF file, on ARM64 and x86-64 CPUs, in exact and fast mode.  A 4-bit file needs about 16 GB of memory.  `reasoning_effort` sets how long it thinks ([docs](docs/MODELS.md#muse-glimmer-gguf)).

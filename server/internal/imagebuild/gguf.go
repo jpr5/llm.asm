@@ -98,7 +98,14 @@ type headerReader struct {
 
 var errEnds = errors.New("the file ends inside its header")
 
+// headerMost: the largest vocabularies make headers of some 30 MB. The file can be sparse,
+// so its size alone is no limit to what is read into memory.
+const headerMost = 1 << 30
+
 func (h *headerReader) bytes(n int64) ([]byte, error) {
+	if n > headerMost-h.pos && n <= h.size-h.pos {
+		return nil, refuse("a header of more than %d MiB: not a model file", headerMost>>20)
+	}
 	if n > h.size-h.pos {
 		return nil, refuse("%v", errEnds)
 	}

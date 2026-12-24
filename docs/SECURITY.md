@@ -237,7 +237,7 @@ renders its own built-in templates and refuses a Qwen file whose template
 is not on its list of hashes. `scripts/tie build` may put a known
 template's text into a user's file in place of an unknown one that renders
 the same; that rendering runs once, at build time, on the builder's own
-machine and file, in jinja2's sandbox, never in an image
+machine and file, in jinja2's sandbox (a version with a known hole is refused), never in an image
 ([build-your-own.md](build-your-own.md#chat-templates)).
 
 ## What is not defended
@@ -428,6 +428,7 @@ didn't cover:
 | one client could queue any number of requests for evidence, up to seconds each on Azure, and they were worked off after it had gone | `server/attest.go`, `auth.go` | fixed (one at a time, four wait) |
 | bodies sent a byte at a time held all admission places for 60 s | `server/admit.go` | fixed (10 s, then 64 kB a second); a client with the token can still take every place, as every slot |
 | `/v1/embeddings` and `/v1/rerank` encoded a request's whole frame again for each input before it had a place in the queue (0.4 s for 1 MB) | `server/embeddings.go`, `rerank.go` | fixed |
+| with `ATTEST_OPEN=1`, a request for evidence with a bad nonce, which is refused at once, counted against the limit for requests without a token, so anybody could use that up for the others (not in a release).  Test: `TestAttestOpen` | `server/auth.go` | fixed (only a request that gets evidence counts) |
 | a signed `MODEL_URL` was logged with its signature | `server/fetch.go` | fixed |
 | `/v1/rerank` of the images: a document that isn't valid JSON inside (`{"text":"a"x,"b","b",...}`) was counted as one and read as many, up to 270,000 where 2,048 have room, over other connections' memory and beyond (v0.7.2 to v0.8.6; needs the token where one is set). Test: `make test-vec-attack-x86`, `-a64` | `platform/vec.asm`, `vec.s` | fixed (such a body is refused, and the list has a limit of its own) |
 | the same route with `"return_documents": true`: 1 MB of `<` becomes 6 MB in the answer, written into 4 MB (the same versions). Test: the same | `platform/vec.asm`, `vec.s` | fixed (413 `answer_too_large`) |
@@ -439,3 +440,10 @@ didn't cover:
 | `scripts/tie replay` and `verify --url` printed a server's or a file's text as it came, so it could rewrite the lines above it on a terminal | `scripts/tie` | fixed (as in `tie`) |
 | three release jobs that sign what they build took Go's build cache from other workflow runs, whose actions are named by tag, not by hash | `.github/workflows/release.yml` | fixed (no cache there, and no checkout but the site's keeps its token) |
 | an ENA card that made a completion queue longer than asked for, or a virtio card that counted more sent frames than there are buffers, had the driver read or write past its memory | `platform/ena.*`, `virtio_net.*` | fixed; these hosts are trusted |
+| `tie build` and `scripts/tie build` wrote the command with the model's address into `BUILD.JSON`, with the login or the signature that an address can have.  The file is in the image, and the server gives it out (`scripts/tie`: releases up to v0.8.6).  Test: `TestBuildKeepsTheAddressSecret` | `server/internal/imagebuild/build.go`, `scripts/tie` | fixed (the address goes in without them) |
+| the engine in an image that `verify --image --rerun` tries out could leave a link where its scores belong, and the program read the file it led to on your computer, for a checksum, or without end (`scripts/tie`: releases up to v0.8.6).  Test: `TestHostileEngine` | `server/internal/imagebuild/reference.go`, `scripts/tie` | fixed (a link is refused) |
+| the same engine could write without end into the memory of `tie`, and its container ran on when `tie` gave up (not in a release).  Test: the same | `server/internal/imagebuild/reference.go` | fixed (16 MiB, and the container is stopped) |
+| `tie build --push`: a registry could lead the login or the model on to plain HTTP, or to a server on your own computer (not in a release).  Test: `TestRegistryLeadsNowhereElse` | `server/internal/imagebuild/registry.go` | fixed |
+| `tie build` rendered an unknown chat template with any `jinja2`; before 3.1.6 a template could leave its sandbox (not in a release).  Test: `TestRenderWithBrokenSandbox` | `server/internal/imagebuild/known/render.py` | fixed (such a `jinja2` is refused) |
+| the release's program `tie` took the digests that `tie start` and `tie build` rely on from the registry by tag, and was signed with them: whoever can write to the registry could have moved a tag in between (not in a release).  Test: `make test-dist` | `.github/workflows/release.yml` | fixed (only from images that the release signed) |
+| the jobs that push and sign ran whatever `crane` was newest on GitHub, unchecked, and built the images on base images named by tag (releases up to v0.8.6; we know of no misuse) | `.github/workflows/release.yml`, `Dockerfile` | fixed (one version, held against Go's checksum database; base images by digest); BuildKit itself is still taken by tag |

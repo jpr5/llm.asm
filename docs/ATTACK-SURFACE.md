@@ -154,9 +154,9 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | `server/attest_google.go` `server/internal/attest/azure.go` | 6 10 | ask the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` `TestAttestGoogleConfig` |
 | `server/cmd/tie/main.go` | 5 6 10 | asks a server for evidence; no redirects | `TestClientFollowsNoRedirect` `TestPrintable` |
 | `server/cmd/tie/replay.go` | 5 10 | asks a server, or starts one on a loopback port | `TestReplayStartsAServer` `TestReplayHTTPS` |
-| `server/cmd/tie/build.go` `server/internal/imagebuild/build.go` `server/internal/imagebuild/registry.go` | 4 5 6 9 | read a model file, fetch the published engine from a registry by its digest, write an image folder, push it when asked | `TestBuildPartsHeldToTheirDigests` `TestBuildRefusalsAsTheScript` `TestBuildFromURL` `TestBuildPush` |
-| `server/internal/imagebuild/reference.go` `server/internal/imagebuild/template.go` | 5 9 10 | run the engine once for the reference answer, and Python for a chat template TIE doesn't know; a list of arguments, no shell | `TestBuildWithoutDocker` `TestBuildRefusalsAsTheScript` |
-| `server/cmd/tie/verify_image.go` `server/cmd/tie/chip.go` | 5 6 10 | ask a server, or take an image apart | `TestVerifyAsTheScript` |
+| `server/cmd/tie/build.go` `server/internal/imagebuild/build.go` `server/internal/imagebuild/registry.go` | 4 5 6 9 | read a model file, fetch the published engine from a registry by its digest, write an image folder, push it when asked.  A registry can lead a login or a layer only to https, and not to this machine; an address goes into the image without its login and signature | `TestBuildPartsHeldToTheirDigests` `TestBuildRefusalsAsTheScript` `TestBuildFromURL` `TestBuildPush` `TestRegistryLeadsNowhereElse` `TestBuildKeepsTheAddressSecret` `TestSparseHeader` `FuzzModelFile` |
+| `server/internal/imagebuild/reference.go` `server/internal/imagebuild/template.go` | 1 5 8 9 10 | run the engine once for the reference answer (for `tie verify --image --rerun` it's the one in anybody's image), in a container without a network or rights where there is Docker, with a limit on what it writes and how long; and Python for a chat template TIE doesn't know, with limits, and only with a `jinja2` whose sandbox holds; a list of arguments, no shell | `TestHostileEngine` `TestRenderWithBrokenSandbox` `TestRenderEnds` `TestBuildWithoutDocker` `TestBuildRefusalsAsTheScript` |
+| `server/cmd/tie/verify_image.go` `server/cmd/tie/chip.go` | 5 6 9 10 | ask a server, or take an image apart, which can be anybody's | `TestVerifyAsTheScript` `TestHostileEngine` `TestLargeManifest` |
 | `server/cmd/tie/start.go` `server/internal/start/start.go` | 5 6 10 | run `az`, `gcloud` or `aws` with a list of arguments, no shell; send the token only after the evidence passed | `TestNoShellCharacters` `TestWaitGoesNowhereElse` `TestStartToTheEnd` |
 | `server/internal/start/azure.go` | 6 | asks Azure's public price list | `TestAzurePrice` |
 | `server/internal/nvrim/fetch.go` | 6 10 | asks NVIDIA for reference values and revoked certificates, which are signed | `TestFetch` `TestRefused` |
@@ -181,7 +181,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 
 ### Jobs that can write or sign
 
-Their workflows run on tags and by hand, `signing.yml` also when the signing scripts change on a branch of this repository.  None runs for a pull request.  In these jobs the check above also asks for four things: every action is named by its commit, no cache that other runs can write, no token left in the checkout, and nothing of the event inside a script.  In every workflow it asks for `permissions:` at the top.
+The program `tie` is built with digests out of the registry, so it takes them only from images that the same release signed (`scripts/dist/signed-ref.sh`).  Their workflows run on tags and by hand, `signing.yml` also when the signing scripts change on a branch of this repository.  None runs for a pull request.  In these jobs the check above also asks for five things: every action is named by its commit, no cache that other runs can write, no token left in the checkout, nothing of the event inside a script, and no tool that is whatever was newest that day.  The images that ours are built on have to be named by their digest.  In every workflow it asks for `permissions:` at the top.
 
 <!-- checked: signing-jobs -->
 | job | kinds | what it can do | tests |
@@ -197,7 +197,8 @@ Their workflows run on tags and by hand, `signing.yml` also when the signing scr
 
 - **The token on a confidential VM.**  It comes in the user data, so the cloud's host knows it, and can put its own there.  With that it can use the server.  It can't pass off another image or answer as this one ([ATTESTATION.md](ATTESTATION.md)).
 - **The GPU engines** while they serve: what one request leaves in a card's memory for the next one.  The state that carries over is set to zero before each request, by reading the code.  In exact mode the recorded answers, asked one after another, would show a mistake (`tests/exact/answers.py`), but only on a card, by hand.
-- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.
+- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.  It reads a model file and a file of token ids; ids that the model doesn't have are refused (`make test-arm64-engine`).
 - **One client with the token** that takes every place in the queue.  There's no limit per client.
 - **A web page against a server without a token** on your own machine: a page you visit can make your browser send requests to `127.0.0.1`.  It can't read the answers, unless its name is made to point there (DNS rebinding).  The server keeps nothing of others' requests that it could read.
+- **What builds the images besides that**: BuildKit and its SBOM scanner, which `docker/setup-buildx-action` takes by a tag, and Debian's and Homebrew's packages, which their signatures vouch for.
 - **Timing**: what a client can learn about others' requests from how long its own take.

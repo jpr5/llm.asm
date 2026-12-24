@@ -251,11 +251,19 @@ func TestAttestOpen(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	const evidence = "/v1/attestation?nonce=00"
+	const evidence = "/v1/attestation?nonce=000102030405060708090a0b0c0d0e0f"
 	if c := ask(requireAPIKey(testKey, nil, next), "GET", evidence, ""); c != 401 {
 		t.Errorf("off by default: %d", c)
 	}
 	h := requireAPIKey(testKey, &evidenceLimit{}, next)
+	// what is refused for its nonce or its receipt uses up nothing
+	for range evidenceBurst {
+		for _, q := range []string{"", "?nonce=", "?nonce=00", "?nonce=zz", "?nonce=" + strings.Repeat("00", 65), evidence[len("/v1/attestation"):] + "&receipt=00"} {
+			if c := ask(h, "GET", "/v1/attestation"+q, ""); c != 200 {
+				t.Fatalf("%q was counted: %d", q, c)
+			}
+		}
+	}
 	for _, c := range []struct {
 		method, path, auth string
 		code               int

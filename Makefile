@@ -4194,6 +4194,14 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q4
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
+# Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
+# logits as without drafts, right and wrong ones, on the same emulator.
+# CASES="5:4+4/2,lanes ..." picks the runs (tests/exact/gpu/test_draft.py)
+.PHONY: test-gpu-draft
+test-gpu-draft:
+	sh scripts/gpu/ops.sh > /dev/null
+	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops $(CURDIR)/build/tieops-draft
+	$(PYTHON) tests/exact/gpu/test_draft.py build/tieops-draft $(CASES)
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

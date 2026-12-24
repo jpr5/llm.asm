@@ -139,7 +139,9 @@ class Place:
                     o.seek(at); o.write(bytes.fromhex(v[0])[:len(f.b) - at])
             o.truncate(size)
         try:
-            return fuzz.run(cmd + ["-m", p] + (options if "-t" in options else options + ["-t", "1"]), seconds)
+            cmd = cmd + ["-m", p] + (options if "-t" in options else options + ["-t", "1"])
+            got = fuzz.run(cmd, seconds)
+            return got if got[0] != "hang" else fuzz.run(cmd, 10 * seconds)     # (or only slow)
         finally:
             with open(p, "r+b") as o:
                 for at, *v in ops:

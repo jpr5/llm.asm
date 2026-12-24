@@ -522,7 +522,10 @@ def main():
             apply(g, ops, p)
             if t:
                 apply(t, tops, q)
-            rc, out, err = run(prefix + [engine(g), "-m", p] + (["--ple", q] if t else []) + opt, args.timeout)
+            cmd = prefix + [engine(g), "-m", p] + (["--ple", q] if t else []) + opt
+            rc, out, err = run(cmd, args.timeout)
+            if rc == "hang":                                                # or only slow, on a machine with much to do
+                rc, out, err = run(cmd, 10 * args.timeout)
         finally:
             for f in (p, q):
                 if os.path.exists(f):

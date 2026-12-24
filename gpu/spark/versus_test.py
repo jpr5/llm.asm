@@ -116,15 +116,18 @@ def engine_part(d):
     keep = ask.recorded, ask.build, ask.checksum, ask.available
     ask.build, ask.checksum = lambda folder: program, lambda path: model["sha256"]
     ask.recorded, ask.available = lambda which=None: (size, zeros), lambda: 110.0
-    m = gpu(tokens)
-    rc, out, log, left = t.job(program, [m], versus, [file, "--how", "3"], 0)
+    m, fast = gpu(tokens), gpu(tokens)
+    rc, out, log, left = t.job(program, [fast, m], versus, [file, "--how", "3"], 0)
     print(out)
-    row = [l.split()[1:] for l in out.splitlines() if l.startswith("TIE  ")]
+    row = [l.split()[2:] for l in out.splitlines() if l.startswith("TIE exact  ")]
+    names = e.kernel_names()
+    t.check("fast mode first, then exact mode", [any(names[l["at"]] == "k_fused_qk_rope_gqa_f16" for l in x.list) for x in (fast, m)] == [True, False] and
+            "TIE fast  " in out and "that costs, against TIE fast: " in out, out)
     t.check("TIE's engine: a recorded question, then prompts of 512 and 4,096 tokens and 128 after each, six times", rc == 0 and not left and
             "the recorded question got the recorded answer" in out and len(row) == 1 and all(float(x) > 0 for x in row[0]), out + log[-3000:])
     t.check("its memory as --how 3 has it", {k for k, n in m.how.items() if n > 1 << 30} == {(True, True)}, m.how)
     tokens[-7] += 1
-    rc, out, log, left = t.job(program, [gpu(tokens)], versus, [file, "--how", "3"], 0)
+    rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens)], versus, [file, "--how", "3"], 0)
     t.check("another token in the last round: not measured", rc == 1 and "different answers" in out, out)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
 
@@ -178,9 +181,11 @@ def main():
     full = ["model.gguf", "--how", "3", "--llama-bench", bench, "--vllm", python, "--vllm-model", model4, "--vllm-memory", "0.25"]
     rc, out, log, left = t.job("", [], versus, full, 0)
     print(out)
-    row = {l.split()[0]: l.replace(" b9000 ", " ").split()[1:] for l in out.splitlines() if l.startswith(("TIE  ", "llama.cpp b", "vLLM  "))}
+    row = {l.split()[0]: l.replace(" b9000 ", " ").split()[1:] for l in out.splitlines() if l.startswith(("llama.cpp b", "vLLM  "))}
+    row.update({" ".join(l.split()[:2]): l.split()[2:] for l in out.splitlines() if l.startswith(("TIE fast  ", "TIE exact  "))})
     t.check("three engines, measured", rc == 0 and out.rstrip().splitlines()[-2].startswith("MEASURED, "), out)
-    t.check("TIE: memory as asked for, the median without the first", said[0][-1] == "3" and row.get("TIE") == ["1000", "1000", "50.0", "50.0"], row)
+    t.check("TIE: fast, then exact, memory as asked for, the median without the first", [x[-1] for x in said[:2]] == ["19", "3"] and
+            row.get("TIE fast") == row.get("TIE exact") == ["1000", "1000", "50.0", "50.0"] and "0% of the speed reading 512" in out, row)
     # the faster of 512 and 2,048 at once: 512 / 2 + 204.8, and written tokens 32 - depth / 1000
     t.check("llama.cpp: the faster size of pieces, the median, writing after a prompt's length", row.get("llama.cpp") == ["461", "2253", "236.3", "232.7"] and
             "b9000 (abcdef012345), CUDA" in out and "\nllama.cpp b9000 " in out, row)

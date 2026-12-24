@@ -211,6 +211,7 @@ q_new:
         mov     w21, w2
         mov     w22, w3
         mov     w26, w4
+        mov     w27, w5
         mov     w0, #1
         bl      enc_slot
         cbz     x0, 9f
@@ -219,7 +220,7 @@ q_new:
         LDRG    w24, enc_row_cfg                // not the row's split and prefetch: the graph's
         LDRG    w25, enc_row_pf
         STRG    w26, enc_row_cfg
-        STRG    wzr, enc_row_pf
+        STRG    w27, enc_row_pf
         mov     x0, x23
         mov     w1, w19
         mov     w2, w20

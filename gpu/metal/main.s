@@ -12,7 +12,8 @@
 //
 //   tie-metal -m MODEL.gguf [-c CTX|auto] [-t N] [--fast] --worker
 //       the worker protocol on stdin / stdout (gpu/metal/worker.s), for
-//       TIE's Go server; -t and --fast are the CPU engines' flags, accepted
+//       TIE's Go server; -t and --fast are the CPU engines' flags, accepted,
+//       and so is --kv f32 in exact mode, whose KV cache is that
 //
 // Generated ids go to stdout, one line; timings to stderr.
 // ============================================================================
@@ -46,7 +47,7 @@ _main:
         str     xzr, [sp, #112]                 // --opb FILE
         str     xzr, [sp, #128]                 // --worker
         str     xzr, [sp, #136]                 // --tokenize TEXT
-        str     xzr, [sp, #144]                 // --dump-logits FILE
+        stp     xzr, xzr, [sp, #144]            // --dump-logits FILE, --kv f32
         mov     x0, #PM_EXACT                   // exact mode unless --fast (the CPU engines' default)
         adrp    x1, ops_mode@PAGE
         str     x0, [x1, ops_mode@PAGEOFF]
@@ -152,6 +153,17 @@ _main:
         str     x0, [x1, g_plepath@PAGEOFF]
         b       1b
 57:     mov     x0, x27
+        LADR    x1, o_kv                        // --kv f32: exact mode's KV cache (tie replay names it)
+        bl      streq
+        cbz     x0, 58f
+        bl      next_arg
+        LADR    x1, o_f32
+        bl      streq
+        str     x0, [sp, #152]
+        cbnz    x0, 1b
+        LADR    x0, s_nokv
+        bl      die
+58:     mov     x0, x27
         LADR    x1, o_bench
         bl      streq
         cbz     x0, 6f
@@ -173,7 +185,14 @@ _main:
 20:     cbnz    x22, 21f
         LADR    x0, s_usage
         bl      die
-21:     LDRG    x0, g_plepath                   // else TIE_PLE (tie-serve's)
+21:     ldr     x0, [sp, #152]                  // (fast mode's cache is half precision)
+        LDRG    x1, ops_mode
+        cmp     x1, #PM_FAST
+        ccmp    x0, #0, #4, eq
+        b.eq    27f
+        LADR    x0, s_nokv
+        bl      die
+27:     LDRG    x0, g_plepath                   // else TIE_PLE
         cbnz    x0, 26f
         LADR    x0, s_envple
         bl      _getenv
@@ -760,6 +779,8 @@ o_worker: .asciz "--worker"
 o_t:      .asciz "-t"
 o_fast:   .asciz "--fast"
 o_exact:  .asciz "--exact"
+o_kv:     .asciz "--kv"
+o_f32:    .asciz "f32"
 o_dump:   .asciz "--dump-logits"
 s_nodump: .asciz "cannot write the --dump-logits file"
 o_tok:    .asciz "--tokenize"
@@ -768,6 +789,7 @@ s_envple: .asciz "TIE_PLE"
 o_auto:   .asciz "auto"
 s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] [--ple PLE.gguf] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
 s_notfin:   .asciz "the model's output is not finite"
+s_nokv:   .asciz "--kv: only f32, and only in exact mode"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

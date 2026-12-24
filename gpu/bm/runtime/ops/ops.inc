@@ -177,6 +177,9 @@
 %define ATA_BIAS        (OPA_AUX + 80)  ; q, k, v bias VAs (ATF_BIAS)
 %define ATA_MAXSEQ      (OPA_AUX + 104) ; u32 cache positions
 %define ATA_KPOOL       (OPA_AUX + 108) ; u32 ATTENTION with A4 (Qwen4's QSA selection): its block size
+%define ATA_WINDOW      (OPA_AUX + 112) ; u32 ATTENTION: a sliding window, the positions a row sees,
+                                        ;  its own among them (position p: max(p + 1 - window, 0)
+                                        ;  .. p); 0: all. Rows with PM_WINDOW alone take it
 %define NRA_W           (OPA_AUX + 0)   ; OP_NORM: weights VA
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
@@ -287,6 +290,10 @@
 %define PM_FAST         1
 %define PM_EXACT        2
 %define PM_XTEST        4
+; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
+; that asks takes only rows with the bit, one that does not takes any.
+; Never set in ops_mode
+%define PM_WINDOW       0x100           ; ATTENTION with ATA_WINDOW
 
 %define PB_ANY          3
 %define PB_ONE          1       ; B == 1 (decode)

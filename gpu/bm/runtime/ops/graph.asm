@@ -796,6 +796,12 @@ select:
     call row_base_match
     test eax,eax
     jz .n
+    mov rdi,r12
+    call feat_ok
+    jnz .n
+    mov rdi,r15
+    call feat_ok
+    jnz .n
     mov rax,[rbx+PE_PRED]
     test rax,rax
     jz .r
@@ -816,6 +822,22 @@ select:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; feat_ok(rdi = OPA or 0, rbx = row) -> ZF: the row can do what the call asks
+; for beyond its op (PM_WINDOW)
+feat_ok:
+    xor ecx,ecx
+    test rdi,rdi
+    jz .t
+    cmp dword [rdi+OPA_OP],OP_ATTENTION
+    jne .t
+    cmp dword [rdi+ATA_WINDOW],0
+    je .t
+    or ecx,PM_WINDOW
+.t: mov eax,[rbx+PE_MODE]
+    not eax
+    test eax,ecx
     ret
 
 ; row_base_match(rdi = OPA, rsi = row) -> eax 1 when mode, weight type,

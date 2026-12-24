@@ -85,7 +85,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 2 | `norm` | OUT = rmsnorm(IN) * weight (eps); flag 1: only the last of the B rows |
 | 3 | `matmul` | OUT[b, 0..M) (+)= IN[b] W0^T (ADD), row stride LDY. Stacked: W1, W2 (rows M1, ..) continue W0's output columns (q|k|v) |
 | 4 | `rope_kv` | per-head q/k RMS norm (flag 1), RoPE on `rot` dims (static cos/sin tables or per-run angles), K and V stored to the layer's cache (flag 2: FP16), q written out (flag 8: q and its gate interleaved per head) |
-| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate) |
+| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate); `window` (0: none): a sliding window, below |
 | 6 | `swiglu` | OUT = silu(IN) * IN2 (M, LDY) |
 | 7 | `argmax` | state.out_token = argmax of IN[0..M) |
 | 8 | `last_row` | OUT = IN[B-1] (in a head: the forward's rows) |
@@ -94,6 +94,18 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+
+*Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
+of positions a row sees, its own among them: the row at position p attends to
+`max(p + 1 - window, 0) .. p`, and 0 means all of them. It is an expression of
+the layer, so any layers can have one, each its own (`window=(L % 2) ? 0 :
+win`). The KV cache keeps every position either way. In exact mode the chunks
+of 512 end where they do without a window, so a row's first one may be short
+(docs/EXACT.md). Only rows with `PM_WINDOW` in `PE_MODE` take such a call: the
+runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
+it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
+sm86 pack has them for heads of 64 in exact mode, under test
+(`k_x_attn_w_h64`, `k_x_attn_tw_h64`).
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -2405,7 +2417,8 @@ Fast mode and the container were not run in pairs on the L4 or the L40S.
   harness sets that bit in `ops_mode`). A row whose kernel already keeps the
   contract (copies, integer-only steps) carries `PM_FAST | PM_EXACT`. Fast
   and exact rows of one op sit in one table; the row order within a mode is
-  the preference, as in fast.
+  the preference, as in fast. The bits from 0x100 up say what a row can do
+  that only some calls ask for (`PM_WINDOW`).
 - Forms: exact rows read and write `FMT_Q8E` (and f32); fast forms
   (`FMT_Q8_1`, `FMT_Q8XS`, ...) are never read in exact mode, so format
   settling cannot mix them: an exact `OP_QUANT` row is the only producer of

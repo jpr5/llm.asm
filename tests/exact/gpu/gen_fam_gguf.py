@@ -40,6 +40,14 @@ CPU engine:
                       16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
                       expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
 
+  synth-gm-g16.gguf   gemma4 (unsloth's gemma-4-12b Q4_K_M types): dim 256, FFN 512, 3 layers: two sliding-window ones
+                      (window 6; 16 heads of 256 on 8 KV heads), one global (16 heads of 512 on 1 KV head, no
+                      attn_v); attn_v and ffn_down Q6_K in layer 0, Q4_K in 1; ffn_down Q6_K in 2; every
+                      other matrix and the tied embedding Q4_K; aarch64/tests/gemma_test.py's vocabulary
+  synth-gm-g8.gguf    gemma4 (the 31B's grouping): 8 heads on 4 KV heads of 256, and on 1 KV head of 512; Q8_0 and
+                      other types: attn_output, ffn_gate and ffn_up Q6_K in layer 0, attn_q, attn_k and attn_v Q6_K
+                      in 0, attn_q and attn_k Q6_K in 2, a Q6_K embedding
+
 The others: head dim 128 (h64: 64), FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
 of aarch64/tests/gen_gguf.py (pre smollm and SmolLM2's template for llama,
@@ -253,6 +261,14 @@ def build_moe(rng, q3m):
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
 
 
+def build_gemma(rng, heads, types):
+    import gemma_test as gt
+    vocab, merges = gt.vocabulary()
+    q4 = dict((k, g.T_Q4_K) for k in ("q", "k", "v", "o", "gate", "up", "down"))
+    return gt.build(rng, dim=256, hidden=512, pattern=(1, 1, 0), heads=heads, kvs=heads // 2, hds=256, kvg=1, hdg=512,
+                    window=6, softcap=30.0, vocab=vocab, merges=merges, types=dict(q4, **types))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -274,7 +290,14 @@ def main():
         print("%s: %d bytes" % (name, len(blob)))
     for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
-                       ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False))):
+                       ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
+                       ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
+                           [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
+                               "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
+                       ("synth-gm-g8.gguf", lambda r: build_gemma(r, 8, dict(
+                           [("emb", g.T_Q6_K), ("blk.1.ffn_down.weight", g.T_Q8_0)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
+                               "0.attn_q", "0.attn_k", "0.attn_v", "0.attn_output", "0.ffn_gate", "0.ffn_up",
+                               "2.attn_q", "2.attn_k")])))):
         if a.only not in (None, name):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))

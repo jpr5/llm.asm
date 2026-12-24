@@ -17,13 +17,14 @@
 #            --fast|--exact --worker; its launches' symbols are in
 #            build/gpu/ops_sm70/tops.elf
 #   gpu120   the same on a Blackwell GPU (build/gpu/ops_sm120/tops.elf)
+#   gpu86    the same on an A10G or a 4090 (build/gpu/ops/tops.elf)
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
-[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70|gpu70|gpu120 OUT" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70|gpu70|gpu120|gpu86 OUT" >&2; exit 2; }
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -65,6 +66,10 @@ gpu120)
 	nasm -f elf64 -DNEWER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
 	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/family.o \
 		$b/nvrm_v120.o $b/nvrm_v70.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
-*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120)" >&2; exit 2 ;;
+gpu86)
+	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
+	$L $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/family.o \
+		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o ;;
+*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120, gpu86)" >&2; exit 2 ;;
 esac
 echo "trace: $2 ($1)"

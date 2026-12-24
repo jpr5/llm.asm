@@ -105,6 +105,8 @@ default rel
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
 %define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression
+%define EXT_PLAYER      16              ; u32 (a count of 4: EXT_REQ or -1, then) the
+                                        ; expression of a position's bytes in a layer
 
 ; field kinds
 %define K_U32           1
@@ -1179,6 +1181,8 @@ pick_program:
     cmp dword [r12+rax],3
     jb .take
     mov edi,[r12+rax+EXT_REQ]
+    cmp edi,-1
+    je .take
     mov r13,[rel g_prog]                ; (r13: the next program starts it again)
     mov [rel g_prog],r12
     call eval
@@ -2131,6 +2135,8 @@ mark_groups:
     rep movsb
     lea r14,[rel g_mgname]
     add r14,rbp                         ; past the name
+    cmp dword [rel g_arch_buf],'gemm'
+    je .gemma
     mov rax,'q.weight'
     cmp [r14-8],rax
     je .qkv
@@ -2187,12 +2193,103 @@ mark_groups:
     mov dword [r13+TR_ONLY2],1
     mov dword [rax+TR_ONLY2],1
     jmp .l
+.gemma:
+    call mark_gemma
+    jmp .l
 .r: pop r14
     pop r13
     pop r12
     pop rbp
     pop rbx
     ret
+
+; mark_gemma(r12 = tensor record, rbp = its name's length, r14 = past its name
+; in g_mgname): Gemma 4's rows of the same table: q, k (and v, which a global
+; layer has not) as the file has them where all are Q4_K; v is generated from
+; in Q6_K beside Q4_K q and k in a sliding-window layer alone (heads of
+; key_length_swa); no Q6_K attn_output, ffn_gate or ffn_up. ffn_down as in the
+; other families. Clobbers r13
+mark_gemma:
+    push rbx
+    mov rax,'t.weight'
+    cmp [r14-8],rax                     ; attn_output
+    je .six
+    mov rax,'p.weight'
+    cmp [r14-8],rax                     ; ffn_up
+    je .six
+    mov rax,'e.weight'
+    cmp [r14-8],rax                     ; ffn_gate, with ffn_up
+    jne .q
+    mov rax,'ffn_gate'
+    cmp [r14-15],rax
+    jne .r
+    mov dword [r14-11],'up.w'
+    mov dword [r14-7],'eigh'
+    mov byte [r14-3],'t'
+    lea rdi,[rel g_mgname]
+    lea esi,[rbp-2]
+    call t_find
+    test rax,rax
+    jz .r
+    mov ecx,[r12+TR_TYPE]
+    cmp ecx,[rax+TR_TYPE]
+    je .six
+    mov dword [rax+TR_ONLY2],1
+    jmp .mark
+.six:
+    cmp dword [r12+TR_TYPE],WT_Q6_K
+    jne .r
+.mark:
+    mov dword [r12+TR_ONLY2],1
+.r: pop rbx
+    ret
+.q: mov rax,'n_q.weig'
+    cmp [r14-10],rax
+    jne .r
+    mov byte [r14-8],'k'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .r
+    mov r13,rax
+    mov byte [r14-8],'v'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    mov rbx,rax                         ; v, or 0
+    mov ecx,[r12+TR_TYPE]
+    cmp ecx,[r13+TR_TYPE]
+    jne .mix
+    mov edx,ecx
+    test rbx,rbx
+    jz .v
+    mov edx,[rbx+TR_TYPE]
+.v: cmp ecx,WT_Q6_K                     ; all Q6_K: read as Q8_0 rows
+    je .mix
+    cmp ecx,edx
+    je .r
+    cmp ecx,WT_Q4_K
+    jne .mix
+    cmp edx,WT_Q6_K
+    jne .mix
+    lea rdi,[rel k_hswa]                ; beside a Q6_K v: a sliding-window layer
+    call meta_value
+    jc .mix
+    push rax
+    lea rdi,[rel k_heads]
+    call meta_value
+    pop rcx
+    jc .mix
+    imul rax,rcx
+    cmp rax,[r12+TR_NE1]
+    je .r
+.mix:
+    mov dword [r13+TR_ONLY2],1
+    test rbx,rbx
+    jz .mark
+    mov dword [rbx+TR_ONLY2],1
+    jmp .mark
 
 ; size_context: positions for the KV cache. A host's context (bm_env
 ; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
@@ -2259,6 +2356,7 @@ size_context:
     push r8
     mov edi,[r12+PH_PERPOS]
     call eval
+    call layer_bytes
     pop r8
 .try:
     mov rdx,rax
@@ -2281,6 +2379,36 @@ size_context:
     lea rdi,[rel s_ctx_top_of]
     call say
 .r: pop r12
+    pop rbx
+    ret
+
+; layer_bytes(rax = a position's bytes) -> rax: with the context's per_layer
+; expression added for every layer
+layer_bytes:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rax
+    mov r12,[rel g_prog]
+    mov eax,[r12+PH_EXT]
+    test eax,eax
+    jz .d
+    cmp dword [r12+rax],4
+    jb .d
+    mov r13d,[r12+rax+EXT_PLAYER]
+    mov dword [rel g_L],0
+.l: mov eax,[rel g_L]
+    cmp eax,[rel g_nlayers]
+    jae .z
+    mov edi,r13d
+    call eval
+    add rbx,rax
+    inc dword [rel g_L]
+    jmp .l
+.z: mov dword [rel g_L],0
+.d: mov rax,rbx
+    pop r13
+    pop r12
     pop rbx
     ret
 
@@ -2903,7 +3031,8 @@ alloc_buffers:
     add eax,eax
     mov [rel g_nacts_base],eax
     mov dword [rel g_mode],0            ; the handles hold the chunk buffers
-    ; per-layer state: one allocation per state, a slot per layer it is on
+    ; per-layer state: one allocation per state, a part per layer it is on, of
+    ; the size its expression gives for that layer
     xor ebx,ebx
 .s: cmp ebx,[r12+PH_NST]
     jae .s_d
@@ -2911,15 +3040,8 @@ alloc_buffers:
     lea r13,[r12+rax]
     imul eax,ebx,12
     add r13,rax
-    mov edi,[r13]
-    call eval
-    add rax,255
-    and rax,-256
-    lea rcx,[rel g_st_stride]
-    mov [rcx+rbx*8],rax
-    ; slots
     xor r14d,r14d                       ; layer
-    xor r15d,r15d                       ; slots
+    xor r15d,r15d                       ; bytes
 .sl:
     cmp r14d,[rel g_nlayers]
     jae .sl_d
@@ -2930,23 +3052,24 @@ alloc_buffers:
     mov edi,[r13+4]
     call eval
 .on:
+    test rax,rax
+    mov rax,-1
+    jz .off
+    mov edi,[r13]
+    call eval
+    add rax,255
+    and rax,-256
+    xchg rax,r15                        ; its offset, and the next one's
+    add r15,rax
+.off:
     imul ecx,ebx,MAX_LAYERS
     add ecx,r14d
-    lea rdx,[rel g_st_slot]
-    test rax,rax
-    jz .off
-    mov [rdx+rcx*4],r15d
-    inc r15d
-    jmp .sn
-.off:
-    mov dword [rdx+rcx*4],-1
-.sn:
+    lea rdx,[rel g_st_off]
+    mov [rdx+rcx*8],rax
     inc r14d
     jmp .sl
 .sl_d:
-    lea rcx,[rel g_st_stride]
-    mov rdi,[rcx+rbx*8]
-    imul rdi,r15
+    mov rdi,r15
     lea rcx,[rel g_st_bytes]
     mov [rcx+rbx*8],rdi
     test rdi,rdi
@@ -3898,13 +4021,10 @@ do_op:
 .state:
     imul ecx,edi,MAX_LAYERS
     add ecx,[rel g_L]
-    lea rdx,[rel g_st_slot]
-    mov ecx,[rdx+rcx*4]
-    cmp ecx,-1
+    lea rdx,[rel g_st_off]
+    mov rax,[rdx+rcx*8]
+    cmp rax,-1
     je .bad
-    lea rdx,[rel g_st_stride]
-    mov rax,[rdx+rdi*8]
-    imul rax,rcx
     lea rdx,[rel g_st_va]
     add rax,[rdx+rdi*8]
     mov [r12+r15],rax
@@ -4768,6 +4888,8 @@ s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0
 k_name:         db "general.name", 0
+k_hswa:         db "@attention.key_length_swa", 0
+k_heads:        db "@attention.head_count", 0
 k_ystype:       db "@rope.scaling.type", 0
 k_ysfac:        db "@rope.scaling.factor", 0
 k_ysctx:        db "@rope.scaling.original_context_length", 0
@@ -4819,15 +4941,14 @@ g_act_va:       resq MAX_ACT            ; each activation's chunk buffer
 g_act_one:      resq MAX_ACT            ; its one-row buffer
 g_act_rh:       resd MAX_ACT            ; the handle on its chunk buffer
 g_st_va:        resq MAX_ST
-g_st_stride:    resq MAX_ST
 g_st_bytes:     resq MAX_ST
-g_st_slot:      resd MAX_ST * MAX_LAYERS
+g_st_off:       resq MAX_ST * MAX_LAYERS ; a layer's part of the state (-1: none)
 g_ro_cos:       resq MAX_RO
 g_ro_sin:       resq MAX_RO
 g_stk:          resq 3
 g_views:        resq 64
 g_view_h:       resd 64
-inv_freq:       resb 1024
+inv_freq:       resb 2048               ; heads of 512: 256 frequencies
 rope_freq:      resd 256
 rope_cache:     resd ROPE_CACHE_N * 256
 rope_host:      resd MAX_CHUNK * 256

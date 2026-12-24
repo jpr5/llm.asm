@@ -22,7 +22,8 @@ HDR = ['version', 'family', 'tokenizer', 'layout',
 OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swiglu',
        7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu',
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
-       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index'}
+       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index',
+       18: 'norm_add', 19: 'softcap', 27: 'geglu'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -45,7 +46,8 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
                       76: ('kern', 1)},
           'qsa_index': {48: ('raw', 8), 56: ('pool', 8), 64: ('nh', 1), 68: ('hd', 1), 72: ('top', 1),
                         76: ('kpool', 1), 80: ('eps', 2), 84: ('rot', 1), 88: ('theta', 2)},
-          'scale': {48: ('c', 2)}}
+          'scale': {48: ('c', 2)}, 'softcap': {48: ('c', 2)},
+          'norm_add': {48: ('weight', 6), 56: ('eps', 2), 64: ('scale', 6)}}
 GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 30: 'bf16'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',
@@ -85,18 +87,20 @@ class Prog:
         self.tmask = self.table('tmask', h['ntensor'], '<I')
         # the extensions: a count of offsets, then the RoPE tables' extras (rot,
         # freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a
-        # count of 3: then the requirement's expression
+        # count of 3: then the requirement's expression; of 4: that or NONE,
+        # then the context's per-layer bytes
         self.rx = [(NONE, NONE, NONE)] * h['nrope']
         self.tx = [(0, NONE, NONE, NONE)] * h['ntensor']
         self.extsecs = []
         if self.ext:
             h['ext'] = self.ext
             (n,) = self.table('ext', 1, '<I')[0:1][0]
-            need(n in (2, 3), 'extension count %d' % n)
+            need(n in (2, 3, 4), 'extension count %d' % n)
             h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
-            h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n == 3 else NONE
+            h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n >= 3 else NONE
+            h['per_layer'] = struct.unpack_from('<I', b, self.ext + 16)[0] if n == 4 else NONE
             self.secs[-1] = ('ext', self.ext, self.ext + 4 + 4 * n)
-            need(h['rx'] or h['tx'] or h['req'] != NONE, 'an empty extension table')
+            need(h['rx'] or h['tx'] or h['req'] != NONE or h['per_layer'] != NONE, 'an empty extension table')
             self.extsecs.append('ext')
             if h['rx']:
                 self.rx = self.table('rx', h['nrope'], '<III')
@@ -334,7 +338,8 @@ class Prog:
             h['family'], h['tokenizer'], {0: 'pack', 1: 'gguf'}.get(h['layout'], h['layout']),
             h['flags'], self.sref(h['short']), len(self.b)))
         o.append('arch ' + ' '.join(self.strings[a] for (a,) in self.arch))
-        o.append('context cap=%s per_pos=%s reserve=%s' % tuple(self.eref(h[k]) for k in ('cap', 'per_pos', 'reserve')))
+        o.append('context cap=%s per_pos=%s reserve=%s' % tuple(self.eref(h[k]) for k in ('cap', 'per_pos', 'reserve'))
+                 + ('' if h.get('per_layer', NONE) == NONE else ' per_layer=' + self.eref(h['per_layer'])))
         o.append('scratch ' + ('-' if h['scratch'] == NONE else self.eref(h['scratch'])))
         if h.get('req', NONE) != NONE:
             o.append('requires ' + self.eref(h['req']))

@@ -1,0 +1,135 @@
+; ============================================================================
+; runtime/ops/families/gemma4.asm - Gemma 4's dense text models (12B, 31B:
+; general.architecture gemma4) as a graph program, as the CPU engines'
+; shared/gemma.inc and aarch64/gemma.inc run them (docs/EXACT.md "Gemma 4"):
+; the embedding times sqrt(dim); layers of two kinds, sliding-window ones
+; (heads of key_length_swa, their own KV heads and RoPE base) and global ones
+; (heads of key_length, RoPE frequencies divided by rope_freqs.weight, no
+; attn_v: v is k before its norm and RoPE); an RMSNorm per head on q, k and v
+; (v's without weights); attention scores without a scale; a norm on the
+; attention's and the feed-forward's output before each residual add; a GELU
+; gate; the layer's output scale; tied LM head; the logits through c tanh(z /
+; c). The macros of runtime/ops/opg.inc write it as the op runtime's program
+; bytes (docs/GPU-OPS.md). Its matrix products are the dense family's (family
+; id 1); its own kernels: kernels/sm86/gemma_rows.inc.
+;
+; A layer's kind and KV heads are read off its q and k rows: nh heads, so a
+; head is rows(wq) / nh wide, which is key_length_swa or key_length.
+;
+; The two kinds keep their caches apart (ks vs, kg vg), a position's row at its
+; own number. A cache of fewer rows than positions (a ring) needs the rows of a
+; window and of a chunk and a power of two: the kernels take position & (rows -
+; 1) already (gemma_args.inc gm_rows); the program and lo_* then have to keep
+; a request from going back past what the ring still has.
+;
+; Not served, and refused by the requirement below: per-layer embeddings and
+; shared KV layers (E2B, E4B) and experts (26B-A4B).
+; ============================================================================
+%include "opg.inc"
+
+family gemma4 1
+arch gemma4
+tokenizer dense
+weights pack
+flags 0
+shortname "Gemma4"
+
+requires meta_or(@embedding_length_per_layer_input,0) == 0 && meta_or(@expert_count,0) == 0 && meta_or(@attention.shared_kv_layers,0) == 0 && meta(@attention.key_length) != meta(@attention.key_length_swa)
+
+u32 dim    = meta(@embedding_length)
+u32 nlayer = meta(@block_count)
+u32 nh     = meta(@attention.head_count)
+u32 hdg    = meta(@attention.key_length)
+u32 hds    = meta(@attention.key_length_swa)
+u32 win    = meta(@attention.sliding_window)
+u32 ff     = meta(@feed_forward_length)
+f32 eps    = metaf(@attention.layer_norm_rms_epsilon)
+f32 thetag = metaf(@rope.freq_base)
+f32 thetas = metaf(@rope.freq_base_swa)
+f32 scap   = metaf_or(@final_logit_softcapping, 0.0)
+u32 qmax   = nh * max(hdg, hds)
+scratch max(max(dim, qmax), ff)
+
+; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
+u32 kvb    = 2 + 2 * EXACT
+
+tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
+tensor  ffs      "rope_freqs.weight"  types f32
+ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
+ltensor q_norm   "blk.%d.attn_q_norm.weight"  types f32
+ltensor k_norm   "blk.%d.attn_k_norm.weight"  types f32
+ltensor pa_norm  "blk.%d.post_attention_norm.weight"  types f32
+ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32
+ltensor pf_norm  "blk.%d.post_ffw_norm.weight"  types f32
+ltensor oscale   "blk.%d.layer_output_scale.weight"  types f32
+ltensor wq       "blk.%d.attn_q.weight"  types q4_k q5_k q6_k q8_0
+ltensor wk       "blk.%d.attn_k.weight"  types q4_k q5_k q6_k q8_0
+ltensor wv       "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k q8_0
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0
+ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q5_k q6_k q8_0
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k q8_0
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k q8_0
+tensor  out_norm "output_norm.weight"  types f32
+
+u32 vocab  = rows(emb)
+
+; (after the tensors: the KV rows are each layer's own)
+context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 per_layer=2*rows(wk[L])*kvb reserve=WTS+(7*ff+4*dim+4*qmax)*2048+402653184
+
+act x      dim rows
+act xn     dim rows
+act y      dim rows
+act qkv    3 * qmax rows
+act att    qmax rows
+act gu     2 * ff rows
+view up    = gu + ff
+act logits vocab
+
+state ks   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) == nh * hds
+state vs   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) == nh * hds
+state kg   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) != nh * hds
+state vg   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) != nh * hds
+rope  rs   static theta=thetas dims=hds
+rope  rg   static theta=thetag dims=hdg freqs=ffs
+
+graph forward
+  embed w=emb out=x k=dim
+  scale in=x out=x c=sqrt(dim) k=dim
+  for L in nlayer
+    norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
+    if has(wv[L])
+      matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=rows(wq[L])+2*rows(wk[L])
+    else
+      matmul w=wq[L] w1=wk[L] in=xn out=qkv k=dim ldy=rows(wq[L])+2*rows(wk[L])
+    end
+    ; flags: q, k and v normed (1 + 64), v is k (128), FP16 KV (2, fast)
+    if rows(wq[L]) == nh * hds
+      rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=ks vcache=vs cos=rs sin=rs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=MAXSEQ*hds*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L]) window=win
+      attention in=qkv out=att kcache=ks vcache=vs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=MAXSEQ*hds*kvb scale=1.0 eps=eps flags=2 k=nh*hds window=win
+    else
+      rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kg vcache=vg cos=rg sin=rg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L])
+      attention in=qkv out=att kcache=kg vcache=vg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=2 k=nh*hdg
+    end
+    matmul w=wo[L] in=att out=y m=dim
+    norm_add in=y out=x weight=pa_norm[L] eps=eps k=dim m=dim
+    norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
+    matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
+    geglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
+    matmul w=wdown[L] in=gu out=y m=dim k=ff
+    norm_add in=y out=x weight=pf_norm[L] eps=eps k=dim m=dim scale=oscale[L]
+  end
+end
+
+graph head
+  if CHUNK
+    last_row in=x out=x k=dim
+  end
+  norm in=x out=xn weight=out_norm eps=eps k=dim
+  matmul w=emb in=xn out=logits m=vocab k=dim
+  if scap > 0.0
+    softcap in=logits out=logits c=scap k=vocab
+  end
+  argmax in=logits m=vocab k=vocab
+end
+
+endfamily

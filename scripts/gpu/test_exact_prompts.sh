@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | q3moe | q35moe] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | phi3 | h64 | gemma | q3moe | q35moe] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -28,6 +28,11 @@
 # on, the GEMMs by expert.
 # q35moe: synth-q35moe-g4.gguf (Qwen3.5-35B-A3B's types: Q8_0 projections and a
 # shared expert, Q5_K and Q6_K down rows), the same prompts.
+# gemma: Gemma 4's layers (heads of 256 with a sliding window, of 512 without),
+# synth-gm-g16.gguf (the 12B's grouping of heads) and synth-gm-g8.gguf (the
+# 31B's): one token, generated tokens, a tail, and nine tokens, past the window.
+# A generated token reads Q6_K rows there: the contract's own model gives its
+# logits (tests/exact/gpu/ref_steps.py). GEMMA: one of the two files alone.
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
@@ -56,6 +61,10 @@ phi3)
 h64)
 	out=$out-h64; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
+gemma)
+	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf"
+	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
 groups)
 	out=$out-groups; cpu=${CPU_ENGINE:-$top/build/asm-llm}; model=$out/yarn.gguf ;;
 *)
@@ -73,7 +82,7 @@ elif [ ! -f "$model" ]; then
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
 fi
 # (the phi3 file's 1,024 tokens, the granite one's 4,099: ids of their own)
-[ -z "${1:-}" ] || for n in 3 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
+[ -z "${1:-}" ] || for n in 1 3 5 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
 prompts() { sh "$top/scripts/gpu/exact_prompts.sh" --emu "$out/tieops-trace" "$cpu" "$@"; }
@@ -83,6 +92,11 @@ if [ "${1:-}" = h64 ]; then
 	prompts "$out/synth-gr-h64.gguf" "$out/ids3+2" "$out/ids9" || rc=1
 	export EMU_LOGITS=256               # (a Q8_0 head: 4 rows a CTA)
 	prompts "$out/synth-q2-h64.gguf" 3+2 9 || rc=1
+	[ $rc = 0 ]
+elif [ "${1:-}" = gemma ]; then
+	rc=0
+	export STEPS_REF=1
+	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

@@ -63,10 +63,9 @@ k_x_cv_q6k:
 ; 2c+1 are the low and high nibbles of bytes 32c ..), then per 64 weights
 ; {fp16 d, fp16 dmin, sc_2c, sc_2c+1, mn_2c, mn_2c+1} at 128 nb + 32 sb + 8c.
 ; ----------------------------------------------------------------------------
-; XQ4W: the float route of one 32-block (R1 super-block, R8 = sub-block j,
-; R9 lane, R28 K / 256, R6:R7 the source row): the code in R60 (int), the
-; scale's fp16 bits in R62
-%macro XQ4W 0
+; XQ4F: one 32-block's weights as floats (R1 super-block, R8 = sub-block j,
+; R9 lane, R28 K / 256, R6:R7 the source row): w in R40
+%macro XQ4F 0
     S_SHF_R_U32_I       R10, R8, 1, CTRL_ALU(1)                ; c
     S_LOP3_I            R11, R8, 1, LOP3_AND, CTRL_ALU(4)      ; high nibble
     S_IMAD_I            R12, R1, 128, R9, CTRL_ALU(1)
@@ -101,6 +100,12 @@ k_x_cv_q6k:
     S_FMUL_R            R35, R38, R35, CTRL_ALU(5)             ; fl(dmin mn)
     S_FMUL_R            R30, R32, R30, CTRL_ALU(6)             ; fl(fl(d sc) q)
     S_FSUB_R            R40, R30, R35, CTRL_ALU(6)             ; w
+%endmacro
+
+; XQ4W: the float route of that block: the code in R60 (int), the scale's
+; fp16 bits in R62
+%macro XQ4W 0
+    XQ4F
     XQ8_TAIL
 %endmacro
 

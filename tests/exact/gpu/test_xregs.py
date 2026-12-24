@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/exact_rows.inc,
-heads_rows.inc with its fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
+heads_rows.inc and gemma_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
 with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
@@ -17,7 +17,8 @@ import xemu
 
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
       '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n' \
-      '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n'
+      '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n' \
+      '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_fast.inc"\n'
 
 
 def main():
@@ -25,14 +26,14 @@ def main():
     rows = {}
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
-            + open(os.path.join(d, "heads_rows.inc")).readlines():
+            + open(os.path.join(d, "heads_rows.inc")).readlines() + open(os.path.join(d, "gemma_rows.inc")).readlines():
         if re.match(r"\s*[XBE]?ROWF?\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
-            if f[10].startswith(("k_x_", "k_h_")):
+            if f[10].startswith(("k_x_", "k_h_", "k_g_")):
                 rows[f[10]] = min(rows.get(f[10], 1 << 16), int(f[11]))
     for path in sorted(glob.glob(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "*_args.inc"))):
         for line in open(path):
-            m = re.match(r"\s*QNEW\s+(k_[xh]_\w+)\s*,\s*(\d+)", line)
+            m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_[xhg]_\w+)\s*,\s*(\d+)", line)
             if m:
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
     rows["k_x_argmax_p2"] = 24          # a_argmax's second launch (ops_pack.asm)

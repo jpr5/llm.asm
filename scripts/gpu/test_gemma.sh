@@ -1,0 +1,51 @@
+#!/bin/sh
+# test_gemma.sh [kernels | server | fast] -- Gemma 4 (12B, 31B) on the NVIDIA GPU
+# engine, without a GPU. Exact mode's whole prompts: test_exact_prompts.sh gemma.
+#   kernels  its sm86 kernels on the SASS emulator, every hazard collected: the
+#            exact ones against the contract's reference, byte for byte
+#            (tests/exact/gpu/test_xgemma.py), the fast ones against binary64
+#            (test_gemma_fast.py)
+#   server   the GPU container's engine, tie-gpu of the nvidia-linux family
+#            linked against the tracing NVRM as on an A10G, behind the Go
+#            server: the prompts' ids and the no-OS image's chat are the CPU
+#            engine's (gpu/vfio/front_test.py), its launches tieops', and what
+#            it cannot serve is refused (gpu/vfio/gemma_gpu_test.py); then the
+#            real models' shapes (tests/exact/gpu/test_gemma_shapes.py)
+#   fast     fast mode's logits of a whole prompt past the sliding window and of
+#            a generated token, on the emulator, near the CPU engine's
+#            (tests/exact/gpu/fast_prompts.py). GEMMA: g16 (the 12B's grouping
+#            of heads, the default) or g8 (the 31B's)
+# x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy, cc; server: go.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$top"
+out=$top/build/gpu/gemma
+mkdir -p "$out"
+case ${1:-kernels} in
+kernels)
+	exec python3 tests/exact/gpu/audit_exact.py --only test_xgemma,test_gemma_fast ;;
+server)
+	make -s build/asm-llm build/asm-llm-qwen35 build/server/server
+	sh scripts/gpu/vfio.sh nvidia-linux
+	for e in 86 70 120; do sh scripts/gpu/trace/link.sh gpu$e build/tie-gpu$e; done
+	sh scripts/gpu/trace/link.sh ops build/tieops86
+	rc=0
+	for m in synth-gm-g16.gguf synth-gm-g8.gguf; do
+		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
+		(cd "$out" && python3 "$top/gpu/vfio/front_test.py" --server "$top/build/server/server" --cpu "$top/build/asm-llm" \
+			--cpu35 "$top/build/asm-llm-qwen35" --front "$top/build/gpu/vfio/nvidia-linux/front" --gpu "$top/build/tie-gpu86" $m) || rc=1
+	done
+	python3 gpu/vfio/gemma_gpu_test.py --server build/server/server || rc=1
+	python3 tests/exact/gpu/test_gemma_shapes.py || rc=1
+	exit $rc ;;
+fast)
+	make -s build/asm-llm
+	sh scripts/gpu/ops.sh > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops "$out/tieops-trace"
+	m=synth-gm-${GEMMA:-g16}.gguf
+	python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
+	seq -s , 300 71 868 > "$out/ids9"
+	exec python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$out/$m" "$out/ids9+1" ;;
+*)
+	echo "test_gemma.sh: kernels, server or fast" >&2; exit 2 ;;
+esac

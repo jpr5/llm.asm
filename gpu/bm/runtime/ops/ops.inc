@@ -118,7 +118,11 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
-%define OP_COUNT        27      ; (graph.asm out_slots: ops 0 .. 26)
+; Gemma 4
+%define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
+%define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
+%define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
+%define OP_COUNT        28      ; (graph.asm out_slots: ops 0 .. 27)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top
@@ -184,6 +188,7 @@
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
 %define NRF_LAST        1               ; only the last of the B rows
+%define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2
@@ -194,6 +199,8 @@
                                         ; rows as llama.cpp's llama files have them
                                         ; (a program that permutes them at upload,
                                         ; perm pairs, asks for halves instead)
+%define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
+%define ATF_VISK        128             ; ROPE_KV: no v rows: v is k before its norm and RoPE
 
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA

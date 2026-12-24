@@ -19,7 +19,9 @@
 ;   family NAME ID          arch NAME|"NAME"...     tokenizer dense|qwen35
 ;   weights pack|gguf       flags N (llm_info)      shortname "Name"
 ;   scratch E               (the largest K of a matmul input)
-;   context cap=E per_pos=E reserve=E
+;   context cap=E per_pos=E reserve=E [per_layer=E]
+;                           (a position's bytes: per_pos, and per_layer, which may
+;                           use L and per-layer tensors, summed over the layers)
 ;   requires E              (the program serves a file of its arch only when
 ;                           E, over the file's metadata, is not 0: picked
 ;                           before a program of the same arch listed after it)
@@ -31,7 +33,8 @@
 ;                           none: any; another type: the file is not served)
 ;   act NAME E [rows]       (f32, E elements; rows: x MAX_CHUNK)
 ;   view NAME = ACT + E     (E elements into ACT's first row)
-;   state NAME E [when E] [zero]  (per layer, E bytes; zero: zeroed at reset)
+;   state NAME E [when E] [zero]  (per layer, E bytes, which may differ by layer;
+;                           zero: zeroed at reset)
 ;   rope NAME static|angles theta=E dims=E
 ;   graph forward|head ... end
 ;      for L in E ... end       if E ... [else ...] end
@@ -39,7 +42,7 @@
 ;                               argmax last_row conv_l2 delta gated_norm
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
-;                               qsa_index;
+;                               qsa_index norm_add softcap geglu;
 ;                               the keys below)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
@@ -198,6 +201,14 @@ OPG_DELTAKEYS delta
 %define OPG_KK_conv_l2_eps      2
 %define OPG_KO_scale_c          48
 %define OPG_KK_scale_c          2
+%define OPG_KO_softcap_c        48
+%define OPG_KK_softcap_c        2
+%define OPG_KO_norm_add_weight  48
+%define OPG_KK_norm_add_weight  6
+%define OPG_KO_norm_add_eps     56
+%define OPG_KK_norm_add_eps     2
+%define OPG_KO_norm_add_scale   64
+%define OPG_KK_norm_add_scale   6
 %define OPG_KO_gated_norm_eps   56
 %define OPG_KK_gated_norm_eps   2
 %define OPG_KO_gated_norm_hdim  60
@@ -1163,6 +1174,7 @@ OPG_HCKEYS hc_add
  %assign OPG_RXN 0
  %assign OPG_TXN 0
  %assign OPG_REQ -1
+ %assign OPG_CTXL -1
  %assign OPG_ARC 0
  %assign OPG_TOKZ 0
  %assign OPG_LAY 0
@@ -1397,10 +1409,10 @@ OPG_HCKEYS hc_add
  %if OPG_WH
   OPG_EXPR OPG_WH + 1, OPG_K, 1
   %assign OPG_STW_%[OPG_STC] OPG_EID
-  OPG_EXPR 2, OPG_WH, 0
+  OPG_EXPR 2, OPG_WH, 1
  %else
   %assign OPG_STW_%[OPG_STC] 0xffffffff
-  OPG_EXPR 2, OPG_K, 0
+  OPG_EXPR 2, OPG_K, 1
  %endif
  %assign OPG_N%[OPG_P]_st_%[OPG_STW_] OPG_STC
  %assign OPG_STE_%[OPG_STC] OPG_EID
@@ -1473,6 +1485,11 @@ OPG_HCKEYS hc_add
  %assign OPG_CTX1 OPG_EID
  OPG_KVEXPR reserve, 0
  %assign OPG_CTX2 OPG_EID
+ OPG_KVHAS per_layer
+ %if OPG_KVI
+  OPG_KVEXPR per_layer, 1
+  %assign OPG_CTXL OPG_EID
+ %endif
  %assign OPG_CTX 1
 %endmacro
 
@@ -1741,12 +1758,17 @@ OPG_HCKEYS hc_add
  ; the extensions (only when a program has one; the header's dword at 148
  ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
  ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a count
- ; of 3: then the requirement's expression
+ ; of 3: then the requirement's expression; of 4: that or -1, then the
+ ; context's per-layer bytes
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0
- %if OPG_RXN || OPG_TXN || OPG_REQ >= 0
-  OPG_SEC EXT, 12 + 4 * (OPG_REQ >= 0)
+ %if OPG_RXN || OPG_TXN || OPG_REQ >= 0 || OPG_CTXL >= 0
+  %if OPG_CTXL >= 0
+   OPG_SEC EXT, 20
+  %else
+   OPG_SEC EXT, 12 + 4 * (OPG_REQ >= 0)
+  %endif
   %if OPG_RXN
    OPG_SEC RX, 12 * OPG_ROC
   %endif
@@ -1814,7 +1836,10 @@ OPG_HCKEYS hc_add
  OPG_ROWS OPG_TEC, OPG_TEM
  %if OPG_OEXT
   OPG_PADTO OPG_OEXT
-  %if OPG_REQ >= 0
+  %if OPG_CTXL >= 0
+   dd 4, OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_CTXL
+   %assign OPG_EMT OPG_EMT + 20
+  %elif OPG_REQ >= 0
    dd 3, OPG_ORX, OPG_OTX, OPG_REQ
    %assign OPG_EMT OPG_EMT + 16
   %else
@@ -1915,6 +1940,9 @@ OPG_HCKEYS hc_add
  %unmacro ple_mix 1+
  %unmacro scale 1+
  %unmacro qsa_index 1+
+ %unmacro norm_add 1+
+ %unmacro softcap 1+
+ %unmacro geglu 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2120,6 +2148,18 @@ OPG_HCKEYS hc_add
 %macro scale 1+
  OPG_STMT %1
  OPG_OP scale, 17
+%endmacro
+%macro norm_add 1+
+ OPG_STMT %1
+ OPG_OP norm_add, 18
+%endmacro
+%macro softcap 1+
+ OPG_STMT %1
+ OPG_OP softcap, 19
+%endmacro
+%macro geglu 1+
+ OPG_STMT %1
+ OPG_OP geglu, 27
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

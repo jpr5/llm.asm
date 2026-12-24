@@ -28,6 +28,9 @@ pack_code_start:
 %ifndef SASS_SM120                      ; heads of 64 (heads_rows.inc)
 %include "exact_heads.inc"
 %include "heads_fast.inc"
+%include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
+%include "gemma_attn.inc"
+%include "gemma_fast.inc"
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

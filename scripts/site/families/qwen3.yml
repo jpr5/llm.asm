@@ -152,6 +152,10 @@ gpu:
   g5_status: tested   # as printed, v0.8.2, Dec 22
   g6_status: tested
   exact_note: "Exact mode is slower, most of all on long prompts. On an A10G it reads 4,096 tokens in 2.2 s (0.8 in fast mode), then writes each token in 11.6 ms."
+  container_notes:
+    - "It also runs on a Tesla V100, with NVIDIA's 580 driver."
+    - "It also runs on NVIDIA's Blackwell cards. It ran on an RTX PRO 4500 in fast mode, and exact mode was checked on an RTX PRO 6000. Give the card to one container."
+    - "For AMD's Radeon PRO V710 on Azure there's an image of its own, `gpu-amd-v710-qwen3-4b-q4_k_m` ([how to run it](https://github.com/jpr5/llm.asm/blob/main/docs/GPU-AMD.md#the-container))."
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the model plus a few MB

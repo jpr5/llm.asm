@@ -3,9 +3,10 @@
 // small model, launch by launch, and after each one compares what it wrote
 // with what it has to write.
 //
-//   steps TAPE ROUNDS [SHADER-MODEL [SECONDS]]
+//   steps TAPE ROUNDS [SHADER-MODEL|- [SECONDS [HOW]]]
 //
-// SECONDS: what one launch may take (10).
+// SECONDS: what one launch may take (10).  HOW: how the GPU sees the model's
+// memory (HOW_*, spark.inc; 0).
 // The memory lies where it lay when the tape was made, so that the launches'
 // arguments are right as they are; it starts at zero in every part of every
 // round.  Status: 0 all right, 1 the driver or the GPU refused, 2 other
@@ -42,7 +43,19 @@ _start:
 1:      mov     x9, #1000
         mul     x0, x0, x9
         stg     x0, g_ms
-        ldr     x1, [sp, #32]                   // 0 when there is none
+        mov     x20, #0
+        ldr     x9, [sp]
+        cmp     x9, #6
+        b.lo    1f
+        ldr     x0, [sp, #48]
+        bl      number
+        mov     x20, x0
+1:      ldr     x1, [sp, #32]                   // 0 when there is none
+        cbz     x1, 1f
+        ldrb    w9, [x1]
+        cmp     w9, #'-'
+        csel    x1, xzr, x1, eq
+1:
         mov     x0, #100
         bl      begin
 
@@ -73,6 +86,7 @@ _start:
         b.ne    notape
 
         step    "memory for the model"
+        stg     w20, g_mem_how
         ldr     x1, [x19, #16]
         ldr     x0, [x19, #24]
         bl      mem_at

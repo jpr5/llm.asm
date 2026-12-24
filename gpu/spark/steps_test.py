@@ -96,13 +96,13 @@ def main():
     if said:
         sys.exit("steps_test.py: not built:\n" + said)
 
-    def play(raw, rounds=1, work=None, timeout=100, **kw):
+    def play(raw, rounds=1, work=None, timeout=100, how=0, **kw):
         path = os.path.join(d, "a.tape")
         with open(path, "wb") as f:
             f.write(raw)
         player = model.Player(raw, work)
-        m = model.Model(player.kernels, **kw)
-        rc, out = model.run(t.RUN + [p, path, str(rounds)] + (["a4", "9999"] if work else []), m, timeout)
+        m = model.Model(player.kernels, **dict({"mem": 512 << 20}, **kw))
+        rc, out = model.run(t.RUN + [p, path, str(rounds)] + (["a4", "9999"] if work else ["-", "10", str(how)]), m, timeout)
         return m, rc, out, len(player.launches)
 
     tapes = {}
@@ -121,6 +121,12 @@ def main():
         m, rc, out, n = play(raw, 2)
         t.check("%s: %d launches as on the tape, twice" % (name, n), rc == 0 and not m.wrong and m.launches == 2 * n and
                 "launches: %d in 2 rounds, %d wrote the right bytes" % (2 * n, 2 * n) in out, (rc, m.wrong, out))
+    big = lambda m: {k for k, n in m.how.items() if n > 32 << 20}      # (the client's own 21 MB are as they were)
+    for what, how, kw, want in (("in the GPU's L2 cache, in pages of 2 MiB", 3, {}, (True, True)), ("without either", 0, {}, (False, False)),
+                                ("a chip that isn't coherent: not in its L2 cache", 3, {"coherent": 0}, (True, False)),
+                                ("a driver that doesn't say: not in its L2 cache", 3, {"refuse": {0x20801303: 0x56}}, (True, False))):
+        m, rc, out, n = play(tapes["qwen3"], 1, how=how, **kw)
+        t.check("memory " + what, rc == 0 and not m.wrong and big(m) == {want} and "%d wrote the right bytes" % n in out, (rc, m.wrong, m.how, out))
     m, rc, out, n = play(tapes["qwen35"], 9)
     t.check("%d launches: past the queue's 1,024 entries, twice" % (9 * n), rc == 0 and not m.wrong and m.launches == 9 * n > 2048 and
             "%d given, %d ended, read pointer 0" % (9 * n + 1, 9 * n + 1) in out, (rc, m.wrong, out[-600:]))
@@ -163,7 +169,7 @@ def main():
     # the job as a whole
     packed = os.path.join(d, "tapes")
     os.mkdir(packed)
-    for name, b in tapes.items():
+    for name, b in ((n, tapes[n]) for n in ("qwen3", "qwen35")):
         with lzma.open(os.path.join(packed, name + ".xz"), "wb", preset=0) as f:
             f.write(b)
     steps.ROUNDS, title = 1, steps.JOB
@@ -171,10 +177,12 @@ def main():
     class Part:
         JOB = title[:3] + (lambda folder: steps.play(folder, packed),) + title[4:]
     new = lambda name, **kw: model.Model(model.Player(tapes[name]).kernels, **kw)
-    rc, out, log, left = t.job(p, [new("qwen3"), new("qwen35")], Part)
+    machines = [new("qwen3"), new("qwen3"), new("qwen35"), new("qwen35")]
+    rc, out, log, left = t.job(p, list(machines), Part)
     print(out)
-    t.check("the job: both tapes, every byte right", rc == 0 and "RIGHT: every byte" in out and out.count("wrote the right bytes") == 2 and not left, out)
-    rc, out, log, left = t.job(p, [new("qwen3", runs=5), new("qwen35")], Part)
+    t.check("the job: both tapes in both ways, every byte right", rc == 0 and "RIGHT: every byte" in out and out.count("wrote the right bytes") == 4 and
+            not left and [big(m) for m in machines] == [{(True, True)}, {(False, False)}] * 2, (out, [m.how for m in machines]))
+    rc, out, log, left = t.job(p, [new("qwen3", runs=5), new("qwen3")], Part)
     t.check("the first failure ends the job: nothing again, nothing after it", rc == 1 and len(left) == 1 and out.count("gpu: ") == 1 and
             "Xid 13" in out and "NOT RUN TO THE END" in out, (out, left))
     shutil.rmtree(d)

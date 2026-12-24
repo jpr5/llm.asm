@@ -37,11 +37,12 @@
 .macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
         CQ      \off, OPA_\slot\()_VA
 .endm
-.macro  QNEW    k                               // -> x0 = one more launch's slot, or 0
+.macro  QNEW    k, split=0                      // -> x0 = one more launch's slot, or 0
         IMM     w0, KO_\k
         mov     w1, #KR_\k
         IMM     w2, KS_\k
         mov     w3, #KB_\k
+        mov     w4, #\split
         bl      q_new
 .endm
 .macro  LDB     r                               // FMT_Q8E's row stride: the rows, to 32
@@ -175,6 +176,37 @@ a_x_mm:
         lsr     w11, w11, #5
         mov     w9, #1
         GRID    w11, w10, w9
+        ret     x15
+// (exact_moe_args.inc: the same bank for lists and experts, here of one matrix)
+        .globl  a_xgs, a_xwv
+a_xgs:                                          // tiles of 64 tokens
+        mov     x14, x30
+        bl      a_x_mm
+        ldr     w10, [x1, #OPA_M]
+        ldr     w11, [x1, #OPA_ROWS]
+        lsr     w10, w10, #6
+        add     w11, w11, #63
+        lsr     w11, w11, #6
+        mov     w9, #1
+        GRID    w11, w10, w9
+        ret     x14
+a_xwv:                                          // sixteen rows a CTA, a token in y
+        mov     x15, x30
+        bl      mm_common
+        ldr     w11, [x1, #OPA_ROWS]
+        mov     w9, w11
+        LDB     w9
+        str     w9, [x0, #0x198]
+        ldr     w9, [x1, #OPA_LDY]
+        ldr     w10, [x1, #OPA_M]
+        cmp     w9, #0
+        csel    w9, w10, w9, eq
+        str     w9, [x0, #0x19c]
+        mov     w9, #1
+        str     w9, [x0, #0x1a8]
+        add     w10, w10, #15
+        lsr     w10, w10, #4
+        GRID    w10, w9, w11
         ret     x15
 
         .globl  a_x_rope, a_x_rope_v
@@ -685,24 +717,26 @@ a_x35_attn_c:                                   // as a_x_attn_c
 9:      LEAVE
 
 // gate, up, then silu(gate) up as FMT_Q8E: gate | up a row in the scratch A3
-        .globl  a_x35_glu1, a_x35_glub
-a_x35_glu1:
+        .globl  a_x35_glu1, a_x35_glub, a_x35_glu1r, a_x35_glu1q8r, a_x35_glubs, a_x35_glubq8s
+.macro  GLU     k, tile, split=0                // the second product's kernel; a chunk's tokens a tile (0: one token)
         ENTER
-        mov     w21, #0                         // one row
-        b       1f
-a_x35_glub:
-        ENTER
-        mov     w21, #1                         // a chunk
-1:      mov     x19, x1
+        mov     w21, #\tile
+        mov     x19, x1
         mov     x20, x2
         ldr     x9, [x19, #OPA_W]
         mov     x10, #0
         bl      glu_one
-        cbnz    w21, 2f
-        QNEW    k_x_mv_q4k
-        b       3f
-2:      QNEW    k_x_mm_q4k
-3:      cbz     x0, 9f
+        QNEW    \k, \split
+        b       glu_second
+.endm
+a_x35_glu1:     GLU     k_x_mv_q4k, 0
+a_x35_glub:     GLU     k_x_mm_q4k, 32
+a_x35_glu1r:    GLU     k_x_gr_q4k, 0
+a_x35_glu1q8r:  GLU     k_x_gr_q80, 0
+a_x35_glubs:    GLU     k_x_gs_q4k, 64, 26
+a_x35_glubq8s:  GLU     k_x_gs_q80, 64, 26
+glu_second:
+        cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
         ldr     x9, [x19, #OPA_W1]
@@ -735,7 +769,7 @@ a_x35_glub:
         GRID    w9, w11, w10
 9:      LEAVE
 // one product: x0 its bank, x3 its slot, x9 the matrix, x10 its column in A3,
-// x19 the call, x20 the context, w21 = 1: a chunk
+// x19 the call, x20 the context, w21: a chunk's tokens a tile (0: one token)
 glu_one:
         str     x9, [x0, #0x168]
         ldr     x9, [x19, #OPA_A3_VA]
@@ -768,7 +802,9 @@ glu_one:
         str     w10, [x0, #0x19c]
         LDB     w10
         str     w10, [x0, #0x1a0]
-        lsr     w10, w10, #5
+        add     w10, w10, w21
+        sub     w10, w10, #1
+        udiv    w10, w10, w21
         lsr     w11, w11, #6
         GRID    w10, w11, w12
         ret

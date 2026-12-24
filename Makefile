@@ -1650,6 +1650,11 @@ test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
 # il16sdot and pass for the other kernels; the target fails if they do not.
+# The run without --kernel takes a fixed chip's row (--midr), not the row of
+# the machine the test happens to run on: Neoverse N1's (il4sdot) here,
+# Neoverse V2's (q4il at every thread count) in test-q4-plant-a64.
+PLANT_MIDR_IL4  := 0x413fd0c1
+PLANT_MIDR_Q4IL := 0x410fd4f1
 RT_PLANT_OLD := sdot    v26.4s, v6.16b, v1.16b
 RT_PLANT_NEW := sdot    v26.4s, v6.16b, v0.16b
 test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR)/kt_a64-v2 \
@@ -1672,7 +1677,7 @@ test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR
 		then r=pass; else r=fail; fi; echo "   kernel test rt-$$k: $$r"; \
 		if [ $$k = il16sdot ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
 	echo "== planted: e2e (must FAIL for --kernel il16sdot only)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "$(RT_KERNELS)" \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_IL4)" --kernels "$(RT_KERNELS)" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter '$(if $(E2E),$(E2E),^tdet-)' --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -1782,7 +1787,8 @@ test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 
 #               the exact e2e run for a Q4_K model only
 #   q4il        q4il kernel: one code vector meets the wrong activations: the
 #               fast Q4 kernel test must fail for rt-q4il only, the e2e run
-#               for --q4-kernel q4il and without the option, not for q4r1
+#               for --q4-kernel q4il and for the choice on a Neoverse V2
+#               (--midr: q4il, on whatever chip this runs), not for q4r1
 #   q4k-repack  Q4_K repack takes a min's high bits from the wrong place: as
 #               q4il, visible only through Q4_K matrices
 Q4_PLANT_X_OLD  := fsub    s16, s16, s17
@@ -1842,8 +1848,8 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 			--a64-run "$(A64_RUN)" --golden $(GOLDEN) > $$d/kt-$$k.log 2>&1; then r=pass; else r=fail; fi; \
 		echo "   fast Q4 kernel test rt-$$k: $$r"; \
 		if [ $$k = q4il ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
-	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the default, which is q4il)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "q4:q4r1 q4:q4il" \
+	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the choice on a Neoverse V2, q4il)"; \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_Q4IL)" --kernels "q4:q4r1 q4:q4il" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter "$$kf" --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -3994,6 +4000,8 @@ test-spark-steps-emu:
 	sh scripts/gpu/ops.sh > /dev/null
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
+	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3-new
+	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35-new
 # The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
 # x86-64 engine's, for a small Qwen3 and a small Qwen3.5; needs nasm, numpy, x86-64 Linux, aarch64
 # binutils (TOOL=prefix) and qemu-aarch64. -emu: whole models on the SASS
@@ -4014,6 +4022,12 @@ test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
+# A request whose graph the GPU has no kernel for, or never finishes, ends in an
+# error, in the GPU container and the no-OS GPU image, without a GPU: the null
+# family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
+.PHONY: test-gpu-fail
+test-gpu-fail:
+	sh scripts/gpu/test_fail.sh --image
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

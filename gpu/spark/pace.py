@@ -2,13 +2,14 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels]
 
-The file is ask.py's (it names the link, the size and the SHA-256); nothing is
-downloaded.  The engine is built as for ask.py, then started seven times, one
+The file is one of ask.py's two (it names the links, sizes and SHA-256s); nothing
+is downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
-launch: the first way and the fastest of the others.  Each run reads two of ask.py's questions twice and must write the
+launch: the first way and the fastest of the others.  --kernels: the engine as it
+is against the kernels under test, in turn, then a clock on both.  Each run reads two of ask.py's questions twice and must write the
 recorded tokens, with the recorded probabilities.  The first run that does not
 end well, or writes anything else, ends the job.
 
@@ -23,6 +24,7 @@ Exit status: 0 measured, and every token was right, 1 not, 2 this can't run here
 import collections
 import os
 import re
+import signal
 import statistics
 import struct
 import subprocess
@@ -35,22 +37,25 @@ import job
 from look import note, say
 
 LIMIT = 45          # seconds for a run (it ends itself after 40)
+WHOLE = 420         # and for all of them
 NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,670 and 24
 HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "pages of 2 MiB"),
        (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
+KERNELS = ((3, "the engine as it is"), (11, "the kernels under test"), (3, "the engine as it is, again"), (11, "the kernels under test, again"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
 LATE = []           # launches whose time was not there: the next one's holds both
 
 
 class Clocks:
-    """What nvidia-smi says while the runs go on"""
+    """What nvidia-smi says while the runs go on.  It would never end by itself, so `timeout` ends it after the
+    whole job's time even if this program is killed and can't"""
 
     def __init__(self):
         self.seen, self.p = [], None
         try:
-            self.p = subprocess.Popen(["nvidia-smi", "--query-gpu=" + ",".join(SMI), "--format=csv,noheader,nounits", "-lms", "100"],
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+            self.p = subprocess.Popen(["timeout", "-k", "5", str(WHOLE), "nvidia-smi", "--query-gpu=" + ",".join(SMI), "--format=csv,noheader,nounits",
+                                       "-lms", "100"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             return
         threading.Thread(target=self.read, daemon=True).start()
@@ -72,7 +77,11 @@ class Clocks:
 
     def end(self):
         if self.p:
-            self.p.terminate()
+            self.p.terminate()                          # (`timeout` hands it on)
+            try:
+                self.p.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.p.pid, signal.SIGKILL)
 
 
 def kernels():
@@ -114,7 +123,8 @@ def graphs(path):
                 end = last
                 LATE.append(k)
             m, _, stride = struct.unpack_from("<III", b, at + 48 + 0x28)
-            g["launches"].append((k, end - last, (x, y, z), m * stride * (x if "_mm_" in k else 1) if k.startswith(("k_x_mv_", "k_x_mm_")) else 0))
+            g["launches"].append((k, end - last, (x, y, z), m * stride * (x if k.startswith(("k_x_mm_", "k_x_gs_")) else 1)
+                                  if k.startswith(("k_x_mv_", "k_x_mm_", "k_x_gr_", "k_x_gs_")) else 0))
             last = end
         g["gpu"] = (last - start) / 1000
         out.append(g)
@@ -138,8 +148,8 @@ def table(title, gs):
                                                       "  its weights at %.0f GB/s" % (w[k] / ns) if w[k] else ""))
 
 
-def play(folder, path):
-    model, questions = ask.recorded()
+def play(folder, path, a):
+    model, questions = ask.model_of(path)
     questions = [q for name in NAMES for q in questions if q["name"] == name] * ask.ROUNDS
     need = 8 + 3 * model["bytes"] / (1 << 30)
     free = ask.available()
@@ -157,7 +167,7 @@ def play(folder, path):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -165,7 +175,7 @@ def play(folder, path):
                 os.remove(p)
 
 
-def runs(engine, path, prompts, profile, questions, clocks):
+def runs(engine, path, prompts, profile, questions, clocks, ways):
     def go(how, *more):
         lines, t0 = [], time.time()
         status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *more], LIMIT, lines)
@@ -175,7 +185,7 @@ def runs(engine, path, prompts, profile, questions, clocks):
         return status or (0 if got else 2), got, "\n".join(lines), clocks.between(t0, time.time())
     best = None
     say("")
-    for i, (how, words) in enumerate(HOW):
+    for i, (how, words) in enumerate(ways):
         say("run %d: %s" % (i + 1, words))
         status, got, text, seen = go(how)
         if status:
@@ -185,9 +195,9 @@ def runs(engine, path, prompts, profile, questions, clocks):
         m = re.search(r"^memory: (\d+) MiB, in pages of 2 MiB: (\d+)", text, re.M)
         say("  a prompt of %d tokens at %.0f tokens/s; answers at %.1f tokens/s, after the long prompt at %.1f" % (b[0], *speed))
         say("  %s of %s MiB in pages of 2 MiB; %s" % (m.group(2), m.group(1), seen))
-        if how and (best is None or speed[0] * speed[1] > best[0]):
+        if how != ways[0][0] and (best is None or speed[0] * speed[1] > best[0]):
             best = speed[0] * speed[1], how, words
-    for how, words in (HOW[0], best[1:]):         # as in job 4, and the fastest of the other ways
+    for how, words in (ways[0], best[1:]):        # the first way, and the fastest of the others
         say("")
         say("with a clock on every launch: " + words)
         status, got, text, seen = go(how, profile)
@@ -217,11 +227,12 @@ def runs(engine, path, prompts, profile, questions, clocks):
     return 0
 
 
-JOB = ("TIE on a DGX Spark, job 5: where the time goes", "j5-pace",
-       "Measures TIE's engine with Qwen3-4B on a DGX Spark's GPU, run by run and launch by launch.", play,
+JOB = ("TIE on a DGX Spark: where the time goes", "pace",
+       "Measures TIE's engine with Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU, run by run and launch by launch.", play,
        {0: "MEASURED: every run wrote the right tokens", 2: "OTHER TOKENS than the recorded ones", 3: "NOT RUN: too little free memory",
         4: "NOT MEASURED: the profile is not whole", 6: "NOT RUN: another file"},
-       "Qwen3-4B-Q4_K_M.gguf, unsloth's, 2,497,281,312 bytes")
+       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)",
+       lambda ap: ap.add_argument("--kernels", action="store_true", help="the engine as it is against the kernels under test"))
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

@@ -3,19 +3,20 @@
 small model in exact mode, launch by launch, with the right bytes after each.
 steps.py plays one on a DGX Spark.
 
-    python3 gpu/spark/tape.py [--cpu ENGINE] qwen3|qwen35     (half an hour)
+    python3 gpu/spark/tape.py [--cpu ENGINE] qwen3|qwen35|qwen3-new|qwen35-new     (half an hour)
     python3 gpu/spark/tape.py --check      are the tapes' kernels today's?
 
 The model is made here: Qwen3's (Qwen3.5's) graph in a Q4_K_M file's types,
 with weights that pack well: each type's blocks are 64 random ones in random
-order.  The Blackwell build of the x86-64
+order.  -new: with the kernels under test (new120_rows.inc), and qwen3-new is a
+wider model, whose rows take those through all their loops.  The Blackwell build of the x86-64
 engine (scripts/gpu/ops_sm120.sh) and the sm_86 one (ops.sh) run it against
 the tracing driver (scripts/gpu/trace), which records what they would start:
 the same launches, with the same arguments, or this stops.  The sm_86 kernels
 then run on the repository's emulator (scripts/gpu/xemu), whose arithmetic is
 IEEE's, and what they write is what the Spark's GPU has to write: the kernels'
 source is one.  --cpu: the scores are compared with the CPU engine's too
-(build/asm-llm, or build/asm-llm-qwen35 for qwen35).
+(build/asm-llm, or build/asm-llm-qwen35 for qwen35 and qwen35-new).
 
 A tape, after xz (little-endian; every record starts on 8 bytes):
   "TIETAPE1", records, the memory's address and size, launches, 0, 0, 0  8 x 8
@@ -102,14 +103,14 @@ def model(name, path, other=()):
     g.q6k_tensor = g.MAKE[g.T_Q6_K]
     kv = g.kv
     g.kv = lambda key, t, v: kv(key, t, 4096 if key.endswith(".context_length") else v)
-    if name == "qwen3":
+    if name.startswith("qwen3-") or name == "qwen3":
         with open(os.path.join(g.HERE, "qwen3_chat_template.jinja"), "rb") as f:
             tpl = f.read()
         types = {p: g.T_Q4_K for p in ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                                        "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")}
         types.update({"token_embd.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K, "blk.0.ffn_down.weight": g.T_Q6_K})
         types.update(other)                     # (of the parts that fit a name, the last counts)
-        blob, _ = g.build(Coarse(3), tpl, shape=(256, 256, 2, 4, 1, 128), mtypes=types)
+        blob, _ = g.build(Coarse(3), tpl, shape=(512, 1280, 2, 4, 1, 128) if name == "qwen3-new" else (256, 256, 2, 4, 1, 128), mtypes=types)
     else:
         blob = fam.build_q35(Coarse(3))
     g.MAKE.update(keep[0])
@@ -169,12 +170,13 @@ class Trace:
         return i, off, end - base - off, names[0]
 
 
-def traced(engine, model_file, work, ids, steps, max_seq=4096):
+def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False):
+    """new: with the kernels under test"""
     d = tempfile.mkdtemp(dir=work)
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     p = subprocess.run([engine, model_file, "ids", "ids", str(steps)], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, TIE_EXACT="t", TIE_MAX_SEQ=str(max_seq)))
+                       env=dict(os.environ, TIE_EXACT="t" if new else "1", TIE_MAX_SEQ=str(max_seq)))
     if p.returncode:
         raise SystemExit("tape.py: %s: %s" % (engine, p.stdout.decode()[-600:]))
     t = Trace(engine, os.path.join(d, "trace.bin"))
@@ -386,7 +388,7 @@ def main():
     if sys.argv[1:] == ["--check"]:
         return check()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("name", choices=("qwen3", "qwen35"))
+    ap.add_argument("name", choices=("qwen3", "qwen35", "qwen3-new", "qwen35-new"))
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--out", default=os.path.join(HERE, "tapes"))
     ap.add_argument("--prompts", default="1,33")
@@ -406,13 +408,13 @@ def main():
     for n in map(int, a.prompts.split(",")):
         ids = [(i * 79 + 13) % 1000 for i in range(n)]
         print("a prompt of %d, then a token" % n)
-        t = {v: traced(engine[v], file, work, ids, 2) for v in engine}
+        t = {v: traced(engine[v], file, work, ids, 2, new=a.name.endswith("-new")) for v in engine}
         scores = []
-        part(tape, "%s, %d token%s read, 1 written" % ({"qwen3": "Qwen3", "qwen35": "Qwen3.5"}[a.name], n, "s"[:n > 1]),
+        part(tape, "%s, %d token%s read, 1 written" % ({"qwen3": "Qwen3", "qwen35": "Qwen3.5"}[a.name.split("-")[0]], n, "s"[:n > 1]),
              t["86"], t["120"], scores)
         # (a Qwen3 file's Q6_K matrices read a prompt and a written token by different rows on the CPU too, docs/EXACT.md:
         # there only the prompt's scores can be asked for)
-        for k, s in enumerate(scores[:1 if a.name == "qwen3" else None] if a.cpu else []):
+        for k, s in enumerate(scores[:1 if a.name.startswith("qwen35") is False else None] if a.cpu else []):
             out = os.path.join(work, "cpu.f32")
             subprocess.run([a.cpu, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + [0] * k)), "-n", "1", "--exact",
                             "--dump-logits", out], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -169,7 +169,7 @@ func TestPreAdmissionMemoryBounded(t *testing.T) {
 // is answered 503 with Retry-After without its body being read; once the
 // places are free requests are served again.
 func TestAdmissionBusy(t *testing.T) {
-	_, ts := newTestServer(t, newFake("a"), func(c *Config) { c.MaxPending = 2 })
+	s, ts := newTestServer(t, newFake("a"), func(c *Config) { c.MaxPending = 2 })
 	var writers []*io.PipeWriter
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
@@ -189,6 +189,10 @@ func TestAdmissionBusy(t *testing.T) {
 			}
 		}()
 		pw2.Write([]byte(`{"messages":`))
+	}
+	// both have their places before anybody else asks, or one of them is the one that finds none
+	for i := 0; len(s.pending) < 2 && i < 500; i++ {
+		time.Sleep(10 * time.Millisecond)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {

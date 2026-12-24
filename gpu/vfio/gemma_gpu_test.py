@@ -9,8 +9,8 @@ front_test.py's to check. Here:
             arguments, in fast mode with TIE_FAST=t (rows that no card has run): what tests/exact/gpu checks of
             tieops holds for the server's engine
   refused   what the program does not serve does not start, in either mode: exit 78 with the reason on the last
-            line, and (--server) the Go server stops with it. The same files without TIE_FAST=t, and gpt-oss's,
-            until a card has run their rows; per-layer embeddings and shared KV layers (E2B, E4B); and any Gemma 4
+            line, and (--server) the Go server stops with it. The same files without TIE_FAST=t, whose widths no
+            card has run; per-layer embeddings and shared KV layers (E2B, E4B); and any Gemma 4
             on a V100 or a Blackwell card (build/tie-gpu70, build/tie-gpu120), whose packs have none of its kernels
 
 make test-gpu-gemma builds what it needs. Small files with random weights (tests/exact/gpu/gen_fam_gguf.py,
@@ -78,8 +78,6 @@ def main():
             with open(p, "wb") as f:
                 f.write(gt.build(np.random.default_rng(3), **kw))
             return p
-        subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", "synth-gptoss.gguf"],
-                       check=True, stdout=subprocess.DEVNULL)
         no, untested = "no graph program serves this model", "fast mode is switched off for this model"
         exact = "exact mode was asked for"
         cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
@@ -87,7 +85,6 @@ def main():
                  ("the 12B's shapes", os.path.join(td, files[0]), "tie-gpu86", untested, exact),
                  ("the 31B's shapes", os.path.join(td, files[1]), "tie-gpu86", untested, exact),
                  ("the 26B-A4B's shapes", os.path.join(td, files[2]), "tie-gpu86", untested, exact),
-                 ("gpt-oss's shapes", os.path.join(td, "synth-gptoss.gguf"), "tie-gpu86", untested, exact),
                  ("the 12B's heads on a V100", os.path.join(td, files[0]), "tie-gpu70", "no kernel for one of its operations", exact),
                  ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", "none for its attention heads", exact)]
         for name, path, prog, fast, exact in cases:

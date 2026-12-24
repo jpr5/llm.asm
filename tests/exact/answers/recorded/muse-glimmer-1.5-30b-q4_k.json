@@ -85,6 +85,22 @@
    "date": "2026-12-24",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.xlarge: A10G, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "32860f8f",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.xlarge: L40S, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "32860f8f",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

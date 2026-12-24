@@ -6,7 +6,8 @@ The small files of gen_fam_gguf.py have the real head groupings and small everyt
 the real models' dimensions, layer pattern, vocabulary size and per-tensor types (their matrices are holes, so a
 file takes a few megabytes of disk). tieops with no GPU behind it (nullids) sets the model up and records the graph of
 a prompt and of one more token, in fast and in exact mode, at several contexts: every operation has a kernel at
-these widths, and what the engine says it needs of the GPU's memory is printed.
+these widths, and what the engine says it needs of the GPU's memory is printed. Then as a user starts it, without
+TIE_FAST=t: the models that cards have run start in fast mode (RAN), the others are refused.
 """
 import argparse
 import os
@@ -30,6 +31,7 @@ MODELS = {"12b": dict(dim=3840, hidden=15360, layers=48, heads=16, kvs=8, kvg=1)
           "muse": dict(dim=6656, hidden=19968, layers=52, heads=32, kvh=2)}
 MIXES = {"muse": ("q4_k", "q4_k_m")}          # (Meta's file; Q6_K among the types)
 WINDOW = 1024
+RAN = (("31b", "q4_k_m"), ("31b", "q8_0"), ("26b-a4b", "q4_k_m"))   # (the 31B's Q8_0 rows are Qwen3's, by the width)
 
 
 def types_of(mix, layers, moe):
@@ -100,6 +102,14 @@ def main():
                         say = re.findall(r"^ops: .*(?:MiB|GiB|bytes).*", t, re.M)
                         print("%s  %s %s (%.1f GB) %s, context %d  %s" % ("ok  " if ok else "FAIL", name, mix, size / 1e9, "exact" if mode else "fast",
                               ctx, "; ".join(say) if ok else "exit %d: %s" % (r.returncode, t[-400:])), flush=True)
+                env = {k: v for k, v in os.environ.items() if k not in ("TIE_FAST", "TIE_EXACT")}
+                r = subprocess.run([tieops, path, "nullids", ids, "2"], env=dict(env, TIE_MAX_SEQ="4096"), capture_output=True, timeout=900)
+                t = r.stderr.decode("utf-8", "replace")
+                want = (name, mix) in RAN
+                ok = (r.returncode == 0 and "ops: ready" in t) if want else (r.returncode != 0 and ("no pack row for the call" in t or "of a type the pack has no layout for" in t))
+                bad += not ok
+                print("%s  %s %s, as it ships: %s" % ("ok  " if ok else "FAIL", name, mix, ("starts" if want else "refused") if ok
+                      else "exit %d: %s" % (r.returncode, t[-400:])), flush=True)
                 if not a.keep:
                     os.remove(path)
     print("test_gemma_shapes: %s" % ("%d FAILED" % bad if bad else "ok"))

@@ -10,6 +10,7 @@ import sys
 import numpy as np
 
 import test_xgemma as g
+import test_xgptoss
 import xemu
 import xtest
 
@@ -20,8 +21,9 @@ K = None
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
-                          '%include "exact_cv5.inc"\n%include "exact_rope.inc"\n%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "heads_fast.inc"\n'
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
+                          '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n'
+                          '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_rope.inc"\n%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "heads_fast.inc"\n'
                           '%include "gemma_fast.inc"\n%include "muse_kernels.inc"\n')
     return K
 
@@ -99,10 +101,20 @@ def t_gate(rng):
 
 def t_attn(rng):
     """a chunk's rows: k_x_attn_g128, sixteen tokens of one query head to one of sixteen a CTA"""
+    return attn(rng, 0, [(2, 16, 3, 0, 32, 2048, 0), (1, 16, 2, 505, 544, 40, 0), (2, 16, 2, 1100, 1536, 600, 0), (1, 4, 5, 77, 96, 33, 0),
+                         (1, 16, 2, 300, 128, 64, 1), (1, 16, 1, 1030, 1056, 0, 0), (1, 1, 17, 20, 64, 0, 0)])
+
+
+def t_attnq(rng):
+    """the same by k_x_attn_q128, eight tokens of four query heads a CTA"""
+    return attn(rng, 1, [(2, 16, 3, 0, 32, 2048, 0), (1, 16, 2, 505, 544, 40, 0), (1, 8, 11, 1100, 1536, 600, 0), (1, 4, 9, 77, 96, 33, 0),
+                         (1, 16, 2, 300, 128, 64, 1), (1, 4, 3, 126, 128, 64, 1), (2, 4, 1, 1030, 1056, 0, 0), (1, 4, 2, 510, 1024, 0, 0), (1, 4, 5, 0, 8, 3, 0),
+                         (1, 4, 1, 31, 32, 0, 0), (1, 4, 1, 32, 40, 0, 0), (1, 4, 1, 2600, 4096, 2048, 1)])
+
+
+def attn(rng, four, cases):
     k, ok = kern(), True
-    for nkv, group, B, start, rows, win, ring in [
-            (2, 16, 3, 0, 32, 2048, 0), (1, 16, 2, 505, 544, 40, 0), (2, 16, 2, 1100, 1536, 600, 0), (1, 4, 5, 77, 96, 33, 0),
-            (1, 16, 2, 300, 128, 64, 1), (1, 16, 1, 1030, 1056, 0, 0), (1, 1, 17, 20, 64, 0, 0)]:
+    for nkv, group, B, start, rows, win, ring in cases:
         nh, T, scale = nkv * group, 16 // group, F(1 / np.sqrt(F(HD)))
         qd = (nh + 2 * nkv) * HD
         x = (rng.standard_normal((B, qd)) * 4).astype(F)
@@ -118,14 +130,18 @@ def t_attn(rng):
              .q(0x180, g.state(mem, start, B)).d(0x188, qd).d(0x18c, nh * HD).d(0x190, rows * HD * 4).f(0x194, float(scale))
              .d(0x198, group).d(0x19c, B).d(0x1a0, T).d(0x1c4, 16 // group).d(0x1a4, win or 0x7fffffff)
              .d(0x1a8, rows - 1 if ring else 0xffffffff).d(0x1ac, 16))
-        k.launch("k_x_attn_g128", (nkv, (B + T - 1) // T, 1), 512, p.bytes(), mem, shmem=0x10A00)
+        if four:
+            p = p.d(0x1a0, 8).d(0x1ac, 16 // group)
+            k.launch("k_x_attn_q128", (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x16400)
+        else:
+            k.launch("k_x_attn_g128", (nkv, (B + T - 1) // T, 1), 512, p.bytes(), mem, shmem=0x10A00)
         want = np.zeros((B, nh, HD), F)
         for b in range(B):
             n = start + b + 1
             lo = max(n - win, 0) if win else 0
             for h in range(nh):
                 want[b, h] = g.attend(x[b, h * HD:(h + 1) * HD], kc[h // group, lo:n], vc[h // group, lo:n], lo, float(scale))
-        tag = "attn nkv=%d group=%d B=%d start=%d window=%d%s" % (nkv, group, B, start, win, " ring" if ring else "")
+        tag = "attn%s nkv=%d group=%d B=%d start=%d window=%d%s" % (" by four" if four else "", nkv, group, B, start, win, " ring" if ring else "")
         ok &= xtest.report(tag, mem.get(O, F, B * nh * HD), want.ravel())
         ok &= g.untouched(tag, mem.get(O + B * nh * HD * 4, np.uint8, nh * HD * 4))
     return ok
@@ -186,7 +202,12 @@ def t_fast(rng):
     return ok
 
 
-GROUPS = {"fast": t_fast, "rope": t_rope, "gate": t_gate, "attn": t_attn, "attn1": t_attn1}
+def t_norm(rng):
+    """a row of 6,656 values, normed and quantized by k_x_norm_q13"""
+    return test_xgptoss.t_norm(kern(), xtest.ref(), rng, "k_x_norm_q13", 0x6c00, 124, ((6656, 32, 1e-5), (6656, 64, 0.0)))
+
+
+GROUPS = {"fast": t_fast, "rope": t_rope, "gate": t_gate, "attn": t_attn, "attnq": t_attnq, "attn1": t_attn1, "norm": t_norm}
 
 
 def main():

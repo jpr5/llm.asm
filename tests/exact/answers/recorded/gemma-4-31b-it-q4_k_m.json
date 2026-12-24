@@ -69,6 +69,14 @@
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.xlarge: L40S, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "c92005df",
+   "date": "2026-12-24",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

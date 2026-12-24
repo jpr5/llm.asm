@@ -33,28 +33,6 @@ p { line-height: 1.7; }
 .skip-link { z-index: 100; background: var(--violet); color: var(--bg); padding: 12px; position: fixed; top: 8px; left: 8px; transform: translateY(-150%); }
 .skip-link:focus { transform: none; }
 
-/* header */
-/* Pinned to the top of the window on every page, full width; jump targets land below it (scroll-padding-top). */
-.site-header { height: var(--bar-h); z-index: 40; display: flex; justify-content: space-between; align-items: center; gap: 25px; position: sticky; top: 0; background: var(--bg); box-shadow: 0 1px 0 var(--line), 0 6px 18px rgb(0 0 0 / .28); transition: background-color .2s, box-shadow .2s; }
-.site-header.wrap { width: auto; margin-inline: 0; padding-inline: max(56px, calc((100% - 1248px) / 2)); }
-/* Over the homepage hero it is clear until the page scrolls (nav.js); without the script it stays solid. */
-.site-header.over-hero { margin-bottom: calc(-1 * var(--bar-h)); }
-.site-header.over-hero.at-top { background-color: transparent; box-shadow: none; }
-.brand { white-space: nowrap; display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 550; letter-spacing: -0.3px; }
-.brand .mark { width: 30px; height: 36px; }
-.brand b { font-weight: 650; margin-right: 6px; }
-.brand span { font-weight: 450; }
-.brand .brand-name { color: #c7becd; }
-/* the full name until it would meet the first menu item (nav.js); just TIE
-   past that, and on phones before the script runs */
-.site-header.brand-short .brand-name { display: none; }
-@media (max-width: 960px) { .brand .brand-name { display: none; } }
-.site-header nav { white-space: nowrap; display: flex; align-items: center; gap: 28px; font-size: 12.5px; color: var(--muted); text-shadow: 0 1px 3px var(--bg); }
-.site-header nav > * { flex-shrink: 0; }
-.site-header nav a:hover, .site-header nav a.on { color: var(--text); }
-.nav-cta { color: var(--text); border: 1px solid #5d4c6c; border-radius: 6px; display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #13131c99; }
-.nav-cta svg { width: 15px; height: 15px; }
-
 /* hero */
 .hero { isolation: isolate; text-align: center; min-height: 100svh; position: relative; background: var(--bg); padding-bottom: clamp(56px, 11svh, 128px); display: grid; grid-template-rows: auto 1fr; grid-template-columns: 1fr; gap: 0; padding-top: var(--site-header-height); align-items: start; }
 .hero-copy { z-index: 1; position: relative; padding-top: clamp(48px, 15svh, 160px); }
@@ -92,10 +70,6 @@ p { line-height: 1.7; }
 /* the header overflowed a 390px screen by ~25px */
 @media (max-width: 640px) { :root { --bar-h: 56px; } }
 @media (max-width: 440px) {
-  .site-header { gap: 12px; }
-  .brand { gap: 9px; font-size: 14.5px; }
-  .brand b { margin-right: 3px; }
-  .nav-cta { padding: 9px 11px; gap: 8px; }
 }
 
 /* sections */
@@ -188,14 +162,11 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
 /* the full home menu needs ~1000px beside TIE; below that its links scroll sideways in the bar */
 @media (max-width: 1000px) {
   /* Narrow screens: the links stay, on one line that scrolls sideways inside the bar. */
-  .site-header nav { min-width: 0; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding-inline: 12px; margin-right: -12px; mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent); }
-  .site-header nav::-webkit-scrollbar { display: none; }
 }
 @media (max-width: 960px) {
   .wrap { width: calc(100% - 40px); }
   section { grid-template-columns: 1fr; gap: 40px; padding-top: 80px; }
   .stats { grid-template-columns: 1fr 1fr; }
-  .site-header.wrap { padding-inline: 20px; }
   .cards, .models, .compare { grid-template-columns: 1fr; }
   .section-copy > p:not(.kicker) { max-width: none; }
   section.flip { grid-template-columns: 1fr; }
@@ -277,21 +248,6 @@ section.flip > .section-copy > p:not(.kicker) { max-width: 420px; }
 /* phones: the menu folds behind a button (nav.js adds it; without the script
    the links stay a sideways strip), sources sit on their own line, the why-now
    cards swipe, and the homepage shows one logo in its first screen */
-.menu-btn { display: none; }
-.menu-btn svg { width: 24px; height: 24px; }
-.menu-btn .ico-x, .menu-open .menu-btn .ico-menu { display: none; }
-.menu-open .menu-btn .ico-x { display: block; }
-@media (max-width: 760px) {
-  .site-header.has-menu .menu-btn { display: grid; place-items: center; width: 44px; height: 44px; margin-right: -10px; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
-  .site-header.has-menu nav { position: fixed; top: var(--bar-h); left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0; margin: 0; padding: 4px 20px 24px; background: var(--bg); border-bottom: 1px solid var(--line); box-shadow: 0 28px 48px rgb(0 0 0 / .5); font-size: 17px; color: var(--text); text-shadow: none; mask-image: none; overflow-y: auto; max-height: calc(100svh - var(--bar-h)); visibility: hidden; opacity: 0; transform: translateY(-6px); transition: opacity .18s ease-out, transform .18s ease-out, visibility 0s .18s; }
-  .site-header.has-menu.menu-open nav { visibility: visible; opacity: 1; transform: none; transition: opacity .18s ease-out, transform .18s ease-out; }
-  .site-header.has-menu nav a { padding: 14px 0; border-bottom: 1px solid var(--line); }
-  .site-header.has-menu nav a.on { color: var(--violet); }
-  .site-header.has-menu nav .nav-cta { justify-content: center; margin-top: 18px; padding: 14px; border: 1px solid #5d4c6c; }
-  .site-header.over-hero.at-top.menu-open { background-color: var(--bg); box-shadow: 0 1px 0 var(--line); }
-  /* the hero already shows the mark and the full name */
-  .site-header.over-hero.at-top:not(.menu-open) .brand { visibility: hidden; }
-}
 @media (max-width: 600px) {
   .article > .why-now { width: auto; justify-self: stretch; margin-inline: -20px; }
   .why-now-h { padding-inline: 20px; }
@@ -300,7 +256,6 @@ section.flip > .section-copy > p:not(.kicker) { max-width: 420px; }
   .why-now li { scroll-snap-align: start; border: 1px solid var(--line); border-radius: 14px; }
   .why-now a { padding-block: 8px; margin-block: -8px; }
 }
-@media (prefers-reduced-motion: reduce) { .site-header.has-menu nav { transition: none; } }
 /* long lists fold to their first few items on phones (more.js) */
 .more-btn { display: none; }
 @media (max-width: 600px) {

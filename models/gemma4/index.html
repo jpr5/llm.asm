@@ -17,22 +17,37 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/style.css?v=22">
-<link rel="stylesheet" href="/article.css?v=7">
+<link rel="stylesheet" href="/style.css?v=23">
+<link rel="stylesheet" href="/article.css?v=8">
 <link rel="stylesheet" href="/models.css?v=14">
+<link rel="stylesheet" href="/assets/header.css?v=1">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
-<header class="site-header wrap">
-  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b> <span class="brand-name">Trusted Inference Engine</span></span></a>
-  <nav aria-label="Main">
-    <a href="/models/">Models</a>
-    <a href="/how-llms-work/">How LLMs work</a>
-    <a href="#get">Get it</a>
-    <a href="#run">Stand it up</a>
-    <a href="#call">Call it</a>
-    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
-  </nav>
+<header class="top top-night">
+  <div class="top-row">
+    <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home">
+      <img class="logo-light" src="/brand/tie-color-light.svg" width="26" height="32" alt="">
+      <img class="logo-dark" src="/brand/tie-color-dark.svg" width="26" height="32" alt="">
+      <span class="brand-name">TIE</span>
+      <span class="brand-long">Trusted Inference Engine</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <details class="nav-menu">
+        <summary>Menu</summary>
+        <ul>
+          <li><a href="#get">Get it</a></li>
+          <li><a href="#run">Stand it up</a></li>
+          <li><a href="#call">Call it</a></li>
+          <li class="nav-out nav-split"><a href="/">For Business</a></li>
+          <li class="nav-out"><a href="/developers/">For Developers</a></li>
+          <li class="nav-out"><a href="/models/">Models</a></li>
+          <li class="nav-out"><a href="/how-llms-work/">How LLMs work</a></li>
+          <li class="nav-out"><a href="/about/">About</a></li>
+        </ul>
+      </details>
+    </nav>
+  </div>
 </header>
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Gemma 4</p>
@@ -306,6 +321,6 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
 <script src="/models.js?v=4" defer></script>
-<script src="/nav.js?v=3" defer></script>
+<script src="/assets/header.js?v=1" defer></script>
 </body>
 </html>

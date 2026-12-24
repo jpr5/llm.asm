@@ -1,0 +1,67 @@
+/* The header, the same on every page.  Home, Developers and About bring their
+   colours with theme.css; the models pages and How LLMs work are always dark
+   and get them from .top-night here. */
+.top-night {
+  --paper: #13131c; --band: #191823;
+  --ink: oklch(0.94 0.012 300); --graphite: oklch(0.75 0.02 290); --indigo: oklch(0.8 0.1 285);
+  --line: oklch(0.94 0.012 300 / 0.13); --line-strong: oklch(0.94 0.012 300 / 0.27);
+  --top-bg: rgb(19 19 28 / 0.94); --top-bg-blur: rgb(19 19 28 / 0.8); --shadow: oklch(0 0 0 / 0.6);
+  --logo-light: none; --logo-dark: block;
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, sans-serif;
+  --gutter: clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem);
+}
+:root:has(.top-night) { --bar-h: 61px; }
+.top {
+  position: sticky; top: 0; z-index: 40; background: var(--top-bg);
+  border-bottom: 1px solid var(--line); color: var(--ink); font: 400 1.0625rem/1.6 var(--sans); letter-spacing: normal;
+}
+@supports (backdrop-filter: blur(1px)) { .top { background: var(--top-bg-blur); backdrop-filter: blur(10px); } }
+/* wider than the text below it, so that the full name fits beside the longest menu */
+.top .top-row {
+  position: relative; display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; min-height: 3.75rem;
+  width: auto; max-width: calc(82rem + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter);
+}
+/* The full name shows wherever it fits: without room it wraps to a second line, and the box shows only the first. */
+.top .brand {
+  flex: 1 1 0; min-width: 5rem; height: 2.75rem; min-height: 0; overflow: hidden;
+  display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 0 0.6rem;
+  color: var(--ink); text-decoration: none; white-space: nowrap; font: inherit; letter-spacing: normal;
+}
+.top .brand img { flex: none; width: 26px; height: 32px; }
+.top .logo-light { display: var(--logo-light); }
+.top .logo-dark { display: var(--logo-dark); }
+.top .brand .brand-name { display: inline; color: inherit; font-weight: 600; font-size: 1.2rem; line-height: 2.75rem; letter-spacing: -0.01em; }
+.top .brand .brand-long { color: var(--graphite); font-weight: 400; font-size: 0.95rem; line-height: 2.75rem; }
+.top .nav { flex: none; }
+.nav-menu summary {
+  list-style: none; cursor: pointer; font-weight: 600; padding: 0 1rem; min-height: 2.75rem;
+  display: flex; align-items: center;
+  border: 1px solid var(--line-strong); border-radius: 999px; font-size: 0.95rem;
+}
+.nav-menu summary:hover { border-color: var(--ink); }
+.nav-menu summary::-webkit-details-marker { display: none; }
+.nav-menu ul { list-style: none; margin: 0; padding: 0; }
+.nav-menu li { margin: 0; }
+.nav-menu a { color: var(--ink); text-decoration: none; font-weight: 550; font-size: 0.97rem; }
+.nav-menu a:hover { color: var(--indigo); text-decoration: underline; }
+/* The menu stays a <details> below 1200px, where the longest one doesn't fit
+   beside the logo (header.js opens it from 1200px up).  The panel hangs from
+   the header row, so it lines up with the Menu button at any width. */
+@media (max-width: 1199px) {
+  .nav-menu[open] ul {
+    position: absolute; right: var(--gutter); top: calc(100% - 0.35rem); min-width: 14rem;
+    max-height: calc(100dvh - 4.5rem); overflow-y: auto; overscroll-behavior: contain;
+    background: var(--paper); border: 1px solid var(--line-strong); border-radius: 10px;
+    padding: 0.4rem; box-shadow: 0 18px 40px -18px var(--shadow);
+  }
+  .nav-menu a { display: flex; align-items: center; min-height: 2.75rem; padding: 0 0.8rem; border-radius: 6px; }
+  .nav-menu a:hover { background: var(--band); }
+  .nav-menu .nav-split { border-top: 1px solid var(--line); margin-top: 0.3rem; padding-top: 0.3rem; }
+}
+@media (min-width: 1200px) {
+  .nav-menu summary { display: none; }
+  .nav-menu::details-content { content-visibility: visible; }
+  .nav-menu > ul { display: flex; gap: 1.15rem; align-items: center; }
+  .nav-menu .nav-split { margin-left: 0.3rem; padding-left: 1.15rem; border-left: 1px solid var(--line-strong); }
+  .nav-menu a { display: inline-flex; align-items: center; min-height: 2.75rem; white-space: nowrap; }
+}

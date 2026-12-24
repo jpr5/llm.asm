@@ -106,10 +106,6 @@
 }
 
 /* next4's literals, now read from the tokens */
-.top { background: var(--top-bg); }
-@supports (backdrop-filter: blur(1px)) { .top { background: var(--top-bg-blur); } }
-.logo-light { display: var(--logo-light); }
-.logo-dark { display: var(--logo-dark); }
 .btn-primary { background: var(--btn); }
 .btn-primary:hover { background: var(--btn-hover); }
 .cmd { background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--code-edge); }
@@ -121,14 +117,3 @@
 .bar-big span { background: var(--bar-2); }
 .bar-big span:first-child { background: var(--bar-1); }
 .why { background: var(--why-bg); box-shadow: inset 0 1px 0 var(--why-edge), inset 0 -1px 0 var(--why-edge); }
-@media (max-width: 1199px) {
-  .nav-menu[open] ul { box-shadow: 0 18px 40px -18px var(--shadow); }
-}
-
-.top-end { display: flex; align-items: center; gap: clamp(0.8rem, 0.4rem + 1vw, 1.4rem); }
-@media (min-width: 1200px) {
-  /* the links keep the 1200-1299px spacing at every width, and the long name stays out */
-  .nav-menu > ul { gap: 1.15rem; }
-  .nav-menu .nav-split { margin-left: 0.3rem; padding-left: 1.15rem; }
-  .brand-long { display: none; }
-}

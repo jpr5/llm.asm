@@ -26,10 +26,7 @@ html { scrollbar-color: var(--edge) var(--bg); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* tap targets: the header links and text links were 15 to 37px tall */
-.site-header nav a:not(.nav-cta) { padding-block: 15px; }
-.site-header .nav-cta { min-height: 44px; }
-.site-header .brand { min-height: 44px; }
-.site-header nav a, .text-link, .site-footer a { transition: color .15s; }
+.text-link, .site-footer a { transition: color .15s; }
 .hero-actions .text-link, .article .card .text-link { padding-block: 14px; margin-block: -14px; }
 .button.primary:active { transform: none; }
 
@@ -141,8 +138,6 @@ section.v-sec { display: block; padding: 0; }
 .hero:has(.hero-lockup) .hero-description { max-width: 46ch; }
 .hero:has(.hero-lockup) .hero-bg { --fade-top: 66%; --fade-bottom: 86%; --scrim: .6; }
 .hero:has(.hero-lockup) .hero-bg canvas { top: 24%; }
-.hero:has(.hero-lockup) .brand { padding-inline: 10px; margin-left: -10px; }
-.hero:has(.hero-lockup) .brand b { margin-right: 0; font-size: 18px; }
 
 .article {
   --flow: 22px;      /* between paragraphs, and from a heading to its text */

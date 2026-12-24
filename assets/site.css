@@ -56,51 +56,7 @@ cite { font-style: normal; color: var(--graphite); }
 .skip:focus { top: 0.75rem; }
 .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); }
 
-/* header */
-.top {
-  position: sticky; top: 0; z-index: 10;
-  background: oklch(0.985 0.004 275 / 0.94);
-  border-bottom: 1px solid var(--line);
-}
-@supports (backdrop-filter: blur(1px)) { .top { background: oklch(0.985 0.004 275 / 0.86); backdrop-filter: blur(10px); } }
-.top-row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.75rem; }
-.brand { flex: none; display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: var(--ink); text-decoration: none; }
-.brand-name { font-weight: 600; font-size: 1.2rem; letter-spacing: -0.01em; }
-.brand-long { color: var(--graphite); font-size: 0.95rem; white-space: nowrap; }
-.nav-menu summary {
-  list-style: none; cursor: pointer; font-weight: 600; padding: 0 1rem; min-height: 2.75rem;
-  display: flex; align-items: center;
-  border: 1px solid var(--line-strong); border-radius: 999px; font-size: 0.95rem;
-}
-.nav-menu summary:hover { border-color: var(--ink); }
-.nav-menu summary::-webkit-details-marker { display: none; }
-.nav-menu ul { list-style: none; margin: 0; padding: 0; }
-.nav-menu a { color: var(--ink); text-decoration: none; font-weight: 550; font-size: 0.97rem; }
-.nav-menu a:hover { color: var(--indigo); text-decoration: underline; }
-/* The ten links need about 1,100 px beside the brand, so the menu stays a
-   <details> below 1200px (site.js opens it from 1200px up). The panel hangs
-   from the header row, so it lines up with the Menu button at any width. */
-@media (max-width: 1199px) {
-  .brand-long { display: none; }
-  .nav-menu[open] ul {
-    position: absolute; right: var(--gutter); top: calc(100% - 0.35rem); min-width: 14rem;
-    max-height: calc(100dvh - 4.5rem); overflow-y: auto; overscroll-behavior: contain;
-    background: var(--paper); border: 1px solid var(--line-strong); border-radius: 10px;
-    padding: 0.4rem; box-shadow: 0 18px 40px -18px oklch(0.2 0.03 285 / 0.35);
-  }
-  .nav-menu a { display: flex; align-items: center; min-height: 2.75rem; padding: 0 0.8rem; border-radius: 6px; }
-  .nav-menu a:hover { background: var(--band); }
-  .nav-menu .nav-split { border-top: 1px solid var(--line); margin-top: 0.3rem; padding-top: 0.3rem; }
-}
-@media (min-width: 1200px) {
-  .nav-menu summary { display: none; }
-  .nav-menu::details-content { content-visibility: visible; }
-  .nav-menu > ul { display: flex; gap: 1.4rem; align-items: center; }
-  .nav-menu .nav-split { margin-left: 0.6rem; padding-left: 1.4rem; border-left: 1px solid var(--line-strong); }
-  .nav-menu a { display: inline-flex; align-items: center; min-height: 2.75rem; white-space: nowrap; }
-}
-@media (min-width: 1200px) and (max-width: 1299px) { .nav-menu > ul { gap: 1.15rem; } .nav-menu .nav-split { margin-left: 0.3rem; padding-left: 1.15rem; } }
-@media (min-width: 1200px) and (max-width: 1499px) { .brand-long { display: none; } }
+/* the header is header.css, shared by every page */
 
 /* hero */
 .hero { padding: clamp(2rem, 1rem + 3vw, 2.1rem) 0 clamp(2.25rem, 1.5rem + 3vw, 2.1rem); }

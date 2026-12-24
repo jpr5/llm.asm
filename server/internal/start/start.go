@@ -235,6 +235,17 @@ func said(err error, texts ...string) bool {
 	return false
 }
 
+// Later reports whether the cloud asked for the same command once more: Azure does when
+// it is still busy with the machine it has just made.
+func Later(err error) bool {
+	return said(err, "ConflictingConcurrentWriteNotAllowed", "RetryableError", "AnotherOperationInProgress")
+}
+
+// Optional: the server runs without this command too. It turns on the console's log.
+func Optional(args []string) bool {
+	return len(args) > 2 && args[1] == "vm" && args[2] == "boot-diagnostics"
+}
+
 // Line is a command as it can be pasted into a shell of this system: sh, bash and
 // zsh, or PowerShell on Windows. In both, nothing inside single quotes is special
 // but the quote, and safeArg has none.

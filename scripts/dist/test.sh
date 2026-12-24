@@ -1399,6 +1399,10 @@ check "images: the regions of AMI_REGIONS" out_has "public AMIs in eu-west-1, us
 check "images: copied from the first of them" out_has "copy-image --source-region eu-west-1 "
 sort -r "$T/tags" > "$T/tags.r"; runs env TAGS_FILE="$T/tags.r" sh "$D/images.sh"
 check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/images.1"
+{ cat "$T/tags"; echo "server-$ROW-attest"; echo "server-$ROW-v9.9.9-attest"; echo "server-no-such-row-attest"; } > "$T/tags.a"; runs env TAGS_FILE="$T/tags.a" sh "$D/images.sh"
+check "images.sh: the image with attestation, under its row" out_has "for confidential VMs, with proof of what it runs (tie start): :server-$ROW-v9.9.9-attest, versions v9.9.9$"
+check "images.sh: it is no version of the ordinary image" sh -c "! grep -q 'v9.9.9-attest v\|v9.9.9-attest;\|versions .*-attest' '$T/out'"
+check "images.sh: one of no row is listed as it is" out_has "Other tags in .*server-no-such-row-attest"
 runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"
 check "images: no mirror line without mirrors" sh -c "! grep -q '^Mirrors' '$T/out'"
 sed 's/^public_amis:.*/public_amis: open/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
@@ -1667,6 +1671,23 @@ runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes (release_test.py)" rc_is 0
+runs python3 "$SRC/scripts/dist/start_images_test.py"
+check "start-images.py against a registry on this machine (start_images_test.py)" rc_is 0
+
+# --- tie-program.sh ---------------------------------------------------------
+TP="env PROJECT=tie OWNER=jpr5 REGISTRY=ghcr.io VERSION=0.5.0 SOURCE_URL=https://github.com/jpr5/llm.asm"
+runs $TP STEPS="build sign upload" MACHINES="m:gpu:aws:f:ami:111122223333=x.json" sh "$SRC/scripts/dist/tie-program.sh" --dry-run m=ghcr.io/jpr5/tie:v1-attest
+check "tie-program --dry-run: all steps" rc_is 0
+check "tie-program: the images are read before the build" out_has "start-images.py m=ghcr.io/jpr5/tie:v1-attest --machine m:gpu:aws:f:ami:111122223333=x.json"
+check "tie-program: a Mac program" out_has "GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build"
+check "tie-program: a Windows one" out_has "tie-windows-amd64.exe ./cmd/tie"
+check "tie-program: signed" out_has "tie-linux-arm64.sigstore.json"
+check "tie-program: attached to the release" out_has "gh release upload v0.5.0 --repo jpr5/llm.asm"
+check "tie-program --dry-run: the checkout's list is as it was" [ "$(cat "$SRC/server/internal/start/images.json")" = '{"images": []}' ]
+runs $TP sh "$SRC/scripts/dist/tie-program.sh" --dry-run
+check "tie-program without images: refused" rc_not0
+runs $TP NO_IMAGES=1 sh "$SRC/scripts/dist/tie-program.sh" --dry-run
+check "tie-program NO_IMAGES=1: builds" rc_is 0
 
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d

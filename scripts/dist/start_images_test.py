@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""start_images_test.py -- start-images.py against a registry of its own on this
+machine: one small image, good and spoiled. Run by scripts/dist/test.sh."""
+import hashlib
+import http.server
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "start-images.py")
+
+
+def sha(b):
+    return "sha256:" + hashlib.sha256(b).hexdigest()
+
+
+def layer(files):
+    f = io.BytesIO()
+    with tarfile.open(fileobj=f, mode="w:gz") as t:
+        for name, b in files.items():
+            i = tarfile.TarInfo(name)
+            i.size = len(b)
+            t.addfile(i, io.BytesIO(b))
+    return f.getvalue()
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    blobs, tags = {}, {}
+
+    def do_GET(self):
+        # as ghcr.io: a token first, for nothing
+        if self.path.startswith("/token"):
+            return self.answer(200, b'{"token":"t"}')
+        if self.headers.get("Authorization") != "Bearer t":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Bearer realm="http://%s/token",service="s",scope="repository:o/tie:pull"' % self.headers["Host"])
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        ref = self.path.split("/")[-1]
+        b = self.blobs.get(self.tags.get(ref, ref))
+        self.answer(200 if b is not None else 404, b or b"")
+
+    def answer(self, code, b):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def log_message(self, *a):
+        pass
+
+
+class Test(unittest.TestCase):
+    def setUp(self):
+        Registry.blobs, Registry.tags = {}, {}
+        self.s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+        threading.Thread(target=self.s.serve_forever, daemon=True).start()
+        self.host = "127.0.0.1:%d" % self.s.server_port
+        self.dir = tempfile.mkdtemp()
+        self.out = os.path.join(self.dir, "images.json")
+
+    def tearDown(self):
+        self.s.shutdown()
+        self.s.server_close()
+
+    def put(self, b):
+        Registry.blobs[sha(b)] = b
+        return {"digest": sha(b), "size": len(b)}
+
+    def push(self, tag, attest=True, files=None, arch="amd64", model=True):
+        build = json.dumps({"attest": attest, "model": {"sha256": "ab" * 32} if model else {}}).encode() + b"\n"
+        files = files or {"server": b"the server", "asm-llm": b"the engine"}
+        layers = [self.put(layer(files)), self.put(layer({"./licenses/BUILD.JSON": build})),
+                  {"digest": "sha256:" + "0" * 64, "size": 3 << 30}]      # the model: never asked for
+        man = self.put(json.dumps({"layers": layers}).encode())
+        man["platform"] = {"os": "linux", "architecture": arch}
+        att = dict(self.put(b"{}"), platform={"os": "unknown", "architecture": "unknown"})
+        index = json.dumps({"manifests": [man, att]}).encode()
+        Registry.tags[tag] = self.put(index)["digest"]
+        return sha(index), build
+
+    def run_it(self, *args):
+        p = subprocess.run([sys.executable, SCRIPT, "--out", self.out] + list(args), capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_good(self):
+        digest, build = self.push("v1-attest")
+        code, said = self.run_it("m=%s/o/tie:v1-attest" % self.host)
+        self.assertEqual(code, 0, said)
+        with open(self.out) as f:
+            i, = json.load(f)["images"]
+        self.assertEqual(i, {"model": "m", "image": "%s/o/tie@%s" % (self.host, digest), "manifest": build.decode(),
+                             "server_sha256": hashlib.sha256(b"the server").hexdigest(), "engine_sha256": hashlib.sha256(b"the engine").hexdigest()})
+
+    def test_refused(self):
+        self.push("plain", attest=False)
+        self.push("arm", arch="arm64")
+        self.push("empty", files={"other": b""})
+        self.push("nomodel", model=False)
+        digest, _ = self.push("changed")
+        Registry.blobs[digest] += b" "          # the registry hands out other bytes
+        for ref, want in (("plain", "not built with --attest"), ("arm", "no image for linux/amd64"), ("empty", "no /"), ("nomodel", "names no model"),
+                          ("nothing", "404")):
+            code, said = self.run_it("m=%s/o/tie:%s" % (self.host, ref))
+            self.assertEqual((code, want in said, os.path.exists(self.out)), (1, True, False), said)
+        code, said = self.run_it("m=%s/o/tie@%s" % (self.host, digest))
+        self.assertTrue(code == 1 and "other bytes" in said, said)
+        for arg in ("m", "M X=y:z", "m=no-tag/at-all"):
+            self.assertEqual(self.run_it(arg)[0], 1, arg)
+
+    def test_machines(self):
+        e = {"image_digest_sha384": "a", "image_digest_sha256": "b", "config": "c", "manifest": "m"}
+        name = os.path.join(self.dir, "x.expect.json")
+        def write(d):
+            with open(name, "w") as f:
+                json.dump(d, f)
+        write(e)
+        code, said = self.run_it("--machine", "m:gpu:aws:nvidia-ad10x:tie-m-v1:111122223333=" + name, "--machine", "m:no-os:azure::/CommunityGalleries/g/Images/i/Versions/1.0.0=" + name)
+        self.assertEqual(code, 0, said)
+        with open(self.out) as f:
+            gpu, noos = json.load(f)["images"]
+        self.assertEqual((gpu["image"], gpu["owner"], gpu["family"], gpu["expect"]), ("tie-m-v1", "111122223333", "nvidia-ad10x", e))
+        self.assertEqual((noos["cloud"], "owner" in noos), ("azure", False))
+        for spec in ("m:gpu:aws::x:111122223333", "m:gpu:aws:f:x", "m:gpu:azure:f:x:111122223333", "m:other:aws:f:x"):
+            self.assertEqual(self.run_it("--machine", spec + "=" + name)[0], 1, spec)
+        write({k: v for k, v in e.items() if k != "image_digest_sha256"})
+        self.assertEqual(self.run_it("--machine", "m:no-os:azure::x=" + name)[0], 1)
+        write({"config": "c"})
+        self.assertEqual(self.run_it("--machine", "m:gpu:aws:f:x:111122223333=" + name)[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

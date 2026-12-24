@@ -87,7 +87,9 @@ p_kh8:
     jnz .r
     test dword [rdi+OPA_K],63
     jnz .r
-    jmp kh_sm89
+    test dword [rel ops_mode],PM_FTEST  ; (GA10x under test)
+    jz kh_sm89
+    inc eax
 .r: ret
 
 ; p_kh_whole: any other dense product whose 64 x 128 launch (q_kq) is a grid

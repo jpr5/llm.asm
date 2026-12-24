@@ -51,7 +51,8 @@
 ; TIE_EXACT=t also takes the exact rows under test (PM_XTEST), TIE_FAST=t the
 ; fast ones (PM_FTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
-; (scripts/gpu/prof.py reads them). TIE_PLE=PATH: a second GGUF mapped beside
+; (scripts/gpu/prof.py reads them). TIE_LANES=0: no launches side by side
+; (runtime/ops/graph.asm "Lanes"). TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
 ; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
 ; docs/QWEN4.md "Drafting").
@@ -441,6 +442,17 @@ _start:
     mov [rel env+QE_GPU_ALLOC],rax
     jmp .env
 .maxseq12:
+%ifdef OPS_DRAFT
+    mov rax,'TIE_LANE'                  ; TIE_LANES=0
+    cmp [rsi],rax
+    jne .lanes_no
+    cmp dword [rsi+8],'S=0'             ; (and the 0 at its end)
+    jne .env
+    extern ops_lanes_off
+    mov dword [rel ops_lanes_off],1
+    jmp .env
+.lanes_no:
+%endif
     mov rax,'TIE_PROF'                  ; TIE_PROF=PATH: every launch's GPU time
     cmp [rsi],rax                       ; to PATH at the end (records:
     jne .env                            ; scripts/gpu/prof.py)

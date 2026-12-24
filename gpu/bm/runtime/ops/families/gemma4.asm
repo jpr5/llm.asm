@@ -154,13 +154,18 @@ graph forward
       norm_add in=y out=x weight=pa_norm[L] eps=eps k=dim m=dim
       norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
     end
+    if serves(norm_mix) && mixes && nexp
+      lane m=1                                  ; (needs nothing of lane 2, nor it of this)
+    end
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
     geglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
     matmul w=wdown[L] in=gu out=y m=dim k=ff
     if serves(norm_mix) && mixes
       if nexp
+        lane m=2
         moe_route in=xr out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
         moe_glu in=xe in2=rt out=ye a4=ed w=wgue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp flags=4 act=2 ds=dscale[L] sum=1
+        lane m=0
         norm_mix in=y in2=ye a3=x wa=p1_norm[L] wb=p2_norm[L] wf=pf_norm[L] scale=oscale[L] eps=eps k=dim m=dim
       else
         norm_mix in=y a3=x wa=pf_norm[L] scale=oscale[L] eps=eps k=dim m=dim

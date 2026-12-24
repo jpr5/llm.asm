@@ -56,7 +56,7 @@
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
-;                               addto hc_cat norm_mix;
+;                               addto hc_cat norm_mix lane;
 ;                               the keys below)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
@@ -2197,6 +2197,7 @@ OPG_HCKEYS hc_cat
  %unmacro ssm_scan 1+
  %unmacro ssm_norm 1+
  %unmacro relu2 1+
+ %unmacro lane 1+
  %unmacro addto 1+
  %unmacro norm_add 1+
  %unmacro norm_mul 1+
@@ -2471,6 +2472,10 @@ OPG_HCKEYS hc_cat
 %macro addto 1+
  OPG_STMT %1
  OPG_OP addto, 36
+%endmacro
+%macro lane 1+
+ OPG_STMT %1
+ OPG_OP lane, 40
 %endmacro
 %macro relu2 1+
  OPG_STMT %1

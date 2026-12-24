@@ -40,6 +40,17 @@ global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, op
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
 global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
 
+; Lanes (OPS_LANES: the sm86 pack's engines).  The calls between two OP_LANEs are in one
+; lane: 0 the graph's, 1 and 2 two branches that need nothing of each other, which the
+; encoder lets run side by side (encoders/qmd3_forks.inc).  Lane 2 has a half of FMT_Q8E's
+; scratch for itself.  A call keeps the lane it was made in, also when its launch goes out
+; later.  Only for one token's graph, which is recorded once and has a few rows; a profile
+; times one launch after the other.
+%ifdef OPS_LANES
+extern enc_lane, enc_forks, enc_prof_buf, x_q8e_n
+global ops_lanes_off
+%endif
+
 section .text
 
 ; ops_init(rsi = staging VA) -> rax 0 | -1
@@ -129,7 +140,88 @@ ops_begin:
     mov dword [r8+rax+AC_F32],1
     inc ecx
     jmp .l
-.e: jmp enc_begin
+.e:
+%ifndef OPS_LANES
+    jmp enc_begin
+%else
+    push rdx
+    push rdi
+    call enc_begin
+    pop rdi
+    pop rdx
+    mov dword [rel g_lane],0
+    mov dword [rel g_call_lane],0
+    mov dword [rel g_own_q8e2],-1
+    xor eax,eax
+    test edx,edx
+    jnz .lanes
+    cmp dword [rel ops_ctx+OC_B],4
+    ja .lanes
+    cmp qword [rel enc_prof_buf],0
+    jne .lanes
+    cmp dword [rel ops_lanes_off],0
+    jne .lanes
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST       ; (no card has run them)
+    setnz al
+.lanes:
+    mov [rel g_lanes_ok],eax
+    ret
+
+; lane_call(rdi = OP_LANE's OPA) -> rax 0
+lane_call:
+    xor eax,eax
+    cmp dword [rel g_lanes_ok],0
+    je .r
+    mov eax,[rdi+OPA_M]
+    mov [rel g_lane],eax
+    cmp eax,2
+    jne .z
+    cmp dword [rel enc_lane],2          ; its half of the scratch: nothing of it is anyone's
+    je .own
+    mov eax,[rel x_q8e_n]
+    shr eax,1
+    mov rcx,[rel ops_ctx+OC_Q8E]
+    add rcx,rax
+    mov [rel g_q8e2],rcx
+    shr eax,3
+    mov rcx,[rel ops_ctx+OC_Q8E_XS]
+    add rcx,rax
+    mov [rel g_q8e2+8],rcx
+    mov rcx,[rel ops_ctx+OC_Q8E_XSUM]
+    add rcx,rax
+    mov [rel g_q8e2+16],rcx
+    mov dword [rel g_own_q8e2],-1
+    jmp .z
+.own:
+    mov dword [rel g_own_q8e],-1
+.z: xor eax,eax
+.r: ret
+
+; lane_go(eax = the lane of the launches from here on): its scratch with it
+lane_go:
+    mov ecx,[rel enc_lane]
+    cmp eax,ecx
+    je .r
+    mov [rel enc_lane],eax
+    test eax,eax
+    jz .s
+    mov dword [rel enc_forks],1
+.s: cmp eax,2
+    je .swap
+    cmp ecx,2
+    jne .r
+.swap:
+    %macro LANE_XCHG 3                  ; register, two words
+    mov %1,[rel %2]
+    xchg %1,[rel %3]
+    mov [rel %2],%1
+    %endmacro
+    LANE_XCHG           rax, ops_ctx+OC_Q8E, g_q8e2
+    LANE_XCHG           rax, ops_ctx+OC_Q8E_XS, g_q8e2+8
+    LANE_XCHG           rax, ops_ctx+OC_Q8E_XSUM, g_q8e2+16
+    LANE_XCHG           eax, g_own_q8e, g_own_q8e2
+.r: ret
+%endif
 
 ; ---------------------------------------------------------------------------
 ; ops_record(rdi = OPA) -> rax 0 | -1 (no pack row, or out of slots: ops_err)
@@ -141,6 +233,19 @@ ops_record:
     push r14
     push r15
     mov r12,rdi
+%ifdef OPS_LANES
+    cmp dword [r12+OPA_OP],OP_LANE
+    jne .call
+    call lane_call
+    jmp .ret
+.call:
+    mov eax,[rel g_lane]
+    mov [r12+OPA_LANE],eax
+%else
+    xor eax,eax
+    cmp dword [r12+OPA_OP],OP_LANE
+    je .ret
+%endif
     mov eax,[r12+OPA_ROWS]
     mov [rel ops_ctx+OC_B],eax
     ; a held producer that reads what this op writes goes out first
@@ -154,6 +259,10 @@ ops_record:
     mov dword [rel g_pending],0
     mov eax,[rel g_fopa+OPA_ROWS]       ; the held call's rows pick its rows
     mov [rel ops_ctx+OC_B],eax
+%ifdef OPS_LANES
+    mov eax,[rel g_fopa+OPA_LANE]
+    mov [rel g_call_lane],eax
+%endif
     lea rdi,[rel g_fopa]
     xor esi,esi
     mov edx,[r12+OPA_OP]
@@ -180,6 +289,10 @@ ops_record:
     mov eax,[r12+OPA_ROWS]
     mov [rel ops_ctx+OC_B],eax
 .nopend:
+%ifdef OPS_LANES
+    mov eax,[r12+OPA_LANE]
+    mov [rel g_call_lane],eax
+%endif
     ; an op the pack may fuse with the next: held
     mov rdi,r12
     call fusable
@@ -668,6 +781,10 @@ ensure_fmt:
     mov [rsp+OPA_K],r15d
     mov eax,[rel ops_ctx+OC_B]
     mov [rsp+OPA_ROWS],eax
+%ifdef OPS_LANES
+    mov eax,[rel g_call_lane]
+    mov [rsp+OPA_LANE],eax
+%endif
     mov rdi,r14
     mov rsi,rsp
     xor edx,edx
@@ -985,6 +1102,10 @@ emit:
     mov ecx,OPA_SIZE
     rep movsb
     lea r12,[rel e_opa]
+%ifdef OPS_LANES
+    mov eax,[r12+OPA_LANE]
+    call lane_go
+%endif
     mov rdi,r12
     call resolve_vas
     mov eax,[rbx+PE_OUT_FMT]
@@ -1363,6 +1484,15 @@ alignb 64
 ops_ctx:        resb OC_SIZE
 g_acts:         resb MAX_ACTS * AC_SIZE
 alignb 16
+%ifdef OPS_LANES
+ops_lanes_off:  resd 1                  ; 1: every launch after the one before it
+g_lanes_ok:     resd 1                  ; the graph being recorded may have lanes
+g_lane:         resd 1                  ; the lane of the calls from here on
+g_call_lane:    resd 1                  ; ... of the call whose launches go out
+g_own_q8e2:     resd 1                  ; the other half's g_own_q8e
+alignb 8
+g_q8e2:         resq 3                  ; the other half: rows, xs, xsum
+%endif
 e_opa:          resb OPA_SIZE
 e_opa2:         resb OPA_SIZE
 g_fopa:         resb OPA_SIZE

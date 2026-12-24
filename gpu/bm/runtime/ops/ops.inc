@@ -154,7 +154,8 @@
                                 ;  n(n(A0) * NXA_W1 + n(A1) * NXA_W2) * NXA_WF; then, of the new
                                 ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
                                 ;  n(A3) * NXA_WE, each where the call names it
-%define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
+%define OP_LANE         40      ; no launch: the calls after it are in lane M (graph.asm "Lanes")
+%define OP_COUNT        48      ; (graph.asm out_slots: ops 0 .. 47)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
@@ -192,7 +193,8 @@
 %define OPA_W2          288     ; u64 W2 VA
 %define OPA_WT2         296     ; u32
 %define OPA_ROWS        300     ; u32 runtime: B of the graph being recorded
-%define OPA_SIZE        304
+%define OPA_LANE        304     ; u32 runtime: the lane it was called in (OP_LANE)
+%define OPA_SIZE        320
 %define OPA_NACT        8       ; activation slots: IN, IN2, OUT, A3..A7
 
 %define NO_ACT          0xffffffff

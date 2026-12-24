@@ -873,5 +873,6 @@ pack_derive_alt:
 section .bss
 g_dname:        resb 128
 alignb 4
+global x_q8e_n                          ; (graph.asm: lane 2's half)
 x_q8e_n:        resd 1                  ; bytes of FMT_Q8E's int8 rows
 section .text

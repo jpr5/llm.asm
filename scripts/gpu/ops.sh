@@ -50,7 +50,7 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 # 2. TIE's objects (programs.o: the graph programs)
 ops=$top/gpu/bm/runtime/ops
 inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
-nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
+nasm -Werror -f elf64 -DOPS_LANES $inc -o "$out/graph.o" "$ops/graph.asm"
 # (OPS_DRAFT: drafting with the model's own layer, runtime/ops/draft.inc)
 nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"

@@ -143,7 +143,7 @@ REF_TOKENS = 32
 # architectures the engines read (docs/MODELS.md); the engine build each needs
 # on x86-64 (the ARM64 engine is one binary for all)
 ARCH_BUILD = {"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
-              "gemma4": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
+              "gemma4": "qwen3", "muse-glimmer": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
               "nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35",
               "qwen3moe": "qwen35", "qwen4exp": "qwen35"}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1", 10: "Q2_K",
@@ -661,7 +661,7 @@ def raw_memory(arch, kv, tensors, machine):
     over it (scripts/dist/raw-memory.json, make test-tie). With less memory an
     arm64 image starts too, and reads prompts a token at a time."""
     q35 = ARCH_BUILD[arch] == "qwen35"
-    keeps_q6 = arch not in ("phi3", "gemma4", "gpt-oss") and not q35    # Q6_K rows beside the Q8_0 ones
+    keeps_q6 = arch not in ("phi3", "gemma4", "muse-glimmer", "gpt-oss") and not q35    # Q6_K rows beside the Q8_0 ones
     layers, top = {}, 0
     for name, (dims, t) in tensors.items():
         n = 1
@@ -673,7 +673,7 @@ def raw_memory(arch, kv, tensors, machine):
         elif len(dims) < 2:
             top += 4 * n
         else:
-            top += n * RAW_ROW["Q4_K" if t == "Q4_K" and arch == "gemma4" else "Q8_0"]
+            top += n * RAW_ROW["Q4_K" if t == "Q4_K" and arch in ("gemma4", "muse-glimmer") else "Q8_0"]
             top += n * RAW_ROW["Q6_K"] if t == "Q6_K" and keeps_q6 else 0
     layers = [layers[i] for i in sorted(layers)]
     if arch.startswith("nemotron_h"):   # a file block is a mixer or an FFN: an FFN is in the layer of the mixer before it
@@ -691,7 +691,8 @@ def raw_memory(arch, kv, tensors, machine):
             if t == "F32":
                 vectors += 4 * n
             else:
-                groups.setdefault(RAW_GROUP.get(k, k), []).append((k, n, t))
+                g = "qkv" if k == "attn_gate" and arch == "muse-glimmer" else RAW_GROUP.get(k, k)
+                groups.setdefault(g, []).append((k, n, t))
         copy = 0
         for g, ts in groups.items():
             types = {t for _, _, t in ts}
@@ -715,7 +716,7 @@ def raw_memory(arch, kv, tensors, machine):
                                                  kv.get(arch + ".embedding_length", 0) // max(heads, 1)) * 4 * RAW_CTX
     # KV caches: four slots, or on ARM four sequences of a prompt chunk; one where neither is there
     batched = arch in ("qwen3", "llama", "qwen2", "granite", "phi3") and all(k == "Q8_0" for per in rows.values() for _, k in per)
-    slots = 1 if q35 or arch in ("gemma4", "gpt-oss") or (machine == "amd64" and not batched) else 4
+    slots = 1 if q35 or arch in ("gemma4", "muse-glimmer", "gpt-oss") or (machine == "amd64" and not batched) else 4
     return int(size * 1.04 + cache * slots + (110e6 if machine == "amd64" else 330e6))
 
 

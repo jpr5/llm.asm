@@ -163,7 +163,7 @@ ARM needs ARMv8.2-A with dotprod and LSE (Graviton2 or newer); x86 needs AVX2, F
 
 ## Models and performance
 
-TIE runs standard GGUF files as they are: Qwen, Llama, Mistral, Gemma, gpt-oss, Granite, Nemotron, Phi, SmolLM2, and embedding, reranking and decision models.  The whole list, and what runs on which GPU: [docs/MODELS.md](docs/MODELS.md).
+TIE runs standard GGUF files as they are: Qwen, Llama, Mistral, Gemma, Muse Glimmer, gpt-oss, Granite, Nemotron, Phi, SmolLM2, and embedding, reranking and decision models.  The whole list, and what runs on which GPU: [docs/MODELS.md](docs/MODELS.md).
 
 On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Graviton2 to 4 with 8-bit weights.  With no operating system it answers 15.5 to 22.5 s after launch, against 50 s on Linux.  Every table, with machines and commands: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 

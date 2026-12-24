@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/google/go-tpm/tpm2/transport"
+
+	"llm-asm/server/internal/attest"
 )
 
 // emulator serves p as QEMU's external TPM (docs/specs/tpm.rst; the control
@@ -180,7 +182,15 @@ func TestAzureTDXImage(t *testing.T) {
 
 	h, cfg := start(t, "metadata=azure\n"+receiptCfg())
 	exp.ConfigSHA256 = hexSHA(cfg)
-	r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp)
+	body := h.fetch(ctx, t, nonce, 200)
+	var ev attest.Evidence
+	if err := json.Unmarshal(body, &ev); err != nil {
+		t.Fatal(err)
+	}
+	// QEMU's firmware loads other drivers than Azure's: refused until they're pinned
+	onlyFail(t, verifyBody(t, body, exp), "--pcr 2="+ev.PCRs["2"])
+	exp.PCRs = map[int]string{2: ev.PCRs["2"]}
+	r := verifyBody(t, body, exp)
 	if !r.OK() {
 		t.Fatalf("%q", failedChecks(r))
 	}

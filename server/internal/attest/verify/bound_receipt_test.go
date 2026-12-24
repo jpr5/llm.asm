@@ -105,6 +105,7 @@ func TestBoundReceipt(t *testing.T) {
 			{"a second text, by another spelling", `"role":"assistant"`, `"Content":"The Po","role":"assistant"`, "is there twice"},
 			{"a second answer", `"finish_reason":"stop"}]`, `"finish_reason":"stop"},{"index":1,"message":{"content":"The Po"}}]`, "there are 2 answers"},
 			{"more choices", `"id":"x",`, `"id":"x","choices":[{"message":{"content":"The Po"}}],`, `"choices" is there twice`},
+			{"the answers by another spelling", `"choices":[{"index":0,"message":{"role":"assistant","content":"The`, `"Choices":[{"index":0,"message":{"role":"assistant","content":"No`, `it is under "Choices"`},
 			{"no text", `"message":{`, `"massage":{`, "the answer's text: not a JSON object"},
 		} {
 			a := strings.Replace(answer(receipt), c.old, c.new, 1)

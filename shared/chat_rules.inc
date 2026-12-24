@@ -10,11 +10,14 @@ CT_NOTE CT_LIT text, CT_ROLE, CT_BODY how: text into the piece. CT_CUT ends the 
 CT_NOTE CT_ROLE GEMMA: the role, model for an assistant. CT_DATE: today, YYYY-MM-DD
 CT_NOTE CT_BODY: the text of the message. RAW as it is, TRIM without white space at its ends, AFTER what follows its
 CT_NOTE last end-of-think tag, AFTERTRIM that, trimmed, AFTEREND that without white space at its end, VISIBLE that without leading newlines, REASON what is before the
-CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, trimmed
+CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, trimmed. ESC with a space in each
+CT_NOTE start of a special token and in the media placeholders, ESCVIS VISIBLE and ESC, INSTR ESC with strength for the
+CT_NOTE effort of Reasoning effort, all three Muse Glimmer
 CT_NOTE CT_SEP text: the text, but not the first time
 CT_NOTE CT_EACH to CT_NEXT: once per message left. CT_TAKE: this message is done with. CT_AGAIN: from the first one again
 CT_NOTE CT_WHEN condition to CT_END: only if it holds. They do not nest. FIRSTSYS: the message at hand is a system message
 CT_NOTE THINKSYS: that, and thinking is on
+CT_NOTE NOSTRENGTH: the piece so far names no reasoning strength
 CT_NOTE CT_TURNS: refuse messages that are not user and assistant in turn. CT_DONE: the prompt is complete
 
 CT_TEXT nl
@@ -100,6 +103,60 @@ CT_S "system"
 CT_B 10
 CT_S "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, "
 CT_S "consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
+CT_TEXT muse1
+CT_S "You are an open source large language model trained by Meta Superintelligence Labs"
+CT_B 10
+CT_B 10
+CT_S "Knowledge cutoff: 2026-02-28."
+CT_B 10
+CT_B 10
+CT_S "Current date: "
+CT_TEXT dot
+CT_S "."
+CT_TEXT muse2
+CT_B 10
+CT_B 10
+CT_S "Reasoning strength: 512."
+CT_TEXT muse3
+CT_B 10
+CT_B 10
+CT_S "Use the appropriate recipient for each message:"
+CT_B 10
+CT_B 10
+CT_S "- "
+CT_B 34
+CT_S "self"
+CT_B 34
+CT_S ": private reasoning and tool planning."
+CT_B 10
+CT_S "- "
+CT_B 34
+CT_S "commentary"
+CT_B 34
+CT_S ": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls."
+CT_B 10
+CT_S "- "
+CT_B 34
+CT_S "user"
+CT_B 34
+CT_S ": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses."
+CT_B 10
+CT_B 10
+CT_S "# Valid recipients: "
+CT_B 34
+CT_S "self"
+CT_B 34
+CT_S ", "
+CT_B 34
+CT_S "commentary"
+CT_B 34
+CT_S ", "
+CT_B 34
+CT_S "user"
+CT_B 34
+CT_S "."
+CT_TEXT to_user
+CT_S " to=user"
 CT_TEXT end
 
 CT_NOTE ---- 0: Qwen3, and Qwen3.5 with the ids of its READY frame: im_start, im_end, think, end of think, user
@@ -713,4 +770,43 @@ CT_WHEN THINK
 CT_ID 6
 CT_END
 CT_DONE
-CT_KIND 21, "end"
+CT_NOTE ---- 21 Muse Glimmer, reasoning strength 512 (the default of its template) ----
+CT_KIND 21, "muse-glimmer"
+CT_ID 0
+CT_ID 1
+CT_LIT system
+CT_ID 2
+CT_LIT muse1
+CT_DATE
+CT_LIT dot
+CT_WHEN FIRSTSYS_TEXT
+CT_LIT nl2
+CT_BODY INSTR
+CT_END
+CT_WHEN FIRSTSYS
+CT_TAKE
+CT_END
+CT_WHEN NOSTRENGTH
+CT_LIT muse2
+CT_END
+CT_LIT muse3
+CT_ID 3
+CT_EACH
+CT_ID 1
+CT_ROLE PLAIN
+CT_WHEN ASST
+CT_LIT to_user
+CT_END
+CT_ID 2
+CT_WHEN ASST
+CT_BODY ESCVIS
+CT_END
+CT_WHEN NOTASST
+CT_BODY ESC
+CT_END
+CT_ID 3
+CT_NEXT
+CT_ID 1
+CT_LIT assistant
+CT_DONE
+CT_KIND 22, "end"

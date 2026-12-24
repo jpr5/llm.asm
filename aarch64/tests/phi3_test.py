@@ -232,10 +232,10 @@ REFUSE = {
                             E + "phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read"),
     "bad-phi3-pre.gguf": (dict(pre=b"jais"),
                           E + "tokenizer.ggml.pre names a pre-tokenizer the engine does not have "
-                          "(it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)"),
+                          "(it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o, inkling2)"),
     "bad-phi3-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
                                "error: the chat template in the GGUF file is none the engine knows "
-                               "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss)"),
+                               "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer)"),
     "bad-phi2.gguf": (dict(arch=b"phi2"),
                       "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)"),
 }

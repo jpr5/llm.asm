@@ -961,7 +961,10 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 - **Whose VM it was** (on Google's TDX, see [MR_OWNER](#what-the-check-covers)): the evidence names the hardware, the firmware and
   what the guest says it measured, not who runs the guest. Someone with a
   confidential VM of their own can have any digests and a key of theirs
-  covered. Evidence from a third party is worth what you know of the VM.
+  covered. Evidence from a third party is worth what you know of the VM. The same
+  goes for your own server when others are on the network between you and it: such a VM
+  can answer in its place. A certificate that a CA signed for your host name keeps them out;
+  with `--insecure-tls`, and over plain HTTP, nothing does, and they get the token.
 - **AK certificate chain** (Azure's vTPM CA to Microsoft's root): reported,
   not checked.
 - **TPM object slots**: Azure's vTPM has three; the server keeps none

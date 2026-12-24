@@ -2740,11 +2740,12 @@ On the GPUs in `f35_ran` (`qwen35_args.inc`: the L4), Qwen3.5 files take the ker
 `kernels/sm86/fast35.inc` too, which give the bytes of the ones that they replace (`make
 test-gpu-fast35`): `k_delta128_h` (a chunk's delta rule), `k_dot_q4kg_4` (`ssm_alpha`
 and `ssm_beta` for four tokens or more), `k_mv_q6kg_4` (a token's Q6_K products) and
-`k_quant_q8xs_a` (a chunk's int8 rows).  There a 27B file's Q4_K and Q6_K products that
-whole tiles of 128 x 128 would leave SMs idle for are split between all of them
+`k_quant_q8xs_a` (a chunk's int8 rows).  There a Qwen3.8-27B file's Q4_K and Q6_K products
+that whole tiles of 128 x 128 would leave SMs idle for are split between all of them
 (`kg_split` in `kq128_args.inc`, `k_kq_fixup_128w` and `_128e`).  That rounds
-[in another order](#fast-split-products), so other sizes, whose logits were not
-compared with it, keep upstream's split.  Elsewhere `TIE_FAST=t` takes all of them.
+[in another order](#fast-split-products), so other files, whose logits were not
+compared with it, keep upstream's split; Qwen3.8-27B is told from Qwen3.5-27B and 3.6-27B
+by its MTP block.  Elsewhere `TIE_FAST=t` takes all of them.
 
 A chunk of more than 32 tokens has a row of its own there, for the gated attention with
 heads of 256: upstream's `k_flash256_half_4w`, which it builds for Blackwell alone

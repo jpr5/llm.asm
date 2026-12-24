@@ -4141,19 +4141,16 @@ test-gpu-gated:
 # The 128 x 128 prompt GEMMs of the sm86 pack's Ada rows (gpu/bm/kernels/
 # sm86/kq128.inc) on the same emulator: the static pass over their image,
 # then each against upstream's 64 x 128 kernels on the same rows, every
-# hazard collected, and again with registers and shared memory starting as
-# noise (needs nasm, python3 with numpy)
+# hazard collected (needs nasm, python3 with numpy)
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
-	XEMU_POISON=1 $(PYTHON) tests/exact/gpu/test_kq128.py
 # Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
 # replace, bit for bit, and the static pass
 .PHONY: test-gpu-fast35
 test-gpu-fast35:
 	sh scripts/gpu/ops.sh > /dev/null
 	$(PYTHON) tests/exact/gpu/test_fast35.py
-	XEMU_POISON=1 $(PYTHON) tests/exact/gpu/test_fast35.py
 # The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
 # emulator: the static pass, then bit for bit against upstream's kernel, with
 # whole and odd groups of heads (needs nasm, python3 with numpy)

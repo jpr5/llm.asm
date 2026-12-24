@@ -314,7 +314,7 @@ x_ml_glu:
     mov [rdi+0x19c],eax                 ; slots K apart
     mov eax,[rbx+OPA_M]
     mov [rdi+0x18c],eax                 ; of M
-    mov r8d,[rbx+OPA_WT]
+    mov r8d,[rbx+OPA_WT2]
     call ml_stride
     mov [rdi+0x190],eax
     imul eax,[rbx+OPA_K]
@@ -325,10 +325,10 @@ x_ml_glu:
     mov ecx,[rbx+OPA_K]
     call .gvgrid
     jmp .sum
-; .gv -> rax a launch of the weights' GEMV or 0 (r15 too), rdi its bank
+; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
-    cmp dword [rbx+OPA_WT],WT_MXFP4
+    cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
     jmp .gvt
@@ -394,25 +394,39 @@ x_ml_glu:
     push rsi
     push r9
     push r8
-    mov dword [rel xm_tile],6           ; tiles of 64 tokens
+    mov dword [rel xm_tile],5           ; tiles of 32 tokens
+    cmp r8d,WT_Q4_0
+    je .q40
+    test dword [rel ops_mode],PM_NEW    ; (else those that a card has run)
+    jz .ran
+    mov dword [rel xm_tile],6           ; (exact_gemms.inc's: 64)
     cmp r8d,WT_MXFP4
     je .mx
     cmp r8d,WT_Q4_K
     je .q4
-    cmp r8d,WT_Q4_0
-    je .q40
     QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
     jmp .kind
-.q40:
-    mov dword [rel xm_tile],5           ; (exact_gemmt.inc's, exact_gemmg.inc's: 32)
-    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
-    jmp .kind
 .q4:
-    mov dword [rel xm_tile],5
-    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.q40:
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
+    jmp .kind
+.ran:
+    cmp r8d,WT_MXFP4
+    je .rmx
+    cmp r8d,WT_Q4_K
+    je .rq4
+    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.rq4:
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    jmp .kind
+.rmx:
+    QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
     pop r8
     pop r9
@@ -458,9 +472,11 @@ p_ml_few:
     test eax,eax
     jz .r
     xor eax,eax
-    mov ecx,[rdi+OPA_WT]                ; (one kernel for up and down)
-    cmp ecx,[rdi+OPA_WT2]
+    cmp dword [rdi+OPA_WT2],WT_MXFP4    ; (.gv's)
+    je .w2
+    cmp dword [rdi+OPA_WT2],WT_Q8_0
     jne .r
+.w2:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
 .r: ret
@@ -487,6 +503,8 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     mov [rdi+0x170],rax
     mov rax,[r12+OC_Q8E_XS]
     mov [rdi+0x178],rax
+    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K rows' alone)
+    mov [rdi+0x180],rax
     mov [rdi+0x188],r13d                ; gate's rows and up's
     mov [rdi+0x19c],r13d                ; slots apart
     mov eax,[rbx+OPA_K]

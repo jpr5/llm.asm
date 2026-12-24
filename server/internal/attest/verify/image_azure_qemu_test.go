@@ -274,7 +274,7 @@ func TestAzureTDXImage(t *testing.T) {
 		start := time.Now()
 		go func() { time.Sleep(2 * time.Second); h.chat(t) }()
 		h.fetch(ctx, t, nonce, 500)
-		if d := time.Since(start); d < 25*time.Second || d > 45*time.Second {
+		if d := time.Since(start); d < 14*time.Second || d > 30*time.Second {
 			t.Errorf("given up after %v", d)
 		}
 	})

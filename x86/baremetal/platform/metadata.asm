@@ -75,7 +75,7 @@
 %define MQ_ARP          0               ; g_mq_step
 %define MQ_CONN         1
 %define MQ_PAUSE        2
-%define QT_NS           10000000000     ; one attempt at a quote
+%define QT_NS           5000000000      ; one attempt at a quote
 %define R_FOUND         0               ; md_fetch: user data in rdx, rcx
 %define R_NONE          1               ;           the instance has none
 %define R_FAIL          2               ;           no usable answer

@@ -164,17 +164,24 @@ p_go_ran:
     jnz .y
     test dword [rel ops_mode],PM_EXACT
     jnz .n
-    lea rax,[rel s_untested]
+    lea rax,[rel go_not_ran]
     mov [rel ops_why],rax
 .n: xor eax,eax
     ret
 .y: mov eax,1
     ret
 
+section .data
+go_not_ran:     db "gpt-oss has not run on this kind of GPU, so it does not start here (for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+section .text
+
 p_go_route:
     call p_go_ran
     test eax,eax
-    jz .r
+    jnz p_go_route_any
+.r: ret
+; ... whatever the model (gemma_args.inc has a list of its own)
+p_go_route_any:
     xor eax,eax
     mov ecx,[rdi+OPA_M]
     cmp ecx,256

@@ -421,16 +421,11 @@ x_ran_here:
 %ifndef SASS_SM120
 ; x_new() -> ZF clear: this GPU has run the kernels for a matrix row in one piece and for a
 ; prompt's tiles in shared memory (x_new_ran: exact_gemvr.inc's k_x_gr_q80, _q6k, _mx,
-; exact_gemms.inc's k_x_gs_q80, _mx, and k_x_norm_qf), or rows under test were asked for;
-; x_new4() -> the same of k_x_gr_q4k and k_x_gs_q4k (x_new4_ran). Both keep the registers
-x_new4:
-    push rcx
-    lea rcx,[rel x_new4_ran]
-    jmp x_new.in
+; _q4k, exact_gemms.inc's k_x_gs_q80, _mx, _q4k, and k_x_norm_qf), or rows under test were
+; asked for. Keeps the registers
 x_new:
     push rcx
     lea rcx,[rel x_new_ran]
-.in:
     push rax
     push rdx
     push r8
@@ -462,7 +457,7 @@ x_new:
     pop rcx
     ret
 
-; P_NEW p, P_NEW4 p: p_n, p_n4, the predicate p of a row for those GPUs
+; P_NEW p: p_n, the predicate p of a row for those GPUs
 %macro P_NEW 1
 %1_n:
     call x_new
@@ -470,20 +465,10 @@ x_new:
     xor eax,eax
     ret
 %endmacro
-%macro P_NEW4 1
-%1_n4:
-    call x_new4
-    jnz %1
-    xor eax,eax
-    ret
-%endmacro
-P_NEW4 p_x_mv
-P_NEW4 p_x_mm
-P_NEW4 p_x35_mv
-P_NEW4 p_x35_mm
-P_NEW4 p_x35_glu1
-P_NEW4 p_x35_glub
 P_NEW p_x_mv
+P_NEW p_x_mm
+P_NEW p_x35_mv
+P_NEW p_x35_mm
 P_NEW p_x35_glu1
 P_NEW p_x35_glub
 P_NEW p_gr_few
@@ -497,8 +482,7 @@ P_NEW p_go_norm_qf
 section .data
 align 4
 ; 1: Ada, SMs, as below
-x_new_ran:      dd 1, 58,  0, 80,  -1
-x_new4_ran:     dd 1, 58,  0, 80,  1, 142,  -1
+x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
@@ -508,10 +492,12 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
-    dd 'a4', 1, 58                      ; Gemma 4 26B-A4B (gemma_args.inc p_gm_ran)
     dd 'oss', 1, 58                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran)
     dd 'oss', 0, 80
+    dd 'oss', 1, 142
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
+    dd '-gli', 0, 80
+    dd '-gli', 1, 142
     dd 'tron', 0, 80
     dd 'tron', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)

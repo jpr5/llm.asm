@@ -60,6 +60,12 @@
         .equ    NUM_INT,        12
         .equ    INT_DIG,        18
         .equ    NOLIMIT,        0xFFFFFFFF
+        .ifndef MAX_STEPS                       // (make test-jgram-steps builds with less)
+        .equ    MAX_STEPS,      0x400000        // loops and calls of one compile (TICK)
+        .endif
+        .ifndef MAX_REFS
+        .equ    MAX_REFS,       65              // references node_cls follows
+        .endif
 
         // arena header
         .equ    H_ROOT,         0               // u32 root node
@@ -78,6 +84,7 @@
         .equ    H_NEST,         56              // u32 cs_compile calls open
         .equ    H_RXDEP,        60              // u32 pattern groups open
         .equ    H_NPAT,         64              // u32 patterns compiled
+        .equ    H_STEPS,        68              // u32 steps this compile may still take (TICK)
         .equ    H_DEFER,        1152            // MAX_DEFER x u32
         .equ    H_ERR,          JG_ERR          // 512 bytes
         .equ    H_ERRMAX,       500
@@ -220,6 +227,17 @@
         b.eq    \yes
 .endm
 
+// One step of the compiler (x19 = arena).  Every loop over nodes, definitions,
+// members or pattern pieces, and every function that calls itself, takes one.
+// No schema within the limits comes near MAX_STEPS: a mistake that would loop
+// for ever ends in a refusal instead.  Clobbers w16 and the flags.
+.macro  TICK
+        ldr     w16, [x19, #H_STEPS]
+        subs    w16, w16, #1
+        str     w16, [x19, #H_STEPS]
+        b.mi    .Ltoo_many
+.endm
+
 // token \wid's bytes into \rp, length into \rl. Clobbers x9-x12.
 .macro  TOKB    rp, rl, wid
         ADDR    x9, g_v
@@ -276,19 +294,21 @@ resolve:
 2:      ret
 
 // node_cls(w0 = node) -> w0: its classes (a reference: its target's). Leaf.
-// At most 65 references are followed: a definition that only refers to itself
+// At most MAX_REFS are followed: a definition that only refers to itself
 // has no first byte (the cycle check in jg_compile comes after this one, and
 // refuses it).
 node_cls:
         mov     w11, #0
-1:      add     x9, x19, x0
+1:      TICK
+        add     x9, x19, x0
         ldrb    w10, [x9, #N_KIND]
         cmp     w10, #K_REF
         b.ne    2f
         ldr     w0, [x9, #R_TGT]
         cbz     w0, 3f                          // still being compiled
         add     w11, w11, #1
-        cmp     w11, #65
+        ldr     w10, =MAX_REFS
+        cmp     w11, w10
         b.ls    1b
 3:      mov     w0, #C_ALL
         ret
@@ -2324,6 +2344,9 @@ node_alloc:
 .Lnomem:
         ADDR    x0, s_e_big
         b       fail_raw
+.Ltoo_many:                                     // (TICK)
+        ADDR    x0, s_e_steps
+        b       fail_raw
 
 // dom_new(w0 = type) -> w0 = a zeroed document node starting at x26. Leaf.
 dom_new:
@@ -2423,6 +2446,7 @@ p_digits:
 // p_value(w0 = depth) -> w0 = document node; x26 after the value
 // x20 = depth, x21 = this node, x22 = its last child, x23/x24 = a key
 p_value:
+        TICK
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
@@ -2710,6 +2734,8 @@ jg_compile:
         str     wzr, [x19, #H_PBASE]
         stp     wzr, wzr, [x19, #H_NEST]        // and H_RXDEP
         str     wzr, [x19, #H_NPAT]
+        ldr     w9, =MAX_STEPS
+        str     w9, [x19, #H_STEPS]
         str     wzr, [x19, #H_ROOT]
         strb    wzr, [x19, #H_ERR]
         mov     x27, x2
@@ -2743,7 +2769,8 @@ jg_compile:
         b.ne    .Lc_comp
         add     x9, x19, x20
         ldr     w21, [x9, #D_FIRST]
-3:      cbz     w21, .Lc_comp
+3:      TICK
+        cbz     w21, .Lc_comp
         add     x9, x19, x21
         ldp     w22, w23, [x9, #D_KS]           // the key, quotes included
         add     w22, w22, #1
@@ -2773,7 +2800,8 @@ jg_compile:
         b       fail_path
 6:      add     x9, x19, x21
         ldr     w25, [x9, #D_FIRST]
-7:      cbz     w25, 8f
+7:      TICK
+        cbz     w25, 8f
         add     x9, x19, x25
         ldp     w0, w1, [x9, #D_KS]
         add     w0, w0, #1
@@ -2802,7 +2830,8 @@ jg_compile:
         add     w22, w22, #1
         cbz     w0, 1b
         mov     w10, #0
-2:      ldrb    w11, [x19, x0]
+2:      TICK
+        ldrb    w11, [x19, x0]
         cmp     w11, #K_REF
         b.ne    1b
         add     x9, x19, x0
@@ -3155,6 +3184,7 @@ lit_sort:
 // frame: [sp, #96] the keyword slots (24 x u32: the member's document node),
 // [sp, #192] type numbers, [sp, #200] the typed branches, [sp, #240] a name
 cs_compile:
+        TICK
         stp     x29, x30, [sp, #-256]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
@@ -3184,7 +3214,8 @@ cs_compile:
         mov     w21, #0                         // keywords present
         add     x9, x19, x20
         ldr     w22, [x9, #D_FIRST]
-3:      cbz     w22, 6f
+3:      TICK
+        cbz     w22, 6f
         add     x9, x19, x22
         ldp     w23, w24, [x9, #D_KS]
         add     w23, w23, #1
@@ -3280,7 +3311,8 @@ cs_compile:
         b       fail_path
 85:     ldr     w20, [x9, #D_FIRST]             // the branches, into the slots' place
         mov     w21, #0
-86:     cbz     w20, 87f
+86:     TICK
+        cbz     w20, 87f
         mov     x0, x24
         mov     x1, #5
         bl      path_push
@@ -3361,7 +3393,8 @@ cs_compile:
         b.hi    4f
         ldr     w23, [x9, #D_FIRST]
         mov     w10, w23
-31:     cbz     w10, 5f
+31:     TICK
+        cbz     w10, 5f
         ldrb    w12, [x19, x10]
         cmp     w12, #DT_STR
         b.ne    4f
@@ -3551,6 +3584,7 @@ cs_lit:
 // cs_ref(w0 = the "$ref" value) -> w0: the definition's reference node
 // (made and its target compiled the first time)
 cs_ref:
+        TICK
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
@@ -3690,7 +3724,8 @@ check_required:
         cmp     w10, #DT_ARR
         b.ne    1f
         ldr     w11, [x9, #D_FIRST]
-2:      cbz     w11, 3f
+2:      TICK
+        cbz     w11, 3f
         ldrb    w12, [x19, x11]
         cmp     w12, #DT_STR
         b.ne    1f
@@ -3702,7 +3737,8 @@ check_required:
         b       fail_path
 3:      mov     x22, #0                         // the mask
         ldr     w23, [x9, #D_FIRST]
-4:      cbz     w23, 9f
+4:      TICK
+        cbz     w23, 9f
         mov     w0, w23
         bl      d_raw
         mov     x24, x0                         // the name, quotes included
@@ -3711,7 +3747,8 @@ check_required:
         cbz     w21, 7f
         add     x9, x19, x21
         ldr     w20, [x9, #D_FIRST]
-5:      cbz     w20, 7f
+5:      TICK
+        cbz     w20, 7f
         add     x9, x19, x20
         ldp     w10, w11, [x9, #D_KS]
         sub     w12, w11, w10
@@ -4158,7 +4195,8 @@ cs_typed:
         add     x9, x19, x21
         ldr     w20, [x9, #D_FIRST]
         mov     w22, #0                         // index
-6:      cbz     w20, 7f
+6:      TICK
+        cbz     w20, 7f
         add     x9, x19, x20
         ldp     w10, w11, [x9, #D_KS]
         add     x0, x27, x10                    // the key, quotes included
@@ -4686,7 +4724,8 @@ rx_alt:
         mov     x24, x1
         mov     x25, x2
         mov     x26, x3
-1:      cmp     x26, x22
+1:      TICK
+        cmp     x26, x22
         b.hs    2f
         ldrb    w9, [x21, x26]
         cmp     w9, #'|'
@@ -4721,6 +4760,7 @@ rx_seq:
         mov     x25, #1
         mov     x26, x0
 .Lrs_loop:
+        TICK
         cmp     x26, x22
         b.hs    .Lrs_end
         ldrb    w9, [x21, x26]
@@ -4824,6 +4864,7 @@ rx_seq:
         str     x9, [sp, #136]
         str     xzr, [sp, #88]                  // c
 .Lrs_copy:
+        TICK
         ldr     x9, [sp, #88]
         ldr     x10, [sp, #80]
         cmp     x9, x10
@@ -4911,6 +4952,7 @@ rx_int:
 
 // rx_atom(x0 = i) -> fragment, x3 = position after it
 rx_atom:
+        TICK
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x23, x24, [sp, #16]
@@ -5249,6 +5291,7 @@ s_e_json:       .asciz  "schema is not valid JSON"
 s_e_deep:       .asciz  "schema nested too deeply"
 s_e_size:       .asciz  "schema too large (at most 16384 bytes)"
 s_e_big:        .asciz  "schema too large"
+s_e_steps:      .asciz  "schema too complex"
 s_e_notobj:     .asciz  "schemas must be objects"
 s_e_kw:         .asciz  "unsupported keyword \"%\""
 s_e_nextref:    .asciz  "keywords next to \"$ref\" are not supported"

@@ -4048,6 +4048,23 @@ test-exact-gpu-prompts-gptoss: $(TARGET)
 .PHONY: test-gpu-prompts-gptoss
 test-gpu-prompts-gptoss: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh
+
+# The same for the hybrids with Mamba-2 mixers: Nemotron 3 Nano 4B's and
+# Granite 4.0-H's shapes (mamba), and Nemotron 3.5 Lightning's and Nemotron 3
+# Nano 30B-A3B's with experts (nmoe)
+#   make test-exact-gpu-prompts-mamba
+#   make test-exact-gpu-prompts-nmoe
+.PHONY: test-exact-gpu-prompts-mamba test-exact-gpu-prompts-nmoe
+test-exact-gpu-prompts-mamba: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xmamba.py
+	sh scripts/gpu/test_exact_prompts.sh mamba
+test-exact-gpu-prompts-nmoe: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xnmoe.py
+	sh scripts/gpu/test_exact_prompts.sh nmoe
+# Their fast mode's logits, close to the CPU engine's exact ones
+.PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
+test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""test_xmamba.py -- the Mamba-2 mixer's exact kernels and ReLU^2 (gpu/bm/
+kernels/sm86/exact_mamba.inc) on the emulator against the contract's reference
+(tests/exact/ref/exact_ref.c: ref_conv4, ref_ssm_dt, ref_ssm_head, ref_rmsnorm,
+ref_silu_mul), byte for byte.
+test_xmamba.py [GROUP ...]  (default: all)"""
+import ctypes
+import sys
+
+import numpy as np
+
+import xtest
+import xemu
+from test_x35 import c, noise
+
+K = None
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba"
+F, P = np.float32, xtest.ptr
+
+
+def kern():
+    global K
+    if K is None:
+        K = xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split()))
+    return K
+
+
+def ref():
+    L = xtest.ref()
+    f, p, sz = ctypes.c_float, ctypes.c_void_p, ctypes.c_size_t
+    L.ref_conv4.argtypes = [p, p, p, sz]
+    L.ref_ssm_dt.argtypes = [f, f, f, p, p]
+    L.ref_ssm_head.argtypes = [p, p, p, p, p, sz, sz, f, f, f]
+    return L
+
+
+def t_conv(rng):
+    k, L, ok = kern(), ref(), True
+    for C, ldx, B in ((288, 320, 1), (512, 512, 2), (96, 200, 5), (4352, 4416, 1)):
+        x, st = noise(rng, (B, ldx), -3, 4), noise(rng, (3, C), -3, 4)
+        w, bias = noise(rng, (C, 4), -3, 3), noise(rng, C, -3, 2)
+        x[0, 32:40] = [0, -0.0, 100, -100, 1e-20, -1e-20, 60, -60]
+        mem = xemu.Memory()
+        S, Y = mem.put(st), mem.zeros(4 * B * C + 64, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(x) + 32 * 4 if ldx > C else mem.put(x)).q(0x168, mem.put(w)).q(0x170, S)
+             .q(0x178, Y).q(0x180, mem.put(bias)).d(0x188, C).d(0x18c, ldx).d(0x190, B))
+        col = 32 if ldx > C else 0
+        k.launch("k_x_conv_ssm", ((C + 255) // 256, B, 1), 256, p.bytes(), mem)
+        k.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        s, wt, out = c(st), c(w.T), []
+        for b in range(B):
+            y = c(x[b, col:col + C])
+            L.ref_conv4(P(y), P(s), P(wt), C)
+            y = y + bias
+            L.ref_silu_mul(P(y), P(np.ones(C, F)), C)
+            out.append(y)
+        tag = "C=%d ldx=%d B=%d" % (C, ldx, B)
+        ok &= xtest.report("conv " + tag, mem.get(Y, F, B * C), np.concatenate(out))
+        ok &= xtest.report("conv state " + tag, mem.get(S, F, 3 * C), s.reshape(-1))
+        ok &= bool((mem.get(Y + 4 * B * C, np.uint8, 64) == 0xA5).all())
+    return ok
+
+
+def t_dt(rng):
+    k, L, ok = kern(), ref(), True
+    for H, B, ld in ((96, 2, 128), (24, 5, 40), (6, 3, 6)):
+        dt, bias, A = (rng.standard_normal((B, ld)) * 6).astype(F), (rng.standard_normal(H) * 3).astype(F), -np.exp(rng.uniform(-2, 4, H)).astype(F)
+        if H == 96:
+            bias[:32] = 0
+            dt[0, :32] = [0, -0.0, 20, 20.000002, 19.999998, 30, 120, 1000, 1e30, -40, -44.36, -44.37, -45, -88, -109.9, -110.1, -200, -745,
+                          -746, -1e30, 1e-30, 0.5, 1, 2, 3, 5, 8, 12, 16, 18, -1, -10]
+            A[8:32] = np.linspace(-44.5, -44.2, 24)
+            bias[32:40], dt[1, 32:40], A[32:40] = 0.5, 20, [-5, -5.3, -5.366, -5.37, -6, -40, -1e5, -1e-30]
+        mem = xemu.Memory()
+        O = mem.zeros(8 * B * H, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(dt)).q(0x168, mem.put(bias)).q(0x170, mem.put(A)).q(0x178, O).d(0x180, H).d(0x184, ld))
+        k.launch("k_x_ssm_dt", ((H + 31) // 32, B, 1), 32, p.bytes(), mem)
+        want = np.zeros((B, 2, H), F)
+        for b in range(B):
+            for h in range(H):
+                d, a = np.zeros(1, F), np.zeros(1, F)
+                L.ref_ssm_dt(dt[b, h], bias[h], A[h], P(d), P(a))
+                want[b, 0, h], want[b, 1, h] = d[0], a[0]
+        ok &= xtest.report("dt H=%d B=%d" % (H, B), mem.get(O, F, 2 * B * H), want.reshape(-1))
+    return ok
+
+
+def t_scan(rng):
+    k, L, ok = kern(), ref(), True
+    for H, Pc, N, G, B in ((6, 32, 16, 2, 3), (8, 32, 16, 1, 1), (4, 64, 128, 1, 2), (8, 80, 128, 8, 2), (2, 48, 32, 2, 4), (2, 32, 64, 1, 2)):
+        inner, W = H * Pc, (Pc + 31) // 32
+        ldx = inner + 2 * G * N + 32
+        x, st = noise(rng, (B, ldx), -4, 2), rng.random((B, 2, H)).astype(F)
+        D, S = noise(rng, H, -2, 2), noise(rng, (H, N, Pc), -4, 3)
+        x[0, 0], st[0, 1, 0], st[0, 0, 1] = 0, 0, 0
+        dev = np.full((H, W, N, 32), np.nan, F)
+        for p_ in range(Pc):
+            dev[:, p_ // 32, :, p_ % 32] = S[:, :, p_]
+        mem = xemu.Memory()
+        SD, O = mem.put(dev), mem.zeros(4 * B * inner, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(st)).q(0x170, mem.put(D)).q(0x178, SD).q(0x180, O)
+             .d(0x188, ldx).d(0x18c, H).d(0x190, Pc).d(0x194, N).d(0x198, G).d(0x19c, B)
+             .d(0x1a0, -(-65536 // (H // G))).d(0x1a4, W))
+        k.launch("k_x_ssm_scan", (H, 1, 1), 32 * W, p.bytes(), mem)
+        out, s = np.zeros((B, H, Pc), F), c(S)
+        for h in range(H):
+            sh, g = c(s[h]), h // (H // G)
+            for b in range(B):
+                y = np.zeros(Pc, F)
+                bn, cn = inner + g * N, inner + (G + g) * N
+                L.ref_ssm_head(P(sh), P(c(x[b, h * Pc:h * Pc + Pc])), P(c(x[b, bn:bn + N])), P(c(x[b, cn:cn + N])), P(y), Pc, N,
+                               st[b, 1, h], st[b, 0, h], D[h])
+                out[b, h] = y
+            s[h] = sh
+        got = mem.get(SD, F, H * W * N * 32).reshape(H, W, N, 32)
+        gs = np.stack([got[:, p_ // 32, :, p_ % 32] for p_ in range(Pc)], axis=2)
+        tag = "H=%d P=%d N=%d G=%d B=%d" % (H, Pc, N, G, B)
+        ok &= xtest.report("scan y " + tag, mem.get(O, F, B * inner), out.reshape(-1))
+        ok &= xtest.report("scan S " + tag, gs.reshape(-1), s.reshape(-1))
+    return ok
+
+
+def t_norm(rng):
+    k, L, ok, eps = kern(), ref(), True, 1e-5
+    for M, G, B, ld in ((192, 2, 3, 448), (256, 1, 2, 640), (7680, 8, 1, 7744)):
+        n = M // G
+        z, y, w = noise(rng, (B, ld), -3, 5), noise(rng, (B, M)), (rng.random(M) + 0.5).astype(F)
+        z[0, :4] = [0, -0.0, 100, -100]
+        mem = xemu.Memory()
+        O = mem.zeros(4 * B * M + 64, 0xA5)
+        p = xemu.Params().q(0x160, O).q(0x168, mem.put(z)).q(0x170, mem.put(y)).d(0x178, M).d(0x17c, ld)
+        k.launch("k_x_ssm_mul", ((M + 255) // 256, B, 1), 256, p.bytes(), mem)
+        p = (xemu.Params().q(0x160, O).q(0x168, O).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
+             .d(0x188, 0).d(0x18c, G))
+        k.launch("k_x_norm_grp", (B * G, 1, 1), 32, p.bytes(), mem)
+        want = []
+        for b in range(B):
+            v = c(z[b, :M])
+            L.ref_silu_mul(P(v), P(c(y[b])), M)
+            for g in range(G):
+                o = np.zeros(n, F)
+                L.ref_rmsnorm(P(o), P(c(v[g * n:g * n + n])), P(c(w[g * n:g * n + n])), n, F(eps))
+                want.append(o)
+        ok &= xtest.report("gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
+        ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
+    return ok
+
+
+def t_relu2(rng):
+    k, KK, B = kern(), 288, 2
+    x = noise(rng, (B, KK))
+    x[0, :5] = [0, -0.0, -1, 1e-30, 1e10]
+    mem = xemu.Memory()
+    O = mem.put(x)
+    k.launch("k_x_relu2", (2, B, 1), 256, xemu.Params().q(0x160, O).q(0x168, O).d(0x178, KK).d(0x17c, KK).bytes(), mem)
+    m = np.where(x > 0, x, F(0))
+    return xtest.report("relu2", mem.get(O, F, B * KK), (m * m).reshape(-1))
+
+
+GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "norm": t_norm, "relu2": t_relu2}
+F64 = ("dt",)                                          # binary64 kernels (xemu alone runs them)
+
+
+def main(names=()):
+    ok = True
+    for n in names or GROUPS:
+        ok &= bool(GROUPS[n](np.random.default_rng(42)))
+    print("xmamba:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

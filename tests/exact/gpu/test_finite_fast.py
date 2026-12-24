@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_finite_fast.py [--cosim COSIM_PY] [--q35] TIEOPS -- fast mode and a model file with values that are not
+"""test_finite_fast.py [--cosim COSIM_PY] [--q35] [--nemotron] TIEOPS -- fast mode and a model file with values that are not
 finite (gpu/bm/runtime/ops/finite.inc), for one kernel pack, without a GPU
 
 TIEOPS is a pack's tieops linked against the tracing NVRM (scripts/gpu/trace/link.sh, link120.sh), which runs no
@@ -15,7 +15,8 @@ Small files with random weights, one value of each damaged:
   not damaged           the largest finite scale, and one below 0: nothing is said, and a token comes
   exact mode            does not look: its kernels carry the value to the logits (finite_test.py --gpu)
 
---q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. With --cosim, where a run takes a minute,
+--q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. --nemotron: also two Nemotron files,
+with Q5_0 and Q4_0 rows, which the pack stores as others. With --cosim, where a run takes a minute,
 only four runs: the whole file, the damaged token in a prompt and not in it, and a damaged matrix.
 --show: prints the tokens of the whole file and of the damaged one, and judges nothing (another build's).
 Exit status 1: something was wrong."""
@@ -36,7 +37,7 @@ import steps_test as S  # noqa: E402
 
 NONE = "4294967295"
 # type: bytes and values a block, the FP16 scales' offsets
-BLOCK = {8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,))}
+BLOCK = {2: (18, 32, (0,)), 6: (22, 32, (0,)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,))}
 BAD = 1234                      # the damaged token
 bad = 0
 
@@ -78,6 +79,7 @@ def main():
     ap.add_argument("tieops", type=os.path.abspath)
     ap.add_argument("--cosim", type=os.path.abspath)
     ap.add_argument("--q35", action="store_true")
+    ap.add_argument("--nemotron", action="store_true")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
     pre = [sys.executable, a.cosim, "--max-groups", "64", "--"] if a.cosim else []
@@ -102,6 +104,9 @@ def main():
         files = [("Qwen3", untie(gen_gguf_mix()))]
         if a.q35:
             files.append(("Qwen3.5", untie(gen_fam_gguf.build_q35(np.random.default_rng(7)))))
+        if a.nemotron:
+            files.append(("Nemotron 3 Nano 4B", untie(gen_fam_gguf.build_nemotron(np.random.default_rng(7)))))
+            files.append(("Nemotron 3.5 Lightning", untie(gen_fam_gguf.build_nemotron_moe(np.random.default_rng(7), True))))
         few = [[5, 6, 7], [9]] if not a.cosim else [[5, 6, 7]]
         if a.show:
             for what, b in (("whole", files[0][1]), ("damaged", damage(files[0][1], "token_embd.weight", BAD))):

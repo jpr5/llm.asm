@@ -14,7 +14,7 @@ case ${1:-} in
 	case ${1:-sm86} in sm86)
 		sh scripts/gpu/ops.sh > /dev/null
 		sh scripts/gpu/trace/link.sh ops $o
-		python3 $t --q35 $o ;;
+		python3 $t --q35 --nemotron $o ;;
 	esac
 	case ${1:-sm120} in sm120)
 		sh scripts/gpu/ops_sm120.sh > /dev/null

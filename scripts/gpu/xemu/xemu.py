@@ -674,7 +674,7 @@ class Cta:
 
     def xS_SHF_L_U32_R(self, w, a, g):
         sh = self.R(w, a[3])
-        if (sh > 31).any():
+        if (sh[g] > 31).any():
             raise RuntimeError("SHF.L.U32 by %d" % int(sh.max()))
         self.setr(w, a[1], self.R(w, a[2]) << sh, g)
 
@@ -701,7 +701,10 @@ class Cta:
             for i in range(WARP):
                 if np.isfinite(x[i]) and np.isfinite(y[i]) and np.isfinite(z[i]):
                     v = Fraction(float(x[i])) * Fraction(float(y[i])) + Fraction(float(z[i]))
-                    out[i] = float(v) if v != 0 else (x[i] * y[i] + z[i])
+                    try:
+                        out[i] = float(v) if v != 0 else (x[i] * y[i] + z[i])
+                    except OverflowError:   # (a lane of poison, for one)
+                        out[i] = np.inf if v > 0 else -np.inf
                 else:
                     out[i] = x[i] * y[i] + z[i]
         self.setd(w, a[1], out, g)

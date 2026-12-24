@@ -292,6 +292,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-gpu-prompts-gptoss
 
+  prompts-mamba:
+    name: Nemotron's and Granite 4.0-H's exact kernels, prompts and fast mode on the SASS emulator (${{ matrix.what }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [exact-gpu-prompts-mamba, exact-gpu-prompts-nmoe, gpu-prompts-mamba, gpu-prompts-nmoe]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-${{ matrix.what }}
+
   sm70:
     name: sm70 (Volta) pack (tieops built with it, its kernels' timing, its prompt GEMM against upstream's on the emulator)
     runs-on: ubuntu-latest

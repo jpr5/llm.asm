@@ -1224,6 +1224,8 @@ prog_str:
 %define E_MAXSEQ 12
 %define E_EXACT  13
 %define E_CHUNK  14
+%define E_META_MAX 0x23
+%define E_META_SUM 0x24
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -1263,6 +1265,10 @@ eval:
     je .meta
     cmp eax,E_META_OR
     je .meta_or
+    cmp eax,E_META_MAX
+    je .meta_arr
+    cmp eax,E_META_SUM
+    je .meta_arr
     cmp eax,E_SCALAR
     je .scalar
     cmp eax,E_LAYER
@@ -1510,6 +1516,39 @@ eval:
     jz .absent
     mov rax,[rax+TR_NE0]
     PUSHV rax
+    jmp .l
+.meta_arr:                              ; a per-layer u32 / i32 key's largest, or sum
+    mov r14d,eax
+    mov eax,[rbx]
+    add rbx,4
+    mov rdi,r12
+    call prog_str
+    call kv_find
+    test rax,rax
+    jz .absent
+    cmp edx,9
+    jne .absent
+    mov ecx,[rax]
+    sub ecx,4
+    cmp ecx,1
+    ja .absent
+    mov rcx,[rax+4]
+    xor esi,esi                         ; the sum
+    xor edi,edi                         ; the largest
+.ma:
+    test rcx,rcx
+    jz .mad
+    mov edx,[rax+12]
+    add rsi,rdx
+    cmp rdx,rdi
+    cmova rdi,rdx
+    add rax,4
+    dec rcx
+    jmp .ma
+.mad:
+    cmp r14d,E_META_MAX
+    cmove rsi,rdi
+    PUSHV rsi
     jmp .l
 .thas:
     mov edi,[rbx]
@@ -1930,6 +1969,19 @@ place:
     mov [rbx+TR_VA],rax                 ; an offset until the upload
     jmp .placed
 .pk:
+    cmp qword [rbx+TR_NE0],1            ; a vector the file has as H rows of one f32
+    jne .rows                           ; (Mamba-2's ssm_a, ssm_d): one row of H
+    cmp dword [rbx+TR_TYPE],WT_F32
+    jne .rows
+    mov rax,[rbx+TR_NE1]
+    mov [rbx+TR_NE0],rax
+    mov qword [rbx+TR_NE1],1
+    shl eax,2
+    mov [rbx+TR_SRCSTR],eax
+.rows:
+    call plan_pad
+    test eax,eax
+    jnz .bad
     mov edi,[rbx+TR_TYPE]
     call layout_of
     test rax,rax
@@ -1976,6 +2028,55 @@ place:
     pop rbx
     ret
 
+; plan_pad(rbx = tensor record, g_pdecl = its decl) -> eax 0 | -1: the program's
+; perm pad to=E: rows of zeros after the file's, up to a multiple of E (a GEMM's
+; tile), which the tensor has from here on (TR_NE1); TR_PROWS the file's
+plan_pad:
+    push r12
+    push r13
+    push r14
+    mov r12,[rel g_prog]
+    mov eax,[r12+PH_EXT]
+    test eax,eax
+    jz .none
+    cmp dword [r12+rax],2
+    jb .none
+    mov eax,[r12+rax+EXT_TX]
+    test eax,eax
+    jz .none
+    mov ecx,[rel g_pdecl]
+    shl ecx,4
+    add eax,ecx
+    lea r13,[r12+rax]
+    cmp dword [r13],3
+    jne .none
+    mov edi,[r13+4]
+    call eval
+    mov ecx,eax
+    test ecx,ecx
+    jz .bad
+    mov rax,[rbx+TR_NE1]
+    mov [rbx+TR_PROWS],eax
+    add rax,rcx
+    dec rax
+    xor edx,edx
+    div rcx
+    imul rax,rcx
+    mov [rbx+TR_NE1],rax
+    mov dword [rbx+TR_PERM],3
+.none:
+    xor eax,eax
+    pop r14
+    pop r13
+    pop r12
+    ret
+.bad:
+    mov eax,-1
+    pop r14
+    pop r13
+    pop r12
+    ret
+
 ; plan_perm(rbx = tensor record, g_pdecl = its decl) -> eax 0 | -1: the
 ; device order of its rows (TR_PERM, TR_PHD, TR_PROT, TR_PROWS) when the
 ; program asks for one (perm, the extensions' row orders) and its hd
@@ -1989,6 +2090,8 @@ place:
 plan_perm:
     push r12
     push r13
+    cmp dword [rbx+TR_PERM],3           ; (plan_pad's)
+    je .none
     mov dword [rbx+TR_PERM],0
     mov r12,[rel g_prog]
     mov eax,[r12+PH_EXT]
@@ -2005,6 +2108,8 @@ plan_perm:
     lea r13,[r12+rax]
     cmp dword [r13],0
     je .none
+    cmp dword [r13],3                   ; pad, of a tensor read in place: no room
+    je .bad
     mov edi,[r13+4]
     call eval
     test eax,eax
@@ -2146,6 +2251,18 @@ mark_groups:
     rep movsb
     lea r14,[rel g_mgname]
     add r14,rbp                         ; past the name
+    cmp dword [r12+TR_TYPE],WT_Q6_K     ; a Mamba-2 mixer's Q6_K matrices: read as
+    jne .nssm                           ; Q8_0 rows alone (the same table)
+    mov rax,'ssm_in.w'
+    cmp [r14-13],rax
+    je .ssm
+    mov rax,'ssm_out.'
+    cmp [r14-14],rax
+    jne .nssm
+.ssm:
+    mov dword [r12+TR_ONLY2],1
+    jmp .l
+.nssm:
     mov rax,'q.weight'
     cmp [r14-8],rax
     je .qkv
@@ -2547,6 +2664,15 @@ up_one:
     cmp dword [rbx+TR_PERM],0           ; the program's row order (plan_perm)
     je .cv
     mov rax,[rel g_urow]
+    cmp dword [rbx+TR_PERM],3
+    jne .perm
+    cmp eax,[rbx+TR_PROWS]              ; pad: the file's rows, then zeros
+    jb .cv
+    mov ecx,[rbx+TR_STRIDE]
+    xor eax,eax
+    rep stosb
+    jmp .cvd
+.perm:
     call perm_src
     mov ecx,[rbx+TR_SRCSTR]
     imul rax,rcx
@@ -2559,6 +2685,7 @@ up_one:
     call fin_up
     mov rdx,[rbx+TR_NE0]
     call [r15+PL_CONVERT]
+.cvd:
     inc qword [rel g_urow]
     pop rdi
     pop rcx
@@ -3218,6 +3345,8 @@ rope_static:
     jnz .oom
     lea rdi,[rel inv_freq]
     mov rsi,[rel g_rope_rot]
+    test rsi,rsi
+    jz .nodiv
     movd xmm0,[rel g_rope_theta]
     call init_rope_freqs
     mov rsi,[rel g_rope_div]            ; the frequencies' divisors
@@ -3282,7 +3411,9 @@ rope_static:
     lea r8,[r15+rcx]
     mov rcx,[rel g_rope_rot]
     shr rcx,1
+    jz .cs0
     call compute_rope_cs
+.cs0:
     pop rsi
     pop rdi
     mov rcx,[rel g_rope_rot]
@@ -3570,9 +3701,7 @@ rope_extras:
     cmp edi,-1
     je .f
     call eval
-    test eax,eax
-    jz .bad
-    test eax,1
+    test eax,1                          ; (0: no rotation, cos 1 and sin 0 all through)
     jnz .bad
     cmp rax,[rel g_rope_dims]
     ja .bad
@@ -4961,8 +5090,8 @@ k_think_end:    db "</think>", 0
 gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
-type_blocks:    dd 0, 1, 4,  1, 1, 2,  6, 32, 22,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
+type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  8, 32, 34,  12, 256, 144
+                dd 13, 256, 176,  14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data
 align 8

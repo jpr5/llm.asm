@@ -4,23 +4,34 @@
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
 ; tokens, at any number of tokens, one included. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    W0's type picks the GEMM (.kind: MXFP4, Q8_0); all matrices alike
+;   weights    W0's type picks the GEMM (.kind: MXFP4, Q4_0, Q8_0); all matrices alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
 ;   the sum    ascending expert id by fma, with biases or not
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
-; exact_gptoss.inc, exact_moe.inc
+; exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
 ; ============================================================================
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
 ml_stride:
+    cmp r8d,WT_Q4_0
+    je .q40
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
     mov ecx,eax
     shr eax,1
     shr ecx,5
+    lea eax,[rax+rcx+15]
+    and eax,-16
+    pop rcx
+    ret
+.q40:                                   ; nibbles, K / 32 fp16
+    push rcx
+    mov ecx,eax
+    shr eax,1
+    shr ecx,4
     lea eax,[rax+rcx+15]
     and eax,-16
     pop rcx
@@ -42,6 +53,8 @@ p_ml_glu:
     mov ecx,[rdi+OPA_M]
     cmp dword [rdi+MOA_SUM],0           ; (no kernel for another sum yet)
     jne .no
+    cmp dword [rdi+MOA_ACT],MOA_ACT_RELU2
+    je .relu2
     cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
     ja .no
     cmp eax,ecx                         ; both take a gate, and gpt-oss's its biases
@@ -52,9 +65,17 @@ p_ml_glu:
     je .no
     cmp qword [rdi+MOA_BU],0
     je .no
+    jmp .types
+.relu2:                                 ; up alone, without a bias on it
+    cmp eax,ecx
+    jne .no
+    cmp qword [rdi+MOA_BU],0
+    jne .no
 .types:
     mov eax,[rdi+OPA_WT]
     cmp eax,WT_MXFP4
+    je .t
+    cmp eax,WT_Q4_0
     je .t
     cmp eax,WT_Q8_0
     jne .no
@@ -139,13 +160,19 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
+    cmp dword [rbx+MOA_ACT],MOA_ACT_RELU2
+    je .relu2
     mov eax,ebp
     call x_mg_glu                       ; silu(gate) up (its own bank: k_x_swiglu)
     test rax,rax
     jz .r
     jmp .down
+.relu2:
+    QNEW k_x_nm_act, 64, 0x400, 256, 0, 0
+    jmp .bank
 .oai:
     QNEW k_x_go_act, 64, 0x400, 256, 0, 0
+.bank:
     test rax,rax
     jz .r
     mov r15,rax
@@ -246,7 +273,12 @@ x_ml_glu:
     sub rsp,8
     cmp dword [rbx+OPA_WT],WT_MXFP4
     je .mx
+    cmp dword [rbx+OPA_WT],WT_Q4_0
+    je .q40
     QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.q40:
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
     jmp .kind
 .mx:
     QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0

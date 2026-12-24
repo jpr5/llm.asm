@@ -29,7 +29,9 @@ pack_code_start:
 %include "exact_heads.inc"
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "heads_fast.inc"
+%include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
+%include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

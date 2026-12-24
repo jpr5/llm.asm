@@ -210,12 +210,14 @@ record_one:
     push r12
     push r13
     mov r12,rdi
-    mov eax,[r12+OPA_OP]
-    mov ecx,eax
+    mov ecx,[r12+OPA_OP]
+    cmp ecx,32                          ; (the mask is 32 bits: ops from 32 on are
+    jae .now                            ; never held)
     mov eax,1
     shl eax,cl
     test [rel pack_hold_ops],eax
     jnz .hold
+.now:
     mov rdi,r12
     xor esi,esi
     xor edx,edx
@@ -1303,6 +1305,13 @@ out_slots:
     db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
     db 0                ; -
     db 1 << 2           ; ADD_BIAS
+    db 0, 0, 0          ; -
+    db 1 << 2           ; CONV_SSM
+    db (1 << 2) | (1 << 3)  ; SSM_SCAN: out; A3 the steps and decays
+    db 1 << 2           ; SSM_NORM
+    db 1 << 2           ; RELU2
+    db 1 << 2           ; ADDTO
+    times OP_COUNT - ($ - out_slots) db 0
 
 section .data
 align 4

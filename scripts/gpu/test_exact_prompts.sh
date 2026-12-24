@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | q3moe | q35moe | gptoss] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | phi3 | h64 | q3moe | q35moe | gptoss | mamba | nmoe] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -33,6 +33,9 @@
 # prompts and a chunk past the window with two generated tokens; and
 # synth-gptoss-e.gguf (32 experts, subnormal scales, blocks of zeros, a window
 # of 3, groups of 4 query heads); and synth-gptoss-q8.gguf (Q8_0 experts).
+# mamba: synth-nm-g4, synth-gh-g4 and synth-gh-g6.gguf (Nemotron 3 Nano 4B's and Granite 4.0-H's shapes: Mamba-2
+# mixers, Q5_0 and Q6_K matrices). nmoe: synth-nl-g4.gguf (Nemotron 3.5 Lightning's Q4_0 file: Q4_0 experts, 16 query
+# heads a KV head) and synth-nl-g5.gguf (Nemotron 3 Nano 30B-A3B's Q4_K_M types).
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
@@ -58,6 +61,12 @@ q35moe)
 gptoss)
 	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf $out/synth-gptoss-q8.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
+mamba)
+	out=$out-mamba; cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model="$out/synth-nm-g4.gguf $out/synth-gh-g4.gguf $out/synth-gh-g6.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
+nmoe)
+	out=$out-nmoe; cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model="$out/synth-nl-g4.gguf $out/synth-nl-g5.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;
@@ -98,6 +107,15 @@ elif [ "${1:-}" = gptoss ]; then
 	prompts "$out/synth-gptoss.gguf" "$out/ids1" "$out/ids5:4" "$out/ids9+2" "$out/ids20" || rc=1
 	prompts "$out/synth-gptoss-e.gguf" "$out/ids3+1" "$out/ids20" || rc=1
 	prompts "$out/synth-gptoss-q8.gguf" "$out/ids3+1" || rc=1
+	[ $rc = 0 ]
+elif [ "${1:-}" = mamba ] || [ "${1:-}" = nmoe ]; then
+	rc=0
+	for n in 1 5 20; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
+	for m in ${MODELS:-$model}; do
+		three=$out/ids3+1
+		case $m in *gh-g6*) three=$out/ids3 ;; esac   # (Q6_K matrices: a generated token reads other rows than a prompt's)
+		prompts "$out/${m##*/}" "$out/ids1" "$three" "$out/ids5:4" "$out/ids9" "$out/ids20" || rc=1
+	done
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

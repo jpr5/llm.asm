@@ -21,6 +21,9 @@ prog_table:
     dq prog_granite
     dq prog_phi3
     dq prog_qwen4
+    dq prog_nemotronh
+    dq prog_nemotronmoe
+    dq prog_graniteh
     dq prog_gptoss
 prog_table_end:
 
@@ -55,6 +58,15 @@ prog_phi3:
 align 8
 prog_qwen4:
 %include "qwen4.asm"
+align 8
+prog_nemotronh:
+%include "nemotronh.asm"
+align 8
+prog_nemotronmoe:
+%include "nemotronmoe.asm"
+align 8
+prog_graniteh:
+%include "graniteh.asm"
 align 8
 prog_gptoss:
 %include "gptoss.asm"

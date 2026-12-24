@@ -349,8 +349,8 @@ its YaRN, as `shared/gptoss.inc` `go_setup` has it.
 can use too: the weights' type, a gate or none, gate and up in one tensor, the
 activation and the form of the sum are fields of the call (`ops.inc` `MOA_*`),
 and a row that takes any of them has `PM_MOEX`. Today there are kernels for
-MXFP4 and Q8_0 experts, SwiGLU and gpt-oss's activation, and the sum in
-ascending expert id.
+MXFP4, Q4_0 and Q8_0 experts, SwiGLU, gpt-oss's activation and Nemotron's
+squared ReLU, and the sum in ascending expert id.
 
 The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
 as the pack's Q4_K rows: 32 bytes per 64 weights, then the scale bytes. It
@@ -374,6 +374,55 @@ against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
 crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
 `synth-gptoss-e.gguf`) and gave the CPU's logits too; the test for that edge is
 the kernels' (`test_xattn.py attnw_h64`). `make test-gpu-prompts-gptoss` holds fast
+mode's logits close to the CPU's.
+
+### Mamba-2 on sm86: Nemotron 3, Nemotron 3.5, Granite 4.0-H (under test)
+
+Three programs. `nemotronh.asm` runs `nemotron_h` (Nemotron 3 Nano 4B): a layer
+is a Mamba-2 mixer, or attention without positions, or a feed-forward block with
+squared ReLU, and its tensors say which. `nemotronmoe.asm` is the same source
+with experts (`nemotron_h_moe`: Nemotron 3 Nano 30B-A3B, Nemotron 3.5 Lightning).
+`graniteh.asm` runs `granitehybrid` files without experts.
+
+| Op | Name | What it computes |
+| --- | --- | --- |
+| 32 | `conv_ssm` | OUT[b, m] = silu(the causal convolution of kernel 4 over IN's columns `col ..`, W0 the taps [M][4]) after W1 is added; the state is the layer's last three rows |
+| 33 | `ssm_scan` | the state-space heads: `nh` heads of `hdim` channels with `n` states each, over IN = [X, B, C]; the steps from IN2's columns `col ..` and W1, W0 the decays, W2 the skip; A3 a scratch of 2 `nh` a row |
+| 34 | `ssm_norm` | OUT = rmsnorm per group of `hdim` values of silu(IN) * IN2, times `weight` |
+| 35 | `relu2` | OUT = max(IN, 0)^2 |
+| 36 | `addto` | OUT += IN |
+
+docs/EXACT.md "Mamba-2" and "Nemotron's experts" have the steps. The kernels are
+in `exact_mamba.inc` and `exact_nmoe.inc`, and both modes run them. A layer has
+two states, both zero at the start: the convolution's rows, and the heads'
+`nh x hdim x n` floats. The scan is sequential, so a prompt chunk goes through a
+head's rows one after another; the heads run side by side, one CTA each. The
+steps and decays (softplus, exp) are computed in binary64 first
+(`k_x_ssm_dt`).
+
+*Rows of 128 k + 64 values.* The 4B is 3,136 wide. K-quants can't hold that, so
+llama.cpp's Q4_K_M files have Q5_0 there. The pack stores Q5_0 as Q8_0 rows,
+which loses nothing: the codes minus 16 and the file's own scales
+(`q5_conv.inc`; `PL_AS` says that a layout's device rows are of another type).
+`ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
+program pads it with rows of zeros (`perm pad to=64`).
+
+*Attention with 16 query heads a KV head.* The 30B-A3Bs have 32 heads on 2. In
+exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`), in rows
+of its own under test.
+
+*Experts.* `moe_route flags=2` scores with a sigmoid; `bias=` counts for the
+choice alone and `scale=` multiplies the weights. `moe_glu act=3` without a gate
+is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
+3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
+the pack's Q4_K rows, and `k_x_gt_q40` reads it.
+
+No card has run any of it, and its speed is unknown. The exact rows are `XROW`s or
+under-test ones (`MROW`), so `TIE_EXACT=1` refuses these models, and `tie build`
+has no GPU form for them. `make test-exact-gpu-prompts-mamba` and
+`test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
+`test_xnmoe.py`), then prompts of up to 20 tokens on five small files against the
+CPU engine. `make test-gpu-prompts-mamba` and `test-gpu-prompts-nmoe` hold fast
 mode's logits close to the CPU's.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
@@ -518,6 +567,7 @@ source declares:
   pack|gguf`, `flags` (llm_info), `shortname "Name"`, `scratch E` (largest
   K of a matmul input).
 - scalars: `u32` / `f32 NAME = E` over `meta(@key)`, `meta_or(@key, E)`,
+  `metamax(@key)` / `metasum(@key)` (a per-layer key's largest value, its sum),
   `rows(t)`, `cols(t)`, `has(t)`, arithmetic, `min`/`max`/`sqrt`, `c ? a : b`.
 - `context cap=E per_pos=E reserve=E`: positions, from free VRAM.
 - `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
@@ -2670,7 +2720,8 @@ Format additions (old programs keep their bytes; `opdump.py` reads them):
   `dd n, rx, tx[, req]`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
   `freqs` (a tensor whose values divide the inverse frequencies, in double,
   as `arch_rope_freqs`) and `factor` (cos and sin times it); per tensor a
-  row order at upload (`perm pairs hd=E`: a head's adjacent pairs as
+  row order at upload (`perm pad to=E`: rows of zeros up to a multiple of E;
+  `perm pairs hd=E`: a head's adjacent pairs as
   halves; `perm partial hd=E rot=E rows=E`: the first rot dims' halves where
   the halves of the head turn, the rest where cos is 1); with n = 3 the
   `requires E` expression: the program serves its arch only where E is not

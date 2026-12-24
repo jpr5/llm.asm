@@ -22,7 +22,8 @@ HDR = ['version', 'family', 'tokenizer', 'layout',
 OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swiglu',
        7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu',
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
-       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index', 28: 'add_bias'}
+       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index', 28: 'add_bias',
+       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -47,8 +48,12 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
                       76: ('kern', 1)},
           'qsa_index': {48: ('raw', 8), 56: ('pool', 8), 64: ('nh', 1), 68: ('hd', 1), 72: ('top', 1),
                         76: ('kpool', 1), 80: ('eps', 2), 84: ('rot', 1), 88: ('theta', 2)},
+          'conv_ssm': {48: ('state', 8), 56: ('ldx', 1), 60: ('col', 1)},
+          'ssm_scan': {48: ('state', 8), 56: ('nh', 1), 60: ('hdim', 1), 64: ('n', 1), 68: ('groups', 1),
+                       72: ('ldz', 1), 76: ('col', 1)},
+          'ssm_norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('hdim', 1), 64: ('ldx', 1)},
           'scale': {48: ('c', 2)}}
-GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
+GTYPES = {0: 'f32', 1: 'f16', 2: 'q4_0', 6: 'q5_0', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',
        0x22: '>>', 0x30: '+.', 0x31: '-.', 0x32: '*.', 0x33: '/.', 0x37: '<.', 0x38: '>.'}
@@ -157,7 +162,7 @@ class Prog:
             if f != NONE:
                 self.tref(f)
         for (k, a, r, n) in self.tx:
-            need(k in (0, 1, 2), 'row order %d' % k)
+            need(k in (0, 1, 2, 3), 'row order %d' % k)
             need((k == 0) == (a == NONE) and (k == 2) == (r != NONE) and (k == 2) == (n != NONE),
                  'row order %d expressions' % k)
             for e in (a, r, n):
@@ -233,6 +238,8 @@ class Prog:
                 st.append(repr(struct.unpack('<f', struct.pack('<I', imm()))[0]))
             elif c == 3:
                 st.append('meta(%s)' % self.sref(imm())[1:-1])
+            elif c in (0x23, 0x24):
+                st.append('meta%s(%s)' % ({0x23: 'max', 0x24: 'sum'}[c], self.sref(imm())[1:-1]))
             elif c == 4:
                 (d,) = pop(1)
                 st.append('meta_or(%s, %s)' % (self.sref(imm())[1:-1], d))
@@ -350,6 +357,8 @@ class Prog:
                 perm = ' perm pairs hd=%s' % self.eref(pa)
             elif pk == 2:
                 perm = ' perm partial hd=%s rot=%s rows=%s' % (self.eref(pa), self.eref(pr), self.eref(pn))
+            elif pk == 3:
+                perm = ' perm pad to=%s' % self.eref(pa)
             o.append('%s t%d %s%s%s%s' % ('ltensor' if l else 'tensor', i, self.sref(n),
                                            ' optional' if opt else '', (' types ' + ' '.join(ty)) if ty else '', perm))
         for i, (e, r, base) in enumerate(self.acts):

@@ -484,42 +484,9 @@ k_x_cstate35:
     S_DFMA              R68, R68, R66, R70, XDS
     XDW
 %endmacro
-align 256
-k_x_gate35:
-    X_ENTRY
-    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
-    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
-    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
-    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R10, 0x178, CTRL_ALU(1)
-    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
-    S_MOV_C0            R12, 0x180, CTRL_ALU(1)
-    S_MOV_C0            R13, 0x184, CTRL_ALU(6)
-    S_NOP               CTRL_WAIT(3, 6)
-    S_IMAD_I            R14, R1, 32, R0, CTRL_ALU(6)           ; n = b H + h
-    S_ISETP_U32_R       CMP_GE, P0, R14, R12, CTRL_YLD(13)
-    S_EXIT              PRED_P0, CTRL_ALU(5)
-    S_IADD3_I           R13, R13, -1, RZ, CTRL_ALU(6)
-    S_LOP3_R            R15, R14, R13, LOP3_AND, CTRL_ALU(6)   ; h
-    S_IMAD_WIDE_U32_I   R4, R14, 4, R4, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R6, R14, 4, R6, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R10, R15, 4, R10, CTRL_ALU(6)
-    S_LDG_E             R16, R4, 0, CTRL_WR(0, 1)              ; a
-    S_LDG_E             R17, R6, 0, CTRL_WR(0, 1)              ; b
-    S_LDG_E             R18, R8, 0, CTRL_WR(0, 1)              ; nea
-    S_LDG_E             R19, R10, 0, CTRL_WR(0, 2)             ; dt
-    S_NOP               CTRL_WAIT(1, 6)
-    S_F2F_F64_F32       R20, R16, XDS
-    XDW
-    S_F2F_F64_F32       R22, R19, XDS
-    XDW
-    S_DADD              R64, R20, R22, XDS                     ; sp
-    XDW
+; XD_SOFTPLUS: R64 = R64 > 20 ? R64 : log(exp(R64) + 1); XD_EXP's and XD_RCP's
+; registers, R80 .. R97, P0 .. P2
+%macro XD_SOFTPLUS 0
     S_MOV_R             R80, R64, CTRL_ALU(1)
     S_MOV_R             R81, R65, CTRL_ALU(6)
     XD_EXP
@@ -586,6 +553,44 @@ k_x_gate35:
     S_ISETP_U32_I       CMP_NE, P0, R88, 0, CTRL_YLD(13)
     S_SEL_R             R64, R80, R64, P0, CTRL_ALU(1)
     S_SEL_R             R65, R81, R65, P0, CTRL_ALU(6)
+%endmacro
+align 256
+k_x_gate35:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x184, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(3, 6)
+    S_IMAD_I            R14, R1, 32, R0, CTRL_ALU(6)           ; n = b H + h
+    S_ISETP_U32_R       CMP_GE, P0, R14, R12, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IADD3_I           R13, R13, -1, RZ, CTRL_ALU(6)
+    S_LOP3_R            R15, R14, R13, LOP3_AND, CTRL_ALU(6)   ; h
+    S_IMAD_WIDE_U32_I   R4, R14, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R14, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R10, R15, 4, R10, CTRL_ALU(6)
+    S_LDG_E             R16, R4, 0, CTRL_WR(0, 1)              ; a
+    S_LDG_E             R17, R6, 0, CTRL_WR(0, 1)              ; b
+    S_LDG_E             R18, R8, 0, CTRL_WR(0, 1)              ; nea
+    S_LDG_E             R19, R10, 0, CTRL_WR(0, 2)             ; dt
+    S_NOP               CTRL_WAIT(1, 6)
+    S_F2F_F64_F32       R20, R16, XDS
+    XDW
+    S_F2F_F64_F32       R22, R19, XDS
+    XDW
+    S_DADD              R64, R20, R22, XDS                     ; sp
+    XDW
+    XD_SOFTPLUS
     S_F2F_F64_F32       R22, R18, XDS
     XDW
     S_DMUL              R64, R64, R22, XDS                     ; g

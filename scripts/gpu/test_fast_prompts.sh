@@ -4,9 +4,9 @@
 # Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them
 # with the same top token. (Half-precision rounding of the attention alone gives
 # about 1e-4 on these files, at random.) No GPU.
-#   synth-gptoss.gguf      3 tokens and a generated one; 20, past the window of 5;
-#                          40, more than the few-token rows take
-#   synth-gptoss-q8.gguf   3 tokens and a generated one (Q8_0 experts)
+#   synth-gptoss.gguf      3 tokens and a generated one; 20, past the window of 5
+#   synth-gptoss-q8.gguf   (one layer, Q8_0 experts) the same 3 and 1; 40, more
+#                          than the few-token rows take
 # synth-gptoss-e.gguf is no measure of fast mode: its experts' scales span the
 # whole range of the format, so a last-bit change of an input picks other tokens.
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
@@ -25,7 +25,7 @@ TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/
 # one MODEL TOKENS DECODE_STEPS
 one() {
 	d=$out/$1-$2; rm -rf "$d"; mkdir "$d"
-	s=$(seq -s , 30 37 $((30 + 37 * ($2 - 1)))); echo "$s" > "$d/ids"
+	s=$(seq -s , 30 27 $((30 + 27 * ($2 - 1)))); echo "$s" > "$d/ids"
 	(cd "$d" && TIE_EXACT=0 TIE_MAX_SEQ=1024 "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
 		--head-ctas 64 --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
@@ -51,7 +51,7 @@ P
 rc=0
 one synth-gptoss 3 1 || rc=1
 one synth-gptoss 20 0 || rc=1
-one synth-gptoss 40 0 || rc=1
 one synth-gptoss-q8 3 1 || rc=1
+one synth-gptoss-q8 40 0 || rc=1
 [ $rc = 0 ] && echo "test_fast_prompts: fast mode's logits close to the CPU's"
 exit $rc

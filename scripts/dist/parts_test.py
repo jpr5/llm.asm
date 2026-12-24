@@ -125,6 +125,17 @@ class Parts(unittest.TestCase):
         self.assertIn("404", self.run_parts(*self.refs("none")))
         self.assertIn("--boot needs --layout", self.run_parts("--boot", "arm64=x", *self.refs("q3")))
 
+    def test_digest(self):
+        top = self.tags["q3"]
+        self.tags[sha(top)] = top
+        ref = self.refs("q3")[0] + "@"
+        self.assertEqual(self.run_parts(ref + sha(top)), self.run_parts(*self.refs("q3")))
+        # the tag was moved, or the registry gives other bytes under the digest
+        other = sha(b"signed")
+        self.tags[other] = top
+        self.assertIn("other bytes than its digest says", self.run_parts(ref + other))
+        self.assertIn("want REGISTRY/NAME:TAG", self.run_parts(ref + "sha256:0"))
+
     def test_layout(self):
         with tempfile.TemporaryDirectory() as t:
             for n in ("a", "b"):

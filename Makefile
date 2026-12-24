@@ -3555,11 +3555,11 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
 # instance with NitroTPM (nitro.asm). nitro-echo is the same with the test engine.
-BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_NITRO $< -o $@
+	$(BMX_NASM) -DBM_NITRO $(BM_GPU_FLAGS) $< -o $@
 $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_NITRO $< -o $@

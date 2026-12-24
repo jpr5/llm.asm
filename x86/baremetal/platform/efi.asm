@@ -54,7 +54,10 @@ extern g_tsc_stall_hz, g_tramp_page
 section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
-global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
+global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_tmp2
+%ifdef BM_NITRO
+extern pg_load                          ; pager.asm: a model larger than the memory for it
+%endif
 global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
 extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
 extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
@@ -135,6 +138,7 @@ efi_entry:
     js      .no_volume
     mov     rax, [rel g_tmp]
     mov     rcx, [rax + 24]             ; DeviceHandle
+    mov     [rel g_efi_volume], rcx
     lea     rdx, [rel guid_sfs]
     lea     r8, [rel g_tmp]
     call    [r12 + BS_HANDLE_PROT]
@@ -292,6 +296,9 @@ efi_entry:
 .load_whole:
     test    r15, r15                    ; no file: nothing to read
     jz      .payload_done
+%ifdef PG_TEST_FRAMES
+    jmp     .in_pieces                  ; a test
+%endif
     lea     rdi, [r14 + 0xFFF]          ; above 4 GiB where there is room
     shr     rdi, 12                     ; (efi_alloc_high), else anywhere
     call    efi_alloc_high
@@ -305,7 +312,20 @@ efi_entry:
     lea     r9, [rel g_tmp]
     call    [r12 + BS_ALLOC_PAGES]
     test    rax, rax
+%ifndef BM_NITRO
     js      .no_mem
+%else
+    jns     .whole_mem
+.in_pieces:
+    mov     rdi, r14
+    call    pg_load
+    test    rax, rax
+    jz      .load_ok
+    call    vf_failed
+    test    rax, rax
+    jnz     .vf_fail_end
+    jmp     .no_model
+%endif
 .whole_mem:
     xor     edi, edi
     mov     rsi, r14
@@ -1227,6 +1247,7 @@ s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image
 section .bss
 alignb 16
 g_efi_image:    resq 1
+g_efi_volume:   resq 1                  ; the handle of the volume the image was started from
 g_efi_systab:   resq 1
 g_efi_root:     resq 1
 g_efi_model:    resq 1                  ; payload file, while it is open

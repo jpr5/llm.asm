@@ -283,9 +283,11 @@ mounted.
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
   `scripts/tie build` also makes a no-OS image of it, which no card has booted yet
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
-- The no-OS image reads the whole model file into the machine's memory before the GPU gets
-  it.  Muse Glimmer's file has 15.7 GB, so it needs a machine with 32 GB: on AWS a
-  g5.2xlarge (A10G), g6.2xlarge (L4) or g6e.xlarge (L40S).
+- The no-OS image takes a model file larger than the machine's memory, where it starts from
+  an NVMe disk, as on AWS.  It reads the file once and hashes it, and keeps what fits above
+  4 GB of memory.  The rest is read again when the GPU gets it, and each piece of 2 MiB has to
+  have the SHA-256 of the first reading, or the image stops
+  (`x86/baremetal/platform/pager.asm`).  Elsewhere the file has to fit in memory.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B runs in exact mode on the L4 alone.  Nemotron 3 Nano 30B-A3B,

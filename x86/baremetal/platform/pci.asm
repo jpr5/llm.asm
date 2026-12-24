@@ -23,7 +23,7 @@ extern acpi_find, plat_map_mmio, plat_alloc, kputs, kputu, kputx
 
 section .text
 global pci_find, pci_bar, pci_bar_size, pci_bar_fix, pci_enable, pci_enable_io, pci_bar_io
-global pci_bdf, pci_dump, pci_bridge_of, pci_write16
+global pci_at, pci_bdf, pci_dump, pci_bridge_of, pci_write16
 
 ; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8, r9.
 pci_ecam:
@@ -227,6 +227,31 @@ pci_find:
 .r: pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; pci_at(edi = bus << 8 | device << 3 | function) -> rax = the function's page, or 0: there is none
+pci_at:
+    push    rbx
+    mov     ebx, edi
+    call    pci_ecam
+    test    rax, rax
+    jz      .r
+    mov     ecx, ebx
+    shr     ecx, 8
+    cmp     rcx, [rel g_pci_bus0]
+    jb      .no
+    cmp     rcx, [rel g_pci_busn]
+    ja      .no
+    mov     rcx, [rel g_pci_bus0]
+    shl     rcx, 8
+    sub     rbx, rcx
+    shl     rbx, 12
+    add     rax, rbx
+    cmp     word [rax], 0xFFFF
+    jne     .r
+.no:
+    xor     eax, eax
+.r: pop     rbx
     ret
 
 ; pci_bdf(rdi = function's page) -> rax = bus << 8 | device << 3 | function

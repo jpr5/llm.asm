@@ -3282,8 +3282,7 @@ and the program's reserve: Meta's 4-bit file and its cache take 16.7 GB at 4,096
 tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24 GB.
 
 The container and the no-OS image take it.  The no-OS image has not booted with it on a card
-yet.  It reads the whole file into memory before the GPU gets it, so its machine needs more
-than 16 GB.  The V100's pack and the Blackwell build don't have the kernels.
+yet.  The V100's pack and the Blackwell build don't have the kernels.
 
 On an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver
 595.112.07, December 24, 2026), with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256

@@ -30,6 +30,7 @@
 extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len, g_tsc_stall_hz
 extern acpi_find, kputs, g_ob, ob_s
 extern cb_u32, cb_start, cb_pw, cb_send
+extern g_pg_on, g_pg_sha
 extern tpm_nv_read, tpm_nv_define, tpm_nv_undefine, tpm_nv_write, tpm_say
 
 ; EXTEND i, event: digest i into PCR 15
@@ -120,11 +121,20 @@ attest_efi_files:
     lea     rdx, [rel g_dig + 32]
     lea     rcx, [rel g_att_build_absent]
     call    digest
+    cmp     qword [rel g_pg_on], 0      ; a model that is not all in memory: its hash is of the
+    je      .model                      ; bytes that pager.asm lets through, and no others
+    lea     rsi, [rel g_pg_sha]
+    lea     rdi, [rel g_dig + 64]
+    mov     ecx, 32
+    rep     movsb
+    jmp     .fw
+.model:
     mov     rdi, [rel g_payload]
     mov     rsi, [rel g_payload_len]
     lea     rdx, [rel g_dig + 64]
     lea     rcx, [rel g_att_model_absent]
     call    digest
+.fw:
     mov     rdi, [rel g_fw]
     mov     rsi, [rel g_fw_len]
     lea     rdx, [rel g_dig + 96]

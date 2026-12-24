@@ -1508,7 +1508,7 @@ def build_user(a):
         say("# note: " + n)
     engine = gpu_check(report, disk=not gpu_container, fams=fams) if fams else None
     if fams and not gpu_container:
-        say("# note: the image reads the whole model into memory before the GPU gets it, so its machine needs about %.0f GB"
+        say("# note: a machine that starts the image from a disk that isn't NVMe needs about %.0f GB of memory, for the whole model"
             % (report["bytes"] / 1e9 + 1.5))
     if GPU_AMD in fams and gpu_v710(report, g):
         raise Refused(gpu_v710(report, g))

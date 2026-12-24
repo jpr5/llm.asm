@@ -35,6 +35,26 @@ MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm
 MADE = []
 
 
+def extend(cta):
+    """The register forms upstream's emulator does not have (exact_ext.inc), as xemu runs them."""
+    known = cta.regs_of
+    mine = {"S_PRMT_R": 3, "S_IMIN_U32_R": 2, "S_IMAX_S32_R": 2}
+
+    def regs_of(self, ins):
+        if ins.name in mine and not hasattr(cta, "_up" + ins.name):
+            return [(ins.args[1], 1)], [(ins.args[2 + i], 1) for i in range(mine[ins.name])], None, None
+        return known(self, ins)
+    for n in mine:
+        if hasattr(cta, "x" + n):
+            setattr(cta, "_up" + n, True)
+        else:
+            setattr(cta, "x" + n, getattr(xemu.Cta, "x" + n))
+    cta.regs_of = regs_of
+
+
+extend(emu.Cta)
+
+
 def kernels(src, defines=()):
     code, syms = xemu.assemble(src, defines, extra_inc=[xtest.HERE + "/"])
     k = emu.Kernels(code, syms, MACROS, collect=True)

@@ -29,7 +29,7 @@
 #                 firmware, fetched and checked by scripts/gpu/firmware.sh.
 #                 ga10x: GA102 (A10G, RTX 30xx); ad10x: AD102 / AD104 (L4,
 #                 L40S, RTX 40xx); gb20x: GB202 / GB203 (RTX PRO 6000 Blackwell,
-#                 RTX 5090; not run on a card yet). Needs the checkout's GPU paths.
+#                 RTX 5090; run in the cloud only). Needs the checkout's GPU paths.
 #
 # Options:
 #   --target T         as above

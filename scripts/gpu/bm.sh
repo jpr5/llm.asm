@@ -159,7 +159,8 @@ famflags=
 gspflags() { # the GSP firmware the image will accept as GSP.DAT
 	echo "-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 }
-bmb_image() { # [nasm options]: upstream's Blackwell driver with TIE's hook
+bmb_image() { # [nasm options]: upstream's Blackwell driver with TIE's hook, its page table window for 96 GB
+	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g}
 	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 "$@" -I"$out/" \
 		-I"$top/gpu/bm/gb20x/hook/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
 	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/"

@@ -126,18 +126,25 @@ it is the whole prompt.
 
 NVIDIA Blackwell (`nvidia-gb20x`): Q4_K_M files of Qwen3, Qwen3.5 and
 Qwen3.5-35B-A3B; exact mode for the first two, and with the third `TIE_EXACT=1`
-stops the image with the reason. **It has not answered on a card yet**, and
-no release has it: on an RTX PRO 6000 the image brought the GPU up and ran a kernel
-and a copy on it, then stopped before the model loaded. Upstream's
+stops the image with the reason. No release has it. Upstream's
 Blackwell driver (`00-engine/baremetal/drivers/nvidia_gb20x`) is a UEFI program
 that needs the firmware's services, and TIE's platform has left them when the
 GPU starts. So `gpu/bm/gb20x/family.asm` plays that firmware for it: the few
 boot services, the PCI protocol and the files it asks for, on TIE's platform,
-with upstream's program unchanged but for the engine it would run
-(`gpu/bm/gb20x/hook`). `make test-gpu-gb20x` boots the image under QEMU against
+with upstream's program unchanged but for two things: the engine it would run
+(`gpu/bm/gb20x/hook`), and the room for its page tables, which ends at about 47 GB of
+GPU memory upstream (`scripts/gpu/bmb_gb20x.py` changes the build's copy). `make test-gpu-gb20x` boots the image under QEMU against
 upstream's simulated GPU: chain of trust, GSP boot, channels, a kernel and a
-copy, and the way out when the GPU does not answer. The engine's own launches
-need a card. The kernels ran on an RTX PRO 4500 Blackwell under NVIDIA's driver:
+copy, and the way out when the GPU does not answer; the simulated card has an RTX
+PRO 6000's 96 GB. The engine's own launches need a card.
+
+Run on December 23, 2026 on an RTX PRO 6000 Blackwell Server Edition (Google Cloud
+g4-standard-48, not confidential), two machines, one boot each, with Qwen3-4B
+Q4_K_M: `/healthz` answered 28 to 29 s after the machine was created.  In fast mode
+three answers had the text that the container's engine gave on such a card under
+Linux.  In exact mode the five recorded answers of tie-exact/0.2 came out the same,
+text and counts.  Not run: Qwen3.5, a mixture of experts, an RTX 5090 or RTX PRO 4500,
+AWS g7e, a USB stick, long use.  The kernels under NVIDIA's driver:
 docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast

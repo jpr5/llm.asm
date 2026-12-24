@@ -2219,13 +2219,14 @@ tie-crc: $(BUILD)/tie-crc
 $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/cmd/tie-crc/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-crc
 
-# tie: the attestation verifier (scripts/tie verify --attest) for this host.
+# tie: the program for whoever runs a server, for this host: tie start, list and stop, and
+# the attestation verifier, tie verify (scripts/tie verify --attest runs it too).
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
 # simulator; needs cgo and libcrypto headers, e.g. libssl-dev) and
 # go-sev-guest's test-only AMD signer.
 tie: $(BUILD)/tie
 
-$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/cmd/tie/*.go)
+$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json server/cmd/tie/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
 
 test-attest:

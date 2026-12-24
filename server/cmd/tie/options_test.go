@@ -21,6 +21,10 @@ import (
 
 // The test binary stands in for tie when a test, or scripts/tie, runs it.
 func TestMain(m *testing.M) {
+	if isFakeTool() { // start_test.go
+		fakeTool()
+		return
+	}
 	if os.Getenv("TIE_TEST_MAIN") != "" {
 		main()
 		return

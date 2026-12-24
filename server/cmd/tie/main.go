@@ -38,6 +38,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -281,8 +282,18 @@ func main() {
 	case "checks":
 		fmt.Println(checks)
 		return
+	case "start":
+		ok, err = cmdStart(os.Args[2:])
+	case "list":
+		ok, err = cmdList(os.Args[2:])
+	case "stop":
+		ok, err = cmdStop(os.Args[2:])
 	case "verify":
-		ok, err = cmdVerify(os.Args[2:])
+		if name, rest := first(os.Args[2:]); name != "" {
+			ok, err = verifyNamed(name, rest)
+		} else {
+			ok, err = cmdVerify(rest)
+		}
 	case "offline":
 		ok, err = cmdOffline(os.Args[2:])
 	case "gpu":
@@ -301,15 +312,18 @@ func main() {
 
 var jsonOut bool
 
+// showTo is where checks are printed: tie start reads them first.
+var showTo io.Writer = os.Stdout
+
 func show(title string, r *verify.Result) {
 	if jsonOut {
 		b, _ := json.Marshal(map[string]any{"section": title, "checks": r.Checks})
-		fmt.Println(string(b))
+		fmt.Fprintln(showTo, string(b))
 		return
 	}
-	fmt.Println(title)
+	fmt.Fprintln(showTo, title)
 	for _, c := range r.Checks {
-		fmt.Printf("  %-4s %s\n", c.Status, printable(c.What))
+		fmt.Fprintf(showTo, "  %-4s %s\n", c.Status, printable(c.What))
 	}
 }
 
@@ -356,7 +370,11 @@ func newClient(insecure bool) *client {
 }
 
 func (c *client) request(method, url, token string, body []byte) ([]byte, error) {
-	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+	return c.requestContext(context.Background(), method, url, token, body)
+}
+
+func (c *client) requestContext(ctx context.Context, method, url, token string, body []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -539,9 +557,9 @@ func verdict(ok bool) {
 		return
 	}
 	if ok {
-		fmt.Println("verified")
+		fmt.Fprintln(showTo, "verified")
 	} else {
-		fmt.Println("NOT verified")
+		fmt.Fprintln(showTo, "NOT verified")
 	}
 }
 

@@ -1,0 +1,240 @@
+// Package start creates a TIE server on a confidential VM in the user's own cloud
+// account, lists what it created and deletes it (tie start, tie list, tie stop).
+//
+// It runs the cloud's own command-line tool (az, gcloud, aws) with an argument
+// list, never a shell. So it uses the sign-in that is already there and sees no
+// credential. Everything it makes for one server carries one name and one mark,
+// Tag, and only what carries the mark is ever deleted.
+package start
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Tag is the key of the mark. Its value is the server's name.
+const Tag = "tie-start"
+
+// Port is where the container serves https, the only port opened, and only to Server.Allow.
+const Port = 8443
+
+// Server is one that start made, or is about to. It is kept in server.json.
+type Server struct {
+	Name    string `json:"name"`
+	Cloud   string `json:"cloud"`
+	Account string `json:"account"`         // Azure subscription id, Google project, AWS account id
+	Label   string `json:"label,omitempty"` // the account's name, for people
+	User    string `json:"user,omitempty"`  // who the tool is signed in as
+	Region  string `json:"region"`
+	Zone    string `json:"zone,omitempty"` // Google
+	Size    string `json:"size"`
+
+	Model        string `json:"model"`
+	Image        string `json:"image"`
+	ServerSHA256 string `json:"server_sha256,omitempty"`
+	EngineSHA256 string `json:"engine_sha256,omitempty"`
+
+	Allow   string    `json:"allow"` // CIDR that may connect
+	Address string    `json:"address,omitempty"`
+	Token   string    `json:"token,omitempty"`
+	Price   float64   `json:"price_per_hour,omitempty"` // US dollars, 0: not known
+	Created time.Time `json:"created"`
+	Stopped time.Time `json:"stopped,omitzero"`
+}
+
+// Item is one resource in the cloud.
+type Item struct {
+	Kind, Name string
+	ID         string // where a deletion needs more than the name
+}
+
+func (i Item) String() string { return i.Kind + " " + i.Name }
+
+// Found is a server as the cloud lists it.
+type Found struct{ Name, State, Address, Region, Zone string }
+
+// Cloud is what differs between the three. Methods that take a Runner only read;
+// Create and Delete say which commands to run.
+type Cloud interface {
+	ID() string
+	Title() string
+	// Defaults fills in region, zone and size where they are empty.
+	Defaults(*Server) error
+	// SignedIn fills in Account, Label and User. s.Account is what the user asked for;
+	// empty: what the tool is set to, which the caller then shows.
+	SignedIn(context.Context, *Runner, *Server) error
+	// Ready says what would stop Create: quota, a service that is off.
+	Ready(context.Context, *Runner, *Server) error
+	// Price is the list price in dollars an hour, 0 when it is not known, and where it is from.
+	Price(context.Context, *Server) (float64, string)
+	// Create: init is the file of CloudInit.
+	Create(s *Server, init string) ([][]string, error)
+	Address(context.Context, *Runner, *Server) (string, error)
+	// Console is the end of the machine's console, for a server that does not come up.
+	Console(context.Context, *Runner, *Server) string
+	// Left lists what carries the server's mark and still exists. Something with its
+	// name and without the mark is somebody else's, and an error.
+	Left(context.Context, *Runner, *Server) ([]Item, error)
+	Delete(*Server, []Item) [][]string
+	List(context.Context, *Runner, *Server) ([]Found, error)
+	// Root names who can become root in the VM, for the line on what the proof leaves open.
+	Root(*Server) string
+}
+
+// Clouds in the order they are named.
+var Clouds = []Cloud{azure{}, google{}, aws{}}
+
+// ByID finds a cloud.
+func ByID(id string) (Cloud, error) {
+	for _, c := range Clouds {
+		if c.ID() == id {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("%q is no cloud this program knows: azure, google or aws", id)
+}
+
+// Runner runs a cloud's tool.
+type Runner struct {
+	Env []string // beside the environment
+}
+
+// ErrNoTool: the tool is not installed.
+var ErrNoTool = errors.New("not installed")
+
+// ToolError is a command that failed, with what the tool said.
+type ToolError struct {
+	Args []string
+	Said string
+	Err  error
+}
+
+func (e *ToolError) Error() string {
+	said := strings.TrimSpace(e.Said)
+	if said == "" {
+		said = e.Err.Error()
+	}
+	return fmt.Sprintf("%s: %s", strings.Join(e.Args[:min(4, len(e.Args))], " "), said)
+}
+func (e *ToolError) Unwrap() error { return e.Err }
+
+// On Windows az and gcloud are .cmd files, which cmd.exe reads again, quotes or not.
+// No argument needs one of the characters that mean something to it, so none passes.
+var safeArg = regexp.MustCompile(`^[A-Za-z0-9 ._:/\\@=,+~{}()*\[\]-]*$`)
+
+// Run runs one command and gives back what it wrote.
+func (r *Runner) Run(ctx context.Context, args ...string) ([]byte, error) {
+	for _, a := range args {
+		if !safeArg.MatchString(a) {
+			return nil, fmt.Errorf("%s: %q has a character that this program passes to no tool", args[0], a)
+		}
+	}
+	path, err := exec.LookPath(args[0])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", args[0], ErrNoTool)
+	}
+	c := exec.CommandContext(ctx, path, args[1:]...)
+	c.Env = append(append(os.Environ(), "AZURE_CORE_NO_COLOR=1", "AZURE_CORE_ONLY_SHOW_ERRORS=1", "CLOUDSDK_CORE_DISABLE_PROMPTS=1", "AWS_PAGER="), r.Env...)
+	var out, said bytes.Buffer
+	c.Stdout, c.Stderr = &out, &said
+	c.WaitDelay = 5 * time.Second
+	if err := c.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return out.Bytes(), &ToolError{Args: args, Said: said.String(), Err: err}
+	}
+	return out.Bytes(), nil
+}
+
+// JSON runs a command that answers in JSON. No output is no value.
+func (r *Runner) JSON(ctx context.Context, v any, args ...string) error {
+	b, err := r.Run(ctx, args...)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: its answer is no JSON: %v", strings.Join(args[:min(4, len(args))], " "), err)
+	}
+	return nil
+}
+
+// said reports whether a tool failed with one of these texts.
+func said(err error, texts ...string) bool {
+	var t *ToolError
+	if !errors.As(err, &t) {
+		return false
+	}
+	for _, s := range texts {
+		if strings.Contains(t.Said, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// Line is a command as it can be pasted into a shell of this system: sh, bash and
+// zsh, or PowerShell on Windows. In both, nothing inside single quotes is special
+// but the quote, and safeArg has none.
+func Line(args []string) string { return line(args, runtime.GOOS) }
+
+var (
+	bareSh = regexp.MustCompile(`^[A-Za-z0-9_./:=+-]+$`)
+	barePS = regexp.MustCompile(`^[A-Za-z0-9_./:=+\\-]+$`)
+)
+
+func line(args []string, goos string) string {
+	bare := bareSh
+	if goos == "windows" {
+		bare = barePS
+	}
+	q := make([]string, len(args))
+	for i, a := range args {
+		if q[i] = a; !bare.MatchString(a) {
+			q[i] = "'" + a + "'"
+		}
+	}
+	return strings.Join(q, " ")
+}
+
+var (
+	nameRE   = regexp.MustCompile(`^tie-[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
+	regionRE = regexp.MustCompile(`^[a-z0-9-]{3,40}$`)
+	imageRE  = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._:/-]*(@sha256:[0-9a-f]{64})?$`)
+)
+
+// CheckName: a name that all three clouds take for everything it is given to.
+func CheckName(n string) error {
+	if !nameRE.MatchString(n) {
+		return fmt.Errorf("%q is no name for a server: tie- and then up to 40 lowercase letters, digits and hyphens", n)
+	}
+	return nil
+}
+
+// Check looks at what the user can set, before anything is run.
+func (s *Server) Check() error {
+	if err := CheckName(s.Name); err != nil {
+		return err
+	}
+	for _, f := range []struct{ what, v string }{{"--region", s.Region}, {"--zone", s.Zone}} {
+		if f.v != "" && !regionRE.MatchString(f.v) {
+			return fmt.Errorf("%s %q: that is no region or zone", f.what, f.v)
+		}
+	}
+	if !imageRE.MatchString(s.Image) {
+		return fmt.Errorf("--image %q: that is no container image", s.Image)
+	}
+	return nil
+}

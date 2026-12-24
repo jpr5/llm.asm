@@ -72,6 +72,9 @@ def cases(g):
         yield "an array of %d strings" % n, [["raw", "general.name", struct.pack("<IIQ", 9, 8, n).hex()]], True
     yield "an array of arrays", [["raw", "general.name", struct.pack("<IIQIQ", 9, 9, 1, 4, 0).hex()]], True
     yield "a name of control characters", [["raw", "general.name", S(b"\x1b[2J\x07\n\x9b31m\"\\x")]], None
+    for what in (b"\x1b[2J\x07", b"llama"):              # an architecture that no engine has, or not the one of these keys
+        if what.decode() != g.arch:
+            yield "the architecture %r" % what, [["raw", "general.architecture", S(what)]], None
     yield "fewer tokens than the embedding has rows", [["short", "tokenizer.ggml.tokens", len(g.tokens) - 1], ["short", "tokenizer.ggml.token_type", len(g.tokens) - 1]], True
     yield "a context of 0", [["num", a + "context_length", 0]], None
     if g.arch == "qwen4exp":

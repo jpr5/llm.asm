@@ -1226,8 +1226,9 @@ nv_setup:
         bl      buffers
         bl      record_step                     // what writes a token, recorded once
         UNFRAME
-90:     LADR    x0, s_noarch
-        ldr     x1, [x20, #M_ARCH]
+90:     bl      gguf_arch_text
+        mov     x1, x0
+        LADR    x0, s_noarch
         bl      die2
 91:     LADR    x0, s_limits
         bl      die

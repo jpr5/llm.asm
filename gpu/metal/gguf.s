@@ -484,6 +484,27 @@ gguf_archkey:
         mov     x1, x13
         ret
 
+// gguf_arch_text() -> x0 general.architecture for a message, NUL-terminated
+// (a buffer): what is no printable ASCII in the file is '?'; leaf
+        .globl gguf_arch_text
+gguf_arch_text:
+        LADR    x9, g_m
+        ldp     x10, x11, [x9, #M_ARCH]         // (no more than 48 bytes)
+        LADR    x0, g_keybuf
+        mov     x13, #0
+        mov     w15, #'?'
+1:      cmp     x13, x11
+        b.hs    2f
+        ldrb    w14, [x10, x13]
+        sub     w12, w14, #' '
+        cmp     w12, #('~' - ' ')
+        csel    w14, w14, w15, ls
+        strb    w14, [x0, x13]
+        add     x13, x13, #1
+        b       1b
+2:      strb    wzr, [x0, x13]
+        ret
+
 // gguf_tensor(x0 = name, x1 = its length) -> x0 its record (0: absent):
 // {u64 name, u64 length, u64 ne0, u64 ne1 (rows), u64 type, u64 file offset}
         .globl gguf_tensor

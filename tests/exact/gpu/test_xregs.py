@@ -22,7 +22,7 @@ SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_
 
 def main():
     k = xtest.kernels(SRC)
-    rows = {}
+    rows, carve = {}, []
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
             + open(os.path.join(d, "exact_q4_rows.inc")).readlines() \
@@ -31,6 +31,9 @@ def main():
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith(("k_x_", "k_h_")):
                 rows[f[10]] = min(rows.get(f[10], 1 << 16), int(f[11]))
+                # a graph of one token gives a launch 32 KiB of shared memory unless its row names a carveout: more never starts
+                if f[3] != "MANY" and int(f[12], 0) > 0x8000 and f[17] == "0":
+                    carve.append(f[10])
     for path in sorted(glob.glob(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "*_args.inc"))):
         for line in open(path):
             m = re.match(r"\s*QNEW\s+(k_[xh]_\w+)\s*,\s*(\d+)", line)
@@ -38,7 +41,9 @@ def main():
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
     rows["k_x_argmax_p2"] = 24          # a_argmax's second launch (ops_pack.asm)
     starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
-    ok = True
+    ok = not carve
+    for name in carve:
+        print("FAIL %-16s more than 32 KiB of shared memory without a carveout" % name)
     for name, count in sorted(rows.items()):
         a = k.syms[name]
         b = min([o for o, n in starts if o > a] + [max(k.code) + 16])

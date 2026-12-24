@@ -70,8 +70,15 @@ default rel
 %define SLOT_SHIFT      10
 %endif
 %define SLOT_BYTES      (1 << SLOT_SHIFT) ; 256 B QMD + 768 B constant bank 0 (+ v05)
+%ifdef SASS_SM120
 %define MAX_SLOTS       6144
 %define DYN_SLOT0       3072            ; dynamic graphs start here
+%else
+; two graphs of a decode step stay recorded below DYN_SLOT0 (Qwen4-35B-A3B in exact
+; mode: about 1,650 launches each, and 2,543 for a chunk of 512)
+%define MAX_SLOTS       16384
+%define DYN_SLOT0       8192
+%endif
 %define PF_DECODE       8192            ; default program prefetch per launch
 %define PF_BATCH        16384
 %define CFG_DEFAULT     9               ; 32 KiB shared / 96 KiB L1
@@ -111,7 +118,7 @@ global g_fam_arm, g_fam_turn
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
 global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
 global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
-global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n
+global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n, enc_prof_meta
 
 section .text
 
@@ -966,6 +973,8 @@ enc_split_at:   dd 24                   ; launches of a dynamic graph's first se
 enc_row_cfg:    dd 0
 enc_row_pf:     dd 0
 enc_row_op:     dd 0                    ; the op of the row being written (a profile's record)
+align 8
+enc_prof_meta:  dq PROF_META            ; the host's buffer: where its records begin
 
 section .bss
 alignb 8

@@ -304,6 +304,7 @@ jobs:
           make build/server/server-linux-amd64 build/server/server-linux-arm64 \
             build/server/server-attest-linux-amd64 build/server/server-attest-linux-arm64 tie
           cd server && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go vet -tags attest ./...
+          for o in linux darwin windows; do for a in amd64 arm64; do GOOS=$o GOARCH=$a CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/tie; done; done
       - name: The default server is standard library only; -tags attest adds go-tpm and go-sev-guest
         run: |
           set -e

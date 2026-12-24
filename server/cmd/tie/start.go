@@ -40,6 +40,7 @@ var (
 	serverURL    = func(s *start.Server) string { return fmt.Sprintf("https://%s:%d", s.Address, start.Port) }
 	pollEvery    = 5 * time.Second
 	upWithin     = 25 * time.Minute
+	lookAfter    = time.Minute
 	runner       = &start.Runner{}
 	// acceptOnly: what the evidence has to be, for the cloud
 	acceptOnly = func(cloud string) []string {
@@ -383,13 +384,17 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	}
 	say("\nThe machine runs at %s.  It now installs Docker, fetches the image and loads the model: some minutes.", s.Address)
 	t := time.Now()
-	if err := waitUp(ctx, s); err != nil {
-		if con := strings.TrimSpace(c.Console(context.WithoutCancel(ctx), runner, s)); con != "" {
+	if err := waitUp(ctx, c, s); err != nil {
+		if ctx.Err() != nil {
+			return false, err
+		}
+		if con := strings.TrimSpace(c.Console(ctx, runner, s)); con != "" {
 			os.WriteFile(filepath.Join(dir, "console.txt"), []byte(con), 0o600)
 			say("\nThe end of its console (all of it is in %s):", filepath.Join(dir, "console.txt"))
 			l := strings.Split(con, "\n")
 			for _, x := range l[max(0, len(l)-15):] {
-				say("  %s", printable(strings.TrimRight(x, "\r")))
+				r := []rune(printable(strings.TrimRight(x, "\r")))
+				say("  %s", string(r[:min(len(r), 160)]))
 			}
 		}
 		return false, err
@@ -415,12 +420,13 @@ func pause(ctx context.Context) {
 }
 
 // waitUp asks /readyz, which needs no token, until the server answers. Who answers
-// is not known yet: nothing is sent and nothing is believed.
-func waitUp(ctx context.Context, s *start.Server) error {
+// is not known yet: nothing is sent and nothing is believed. Now and then it looks
+// at the console, where a server that can't start says so.
+func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
 	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	end := time.Now().Add(upWithin)
 	last := "no answer"
-	for time.Now().Before(end) {
+	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
 		req, err := http.NewRequestWithContext(ctx, "GET", serverURL(s)+"/readyz", nil)
 		if err != nil {
 			return err
@@ -434,6 +440,12 @@ func waitUp(ctx context.Context, s *start.Server) error {
 		}
 		if ctx.Err() != nil {
 			return errors.New("interrupted")
+		}
+		if time.Now().After(look) {
+			if strings.Contains(c.Console(ctx, runner, s), start.GaveUp) {
+				return errors.New("the server does not start in the machine")
+			}
+			look = time.Now().Add(lookAfter / 2)
 		}
 		pause(ctx)
 	}
@@ -461,6 +473,7 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	}
 
 	var lines bytes.Buffer
+	shown := map[string]bool{}
 	showTo = &lines
 	defer func() {
 		showTo = os.Stdout
@@ -477,8 +490,9 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 			switch {
 			case strings.HasPrefix(l, "  ok "):
 				n++
-			case strings.HasPrefix(l, "  FAIL"), strings.HasPrefix(l, "  warn"):
+			case strings.HasPrefix(l, "  FAIL"), strings.HasPrefix(l, "  warn") && !shown[l]:
 				fmt.Println(l)
+				shown[l] = true
 			}
 		}
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
@@ -521,7 +535,7 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	if err := json.Unmarshal(got, &a); err != nil || len(a.Choices) == 0 {
 		return false, errors.New("the server's answer has no text")
 	}
-	fmt.Printf("\n  Q: %s\n  A: %s\n\n", printable(ask), printable(strings.TrimSpace(a.Choices[0].Message.Content)))
+	fmt.Printf("\n  Q: %s\n  A: %s\n\n", indented(ask), indented(a.Choices[0].Message.Content))
 	if ok, err := step("The answer", "--receipt", answer, "--evidence", evidence, "--request", request); err != nil || !ok {
 		return false, err
 	}
@@ -542,6 +556,15 @@ Check   tie verify %s
 Delete  tie stop %s   (%s)
 `, c.Root(s), kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
 	return true, nil
+}
+
+// indented is text of the server's, line by line, where it can't pass for ours.
+func indented(s string) string {
+	l := strings.Split(strings.TrimSpace(s), "\n")
+	for i := range l {
+		l[i] = strings.TrimRight(printable(l[i]), " ")
+	}
+	return strings.Join(l, "\n     ")
 }
 
 func cost(s *start.Server) string {
@@ -663,7 +686,7 @@ func cmdStop(args []string) (bool, error) {
 		return false, errors.New("nothing was deleted")
 	}
 	cancel()
-	say("")
+	say("\nDeleting: some minutes.")
 	if err := remove(c, s); err != nil {
 		return false, err
 	}
@@ -817,7 +840,7 @@ func verifyNamed(name string, args []string) (bool, error) {
 			return false, err
 		}
 	}
-	if err := waitUp(ctx, s); err != nil {
+	if err := waitUp(ctx, c, s); err != nil {
 		return false, err
 	}
 	return check(ctx, c, s, *ask)

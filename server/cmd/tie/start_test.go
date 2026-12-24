@@ -130,7 +130,7 @@ func fakeTool() {
 		put("nsg", g, "")
 	case is("network nsg rule create"), is("vm boot-diagnostics enable"):
 	case is("vm boot-diagnostics get-boot-log"):
-		fmt.Println("tie: the image was \x1b[31mnot found")
+		say("starting\r\ntie: the image was \x1b[31mnot found\r\n\x00\x00")
 	case is("vm create"):
 		needFile(opt("--custom-data"))
 		put("vm", g, "")
@@ -147,6 +147,11 @@ func fakeTool() {
 		say(m{"name": "Test Project"})
 	case is("compute machine-types describe"):
 		say(m{})
+	case is("compute regions describe"):
+		say(m{"quotas": []m{{"metric": "N2D_CPUS", "limit": 16.0, "usage": 0.0}}})
+	case is("compute project-info describe"):
+		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
+		say(m{"quotas": []m{{"metric": "CPUS_ALL_REGIONS", "limit": 32, "usage": 32 - len(b)*2}, {"metric": "SNAPSHOTS", "limit": 0, "usage": 0}}})
 	case strings.HasPrefix(all, "compute "):
 		w := strings.Fields(all)
 		i := slices.IndexFunc(w, func(s string) bool {
@@ -168,6 +173,8 @@ func fakeTool() {
 			if kind == "instances" {
 				del("disks", w[i+1])
 			}
+		case "get-serial-port-output":
+			fmt.Println("tie-server-gave-up")
 		case "describe":
 			say(m{"name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
 		case "list":
@@ -279,9 +286,9 @@ func newWorld(t *testing.T, h http.Handler) *world {
 
 	ts := httptest.NewTLSServer(h)
 	t.Cleanup(ts.Close)
-	old, oldPoll, oldUp := serverURL, pollEvery, upWithin
-	serverURL, pollEvery, upWithin = func(*start.Server) string { return ts.URL }, 10*time.Millisecond, 300*time.Millisecond
-	t.Cleanup(func() { serverURL, pollEvery, upWithin = old, oldPoll, oldUp })
+	old, oldPoll, oldUp, oldLook := serverURL, pollEvery, upWithin, lookAfter
+	serverURL, pollEvery, upWithin, lookAfter = func(*start.Server) string { return ts.URL }, 10*time.Millisecond, time.Second, 50*time.Millisecond
+	t.Cleanup(func() { serverURL, pollEvery, upWithin, lookAfter = old, oldPoll, oldUp, oldLook })
 	return w
 }
 
@@ -411,7 +418,8 @@ func TestStartCleansUp(t *testing.T) {
 		{"the machine", "google", "compute instances create|ZONE_RESOURCE_POOL_EXHAUSTED", up, "EXHAUSTED"},
 		{"the subnet", "google", "compute networks subnets create|quota", up, "quota"},
 		{"the machine", "aws", "ec2 run-instances|InsufficientInstanceCapacity", up, "InsufficientInstanceCapacity"},
-		{"it never comes up", "azure", "", down, `not found`},
+		{"it never comes up", "azure", "", down, "\n  tie: the image was \\x1b[31mnot found\n"},
+		{"it can't start", "google", "", down, "the server does not start in the machine"},
 		{"no TIE server", "azure", "", up, "404"},
 		{"no TIE server", "google", "", up, "404"},
 		{"no TIE server", "aws", "", up, "404"},
@@ -555,6 +563,10 @@ func TestStartSaysWhatToDo(t *testing.T) {
 	w.write("quota", "0")
 	if ok, _, errs := w.run(cmdStart, "", w.own("azure", "--dry-run")...); ok || !strings.Contains(errs, "have 0 of its DCasv5 machines") {
 		t.Errorf("no quota: %v\n%s", ok, errs)
+	}
+	w.write("quota", "")
+	if ok, _, errs := w.run(cmdStart, "", w.own("google", "--dry-run")...); ok || !strings.Contains(errs, "CPUS_ALL_REGIONS of the project test-project is 32 in all regions together, and 32 are in use") {
+		t.Errorf("no quota at Google: %v\n%s", ok, errs)
 	}
 	t.Setenv("PATH", t.TempDir())
 	for id, want := range map[string]string{"azure": "https://aka.ms/azure-cli", "google": "https://cloud.google.com/sdk", "aws": "https://aws.amazon.com/cli"} {

@@ -33,11 +33,17 @@ type cloudConfig struct {
 // prepare changes the configuration in a build for tests (livetest.go).
 var prepare = func(*cloudConfig) error { return nil }
 
+// GaveUp is on the console once the service has failed five times and is not tried again.
+const GaveUp = "tie-server-gave-up"
+
 // CloudInit is the user data for s.
+//
+// The chown names the files and not /run/tie: systemd gives a runtime directory whose
+// owner has changed back to root, with everything in it, before each command.
 func CloudInit(s *Server) ([]byte, error) {
-	device := "/dev/sev-guest"
+	device, driver := "/dev/sev-guest", "ExecStartPre=-/usr/sbin/modprobe sev-guest\n"
 	if s.Cloud == "azure" {
-		device = "/dev/tpmrm0" // Azure's paravisor holds the vTPM, inside the hardware's protection
+		device, driver = "/dev/tpmrm0", "" // Azure's paravisor holds the vTPM, inside the hardware's protection
 	}
 	run := []string{"/usr/bin/docker", "run", "--rm", "--name", "tie", "--read-only", "--cap-drop=ALL",
 		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", Port, Port),
@@ -49,13 +55,15 @@ Description=TIE server
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+OnFailure=tie-gave-up.service
 
 [Service]
 RuntimeDirectory=tie
-ExecStartPre=-/usr/sbin/modprobe sev-guest
-ExecStartPre=/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=tie -addext subjectAltName=DNS:tie -keyout /run/tie/tls.key -out /run/tie/tls.crt
+` + driver + `ExecStartPre=/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=tie -addext subjectAltName=DNS:tie -keyout /run/tie/tls.key -out /run/tie/tls.crt
 ExecStartPre=/usr/bin/cp /etc/tie/token /run/tie/token
-ExecStartPre=/usr/bin/chown -R 65532:65532 /run/tie ` + device + `
+ExecStartPre=/usr/bin/chown 65532:65532 /run/tie/token /run/tie/tls.key /run/tie/tls.crt ` + device + `
 ExecStartPre=-/usr/bin/docker rm -f tie
 ExecStart=` + strings.Join(run, " ") + `
 ExecStop=/usr/bin/docker stop tie
@@ -75,6 +83,14 @@ WantedBy=multi-user.target
 		WriteFiles: []file{
 			{"/etc/tie/token", "0400", s.Token + "\n"},
 			{"/etc/systemd/system/tie.service", "0644", unit},
+			{"/etc/systemd/system/tie-gave-up.service", "0644", `[Unit]
+Description=TIE server did not start
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/echo ` + GaveUp + `
+StandardOutput=journal+console
+`},
 		},
 		Runcmd: [][]string{
 			{"systemctl", "disable", "--now", "ssh.socket", "ssh.service"},

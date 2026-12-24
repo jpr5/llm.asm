@@ -171,7 +171,11 @@ func (azure) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 
 func (azure) Console(ctx context.Context, r *Runner, s *Server) string {
 	b, _ := r.Run(ctx, "az", "vm", "boot-diagnostics", "get-boot-log", "-g", s.Name, "-n", s.Name, "--subscription", s.Account)
-	return string(b)
+	var text string // az gives it as one JSON string, with the unused end of the buffer
+	if json.Unmarshal(b, &text) != nil {
+		text = string(b)
+	}
+	return strings.TrimPrefix(strings.ReplaceAll(text, "\x00", ""), "\ufeff")
 }
 
 // Left: the group and what is in it.

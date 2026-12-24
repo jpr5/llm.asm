@@ -64,7 +64,7 @@ Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the 
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
-scripts/tie verify --attest https://your-server
+tie verify --attest https://your-server
 ```
 
 **Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on CPUs, on NVIDIA GPUs and on the Radeon PRO V710, and one made on any of them replays on the others.
@@ -76,9 +76,11 @@ scripts/tie replay answer.json request.json --url http://localhost:8080
 A receipt shows that an answer follows from its input.  On a server that attests, it's also signed with a key that the evidence names, so saved evidence shows later which engine and model gave the answer.  Neither shows when.
 
 ```bash
-scripts/tie verify --attest https://your-server --save evidence/
-scripts/tie verify --receipt answer.json --evidence evidence/
+tie verify --attest https://your-server --save evidence/
+tie verify --receipt answer.json --evidence evidence/
 ```
+
+`tie` comes from `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
 
 More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).
 

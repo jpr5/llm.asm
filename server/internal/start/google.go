@@ -89,8 +89,43 @@ func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 	_, err := r.Run(ctx, g.with(s, "compute", "machine-types", "describe", s.Size, "--zone="+s.Zone, "--format=json")...)
 	if said(err, "was not found") {
 		return fmt.Errorf("there is no %s in %s: give another --zone", s.Size, s.Zone)
+	} else if err != nil {
+		return off(err, s)
 	}
-	return off(err, s)
+	// a new account has 32 vCPUs in all, and some regions have none of a kind
+	for _, q := range []struct {
+		where string
+		list  []string
+	}{
+		{"in " + s.Region, []string{"compute", "regions", "describe", s.Region, "--format=json"}},
+		{"in all regions together", []string{"compute", "project-info", "describe", "--format=json"}},
+	} {
+		var p struct {
+			Quotas []struct {
+				Metric       string
+				Limit, Usage float64
+			}
+		}
+		if err := r.JSON(ctx, &p, g.with(s, q.list...)...); err != nil {
+			return err
+		}
+		for _, u := range p.Quotas {
+			switch u.Metric {
+			case "N2D_CPUS", "CPUS_ALL_REGIONS", "IN_USE_ADDRESSES", "NETWORKS":
+			default:
+				continue
+			}
+			need := 1.0
+			if strings.Contains(u.Metric, "CPUS") {
+				need = 2
+			}
+			if u.Limit-u.Usage < need {
+				return fmt.Errorf("Google's quota %s of the project %s is %.0f %s, and %.0f are in use: this needs %.0f more.  Ask for more at "+
+					"https://console.cloud.google.com/iam-admin/quotas?project=%s, or free some", u.Metric, s.Account, u.Limit, q.where, u.Usage, need, s.Account)
+			}
+		}
+	}
+	return nil
 }
 
 // Price: Google has no price list that can be read without an API key.

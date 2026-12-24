@@ -81,6 +81,10 @@ func TestCloudInit(t *testing.T) {
 		if !strings.Contains(unit, "--device "+device+" ") || strings.Count(unit, "ExecStart=") != 1 || strings.Contains(unit, "secret") {
 			t.Errorf("%s:\n%s", cloud, unit)
 		}
+		// systemd would give the files back to root
+		if strings.Contains(unit, "chown -R") || strings.Contains(unit, " /run/tie ") {
+			t.Errorf("the runtime directory itself changes hands:\n%s", unit)
+		}
 		if len(b) > 16<<10 { // AWS's limit
 			t.Errorf("%d bytes", len(b))
 		}

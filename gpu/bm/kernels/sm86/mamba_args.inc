@@ -3,8 +3,8 @@
 ; mamba_rows.inc (exact_mamba.inc's kernels)
 ; ============================================================================
 ; p_nh(rdi = OPA) -> eax 1: this file may run here: it has Mamba-2 mixers (x_mamba), and
-; rows under test were asked for; or it is a nemotron_h (Nemotron 3 Nano 4B), in exact mode
-; on a GPU that x_ran names (exact_moe_args.inc). Else 0, and for a file with a mixer why,
+; rows under test were asked for; or it is a nemotron_h, or a nemotron_h_moe with Q4_0 experts, in
+; exact mode on a GPU that x_ran names (exact_moe_args.inc). Else 0, and for a file with a mixer why,
 ; in ops_why. Keeps rdi
 extern s_untested, s_fast_off
 p_nh:
@@ -17,8 +17,17 @@ p_nh:
     jne .why
     cmp word [rel g_arch_buf+8],'_h'
     jne .why
-    cmp byte [rel g_arch_buf+10],0      ; (nemotron_h_moe: no card has run one)
+    cmp byte [rel g_arch_buf+10],0
+    je .ran
+    push rdi                            ; nemotron_h_moe: Q4_0 experts (3.5 Lightning's file)
+    call x_experts
+    pop rdi
+    test rax,rax
+    jz .why
+    cmp dword [rax+TR_TYPE],WT_Q4_0
     jne .why
+    mov eax,1
+.ran:
     test dword [rel ops_mode],PM_EXACT
     jnz x_moe_ran
 .r: ret

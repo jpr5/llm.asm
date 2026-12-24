@@ -1382,7 +1382,7 @@ class Cta:
 
     def xS_POPC(self, w, a, g):
         v = self.R(w, a[2])
-        self.setr(w, a[1], np.bitwise_count(v).astype(U32), g)
+        self.setr(w, a[1], np.unpackbits(v.view(np.uint8)).reshape(-1, 32).sum(1, dtype=U32), g)
 
     def xS_LDG_E_STRONG_GPU(self, w, a, g):
         self._ldg(w, a, g, 4, False)

@@ -192,9 +192,9 @@ pack_layouts:
     dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
     dq cv_q8
 %ifndef SASS_SM120
-    dd WT_Q4_0, 32, 18, 18, 16, 0       ; codes, then K/32 fp16 (nmoe_args.inc)
-    dq cv_q40
-    dd WT_MXFP4, 32, 17, 17, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc)
+    dd WT_Q4_0, 64, 36, 36, 16, 0       ; codes, then K/32 fp16 (nmoe_args.inc): two blocks at once,
+    dq cv_q40                           ; so a row of an odd number of them is refused
+    dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): the same
     dq cv_mxfp4
     dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
     dq cv_q50

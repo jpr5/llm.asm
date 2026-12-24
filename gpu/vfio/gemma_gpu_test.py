@@ -87,7 +87,7 @@ def main():
                  ("the 12B's shapes", os.path.join(td, files[0]), "tie-gpu86", untested, exact),
                  ("the 31B's shapes", os.path.join(td, files[1]), "tie-gpu86", untested, exact),
                  ("the 26B-A4B's shapes", os.path.join(td, files[2]), "tie-gpu86", untested, exact),
-                 ("gpt-oss's shapes", os.path.join(td, "synth-gptoss.gguf"), "tie-gpu86", untested, exact),
+                 ("gpt-oss's shapes", os.path.join(td, "synth-gptoss.gguf"), "tie-gpu86", untested, untested),
                  ("the 12B's heads on a V100", os.path.join(td, files[0]), "tie-gpu70", "no kernel for one of its operations", exact),
                  ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", "none for its attention heads", exact)]
         for name, path, prog, fast, exact in cases:
@@ -99,7 +99,7 @@ def main():
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 check("%s: does not start" % what, r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last[:200]))
                 if a.server:
-                    env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     check("%s: the server stops" % what, r.returncode == 1 and "restarting" not in r.stderr, "%d" % r.returncode)
     print("gemma_gpu_test: %s" % ("%d FAILED" % bad if bad else "ok"))

@@ -277,6 +277,15 @@ raw_arch() {
 	*) die "RAW_ARCH is arm64 or amd64" ;;
 	esac
 	case ",$R_PLATFORMS," in *",linux/$RAW_ARCH,"*) ;; *) die "row $ROW has no linux/$RAW_ARCH platform ($R_PLATFORMS)" ;; esac
+	# ATTEST=1: the image for confidential VMs, which proves what it runs (Azure, and Google
+	# Cloud's Intel TDX; docs/ATTESTATION.md "The bare metal image"). Its names end in
+	# -attest. A GPU image attests on AWS as it is
+	case ${ATTEST:=0} in
+	0) ;;
+	1) [ "$RAW_ARCH" = amd64 ] && [ -z "${GPU_FAMILY:-}" ] || die "ATTEST=1: the raw image for confidential VMs is amd64, without a GPU (RAW_ARCH=$RAW_ARCH)"
+	   GPU_SUFFIX="-attest" ;;
+	*) die "ATTEST is 0 or 1" ;;
+	esac
 }
 
 # gpu_family: GPU_FAMILY (unset: a CPU raw image), the GPU family of a no-OS

@@ -3442,7 +3442,9 @@ $(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
 	$$(X86_OBJCOPY) -O binary $$< $$@
 	truncate -s %4096 $$@
 endef
-$(foreach t,echo asmllm,$(eval $(call BMX_CVM_RULES,$(t))))
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
+.PHONY: baremetal-x86-cvm
+baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
 # instance with NitroTPM (nitro.asm). nitro-echo is the same with the test engine.
 BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro

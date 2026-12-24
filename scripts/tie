@@ -1181,8 +1181,12 @@ def build_row(a):
     os.environ["VERSION"] = env["VERSION"]
     row = read_row(a.row)
     form = a.form
-    if a.attest and form != "server":
-        raise Refused("--attest is for a server image (--form server)")
+    if a.attest and form not in ("server", "raw"):
+        raise Refused("--attest is for a server image (--form server), or for the raw one for confidential VMs (--form raw, RAW_ARCH=amd64)")
+    if a.attest and form == "raw":
+        env["RAW_ARCH"] = os.environ.get("RAW_ARCH") or "amd64"
+        if env["RAW_ARCH"] != "amd64":
+            raise Refused("--form raw --attest: confidential VMs are x86-64 (RAW_ARCH=amd64)")
     fams = gpu_families(a)
     if form in ("gpu", "container") and not fams:
         raise Refused("--form %s needs --gpu FAMILY[,FAMILY] (%s)" % (form, ", ".join(GPU_FAMILIES)))
@@ -1247,12 +1251,12 @@ def build_row(a):
             say("  GPU image (%s): %s" % (fam, img))
         return 0
     m["form"] = form
-    if form == "server":
+    if form == "server" or a.attest:
         m["attest"] = bool(a.attest)
-    path = write_manifest(m, os.path.join(work, "BUILD-%s.json" % (form if form != "raw" else "raw-" + env.get("RAW_ARCH", "arm64"))))
+    path = write_manifest(m, os.path.join(work, "BUILD-%s%s.json" % (form if form != "raw" else "raw-" + env.get("RAW_ARCH", "arm64"), "-attest" if a.attest and form == "raw" else "")))
     say("# build manifest %s (sha256 %s)" % (path, sha256_of(path)))
     env["BUILD_MANIFEST"] = path
-    env["ATTEST"] = "1" if a.attest and form == "server" else "0"
+    env["ATTEST"] = "1" if a.attest else "0"
     if a.dry_run:
         env["DRY_RUN"] = "1"
     if form in ("server", "eval"):

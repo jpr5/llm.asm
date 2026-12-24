@@ -11,9 +11,9 @@
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
 ;   the sum    ascending expert id by fma, with biases or not; or rank order, with a
 ;              scale an expert or not (gemma_moe.inc)
-; A few tokens take an eight-lane GEMV for each of their routes instead (x_ml_few)
+; A few tokens take a GEMV for each of their routes instead (x_ml_few)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
-; exact_gemvt.inc, exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
+; exact_gemvr.inc, exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
 ; ============================================================================
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
@@ -314,7 +314,7 @@ x_ml_glu:
     mov [rdi+0x19c],eax                 ; slots K apart
     mov eax,[rbx+OPA_M]
     mov [rdi+0x18c],eax                 ; of M
-    mov r8d,[rbx+OPA_WT]
+    mov r8d,[rbx+OPA_WT2]
     call ml_stride
     mov [rdi+0x190],eax
     imul eax,[rbx+OPA_K]
@@ -325,15 +325,20 @@ x_ml_glu:
     mov ecx,[rbx+OPA_K]
     call .gvgrid
     jmp .sum
-; .gv -> rax a launch of the weights' GEMV or 0 (r15 too), rdi its bank
+; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
-    cmp dword [rbx+OPA_WT],WT_MXFP4
+    cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
+    call x_new
+    jz .gvo
+    QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
+    jmp .gvt
+.gvo:
     QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
-    QNEW k_x_gv_mx, 88, 0x400, 128, 0, 0
+    QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
 .gvt:
     add rsp,8
     mov r15,rax
@@ -394,21 +399,40 @@ x_ml_glu:
     push rsi
     push r9
     push r8
-    cmp r8d,WT_MXFP4
-    je .mx
-    cmp r8d,WT_Q4_K
-    je .q4
+    mov dword [rel xm_tile],64          ; tokens a tile
     cmp r8d,WT_Q4_0
     je .q40
-    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
-    jmp .kind
-.q40:
-    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
-    jmp .kind
-.q4:
-    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    cmp r8d,WT_Q4_K
+    je .q4
+    call x_new
+    jz .old
+    cmp r8d,WT_MXFP4
+    je .mx
+    QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
     jmp .kind
 .mx:
+    QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.q4:
+    test dword [rel ops_mode],PM_NEW    ; (else the one that a card has run)
+    jz .q4o
+    QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.q4o:
+    mov dword [rel xm_tile],32
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    jmp .kind
+.q40:
+    mov dword [rel xm_tile],32
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
+    jmp .kind
+.old:
+    mov dword [rel xm_tile],32
+    cmp r8d,WT_MXFP4
+    je .mxo
+    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.mxo:
     QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
     pop r8
@@ -437,16 +461,19 @@ x_ml_glu:
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
+    mov eax,[rbx+OPA_ROWS]
+    mov ecx,[rel xm_tile]
+    lea eax,[rax+rcx-1]
+    xor edx,edx
+    div ecx
+    mov ecx,eax                         ; tiles
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d
     mov rax,r15
     ret
 
-; ---- a few tokens (one while generating): an eight-lane GEMV for each (token,
+; ---- a few tokens (one while generating): a GEMV for each (token,
 ; route) in the lists' place, gate and up in one launch; then as above
 p_ml_few:
     call p_ml_glu
@@ -482,6 +509,8 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     mov [rdi+0x170],rax
     mov rax,[r12+OC_Q8E_XS]
     mov [rdi+0x178],rax
+    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K's)
+    mov [rdi+0x180],rax
     mov [rdi+0x188],r13d                ; gate's rows and up's
     mov [rdi+0x19c],r13d                ; slots apart
     mov eax,[rbx+OPA_K]

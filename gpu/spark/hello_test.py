@@ -13,10 +13,12 @@ import io
 import os
 import platform
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import gen
@@ -70,6 +72,33 @@ def job(program, machines, part=hello, args=(), busy=1):
     log = "".join(open(os.path.join(logs, f)).read() for f in os.listdir(logs))
     shutil.rmtree(logs)
     return rc, out.getvalue(), log, left
+
+
+def alive(pid):
+    """Does the process still run?  (one that has ended and that nobody asked about counts as gone)"""
+    try:
+        with open("/proc/%d/stat" % int(pid)) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def ended(pid):
+    """Has it ended, within five seconds?"""
+    for _ in range(50):
+        if not alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def soon(there):
+    """As `timeout` does it: SIGTERM for this program, once the file THERE has something in it"""
+    def wait():
+        while not (os.path.exists(there) and os.path.getsize(there)):
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def upstream(d, m):
@@ -143,6 +172,17 @@ def main():
     t = time.time()
     st, lines = jobs.run([sys.executable, "-c", "import time; print('# the kernel', flush=True); time.sleep(60)"], 1)
     check("a program that hangs: not waited for", st is None and lines == ["# the kernel"] and time.time() - t < 10, (st, lines))
+    there, kept = os.path.join(d, "there"), jobs.run
+
+    def hangs(folder):
+        soon(there)
+        return kept(["sh", "-c", "echo $$ > %s; exec sleep 60" % there], 50)
+    play, hello.JOB = hello.JOB, hello.JOB[:3] + (hangs,) + hello.JOB[4:]
+    t = time.time()
+    rc, out, log, left = job(p, [])
+    hello.JOB = play
+    check("ended from outside: its program is stopped, and the summary and the log say so", rc == 1 and time.time() - t < 20 and
+          "stopped from outside" in out and "NOT RUN TO THE END" in log and ended(open(there).read()), out)
     shutil.rmtree(d)
     print("hello_test: " + ("%d FAILED" % len(bad) if bad else "ok"))
     return 1 if bad else 0

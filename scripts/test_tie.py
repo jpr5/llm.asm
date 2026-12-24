@@ -224,7 +224,9 @@ def main():
         moe = {"token_embd.weight": "Q5_K", "output.weight": "Q6_K", "blk.0.ffn_gate_exps.weight": "Q4_K",
                "blk.0.ffn_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q6_K"}
         xs = {"blk.0.ffn_gate_exps.weight": "IQ4_XS", "blk.0.ffn_up_exps.weight": "IQ4_XS", "blk.0.ffn_down_exps.weight": "Q5_K"}
+        oss = dict({k: "MXFP4" for k in moe if "exps" in k}, **{"token_embd.weight": "Q8_0", "output.weight": "Q8_0"})
         for arch, change, needle in (
+                ("gpt-oss", oss, None), ("gpt-oss", dict(oss, **{"output.weight": "Q6_K"}), "output.weight has type Q6_K"),
                 ("qwen4exp", {}, None), ("qwen4exp", xs, None), ("qwen3moe", {}, None),
                 ("qwen4exp", {"output.weight": "Q8_0"}, "output.weight has type Q8_0"),
                 ("qwen4exp", {"token_embd.weight": "IQ4_NL"}, "token_embd.weight has type IQ4_NL"),
@@ -237,8 +239,10 @@ def main():
                 ("gemma4", {}, None), ("gemma4", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
                 ("gemma4", {"per_layer_token_embd.weight": "Q8_0"}, "per-layer embeddings (E2B, E4B)"),
                 ("gemma4", {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q5_1"}, None),
-                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1")):
-            have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4") else moe, **change)
+                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1"),
+                ("muse-glimmer", {}, None), ("muse-glimmer", {"output.weight": "Q6_K"}, "output.weight has type Q6_K"),
+                ("muse-glimmer", {"blk.0.ffn_down.weight": "Q5_K"}, "blk.0.ffn_down.weight has type Q5_K")):
+            have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4", "muse-glimmer") else moe, **change)
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
@@ -247,7 +251,7 @@ def main():
             why = ""
         except tie.Refused as e:
             why = str(e)
-        ok("no card has run the GPU kernels for gemma4 yet" in why, "GPU images: a family that no card has run is refused: %s" % why)
+        ok("fast mode is switched off for gemma4" in why, "GPU images: a family without fast mode is refused: %s" % why)
         for change, needle in (({}, None), (dict(heads=24, kv_heads=4), None), (dict(heads=24, kv_heads=4, next_layers=1), None),
                                (dict(heads=24, kv_heads=4, tensor_type={"blk.0.ssm_alpha.weight": "F32"}), "F32 ssm_alpha"),
                                (dict(heads=12, kv_heads=4), "12 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
@@ -261,6 +265,16 @@ def main():
                 why = str(e)
             ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
 
+        muse = dict(architecture="muse-glimmer", layers=1, heads=32, kv_heads=2, head_dim=128, dim=6656, bytes=1, tensor_types={"F32": 1, "Q4_K": 1},
+                    tensor_type={"token_embd.weight": "Q4_K", "output.weight": "Q4_K"})
+        ok("muse.asm" in tie.gpu_check(muse, disk=False) and "L4 alone" in tie.gpu_only(muse) and not tie.gpu_only(dict(architecture="qwen3")),
+           "GPU container: Muse Glimmer, and the build says which card takes it")
+        try:
+            tie.gpu_check(muse)
+            why = ""
+        except tie.Refused as e:
+            why = str(e)
+        ok("does not write Muse Glimmer's chat template" in why, "the no-OS GPU image refuses Muse Glimmer: %s" % why)
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:
         o.write(i.read())

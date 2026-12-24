@@ -145,6 +145,7 @@
 %define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
 %define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
+%define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top
@@ -225,7 +226,7 @@
                                         ; (a program that permutes them at upload,
                                         ; perm pairs, asks for halves instead)
 %define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
-%define ATF_VISK        128             ; ROPE_KV: no v rows: v is k before its norm and RoPE
+%define ATF_VISK        128             ; ROPE_KV, Gemma 4's ATTENTION: no v rows: v is k before its norm and RoPE
 
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA

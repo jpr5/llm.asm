@@ -154,7 +154,27 @@ a_add_bias:
     ret
 
 ; ---- moe_route with a bias: k_x_go_rdots, then k_x_route (a_xmr's launches)
+; p_go_ran() -> eax 1: this GPU has run the file's architecture (x_ran), in either mode, or rows
+; under test were asked for. Else 0, and why in ops_why
+p_go_ran:
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .y
+    call x_moe_ran
+    test eax,eax
+    jnz .y
+    test dword [rel ops_mode],PM_EXACT
+    jnz .n
+    lea rax,[rel s_untested]
+    mov [rel ops_why],rax
+.n: xor eax,eax
+    ret
+.y: mov eax,1
+    ret
+
 p_go_route:
+    call p_go_ran
+    test eax,eax
+    jz .r
     xor eax,eax
     mov ecx,[rdi+OPA_M]
     cmp ecx,256

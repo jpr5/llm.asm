@@ -175,12 +175,13 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "phi3": ("phi3.asm", {"F32", "Q4_K", "Q5_K", "Q6_K"}), "qwen35": ("qwen35.asm", Q35_TYPES),
                "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
                "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"}),
-               "gemma4": ("gemma4.asm", GPU_MOE | {"Q5_0", "Q5_1"})}
+               "gemma4": ("gemma4.asm", GPU_MOE | {"Q5_0", "Q5_1"}), "muse-glimmer": ("muse.asm", {"F32", "Q4_K"}),
+               "gpt-oss": ("gptoss.asm", {"F32", "Q8_0", "MXFP4"})}
 # the widths of attention head the dense families' kernels read (gpu/README.md);
 # Gemma 4's: its global layers' (the sliding-window ones have 256)
 GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,),
-             "gemma4": (512,)}
-# families whose GPU kernels no card has run yet: the engine does not start with them
+             "gemma4": (512,), "muse-glimmer": (128,), "gpt-oss": (64,)}
+# families whose fast mode no card has run right yet: the engine does not start in it
 # (kernels/sm86/tie_rows.inc, TROW), so no GPU image either
 GPU_UNTESTED = ("gemma4",)
 FAT32_MAX = 1 << 32
@@ -1062,11 +1063,12 @@ def gpu_families(a):
 
 def program_types(prog):
     """The tensors a graph program declares: (name with %d for the layer,
-    optional, types), from its "tensor" and "ltensor" lines."""
+    optional, types), from its "tensor" and "ltensor" lines. Types after the
+    word "test" are left out: no card has run them."""
     out = []
     for f in prog.split(", "):
         for line in open(os.path.join(REPO, "gpu", "bm", "runtime", "ops", "families", f)):
-            m = re.match(r'l?tensor\s+\w+\s+"([^"]+)"(\s+optional)?\s+types((?: (?:f32|f16|bf16|q\d\w*|iq\d\w*))+)', line)
+            m = re.match(r'l?tensor\s+\w+\s+"([^"]+)"(\s+optional)?\s+types((?: (?:f32|f16|bf16|mxfp4|q\d\w*|iq\d\w*))+)', line)
             if m:
                 out.append((m.group(1), bool(m.group(2)), {t.upper() for t in m.group(3).split()}))
     return out
@@ -1113,9 +1115,11 @@ def gpu_check(report, disk=True, fams=()):
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(set(GPU_ENGINES) - set(GPU_UNTESTED))), arch))
     if arch in GPU_UNTESTED:
-        raise Refused("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it" % arch)
+        raise Refused("the GPU engine's fast mode is switched off for %s, because no card has run it right yet: the CPU images run it" % arch)
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
+    if disk and arch == "muse-glimmer":
+        raise Refused("the no-OS GPU image does not write Muse Glimmer's chat template: --form container does")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
     b27 = False                                 # the 27B's shape: not on every card, nor in both modes on each
@@ -1135,6 +1139,8 @@ def gpu_check(report, disk=True, fams=()):
             engine += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
     if disk and arch == "qwen4exp":
         raise Refused("a Qwen4 model needs its PLE table, a second file the no-OS disk has no place for: --form container")
+    if disk and arch == "gpt-oss":
+        raise Refused("the no-OS GPU image does not have gpt-oss's chat template: --form container")
     bad = sorted(set(report["tensor_types"]) - types)
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
@@ -1151,9 +1157,10 @@ def gpu_check(report, disk=True, fams=()):
         if hd == 64 and nh > 8 * (nkv or nh):
             raise Refused("the GPU kernels read up to 8 query heads a KV head, this model has %d to %d: "
                           "the CPU images run it" % (nh, nkv))
-        if dim % 128:
-            raise Refused("the GPU kernels read rows of a multiple of 128 values, this model's have %d: "
-                          "the CPU images run it" % dim)
+        step = 64 if arch == "gpt-oss" else 128
+        if dim % step:
+            raise Refused("the GPU kernels read rows of a multiple of %d values, this model's have %d: "
+                          "the CPU images run it" % (step, dim))
     if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
                       % (report["bytes"], GPU_MAX))
@@ -1168,6 +1175,13 @@ def gpu_volta(report):
     if arch not in ("qwen3", "llama") or types - {"F32", "Q4_K", "Q6_K"} or report.get("head_dim") != 128:
         return "does not start (its kernels run Q4_K_M files of Qwen3, and of Llama and Mistral in fast mode)"
     return "fast and exact mode" if arch == "qwen3" else "fast mode only"
+
+
+def gpu_only(report):
+    """The cards that a model is kept to, or "" (kernels/sm86/muse_args.inc, mu_ran)."""
+    if report["architecture"] == "muse-glimmer":
+        return "Muse Glimmer starts on an L4 alone, the one card that has run it: any other GPU refuses it"
+    return ""
 
 
 BLACKWELL_FAST, BLACKWELL_BOTH = "fast mode only", "fast and exact mode"
@@ -1327,6 +1341,8 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         if fam == GPU_LINUX and m.get("check"):
             say("# on a V100 (NVIDIA's driver 580): " + gpu_volta(m["check"]))
             say("# on an RTX PRO 6000 Blackwell: " + gpu_blackwell(m["check"]))
+            if gpu_only(m["check"]):
+                say("# " + gpu_only(m["check"]))
         made.append((fam, tag))
     return made
 

@@ -1,6 +1,8 @@
 """job.py -- what the jobs for a DGX Spark that start something on its GPU
 share (hello.py, steps.py): building with the system's as and ld, running with
 a time limit, the summary and the log.  A run that fails is not repeated.
+A job that is ended from outside (SIGTERM, as `timeout` does it, or Ctrl-C) stops
+what it started first.
 Nothing private is in either: every line goes through look.py's clean()."""
 import argparse
 import os
@@ -8,6 +10,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 
 import look
@@ -37,18 +40,17 @@ def build(sources, out, tool=""):
 
 def run(cmd, limit):
     """-> status (None: it had to be stopped), its lines.  A program that is stuck in the driver is not waited for."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    end = time.time() + limit
-    while p.poll() is None and time.time() < end:       # (its output is a few kB: less than a pipe holds)
-        time.sleep(0.02)
-    if p.poll() is None:
-        p.kill()
-        os.set_blocking(p.stdout.fileno(), False)
-        text = p.stdout.read() or b""
-        status = None
-    else:
-        text, status = p.stdout.read(), p.returncode
-    return status, text.decode("utf-8", "replace").splitlines()
+    with tempfile.TemporaryFile() as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        end = time.time() + limit
+        try:
+            while p.poll() is None and time.time() < end:
+                time.sleep(0.02)
+        finally:
+            if p.poll() is None:                        # its time is over, or this program's
+                p.kill()
+        text = os.pread(out.fileno(), 1 << 24, 0)       # (not read(): the place in the file is the program's too)
+    return p.returncode, text.decode("utf-8", "replace").splitlines()
 
 
 def attempt(cmd, limit, keep=None):
@@ -83,6 +85,7 @@ def main(title, log, about, play, words, file=None, options=None):
     if platform.system() != "Linux" or platform.machine() != "aarch64":
         print("This is for Linux on ARM64 (a DGX Spark), not for %s on %s." % (platform.system(), platform.machine()))
         return 2
+    look.stoppable()
     t0 = time.time()
     say(title)
     missing = [t for t in ("as", "ld") if not shutil.which(t)] + [n for n in ("/dev/nvidiactl",) if not look.exists(n)]
@@ -96,7 +99,11 @@ def main(title, log, about, play, words, file=None, options=None):
     if file and ml.get("programs", [0])[0]:
         say("Another program computes on the GPU.  Stop it first (llama.cpp, vLLM; nvidia-smi lists it), then start this again.")
         return 2
-    status = play(a.build, a.file, a) if options else play(a.build, a.file) if file else play(a.build)
+    try:
+        status = play(a.build, a.file, a) if options else play(a.build, a.file) if file else play(a.build)
+    except look.Stopped:
+        say("stopped from outside: what this job had started is stopped too")
+        status = "stopped"
     say("")
     say(words.get(status, "NOT RUN TO THE END") + ", %.1f seconds" % (time.time() - t0))
     try:

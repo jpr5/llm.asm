@@ -158,8 +158,8 @@ global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
-global ops_ple_base, ops_ple_size, ops_run_ids
-global g_arch_buf, ops_why, s_untested
+global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
+global g_arch_buf, ops_why, s_untested, s_fast_off
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -388,7 +388,7 @@ no_row_why:
     lea rdi,[rel ops_refused]
     call .row_in
     test rax,rax
-    lea rax,[rel s_untested]
+    lea rax,[rel s_fast_off]
     jnz .r
 .none:
     lea rax,[rel s_no_row]
@@ -1024,6 +1024,7 @@ gguf_index_ple:
     mov [r14+TR_VA2],rax
     mov [r14+TR_PERM],eax
     mov [r14+TR_SRCT],eax
+    mov [r14+TR_FTYPE],eax
     mov [r14+TR_NEXT],eax
     mov dword [r14+TR_LAY],LAY_HOST
     mov edi,[r14+TR_TYPE]
@@ -1287,12 +1288,15 @@ kv_find_typed:
     sub rax,4
 .r: ret
 
-; meta_value(rdi = key) -> rax = u32 or f32 bits, CF = 0; CF = 1 absent
+; meta_value(rdi = key) -> rax = u32 or f32 bits, CF = 0; CF = 1 absent. A BOOL
+; array of at most 64 entries: its bits, entry i as bit i
 prog_gguf_meta:
 meta_value:
     call kv_find
     test rax,rax
     jz .no
+    cmp edx,9
+    je .bits
     cmp edx,6
     je .f32
     cmp edx,12
@@ -1335,6 +1339,25 @@ meta_value:
 .f64:
     cvtsd2ss xmm0,[rax]
     movd eax,xmm0
+    clc
+    ret
+.bits:
+    cmp dword [rax],7
+    jne .no
+    mov rcx,[rax+4]
+    cmp rcx,64
+    ja .no
+    lea rdx,[rax+12]
+    xor eax,eax
+.bit:
+    dec rcx
+    js .bdone
+    add rax,rax
+    cmp byte [rdx+rcx],0
+    je .bit
+    inc rax
+    jmp .bit
+.bdone:
     clc
     ret
 .no:
@@ -1666,10 +1689,17 @@ eval:
     call prog_str
     call meta_value
     jc .absent
-    mov rcx,rax
-    shr rcx,32
-    jnz .absent                         ; no number a model has
-    PUSHV rax
+    mov r14,rax
+    shr rax,32
+    jz .meta_ok
+    mov eax,[rbx-4]                     ; past 32 bits: no number a model has, but a BOOL
+    mov rdi,r12                         ; array's bits go there
+    call prog_str
+    call kv_find
+    cmp edx,9
+    jne .absent
+.meta_ok:
+    PUSHV r14
     jmp .l
 .count:                                 ; the entries of an array
     mov eax,[rbx]
@@ -2751,6 +2781,8 @@ mark_groups:
     add r14,rbp                         ; past the name
     cmp dword [rel g_arch_buf],'gemm'
     je .gemma
+    cmp dword [rel g_arch_buf],'muse'
+    je .muse
     cmp dword [r12+TR_TYPE],WT_Q6_K     ; a Mamba-2 mixer's Q6_K matrices: read as
     jne .nssm                           ; Q8_0 rows alone (the same table)
     mov rax,'ssm_in.w'
@@ -2821,6 +2853,12 @@ mark_groups:
     jmp .l
 .gemma:
     call mark_gemma
+    jmp .l
+.muse:
+    mov rax,'q.weight'
+    cmp [r14-8],rax
+    jne .gemma
+    call mark_muse
     jmp .l
 .r: pop r14
     pop r13
@@ -2916,6 +2954,56 @@ mark_gemma:
     jz .mark
     mov dword [rbx+TR_ONLY2],1
     jmp .mark
+
+; mark_muse(r12 = an attn_q's record, rbp, r14 as mark_gemma's): Muse Glimmer's
+; q, k, v and attn_gate are one matrix to the CPU engines: the file's rows
+; where all four are Q4_K, else the Q8_0 rows of each. The rest: mark_gemma
+mark_muse:
+    push rbx
+    push r15
+    mov rax,'n_q.weig'
+    cmp [r14-10],rax
+    jne .r
+    mov byte [r14-8],'k'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .r
+    mov r13,rax
+    mov byte [r14-8],'v'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .r
+    mov rbx,rax
+    mov rax,'gate.wei'                  ; "attn_gate.weight": three bytes longer
+    mov [r14-8],rax
+    mov word [r14],'gh'
+    mov byte [r14+2],'t'
+    lea rdi,[rel g_mgname]
+    lea esi,[rbp+3]
+    call t_find
+    test rax,rax
+    jz .r
+    mov r15,rax
+    cmp dword [r12+TR_TYPE],WT_Q4_K
+    jne .mix
+    cmp dword [r13+TR_TYPE],WT_Q4_K
+    jne .mix
+    cmp dword [rbx+TR_TYPE],WT_Q4_K
+    jne .mix
+    cmp dword [r15+TR_TYPE],WT_Q4_K
+    je .r
+.mix:
+    mov dword [r12+TR_ONLY2],1
+    mov dword [r13+TR_ONLY2],1
+    mov dword [rbx+TR_ONLY2],1
+    mov dword [r15+TR_ONLY2],1
+.r: pop r15
+    pop rbx
+    ret
 
 ; size_context: positions for the KV cache. A host's context (bm_env
 ; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
@@ -3983,6 +4071,7 @@ alloc_ropes:
 ; tables), [max_seq][dims/2]. The table's extras (g_ro_idx; the CPU engines'
 ; arch_rope_freqs and arch_rope_cs): rot, the frequencies over the first rot
 ; dims (theta ^ (-2i / rot)) and cos 1, sin 0 in the columns past rot / 2;
+; rot = 0, no frequencies: every cos 1 and sin 0, for a layer without RoPE;
 ; freqs, each inverse frequency divided (binary64) by the tensor's f32
 ; value; factor, cos and sin times it (binary32) unless it is 0 or 1
 rope_static:
@@ -3994,6 +4083,8 @@ rope_static:
     call rope_extras
     test rax,rax
     jnz .oom
+    cmp qword [rel g_rope_rot],0
+    je .nodivs
     lea rdi,[rel inv_freq]
     mov rsi,[rel g_rope_rot]
     test rsi,rsi
@@ -4020,6 +4111,7 @@ rope_static:
     call rope_yarn
     test rax,rax
     jnz .oom
+.nodivs:
     mov r12,[rel g_rope_dims]
     shl r12,1                           ; bytes per position (dims/2 x 4)
     mov r13,r12
@@ -4356,7 +4448,7 @@ rope_extras:
     jnz .bad
     cmp rax,[rel g_rope_dims]
     ja .bad
-    mov [rel g_rope_rot],rax
+    mov [rel g_rope_rot],rax            ; (0: no RoPE)
 .f: mov edi,[rbx+4]
     cmp edi,-1
     je .a
@@ -5279,11 +5371,7 @@ run_decode:
     ; no rows for the new regime (Qwen4 on sm86: past the indexer's dense
     ; context): the turn ends, nothing runs
     call say_graph
-    mov edi,[rel ops_ctx+OC_FAM]
-    call pack_out_tok
-    mov rcx,[rel ops_ctx+OC_STATE]
-    mov edx,[rel tok_im_end]
-    mov [rcx+rax],edx
+    call run_failed
     jmp .out
 .ok:
     mov qword [rel ops_run_ids],0       ; the step's token is set_state's
@@ -5321,6 +5409,13 @@ gpu_timeout:
     push rbx
     lea rdi,[rel s_timeout]
     call say
+    pop rbx
+; run_failed(): there is no token: ops_failed says so until the next reset (the
+; engine ends the request with an error), and a program that reads tokens alone
+; (gpu/bm/linux) gets the one that ends the turn
+run_failed:
+    push rbx
+    mov dword [rel ops_failed],1
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov rcx,[rel ops_ctx+OC_STATE]
@@ -5336,6 +5431,7 @@ lo_reset:
     push rbx
     push r12
     mov dword [rel g_pos],0
+    mov dword [rel ops_failed],0
     call fin_reset
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
@@ -5509,6 +5605,8 @@ lo_prefill:
 .ok:
     add [rel g_pos],r14d
 .next:
+    cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
+    jne .done
     lea r12,[r12+r14*4]
     sub r13,r14
     mov rax,[rel g_env]
@@ -5519,7 +5617,7 @@ lo_prefill:
     jmp .chunk
 .fail:
     call say_graph
-    call gpu_timeout
+    call run_failed
 .done:
     call fin_out
     pop r15
@@ -5736,6 +5834,7 @@ s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not re
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
+s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
@@ -5825,7 +5924,7 @@ g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
 alignb 8
-g_mgname:       resb MG_NAME            ; mark_groups' other names
+g_mgname:       resb MG_NAME + 8        ; mark_groups' other names
 alignb 8
 ops_why:        resq 1                  ; no_row_why's: the pack's own reason, or 0
 g_name:         resb 64
@@ -5838,6 +5937,7 @@ alignb 8
 g_ctx_top:      resq 1                  ; size_context's: the pack's limit when it is below the model's
 ops_ple_base:   resq 1                  ; a second GGUF (tieops TIE_PLE), or 0
 ops_ple_size:   resq 1
+ops_failed:     resq 1                  ; 1: a graph could not be made or run since the last reset
 ops_run_ids:    resq 1                  ; a chunk's ids (host), 0: a step's token
 g_ple_nt:       resq 1
 g_ple_align:    resq 1

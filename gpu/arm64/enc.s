@@ -15,7 +15,8 @@
 //   enc_begin(x0 = a graph's record, w1 = GK_*, w2 = 1: recorded for each run)
 //   enc_slot(w0 = how many)             -> x0 = the first, or 0
 //   ops_qmd(x0 = slot, w1 = kernel, w2 = registers, w3 = shared bytes, w4 = threads)
-//   q_new(w0 = kernel, w1 = registers, w2 = shared bytes, w3 = threads) -> x0 = one more slot
+//   q_new(w0 = kernel, w1 = registers, w2 = shared bytes, w3 = threads, w4 = the split of a core's memory,
+//         0: the graph's) -> x0 = one more slot
 //   enc_end()                           the open graph is done
 //   enc_run(x0 = graph)                 -> w0 = 0, or 1: it did not end in time
 //   enc_prof(w0 = a file)               from then on each launch says when it ended,
@@ -209,6 +210,7 @@ q_new:
         mov     w20, w1
         mov     w21, w2
         mov     w22, w3
+        mov     w26, w4
         mov     w0, #1
         bl      enc_slot
         cbz     x0, 9f
@@ -216,7 +218,7 @@ q_new:
         bl      slot_zero
         LDRG    w24, enc_row_cfg                // not the row's split and prefetch: the graph's
         LDRG    w25, enc_row_pf
-        STRG    wzr, enc_row_cfg
+        STRG    w26, enc_row_cfg
         STRG    wzr, enc_row_pf
         mov     x0, x23
         mov     w1, w19

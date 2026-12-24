@@ -22,11 +22,13 @@ import engine_test as e     # noqa: E402
 VOCAB = 151936
 
 
-def second(d, program, image):
-    """Qwen3.5-4B: its prompts' ids are the recorded ones, and the engine reads a file of its shape"""
+def second(d, program, image, job=ask, args=(), names=None, runs=1):
+    """Qwen3.5-4B: its prompts' ids are the recorded ones, and the engine reads a file of its shape.  -> the job's
+    status and summary, and its GPUs (pace_test.py: another job, which asks these questions)"""
     which = "qwen3.5-4b-q4_k_m"
     model, questions = ask.recorded(which)
     t.check("Qwen3.5-4B: %d questions, each prompt's ids the recorded ones" % len(questions), len(questions) == 4)
+    asked = [q for n in names for q in questions if q["name"] == n] if names else questions
     file, keep = os.path.join(d, "Qwen3.5-4B-Q4_K_M.gguf"), (ask.recorded, ask.build, ask.checksum, ask.available)
     e.synth_gguf.MODELS["qwen35-4b"] = e.QWEN35_4B
     head, data, _ = e.synth_gguf.build("qwen35-4b")
@@ -34,7 +36,7 @@ def second(d, program, image):
         f.write(head)
         f.truncate(len(head) + data)
     last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
-    left = [x for q in questions * ask.ROUNDS for x in q["want"]]
+    left = [x for q in asked * ask.ROUNDS for x in q["want"]] * runs
 
     def work(m, l):
         if l["at"] == last:                             # (this family's block: the token four bytes on)
@@ -46,11 +48,12 @@ def second(d, program, image):
     other = ask.recorded()
     ask.recorded = lambda w=None: (dict(model, bytes=os.path.getsize(file)), zeros) if w == which else other
     ask.build, ask.checksum, ask.available = lambda folder: program, lambda path: model["sha256"], lambda: 110.0
-    rc, out, log, more = t.job(program, [e.Gpu(image, work)], ask, [file], 0)
+    machines = [e.Gpu(image, work) for _ in range(runs)]
+    rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
     print(out)
-    t.check("Qwen3.5-4B: every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and not left, out)
     os.remove(file)
+    return rc if not left else -1, out, machines
 
 
 def main():
@@ -82,17 +85,25 @@ def main():
     tokens = [x for q in questions * ask.ROUNDS for x in q["want"]]
     free = ask.available
 
-    def job(machines, q=zeros, facts=size, busy=0, gib=110.0):
+    def job(machines, q=zeros, facts=size, busy=0, gib=110.0, more=()):
         ask.recorded, ask.available = lambda which=None: (facts, q), lambda: gib
-        return t.job(program, machines, ask, [file], busy)
+        return t.job(program, machines, ask, [file, *more], busy)
 
-    rc, out, log, left = job([gpu(tokens)])
+    m = gpu(tokens)
+    rc, out, log, left = job([m])
     print(out)
+    big = lambda m: {k for k, n in m.how.items() if n > 1 << 30}
+    t.check("its memory: pages of 2 MiB, in the GPU's L2 cache", big(m) == {(True, True)} and "GiB taken, in the GPU's L2 cache" in out, (m.how, out))
+    t.check("but not what the two sides wait for", m.how.get((False, False), 0) >= 0x40000, m.how)
     t.check("every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and "Paris" in out and
             "tokens/s" in out and "GiB taken" in out and not left, out)
     t.check("no path in the summary", d not in out + log and "[" not in out, out)
     rc, out, log, left = job([gpu(tokens)], real)
     t.check("the right tokens by other probabilities: said", rc == 1 and "THE RIGHT TOKENS, but other" in out and out.count("other probabilities than") == 8, out)
+    for what, kw, more, want in (("--how 0", {}, ["--how", "0"], (False, False)), ("a GPU whose cache the CPU doesn't look into", {"coherent": 0}, [], (True, False))):
+        m = gpu(tokens, **kw)
+        rc, out, log, left = job([m], more=more)
+        t.check(what + ": the same answers without the GPU's L2 cache", rc == 0 and not m.wrong and big(m) == {want} and "taken, not in the GPU's L2 cache" in out, (m.how, out))
     other = list(tokens)
     other[9] = 77
     rc, out, log, left = job([gpu(other)])
@@ -111,7 +122,8 @@ def main():
     ask.recorded, ask.build, ask.checksum = keep
     ask.available = free
     os.remove(file)
-    second(d, program, image)
+    rc, out, _ = second(d, program, image)
+    t.check("Qwen3.5-4B: every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out, out)
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

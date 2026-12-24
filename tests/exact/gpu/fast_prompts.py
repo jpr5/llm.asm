@@ -12,8 +12,7 @@ Fast mode keeps no contract. A prompt's logits have to be within T of the logits
 token's within 6 T, or either within 8 times what the CPU engine's own --fast is off, whichever is more; and the GPU's
 first token has to be the exact one's, or one that is no further below it than that. A generated token gets more room
 because the dense kernels for one row read the activations' scales and sums as FP16: on these files, whose Q4_K blocks
-have large minima, that alone moves a matrix's output by 0.01. The files magnify roundings in other ways too: a Q6_K
-embedding leaves logits that nearly cancel, and --fast is 0.02 off there, not 0.001.
+have large minima, that alone moves a matrix's output by 0.01.
 """
 import argparse
 import os

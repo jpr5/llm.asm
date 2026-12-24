@@ -115,6 +115,8 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk
       - run: sudo env "PATH=$PATH" make test-gpu-receipt
+      - name: A request that the GPU cannot compute ends in an error
+        run: sudo env "PATH=$PATH" make test-gpu-fail
 
   programs:
     name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit
@@ -148,12 +150,24 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
-      # Model files that contradict themselves, on the GPU engines without a GPU
-      - run: |
-          sudo apt-get install -y --no-install-recommends gcc libc6-dev
-          make test-gpu-hostile-files test-gpu-hostile-nv
       # Fast mode's gated attention, for 1 to 8 query heads a KV head
       - run: make test-gpu-gated
+
+  hostile:
+    name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [files, nv]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make gcc libc6-dev python3-numpy
+      - run: make test-gpu-hostile-${{ matrix.what }}
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
@@ -385,6 +399,42 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
       - run: make test-gpu-gemma-server
       - run: make test-gpu-gemma-kernels
+
+  prompts-muse:
+    name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [g16, mix]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-exact-gpu-prompts-muse
+        env:
+          MUSE: ${{ matrix.file }}
+
+  muse:
+    name: Muse Glimmer on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine, fast logits)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-gpu-muse-server
+      - run: make test-gpu-muse-kernels
+      - run: make test-gpu-muse-fast
 
   fast-gemma:
     name: Gemma 4's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (the ${{ matrix.model }}'s shapes)

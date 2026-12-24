@@ -142,8 +142,9 @@
 // columns come from measurement:
 // native decode throughput (real Qwen3-0.6B, 1.7B and 4B weights) of these
 // kernels forced with --kernel, at 1 to 64 threads on AWS Graviton2 (N1),
-// Graviton3 (V1), Graviton4 (V2) and Graviton5 (V3) and at 1 to 12 threads in
-// a Linux VM on an Apple M5. Summary in DESIGN.md "Run-time kernel selection".
+// Graviton3 (V1), Graviton4 (V2) and Graviton5 (V3), at 1 to 12 threads in
+// a Linux VM on an Apple M5 and at 1 to 4 on Neoverse N2. Summary in
+// DESIGN.md "Run-time kernel selection".
 // The Q4 columns: decode throughput of q4r1 and q4il forced with --q4-kernel
 // at 1, 8 and 32 threads (real Qwen3-1.7B, Q4_0 and Q4_K) on Graviton2-5.
 // q4il is faster at 1 and 8 threads on all four; at 32 threads the two are
@@ -172,6 +173,20 @@
 // two-node machine came from huge pages under the interleave policy (223
 // against 284 tok/s), not from the kernel. DESIGN.md "Run-time kernel
 // selection".
+// Neoverse N2 (Azure Cobalt 100): il8mmla + q4il, from every kernel forced on
+// GitHub's hosted ARM runner (4 vCPUs, MIDR 0x410fd490) at 1 to 4 threads,
+// 4 or 5 interleaved rounds: Qwen3-0.6B and 1.7B as Q8_0 and Q4_K_M, 4B as
+// Q4_K_M, exact and --fast. Against r2pf512 + q4r1, what a chip without a row
+// gets, prompts of Q4_K_M files read 2.5-3.0 times as fast in exact mode and
+// 1.3-1.4 times with --fast, those of Q8_0 files 1.7-1.9 times, and decode is
+// 1.2-1.5 times as fast. il4sdot decodes Q8_0 files up to 3% faster than
+// il8mmla but reads their prompts at 0.8 of its speed. T6 = 0: exact mode
+// decodes faster with q4il's Q6_K copy than with the file's rows at 2 to 4
+// threads. Nothing was measured above 4 threads, on a larger Cobalt size or
+// on several nodes. In a VM the chip has Arm's implementer code; outside one
+// it has Microsoft's, 0x6d, with the same part number, by Linux's cputype.h
+// (MICROSOFT_CPU_PART_AZURE_COBALT_100). That value was only tested with
+// --midr.
 // Cortex-X925 / Cortex-A725 (NVIDIA GB10, DGX Spark: 10 + 10 cores, one
 // memory node, cpu0 an A725): without a row the chip fell back to r2pf512 +
 // q4r1, so exact-mode Q4_K prompt chunks read the file's rows one token at a
@@ -197,6 +212,8 @@ q8_sel_tab:
         Q8SEL   0x41, 0xd40, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL  // Neoverse V1 (Graviton3): il16sdot, q4il
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
         Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 8 // Neoverse V3 (Graviton5): il8mmla, q4il; Q6_K file rows > 8 threads
+        Q8SEL   0x41, 0xd49, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL  // Neoverse N2 (Azure Cobalt 100): il8mmla, q4il
+        Q8SEL   0x6d, 0xd49, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL  // the same chip outside a VM: Microsoft's implementer code
         Q8SEL   0x41, 0xd85, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 4 // Cortex-X925 (NVIDIA GB10 big cores): il8mmla, q4il; Q6_K file rows > 4 threads
         Q8SEL   0x41, 0xd87, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 4 // Cortex-A725 (GB10 small cores, its cpu0): as X925
         Q8SEL   0x61, Q8_SEL_ANY, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL // Apple: il16sdot, q4il

@@ -53,7 +53,9 @@
         .equ    QMD5_BYTES, 384
         .equ    QMD_REL_STAMP, 1 << 23          // release: four words, the GPU's time (ns) in the last two
         .equ    HOW_HUGE, 1                     // g_mem_how: buffers of 2 MiB and more in pages of 2 MiB
-        .equ    HOW_L2, 2                       // in the GPU's L2 cache, coherent with the CPU
+        .equ    HOW_L2, 2                       // in the GPU's L2 cache, coherent with the CPU (where the driver says so)
+        .equ    HOW_NEW, 8                      // (gpu/arm64: the kernels under test, new120_rows.inc)
+        .equ    HOW_FAST, 3                     // both: the engine's way
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

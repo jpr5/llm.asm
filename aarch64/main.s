@@ -6304,6 +6304,12 @@ cpu_names:
         .hword  0x41, 0xd84
         .word   0
         .quad   cn_v3
+        .hword  0x41, 0xd49
+        .word   0
+        .quad   cn_n2
+        .hword  0x6d, 0xd49                     // Azure Cobalt 100 outside a VM
+        .word   0
+        .quad   cn_n2
         .hword  0x41, 0xd85
         .word   0
         .quad   cn_x925
@@ -6330,6 +6336,7 @@ cn_n1:          .asciz "Neoverse N1"
 cn_v1:          .asciz "Neoverse V1"
 cn_v2:          .asciz "Neoverse V2"
 cn_v3:          .asciz "Neoverse V3"
+cn_n2:          .asciz "Neoverse N2"
 cn_x925:        .asciz "Cortex X925"
 cn_a725:        .asciz "Cortex A725"
 cn_oryon:       .asciz "Qualcomm Oryon"

@@ -5930,6 +5930,8 @@ gg_walk_gm:
 %ifdef GG_TOK_ONLY
     PAD64
     WPOS_TO [rbx + GH_SIZE]
+    cmp     qword [rel gg_muse], 0      ; (muse-glimmer: byte-level BPE, no tables)
+    jne     .mu_tok
     jmp     .no_ple
 %endif
     PAD64
@@ -6023,6 +6025,7 @@ gg_walk_gm:
 .mu_lm:
     call    gg_walk_lm
     PAD64
+.mu_tok:
     cmp     byte [rel gg_dry], 0
     jne     gg_walk_ret
     call    gg_tpl_compile

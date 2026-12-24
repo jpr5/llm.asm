@@ -18,13 +18,47 @@ p_gm_k32:
     setz al
     ret
 
+; exact mode's: the file has to be one that ran (x_ran), and 26B-A4B is told from
+; its family by its width
+p_gm_few_x:
+    call p_gm_few
+    jmp p_gm_ran
+p_gm_k32_x:
+    call p_gm_k32
+p_gm_ran:
+    test eax,eax
+    jz .r
+    cmp dword [rel g_arch_buf+4],'a4'   ; "gemma4"; Muse Glimmer's own rows ask for its GPUs
+    jne .r
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    test dword [rel ops_mode],PM_EXACT
+    jz .fast
+    push rdx
+    call x_moe_ran
+    pop rdx
+    test eax,eax
+    jz .r
+    cmp dword [rdi+OPA_K],2816
+    je .r
+    lea rax,[rel x_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+.r: ret
+.fast:                                  ; (no card has run its fast rows right)
+    lea rax,[rel s_fast_off]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+
 ; a Q4_K embedding whose rows are the LM head's too stays Q4_K (the other
 ; families' becomes Q8_0 rows: k_x_embed_q4k)
 p_gm_embed:
     xor eax,eax
     cmp dword [rel g_arch_buf],'gemm'
-    jne .r
-    jmp p_x_k256
+    je p_x_k256
+    cmp dword [rel g_arch_buf],'muse'
+    je p_x_k256
 .r: ret
 
 ; RoPE: q, k and v normed, every rotary dim, the head's width
@@ -85,6 +119,27 @@ p_gm_att:
     cmp [rdi+ATA_HDIM],r8d
     jne .r
     imul r8d,r8d,4 * 32768
+    cmp [rdi+ATA_KVSTRIDE],r8d
+    ja .r
+    call gm_group
+    xor eax,eax
+    test ecx,ecx
+    setnz al
+.r: ret
+
+; the same by k_x_attn_gb*: a cache of 256 x head_dim positions (a record a chunk of 512 of
+; them in a query's output row)
+p_gm_attb_256:
+    mov r8d,256
+    jmp p_gm_attb
+p_gm_attb_512:
+    mov r8d,512
+p_gm_attb:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],r8d
+    jne .r
+    imul r8d,r8d
+    shl r8d,10
     cmp [rdi+ATA_KVSTRIDE],r8d
     ja .r
     call gm_group
@@ -243,6 +298,13 @@ a_gm_attn:
     pop rbx
     ret
 
+a_gm_attnb:                             ; the same in warps of four queries
+    push rcx
+    call a_gm_attn
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    ret
+
 ; gm_attn_tail(ebx = Q): what both forms take beside a_x_attn's
 gm_attn_tail:
     mov [rdi+0x198],ebx
@@ -300,9 +362,13 @@ a_gm_attn1:
     mov rcx,r13
     mov eax,[rsi+ATA_NKV]
     GRID eax,bx,1
+    cmp dword [rsi+ATA_HDIM],128
+    je .n
     cmp dword [rsi+ATA_HDIM],256
     jne .w
     QNEW k_x_attn_gm256, 104, 0x600, 32, 0, 0
+    jmp .m
+.n: QNEW k_x_attn_gm128, 104, 0x600, 32, 0, 0
     jmp .m
 .w: QNEW k_x_attn_gm512, 104, 0x600, 32, 0, 0
 .m: test rax,rax
@@ -326,8 +392,19 @@ a_gm_attn1:
 ; ---------------------------------------------------------------------------
 ; Fast mode: the FP16 cache
 ; ---------------------------------------------------------------------------
+; a layer without v (ATF_VISK): its rows are q | k
+gm_ldq:                                 ; -> eax the elements that v doesn't take
+    xor eax,eax
+    test dword [rsi+ATA_FLAGS],ATF_VISK
+    jz .r
+    mov eax,[rsi+ATA_NKV]
+    imul eax,[rsi+ATA_HDIM]
+.r: ret
+
 a_gm_ropef:
     call a_x_rope
+    call gm_ldq
+    sub [rdi+0x1a0],eax
     mov r8d,2
     jmp gm_rope_tail
 
@@ -349,6 +426,8 @@ p_gm_attf:
 ; one token: a CTA a query head
 a_gm_attnf1:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push rcx
     push rdi
@@ -367,10 +446,12 @@ a_gm_attnf1:
     pop rbx
     ret
 
-; a chunk's rows: two query heads of a KV head a CTA at 256 (one in a group of
-; one), one at 512; a warp a query head and 64 of its values; 32 tokens
+; a chunk's rows: four query heads of a KV head a CTA at 128, two at 256 (fewer
+; in a smaller group), one at 512; a warp a query head and 64 of its values; 32 tokens
 a_gm_attnf:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push r12
     push rcx
@@ -380,13 +461,15 @@ a_gm_attnf:
     pop rdi
     mov r12d,ecx                        ; the group
     pop rcx
-    mov ebx,1
-    cmp dword [rsi+ATA_HDIM],256
-    jne .q
-    cmp r12d,1
-    je .q
-    mov ebx,2
-.q: call gm_attn_tail
+    mov eax,512                         ; 512 / head_dim, the group at most
+    push rdx
+    xor edx,edx
+    div dword [rsi+ATA_HDIM]
+    pop rdx
+    mov ebx,eax
+    cmp ebx,r12d
+    cmova ebx,r12d
+    call gm_attn_tail
     mov r8d,2
     call gm_mask
     mov [rdi+0x1a8],eax

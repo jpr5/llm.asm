@@ -545,6 +545,7 @@ func TestEngineErrors(t *testing.T) {
 		{&EngineError{Code: errToken, Msg: "token id out of range"}, 400, "invalid_value"},
 		{&EngineError{Code: errProtocol, Msg: "x"}, 500, "engine_error"},
 		{&EngineError{Code: errNotFinite, Msg: "the model's output is not finite"}, 500, "output_not_finite"},
+		{&EngineError{Code: errFailed, Msg: "the GPU could not compute the answer (the engine's log says why)"}, 500, "engine_error"},
 		{errEngineDied, 500, "engine_error"},
 		{errEngineUnavailable, 503, "engine_unavailable"},
 	} {

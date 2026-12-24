@@ -66,12 +66,13 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False, coherent=1):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
         self.no_images, self.no_huge = no_images, no_huge
+        self.coherent = coherent        # do the CPU's accesses look into the GPU's L2 cache?
         self.how = {}                   # (pages of 2 MiB, in the GPU's L2) -> bytes given out so
         self.clock = 1000               # the GPU's, in ns: a microsecond a launch
         self.chip = chip                # architecture, implementation: a GB20B
@@ -269,6 +270,8 @@ class Model:
                 raise Wrong("memory of %d bytes" % size)
             if huge and self.no_huge:
                 return 0x51                             # NV_ERR_NO_MEMORY
+            if l2 and not self.coherent:
+                raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
             self.how[huge, l2] = self.how.get((huge, l2), 0) + size
             o = {"size": size, "at": self.mem.take(size)}
         elif cls == 0xC56F:
@@ -314,6 +317,10 @@ class Model:
             self.obj(h, 0x2080)
             self.same("MC_GET_ARCH_INFO", p, bytes(16))
             struct.pack_into("<III", p, 0, *self.chip, 0xA1)
+        elif cmd == 0x20801303:
+            self.obj(h, 0x2080)
+            self.same("FB_GET_INFO_V2", p, pack(1028, _0=(U32, 1), _4=(U32, 0x3A)))
+            struct.pack_into(U32, p, 8, self.coherent)
         elif cmd == 0x2080014A:
             self.obj(h, 0x2080)
             self.same("GET_GID_INFO", p, pack(268, _4=(U32, 2), _8=(U32, 16)))
@@ -608,7 +615,7 @@ class Player:
                                       "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})
         if other:
             raise Wrong("; ".join(other[n] for n in sorted(other)) + ".  A kernel has changed since the tape was made (or was cut).  To make it again: "
-                        "python3 gpu/spark/tape.py qwen3, or qwen35 (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
+                        "python3 gpu/spark/tape.py qwen3, qwen35, qwen3-new or qwen35-new (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
                         "proves nothing for the new ones: python3 gpu/arm64/gen.py --check says what gpu/chips.tsv still proves")
         for pc, c in code.items():
             self.kernels.append({"code": c, "now": self.now, "run": self.run})

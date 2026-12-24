@@ -13,6 +13,7 @@ kq128_start:
 %ifndef SASS_SM120
 %include "attn_kv.inc"
 %include "iq4.inc"
+%include "flash4w.inc"                 ; upstream's (scripts/gpu/flash_tiles.py)
 %endif
 align 256
 kq128_end:

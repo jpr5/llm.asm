@@ -14,6 +14,7 @@ import tempfile
 import time
 
 import ask
+import ask_test
 import hello_test as t
 import pace
 
@@ -65,6 +66,14 @@ def main():
     t.check("a launch without a time: counted in the log", re.search(r"136 graphs, \d+ bytes, 1 launches without a time: k_x", log) and
             "136 graphs" in log and ", 0 launches without a time" in log, [l for l in log.splitlines() if "graphs" in l])
     t.check("no path in the summary", d not in out + log, out)
+    machines = [gpu() for _ in range(6)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--kernels"], 0)
+    print(out)
+    names = e.kernel_names()
+    new = [any(names[l["at"]].startswith(("k_x_gr_", "k_x_gs_")) for l in m.list) for m in machines]
+    t.check("--kernels: the engine as it is and with the kernels under test, in turn", rc == 0 and not left and new == [False, True, False, True, False, True] and
+            all({k for k, n in m.how.items() if n > 1 << 30} == {(True, True)} for m in machines) and
+            re.search(r"k_x_gs_q4k +108 x .* its weights at \d+ GB/s", out) and re.search(r"k_x_gr_q4k +126 x .* its weights at \d+ GB/s", out), (new, out))
     other = list(tokens)
     other[50] = 77
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
@@ -74,17 +83,32 @@ def main():
     rc, out, log, left = t.job(program, [gpu(no_huge=True) for _ in range(7)], pace, [file], 0)
     t.check("a computer without free pages of 2 MiB: said, and it goes on", rc == 0 and "\n  0 of" in out.replace("  0 of", "\n  0 of"), out)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
+    os.remove(file)
+    rc, out, machines = ask_test.second(d, program, image, pace, ["--kernels"], pace.NAMES, 6)
+    new = [any(names[l["at"]].startswith(("k_x_gr_", "k_x_gs_")) for l in m.list) for m in machines]
+    t.check("Qwen3.5-4B: the same", rc == 0 and new == [False, True] * 3 and "k_x_gate35" in out and "MEASURED: every run" in out, (new, out))
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:
-        f.write("#!/bin/sh\nwhile :; do echo '2418, [N/A], 61.20, 55, 0x0000000000000004'; echo '300, [N/A], 9, 50, 0x0000000000000001'; sleep 0.05; done\n")
+        f.write("#!/bin/sh\necho $$ > " + smi + ".pid\nwhile :; do echo '2418, [N/A], 61.20, 55, 0x0000000000000004'; echo '300, [N/A], 9, 50, 0x0000000000000001'; sleep 0.05; done\n")
     os.chmod(smi, 0o755)
     path, os.environ["PATH"] = os.environ["PATH"], d + ":" + os.environ["PATH"]
     c, t0 = pace.Clocks(), time.time()
     time.sleep(0.5)
     said = c.between(t0, time.time())
     c.end()
-    c.p.wait(5)
+    t.check("nvidia-smi is stopped at the end", t.ended(open(smi + ".pid").read()))
+    os.remove(smi + ".pid")
+
+    def hangs(*a):
+        t.soon(smi + ".pid")
+        time.sleep(60)
+    keep = pace.runs, ask.right_file, ask.build, ask.available
+    pace.runs, ask.right_file, ask.build, ask.available, t0 = hangs, lambda *a: True, lambda folder: program, lambda: 110.0, time.time()
+    rc, out, log, left = t.job(program, [], pace, [file], 0)
+    pace.runs, ask.right_file, ask.build, ask.available = keep
+    t.check("and when the job is ended from outside", rc == 1 and time.time() - t0 < 20 and "stopped from outside" in out and
+            t.ended(open(smi + ".pid").read()), out)
     os.environ["PATH"] = path
     t.check("the clocks", said == "300 to 2418 MHz, 9 to 61 W, 50 to 55 C, held back: 0x0000000000000004", said)
     subprocess.run(["rm", "-r", d], check=True)

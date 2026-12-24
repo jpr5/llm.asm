@@ -454,7 +454,13 @@ x4_gu:
     jbe .n
     mov ebp,[rsp+32]
 .n: ; the rows
+    test dword [rel ops_mode],PM_NEW    ; (else the one that a card has run)
+    jz .cvo
+    QNEW k_x_cvg_iq4xs, 120, 0x400, 128, 0, 0
+    jmp .cvd
+.cvo:
     QNEW k_x_cvf_iq4xs, 120, 0x400, 128, 0, 0
+.cvd:
     test rax,rax
     jz .r
     lea rdi,[rax+256]
@@ -494,7 +500,13 @@ x4_gu:
     shr ecx,4
     QG rax, ecx, edx, 1
     ; the products
+    cmp qword [rsp+16],0
+    jne .one
+    call x_gm_q80
+    jmp .made
+.one:
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+.made:
     test rax,rax
     jz .r
     mov r15,rax
@@ -537,9 +549,7 @@ x4_gu:
     mov ecx,1                           ; (a list of its own: one token)
     cmp qword [rsp+16],0
     jne .t
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
+    call x_gm_tiles
 .t: mov edx,[rbx+OPA_M]
     shr edx,6
     QG r15, ecx, edx, ebp
@@ -568,6 +578,12 @@ p_x4_mg_grp:                            ; p_xmg_grp, as many routes as experts
     setae al
     movzx eax,al
 .r: ret
+
+p_x4_mg_gr:                             ; p_xmg, fewer routes than experts: k_x_gr_iq4xs
+    call p_x4_mg_grp
+    xor eax,1
+    jz p_x4_mg.r
+    jmp p_xmg
 
 p_x4_mg:                                ; p_xmg, a list a route
     call p_xmg

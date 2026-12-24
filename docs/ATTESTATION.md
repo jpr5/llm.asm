@@ -1396,6 +1396,10 @@ them with the quote:
   another machine's secret, another server program, another launch measurement, Azure's platform, an instance's id
   (AMD's report names none), and a saved answer with one word changed.  `tie stop` left nothing, also after Ctrl-C
   while the machine was being created and while it started.
+- `tie start aws --gpu g6.xlarge`, us-west-2, December 24, 2026: a private no-OS GPU image of Qwen3-4B Q4_K_M with
+  a TPM, built from 4a3d2197.  AWS's document named the instance that was started, and the evidence for the answer's
+  receipt passed.  Refused: another instance's id, and what the Qwen3.5-4B image has to prove.  With no vCPUs of G
+  machines left, AWS refused the machine, and nothing stayed.  Not tested with it: a restart, g5 and g6e.
 - Signed receipts on AWS, c6a.large (AMD EPYC Milan, `AmdSevSnp=enabled`),
   us-east-2, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the image built
   on the VM as above, in exact mode over https, checked from a Mac through

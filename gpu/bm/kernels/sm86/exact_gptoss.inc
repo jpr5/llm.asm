@@ -668,8 +668,10 @@ XRGDOTS k_x_nm_rdots, 0
     %endrep
 %endmacro
 
+; XRDOTS2 name, a bias
+%macro XRDOTS2 2
 align 256
-k_x_go_rdots2:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R13, SR_CTAID_X, CTRL_WR(1, 1)
@@ -713,7 +715,7 @@ k_x_go_rdots2:
     %assign _s (_s + 1)
     %endrep
     %if _n < 15
-    S_BRA               .sum, PRED_P6, CTRL_ALU(5)
+    S_BRA               %%sum, PRED_P6, CTRL_ALU(5)
     %endif
     %if _n < 10
     XR2_PREDS           (_n + 6)
@@ -721,7 +723,7 @@ k_x_go_rdots2:
     %endif
     %assign _n (_n + 1)
     %endrep
-.sum:
+%%sum:
     S_NOP               CTRL_ALU(5)
     %assign _t 0
     %rep 5
@@ -747,6 +749,7 @@ k_x_go_rdots2:
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
     S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    %if %2
     S_MOV_C0            R2, 0x188, CTRL_ALU(1)
     S_MOV_C0            R3, 0x18c, CTRL_ALU(1)
     S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
@@ -756,9 +759,16 @@ k_x_go_rdots2:
     S_NOP               CTRL_WAIT(1, 6)
     S_FADD_R            R10, R10, R12, CTRL_ALU(1)
     S_FADD_R            R11, R11, R13, CTRL_ALU(6)
+    %else
+    S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
+    S_IMAD_WIDE_U32_I   R4, R17, 4, R4, CTRL_ALU(6)
+    %endif
     S_STG_E_64          R4, 0, R10, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XRDOTS2 k_x_go_rdots2, 1
 
 ; ----------------------------------------------------------------------------
 ; k_x_moe_sumb: the routes' sum with each expert's bias (exact_moe.inc XMSUM)

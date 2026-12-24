@@ -1455,6 +1455,7 @@ prog_str:
 %define E_ENDS   0x26
 %define E_META_MAX 0x24
 %define E_META_SUM 0x25
+%define E_SERVES 0x27
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -1522,6 +1523,8 @@ eval:
     je .count
     cmp eax,E_ENDS
     je .ends
+    cmp eax,E_SERVES
+    je .serves
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1777,6 +1780,29 @@ eval:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     setnz al
+    PUSHV rax
+    jmp .l
+.serves:                                ; 1 when the pack has a row for the op
+    mov r14d,[rbx]
+    add rbx,4
+    sub rsp,OPA_SIZE
+    mov rdi,rsp
+    xor eax,eax
+    mov ecx,OPA_SIZE
+    rep stosb
+    mov [rsp+OPA_OP],r14d
+    mov dword [rsp+OPA_WT],WT_NONE
+    mov eax,[rel ops_ctx+OC_B]
+    mov [rsp+OPA_ROWS],eax
+    push qword [rel ops_why]            ; (a predicate may leave its reason)
+    lea rdi,[rsp+8]
+    mov esi,[rel ops_mode]
+    call ops_row_in
+    pop qword [rel ops_why]
+    add rsp,OPA_SIZE
+    test rax,rax
+    setnz al
+    movzx eax,al
     PUSHV rax
     jmp .l
 .chunk:                                 ; 1 while a prompt chunk's graph is recorded

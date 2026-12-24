@@ -61,8 +61,12 @@ x_exps_n    equ $ - x_exps
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
 ; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
-; their own); or rows of 128 k + 64 values (Nemotron 3 Nano 4B), whose fast rows read that form
+; their own); or rows of 128 k + 64 values (Nemotron 3 Nano 4B), whose fast rows read that form;
+; or is Gemma's
 x_lists:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'gemm'   ; (Gemma: norm_mix and one token's Q8_0 products)
+    je .y
     call x_experts
     test rax,rax
     jz .odd

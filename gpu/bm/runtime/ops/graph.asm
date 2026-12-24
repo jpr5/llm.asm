@@ -461,9 +461,13 @@ ready_side_inputs:
     push rbx
     push r12
     mov r12,rdi
-    cmp dword [r12+OPA_OP],OP_NORM_ADD  ; (reads its OUT too: f32, or an error)
-    jne .in
     mov edi,[r12+OPA_OUT]
+    cmp dword [r12+OPA_OP],OP_NORM_ADD  ; (reads its OUT too: f32, or an error)
+    je .io
+    mov edi,[r12+OPA_A3]                ; (its A3)
+    cmp dword [r12+OPA_OP],OP_NORM_MIX
+    jne .in
+.io:
     mov esi,FMT_F32
     mov edx,[r12+OPA_K]
     call ensure_fmt
@@ -1340,6 +1344,7 @@ out_slots:
     db 1 << 2           ; SSM_NORM
     db 1 << 2           ; RELU2
     db 1 << 2           ; ADDTO
+    db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; NORM_MIX: out, the stream A3 (read too), A4, A5
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

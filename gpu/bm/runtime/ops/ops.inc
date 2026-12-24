@@ -143,6 +143,11 @@
                                 ;  (A0's rows SNA_LDX apart)
 %define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
 %define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
+; Gemma 4's norms between two matrix products (docs/EXACT.md "Gemma 4"), n(v) = rmsnorm(v):
+%define OP_NORM_MIX     37      ; A3[B, K] = (A3 + t) * NXA_S[0], t = n(A0) * NXA_W1, or with A1:
+                                ;  n(n(A0) * NXA_W1 + n(A1) * NXA_W2) * NXA_WF; then, of the new
+                                ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
+                                ;  n(A3) * NXA_WE, each where the call names it
 %define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
@@ -215,6 +220,13 @@
 %define NRF_LAST        1               ; only the last of the B rows
 %define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
 %define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
+%define NXA_C           (OPA_AUX + 12)  ; OP_NORM_MIX: f32, beside NRA_W and NRA_EPS
+%define NXA_S           (OPA_AUX + 16)  ;  VA of one f32 (0: none, times 1)
+%define NXA_W1          (OPA_AUX + 24)  ;  weights' VAs
+%define NXA_W2          (OPA_AUX + 32)
+%define NXA_WF          (OPA_AUX + 40)
+%define NXA_WR          (OPA_AUX + 48)
+%define NXA_WE          (OPA_AUX + 56)
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2

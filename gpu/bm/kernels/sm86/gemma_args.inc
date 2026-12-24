@@ -559,3 +559,218 @@ a_gm_geglu:
     mov eax,[rsi+OPA_ROWS]
     mov [rcx+13*4],ax
     ret
+
+; ---------------------------------------------------------------------------
+; The norms between two matrix products in one launch (gemma_mix.inc)
+; ---------------------------------------------------------------------------
+; one product's rows in (gm_mix_is), or two; K up to 3072, the 12B's or the 31B's lengths
+; (serves(norm_mix) asks with K = 0: the program sees to the rest)
+p_gm_mix1:
+    cmp dword [rdi+OPA_K],3072
+    ja p_gm_no
+    cmp dword [rdi+OPA_IN2],NO_ACT
+    je gm_yes
+    cmp dword [rdi+OPA_K],0
+    je gm_yes
+p_gm_no:
+    xor eax,eax
+    ret
+gm_yes:
+    mov eax,1
+    ret
+p_gm_mix2:
+    cmp dword [rdi+OPA_K],3072
+    ja p_gm_no
+    cmp dword [rdi+OPA_IN2],NO_ACT
+    je p_gm_no
+    jmp gm_yes
+p_gm_mix_120:
+    mov ecx,113 * 32
+    jmp gm_mix_len
+p_gm_mix_168:
+    mov ecx,161 * 32
+gm_mix_len:                             ; K from ecx to ecx + 15 * 32, without A1, A4, A5
+    mov eax,[rdi+OPA_K]
+    sub eax,ecx
+    cmp eax,15 * 32
+    ja p_gm_no
+    cmp dword [rdi+OPA_IN2],NO_ACT
+    jne p_gm_no
+    cmp dword [rdi+OPA_A3+4],NO_ACT
+    jne p_gm_no
+    jmp gm_yes
+; ... with the norm behind it, of the same rows
+p_gm_mixn1:
+    call gm_mixn
+    jz p_gm_mix1
+    jmp p_gm_no
+p_gm_mixn2:
+    call gm_mixn
+    jz p_gm_mix2
+    jmp p_gm_no
+p_gm_mixn_120:
+    call gm_mixn
+    jz p_gm_mix_120
+    jmp p_gm_no
+p_gm_mixn_168:
+    call gm_mixn
+    jz p_gm_mix_168
+    jmp p_gm_no
+; gm_mixn(rdi = the NORM_MIX, rdx = the call after it or 0) -> ZF: a norm of the new
+; stream into another activation, and the first has no output of its own
+gm_mixn:
+    test rdx,rdx
+    jz .no
+    cmp dword [rdi+OPA_OUT],NO_ACT
+    jne .r
+    mov ecx,[rdi+OPA_A3]
+    cmp ecx,[rdx+OPA_IN]
+    jne .r
+    cmp ecx,[rdx+OPA_OUT]
+    je .no
+    mov ecx,[rdi+OPA_K]
+    cmp ecx,[rdx+OPA_K]
+    jne .r
+    mov ecx,[rdi+NRA_EPS]
+    cmp ecx,[rdx+NRA_EPS]
+    jne .r
+    mov ecx,[rdi+OPA_ROWS]
+    cmp ecx,[rdx+OPA_ROWS]
+    jne .r
+    cmp dword [rdx+NRA_FLAGS],0
+.r: ret
+.no:
+    or ecx,-1                           ; (ZF clear)
+    ret
+
+; the int8 rows: FMT_Q8E's
+a_gm_mix:
+    call gm_mix
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x1a8],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x1b0],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x1b8],rax
+    mov eax,[rsi+OPA_ROWS]
+    XLDB
+    shl eax,2
+    mov [rdi+0x1f0],eax
+    mov dword [rdi+0x1f4],4
+    ret
+; ... FMT_Q8's, with the rows of zeros that the tensor cores' tiles take
+a_gm_mixb:
+    call gm_mix
+    mov rax,[rdx+OC_Q8B]
+    mov [rdi+0x1a8],rax
+    mov rax,[rdx+OC_Q8B_SC]
+    mov [rdi+0x1b0],rax
+    mov dword [rdi+0x1f0],4
+    mov eax,[rsi+OPA_K]
+    shr eax,3
+    mov [rdi+0x1f4],eax
+    cmp qword [rdi+0x198],0
+    je .r
+    push rdi
+    mov edi,[rsi+OPA_ROWS]
+    call pack_bpad
+    pop rdi
+    GRID eax,1,1
+.r: ret
+
+; gm_mix(rdi = bank, rsi = OPA, rcx = QMD, r8 = the norm behind it or 0)
+gm_mix:
+    mov rax,[rsi+OPA_A3_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+NXA_W1]
+    mov [rdi+0x178],rax
+    mov rax,[rsi+NXA_W2]
+    mov [rdi+0x180],rax
+    mov rax,[rsi+NXA_WF]
+    mov [rdi+0x188],rax
+    mov rax,[rsi+NXA_S]
+    mov [rdi+0x190],rax
+    mov r9,rsi
+    test r8,r8
+    cmovnz r9,r8                        ; whose norm the first output is
+    mov rax,[r9+NRA_W]
+    mov [rdi+0x198],rax
+    mov rax,[r9+OPA_OUT_VA]
+    mov [rdi+0x1a0],rax
+    mov rax,[rsi+OPA_A3_VA+8]
+    mov [rdi+0x1c0],rax
+    mov rax,[rsi+NXA_WR]
+    mov [rdi+0x1c8],rax
+    mov rax,[rsi+OPA_A3_VA+16]
+    mov [rdi+0x1d0],rax
+    mov rax,[rsi+NXA_WE]
+    mov [rdi+0x1d8],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x1e0],eax
+    cvtsi2ss xmm1,eax
+    mov eax,1
+    cvtsi2ss xmm0,eax
+    divss xmm0,xmm1
+    movss [rdi+0x1e8],xmm0
+    mov eax,[rsi+NRA_EPS]
+    mov [rdi+0x1e4],eax
+    mov eax,[rsi+NXA_C]
+    mov [rdi+0x1ec],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x1f8],eax
+    GRID eax,1,1
+    ret
+
+; ---------------------------------------------------------------------------
+; The router in tiles (gemma_route.inc), then k_x_route (a_xmr's launches)
+; ---------------------------------------------------------------------------
+p_gm_route_1:
+    cmp dword [rdi+OPA_ROWS],8
+    ja p_gm_no
+    cmp dword [rdi+OPA_K],3072
+    jbe p_gm_route
+    jmp p_gm_no
+p_gm_route_c:
+    test dword [rdi+OPA_M],15
+    jz p_gm_route
+    jmp p_gm_no
+a_gm_route_1:
+    mov eax,[rsi+OPA_M]
+    shr eax,2
+    mov r8d,[rsi+OPA_ROWS]
+    jmp gm_route
+a_gm_route_c:
+    mov eax,[rsi+OPA_M]
+    shr eax,4
+    mov r8d,[rsi+OPA_ROWS]
+    add r8d,31
+    shr r8d,5
+gm_route:                               ; (rcx = the QMD, eax, r8d = its grid)
+    push rcx
+    push rax
+    push r8
+    call a_xmr
+    pop r8
+    pop rax
+    pop rcx
+    QG rcx, eax, r8d, 1
+    ret
+
+; a token's Q8_0 matrices on the exact GEMV that reads a row in one piece
+p_gm_gr:
+    call p_gm_q8e
+    test eax,eax
+    jz .r
+    test dword [rdi+OPA_K],63
+    setz al
+.r: ret
+; its gate, in the next product's form
+p_gm_glu1:
+    call p_gm_q8e
+    test eax,eax
+    jnz p_x_glu
+    ret

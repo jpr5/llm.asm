@@ -56,7 +56,7 @@
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
-;                               addto;
+;                               addto norm_mix;
 ;                               the keys below)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
@@ -73,6 +73,8 @@
 ; largest sum of two such arrays' entries of one index; 2^63 when an entry of
 ; the second is 0 or the arrays are not of one length),
 ; metamax(@key) / metasum(@key) (a per-layer key's largest value and its sum),
+; serves(OP) (1 when the pack has a row for OP in this run's mode on this GPU, whatever the
+; shapes, else 0: a graph can take one op for several where a kernel for them all has run),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
 ; rounded once), ring(W) (the rows a cache needs that is read through a sliding
@@ -239,6 +241,24 @@ OPG_DELTAKEYS delta
 %define OPG_KK_norm_mul_eps     2
 %define OPG_KO_norm_mul_c       64
 %define OPG_KK_norm_mul_c       2
+%define OPG_KO_norm_mix_weight 48
+%define OPG_KK_norm_mix_weight 6
+%define OPG_KO_norm_mix_eps    56
+%define OPG_KK_norm_mix_eps    2
+%define OPG_KO_norm_mix_c      60
+%define OPG_KK_norm_mix_c      2
+%define OPG_KO_norm_mix_scale  64
+%define OPG_KK_norm_mix_scale  6
+%define OPG_KO_norm_mix_wa     72
+%define OPG_KK_norm_mix_wa     6
+%define OPG_KO_norm_mix_wb     80
+%define OPG_KK_norm_mix_wb     6
+%define OPG_KO_norm_mix_wf     88
+%define OPG_KK_norm_mix_wf     6
+%define OPG_KO_norm_mix_wr     96
+%define OPG_KK_norm_mix_wr     6
+%define OPG_KO_norm_mix_we     104
+%define OPG_KK_norm_mix_we     6
 %define OPG_KO_gated_norm_eps   56
 %define OPG_KK_gated_norm_eps   2
 %define OPG_KO_gated_norm_hdim  60
@@ -382,7 +402,7 @@ OPG_HCKEYS hc_add
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14, COUNT 15 (+ string); ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
-; ENDS 0x26 (+ string, string);
+; ENDS 0x26 (+ string, string); SERVES 0x27 (+ op id);
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
 ; (float)(a / (b c)) in binary64, rounded once); METAMAX 0x24 METASUM 0x25 (+ string)
 
@@ -915,6 +935,8 @@ OPG_HCKEYS hc_add
   OPG_XFUN 1
  %elifidn OPG_W, metaf_or
   OPG_XFUN 2
+ %elifidn OPG_W, serves
+  OPG_XSERVES
  %elifidn OPG_W, has
   OPG_XTENS 9
  %elifidn OPG_W, rows
@@ -968,6 +990,26 @@ OPG_HCKEYS hc_add
  OPG_INTERN
  OPG_EI OPG_SID
  %assign OPG_X OPG_X + 5
+ OPG_VPUSH 0
+%endmacro
+
+%define OPG_ID_norm_mix 37              ; (the ops that serves(op) can ask for)
+%macro OPG_XSERVES 0                    ; serves(op)
+ OPG_NEEDP OPG_X + 1, '(', 'expected ('
+ OPG_NEEDP OPG_X + 3, ')', 'expected )'
+ %assign OPG_I_ OPG_X + 2
+ %if OPG_TT_%[OPG_I_] == 3
+  %deftok OPG_SW OPG_TV_%[OPG_I_]
+ %else
+  %define OPG_SW none
+ %endif
+ OPG_EB 0x27
+ %ifdef OPG_ID_%[OPG_SW]
+  OPG_EI OPG_ID_%[OPG_SW]
+ %else
+  OPG_ERR 'an op expected'
+ %endif
+ %assign OPG_X OPG_X + 3
  OPG_VPUSH 0
 %endmacro
 
@@ -2148,6 +2190,7 @@ OPG_HCKEYS hc_add
  %unmacro addto 1+
  %unmacro norm_add 1+
  %unmacro norm_mul 1+
+ %unmacro norm_mix 1+
  %unmacro softcap 1+
  %unmacro geglu 1+
  %unmacro add_bias 1+
@@ -2374,6 +2417,10 @@ OPG_HCKEYS hc_add
 %macro norm_mul 1+
  OPG_STMT %1
  OPG_OP norm_mul, 29
+%endmacro
+%macro norm_mix 1+
+ OPG_STMT %1
+ OPG_OP norm_mix, 37
 %endmacro
 %macro softcap 1+
  OPG_STMT %1

@@ -227,13 +227,73 @@ def reuse():
     return bool(marks) and not bad
 
 
+def q80(new, rng):
+    """the pack's Q8_0 rows (K int8, K / 32 fp16) on FMT_Q8's (int8, f32 scales): binary64's products, however the steps are split;
+    and the same with gelu(gate) up in the epilogue"""
+    ok = True
+
+    def launch(mem, name, M, K, B, W, stride, Xq, SC, st, n, Y, more):
+        FX = mem.zeros(max(n, 1) * 128 * 128 * 4)
+        p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, SC).q(0x180, st).d(0x188, M).d(0x18c, K).d(0x190, stride)
+             .d(0x1a0, n).d(0x1a4, M // 128).q(0x1a8, FX).d(0x1b0, 128).d(0x1b4, 0))
+        for off, v, wide in more:
+            p = p.q(off, v) if wide else p.d(off, v)
+        new.launch(name, (n, 1, 1) if n else ((B + 127) // 128, M // 128, 1), 256, p.bytes(), mem, shmem=0xD000)
+        if n:
+            q = xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64).d(0x180, M // 128).d(0x184, n)
+            new.launch("k_kq_fixup_128", (n, 1, 1), 512, q.bytes(), mem, shmem=0x400)
+
+    for M, K, B, n in [(256, 704, 100, 0), (128, 2112, 257, 0), (128, 64, 3, 0), (256, 832, 130, 5), (128, 576, 128, 4), (256, 512, 90, 0)]:
+        mem, T = xemu.Memory(), (B + 127) // 128 * 128
+        w = rng.integers(-128, 128, (M, K)).astype(np.int8)
+        sw = (rng.random((M, K // 32)) * 0.01).astype(np.float16)
+        stride = (K + K // 16 + 15) // 16 * 16
+        W = np.zeros((M, stride), np.uint8)
+        W[:, :K], W[:, K:K + K // 16] = w.view(np.uint8), sw.view(np.uint8).reshape(M, -1)
+        x = rng.integers(-127, 128, (T, K)).astype(np.int8)
+        sx = (rng.random((T, K // 32)) * 0.01).astype(np.float32)
+        t = np.einsum("mbi,tbi->tmb", w.reshape(M, -1, 32).astype(np.float64), x[:B].reshape(B, -1, 32).astype(np.float64), optimize=True)
+        want = (t * sw.astype(np.float64)[None] * sx[:B, None].astype(np.float64)).sum(2)
+        st = np.zeros(16, np.uint32)
+        st[4] = B
+        a = (mem.put(W), stride, mem.put(x), mem.put(sx), mem.put(st), n)
+        Y = mem.zeros(B * M * 4 + 256, 0xA5)
+        launch(mem, "k_k80_imma_128", M, K, B, *a, Y, [])
+        ok &= report("q80 M=%d K=%d B=%d%s" % (M, K, B, " in %d ranges" % n if n else ""), mem.get(Y, np.float32, B * M), want.ravel(), exact=False)
+        ok &= report("q80 ..: nothing past the rows", mem.read(Y + B * M * 4, 256), b"\xa5" * 256)
+        if n:
+            continue
+        ff = M // 2
+        q8, sc, xs = mem.zeros(T * ff), mem.zeros(T * ff // 8), mem.zeros(ff // 64 * T * 16)
+        launch(mem, "k_k80_gelu_128", M, K, B, *a, q8, [(0x178, sc, 1), (0x188, ff, 0), (0x1a4, ff // 64, 0), (0x1b0, 64, 0), (0x1b4, ff - 64, 0), (0x1b8, xs, 1),
+                                                       (0x1c0, a[3], 1)])
+        ok &= gelu_rows("q80 M=%d K=%d B=%d" % (M, K, B), mem, q8, sc, xs, T, B, ff, want)
+    return ok
+
+
+def gelu_rows(name, mem, q8b, scb, xsb, T, B, ff, y):
+    """gate|up rows y with gelu(gate) up as int8 rows near binary64's, the sums the rows' own"""
+    g = y[:, :ff].astype(np.float64)
+    y = g / (1 + np.exp(-np.clip(g * (g * g * 0.07135481627159595 + 1.5957691216057308), -600, 600))) * y[:, ff:]
+    q = mem.get(q8b, np.int8, T * ff).reshape(T, -1, 32)
+    sc = mem.get(scb, np.float32, T * ff // 32).reshape(T, -1)
+    xq = mem.get(xsb, np.float32, ff // 16 * T).reshape(ff // 64, T, 4).transpose(1, 0, 2)
+    e = np.abs(q[:B] * sc[:B, :, None].astype(np.float64) - y.reshape(B, -1, 32)).max(2)
+    good = bool((e <= sc[:B] * 0.501 + 1e-9).all() and not q[B:].any() and not sc[B:].any())
+    good &= bool((xq[:, :, :2].reshape(T, -1) == sc).all() and (xq[:, :, 2:].reshape(T, -1) == sc * q.sum(2).astype(np.float32)).all())
+    print("%s %s gate|up with gelu: int8 rows, scales, XS" % ("PASS" if good else "FAIL", name))
+    return good
+
+
 def main():
     ok = static()
     ok &= reuse()
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
     new = kernels('%include "kq128.inc"\n')
     try:
-        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k q6kg").split():
+        if "q80" in os.environ.get("KQ128_TYPES", "q80"):
+            ok &= q80(new, np.random.default_rng(8))
+        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q6k q6kg").replace("q80", "").split():
             # whole tiles, against the 64 x 128 kernel
             for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt[:3] == "q4k") + [(256, 2560, 60)] * (wt == "q6kg"):
                 mem = xemu.Memory()
@@ -276,6 +336,11 @@ def main():
             ok &= report("%s gate|up SwiGLU: int8 rows" % wt, mem.read(q8b, T * ff), mem.read(q8, T * ff))
             ok &= report("%s gate|up SwiGLU: scales" % wt, mem.read(scb, T * ff // 8), mem.read(sc, T * ff // 8))
             ok &= report("%s gate|up SwiGLU: XS" % wt, mem.read(xsb, ff // 4 * T), mem.read(xs, ff // 4 * T))
+            if wt.endswith("g"):
+                continue
+            # ... with gelu: its rows near binary64's, the sums the rows' own
+            new.launch(KERNELS[wt][2].replace("glu", "gelu"), (T // 128, ff // 64, 1), 256, p.bytes(), mem, shmem=KERNELS[wt][3])
+            ok &= gelu_rows(wt, mem, q8b, scb, xsb, T, B, ff, mem.get(Y, np.float32, 2 * B * ff).reshape(B, 2 * ff).astype(np.float64))
     except xemu.Hazard as e:
         print("HAZARD", e)
         ok = False

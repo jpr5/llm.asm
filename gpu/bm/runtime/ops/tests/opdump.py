@@ -24,7 +24,7 @@ OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swi
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
        23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index',
        18: 'norm_add', 19: 'softcap', 27: 'geglu', 28: 'add_bias', 29: 'norm_mul', 30: 'sgate',
-       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto'}
+       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto', 37: 'norm_mix'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -55,6 +55,8 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'ssm_norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('hdim', 1), 64: ('ldx', 1)},
           'scale': {48: ('c', 2)}, 'softcap': {48: ('c', 2)},
           'norm_mul': {48: ('weight', 6), 56: ('eps', 2), 64: ('c', 2)},
+          'norm_mix': {48: ('weight', 6), 56: ('eps', 2), 60: ('c', 2), 64: ('scale', 6), 72: ('wa', 6), 80: ('wb', 6), 88: ('wf', 6),
+                       96: ('wr', 6), 104: ('we', 6)},
           'norm_add': {48: ('weight', 6), 56: ('eps', 2), 64: ('scale', 6)}}
 GTYPES = {0: 'f32', 1: 'f16', 2: 'q4_0', 6: 'q5_0', 7: 'q5_1', 8: 'q8_0', 11: 'q3_k', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 21: 'iq3_s', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
@@ -274,6 +276,10 @@ class Prog:
                 st.append({6: 'L', 10: 'B', 11: 'WTS', 12: 'MAXSEQ', 13: 'EXACT', 14: 'CHUNK'}[c])
             elif c == 15:
                 st.append('count(%s)' % self.sref(imm()))
+            elif c == 0x27:
+                n = imm()
+                need(n in OPS, 'serves: no op %d' % n)
+                st.append('serves(%s)' % OPS[n])
             elif c == 0x26:
                 x = self.sref(imm())
                 st.append('ends(%s, %s)' % (x, self.sref(imm())))

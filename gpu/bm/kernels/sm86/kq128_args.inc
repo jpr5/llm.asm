@@ -23,6 +23,7 @@ align 4
 kh_isa:         dd 0                    ; 0 not asked yet, 1 another GPU, 2 Ada
 kh_glu_act:     dd NO_ACT               ; the activation holding a fused pair's rows
 kh_glu_off:     dd 0                    ; 1: a ffn_down these rows do not take
+k80_glu_off:    dd 0                    ; 1: a ffn_down that p_k80 does not take
 kh_whole:       dd 0                    ; 1: q_kh writes a grid of whole tiles
 align 8
 kh_scan_last:   dq 0
@@ -175,10 +176,16 @@ p_kh_dn:
 ; multiple of 256 (the down GEMM's K), every ffn_down taken here and more than
 ; one token in the chunk
 p_kh_glu:
+    mov ecx,OP_SWIGLU
+    jmp kh_glu
+; ... with Gemma's gate
+p_kh_gelu:
+    mov ecx,OP_GEGLU
+kh_glu:
     xor eax,eax
     test rdx,rdx
     jz .r
-    cmp dword [rdx+OPA_OP],OP_SWIGLU
+    cmp [rdx+OPA_OP],ecx
     jne .r
     cmp dword [rel kh_glu_off],0
     jne .r
@@ -220,6 +227,7 @@ kh_scan:
     cmp rdi,[rel kh_scan_last]
     ja .same
     mov dword [rel kh_glu_off],0
+    mov dword [rel k80_glu_off],0
 .same:
     mov [rel kh_scan_last],rdi
     mov r8,[rdi+TR_NAME]
@@ -233,6 +241,28 @@ kh_scan:
     jns .f
 .r: ret
 .down:
+    mov r9d,[rdi+TR_NLEN]               ; (the experts' are another op's)
+    sub r9d,ecx
+    cmp r9d,13
+    jb .q80
+    cmp dword [r8+rcx+8],'_exp'
+    je .kq
+.q80:
+    cmp dword [rdi+TR_TYPE],WT_Q8_0
+    jne .no80
+    cmp dword [rdi+TR_LAY],LAY_PACK
+    jne .no80
+    mov rax,[rdi+TR_NE0]
+    test eax,63
+    jnz .no80
+    cmp rax,32768
+    ja .no80
+    mov rax,[rdi+TR_NE1]
+    test eax,127
+    jz .kq
+.no80:
+    mov dword [rel k80_glu_off],1
+.kq:
     mov eax,[rdi+TR_TYPE]
     cmp eax,WT_Q4_K
     je .t
@@ -252,6 +282,85 @@ kh_scan:
 .off:
     mov dword [rel kh_glu_off],1
     ret
+
+%ifndef SASS_SM120
+; ---- Q8_0 rows on FMT_Q8's (k_k80_*: Gemma's so far): K a multiple of 64, M of 128,
+; more than 64 tokens
+p_k80:
+    call p_k80_any
+    test eax,eax
+    jz .r
+    mov ecx,[rdi+OPA_IN]
+    cmp ecx,[rel kh_glu_act]            ; (a fused pair's rows: p_k80_dn's)
+    setne al
+.r: ret
+p_k80_dn:
+    xor eax,eax
+    mov ecx,[rdi+OPA_IN]
+    cmp ecx,[rel kh_glu_act]
+    je p_k80_any
+    ret
+p_k80_any:
+    call p_gm_q8e
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],127
+    jnz .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,63
+    jnz .r
+    cmp ecx,32768
+    ja .r
+    cmp dword [rdi+OPA_ROWS],64
+    jbe .r
+    test dword [rdi+OPA_W],15
+    jnz .r
+    jmp kh_sm89
+.r: ret
+; the gate|up product with gelu (p_kh_glu's conditions; ff a multiple of 64)
+p_k80_gelu:
+    xor eax,eax
+    test rdx,rdx
+    jz .r
+    cmp dword [rdx+OPA_OP],OP_GEGLU
+    jne .r
+    cmp dword [rel k80_glu_off],0
+    jne .r
+    cmp dword [rel ops_many],0
+    jne .r
+    mov ecx,[rdi+OPA_OUT]
+    cmp ecx,[rdx+OPA_IN]
+    jne .r
+    cmp ecx,[rdx+OPA_OUT]
+    jne .r
+    test dword [rdi+OPA_ADD],1
+    jnz .r
+    mov ecx,[rdx+OPA_M]                 ; ff
+    test ecx,63
+    jnz .r
+    test ecx,ecx
+    jz .r
+    cmp ecx,32768
+    ja .r
+    lea r8d,[rcx+rcx]
+    cmp r8d,[rdi+OPA_M]
+    jne .r
+    cmp r8d,[rdx+OPA_LDY]
+    jne .r
+    mov r9d,[rdi+OPA_LDY]
+    test r9d,r9d
+    jz p_k80
+    cmp r9d,r8d
+    je p_k80
+.r: ret
+q_k80_gelu:
+    call q_kh_glu
+    A64 0x60, [rdx+OC_Q8B_SC]           ; the input's scales
+    ret
+%endif
 
 ; q_kh: the GEMM (rdi = cbuf, rsi = OPA, rdx = context, rcx = QMD) on the
 ; FMT_Q8S rows, stream-K over one CTA an SM when the tiles are fewer than

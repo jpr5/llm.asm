@@ -253,18 +253,21 @@ def tracer(a, work, data):
     return exe
 
 
-def one(name, program, image, trace, file, n, steps, context, work, kind):
+def one(name, program, image, trace, file, n, steps, context, work, kind, new=False):
     ids = [(i * 79 + 13) % 1000 for i in range(n)]
     keep, tape.Trace = tape.Trace, kind
     try:
-        t = tape.traced(trace, file, work, ids, steps, context)
+        t = tape.traced(trace, file, work, ids, steps, context, new)
     finally:
         tape.Trace = keep
     gpu = Gpu(image)
-    rc, out, _ = engine(program, gpu, file, ids, steps, context, work)
+    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=("-", "11") if new else ())
+    here = {kernel_names()[l["at"]] for l in gpu.list}
+    if rc == 0 and new != any(k.startswith(("k_x_gr_", "k_x_gs_")) for k in here):
+        return check("%s, %d tokens read: %s kernels under test" % (name, n, "the" if new else "no"), False, sorted(here))
     r = same(t, gpu) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
     ok = isinstance(r, tuple) and isinstance(r[0], int)
-    check("%s, %d tokens read, %d written, context %d%s" % (name, n, steps, context, ": %d launches%s as the x86-64 engine's" % (
+    check("%s, %d tokens read, %d written, context %d%s%s" % (name, n, steps, context, ", the kernels under test" if new else "", ": %d launches%s as the x86-64 engine's" % (
         r[0], " and %d bytes of weights" % r[1] if r[1] else "") if ok else ""), ok, r)
 
 
@@ -283,6 +286,8 @@ def shape(a, work):
             f.truncate(len(head) + data)
         for n, steps, context in runs:
             one(name, program, image, trace, file, n, steps, context, work, Shapes)
+        for n, steps, context in runs[:2]:
+            one(name, program, image, trace, file, n, steps, context, work, Shapes, True)
 
 
 def qwen35_4b(c, layers, mix):
@@ -319,6 +324,8 @@ def launches(a, work):
     for name, n, steps, context in RUNS if not a.only else [r for r in RUNS if r[0] == a.only]:
         file = os.path.join(work, name + ".gguf")
         one(name, program, image, trace, file, n, steps, context, work, tape.Trace)
+        if n in (1, 33, 40, 600):
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, True)
     # a second conversation in one run starts where the first did
     gen = generator()
     version = gen.exact_version()

@@ -241,7 +241,7 @@ def vllm(a, folder, texts):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, default=3, choices=range(8), help="how TIE asks for memory (pace.py)")
+    ap.add_argument("--how", type=int, default=3, choices=range(16), help="how TIE asks for memory (pace.py)")
     ap.add_argument("--llama-bench", help="the owner's llama-bench")
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--vllm-image", help="a docker image with vLLM that is here already, best with its sha256")

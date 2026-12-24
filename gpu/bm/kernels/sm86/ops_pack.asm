@@ -112,6 +112,8 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "gptoss_rows.inc"
 %include "muse_rows.inc"
 %include "nemotron_rows.inc"
+%else
+%include "new120_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
 ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0

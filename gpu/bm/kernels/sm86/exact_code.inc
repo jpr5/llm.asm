@@ -42,6 +42,9 @@ pack_code_start:
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
+%else                                   ; new120_rows.inc
+%include "exact_gemvr.inc"
+%include "exact_gemms.inc"
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

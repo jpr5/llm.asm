@@ -127,6 +127,7 @@ kh_is_whole:
 .ctas:
     test ecx,ecx
     jz .whole
+    mov r9d,ecx
     lea eax,[rcx+rcx]
     cmp r8d,eax
     jae .whole
@@ -139,9 +140,21 @@ kh_is_whole:
     div ecx
     cmp eax,90
     jae .whole
+    ; and when a CTA would get no step of the tiles past the whole rounds (kq_ctas)
+    cmp r8d,r9d
+    jbe .no
+    mov eax,r8d
+    xor edx,edx
+    div r9d
+    mov eax,[rdi+OPA_K]
+    shr eax,6
+    imul eax,edx
+    cmp eax,r9d
+    jb .whole
+.no:
     pop rdx
     xor eax,eax
-.r: ret
+    ret
 .whole:
     pop rdx
     mov eax,1
@@ -450,7 +463,7 @@ q_kh_glu:
 ; ---------------------------------------------------------------------------
 ; Qwen3.5's (k_kq4g_*: the file's blocks, FMT_Q8XS rows; qwen35_rows.inc)
 ; ---------------------------------------------------------------------------
-; p_kg_whole: a Q4_K product that q35_kq would launch as whole 64 x 128 tiles
+; p_kg_whole: a Q4_K or Q6_K product that q35_kq would launch as whole 64 x 128 tiles
 p_kg_whole:
     call p_kq
     test eax,eax
@@ -601,6 +614,17 @@ q_kg_glu:
     lea rsi,[rel k_kq4g_imma_128]
     mov r15d,232
     mov r13d,0xD000
+    cmp dword [rbx+OPA_WT],WT_Q6_K
+    jne .q4
+    mov rdi,rbx
+    call p_kg_whole
+    test eax,eax
+    jz .k64
+    lea rsi,[rel k_kq6g_imma_128]
+    mov r15d,248
+    mov r13d,0xD400
+    jmp .go
+.q4:
     cmp dword [rbx+OPA_WT],WT_Q4_K
     jne .k64
     mov rdi,rbx

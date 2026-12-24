@@ -46,7 +46,7 @@ p_gm_ran:
     xor eax,eax
 .r: ret
 .fast:                                  ; (no card has run its fast rows right)
-    lea rax,[rel s_untested]
+    lea rax,[rel s_fast_off]
     mov [rel ops_why],rax
     xor eax,eax
     ret

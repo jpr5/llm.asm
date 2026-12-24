@@ -17,6 +17,7 @@ It builds TIE's engine (gpu/arm64) with the system's as and ld in
 mode, whose answers are the same bytes on every machine.  The questions and the
 right answers are the repository's (tests/exact/answers).  --how 0: without the
 GPU's L2 cache and in small pages, for the case that something is wrong with them.
+--how 11: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  It takes 5 to 7 GiB of memory and does not start with less than 16 GiB
@@ -185,7 +186,7 @@ JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
         3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file"},
        "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)",
-       lambda ap: ap.add_argument("--how", type=int, choices=range(8), help="how the engine asks for memory (gpu/spark/spark.inc)"))
+       lambda ap: ap.add_argument("--how", type=int, choices=range(16), help="how the engine asks for memory (gpu/spark/spark.inc)"))
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

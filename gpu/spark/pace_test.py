@@ -14,6 +14,7 @@ import tempfile
 import time
 
 import ask
+import ask_test
 import hello_test as t
 import pace
 
@@ -65,6 +66,14 @@ def main():
     t.check("a launch without a time: counted in the log", re.search(r"136 graphs, \d+ bytes, 1 launches without a time: k_x", log) and
             "136 graphs" in log and ", 0 launches without a time" in log, [l for l in log.splitlines() if "graphs" in l])
     t.check("no path in the summary", d not in out + log, out)
+    machines = [gpu() for _ in range(6)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--kernels"], 0)
+    print(out)
+    names = e.kernel_names()
+    new = [any(names[l["at"]].startswith(("k_x_gr_", "k_x_gs_")) for l in m.list) for m in machines]
+    t.check("--kernels: the engine as it is and with the kernels under test, in turn", rc == 0 and not left and new == [False, True, False, True, False, True] and
+            all({k for k, n in m.how.items() if n > 1 << 30} == {(True, True)} for m in machines) and
+            re.search(r"k_x_gs_q4k +108 x .* its weights at \d+ GB/s", out) and re.search(r"k_x_gr_q4k +126 x .* its weights at \d+ GB/s", out), (new, out))
     other = list(tokens)
     other[50] = 77
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
@@ -74,6 +83,10 @@ def main():
     rc, out, log, left = t.job(program, [gpu(no_huge=True) for _ in range(7)], pace, [file], 0)
     t.check("a computer without free pages of 2 MiB: said, and it goes on", rc == 0 and "\n  0 of" in out.replace("  0 of", "\n  0 of"), out)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
+    os.remove(file)
+    rc, out, machines = ask_test.second(d, program, image, pace, ["--kernels"], pace.NAMES, 6)
+    new = [any(names[l["at"]].startswith(("k_x_gr_", "k_x_gs_")) for l in m.list) for m in machines]
+    t.check("Qwen3.5-4B: the same", rc == 0 and new == [False, True] * 3 and "k_x_gate35" in out and "MEASURED: every run" in out, (new, out))
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

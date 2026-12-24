@@ -48,7 +48,8 @@ func gpuEngines() map[string]*gpuEngine {
 
 // gpuHeads: the widths of attention head that the dense families' kernels read.
 // Gemma 4's: its global layers' (the sliding-window ones have 256).
-var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128}}
+var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128},
+	"gpt-oss": {64}}
 
 // gpuUntested: families whose fast mode no card has run right yet. The engine doesn't start in
 // it, so there is no GPU image either.
@@ -204,8 +205,12 @@ func (s *shape) gpuCheck() (string, error) {
 		if s.headDim == 64 && s.heads > 8*kv {
 			return "", refuse("the GPU kernels read up to 8 query heads a KV head, this model has %d to %d: the CPU images run it", s.heads, s.kvHeads)
 		}
-		if s.dim%128 != 0 {
-			return "", refuse("the GPU kernels read rows of a multiple of 128 values, this model's have %d: the CPU images run it", s.dim)
+		step := int64(128)
+		if s.arch == "gpt-oss" {
+			step = 64
+		}
+		if s.dim%step != 0 {
+			return "", refuse("the GPU kernels read rows of a multiple of %d values, this model's have %d: the CPU images run it", step, s.dim)
 		}
 	}
 	return about, nil

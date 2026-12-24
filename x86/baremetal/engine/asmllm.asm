@@ -371,8 +371,11 @@ engine_info:
     mov     rdi, [rel g_kind]
     mov     esi, [rel g_crf]
     call    chat_thinks
-    cmp     dword [rel g_kind], 13      ; gpt-oss: levels of effort, and it always reasons
+    cmp     dword [rel g_kind], 13      ; gpt-oss, Muse Glimmer: levels of effort, and they
+    je      .always                     ; always reason
+    cmp     dword [rel g_kind], 21
     jne     .levels
+.always:
     or      eax, 24
 .levels:
     cmp     dword [rel g_kind], 20      ; Qwen3.8: levels of effort

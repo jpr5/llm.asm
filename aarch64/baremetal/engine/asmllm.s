@@ -399,7 +399,8 @@ engine_info:
         mov     x30, x13
         mov     w9, w0
         LDG     x0, g_kind
-        cmp     x0, #13                         // gpt-oss: levels of effort, and it always reasons
+        cmp     x0, #13                         // gpt-oss, Muse Glimmer: levels of effort, and they
+        ccmp    x0, #21, #4, ne                 // always reason
         b.ne    1f
         orr     w9, w9, #24
 1:      cmp     x0, #20                         // Qwen3.8: levels of effort

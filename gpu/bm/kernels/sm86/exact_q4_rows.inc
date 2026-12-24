@@ -9,7 +9,7 @@
 ; qwen4_args.inc p_qsa). The cards: x_ran (exact_moe_args.inc).
 ; ============================================================================
 %define LQ8 LAY_Q8ROWS
-EROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_hcf, 0, k_x_norm4f, 192, 0x400, 32, 1, a_x4_hcpre, 0, 0, 0
+EROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_hcf, 0, k_x_norm4f, 200, 0x400, 32, 1, a_x4_hcpre, 0, 0, 0
 EROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_hc, 0, k_x_norm4, 56, 0x400, 32, 1, a_x4_hcpre, 0, 0, 0
 EROW OP_HC_ACT, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_hc_act, 64, 0x400, 256, 1, a_x4_hcact, 0, 0, 0
 EROW OP_HC_MIX, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hc4, 0, k_x_hc_mix, 64, 0x400, 256, 1, a_x4_hcmix, 0, 0, 0

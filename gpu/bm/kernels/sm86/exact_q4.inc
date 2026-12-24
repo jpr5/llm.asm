@@ -49,7 +49,7 @@ k_x_norm4:
 ; ----------------------------------------------------------------------------
 ; k_x_norm4f: k_x_norm4's bytes for rows of 2,048 values: a lane's 64 values and their 64
 ; weights loaded at once and kept, for the sum and for the products.
-;   grid, block and c0 as k_x_norm4's (n = 2048), regs 192
+;   grid, block and c0 as k_x_norm4's (n = 2048), regs 200
 ; ----------------------------------------------------------------------------
 align 256
 k_x_norm4f:

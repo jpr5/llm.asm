@@ -65,6 +65,9 @@
 %define LAY_Q4ROWS      5               ; the pack's Q4_K rows made on the GPU from the
                                         ; file's blocks: exact mode of a family whose
                                         ; weights are the GGUF's (pack_derive_alt)
+%define LAY_Q5ROWS      6               ; Q5_0 rows in five bits a weight, made on the GPU
+                                        ; from its Q8_0 device rows (PL_AS): one token's
+                                        ; products read them (pack_derive_alt)
 %define LAY_ANY         0xffffffff
 
 ; ---------------------------------------------------------------------------

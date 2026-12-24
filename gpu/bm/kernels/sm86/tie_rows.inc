@@ -68,6 +68,13 @@
 %macro EROWF 20
     FROW_ %{1:19}, (PM_CERT | %20)
 %endmacro
+; MROW, MROWF: a TROW and an XROW in one, for a kernel that serves both modes
+%macro MROW 19
+    FROW_ %{1:19}, (PM_FTEST | PM_XTEST)
+%endmacro
+%macro MROWF 20
+    FROW_ %{1:19}, (PM_FTEST | PM_XTEST | %20)
+%endmacro
 %macro BROWF 20
     FROW_ %{1:19}, (PM_BOTH | %20)
 %endmacro

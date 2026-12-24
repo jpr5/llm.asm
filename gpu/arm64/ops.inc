@@ -23,6 +23,7 @@
         .equ    LAY_Q8ROWS, 3
         .equ    LAY_HOST, 4
         .equ    LAY_Q4ROWS, 5
+        .equ    LAY_Q5ROWS, 6
         .equ    LAY_ANY, 0xffffffff
         .equ    FMT_F32, 1
         .equ    FMT_Q8_1, 2

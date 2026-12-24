@@ -746,7 +746,14 @@ p_x_att:
 ; (the CPU engines' loaders, docs/GPU-OPS.md "Exact mode"): a layer's Q6_K
 ; matrix by the integer route, its Q5_K matrices by the float route, and the
 ; Q4_K attn_q and attn_k of a layer whose attn_v is Q6_K by the float route.
+; And for one token's products in both modes: a Q5_0 matrix's rows of five bits
+; (LAY_Q5ROWS, q5r_args.inc)
 pack_derive_alt:
+%ifdef Q5R_ROWS
+    call q5r_derive
+    test eax,eax
+    jnz .got
+%endif
     push rbx
     push r12
     mov rbx,rdi
@@ -828,6 +835,8 @@ pack_derive_alt:
     call x35_derive
     jmp .r
 %endif
+.got:
+    ret
 
 section .bss
 g_dname:        resb 128

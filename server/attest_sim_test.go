@@ -149,3 +149,49 @@ func TestAttestationHTTPSim(t *testing.T) {
 		}
 	}
 }
+
+// The secret of whoever started the machine is measured with the TLS key, after it.
+func TestAttestMachineSecret(t *testing.T) {
+	f := startTLS(t, newFake("x"), nil, nil)
+	leaf := f.reloader.pinKey()
+	cfg := f.cfg
+	cfg.EnginePath, cfg.ModelPath, cfg.AttestMachine = os.Args[0], os.Args[0], bytes.Repeat([]byte{3}, 32)
+	files := attestFiles(cfg, leaf)
+	last := files[len(files)-1]
+	if last.Name != attest.MachineEvent || files[len(files)-2].Name != "tls" || !bytes.Equal(last.Digest, attest.MachineBinding(cfg.AttestMachine, attest.TLSKeyDigest(leaf))) {
+		t.Fatalf("%+v", files)
+	}
+	sim, err := simulator.OpenSimulator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := attest.Open(sim, attest.Options{PCR: 15, Files: files, Arch: "amd64", AllowNoAzure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	f.srv.att = d
+	c := f.client(false, nil)
+	defer closeIdle(c)
+	r, err := c.Get(f.url + "/v1/attestation?nonce=" + strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev attest.Evidence
+	if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+		t.Fatal(err)
+	}
+	exp := verify.Expect{Nonce: bytes.Repeat([]byte{0xab}, 32), AllowNoPlatform: true, MachineSecret: cfg.AttestMachine,
+		TLSKey: hex.EncodeToString(attest.TLSKeyDigest(r.TLS.PeerCertificates[0]))}
+	if res := verify.Verify(&ev, exp); !res.OK() {
+		t.Errorf("%+v", res.Checks)
+	}
+	exp.MachineSecret = bytes.Repeat([]byte{4}, 32)
+	if verify.Verify(&ev, exp).OK() {
+		t.Error("another secret passed")
+	}
+	cfg.AttestMachineFile = filepath.Join(t.TempDir(), "none")
+	if _, err := startAttestation(cfg, f.srv.log, leaf); err == nil || !strings.Contains(err.Error(), "none") {
+		t.Errorf("a secret that isn't there: %v", err)
+	}
+}

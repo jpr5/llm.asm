@@ -179,8 +179,16 @@ func (azure) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 	if err := r.JSON(ctx, &ips, "az", "network", "public-ip", "list", "-g", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
 		return "", err
 	}
+	var vm struct{ VMID string }
+	if err := r.JSON(ctx, &vm, "az", "vm", "show", "-g", s.Name, "-n", s.Name, "--subscription", s.Account, "-o", "json"); err != nil {
+		return "", err
+	}
+	if vm.VMID == "" {
+		return "", errors.New("Azure names no vmId for the machine")
+	}
 	for _, i := range ips {
 		if i.IPAddress != "" {
+			s.Machine = vm.VMID
 			return i.IPAddress, nil
 		}
 	}

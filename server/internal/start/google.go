@@ -184,6 +184,7 @@ func (g google) Create(s *Server, init string) ([][]string, error) {
 }
 
 type gceInstance struct {
+	ID                 string
 	Name, Status, Zone string
 	Labels             map[string]string
 	NetworkInterfaces  []struct {
@@ -211,6 +212,16 @@ func (g google) Address(ctx context.Context, r *Runner, s *Server) (string, erro
 	}
 	if i.address() == "" {
 		return "", errors.New("the machine has no address")
+	}
+	if s.Kind == NoOS { // Intel's quote names it, and AMD's report doesn't
+		var p struct{ ProjectNumber string }
+		if err := r.JSON(ctx, &p, "gcloud", "projects", "describe", s.Account, "--account="+s.User, "--format=json"); err != nil {
+			return "", err
+		}
+		if i.ID == "" || p.ProjectNumber == "" {
+			return "", errors.New("Google Cloud names no id for the machine or no number for the project")
+		}
+		s.Machine = p.ProjectNumber + "/" + s.Zone + "/" + i.ID
 	}
 	return i.address(), nil
 }

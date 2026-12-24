@@ -1,7 +1,8 @@
 package main
 
-// scripts/tie replay against a stand-in for the server: what of an answer is
-// compared. The replay with a real engine is scripts/test_receipt.py.
+// tie replay against a stand-in for the server: what of an answer is compared.
+// Each case runs in this program and in scripts/tie, and both have to say the same.
+// The replay with a real engine is scripts/test_receipt.py.
 
 import (
 	"crypto/sha256"
@@ -9,17 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestReplayComparesTheAnswer(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
 	const request = `{"messages":[],"max_tokens":40,"temperature":0.7,"receipt":true}`
 	h := sha256.Sum256([]byte(request))
 	z := strings.Repeat("0", 64)
@@ -36,7 +32,7 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 	replay := func(a string, more ...string) (int, string) {
 		f := filepath.Join(dir, "answer.json")
 		os.WriteFile(f, []byte(a), 0o644)
-		return runWith(t, python, append([]string{"../../../scripts/tie", "replay", f, req, "--url", ts.URL}, more...)...)
+		return replayBoth(t, "", append([]string{f, req, "--url", ts.URL}, more...)...)
 	}
 	for _, c := range []struct {
 		what, old, new string

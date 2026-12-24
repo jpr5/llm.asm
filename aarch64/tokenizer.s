@@ -614,7 +614,7 @@ tok_tpl_chat:
         mov     x0, x19
         mov     x1, x20
         add     x2, x21, x23, lsl #2
-        bl      tok_encode_bpe
+        bl      tok_user_text
         tbnz    x0, #63, 9f
         add     x23, x23, x0
         mov     x0, #2                          // generation prompt
@@ -704,6 +704,107 @@ tok_tpl_chat:
         add     sp, sp, #64
         b       .Ltc_ret
         .size tok_tpl_chat, . - tok_tpl_chat
+
+// tok_user_text(x0 text, x1 length, x2 out, x3 room) -> x0 n: a user's text for the
+// template: tok_encode_bpe, but Muse Glimmer's (19) writes a space into each "<|",
+// "<image>" and "<video>" of a caller's text, after the "<" (server/archtmpl.go
+// museEsc). The word split ends at that "<", so the text goes in pieces: up to it,
+// then from it on with a space in its place, put back after.
+        .type tok_user_text, %function
+tok_user_text:
+        ADDR    x9, g_tok_tpl
+        ldr     x9, [x9]
+        cmp     x9, #TPL_MUSE
+        b.ne    tok_encode_bpe
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
+        mov     x19, x0                         // the piece
+        add     x20, x0, x1                     // the end
+        mov     x21, x2                         // out
+        mov     x22, x3                         // room
+        mov     x23, #0                         // n
+        mov     x24, #0                         // 1: the piece begins with a "<" to put back
+        mov     x25, x0                         // where the next one is looked for
+1:
+        sub     x9, x20, x25
+        cmp     x9, #2
+        b.lt    5f
+        ldrb    w10, [x25]
+        cmp     w10, #'<'
+        b.ne    3f
+        ldrb    w10, [x25, #1]
+        cmp     w10, #'|'
+        b.eq    4f
+        cmp     x9, #7
+        b.lt    3f
+        ADDR    x11, tok_media
+        mov     x12, #0                         // "<image>", "<video>"
+        mov     x13, #0
+2:
+        ldrb    w10, [x25, x13]
+        ldrb    w14, [x11, x13]
+        cmp     w10, w14
+        b.ne    21f
+        add     x13, x13, #1
+        cmp     x13, #7
+        b.lo    2b
+        b       4f
+21:
+        cbnz    x12, 3f
+        mov     x12, #1
+        add     x11, x11, #7
+        mov     x13, #0
+        b       2b
+3:
+        add     x25, x25, #1
+        b       1b
+4:
+        add     x1, x25, #1
+        bl      7f
+        tbnz    x0, #63, 6f
+        mov     x19, x25
+        mov     w9, #' '
+        strb    w9, [x19]
+        mov     x24, #1
+        add     x25, x25, #1
+        b       1b
+5:
+        mov     x1, x20
+        bl      7f
+        tbnz    x0, #63, 6f
+        mov     x0, x23
+6:
+        ldr     x25, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+7:                                              // x19 .. x1 -> x0 tok_encode_bpe's
+        str     x30, [sp, #72]
+        sub     x1, x1, x19
+        mov     x0, x19
+        add     x2, x21, x23, lsl #2
+        sub     x3, x22, x23
+        bl      tok_encode_bpe
+        cbz     x24, 8f
+        mov     w9, #'<'
+        strb    w9, [x19]
+8:
+        tbnz    x0, #63, 9f
+        add     x23, x23, x0
+9:
+        ldr     x30, [sp, #72]
+        ret
+        .size tok_user_text, . - tok_user_text
+        .section .rodata
+tok_media:
+        .ascii  "<image><video>"
+        .text
 
 // tpl_date() -> x0 = "YYYY-MM-DD", x1 = 10: the TIE_DATE environment value
 // when main found one of 10 bytes (g_tie_date), else today's date in UTC

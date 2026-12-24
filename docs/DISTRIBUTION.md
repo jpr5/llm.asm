@@ -1676,7 +1676,10 @@ checks the others.
    published: their commands use the newest release's number.
 6. **GPU containers.**  Run the ones of this commit on a GPU, the V710's with
    `scripts/gpu/v710-check.sh` ([GPU containers](#gpu-containers)).
-7. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
+7. **Real model files.**  `make test-real-models` with files of each family
+   ([TESTING.md](TESTING.md)), on an x86-64 and on an ARM64 machine.  No
+   workflow runs these.
+8. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.
 

@@ -249,13 +249,19 @@ rc_write:
     test    qword [g_gen + GR_FLAGS], GRF_THINK
     cmovz   rdi, rax
     call    ob_s
-    mov     edi, [g_gen + GR_DAY]       ; gpt-oss: what its system message says
+    mov     edi, [g_gen + GR_DAY]       ; gpt-oss, Muse Glimmer: what the system message says
     test    edi, edi
     jz      .no_day
     mov     rsi, rsp
     call    plat_date
     mov     byte [rsp + 10], 0
-    S       ',"reasoning_effort":"medium","prompt_date":"'
+    S       ',"reasoning_effort":"'
+    lea     rdi, [s_medium]
+    lea     rax, [s_xhigh]
+    cmp     qword [g_engine_info + EI_TMPL], 21
+    cmove   rdi, rax
+    call    ob_s
+    S       '","prompt_date":"'
     mov     rdi, rsp
     call    ob_s
     mov     edi, '"'
@@ -396,5 +402,7 @@ s_false:        db "false", 0
 s_stop:         db "stop", 0
 s_length:       db "length", 0
 s_unknown:      db "unknown", 0
+s_medium:       db "medium", 0
+s_xhigh:        db "xhigh", 0
 s_m_mode:       db "receipts need exact mode: start the image with engine=--exact in LLM.CFG", 0
 s_m_model:      db "this image has no checked fingerprint of its model file (model_sha256= and model_crc= in LLM.CFG, and MODEL.CRC)", 0

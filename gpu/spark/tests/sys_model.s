@@ -7,10 +7,23 @@
         .text
         .globl  sys_call
 sys_call:
-        cmp     x8, #SYS_openat
+        cmp     x8, #SYS_setitimer              // the tests have their own time limit
+        b.ne    4f
+        mov     x0, #0
+        ret
+4:      cmp     x8, #SYS_ioctl
         b.eq    1f
-        cmp     x8, #SYS_ioctl
+        cmp     x8, #SYS_openat                 // "/dev/nv..", "/proc/m..": the model's
+        b.ne    3f
+        ldr     x9, [x1]
+        ldr     x10, ='/' | 'd' << 8 | 'e' << 16 | 'v' << 24 | '/' << 32 | 'n' << 40 | 'v' << 48 | 'i' << 56
+        cmp     x9, x10
         b.eq    1f
+        ldr     x10, ='/' | 'p' << 8 | 'r' << 16 | 'o' << 24 | 'c' << 32 | '/' << 40 | 'm' << 48 | 'e' << 56
+        cmp     x9, x10
+        b.eq    1f
+        b       0f
+3:
         mov     x9, x0                          // which argument is the file
         cmp     x8, #SYS_mmap
         csel    x9, x4, x9, eq
@@ -39,10 +52,10 @@ sys_call:
         stp     x1, x9, [x19], #16
         b       8f
 3:      cmp     x8, #SYS_read
-        b.ne    4f
+        b.ne    5f
         stp     x1, x2, [x19], #16
         b       8f
-4:      cmp     x8, #SYS_ioctl
+5:      cmp     x8, #SYS_ioctl
         b.ne    8f
         stp     x2, x3, [x19], #16
         and     w9, w1, #~1                     // RM_CONTROL, RM_ALLOC: their parameters too
@@ -69,7 +82,7 @@ sys_call:
         add     x1, sp, #64
         mov     x2, #64
         bl      all
-5:      cmp     x20, x19
+12:     cmp     x20, x19
         b.eq    6f
         mov     x8, #SYS_write
         add     x1, x20, #8
@@ -78,7 +91,7 @@ sys_call:
         mov     x8, #SYS_write
         ldp     x1, x2, [x20], #16
         bl      all
-        b       5b
+        b       12b
 6:      mov     x8, #SYS_read
         add     x1, sp, #48
         mov     x2, #16
@@ -129,4 +142,5 @@ all:
 3:      mov     x0, #99                         // the model is gone
         mov     x8, #SYS_exit_group
         svc     #0
+        .ltorg
         .section .note.GNU-stack, "", %progbits

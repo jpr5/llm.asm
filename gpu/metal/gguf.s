@@ -632,5 +632,8 @@ s_pletr:  .asciz "the --ple file is not a GGUF file we can read"
         .globl g_m
         .zerofill __DATA,__bss,g_m,M_SIZE,4
         .zerofill __DATA,__bss,g_kv,(MAXKV * 32),4
+.ifdef NVOPS
+        .globl g_t                              // (gpu/arm64/prog_nv.inc)
+.endif
         .zerofill __DATA,__bss,g_t,(MAXT * 48),4
         .zerofill __DATA,__bss,g_keybuf,256,4

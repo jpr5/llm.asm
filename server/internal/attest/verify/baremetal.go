@@ -187,9 +187,11 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 	// PCR 4: what the firmware booted
 	checkBooted(r, "PCR 4", "sha256", booted(log, crypto.SHA256), exp)
 
-	if exp.PCRs[2] == "" {
-		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%s)", ev.PCRs["2"])
+	platform := ""
+	if ev.Platform != nil {
+		platform = ev.Platform.Type
 	}
+	checkDrivers(r, platform, ev.PCRs["2"], slices.Contains(quoted, 2), exp)
 	checkConfig(r, ev, exp)
 }
 

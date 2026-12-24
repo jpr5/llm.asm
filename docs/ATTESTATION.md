@@ -286,6 +286,48 @@ own Azure account and run the check against it: Azure started that one, so what
 it shows is Azure's. If it is the same value, pin it. Don't take a value from
 the evidence of the server you are checking.
 
+#### The boot drivers on Azure
+
+For the [bare-metal image](#the-bare-metal-image), PCR 2 follows the same rule.  It holds the drivers that the firmware
+loaded before the image, and somebody else's driver would run first without showing in PCR 4.  So a value that is neither
+pinned (`--pcr 2=HEX`) nor in this list fails, and so does a quote that doesn't cover PCR 2.  The list is in the same file:
+
+| platform | PCR 2 | seen on | when |
+|---|---|---|---|
+| `azure-sev-snp` | `31bab2da1c9a8a6059eac59a4b7e5dec065190a834fce18beb34bf5ccd3e3443` | westus, DC2as_v5 | December 8 to 23, 2026 |
+| `azure-tdx` | `e374878cf67398386faf3462d3dd209a3440ab48ffe861574deb6ada75f698b5` | westus, DC4es_v6 and DC2es_v6 | December 23, 2026 |
+
+On AWS's NitroTPM TIE has no list, and a PCR 2 that isn't pinned stays a warning.
+
+### AMD's firmware levels
+
+An SEV-SNP report gives the level of the chip's firmware and of its microcode.  AMD's security bulletins say from which
+level a known hole is closed.  `tie verify` has those levels built in, as of December 23, 2026, and holds the
+report to them (`server/internal/attest/verify/amd.go`):
+
+| the chip | the check |
+|---|---|
+| has every level AMD asks for | passes, and the line gives the day of the list |
+| is below the level of AMD-SB-3019 (CVE-2024-56161) | **fails**: the host could load microcode of its own, so the report itself proves nothing |
+| is below the level of another bulletin | a warning with the chip's levels, the ones it needs and the bulletins.  Only the cloud can update the chip, and AMD's newest fixes often take months to get there.  Whether you accept that is your decision |
+| isn't one the list knows | a warning that the level was not judged |
+
+- **The levels come from AMD's certificate too.**  AMD makes a chip's key for its levels and names them in the certificate.  A report
+  that claims others fails: an old firmware's key could sign anything.
+- **Which bulletins**: AMD-SB-3019, AMD-SB-3020, AMD-SB-3023, AMD-SB-3027, AMD-SB-3033, AMD-SB-3034, AMD-SB-3037, AMD-SB-3038, AMD-SB-3059 and
+  AMD-SB-3061.  The levels of AMD-SB-3027 and AMD-SB-3034 are from a search engine's copy of AMD's pages, and haven't been compared with the
+  pages themselves yet.  All ten name something that a report shows.  AMD has bulletins without a level for a report, and nothing here can check those.
+- **What we saw** in December 2026: AWS's and Google Cloud's chips (Milan) had every level.  Azure's in westus (Genoa) didn't have the
+  four newest, AMD-SB-3037, 3038, 3059 and 3061.
+- **After 180 days** a warning says that the list is old.  A newer `tie` has a newer one.
+
+**Revocation.**  With `--fetch-certs`, `tie verify` also gets AMD's revocation list from its key service (`kdsintf.amd.com`; AMD learns the
+chip's product line).  AMD's root has to have signed it, it has to be in date, and the certificate behind the chip's or the cloud's key must not be on
+it.  AMD doesn't revoke single chips.  It raises the level instead.  With `--save` the list is kept as `amd-crl.der` beside the evidence, for
+`tie offline` and `verify --receipt`.  Once it has run out, use `--at` with the day you saved it.  Without the list, or when AMD's service doesn't answer, a
+warning says that nothing was checked.  On December 23, 2026 it ran against AMD's service with two saved proofs from Azure (DC2as_v5), one of the
+container and one of the no-OS image: neither was revoked, by AMD's list of November 23, 2026.
+
 ### Google Cloud's launch measurements
 
 For the [bare-metal image](#on-google-clouds-intel-tdx) on Google Cloud's Intel
@@ -874,10 +916,9 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 
 ## Limits and unknowns
 
-- **SEV-SNP firmware level and revocation**: the verifier shows the TCB the chip
-  reports and holds it to no minimum, and it does not ask AMD whether a
-  certificate was revoked. A warning says so. On Intel TDX `--fetch-certs`
-  checks both.
+- **SEV-SNP firmware level**: the verifier holds the chip to [AMD's levels](#amds-firmware-levels) of the day
+  its list was made. It learns of a newer hole only with a newer `tie`. On Intel TDX
+  `--fetch-certs` asks Intel instead.
 - **The server binary** is measured and shown. It is what measured the rest, so
   give `tie verify` its digest from the image you built (`--server-sha256`);
   without it a warning says that it was compared with nothing.
@@ -920,7 +961,10 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 - **Whose VM it was** (on Google's TDX, see [MR_OWNER](#what-the-check-covers)): the evidence names the hardware, the firmware and
   what the guest says it measured, not who runs the guest. Someone with a
   confidential VM of their own can have any digests and a key of theirs
-  covered. Evidence from a third party is worth what you know of the VM.
+  covered. Evidence from a third party is worth what you know of the VM. The same
+  goes for your own server when others are on the network between you and it: such a VM
+  can answer in its place. A certificate that a CA signed for your host name keeps them out;
+  with `--insecure-tls`, and over plain HTTP, nothing does, and they get the token.
 - **AK certificate chain** (Azure's vTPM CA to Microsoft's root): reported,
   not checked.
 - **TPM object slots**: Azure's vTPM has three; the server keeps none
@@ -983,9 +1027,10 @@ too. On Azure:
   digest instead). Nobody signs the event types in the log, so any digest in
   PCR 4 but the firmware's own marks (boot action, separator) counts as a
   program that booted. PCR 2 holds the drivers the firmware loaded before the
-  image; pin it too (`--pcr 2=HEX`, from an instance you trust), since a driver
-  in the boot options would run first and not show in PCR 4. Warnings say when
-  PCR 2 or `LLM.CFG` was compared with nothing. `--config` refuses an
+  image, since a driver in the boot options would run first and not show in
+  PCR 4. It must be [the value TIE has seen](#the-boot-drivers-on-azure), or the one you
+  pin (`--pcr 2=HEX`, from an instance you trust). A warning says when
+  `LLM.CFG` was compared with nothing. `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
   image would not have started with it. Without `--efi` or `--image-digest` a
   warning says that the image was compared with nothing, and more than one
@@ -1436,5 +1481,5 @@ them with the quote:
   signed by a CA (`tie verify` without `--insecure-tls`); a load balancer
   passing TLS through; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
-  events on a real vTPM; `--fetch-certs` against AMD's KDS; `nitrotpm`
+  events on a real vTPM; AMD's revocation list for a cloud's key (VLEK), as on AWS; `nitrotpm`
   on other instance types than c7g.large, on x86-64, and on a kernel before 6.3.

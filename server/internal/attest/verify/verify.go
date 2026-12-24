@@ -81,6 +81,9 @@ type Expect struct {
 	AllowNoPlatform bool
 	// FetchCerts: let go-sev-guest fetch a missing VCEK from AMD's KDS.
 	FetchCerts bool
+	// AMDRevocation: AMD's revocation list for the chip's product line, DER
+	// (FetchAMDRevocation); nil: not checked, and a warning says so.
+	AMDRevocation []byte
 	// GPUReference: NVIDIA's reference values and revocation answers for the
 	// GPU's report; nil: not compared, and warnings say so.
 	GPUReference GPUReference
@@ -462,7 +465,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by the chip's VCEK, chained to AMD's root%s", errSuffix(err))
 	checkSNPPolicy(r, rep.GetPolicy())
-	noteSNPFirmware(r, rep.GetReportedTcb())
+	checkAMD(r, rep, chain.VcekCert, abi.VcekReportSigner, exp)
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
 	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements, false)
 	return rep.GetReportData()

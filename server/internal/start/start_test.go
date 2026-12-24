@@ -20,6 +20,11 @@ func TestLine(t *testing.T) {
 			t.Errorf("%s: %s\nwant %s", goos, got, want)
 		}
 	}
+	for goos, want := range map[string]string{"linux": "'o'\\''b; x \u2019'", "windows": "'o''b; x \u2019\u2019'"} {
+		if got := line([]string{"o'b; x \u2019"}, goos); got != want {
+			t.Errorf("%s: %s\nwant %s", goos, got, want)
+		}
+	}
 }
 
 // Nothing that cmd.exe, sh or PowerShell reads as more than text gets into a command.

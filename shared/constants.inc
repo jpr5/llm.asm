@@ -314,6 +314,8 @@
 %define GMF_SH              4           ; reads another layer's KV (no k, v of its own)
 %define GMF_MOE             8           ; experts beside the dense feed-forward
 %define GMF_V               2           ; attn_v present (else v is the raw k projection)
+%define GMF_GATE            16          ; attn_gate rows after v's (Muse Glimmer: g_mu_on)
+%define TPL_MUSE            21          ; Muse Glimmer's chat template (arch.asm arch_tpls)
 ; gpt-oss layers (gptoss.inc g_go_lt, filled by gguf.asm gg_walk_go / gg_publish):
 ; addresses of the layer's tensors, then flags and weight types
 %define GO_AN               0           ; attn_norm [dim]

@@ -253,7 +253,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define GR_BUILD        152             ; build(ctx, dst, end) -> rax = end of the payload, 0: too long
 %define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED and HIDDEN frames
 %define GR_WSTOP        168             ; out: u32 the stop of the engine's DONE frame
-%define GR_DAY          172             ; out: u32 the date the prompt carries (gpt-oss), days since 1970; 0: none
+%define GR_DAY          172             ; out: u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; 0: none
 %define GR_SIZE         176
 %define GK_SCORE        3
 %define GK_POINT        4

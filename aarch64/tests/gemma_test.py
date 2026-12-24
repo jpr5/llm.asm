@@ -370,17 +370,18 @@ class G:
         self.t = self.g.tensors
         self.cache = {}
 
+    MATRICES = (("attn_q", "attn_k", "attn_v"), ("ffn_gate", "ffn_up"), ("attn_output",), ("ffn_down",))
+
     def native(self, name):
         """The loaders' rule: Q4_K rows where every tensor of the matrix is Q4_K."""
-        group = {"attn_q": ("attn_q", "attn_k", "attn_v"), "attn_k": ("attn_q", "attn_k", "attn_v"),
-                 "attn_v": ("attn_q", "attn_k", "attn_v"), "ffn_gate": ("ffn_gate", "ffn_up"),
-                 "ffn_up": ("ffn_gate", "ffn_up"), "attn_output": ("attn_output",), "ffn_down": ("ffn_down",)}
-        if name == "token_embd.weight" or name.endswith("_exps.weight"):
+        if name in ("token_embd.weight", "output.weight") or name.endswith("_exps.weight"):
             return self.t[name][1] == T_Q4_K
         parts = name.split(".")
-        if len(parts) != 4 or parts[0] != "blk" or parts[2] not in group:
+        if len(parts) != 4 or parts[0] != "blk":
             return False
-        names = ["blk.%s.%s.weight" % (parts[1], k) for k in group[parts[2]]]
+        names = ["blk.%s.%s.weight" % (parts[1], k) for m in self.MATRICES if parts[2] in m for k in m]
+        if not names:
+            return False
         return all(self.t[n][1] == T_Q4_K for n in names if n in self.t)
 
     def get(self, name):

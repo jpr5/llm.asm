@@ -140,6 +140,8 @@ def pack():
          "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
+        if struct.unpack_from("<I", table, r + 20)[0]:      # PL_AS, rows of another type (Q5_0, Q5_1): pack.s has no converter
+            continue
         o.append("        .word   %d, %d, %d, %d, %d, 0\n        .quad   %s" % (*struct.unpack_from("<5I", table, r), rel[r + 24]))
     o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
           '        .section .note.GNU-stack, "", %progbits']

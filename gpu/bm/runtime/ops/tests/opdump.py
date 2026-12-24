@@ -23,7 +23,7 @@ OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swi
        7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu',
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
        23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index',
-       18: 'norm_add', 19: 'softcap', 27: 'geglu', 28: 'add_bias', 29: 'norm_mul',
+       18: 'norm_add', 19: 'softcap', 27: 'geglu', 28: 'add_bias', 29: 'norm_mul', 30: 'sgate',
        32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),

@@ -26,6 +26,7 @@ prog_table:
     dq prog_graniteh
     dq prog_gemma4
     dq prog_gptoss
+    dq prog_muse
 prog_table_end:
 
 section .rodata
@@ -73,3 +74,6 @@ prog_gemma4:
 %include "gemma4.asm"
 prog_gptoss:
 %include "gptoss.asm"
+align 8
+prog_muse:
+%include "muse.asm"

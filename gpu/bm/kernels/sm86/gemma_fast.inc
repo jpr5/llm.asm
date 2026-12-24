@@ -537,6 +537,11 @@ GF_ATTN k_g_attn_512, 512
 %assign _nw (%2 / 64)                   ; words of a cache row a lane
 %assign _ng (%2 / 128)                  ; fours of values
 %assign _nr (16 / _nw)                  ; rows at a time: 4, or 2
+%assign _lb 16                          ; a lane's bytes of a cache row (or its half)
+%if _hd == 128
+%assign _nr 4
+%assign _lb 8
+%endif
 align 256
 %1:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -566,13 +571,13 @@ align 256
     S_MOV_C0            R11, 0x17c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R25, 1, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R25, 1, R10, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R8, R0, 16, R8, CTRL_ALU(1)            ; + the lane's 16 bytes
-    S_IMAD_WIDE_U32_I   R10, R0, 16, R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R0, _lb, R8, CTRL_ALU(1)           ; + the lane's bytes
+    S_IMAD_WIDE_U32_I   R10, R0, _lb, R10, CTRL_ALU(1)
     S_IMAD_I            R26, R2, _hd, RZ, CTRL_ALU(1)
     S_MOV_C0            R20, 0x168, CTRL_ALU(1)
     S_MOV_C0            R21, 0x16c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R20, R26, 4, R20, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R80, R0, 32, R20, CTRL_ALU(6)          ; q + the lane's values
+    S_IMAD_WIDE_U32_I   R80, R0, (2 * _lb), R20, CTRL_ALU(6)   ; q + the lane's values
     %assign _g 0
     %rep _ng
     S_LDG_E_128         (12 + 4 * _g), R80, (16 * (_g & 1) + 1024 * (_g >> 1)), CTRL_WR(0, 1)
@@ -622,6 +627,10 @@ align 256
     S_NOP               CTRL_ALU(5)
     %assign _r 0
     %rep _nr
+    %if _nw == 2
+    S_LDG_E_64          (48 + _nw * _r), (84 + 2 * _r), 0, CTRL_WR(0, 1), _r
+    S_LDG_E_64          (64 + _nw * _r), (92 + 2 * _r), 0, CTRL_WR(1, 1), _r
+    %endif
     %assign _g 0
     %rep (_nw / 4)
     S_LDG_E_128         (48 + _nw * _r + 4 * _g), (84 + 2 * _r), (512 * _g), CTRL_WR(0, 1), _r
@@ -804,7 +813,7 @@ align 256
     %assign _j (_j + 1)
     %endrep
     S_IMAD_WIDE_U32_I   R8, R20, 4, R8, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R8, R0, 32, R8, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R0, (2 * _lb), R8, CTRL_ALU(6)
     %assign _g 0
     %rep _ng
     S_STG_E_128         R8, (16 * (_g & 1) + 1024 * (_g >> 1)), (28 + 4 * _g), CTRL_ALU(1)
@@ -872,9 +881,12 @@ k_g_geglu:
 ;   grid = (B rounded up: s_gx_bpad), block 256, regs 40;
 ;   k_swiglu_quant_q8_batch's bank: c0[0x160] codes  [0x168] scales  [0x170]
 ;   gate | up rows of 2 M  [0x178] state (+16 B)  [0x180] u32 M
+; GF_GLUQ8 name, gate (GF_GELU or one with its arguments: y, x, the other row's,
+; temps), apart (1: two activations of M a row, the other one's rows at [0x188])
 ; ----------------------------------------------------------------------------
+%macro GF_GLUQ8 3
 align 256
-k_g_geglu_q8:
+%1:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(0, 1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
@@ -893,9 +905,17 @@ k_g_geglu_q8:
     S_IMAD_R            R14, R1, R12, RZ, CTRL_ALU(6)          ; b M
     S_SHF_R_U32_I       R15, R14, 5, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R4, R14, 1, R4, CTRL_ALU(1)
+    %if %3
+    S_MOV_C0            R10, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x18c, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R14, 4, R8, CTRL_ALU(6)            ; the row
+    S_IMAD_WIDE_U32_I   R6, R15, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R10, R14, 4, R10, CTRL_ALU(1)          ; the other
+    %else
     S_IMAD_WIDE_U32_I   R8, R14, 8, R8, CTRL_ALU(6)            ; the row
     S_IMAD_WIDE_U32_I   R6, R15, 4, R6, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R12, 4, R8, CTRL_ALU(1)           ; its up half
+    %endif
     S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_LT, P0, R1, R13, CTRL_YLD(13)      ; a token
     S_MOV_R             R20, R0, CTRL_ALU(6)
@@ -913,7 +933,7 @@ k_g_geglu_q8:
     S_LDG_E             R25, R28, 0, CTRL_WR(1, 2), PRED_P0
     S_NOP               CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 2)
-    GF_GELU             R24, R24, R25, R16
+    %2                  R24, R24, R25, R16
     S_LOP3_I            R26, R24, 0x7fffffff, LOP3_AND, CTRL_ALU(6)
     %assign _d 16
     %rep 5
@@ -935,3 +955,6 @@ k_g_geglu_q8:
     S_IADD3_I           R20, R20, 256, RZ, CTRL_WAIT(4, 6)
     S_BRA               .lp, PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+GF_GLUQ8 k_g_geglu_q8, GF_GELU, 0

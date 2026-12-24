@@ -55,7 +55,7 @@
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add norm_mul softcap geglu
-;                               add_bias conv_ssm ssm_scan ssm_norm relu2
+;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
 ;                               addto;
 ;                               the keys below)
 ;
@@ -66,7 +66,8 @@
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
-; metaf / metaf_or for f32 values ('@' is "<general.architecture>."),
+; metaf / metaf_or for f32 values ('@' is "<general.architecture>."; a BOOL
+; array of at most 64 entries is its bits, entry i as bit i),
 ; count(key) (the entries of an array of the metadata; a key that is not the
 ; architecture's in quotes: count("tokenizer.ggml.tokens")), ends(key, key) (the
 ; largest sum of two such arrays' entries of one index; 2^63 when an entry of
@@ -1618,7 +1619,7 @@ OPG_HCKEYS hc_add
  %assign OPG_ROT_%[OPG_ROC] OPG_EID
  OPG_KVEXPR dims, 0
  %assign OPG_ROD_%[OPG_ROC] OPG_EID
- ; optional: rot=E (rotary dims: cos 1, sin 0 past rot / 2), freqs=T (the
+ ; optional: rot=E (rotary dims: cos 1, sin 0 past rot / 2; 0: a layer without RoPE), freqs=T (the
  ; inverse frequencies divided by T's f32 values), factor=E (cos and sin
  ; times E): OPG_ROX / OPG_ROF / OPG_ROA, -1 when not given
  %assign OPG_ROX_%[OPG_ROC] 0xffffffff
@@ -2150,6 +2151,7 @@ OPG_HCKEYS hc_add
  %unmacro softcap 1+
  %unmacro geglu 1+
  %unmacro add_bias 1+
+ %unmacro sgate 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2384,6 +2386,10 @@ OPG_HCKEYS hc_add
 %macro add_bias 1+
  OPG_STMT %1
  OPG_OP add_bias, 28
+%endmacro
+%macro sgate 1+
+ OPG_STMT %1
+ OPG_OP sgate, 30
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

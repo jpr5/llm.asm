@@ -37,6 +37,7 @@ pack_code_start:
 %include "gemma_fast.inc"
 %include "gemma_moe.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
+%include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %endif
 %include "moe_kernels.inc"

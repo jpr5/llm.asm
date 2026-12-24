@@ -1,7 +1,7 @@
 #!/bin/sh
 # hostile.sh files|nv [SECONDS [SEED [KEEP]]] -- scripts/gpu/test_hostile_files.py on generated files of every GPU family
 # (make test-gpu-hostile-files, test-gpu-hostile-nv).  Without a GPU:
-#   files   the GPU containers' engine with the null family, and for experts, gpt-oss, Gemma 4, Mamba-2 layers and Qwen4 the
+#   files   the GPU containers' engine with the null family, and for experts, gpt-oss, Gemma 4, Muse Glimmer, Mamba-2 layers and Qwen4 the
 #           same runtime on the tracing driver (tieops), under scripts/guard_run.c; x86-64 Linux with nasm, gcc, make, numpy
 #   nv      the ARM64 engine for NVIDIA's driver against the model of it; qemu-aarch64 on x86-64
 # SECONDS: changes at random for that long too, for each file; what fails goes to the folder KEEP.
@@ -24,7 +24,7 @@ files)
 	sh scripts/gpu/trace/link.sh ops $d/tieops-trace
 	mkdir -p $d/golden
 	$py tests/exact/models_test.py --lib-dir $d/golden/lib --save $d/golden --only qwen4-ud > /dev/null
-	printf '%s\n' $d/synth-gptoss*.gguf $d/synth-gm-*.gguf $d/synth-nm-*.gguf $d/synth-gh-*.gguf $d/synth-nl-*.gguf $d/synth-q3moe-g4.gguf $d/synth-q35moe-g4.gguf $d/golden/qwen4-ud.gguf |
+	printf '%s\n' $d/synth-gptoss*.gguf $d/synth-gm-*.gguf $d/synth-mu-*.gguf $d/synth-nm-*.gguf $d/synth-gh-*.gguf $d/synth-nl-*.gguf $d/synth-q3moe-g4.gguf $d/synth-q35moe-g4.gguf $d/golden/qwen4-ud.gguf |
 		xargs -P "${JOBS:-$(nproc)}" -I{} "$py" scripts/gpu/test_hostile_files.py --trace $d/tieops-trace \
 			--guard build/guard_run --seconds "$s" --seed "$seed" --keep "$keep" {} $d/golden/qwen4-ud.gguf.ple ;;
 nv)

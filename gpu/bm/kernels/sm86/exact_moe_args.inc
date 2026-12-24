@@ -334,17 +334,27 @@ a_x_argmax35:                           ; (k_argmax_p2, the second slot, writes 
 ; asks for rows under test (TIE_EXACT=t). Else 0, and why in ops_why
 extern g_arch_buf, ops_why
 x_moe_ran:
-    push rdi
-    push rbx
     mov eax,1
     test dword [rel ops_mode],PM_XTEST
     jnz .r
+    call x_ran_here
+    test eax,eax
+    jnz .r
+    lea rcx,[rel x_not_ran]
+    mov [rel ops_why],rcx
+.r: ret
+
+; x_ran_here() -> eax 1: x_ran has this file's architecture with this GPU, else 0
+x_ran_here:
+    push rdi
+    push rbx
     call kh_sm89
     mov edx,eax                         ; 1: Ada
     lea rbx,[rel x_ran]
 .l: cmp dword [rbx],0
     je .no
-    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "nemotron_h": the 5th .. 8th bytes
+    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "nemotron_h",
+                                        ; "muse-glimmer": the 5th .. 8th bytes
     cmp ecx,[rbx]
     jne .n
     cmp edx,[rbx+4]
@@ -357,8 +367,6 @@ x_moe_ran:
 .n: add rbx,12
     jmp .l
 .no:
-    lea rax,[rel x_not_ran]
-    mov [rel ops_why],rax
     xor eax,eax
 .r: pop rbx
     pop rdi
@@ -375,6 +383,7 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0

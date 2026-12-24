@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | q4 | gptoss | mamba | nmoe] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | q4 | gptoss | muse | mamba | nmoe] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -47,6 +47,9 @@
 # prompts and a chunk past the window with two generated tokens; and
 # synth-gptoss-e.gguf (32 experts, subnormal scales, blocks of zeros, a window
 # of 3, groups of 4 query heads); and synth-gptoss-q8.gguf (Q8_0 experts).
+# muse: Muse Glimmer's layers (heads of 128, a window of 6 with RoPE, or neither),
+# synth-mu-g16.gguf (the 30B's 16 query heads to a KV head, every matrix Q4_K) and
+# synth-mu-mix.gguf (2, Q6_K among the types), as gemma's. MUSE: g16 or mix alone.
 # mamba: synth-nm-g4, synth-gh-g4 and synth-gh-g6.gguf (Nemotron 3 Nano 4B's and Granite 4.0-H's shapes: Mamba-2
 # mixers, Q5_0 and Q6_K matrices). nmoe: synth-nl-g4.gguf (Nemotron 3.5 Lightning's Q4_0 file: Q4_0 experts, 16 query
 # heads a KV head) and synth-nl-g5.gguf (Nemotron 3 Nano 30B-A3B's Q4_K_M types).
@@ -97,6 +100,10 @@ gemma)
 	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf"
 	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
+muse)
+	out=$out-muse; cpu=${CPU_ENGINE:-$top/build/asm-llm}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256
+	model="$out/synth-mu-g16.gguf $out/synth-mu-mix.gguf"
+	[ -z "${MUSE:-}" ] || model=$out/synth-mu-$MUSE.gguf ;;
 groups)
 	out=$out-groups; cpu=${CPU_ENGINE:-$top/build/asm-llm}; model=$out/yarn.gguf ;;
 *)
@@ -117,7 +124,7 @@ elif [ ! -f "$model" ]; then
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
 fi
 # (the phi3 file's 1,024 tokens, the granite one's 4,099: ids of their own)
-[ "${1:-}" != gemma ] || seq -s , 300 29 793 > "$out/ids18"
+case ${1:-} in gemma | muse) seq -s , 300 29 793 > "$out/ids18" ;; esac
 [ -z "${1:-}" ] || for n in 1 3 5 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
@@ -132,6 +139,11 @@ if [ "${1:-}" = h64 ]; then
 elif [ "${1:-}" = gemma ]; then
 	rc=0
 	export STEPS_REF=1 TIE_EXACT=${TIE_EXACT:-t}    # (rows under test)
+	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" "$out/ids18:8+1" || rc=1; done
+	[ $rc = 0 ]
+elif [ "${1:-}" = muse ]; then
+	rc=0
+	export STEPS_REF=1
 	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" "$out/ids18:8+1" || rc=1; done
 	[ $rc = 0 ]
 elif [ "${1:-}" = gptoss ]; then

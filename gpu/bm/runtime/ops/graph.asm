@@ -22,7 +22,7 @@ default rel
 
 %include "ops.inc"
 
-%define MAX_ACTS        96
+%define MAX_ACTS        192
 %define CBUF_BYTES      768
 
 ; act record
@@ -38,14 +38,17 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
-global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
+global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
 section .text
 
 ; ops_init(rsi = staging VA) -> rax 0 | -1
 ops_init:
     mov dword [rel g_nacts],0
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],0      ; (prog.asm rows_max)
+    jne .rows
     mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+.rows:
     jmp enc_init
 
 ops_upload_code:
@@ -1355,6 +1358,8 @@ out_slots:
     db 1 << 2           ; SSM_NORM
     db 1 << 2           ; RELU2
     db 1 << 2           ; ADDTO
+    db 1 << 2           ; COPY
+    db 1 << 2           ; HC_CAT
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

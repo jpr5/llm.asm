@@ -84,6 +84,8 @@ func (g google) SignedIn(ctx context.Context, r *Runner, s *Server) error {
 	switch err := r.JSON(ctx, &p, "gcloud", "projects", "describe", s.Account, "--account="+s.User, "--format=json"); {
 	case said(err, "gcloud auth login", "Reauthentication"):
 		return fmt.Errorf("gcloud's sign-in as %s has run out.  Run \"gcloud auth login\", then try again", s.User)
+	case said(err, "does not have permission to access projects instance"): // Google says the same of a project that isn't there
+		return fmt.Errorf("there is no project %s, or %s may not see it.  --account takes the project's id (\"gcloud projects list\" shows yours)", s.Account, s.User)
 	case err != nil:
 		return err
 	}
@@ -101,7 +103,7 @@ func off(err error, s *Server) error {
 
 func (g google) Ready(ctx context.Context, r *Runner, s *Server) error {
 	_, err := r.Run(ctx, g.with(s, "compute", "machine-types", "describe", s.Size, "--zone="+s.Zone, "--format=json")...)
-	if said(err, "was not found") {
+	if said(err, "was not found", "Unknown zone") {
 		return fmt.Errorf("there is no %s in %s: give another --zone", s.Size, s.Zone)
 	} else if err != nil {
 		return off(err, s)

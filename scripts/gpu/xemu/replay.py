@@ -14,7 +14,7 @@ against the CPU engine on a small file.
                       head over a large vocabulary: its first rows); each
                       launch cut so is named on a line of its own
   --head-ctas N       the same for the launch before each argmax (the LM
-                      head) alone
+                      head) alone; of a head over several rows, for each row
   --ids FILE          the prompt's ids: a vocabulary's rows made at load
                       (k_x_cv_*kg, k_x_ip_q80 on more than 65535 rows: the embedding, a
                       CTA a row and super-block) for these ids and the rows
@@ -23,6 +23,14 @@ against the CPU engine on a small file.
   --made FILE         rows made at load (k_x_cv_*kg, k_x_ip_q80) kept from one replay to
                       the next, by kernel and source bytes: each different row
                       is run once
+  --jobs N            the CTAs of a launch shared among N processes (default 1);
+                      a launch with an atomic runs in one
+  --last-first        chains of launches that one submit starts side by side (two
+                      lanes, encoders/qmd3_lanes.inc) in the other order: the
+                      last started runs first, whole.  In either order a launch
+                      that touches what a launch of the chain beside it wrote is
+                      an error: on a GPU the two run at the same time.  The one
+                      exception is said where it is made
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
@@ -71,6 +79,195 @@ class DevMemory(xemu.Memory):
         return super().read(va, n)
 
 
+class Side:
+    """The words a chain wrote, each with the kernel that did"""
+
+    def __init__(self):
+        self.parts, self.names, self.words = [], [], None
+
+    def add(self, name, wrote):
+        w = [words(va, n) for va, n, _ in wrote]
+        if w:
+            w = np.unique(np.concatenate(w))
+            self.parts.append((w, np.full(len(w), len(self.names))))
+            self.names.append(name)
+
+    def find(self, w):
+        """{kernel: an address} of those among the words w that the chain wrote"""
+        if self.words is None:
+            a = np.concatenate([p for p, _ in self.parts] or [np.zeros(0, np.int64)])
+            by = np.concatenate([p for _, p in self.parts] or [np.zeros(0, np.int64)])
+            o = np.argsort(a, kind="stable")
+            self.words, self.by = a[o], by[o]
+        if not len(self.words):
+            return {}
+        at = np.minimum(np.searchsorted(self.words, w), len(self.words) - 1)
+        hit = np.nonzero(self.words[at] == w)[0]
+        return {self.names[self.by[at[h]]]: int(w[h]) << 2 for h in hit[::-1]}
+
+
+def words(va, n):
+    """the 32-bit words of n bytes at each address"""
+    va = np.atleast_1d(np.asarray(va, np.int64))
+    k = (n + 3) // 4
+    w = np.concatenate([(va >> 2) + i for i in range(k)])
+    return w if not (va & 3).any() else np.concatenate([w, (va + n - 1) >> 2])
+
+
+class Tap:
+    """What a launch does to the memory while it runs: its writes, in order, each (address or addresses, bytes, what);
+    whether it has an atomic; and where it touches what `beside` holds (Side: the chain beside this one)"""
+
+    def __init__(self, mem, beside):
+        self.mem, self.beside, self.wrote, self.atomic, self.hits = mem, beside, [], False, {}
+
+    def look(self, va, n, how):
+        if self.beside:
+            for name, at in self.beside.find(words(va, n)).items():
+                self.hits.setdefault((name, how), at)
+
+    def __enter__(self):
+        mem, self.inc = self.mem, xemu.Cta.xS_ATOMG_E_INC_STRONG_GPU
+        read, write, inc = mem.read, mem.write, self.inc
+        gather, scatter = getattr(mem, "gather", None), getattr(mem, "scatter", None)
+
+        def write_(va, data):
+            data = bytes(data)
+            self.wrote.append((va, len(data), data))
+            self.look(va, len(data), "writes")
+            write(va, data)
+
+        def scatter_(va, n, val):
+            self.wrote.append((va.copy(), n, val.copy()))
+            self.look(va, n, "writes")
+            scatter(va, n, val)
+
+        def read_(va, n):
+            self.look(va, n, "reads")
+            return read(va, n)
+
+        def gather_(va, n):
+            self.look(va, n, "reads")
+            return gather(va, n)
+
+        def seen(*a):
+            self.atomic = True
+            return inc(*a)
+        mem.write, xemu.Cta.xS_ATOMG_E_INC_STRONG_GPU = write_, seen
+        if scatter:
+            mem.scatter = scatter_
+        if self.beside:
+            mem.read = read_
+            if gather:
+                mem.gather = gather_
+        return self
+
+    def __exit__(self, *a):
+        for n in ("read", "write", "gather", "scatter"):
+            self.mem.__dict__.pop(n, None)
+        xemu.Cta.xS_ATOMG_E_INC_STRONG_GPU = self.inc
+
+
+def run_launch(k, jobs, order, mem, beside=None, **how):
+    """The launch's CTAs in `jobs` processes, each on its own copy of the memory; what they wrote is written here in
+    the CTAs' order, as one process would have.  -> its writes, and where it touches `beside`"""
+    jobs = min(jobs, len(order) // 2)
+    kids = []
+    sys.stdout.flush()
+    for i in range(jobs if jobs > 1 else 0):
+        part = order[len(order) * i // jobs:len(order) * (i + 1) // jobs]
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(r)
+            err = None
+            with Tap(mem, beside) as tap:
+                try:
+                    k.launch(ctas=part, mem=mem, **how)
+                except BaseException as e:
+                    err = "%s: %s" % (type(e).__name__, e)
+            with os.fdopen(w, "wb") as p:
+                pickle.dump((tap.wrote, tap.atomic, tap.hits, err), p)
+            os._exit(0)
+        os.close(w)
+        kids.append((pid, r))
+    got = []
+    for pid, r in kids:
+        with os.fdopen(r, "rb") as p:
+            b = p.read()
+        os.waitpid(pid, 0)
+        got.append(pickle.loads(b) if b else ([], False, {}, "a process of the replay ended early"))
+    if not got or any(g[1] for g in got):
+        with Tap(mem, beside) as tap:
+            k.launch(ctas=order, mem=mem, **how)
+        return tap.wrote, tap.hits
+    hits = {}
+    for wrote, _, h, err in got:
+        if err:
+            raise RuntimeError(err)
+        for va, n, what in wrote:
+            if isinstance(what, bytes):
+                mem.write(va, what)
+            else:
+                mem.scatter(va, n, what)
+        hits.update(h)
+    return [x for g in got for x in g[0]], hits
+
+
+def records(b, last_first):
+    """Where the trace's records start, in the order to run them; with each launch that has a chain beside its own,
+    the pair's number and which of the two this one is in, as they run."""
+    p, out, roots, held, pairs = 0, [], [], [], [0]
+
+    def flush():
+        two = len(held) > 1
+        pairs[0] += two
+        for i, chain in enumerate(reversed(held) if last_first else held):
+            out.extend((p, (pairs[0], i) if two else None) for p in chain)
+        del held[:]
+    while p < len(b):
+        t = chr(b[p])
+        if t in "ADSWH":
+            flush()
+            out.append((p, None))
+            y = struct.unpack_from("<Q", b, p + 8)[0], struct.unpack_from("<Q", b, p + 16)[0]
+            p += 32
+            if t in "DH":
+                p += (y[1] + 7) & ~7
+            elif t == "S":                              # the chains it starts, by the group between two waits
+                d = struct.unpack_from("<%dI" % y[0], b, p)
+                p += 4 * y[0]
+                roots, group, i = [], 0, 0
+                while i < len(d):
+                    n, m = d[i] >> 16 & 0x1fff, (d[i] & 0x1fff) << 2
+                    if m == 0x2b4:                      # SEND_PCAS_A
+                        roots.append((d[i + 1] << 8, group))
+                    elif m == 0x5c and d[i + 5] & 7 == 3:   # a semaphore, acquired
+                        group += 1
+                    i += 1 + n
+                roots.reverse()
+                now = None
+        elif t == "L":
+            va = struct.unpack_from("<Q", b, p + 8)[0]
+            if roots and va == roots[-1][0]:
+                g = roots.pop()[1]
+                if g != now:
+                    flush()
+                now = g
+                held.append([])
+            if held:
+                held[-1].append(p)
+            else:
+                out.append((p, None))
+            p += 16 + 1024
+        else:
+            raise SystemExit("bad record %r at %d" % (t, p))
+    flush()
+    if pairs[0]:
+        print("replay: %d times two chains side by side" % pairs[0], flush=True)
+    return out
+
+
 def opt(name, default, conv=int):
     return conv(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default
 
@@ -86,6 +283,7 @@ def main():
     madef = opt("--made", None, str)
     made = pickle.load(open(madef, "rb")) if madef and os.path.exists(madef) else {}
     audit = "--audit" in sys.argv
+    jobs = opt("--jobs", 1)
     verbose = "-v" in sys.argv
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
@@ -148,7 +346,7 @@ def main():
     # first walk over the trace (allocations and launches only)
     heads = set()
     if head_ctas:
-        q = n = li = 0
+        q = n = 0
         last = -1
         while q < len(b):
             t = chr(b[q])
@@ -164,23 +362,23 @@ def main():
                     q += 4 * x
             elif t == "L":
                 d = struct.unpack_from("<64I", b, q + 16)
+                at = q
                 q += 16 + 1024
                 nm = name_at(d[48] | ((d[49] & 0x1ffff) << 32))[1]
                 if is_argmax(nm):
                     n += 1
-                    heads.add(last)
+                    heads.add(last)                     # (by where its record is)
                     if n == stop_n:
                         break
                 elif not nm.startswith(("k_x_scale", "k_x_softcap")):
-                    last = li
-                li += 1
+                    last = at
             else:
                 raise SystemExit("bad record %r at %d" % (t, q))
         del allocs[:]
-    li = -1
 
-    while p < len(b):
-        t = chr(b[p])
+    beside, pair, clash = Side(), None, 0
+    for p, lane in records(b, "--last-first" in sys.argv):
+        t, at = chr(b[p]), p
         if t in "ADSWH":
             x, y, z = struct.unpack_from("<QQQ", b, p + 8)
             p += 32
@@ -197,7 +395,6 @@ def main():
             q = struct.unpack_from("<64I", b, p + 16)
             cb = b[p + 16 + 256:p + 16 + 1024]
             p += 16 + 1024
-            li += 1
             pa = q[48] | ((q[49] & 0x1ffff) << 32)
             k, off, name = kernels_at(pa)
             if is_argmax(name):
@@ -213,7 +410,9 @@ def main():
                         lg.tofile(out)
                     if madef:
                         pickle.dump(made, open(madef, "wb"))
-                    return 0
+                    if clash:
+                        print("replay: %d times a launch touches what one beside it wrote" % clash)
+                    return clash != 0
             if any(name.startswith(x) for x in skip):
                 if verbose:
                     print("      skip %s" % name, flush=True)
@@ -247,15 +446,30 @@ def main():
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff
             order = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in rows]
-            cut = head_ctas if li in heads else max_ctas
-            if cut and len(order) > cut:
+            cut = head_ctas if at in heads else max_ctas
+            if at in heads and grid[2] > 1 and grid[0] > cut:
+                print("replay: launch %d %s: the first %d of %d CTAs a row" % (nl + 1, name, cut, grid[0]), flush=True)
+                order = [o for o in order if o[0] < cut]
+            elif cut and len(order) > cut:
                 print("replay: launch %d %s: the first %d of %d CTAs" % (nl + 1, name, cut, len(order)),
                       flush=True)
                 order = order[:cut]
             k.syms = {"e": off}
             st = time.time()
-            k.launch("e", grid, block, bytes(cb[0x160:0x300]), mem, shmem=max(smem, 0x400),
-                     ctas=order, audit=audit and name.startswith(("k_x_", "k_h_")))
+            if lane and lane[0] != pair:
+                beside, pair = Side(), lane[0]
+            wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
+                                     params=bytes(cb[0x160:0x300]), shmem=max(smem, 0x400),
+                                     audit=audit and name.startswith(("k_x_", "k_h_")))
+            if lane and not lane[1]:
+                beside.add(name, wrote)
+            for (other, how), va in hits.items():
+                # (attention reads its last tile of keys and values whole and gives the positions after its own no
+                # weight: the first token's may see the second's there or not, as a row of a chunk does)
+                if "--last-first" in sys.argv and how == "reads" and "attn" in name and "rope" in other:
+                    continue
+                clash += 1
+                print("replay: launch %d %s %s %#x, which %s beside it wrote" % (nl + 1, name, how, va, other), flush=True)
             for x, key in keys.items():
                 made[key] = bytes(mem.get(d + x * ds, np.uint8, ds))
             nl += 1

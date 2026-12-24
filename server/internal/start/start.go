@@ -52,6 +52,9 @@ type Server struct {
 	TDX     string `json:"tdx_measurement,omitempty"`
 	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
+	// Disk is that AMI's root disk, and DiskGB its size
+	Disk   string `json:"disk,omitempty"`
+	DiskGB int    `json:"disk_gb,omitempty"`
 	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
 	// Azure's vmId, an AWS instance's id, on Google Cloud PROJECTNUMBER/ZONE/INSTANCEID
 	Machine string `json:"machine,omitempty"`
@@ -179,8 +182,10 @@ type ToolError struct {
 }
 
 func (e *ToolError) Error() string {
-	said := strings.TrimSpace(e.Said)
-	if said == "" {
+	said := strings.Join(strings.Fields(e.Said), " ") // gcloud's errors have several lines
+	if errors.Is(e.Err, context.Canceled) {
+		said = "interrupted"
+	} else if said == "" {
 		said = e.Err.Error()
 	}
 	return fmt.Sprintf("%s: %s", strings.Join(e.Args[:min(4, len(e.Args))], " "), said)
@@ -203,7 +208,7 @@ func (r *Runner) Run(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", args[0], ErrNoTool)
 	}
 	c := exec.CommandContext(ctx, path, args[1:]...)
-	c.Env = append(append(os.Environ(), "AZURE_CORE_NO_COLOR=1", "AZURE_CORE_ONLY_SHOW_ERRORS=1", "CLOUDSDK_CORE_DISABLE_PROMPTS=1", "AWS_PAGER="), r.Env...)
+	c.Env = append(append(os.Environ(), "AZURE_CORE_NO_COLOR=1", "AZURE_CORE_ONLY_SHOW_ERRORS=1", "CLOUDSDK_CORE_DISABLE_PROMPTS=1", "AWS_PAGER=", "AWS_CLI_AUTO_PROMPT=off"), r.Env...)
 	var out, said bytes.Buffer
 	c.Stdout, c.Stderr = &out, &said
 	c.WaitDelay = 5 * time.Second
@@ -243,6 +248,15 @@ func said(err error, texts ...string) bool {
 		}
 	}
 	return false
+}
+
+// Explain says what to do about a tool that is too old for a command.
+func Explain(err error) error {
+	if said(err, "VolumeInitializationRate") && said(err, "Unknown parameter", "Unknown options", "Parameter validation failed") {
+		return errors.New("this aws command-line tool is too old: it can't ask for the image's disk to be fetched quickly, and without that a large model can take most of an hour to load.  " +
+			"Update it (https://aws.amazon.com/cli/), then try again")
+	}
+	return err
 }
 
 // Later reports whether the cloud asked for the same command once more: Azure does when

@@ -126,7 +126,7 @@ default rel
 %define MAX_T           4096
 %define MAX_SC          128
 %define MAX_ACT         64
-%define MAX_ST          8
+%define MAX_ST          16
 %define MAX_RO          4
 %define MAX_LAYERS      128
 %define MAX_TDECL       64              ; tensor declarations tensor_rec remembers
@@ -154,7 +154,7 @@ extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs, log_f64
 
 global ops_entry, ops_probe, ops_gguf_arch
-global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
+global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, zero_dev
 global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
@@ -221,6 +221,10 @@ ops_entry:
     test rax,rax
     jnz .bad_tensor
     call mark_groups
+%ifdef OPS_DRAFT
+    call dr_ask
+%endif
+    call rows_max
     call size_context
     call alloc_runtime
     test rax,rax
@@ -231,6 +235,11 @@ ops_entry:
     call alloc_buffers
     test rax,rax
     jnz .oom
+%ifdef OPS_DRAFT
+    call dr_alloc
+    test rax,rax
+    jnz .oom
+%endif
     call derive_weights
     test rax,rax
     jnz .bad_graph
@@ -240,6 +249,13 @@ ops_entry:
     call record_decode
     test rax,rax
     jnz .bad_graph
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_on],0
+    je .no_draft
+    lea rdi,[rel s_dr_on]
+    call say
+.no_draft:
+%endif
     call ops_flush
     call lo_reset
     ; llm_ops
@@ -1453,6 +1469,7 @@ prog_str:
 %define E_CHUNK  14
 %define E_COUNT  15
 %define E_ENDS   0x26
+%define E_DRAFT  0x27
 %define E_META_MAX 0x24
 %define E_META_SUM 0x25
 
@@ -1522,6 +1539,8 @@ eval:
     je .count
     cmp eax,E_ENDS
     je .ends
+    cmp eax,E_DRAFT
+    je .draft
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1777,6 +1796,10 @@ eval:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     setnz al
+    PUSHV rax
+    jmp .l
+.draft:                                 ; 1 while the draft block is recorded (draft.inc)
+    mov eax,[rel g_draft]
     PUSHV rax
     jmp .l
 .chunk:                                 ; 1 while a prompt chunk's graph is recorded
@@ -3056,13 +3079,16 @@ size_context:
     call der_bytes
     pop rdx
     add rax,rdx
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .rs
-    push rax                            ; exact mode: and its Q8_0 prompt rows
+    push rax                            ; and the Q8_0 rows it makes (exact mode's prompt rows, Qwen4's BF16)
     call alt_bytes
     pop rdx
     add rax,rdx
-.rs:
+%ifdef OPS_DRAFT
+    push rax                            ; and the rows of its larger chunks (the program's reserve
+    call rows_bytes                     ; counts MAX_CHUNK of them)
+    pop rdx
+    add rax,rdx
+%endif
     mov rcx,[rel g_env]
     mov r8,[rcx+QE_VRAM_FREE]
     sub r8,rax
@@ -3187,6 +3213,72 @@ alt_bytes:
     pop r13
     pop rbx
     ret
+
+%ifdef OPS_DRAFT
+; rows_bytes(rbx = positions) -> rax: what a chunk's rows past MAX_CHUNK take: the activations'
+; (alloc_buffers), the pack's int8 rows and the experts' lists (pack_forms_alloc, moe_alloc)
+rows_bytes:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rel g_max_seq],rbx
+    mov r12,[rel g_prog]
+    xor r14d,r14d                       ; values a row
+    xor r15d,r15d                       ; the longest
+    xor ebx,ebx
+.a: cmp ebx,[r12+PH_NACT]
+    jae .d
+    mov eax,[r12+PH_AC]
+    imul ecx,ebx,12
+    add rax,rcx
+    lea r13,[r12+rax]
+    inc ebx
+    cmp dword [r13+4],1
+    jne .a
+    mov edi,[r13]
+    call eval
+    add r14,rax
+    cmp rax,r15
+    cmova r15,rax
+    jmp .a
+.d: lea rax,[r15+r14*2]
+    lea rax,[rax*2+16384]
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    sub ecx,MAX_CHUNK
+    imul rax,rcx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
+
+; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
+; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 in fast mode on the sm86
+; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
+; of what a chunk reads, and more tokens read them only once too
+rows_max:
+    mov eax,MAX_CHUNK
+%ifdef OPS_DRAFT
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .set
+    mov rcx,[rel g_arch]
+    mov rdx,'qwen4exp'
+    cmp [rcx],rdx
+    jne .set
+    mov eax,BIG_CHUNK
+.set:
+%endif
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    mov rcx,[rel g_chunk_max]
+    dec rcx                             ; (0: not set)
+    cmp rcx,rax
+    jb .r
+    mov [rel g_chunk_max],rax
+.r: ret
 
 ; alloc_runtime() -> rax 0 | -1: staging, the op runtime and its code
 alloc_runtime:
@@ -3737,8 +3829,8 @@ alloc_buffers:
     jz .oom
     lea rcx,[rel g_act_one]
     mov [rcx+rbx*8],rax
-    mov rax,r14
-    imul rax,rax,MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    imul rax,r14
 .one:
     add rax,255
     and rax,-256
@@ -3977,6 +4069,8 @@ alloc_forms:
     test r12d,FMT_Q8XS | FMT_Q8E
     jz .fx
     ; the pack sizes its own GGUF-block GEMM forms
+    mov eax,[rel g_max_seq]
+    mov [rel ops_ctx+OC_SEQ],eax
     mov edi,[rel ops_ctx+OC_FAM]
     mov rsi,[rel g_maxk]
     call pack_forms_alloc
@@ -4486,7 +4580,8 @@ rope_extras:
 ; positions (the qwen35 engine's x87 arithmetic: the same bytes)
 rope_angles_init:
     push rbx
-    mov edi,MAX_CHUNK * 1024
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    shl edi,10
     mov esi,ALLOC_BARVRAM & ~8
     call fam_alloc
     test rax,rax
@@ -4756,7 +4851,8 @@ run_code:
 ; the head) read a tensor's prompt rows when it has them (TR_VA2: Q8_0),
 ; everything else its own (docs/EXACT.md: the CPU engines' loaders' choice);
 ; a Q5_K tensor's Q8_0 rows, and any a phi3 file's tensor has, are all
-; exact mode reads of it
+; exact mode reads of it. In either mode one token's matmul reads a Q5_0
+; tensor's rows of five bits when the pack made them (LAY_Q5ROWS)
 wsel:
     mov rax,[rdi+TR_VA]
     mov edx,[rdi+TR_TYPE]
@@ -4764,6 +4860,10 @@ wsel:
     mov r8d,[rdi+TR_LAY]
     cmp qword [rdi+TR_VA2],0
     je .r
+    cmp dword [rdi+TR_LAY2],LAY_Q5ROWS
+    je .q5
+    cmp edx,WT_BF16                     ; read as Q8_0 rows alone, in fast mode too
+    je .alt
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     cmp edx,WT_Q5_K                     ; read as Q8_0 rows alone (decode too)
@@ -4789,6 +4889,18 @@ wsel:
     jne .r
     mov edx,WT_Q4_K
 .r: ret
+.q5:
+    cmp dword [rel g_opa+OPA_OP],OP_MATMUL
+    jne .r
+    cmp esi,1
+    ja .r
+    cmp dword [rel ops_many],0
+    jne .r
+    mov rax,[rdi+TR_VA2]
+    mov edx,WT_Q5_0
+    mov ecx,[rdi+TR_STRIDE2]
+    mov r8d,LAY_Q5ROWS
+    ret
 
 ; do_op(rdi = OP instruction) -> rax 0 | -1
 do_op:
@@ -4942,6 +5054,13 @@ do_op:
     lea rdx,[rel g_st_va]
     add rax,[rdx+rdi*8]
     mov [r12+r15],rax
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_noting],0
+    je .fn
+    cmp dword [r12+OPA_OP],OP_PLE_ROWS  ; (the host keeps that one's: pack_run_keep)
+    je .fn
+    call dr_note_state
+%endif
     jmp .fn
 .rope:
     mov ecx,edi
@@ -5320,6 +5439,11 @@ record_decode:
     test rax,rax
     jnz .r
     call ops_end
+%ifdef OPS_DRAFT
+    test rax,rax
+    jnz .r
+    call dr_record
+%endif
 .r: pop rbx
     ret
 
@@ -5390,6 +5514,9 @@ run_decode:
     call gpu_timeout
 .done:
     inc dword [rel g_pos]
+%ifdef OPS_DRAFT
+    call dr_one
+%endif
 .out:
     call fin_out
     call out_token
@@ -5433,6 +5560,9 @@ lo_reset:
     mov dword [rel g_pos],0
     mov dword [rel ops_failed],0
     call fin_reset
+%ifdef OPS_DRAFT
+    call dr_reset
+%endif
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
     xor ebx,ebx
@@ -5507,6 +5637,12 @@ lo_prefill:
     mov r12,rdi
     mov r13,rsi
     mov [rel g_pf_n],rsi                ; the call's tokens
+%ifdef OPS_DRAFT
+    test rsi,rsi
+    jz .chunk
+    mov edi,[r12]
+    call dr_enter
+%endif
 .chunk:
     test r13,r13
     jz .done
@@ -5542,6 +5678,12 @@ lo_prefill:
     mov edi,[r12]
     mov esi,r15d
     call run_decode
+%ifdef OPS_DRAFT
+    cmp r13,r14
+    je .next
+    mov edi,[r12+4]                     ; the draft block reads it with the token after it
+    call dr_enter
+%endif
     jmp .next
 .batch:
     mov rsi,r12
@@ -5603,6 +5745,14 @@ lo_prefill:
     jnz .ok
     call gpu_timeout
 .ok:
+%ifdef OPS_DRAFT
+    lea rdi,[r12+4]
+    mov esi,r14d
+    xor edx,edx
+    cmp r13,r14
+    setne dl
+    call dr_chunk
+%endif
     add [rel g_pos],r14d
 .next:
     cmp dword [rel ops_failed],0        ; nothing after a chunk that did not run
@@ -5635,8 +5785,21 @@ lo_step:
     mov eax,[rel g_pos]
     cmp rax,[rel g_max_seq]
     jae .full
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_on],0
+    je .one
+    push rdi
+    call dr_step
+    pop rdi
+    test edx,edx
+    jnz .r
+.one:
+%endif
     mov esi,1
     jmp run_decode
+%ifdef OPS_DRAFT
+.r: ret
+%endif
 .full:
     mov eax,[rel tok_im_end]
     ret
@@ -5645,6 +5808,11 @@ lo_commit:
     mov eax,[rel g_pos]
     cmp rax,[rel g_max_seq]
     jae .r
+%ifdef OPS_DRAFT
+    push rdi
+    call dr_enter
+    pop rdi
+%endif
     xor esi,esi
     jmp run_decode
 .r: ret
@@ -5805,6 +5973,10 @@ ops_vocab:
     mov rax,[rel vocab]
     ret
 
+%ifdef OPS_DRAFT
+%include "draft.inc"
+%endif
+
 section .rodata
 s_hello:        db "ops: ", 0
 s_pack:         db " on the op runtime, kernel pack ", 0
@@ -5876,7 +6048,7 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 
 section .data
 align 8
-g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most
+g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
@@ -5919,7 +6091,11 @@ g_view_h:       resd 64
 inv_freq:       resb MAX_ROPE * 4       ; binary64, dims / 2
 rope_freq:      resd MAX_ROPE           ; (binary64, dims / 2, in exact mode)
 rope_cache:     resd ROPE_CACHE_N * MAX_ROPE
+%ifdef OPS_DRAFT
+rope_host:      resd BIG_CHUNK * 256    ; (Qwen4's: at most 256 dims)
+%else
 rope_host:      resd MAX_CHUNK * MAX_ROPE
+%endif
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
@@ -5991,6 +6167,7 @@ g_nviews:       resd 1
 g_nacts_base:   resd 1                  ; the program's handles and their rh's
 g_mode:         resd 1                  ; acts_mode's
 g_chunk:        resd 1                  ; CHUNK
+g_draft:        resd 1                  ; DRAFT
 g_rope_theta:   resd 1
 g_ftmp:         resd 1
 g_stage_zero:   resb 1

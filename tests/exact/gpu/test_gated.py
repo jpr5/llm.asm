@@ -73,8 +73,8 @@ def tiles(k, k4, rng, nkv, group, start, B):
     kc, vc = (rng.standard_normal((seq, nkv, hd)).astype(np.float16) for _ in range(2))
     kc[start + B:], vc[start + B:] = np.nan, np.nan
     out = []
-    noisy = xemu.Cta.ulps               # MUFU without the emulator's noise of up to 2 ulp: both read the same values
-    xemu.Cta.ulps = lambda self: np.zeros_like(noisy(self))
+    noisy = xemu.Cta.ulps       # the emulator's MUFU without its noise of up to 2 ulp: both kernels then read the same values
+    xemu.Cta.ulps = lambda self: np.zeros(self.L, np.int32)
     for kk, name, grid, block, shared in ((k, "k_flash256_half", (nh, B // 16, 4), 32, 2048),
                                           (k4, "k_flash256_half_4w", (nh, (B + 63) // 64, 4), 128, 0x6800)):
         mem = xemu.Memory()

@@ -119,7 +119,7 @@ jobs:
         run: sudo env "PATH=$PATH" make test-gpu-fail
 
   programs:
-    name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit
+    name: Graph programs (NASM source, read back whole)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -135,10 +135,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils binutils-aarch64-linux-gnu qemu-user
           make test-spark-hello test-spark-steps test-arm64-engine
       - run: make test-gpu-accuracy
-      # The exact kernels on upstream's SM86 emulator: the static pass over the
-      # whole image, then the emulator tests' cases with every hazard collected
-      # (about five minutes)
-      - run: make test-exact-gpu-audit
       # No FMAX / FMIN of the sm86 images reads an immediate MOV's register
       # under 5 cycles after it (a second)
       - run: make test-gpu-fmnmx-imm
@@ -154,21 +150,39 @@ jobs:
       - run: make test-gpu-gated
       - run: make test-gpu-fast35
 
+  # The exact kernels on upstream's SM86 emulator: the static pass over the
+  # whole image, then the emulator tests' cases with every hazard collected
+  audit:
+    name: sm86 exact kernels' hazard audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nasm and numpy
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-exact-gpu-audit
+
   hostile:
     name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        what: [files, nv]
+        include:
+          - { what: the containers' engine, make: test-gpu-hostile-files HOSTILE_PART=null }
+          - { what: the tracing driver, make: test-gpu-hostile-files HOSTILE_PART=trace }
+          - { what: the ARM64 engine, make: test-gpu-hostile-nv }
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make gcc libc6-dev python3-numpy
-      - run: make test-gpu-hostile-${{ matrix.what }}
+      # (no changes at random here: they are the nightly run's)
+      - run: make ${{ matrix.make }}
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
@@ -322,6 +336,41 @@ jobs:
         env:
           CASES: ${{ matrix.case }}
 
+  drafts-q4:
+    name: Qwen4-35B-A3B's logits with drafts from its own layer against those without, on the SASS emulator, ${{ matrix.case }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # (tokens:chunk+generated/every Nth draft wrong: tests/exact/gpu/test_draft.py; each takes long)
+        case: ["3+3", "5:4+4/2", "5:4+4/2,second", "3+3,fast"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-gpu-draft
+        env:
+          CASES: ${{ matrix.case }}
+
+  draft-switch:
+    name: The drafting switch against wrong values, wrong files and cards without the kernels
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-gpu-draft-switch
+
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest
@@ -345,6 +394,24 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-gpu-prompts-gptoss
+
+  fast-dense:
+    name: The dense families' fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (as an ${{ matrix.card }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        card: [a10g, l40s]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-prompts-dense
+        env:
+          CARD: ${{ matrix.card }}
 
   prompts-mamba:
     name: Nemotron's and Granite 4.0-H's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})

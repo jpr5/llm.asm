@@ -193,6 +193,25 @@ p_kq_tail4:
     jmp p_kq_shape
 .r: ret
 
+p_q8_tail4:                             ; Q8_0: 64 n + 4 rows, a chunk of 16 or more
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rdi+OPA_ROWS],16
+    jb .r
+    mov ecx,[rdi+OPA_M]
+    cmp ecx,68
+    jb .r
+    and ecx,63
+    cmp ecx,4
+    jne .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,255
+    jnz .r
+    cmp ecx,16384
+    setbe al
+.r: ret
+
 p_bf16:                                 ; one matrix, K a multiple of 256
     xor eax,eax
     cmp dword [rdi+OPA_M1],0
@@ -551,6 +570,56 @@ q4_kq_tail4:
     mov ecx,[rbx+OPA_ROWS]
     mov [rax+13*4],ecx
     mov dword [rax+14*4],1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; the same on Q8_0 rows: q8g on the first M - 4 (its M is the output's row stride alone),
+; then the B-row GEMV on the last 4
+q4_q8_tail4:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,[rsi+OPA_LDY]
+    mov r13,rcx
+    mov r12d,r12d
+    test r12d,r12d
+    jnz .ld
+    mov r12d,[rsi+OPA_M]
+.ld:
+    mov r8,[rbx+OPA_W]
+    mov r9d,[rbx+OPA_M]
+    sub r9d,4
+    mov r10,[rbx+OPA_OUT_VA]
+    mov r11d,[rbx+OPA_ADD]
+    and r11d,1
+    call q8g
+    mov [r13+256+QA(0x28)],r12d
+    QNEW q35_k_gemv_q8_planar, 64, 0x400, 128, 9, 4096
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov ecx,[rbx+OPA_M]
+    sub ecx,4                           ; the tail's first row
+    mov r8d,[rbx+OPA_WSTRIDE]
+    imul r8,rcx
+    add r8,[rbx+OPA_W]
+    mov [rdi+QA(0x00)],r8
+    A64 0x08, [rbx+OPA_IN_VA]
+    lea r8,[rcx*4]
+    add r8,[rbx+OPA_OUT_VA]
+    mov [rdi+QA(0x10)],r8
+    mov [rdi+QA(0x18)],r12d             ; the row stride (rows 0 .. 3 < it)
+    A32 0x1c, [rbx+OPA_K]
+    A32 0x20, [rbx+OPA_WSTRIDE]
+    mov ecx,[rbx+OPA_ADD]
+    and ecx,1
+    mov [rdi+QA(0x24)],ecx
+    mov qword [rdi+QA(0x28)],0
+    mov ecx,[rbx+OPA_ROWS]
+    QG rax, 1, ecx, 1
 .r: pop r13
     pop r12
     pop rbx

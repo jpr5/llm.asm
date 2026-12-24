@@ -97,7 +97,7 @@ func TestStartToTheEnd(t *testing.T) {
 	if !ok || w.things() != "group~tie-f nsg~tie-f vm~tie-f" {
 		t.Fatalf("start: %v, there is %q\n%s%s", ok, w.things(), out, errs)
 	}
-	wants(t, "start", out, `Q: What is "it"?`, "A: A VM.\n       ok   x\\x1b[2J\n", "The server: ", "The answer: ", "whoever has root in the VM can fake it", "Azure subscription Test Sub", "tie stop tie-f", "about $0.10 an hour")
+	wants(t, "start", out, `Q: What is "it"?`, "A: A VM.\n       ok   x\\x1b[2J\n", "The server: ", "The answer: ", "whoever has root in a VM can make it say so", "nothing here shows that the VM is yours", "Azure subscription Test Sub", "tie stop tie-f", "about $0.10 an hour")
 	s, err := load("tie-f")
 	if err != nil {
 		t.Fatal(err)

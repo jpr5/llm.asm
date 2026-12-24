@@ -595,6 +595,9 @@ func cmdVerify(args []string) (bool, error) {
 	if !https {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: plainHTTP})
 	}
+	if ev.Platform != nil && ev.Platform.Type != attest.PlatformNitroTPM { // AWS's document names the instance
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: notWhose})
+	}
 	show("attestation "+base, res)
 	if *save != "" {
 		if err := errors.Join(saveEvidence(*save, raw, nonce, exp), saveNVIDIA(*save, nv)); err != nil {
@@ -608,6 +611,10 @@ func cmdVerify(args []string) (bool, error) {
 
 // plainHTTP is the same for evidence and for a receipt, so that tie start says it once.
 const plainHTTP = "plain HTTP: what goes over this connection can be read on the way, and only a receipt ties an answer to the attested server (use https where the server has it)"
+
+// notWhose is what a check from outside leaves open: the hardware says what a machine
+// is, and not which one.
+const notWhose = "NOT checked whose machine this is: somebody between you and yours, with a machine of their own that proves the same, could have answered in its place"
 
 // receiptFiles reads the receipt and the request, nil for one not given.
 func receiptFiles(receipt, request string) (rec, req []byte, err error) {

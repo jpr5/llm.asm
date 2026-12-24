@@ -136,7 +136,11 @@ func (s *Server) Handler() http.Handler {
 	})
 	var h http.Handler = mux
 	if s.cfg.APIKey != "" {
-		h = requireAPIKey(s.cfg.APIKey, h)
+		var open *evidenceLimit
+		if s.cfg.AttestOpen {
+			open = &evidenceLimit{}
+		}
+		h = requireAPIKey(s.cfg.APIKey, open, h)
 	}
 	if s.cfg.TLSClientCA != "" {
 		h = requireClientCert(h)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testKey = "s3cret-token-for-the-test"
@@ -233,6 +234,84 @@ func TestAPIKeyConfig(t *testing.T) {
 	} {
 		if got := apiKeyInClear(Config{Listen: tc.listen, APIKey: tc.key, TLSCert: tc.cert}); got != tc.want {
 			t.Errorf("apiKeyInClear(%+v) = %v", tc, got)
+		}
+	}
+}
+
+// With ATTEST_OPEN=1 the evidence needs no token, and nothing else changes.
+func TestAttestOpen(t *testing.T) {
+	cfg := testConfig()
+	cfg.APIKey = testKey
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "through") })
+	ask := func(h http.Handler, method, path, auth string) int {
+		w, r := httptest.NewRecorder(), httptest.NewRequest(method, path, nil)
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	const evidence = "/v1/attestation?nonce=00"
+	if c := ask(requireAPIKey(testKey, nil, next), "GET", evidence, ""); c != 401 {
+		t.Errorf("off by default: %d", c)
+	}
+	h := requireAPIKey(testKey, &evidenceLimit{}, next)
+	for _, c := range []struct {
+		method, path, auth string
+		code               int
+	}{
+		{"GET", evidence, "", 200},
+		{"GET", evidence, "Bearer wrong", 401},
+		{"POST", evidence, "", 401},
+		{"HEAD", evidence, "", 401},
+		{"GET", "/v1/attestation/", "", 401},
+		{"GET", "//v1/attestation", "", 401},
+		{"GET", "/v1/attestation/../models", "", 401},
+		{"GET", "/v1/build", "", 401},
+		{"GET", "/v1/models", "", 401},
+		{"GET", "/metrics", "", 401},
+		{"POST", "/v1/chat/completions", "", 401},
+	} {
+		if got := ask(h, c.method, c.path, c.auth); got != c.code {
+			t.Errorf("%s %s %q: %d, want %d", c.method, c.path, c.auth, got, c.code)
+		}
+	}
+	for range evidenceBurst - 1 {
+		if c := ask(h, "GET", evidence, ""); c != 200 {
+			t.Errorf("within the limit: %d", c)
+		}
+	}
+	if c := ask(h, "GET", evidence, ""); c != 429 {
+		t.Errorf("past the limit: %d", c)
+	}
+	if c := ask(h, "GET", evidence, "Bearer "+testKey); c != 200 {
+		t.Errorf("whoever has the token is not held back: %d", c)
+	}
+
+	l, now := &evidenceLimit{}, time.Now()
+	for i := range evidenceBurst {
+		if w := l.take(now); w != 0 {
+			t.Errorf("%d: wait %s", i, w)
+		}
+	}
+	if w := l.take(now.Add(evidenceEvery / 4)); w != evidenceEvery*3/4 {
+		t.Errorf("wait %s", w)
+	}
+	if l.take(now.Add(evidenceEvery)) != 0 || l.take(now.Add(evidenceEvery)) == 0 {
+		t.Error("one more each time")
+	}
+	late := now.Add(1000 * evidenceEvery)
+	for range evidenceBurst {
+		l.take(late)
+	}
+	if l.take(late) == 0 {
+		t.Error("what was not used adds up")
+	}
+
+	dir := t.TempDir()
+	for _, args := range [][]string{{"-attest-open"}, {"-attest-machine-secret-file", dir + "/x"}} { // without -attest they would do nothing
+		if _, _, err := parseConfig(args, io.Discard); err == nil || !strings.Contains(err.Error(), "need -attest") {
+			t.Errorf("%q: %v", args, err)
 		}
 	}
 }

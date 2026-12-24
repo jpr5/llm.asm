@@ -49,7 +49,9 @@ func CloudInit(s *Server) ([]byte, error) {
 		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", s.Port(), s.Port()),
 		"-v", "/run/tie:/run/tie:ro", "--device", device,
 		"-e", "TIE_ATTEST=1", "-e", "TIE_EXACT=1", "-e", fmt.Sprintf("LISTEN=:%d", s.Port()),
-		"-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token", s.Image}
+		"-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token",
+		// the evidence goes to whoever asks, so that tie sends the token only after it has checked it
+		"-e", "ATTEST_OPEN=1", "-e", "ATTEST_MACHINE_SECRET_FILE=/run/tie/machine", s.Image}
 	unit := `[Unit]
 Description=TIE server
 Requires=docker.service
@@ -62,8 +64,8 @@ OnFailure=tie-gave-up.service
 [Service]
 RuntimeDirectory=tie
 ` + driver + `ExecStartPre=/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=tie -addext subjectAltName=DNS:tie -keyout /run/tie/tls.key -out /run/tie/tls.crt
-ExecStartPre=/usr/bin/cp /etc/tie/token /run/tie/token
-ExecStartPre=/usr/bin/chown 65532:65532 /run/tie/token /run/tie/tls.key /run/tie/tls.crt ` + device + `
+ExecStartPre=/usr/bin/cp /etc/tie/token /etc/tie/machine /run/tie/
+ExecStartPre=/usr/bin/chown 65532:65532 /run/tie/token /run/tie/machine /run/tie/tls.key /run/tie/tls.crt ` + device + `
 ExecStartPre=-/usr/bin/docker rm -f tie
 ExecStart=` + strings.Join(run, " ") + `
 ExecStop=/usr/bin/docker stop tie
@@ -82,6 +84,7 @@ WantedBy=multi-user.target
 		Packages:      []string{"docker.io"},
 		WriteFiles: []file{
 			{"/etc/tie/token", "0400", s.Token + "\n"},
+			{"/etc/tie/machine", "0400", s.Secret + "\n"},
 			{"/etc/systemd/system/tie.service", "0644", unit},
 			{"/etc/systemd/system/tie-gave-up.service", "0644", `[Unit]
 Description=TIE server did not start

@@ -378,6 +378,11 @@ func cmdStart(args []string) (bool, error) {
 		return false, err
 	}
 	s.Token = hex.EncodeToString(b)
+	if s.Kind == start.Container {
+		if s.Secret, err = attest.NewMachineSecret(); err != nil {
+			return false, err
+		}
+	}
 	s.Created = time.Now().Truncate(time.Second)
 	if !*dry && !*yes && !confirm("Create it?") {
 		return false, errors.New("nothing was created")
@@ -568,6 +573,14 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	} else {
 		expect = append(expect, "--expect", filepath.Join(dir, "image.expect.json"))
 	}
+	if s.Kind == start.Container { // the secret is in this file
+		expect = append(expect, "--machine-secret", filepath.Join(dir, "server.json"))
+	}
+	if s.Machine != "" {
+		expect = append(expect, "--machine-id", s.Machine)
+	} else if s.Kind != start.Container {
+		return false, fmt.Errorf("%s's id is not known, so nothing can show that the evidence is from it", s.Name)
+	}
 	if s.ServerSHA256 != "" {
 		expect = append(expect, "--server-sha256", s.ServerSHA256)
 	}
@@ -599,18 +612,19 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 			}
 		}
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
-		// AWS's document names its instance. Another one's proves nothing about ours
-		if ok && s.Kind == start.GPU && !isFrom(evidence, s.Machine) {
-			fmt.Printf("  FAIL the evidence is not from %s, the machine that was started\n", s.Machine)
-			ok = false
-		}
 		return ok, nil
 	}
-	live := []string{"--attest", serverURL(s), "--token", s.Token, "--save", evidence}
+	// The container's evidence needs no token, and the token waits until it has passed. A
+	// no-OS image answers nothing without one, and has no TLS
+	live := []string{"--attest", serverURL(s), "--save", evidence, "--token"}
 	if s.Kind == start.Container {
-		live = append(live, "--insecure-tls") // its key is in the evidence
+		live = append(live, "", "--insecure-tls") // its key is in the evidence
+	} else {
+		live = append(live, s.Token)
 	}
-	if ok, err := step("The server", live...); err != nil || !ok {
+	if ok, err := step("The server", live...); errors.Is(err, errUnauthorized) {
+		return false, errors.New("the server gives no evidence without its token, and the token is not sent to a server that hasn't been checked: the image is from before this version of tie start")
+	} else if err != nil || !ok {
 		return false, err
 	}
 	var pin []byte
@@ -669,14 +683,14 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, err
 	}
 	proved, open := "A genuine AMD confidential VM signed this answer, and says that it runs this engine, this server and this model.",
-		"whoever has root in a VM can make it say so.  In yours that is "+printable(c.Admins(s))+".  "+
-			"And nothing here shows that the VM is yours: somebody on the network between you and it, with a confidential VM of their own, could have answered in its place, and would have your token."
+		"whoever has root in the VM can make it say so, and that is "+printable(c.Admins(s))+".  "+
+			"It is the VM that was started here: only that one was given a secret, and its evidence ties the secret to the key of this connection.  "+
+			"Somebody who can read that machine's settings in the account could pass for it."
 	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat and the token, and use the server with it.  They can't change an answer that you check"
-	const whose = ".  Nor does it show that the machine is yours: another one with the same image proves the same"
 	switch s.Kind {
 	case start.NoOS:
-		proved = "A genuine confidential VM runs this image, with nothing else in it, and this model, and gave this answer."
-		open = noTLS + whose + "."
+		proved = "The confidential VM that was started here is genuine, runs this image, with nothing else in it, and this model, and gave this answer."
+		open = noTLS + "."
 	case start.GPU:
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
 		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."
@@ -691,18 +705,6 @@ Check   tie verify %s
 Delete  tie stop %s   (%s)
 `, proved, open, kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
 	return true, nil
-}
-
-// isFrom: the NitroTPM document in the evidence, which has been verified, names the
-// instance. What else the evidence says is the server's word.
-func isFrom(evidence, instance string) bool {
-	b, err := os.ReadFile(filepath.Join(evidence, "evidence.json"))
-	var ev attest.Evidence
-	if err != nil || json.Unmarshal(b, &ev) != nil || ev.Platform == nil {
-		return false
-	}
-	_, doc, err := attest.ParseNitroDocument(ev.Platform.Document)
-	return err == nil && instance != "" && doc.ModuleID == instance
 }
 
 // indented is text of the server's, line by line, where it can't pass for ours.
@@ -982,7 +984,8 @@ func verifyNamed(name string, args []string) (bool, error) {
 	}
 	s, err := load(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("this computer knows no %s: tie list shows what it knows.  Any other server: tie verify --attest URL", name)
+		return false, fmt.Errorf("this computer knows no %s: tie list shows what it knows.  If it was started on another computer, check it there: what shows that it is your machine "+
+			"is in ~/.tie/%s on that one.  Any server: tie verify --attest URL, which doesn't show whose machine answers", name, name)
 	} else if err != nil {
 		return false, err
 	}
@@ -995,7 +998,7 @@ func verifyNamed(name string, args []string) (bool, error) {
 	}
 	ctx, cancel := interruptible()
 	defer cancel()
-	if s.Address == "" { // started by hand, from --dry-run
+	if s.Address == "" || s.Machine == "" && (s.Kind != start.Container || s.Cloud == "azure") { // started by hand, from --dry-run, or by an earlier tie
 		if err := c.SignedIn(ctx, runner, s); err != nil {
 			return false, err
 		}

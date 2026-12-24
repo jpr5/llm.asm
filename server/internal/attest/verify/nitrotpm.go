@@ -225,6 +225,7 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 			r.note("info", "PCR %d (SHA-384) %x", p, v)
 		}
 	}
+	r.machine = doc.ModuleID
 	r.note("info", "document from %q, made %s", doc.ModuleID, made.Format(time.RFC3339))
 
 	// 4. What was measured against what the client expects.

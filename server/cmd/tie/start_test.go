@@ -144,6 +144,8 @@ func fakeTool() {
 		put("vm", g, "")
 	case is("network public-ip list"):
 		say([]m{{"ipAddress": "192.0.2.7"}})
+	case is("vm show"):
+		say(m{"vmId": "0a0a0a0a-1111-2222-3333-444444444444"})
 	case is("vm list"):
 		if len(list("vm")) > 0 {
 			say([]m{{"powerState": "VM running", "publicIps": "192.0.2.7"}})
@@ -152,7 +154,7 @@ func fakeTool() {
 	case is("config list"): // gcloud
 		say(m{"core": m{"account": "me@example.com", "project": os.Getenv("FAKE_PROJECT")}})
 	case is("projects describe"):
-		say(m{"name": "Test Project"})
+		say(m{"name": "Test Project", "projectNumber": "123"})
 	case is("compute machine-types describe"):
 		say(m{})
 	case is("compute regions describe"):
@@ -184,7 +186,7 @@ func fakeTool() {
 		case "get-serial-port-output":
 			fmt.Println("tie-server-gave-up")
 		case "describe":
-			say(m{"name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
+			say(m{"id": "456", "name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
 		case "list":
 			out := []m{}
 			for _, x := range list(kind) {

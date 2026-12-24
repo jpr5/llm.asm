@@ -1039,6 +1039,7 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Arm 0x41 / Neoverse V1 0xd40 | Graviton3 | `il16sdot` |
 | Arm 0x41 / Neoverse V2 0xd4f | Graviton4 | `il16sdot` at <= 8 threads, else `il8mmla` |
 | Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il8mmla` |
+| Arm 0x41 or Microsoft 0x6d / Neoverse N2 0xd49 | - (Azure Cobalt 100) | `il8mmla` |
 | Arm 0x41 / Cortex-X925 0xd85, Cortex-A725 0xd87 | - (NVIDIA GB10, DGX Spark) | `il8mmla` |
 | Apple 0x61 / any | - | `il16sdot` |
 | Qualcomm 0x51 / Oryon 0x001 | - | `il8mmla` (user report, issue #3) |
@@ -1096,6 +1097,14 @@ last column is the table's choice):
 | | | 16 | 149.2 | 150.2 | 125.1 | 129.7 | 129.7 | il8mmla |
 | | | 32 | 143.4 | 144.4 | 152.5 | 129.3 | 128.6 | il8mmla |
 | | | 64 | 136.8 | 136.4 | 135.1 | 128.4 | 127.3 | il8mmla |
+| Neoverse N2 | 0.6B | 1 | 20.8 | 17.8 | 17.9 | 24.1 | 24.1 | il8mmla |
+| | | 2 | 40.4 | 33.8 | 34.5 | 47.6 | 47.0 | il8mmla |
+| | | 3 | 56.0 | 48.0 | 49.2 | 67.0 | 67.1 | il8mmla |
+| | | 4 | 75.3 | 64.0 | 63.9 | 89.0 | 87.8 | il8mmla |
+| | 1.7B | 1 | 6.5 | 6.9 | 6.3 | 9.0 | 9.1 | il8mmla |
+| | | 2 | 12.7 | 13.3 | 12.6 | 18.0 | 17.8 | il8mmla |
+| | | 3 | 18.4 | 19.3 | 18.4 | 26.0 | 25.9 | il8mmla |
+| | | 4 | 23.9 | 25.6 | 23.9 | 34.0 | 33.8 | il8mmla |
 
 The table is not the best kernel at every point (Graviton4 at 64 threads):
 rows have one threshold, and several differences are within run-to-run
@@ -1124,6 +1133,25 @@ bytes per token than the fallback did. No GB10 was reachable for the change: on 
 Graviton5 (c9g.4xlarge, one node; Neoverse V3 is a Cortex-X4-class core, the
 nearest to the X925 to rent) with the two MIDRs given by `--midr`, the numbers
 are in [BENCHMARKS.md](../docs/BENCHMARKS.md#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026).
+
+Neoverse N2 (Azure's Cobalt 100) was measured on GitHub's hosted ARM runner,
+4 vCPUs, at 1 to 4 threads (exact mode in the table above, median of 5
+rounds). `il8mmla` reads prompts fastest and `il4sdot`, up to 3% faster at
+decode there, reads them at 0.8 of its speed, so the row is `il8mmla`, with
+`q4il` for 4-bit files. Its T6 is 0: at 2 to 4 threads exact mode decodes
+faster with the Q6_K copy than with the file's rows. Larger Cobalt sizes
+weren't measured; above 4 threads the row is the same because no kernel is
+known to be better there. The numbers are in
+[BENCHMARKS.md](../docs/BENCHMARKS.md#neoverse-n2-azure-cobalt-100-december-24-2026).
+In a VM the chip shows Arm's implementer code (0x41, seen on the runner).
+Linux also knows it under Microsoft's, 0x6d, with the same part number, for
+machines without a hypervisor; that row was only tested with `--midr`.
+
+Server chips without a row, which take `r2pf512` + `q4r1`: Arm's Neoverse N3
+(0x41/0xd8e, Google's N4A), Ampere's AmpereOne (0xc0/0xac3 and 0xac4),
+NVIDIA's Olympus (0x4e/0x010), HiSilicon's Kunpeng (0x48/0xd01, 0xd02, 0xd06)
+and Fujitsu's A64FX (0x46/0x001). None of them was measured.
+`scripts/tie chip --bench` times the kernels on such a machine.
 
 CLI (fast default build only): `--kernel <name>` forces a kernel (unknown
 name: message listing the names, exit 1); `--midr <hex>` replaces the sysfs
@@ -1807,8 +1835,8 @@ weights against the file's 210: it takes the 6-bit unpack out of the loop,
 which pays where decode is bound by arithmetic (few threads), and reads 30%
 more bytes, which costs where it is bound by memory. A row's last column, T6
 (`q6_file`), gives `q4il` the file's rows and `q6v_range` above T6 threads;
-T6 = 0 keeps the copy at every thread count: the rows of Graviton2-4, Apple
-and Oryon; Graviton5 has 8, the GB10 4.
+T6 = 0 keeps the copy at every thread count: the rows of Graviton2-4,
+Neoverse N2, Apple and Oryon; Graviton5 has 8, the GB10 4.
 Both kernels give the same bytes (the golden suite's `mv_q6_k` groups), so
 T6 changes speed and memory, never output.
 

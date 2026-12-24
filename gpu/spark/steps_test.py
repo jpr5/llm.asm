@@ -101,7 +101,7 @@ def main():
         with open(path, "wb") as f:
             f.write(raw)
         player = model.Player(raw, work)
-        m = model.Model(player.kernels, **kw)
+        m = model.Model(player.kernels, **dict({"mem": 512 << 20}, **kw))
         rc, out = model.run(t.RUN + [p, path, str(rounds)] + (["a4", "9999"] if work else ["-", "10", str(how)]), m, timeout)
         return m, rc, out, len(player.launches)
 
@@ -169,7 +169,7 @@ def main():
     # the job as a whole
     packed = os.path.join(d, "tapes")
     os.mkdir(packed)
-    for name, b in tapes.items():
+    for name, b in ((n, tapes[n]) for n in ("qwen3", "qwen35")):
         with lzma.open(os.path.join(packed, name + ".xz"), "wb", preset=0) as f:
             f.write(b)
     steps.ROUNDS, title = 1, steps.JOB

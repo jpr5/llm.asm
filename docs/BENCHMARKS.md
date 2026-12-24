@@ -23,6 +23,41 @@ Median of 3 interleaved rounds on `.16xlarge` instances.  Graviton5 is a separat
 - **Boot to first answer:** 15.5 to 22.5 s with no operating system on a c7g.xlarge, against 50.0 s for the same engine on Linux.
 - **Quality:** perplexity within 0.5% of llama.cpp on the same file, across nine Qwen3 and Qwen3.5 files.
 
+## Neoverse N2 (Azure Cobalt 100), December 24, 2026
+
+GitHub's hosted ARM runner (`ubuntu-24.04-arm`, 4 vCPUs, 16 GB), those that are a Neoverse N2 (`0x410fd490`; others in the same pool are a Neoverse V3).  Every kernel was forced with `--kernel` and `--q4-kernel`, beside llama.cpp b13691 (`-DGGML_NATIVE=ON`, no OpenMP).  The prompt is `scripts/bench/prompt.txt` (484 tokens; llama.cpp the same number) and 64 tokens are written after it, at that depth in llama.cpp too.  Median tok/s of 5 interleaved rounds (4 for Qwen3-4B), one machine per file.  The same setting run twice in each round differed by at most 3.1% in the medians.
+
+Each cell: `il8mmla` + `q4il`, the kernels of the chip's row / `r2pf512` + `q4r1`, those of a chip without a row / llama.cpp.
+
+| model, threads | exact prompt | `--fast` prompt | exact decode | `--fast` decode |
+|---|---:|---:|---:|---:|
+| Qwen3-0.6B Q8_0, 1 | 122.9 / 71.4 / 42.0 | 113.5 / 68.2 / 42.0 | 24.1 / 17.9 / 19.9 | 25.9 / 18.7 / 19.9 |
+| Qwen3-0.6B Q8_0, 2 | 244.4 / 142.2 / 84.1 | 226.5 / 135.7 / 84.1 | 47.0 / 34.5 / 34.6 | 51.1 / 35.5 / 34.6 |
+| Qwen3-0.6B Q8_0, 3 | 363.0 / 211.2 / 111.7 | 336.5 / 201.8 / 111.7 | 67.1 / 49.2 / 46.8 | 73.3 / 50.9 / 46.8 |
+| Qwen3-0.6B Q8_0, 4 | 481.0 / 280.0 / 164.6 | 446.0 / 267.1 / 164.6 | 87.8 / 63.9 / 59.3 | 96.7 / 65.7 / 59.3 |
+| Qwen3-1.7B Q8_0, 1 | 47.3 / 24.9 / 26.0 | 45.9 / 24.6 / 26.0 | 9.1 / 6.3 / 8.2 | 9.4 / 6.3 / 8.2 |
+| Qwen3-1.7B Q8_0, 2 | 92.8 / 49.6 / 51.9 | 90.2 / 48.8 / 51.9 | 17.8 / 12.6 / 15.0 | 18.5 / 12.3 / 15.0 |
+| Qwen3-1.7B Q8_0, 3 | 138.9 / 74.2 / 71.9 | 134.8 / 72.8 / 71.9 | 25.9 / 18.4 / 21.2 | 26.7 / 18.0 / 21.2 |
+| Qwen3-1.7B Q8_0, 4 | 184.7 / 97.8 / 100.4 | 179.1 / 96.5 / 100.4 | 33.8 / 23.9 / 26.6 | 34.9 / 23.5 / 26.6 |
+| Qwen3-0.6B Q4_K_M, 1 | 109.2 / 42.7 / 36.3 | 103.2 / 79.7 / 36.3 | 24.5 / 19.7 / 19.0 | 26.9 / 21.1 / 19.0 |
+| Qwen3-0.6B Q4_K_M, 2 | 216.3 / 84.9 / 72.5 | 205.2 / 158.3 / 72.5 | 46.5 / 37.3 / 31.8 | 51.4 / 40.1 / 31.8 |
+| Qwen3-0.6B Q4_K_M, 3 | 321.3 / 126.7 / 97.8 | 304.7 / 235.8 / 97.8 | 66.2 / 53.5 / 44.6 | 74.5 / 58.0 / 44.6 |
+| Qwen3-0.6B Q4_K_M, 4 | 427.1 / 168.0 / 142.6 | 404.7 / 313.1 / 142.6 | 88.0 / 69.5 / 56.7 | 98.6 / 76.2 / 56.7 |
+| Qwen3-1.7B Q4_K_M, 1 | 40.8 / 14.1 / 20.2 | 41.6 / 29.6 / 20.2 | 10.4 / 8.3 / 8.9 | 10.8 / 8.3 / 8.9 |
+| Qwen3-1.7B Q4_K_M, 2 | 81.8 / 28.2 / 40.1 | 82.7 / 59.3 / 40.1 | 19.6 / 15.9 / 15.9 | 21.0 / 16.3 / 15.9 |
+| Qwen3-1.7B Q4_K_M, 3 | 121.9 / 42.1 / 56.6 | 123.7 / 88.5 / 56.6 | 28.3 / 23.2 / 22.8 | 30.4 / 23.9 / 22.8 |
+| Qwen3-1.7B Q4_K_M, 4 | 161.6 / 55.5 / 78.5 | 163.8 / 117.0 / 78.5 | 36.9 / 30.1 / 28.8 | 39.9 / 30.9 / 28.8 |
+| Qwen3-4B Q4_K_M, 1 | 16.1 / 5.5 / 7.9 | 16.4 / 11.7 / 7.9 | 4.4 / 3.6 / 4.0 | 4.5 / 3.8 / 4.0 |
+| Qwen3-4B Q4_K_M, 2 | 31.0 / 10.8 / 15.7 | 30.7 / 22.9 / 15.7 | 8.1 / 6.9 / 7.2 | 8.7 / 7.3 / 7.2 |
+| Qwen3-4B Q4_K_M, 4 | 61.3 / 21.1 / 30.1 | 60.1 / 45.0 / 30.1 | 14.9 / 12.7 / 12.5 | 16.1 / 13.8 / 12.5 |
+
+- With the row's kernels this engine leads llama.cpp at every point of the table.  With `r2pf512` + `q4r1` it is behind at every thread count in exact mode on prompts of Qwen3-1.7B and 4B Q4_K_M, and in writing with Qwen3-1.7B Q8_0.
+- In exact mode every kernel gave the same logits at 4 threads, and the two choices of the table at 1 thread too, for each of the five files.
+- `q4il`'s copy of the Q6_K matrices takes memory in exact mode: a peak of 3,566 MB against 3,306 MB for Qwen3-4B Q4_K_M.  It pays there: with the file's rows, writing is 7 to 12% slower at 2 to 4 threads, on all three Q4_K_M files.
+- Not measured: more than 4 threads, and any of Azure's own Cobalt 100 sizes.  Their memory bandwidth per core can differ.
+
+Other sections have lines from the same kind of runner, from before the chip had a row: [Speculative decoding](#speculative-decoding-december-2026), the KV cache under [Long contexts](#long-contexts-december-2026) and [Gemma 4](#gemma-4-12b-and-31b).  They are measurements of `r2pf512` + `q4r1`, and weren't run again, except speculative decoding with Qwen3-8B Q4_K_M: k = 4, 4 threads, two of the three prompts, 3 rounds, target alone / with drafts 7.87 / 5.42 tok/s with `il8mmla` + `q4il` (the Q6_K matrices on the file's rows, which the row doesn't do) and 7.38 / 4.09 with `r2pf512` + `q4r1`.  Four drafts a step still don't pay there.
+
 ## NVIDIA GB10 and Graviton5: the kernels of Cortex-X925 and Cortex-A725, December 16, 2026
 
 A tester's DGX Spark (GB10: 10 Cortex-X925 and 10 Cortex-A725 cores, one memory node), v0.7.2's engine against llama.cpp b13304 (CPU build, `-DGGML_NATIVE=ON`, no OpenMP), Qwen3-4B Q4_K_M, a 510-token prompt (llama.cpp 512) and 128 tokens written, median of 2 rounds, December 15:
@@ -125,6 +160,7 @@ What a verify pass costs decides it: the time of a pass over g and k drafts, as 
 | arm64, Neoverse N2 | Qwen3-8B Q4_K_M | 1.79 | 2.50 | 3.22 | 4.00 | 4.70 | 5.43 | 6.17 |
 | arm64, Neoverse N2 | Qwen3-1.7B Q8_0 | 1.36 | 1.69 | 2.05 | 2.43 | 2.75 | 3.06 | 3.37 |
 
+- The Neoverse N2 lines are of `r2pf512` + `q4r1`: the chip had no row in the kernel table then, and exact mode took a pass's tokens one at a time ([Neoverse N2](#neoverse-n2-azure-cobalt-100-december-24-2026)).
 - On ARM a Q4_K pass costs nearly one step per token: the exact Q4_K kernels for several tokens (one vector at a time below 4 tokens, `q4cm` in groups of 8 from 4 on) are bound by their arithmetic at this size, so drafts barely pay there; Q8_0 passes share the weight reads. A cheaper exact Q4_K kernel for 2 to 8 tokens is what would make speculation pay for Q4_K_M targets on ARM.
 - On x86 with AVX-512 a pass costs about two steps from 2 tokens on, whatever k, so k of 4 to 7 pays when the draft's tokens are often right; without AVX-512 (Zen 3) it did not pay at k = 4.
 - With measured k the server never falls far below the target alone: where drafts do not pay it settles on 0 (the target alone) and tries a neighbour now and then.
@@ -2060,7 +2096,7 @@ GitHub runners, 4 vCPU each, gemma-4-12b-it Q4_K_M, 3 rounds. Prompt of 898 toke
 | | decode | 2.88 | – | 3.05 | 3.08 |
 | | decode, same depth: 9 / 898 tokens | 3.28 / 2.88 | – | 3.05 / 2.92 | 3.08 / 2.70 |
 
-Only exact mode ran on the Xeon runner. The N2 runner's `--fast` reads the file's rows as exact mode does when writing (no `--fast-native` copies); at an empty context the two engines write at the same speed there (5.29 against 5.31).
+The N2 lines are of `r2pf512` + `q4r1`: the chip had no row in the kernel table then ([Neoverse N2](#neoverse-n2-azure-cobalt-100-december-24-2026)). Only exact mode ran on the Xeon runner. The N2 runner's `--fast` reads the file's rows as exact mode does when writing (no `--fast-native` copies); at an empty context the two engines write at the same speed there (5.29 against 5.31).
 
 GitHub runner with AMD EPYC 7763 (Zen 3: AVX2, no AVX-512), 4 vCPU, 4 threads, run 48022972483, December 8: the AVX2 fast mode (`q4kf2` for Q4_K prompt chunks, `q6v2` for Q6_K rows) against main before it (87fd530, exact mode; it has no Gemma 4) and llama.cpp aa16847. Prompt of 898 tokens (Gemma) or 852 (Qwen3) / llama.cpp 512; decode: 64 tokens after the prompt / llama.cpp `tg64 -d` at the same depth. Best of 2 rounds (a noisy neighbour slowed one `--fast-native` Gemma round to 9.38 and 1.98):
 

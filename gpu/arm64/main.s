@@ -11,7 +11,8 @@
 // neither).
 // HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).  Without
 // it: pages of 2 MiB, in the GPU's L2 cache where the driver says that the CPU's
-// accesses look into it.  0: pages of 64 KiB, not in that cache.
+// accesses look into it.  0: pages of 64 KiB, not in that cache.  8 more: with
+// the kernels under test (new120_rows.inc).
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -40,6 +41,8 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
+        .globl  g_new
+g_new:          .skip   8                       // 1: with the kernels under test
 
         .section .rodata
         .balign 16
@@ -95,6 +98,8 @@ _start:
         mov     x0, x9
         bl      parse_u64
 23:     stg     w0, g_mem_how
+        ubfx    x9, x0, #3, #1                  // HOW_NEW
+        stg     x9, g_new
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -180,7 +185,10 @@ _start:
         puts    ", in the GPU's L2 cache\n"
         b       35f
 34:     puts    ", not in the GPU's L2 cache\n"
-35:     ldr     x9, [sp]
+35:     ldg     w9, g_mem_how
+        tbz     w9, #3, 36f
+        puts    "kernels: with those under test\n"
+36:     ldr     x9, [sp]
         cmp     x9, #9
         b.lo    32f
         mov     w0, #FLOOR

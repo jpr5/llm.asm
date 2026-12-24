@@ -5,7 +5,8 @@
 //   messages (role system | developer | user | assistant; content a string or
 //   an array of {"type":"text","text":...}), max_tokens,
 //   max_completion_tokens, temperature, top_p, seed, stream,
-//   stream_options.include_usage, think, chat_template_kwargs.enable_thinking,
+//   stream_options.include_usage, think, chat_template_kwargs.enable_thinking (else as the
+//   model's template has it), reasoning_effort (none: thinking off; else refused),
 //   model, receipt, response_format (structured output: text, json_object or
 //   json_schema; the engine compiles the schema); n must be 1; stop, tools
 //   and logprobs are refused.
@@ -87,6 +88,7 @@ api_chat:
         mov     x2, #C_SIZE
         bl      k_memset
         mov     x9, #-1
+        STG     x9, c_think
         STG     x9, c_think_kw
         ADRL    x0, c_sha                       // the body as received: the parser
         bl      sha256_init                     // unescapes strings where they lie
@@ -127,6 +129,7 @@ api_chat:
         KEY     "stream", .Lk_stream
         KEY     "stream_options", .Lk_stream_opts
         KEY     "think", .Lk_think
+        KEY     "reasoning_effort", .Lk_effort
         KEY     "chat_template_kwargs", .Lk_kwargs
         KEY     "n", .Lk_n
         KEY     "stop", .Lk_stop
@@ -230,6 +233,20 @@ api_chat:
 .Lk_stop:
         ADRL    x22, c_stop_bad
         b       1f
+.Lk_effort:
+        bl      js_str
+        cbz     x0, .Lbad_json
+        mov     x9, #2                          // a level
+        cmp     x1, #4
+        b.ne    11f
+        ldr     w10, [x0]
+        mov     w11, #0x6F6E                    // "none"
+        movk    w11, #0x656E, lsl #16
+        cmp     w10, w11
+        cset    x9, ne
+        add     x9, x9, #1
+11:     STG     x9, c_effort
+        b       .Lnext
 .Lk_tools:
         ADRL    x22, c_tools_bad
 1:      mov     x23, x26                        // raw value: only [] and "" pass
@@ -705,7 +722,32 @@ api_chat:
 3:      LDG     x9, c_n_bad
         cbz     x9, 4f
         FAIL    "invalid_value", "n", "only n = 1 is supported"
-4:      LDG     x9, c_stop_bad
+4:      LDG     x9, c_think_kw                  // the think switch: chat_template_kwargs', else
+        LDG     x10, c_think                    // think, else reasoning_effort none
+        cmp     x9, #0
+        csel    x10, x9, x10, ge
+        ADRL    x3, s_think
+        ADRL    x11, s_kwargs
+        csel    x3, x11, x3, ge
+        tbz     x10, #63, 42f
+        LDG     x9, c_effort
+        cmp     x9, #1
+        b.ne    45f
+        ldr     x9, [x28, #EI_THINK]
+        tbnz    x9, #4, 45f
+        mov     x10, #0
+        ADRL    x3, s_effort
+42:     STG     x10, c_think
+        mov     w0, #400
+        ADRL    x2, s_unsupported
+        ldr     x9, [x28, #EI_THINK]
+        cbnz    x10, 41f
+        ADRL    x4, s_m_think_off
+        tbz     x9, #1, .Lfail
+        b       45f
+41:     ADRL    x4, s_m_think_on
+        tbz     x9, #0, .Lfail
+45:     LDG     x9, c_stop_bad
         cbz     x9, 5f
         FAIL    "unsupported_parameter", "stop", "stop sequences are not supported"
 5:      LDG     x9, c_tools_bad
@@ -733,11 +775,12 @@ api_chat:
 76:     ADRL    x22, g_gen
         str     w1, [x22, #GR_GKIND]
         cbz     w1, 78f
-        LDG     x9, c_think
-        LDG     x10, c_think_kw
-        cmn     x10, #1
-        csel    x9, x9, x10, eq
-        tbnz    x9, #0, 77b
+        LDG     x9, c_think                     // (asked for: without the switch it is off here)
+        cmp     x9, #1
+        b.eq    77b
+        ldr     x9, [x28, #EI_THINK]
+        tbz     x9, #1, 78f
+        STG     xzr, c_think
 78:     LDG     x9, c_rf_schema_len
         str     w9, [x22, #GR_SCHEMA_LEN]
         LDG     x9, c_rf_schema
@@ -805,11 +848,27 @@ api_chat:
         cmp     x9, #0
         cinc    x9, x9, eq
 12:     str     x9, [x22, #GR_SEED]
+        LDG     x9, c_effort
+        cbz     x9, 124f
+        ldr     x10, [x28, #EI_THINK]
+        tbz     x10, #4, 125f
+        FAIL    "unsupported_parameter", "reasoning_effort", "this image does not take reasoning_effort for this model"
+125:    cmp     x9, #1
+        b.ne    126f
         LDG     x9, c_think
-        LDG     x10, c_think_kw
-        cmn     x10, #1
-        csel    x9, x9, x10, eq
-        and     x9, x9, #1
+        cmp     x9, #1
+        b.ne    124f
+        FAIL    "invalid_value", "reasoning_effort", "reasoning_effort none contradicts the think switch"
+126:    tbnz    x10, #0, 127f
+        FAIL    "unsupported_parameter", "reasoning_effort", "thinking cannot be turned on for this model"
+127:    tbz     x10, #3, 128f
+        FAIL    "unsupported_parameter", "reasoning_effort", "this image takes only none: turn thinking on or off with think"
+128:    FAIL    "unsupported_parameter", "reasoning_effort", "this model has no levels of reasoning effort: turn thinking on or off with think"
+124:    LDG     x9, c_think                     // 1, 0, or -1: as the model does without the switch
+        tbz     x9, #63, 123f
+        ldr     x9, [x28, #EI_THINK]
+        lsr     x9, x9, #2
+123:    and     x9, x9, #1
         str     x9, [x22, #GR_FLAGS]
         str     xzr, [x22, #GR_RESULT]
         LDG     x9, c_receipt
@@ -2640,6 +2699,12 @@ s_max_tokens:   .asciz "max_tokens"
 s_max_ctokens:  .asciz "max_completion_tokens"
 s_include_usage: .ascii "include_usage"
 s_enable_thinking: .ascii "enable_thinking"
+s_think:        .asciz "think"
+s_effort:       .asciz "reasoning_effort"
+s_kwargs:       .asciz "chat_template_kwargs"
+s_unsupported:  .asciz "unsupported_parameter"
+s_m_think_on:   .asciz "thinking cannot be turned on for this model"
+s_m_think_off:  .asciz "thinking cannot be turned off for this model"
 s_empty:        .asciz ""
 s_messages_idx: .asciz "messages["
 s_sfx_role:     .asciz "].role"
@@ -2725,6 +2790,7 @@ c_receipt:      .quad 0
 c_n_bad:        .quad 0
 c_stop_bad:     .quad 0
 c_tools_bad:    .quad 0
+c_effort:       .quad 0                         // reasoning_effort: 0 absent, 1 none, 2 a level
 c_model:        .quad 0
 c_model_len:    .quad 0
 c_rf_on:        .quad 0                         // response_format: present

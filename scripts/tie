@@ -81,19 +81,21 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       With --receipt also that a receipt is this server's: a signed one, or one
       of the no-OS image, which has to be running since it made it; --save
       keeps what the check below needs.
-      Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
+      Runs the compiled tie (TIE_BIN, PATH, build/tie, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
                      [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
                      [--model FILE | --model-sha256 HEX] [--ple FILE | --ple-sha256 HEX]
                      [--draft-sha256 HEX] [--kev-sha256 HEX] [--nvidia-collateral FILE]
+                     [--attest-platform P]... [--pcr N=HEX]...
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). --model and --ple are the
       model files you have, which the receipt and the evidence then have to
-      name. Runs tie-attest too
+      name. Runs the compiled tie too
 
   scripts/tie replay RECEIPT REQUEST (--url URL [--token T] [--model FILE] [--ple FILE]
                       | --engine ASM-LLM --model FILE [--ple FILE] [--server SERVER])
@@ -1188,8 +1190,12 @@ def build_row(a):
     os.environ["VERSION"] = env["VERSION"]
     row = read_row(a.row)
     form = a.form
-    if a.attest and form != "server":
-        raise Refused("--attest is for a server image (--form server)")
+    if a.attest and form not in ("server", "raw"):
+        raise Refused("--attest is for a server image (--form server), or for the raw one for confidential VMs (--form raw, RAW_ARCH=amd64)")
+    if a.attest and form == "raw":
+        env["RAW_ARCH"] = os.environ.get("RAW_ARCH") or "amd64"
+        if env["RAW_ARCH"] != "amd64":
+            raise Refused("--form raw --attest: confidential VMs are x86-64 (RAW_ARCH=amd64)")
     fams = gpu_families(a)
     if form in ("gpu", "container") and not fams:
         raise Refused("--form %s needs --gpu FAMILY[,FAMILY] (%s)" % (form, ", ".join(GPU_FAMILIES)))
@@ -1254,12 +1260,12 @@ def build_row(a):
             say("  GPU image (%s): %s" % (fam, img))
         return 0
     m["form"] = form
-    if form == "server":
+    if form == "server" or a.attest:
         m["attest"] = bool(a.attest)
-    path = write_manifest(m, os.path.join(work, "BUILD-%s.json" % (form if form != "raw" else "raw-" + env.get("RAW_ARCH", "arm64"))))
+    path = write_manifest(m, os.path.join(work, "BUILD-%s%s.json" % (form if form != "raw" else "raw-" + env.get("RAW_ARCH", "arm64"), "-attest" if a.attest and form == "raw" else "")))
     say("# build manifest %s (sha256 %s)" % (path, sha256_of(path)))
     env["BUILD_MANIFEST"] = path
-    env["ATTEST"] = "1" if a.attest and form == "server" else "0"
+    env["ATTEST"] = "1" if a.attest else "0"
     if a.dry_run:
         env["DRY_RUN"] = "1"
     if form in ("server", "eval"):
@@ -1817,33 +1823,33 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "6"         # const checks in server/cmd/tie-attest/main.go
+TIE_CHECKS = "7"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
-    """The verifier binary (server/cmd/tie-attest), or go run of it. One of
+    """The compiled tie (server/cmd/tie), or go run of it: it has the verifier. One of
     another release is refused: it would check less, or not what this file says."""
-    for c in (os.environ.get("TIE_ATTEST_BIN"), shutil.which("tie-attest"), os.path.join(REPO, "build", "tie-attest")):
-        if c and os.access(c, os.X_OK):
+    for c in (os.environ.get("TIE_BIN"), shutil.which("tie"), os.path.join(REPO, "build", "tie")):
+        if c and os.access(c, os.X_OK) and not os.path.samefile(c, __file__):
             p = subprocess.run([c, "checks"], capture_output=True, text=True)
-            if p.returncode or p.stdout.strip() != TIE_ATTEST_CHECKS:
-                raise Refused("%s is of another release than this scripts/tie: build it again (make tie-attest)" % c)
+            if p.returncode or p.stdout.strip() != TIE_CHECKS:
+                raise Refused("%s is of another release than this scripts/tie: build it again (make tie)" % c)
             return [c], None
     if shutil.which("go"):
-        return ["go", "run", "./cmd/tie-attest"], os.path.join(REPO, "server")
-    raise Refused("tie-attest not found: make tie-attest, or set TIE_ATTEST_BIN")
+        return ["go", "run", "./cmd/tie"], os.path.join(REPO, "server")
+    raise Refused("the compiled tie, which has the verifier, is not here: make tie, or set TIE_BIN")
 
 
 def verify_attest(a):
     cmd, cwd = tie_attest()
     if a.receipt and not a.attest:
-        args = ["receipt", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
+        args = ["verify", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
         if a.request:
             args += ["--request", os.path.abspath(a.request)]
         if a.at:
             args += ["--at", a.at]
     else:
-        args = ["verify", "--url", a.attest]
+        args = ["verify", "--attest", a.attest]
         if a.insecure_tls:
             args += ["--insecure-tls"]
         if a.save:
@@ -1870,6 +1876,8 @@ def verify_attest(a):
         args += ["--image-digest", d]
     if a.config:
         args += ["--config", os.path.abspath(a.config)]
+    if a.expect:
+        args += ["--expect", os.path.abspath(a.expect)]
     for k in ("model", "ple"):          # the file itself: its digest is what the check compares
         if getattr(a, k):
             if getattr(a, k + "_sha256"):
@@ -1899,10 +1907,10 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "expect", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256",
-                "allow_no_platform", "evidence", "request", "at"),
+                "efi", "image_digest", "config", "expect", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2299,10 +2307,13 @@ def main(argv):
     v.add_argument("--server-sha256", metavar="HEX",
                    help="with --attest or --receipt: the server binary's sha256; without it a warning says that nothing was compared with it")
     v.add_argument("--efi", action="append", metavar="FILE",
-                   help="with --attest, the no-OS image: the BOOTX64.EFI that has to be all that booted (repeatable: any of them)")
+                   help="with --attest or --receipt, the no-OS image: the BOOTX64.EFI that has to be all that booted (repeatable: any of them)")
     v.add_argument("--image-digest", action="append", metavar="HEX",
-                   help="with --attest, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX SHA-384)")
-    v.add_argument("--config", metavar="FILE", help="with --attest, the no-OS image: the LLM.CFG it has to run with")
+                   help="with --attest or --receipt, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX and on AWS SHA-384)")
+    v.add_argument("--config", metavar="FILE", help="with --attest or --receipt, the no-OS image: the LLM.CFG it has to run with")
+    v.add_argument("--expect", metavar="FILE",
+                   help="with --attest or --receipt, the no-OS image: boot image, LLM.CFG and build manifest in one file, IMAGE.img.expect.json, "
+                        "in place of --efi, --image-digest, --config and --manifest")
     v.add_argument("--model-sha256", metavar="HEX",
                    help="with --attest or --receipt: the model file's sha256; needed when the manifest names no model")
     v.add_argument("--ple", metavar="FILE", help="with --attest or --receipt: the PLE table you expect, a Qwen4 model's second file")

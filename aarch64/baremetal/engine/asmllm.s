@@ -393,6 +393,21 @@ engine_info:
 1:      mov     x0, x12
         str     x9, [x0, #EI_NAME]
         str     x11, [x0, #EI_TMPL]
+        LDG     x0, g_kind
+        LDG     x1, g_crf
+        bl      chat_thinks
+        mov     x30, x13
+        mov     w9, w0
+        LDG     x0, g_kind
+        cmp     x0, #13                         // gpt-oss: levels of effort, and it always reasons
+        b.ne    1f
+        orr     w9, w9, #24
+1:      cmp     x0, #20                         // Qwen3.8: levels of effort
+        b.ne    1f
+        orr     w9, w9, #8
+1:
+        mov     x0, x12
+        str     x9, [x0, #EI_THINK]
         ADRL    x10, g_ready                    // READY payload
         ldr     w9, [x10, #8]
         str     x9, [x0, #EI_CTX]

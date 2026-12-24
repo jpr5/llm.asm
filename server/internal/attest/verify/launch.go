@@ -41,6 +41,26 @@ var SeenOnGoogle = []SeenMeasurement{
 		"us-central1-a, c3-standard-4", "December 22, 2026"},
 }
 
+// Seen lists the places (regions, or a zone) where TIE has read a launch
+// measurement of this platform, for a check that refuses unknown ones (boot as in
+// checkLaunch); nil: it refuses none.
+func Seen(platform string, boot bool) []string {
+	var l []SeenMeasurement
+	switch {
+	case platform == attest.PlatformAzureSNP || platform == attest.PlatformAzureTDX:
+		l = SeenOnAzure
+	case platform == attest.PlatformTDX && boot:
+		l = SeenOnGoogle
+	}
+	var out []string
+	for _, s := range l {
+		if place, _, _ := strings.Cut(s.Where, ","); s.Platform == platform && !slices.Contains(out, place) {
+			out = append(out, place)
+		}
+	}
+	return out
+}
+
 // checkLaunch holds a platform's launch measurement to the pinned ones. With
 // none pinned, on Azure it has to be one TIE has seen, and on Google Cloud too
 // when the check relies on the boot chain (boot). Otherwise, where the report

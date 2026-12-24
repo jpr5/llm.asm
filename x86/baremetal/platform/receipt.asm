@@ -13,7 +13,7 @@
 ;   rc_write(rdi = rc, rsi = created)   "receipt":{...} at g_ob, of the request
 ;                                       in g_gen
 ;   rc_known(rdi = sha256 of a receipt) -> eax = 1: it is one of the last RC_KEPT
-;                                       that rc_write wrote (attest.asm; BM_CVM)
+;                                       that rc_write wrote (evidence.asm)
 ;
 ; The model's fingerprint is not worked out here: the image's LLM.CFG has it
 ; (model_sha256=) with the CRC of the model check file it was made with
@@ -30,7 +30,7 @@ extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_che
 %define RC_KEPT         1024            ; a power of two
 
 section .text
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 global rc_known
 %endif
 global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
@@ -288,7 +288,7 @@ rc_write:
     mov     edi, '}'
     call    ob_c
     mov     qword [rbx + RC_ON], 0
-%ifdef BM_CVM
+%ifdef BM_ATTEST
     lea     rdi, [g_rc_sha]             ; the receipt's own sha256, for evidence that names it
     call    sha256_init
     lea     rdi, [g_rc_sha]
@@ -324,7 +324,7 @@ rc_write:
     mov     [g_ob], rax
     ret
 
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 rc_known:
     mov     rcx, [g_rc_count]
     mov     eax, RC_KEPT

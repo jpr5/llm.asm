@@ -271,7 +271,7 @@ type GPUFacts struct {
 
 // GPUReference compares a report, whose signature, chain and nonce are checked,
 // with what NVIDIA publishes, and gives its lines of the verdict. It is a
-// package of its own (nvrim), so that what it needs is in tie-attest alone.
+// package of its own (nvrim), so that what it needs is in tie alone.
 type GPUReference interface {
 	CheckGPU(GPUFacts) []Check
 }

@@ -316,7 +316,7 @@ _start:
     mov     qword [rel opt_max_tok], 128
     mov     qword [rel opt_threads], 0  ; 0 = auto-detect available CPUs
     mov     qword [rel opt_ctx_len], 2048
-    mov     dword [rel opt_think], 0
+    mov     dword [rel opt_think], 4    ; as the file's template has it (tok_build_chat_prompt)
     mov     dword [rel opt_raw], 0
     mov     dword [rel opt_chat], 0
     mov     dword [rel opt_has_prompt], 0
@@ -415,8 +415,16 @@ _start:
     lea     rsi, [rel flg_think]
     call    str_eq
     test    eax, eax
-    jz      .chk_raw
+    jz      .chk_nothink
     mov     dword [rel opt_think], 1
+    jmp     .arg_next
+.chk_nothink:
+    mov     rdi, r14
+    lea     rsi, [rel flg_nothink]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_raw
+    mov     dword [rel opt_think], 0
     jmp     .arg_next
 
 .chk_raw:
@@ -3364,8 +3372,8 @@ go_emit:
     cmp     qword [rel go_fin], 1
     je      .msg_set
     mov     eax, 3
-    cmp     dword [rel opt_think], 0
-    je      .msg_set
+    cmp     dword [rel opt_think], 1
+    jne     .msg_set
     mov     edi, 1                      ; --think: an analysis message, framed
     lea     rsi, [rel go_think_open]
     mov     edx, 8
@@ -6194,6 +6202,7 @@ flg_n:          db "-n", 0
 flg_t:          db "-t", 0
 flg_c:          db "-c", 0
 flg_think:      db "--think", 0
+flg_nothink:    db "--no-think", 0
 flg_raw:        db "--raw", 0
 flg_tokens:     db "--tokens", 0
 flg_temp:       db "--temp", 0
@@ -6318,7 +6327,8 @@ msg_usage:
     db "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),", 10
     db "                       lowered to what the memory available holds of the KV cache", 10
     db "  --chat               Interactive multi-turn chat (preserves KV-cache)", 10
-    db "  --think              Enable Qwen3 <think> reasoning mode", 10
+    db "  --think, --no-think  Reason first, or answer directly (default: directly; Granite 4.2", 10
+    db "                       and Nemotron reason, as their templates have it)", 10
     db "  --raw                Do not wrap prompt in Qwen3 chat template", 10
     db "  --tokens <csv>       Pass exact comma-separated token IDs", 10
     db "  --temp <float>       Temperature (0.0 = greedy, default: 0.0)", 10

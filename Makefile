@@ -355,7 +355,7 @@ $(TEST_JGRAM): $(BUILD)/test_jgram.o $(BUILD)/jgram.o
 test-jgram-x86: $(TEST_JGRAM)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
 
-test-jgram: $(TEST_JGRAM) $(A64_JGRAM_TEST)
+test-jgram: $(TEST_JGRAM) $(BUILD)/a64/jgram_test
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 
 # The schema compiler fuzzed against the reference, with time and memory
@@ -1307,7 +1307,7 @@ TP_SPIN        ?= normal
 TP_ARGS        ?=
 TP_STRESS_OBJS := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_XDIR)/matmul.o \
                   $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/pretok.o \
-                  $(A64_BUILD)/arch.o
+                  $(A64_BUILD)/tokenizer.o $(A64_BUILD)/arch.o
 TP_STRESS_BIN  := $(if $(filter tiny,$(TP_SPIN)),$(A64_TINY),$(A64_BUILD))/tp_stress
 TP_RUN_ARGS     = -t $(TP_THREADS) -s $(TP_SECONDS) -i $(TP_ITERS) -m $(TP_MIX) -z $(TP_SIZE) \
                   -p $(TP_PAUSE_US) -P $(TP_PAUSE_EVERY) -r $(TP_REINIT) -S $(TP_SEED) $(TP_ARGS)
@@ -1340,7 +1340,7 @@ $(A64_BUILD)/cpus_probe-fixed: $(A64_BUILD)/cpus_probe.o $(A64_BUILD)/threads_fi
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
 
 .PHONY: test-cpus-a64
-test-cpus-a64: $(A64_BUILD)/cpus_probe $(A64_BUILD)/cpus_probe-fixed $(A64_TARGET) $(WORKER_DEP)
+test-cpus-a64: $(A64_BUILD)/cpus_probe $(A64_BUILD)/cpus_probe-fixed $(A64_TARGET) $(BUILD)/synth/models.json
 	$(PYTHON) $(A64_DIR)/tests/cpus_test.py --probe $(A64_BUILD)/cpus_probe \
 		--probe-fixed $(A64_BUILD)/cpus_probe-fixed --bin $(A64_TARGET) \
 		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --run "$(A64_RUN)"
@@ -1945,7 +1945,7 @@ WORKER_BIN    ?= $(A64_TARGET)
 WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
-.PHONY: tie-attest test-attest synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
+.PHONY: tie test-attest synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
         test-server-x86 test-server-arch-a64 test-server-arch-x86 \
         image-eval image-server image-test
 
@@ -2219,14 +2219,15 @@ tie-crc: $(BUILD)/tie-crc
 $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/cmd/tie-crc/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-crc
 
-# tie-attest: the attestation verifier (scripts/tie verify --attest) for this host.
+# tie: the program for whoever runs a server, for this host: tie start, list and stop, and
+# the attestation verifier, tie verify (scripts/tie verify --attest runs it too).
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
 # simulator; needs cgo and libcrypto headers, e.g. libssl-dev) and
 # go-sev-guest's test-only AMD signer.
-tie-attest: $(BUILD)/tie-attest
+tie: $(BUILD)/tie
 
-$(BUILD)/tie-attest: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/cmd/tie-attest/*.go)
-	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-attest
+$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json server/cmd/tie/*.go)
+	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
 
 test-attest:
 	cd server && $(GO_ENV) $(GO) vet -tags tpmsim,attest ./...
@@ -3194,7 +3195,7 @@ CHAT_FAMILIES := gemma/synth-gm gptoss/synth-go granite/synth-g41 granite/synth-
                  nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
 CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
                $(GGUF_DIR)/synth-g4-mix.gguf
-CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
+CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
 $(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py gptoss_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
 	for f in gemma gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
@@ -3329,6 +3330,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
 #   make test-baremetal-tdx-x86              its Intel TDX paths, a stand-in for the TDX module (test image)
+#   make test-baremetal-nitro-x86            the GPU images' attestation on AWS, a stand-in for NitroTPM
 #   make test-gvnic-x86                      gVNIC driver against a device model, also with shared memory
 #   make test-hyperv-x86                     VMBus, netvsc, shutdown channel against a host model; fuzz pass
 #   make test-hyperv-cvm-x86                 the same with the confidential VM image's objects
@@ -3338,8 +3340,9 @@ BMX_ENGINE   ?= echo
 BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
+$(foreach d,platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/attest.o) $(BMX_BUILD)/platform-gpu/nitro.o: $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -3422,11 +3425,11 @@ baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 # The confidential VM image: the platform assembled with BM_CVM. On Azure's
 # SEV-SNP (cvm.asm): VMBus through the GHCB page and host-visible memory under a
 # paravisor. On Google Cloud's Intel TDX (tdx.asm): the host asked for by TDCALL.
-# attest.asm: measured boot and GET /v1/attestation on both. Release images are
-# built without it.
+# attest.asm: measured boot and GET /v1/attestation on both, with tpm.asm and
+# evidence.asm. Release images of the CPU engine are built without them.
 #   [LICENSES_DIR=dir] make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
 #     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img (LICENSES_DIR/BUILD.JSON: the measured manifest)
-BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
 $(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM $< -o $@
@@ -3439,7 +3442,29 @@ $(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
 	$$(X86_OBJCOPY) -O binary $$< $$@
 	truncate -s %4096 $$@
 endef
-$(foreach t,echo asmllm,$(eval $(call BMX_CVM_RULES,$(t))))
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
+.PHONY: baremetal-x86-cvm
+baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
+# The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
+# instance with NitroTPM (nitro.asm). nitro-echo is the same with the test engine.
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro
+BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
+$(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO $< -o $@
+$(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO $< -o $@
+.PHONY: baremetal-gpu-objs
+baremetal-gpu-objs: $(BMX_GPU_OBJS)
+$(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o -o $@
+$(BMX_BUILD)/nitro-echo/BOOTX64.EFI: $(BMX_BUILD)/nitro-echo/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+
 .PHONY: baremetal-image-x86-cvm
 baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img $< $(BMX_CFG) \
@@ -3449,7 +3474,7 @@ baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # tdx_sim.asm in the place of the TDX module, the host and the firmware, and a Go
 # test plays the quoting service and checks the evidence (server/internal/attest/
 # verify/image_qemu_test.go). Never shipped, and not TDX.
-BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
 $(BMX_BUILD)/platform-tdxsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM $< -o $@
@@ -3476,10 +3501,16 @@ test-baremetal-azure-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 	cd server && TIE_CVM_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestAzureTDXImage$$' ./internal/attest/verify
 
+# The GPU images' attestation with a stand-in for AWS's NitroTPM (image_nitro_qemu_test.go).
+.PHONY: test-baremetal-nitro-x86
+test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI
+	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestNitroImage$$' ./internal/attest/verify
+
 # No locked instruction of the x86 engine or images may straddle a cache line
 # (scripts/check_split_locks.py says why). x86-64 host.
 .PHONY: check-locks
-check-locks: $(TARGET) $(Q35_TARGET) $(foreach t,echo asmllm asmllm-qwen35 cvm-echo cvm-asmllm,$(BMX_BUILD)/$(t)/image.elf) $(OS_ELF64)
+check-locks: $(TARGET) $(Q35_TARGET) $(foreach t,echo asmllm asmllm-qwen35 cvm-echo cvm-asmllm nitro-echo,$(BMX_BUILD)/$(t)/image.elf) $(OS_ELF64)
 	$(PYTHON) scripts/check_split_locks.py $^
 
 baremetal-image-x86: $(BMX_EFI)
@@ -3794,6 +3825,18 @@ gpu-cc-image:
 	sh scripts/gpu/cc-image.sh $(or $(CC_STEPS),build sign pack)
 test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
 	sh scripts/gpu/test_cc_image.sh $(TARGET) $(SYNTH_DIR)/synth-q2-q40.asmbin $(CC_CASES)
+# What a DGX Spark tells about itself (gpu/spark/look.py: reads only), on a
+# made-up one: the summary, and nothing private in it (needs python3)
+.PHONY: test-spark-look
+test-spark-look:
+	$(PYTHON) -B gpu/spark/look_test.py
+# One kernel through the ARM64 client of NVIDIA's driver (gpu/spark/hello.py,
+# nvrm.s) against a model of the driver and the GPU; needs python3, aarch64
+# binutils (TOOL=prefix) and, off ARM64, qemu-aarch64; with nasm on x86-64 also
+# that sm120.s is current and the launch descriptor is upstream's
+.PHONY: test-spark-hello
+test-spark-hello:
+	$(PYTHON) -B gpu/spark/hello_test.py
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

@@ -16,7 +16,7 @@ From [google/go-tpm-tools](https://github.com/google/go-tpm-tools) at commit
 They are Google's, under the Apache License 2.0; its text is in
 [licenses/Apache-2.0.txt](../../../../../licenses/Apache-2.0.txt). The
 repository has no `NOTICE` file. The samples are used by the tests only; the
-root certificate is built into `tie-attest`, and only its SHA-256 counts
+root certificate is built into `tie`, and only its SHA-256 counts
 (`GoogleRootSHA256`). The names of a project and a VM in the certificates are
 those of a test of Google's.
 

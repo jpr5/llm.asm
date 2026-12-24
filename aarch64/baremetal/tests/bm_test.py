@@ -913,6 +913,7 @@ REQUESTS = [
     ("think", {"messages": [U("think about it")], "max_tokens": 12, "think": True}),
     ("template kwargs", {"messages": [U("think about it")], "max_tokens": 12, "think": False,
                          "chat_template_kwargs": {"enable_thinking": True}}),
+    ("reasoning_effort null", {"messages": [U("hello")], "max_tokens": 4, "reasoning_effort": None}),
     ("max_completion_tokens", {"messages": [U("hello")], "max_completion_tokens": 9, "max_tokens": 3}),
     ("nulls and unknown keys", {"messages": [U("hello")], "max_tokens": 8, "stop": None, "tools": [], "n": 1,
                                 "user": "x", "metadata": {"a": [1, 2, {"b": "]}"}]}, "logprobs": False,
@@ -985,6 +986,10 @@ REQUESTS = [
     ("schema null", {"messages": [U("a")], "response_format": {"type": "json_schema",
                                                                "json_schema": {"schema": None}}}),
     ("schema too large", {"messages": [U("a")], "response_format": RF({"type": "object", "description": "x" * 17000})}),
+    ("reasoning_effort", {"messages": [U("a")], "reasoning_effort": "low"}),
+    ("reasoning_effort empty", {"messages": [U("a")], "reasoning_effort": ""}),
+    ("reasoning_effort a number", {"messages": [U("a")], "reasoning_effort": 1}),
+    ("reasoning_effort none, think", {"messages": [U("a")], "reasoning_effort": "none", "think": True}),
     ("json_object with think", {"messages": [U("a")], "think": True, "response_format": {"type": "json_object"}}),
 ]
 
@@ -1003,6 +1008,10 @@ CHAT_REQUESTS = [
     ("two system messages", {"messages": [SYS, U("a"), ASST, SYS, U("b")], "max_tokens": 8}),
     ("stream, think", {"messages": [U("hello world")], "max_tokens": 12, "stream": True, "think": True,
                        "stream_options": {"include_usage": True}}),
+    ("think off", {"messages": [U("hello world")], "max_tokens": 8, "think": False}),
+    ("reasoning_effort none", {"messages": [U("hello world")], "max_tokens": 8, "reasoning_effort": "none"}),
+    ("template kwargs off, think on", {"messages": [U("hello world")], "max_tokens": 8, "think": True,
+                                       "chat_template_kwargs": {"enable_thinking": False}}),
     ("json_object", {"messages": [U("an object")], "max_tokens": 8, "response_format": {"type": "json_object"}}),
 ]
 

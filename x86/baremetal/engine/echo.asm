@@ -28,6 +28,12 @@
 extern g_cfg, k_streq
 extern plat_alloc, plat_parallel_for, plat_ncpus, plat_clock_ns, kputs, kputu
 
+%ifdef BM_NITRO
+extern efi_slurp, g_fw, g_fw_len
+section .rodata
+s_fw:           db "GSP.DAT", 0
+%endif
+
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step
@@ -35,6 +41,17 @@ global engine_slots, engine_start, engine_cancel, engine_step
 ; engine_load(rdi = plat_env) -> LOAD_WHOLE: no model here; a payload file,
 ; if there is one, arrives whole in ENV_PAYLOAD as before.
 engine_load:
+%ifdef BM_NITRO                         ; a test's stand-in for a GPU's firmware
+    sub     rsp, 8
+    lea     rdi, [rel s_fw]
+    call    efi_slurp
+    add     rsp, 8
+    test    rax, rax
+    jle     .r
+    mov     [rel g_fw], rax
+    mov     [rel g_fw_len], rdx
+.r:
+%endif
     mov     eax, LOAD_WHOLE
     ret
 
@@ -113,6 +130,7 @@ engine_info:
     mov     [rbx + EI_NAME], rax
     mov     qword [rbx + EI_CTX], BUF_SIZE
     mov     qword [rbx + EI_MAX_TOKENS], 32768
+    mov     qword [rbx + EI_THINK], 3   ; the switch changes nothing
     call    plat_ncpus
     mov     [rbx + EI_THREADS], rax
     mov     rax, [rel g_nslots]

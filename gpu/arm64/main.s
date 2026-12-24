@@ -1,7 +1,7 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]
 //
 // PROMPTS: a text file, a line for each: how many tokens to write, then the
 // prompt's ids.  Every prompt is a new conversation; what is written is the token
@@ -9,7 +9,9 @@
 // SCORES: a file that gets the scores each token was chosen from, f32, a row each.
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
-// HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).
+// HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).  Without
+// it: pages of 2 MiB, in the GPU's L2 cache where the driver says that the CPU's
+// accesses look into it.  0: pages of 64 KiB, not in that cache.
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -82,12 +84,17 @@ _start:
         csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
+        mov     w0, #HOW_FAST
         ldr     x9, [sp]
         cmp     x9, #8
-        b.lo    22f
-        ldr     x0, [x28, #48]
+        b.lo    23f
+        ldr     x9, [x28, #48]
+        ldrb    w10, [x9]
+        cmp     w10, #'-'
+        b.eq    23f
+        mov     x0, x9
         bl      parse_u64
-        stg     w0, g_mem_how
+23:     stg     w0, g_mem_how
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -164,8 +171,16 @@ _start:
         ldg     x0, g_huge
         lsr     x0, x0, #20
         bl      out_dec
-        puts    "\n"
-        ldr     x9, [sp]
+        ldg     w9, g_mem_how
+        ldg     w10, g_coherent
+        cmp     w10, #1
+        ccmp    w9, #0, #4, eq
+        b.eq    34f
+        tbz     w9, #1, 34f
+        puts    ", in the GPU's L2 cache\n"
+        b       35f
+34:     puts    ", not in the GPU's L2 cache\n"
+35:     ldr     x9, [sp]
         cmp     x9, #9
         b.lo    32f
         mov     w0, #FLOOR
@@ -253,7 +268,7 @@ _start:
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]\n"
         mov     w0, #1
         b       quit
 

@@ -12,7 +12,8 @@ has the GPU to itself, and this refuses to start one while something else
 computes there.
 
 TIE         the file of ask.py, exact mode; one of ask.py's questions comes first and
-            has to get its recorded answer.  --how: how it asks for memory (pace.py)
+            has to get its recorded answer.  --how: how it asks for memory (pace.py;
+            3, the engine's own way, without it)
 llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
             pieces of 512 and of 2,048 tokens, of which the faster counts
 vLLM        a checkpoint of its own, because its GGUF support is experimental and
@@ -240,7 +241,7 @@ def vllm(a, folder, texts):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, default=0, choices=range(8), help="how TIE asks for memory (pace.py's best)")
+    ap.add_argument("--how", type=int, default=3, choices=range(8), help="how TIE asks for memory (pace.py)")
     ap.add_argument("--llama-bench", help="the owner's llama-bench")
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--vllm-image", help="a docker image with vLLM that is here already, best with its sha256")

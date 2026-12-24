@@ -31,8 +31,7 @@ no setting changed, a summary without private data, the log in
 | `sys.s`, `say.s`, `spark.inc` | system calls, printing, macros |
 | `tests/` | a model of the driver and the GPU that the programs run against |
 
-All memory is the computer's own, cached by the CPU and coherent with the GPU,
-at one address for both.  A program that asks for more than there is can stop
+A program that asks for more than there is can stop
 the whole machine, so each one refuses under 8 GiB free.
 
 A launch is over when the number that it writes at its end is there.  The queue's
@@ -54,11 +53,30 @@ tape again (x86-64 Linux with NASM, half an hour or more).  The new bytes are
 proven on a Spark when step 3 has run there once more:
 `python3 gpu/arm64/gen.py --check` says which are not.
 
-The driver gives system memory in pages of 64 KiB at most, and keeps it out of the
-GPU's L2 cache, unless it is asked.  `g_mem_how` asks for pages of 2 MiB
-(`HOW_HUGE`), and for memory that the GPU's L2 cache holds and the CPU's accesses
-still find there (`HOW_L2`; this chip is one of three that can).  It is 0 until
-step 5 has said what they bring.
+## Memory
+
+All memory is the computer's own, cached by the CPU and coherent with the GPU,
+at one address for both.  The driver gives it in pages of 64 KiB at most, and
+keeps it out of the GPU's L2 cache, unless it is asked.  `g_mem_how` asks for
+pages of 2 MiB (`HOW_HUGE`) and for memory in that cache (`HOW_L2`).  The engine
+asks for both: step 5 showed that reading a prompt is several times as fast then.
+Step 3 plays its tapes both ways (on a Spark, only without the cache so far).
+
+What could go wrong with a cache is that one side reads old bytes.
+
+- **It has to be a chip where the CPU looks into the GPU's L2 cache.**  The driver
+  knows (`COHERENCE_INFO` 1; a Spark says so, a card in a PCIe slot doesn't).  On
+  another chip it would take the request without a word and not do it.  So the
+  client asks the driver first, and without a clear yes it leaves the cache out.
+- **What the CPU wrote is there for the GPU:** a barrier stands before the doorbell,
+  and every graph drops the caches above L2 before its first launch.
+- **What the GPU wrote is there for the CPU:** a graph's last launch ends with a
+  barrier for system memory, and only then writes the number that the CPU waits for.
+- That number, the queue and the driver's error word are never in the L2 cache.
+- **Step 3 is the test:** after every launch the CPU compares what the GPU wrote,
+  and writes the input again for the next round.
+
+When no pages of 2 MiB are free, a buffer gets small ones, and the log says so.
 
 The engine that reads a model on this client is [gpu/arm64](../arm64/README.md).
 

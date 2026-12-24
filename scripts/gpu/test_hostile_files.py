@@ -7,8 +7,8 @@ A model file is hostile: the GPU engines on generated files that contradict them
              the GPU's memory from the host's and runs no kernel (scripts/gpu/vfio.sh null; scripts/gpu/null_linux.sh
              makes it an ordinary program: no hugepage, no root), under scripts/guard_run.c
   --trace    tieops on the tracing driver (scripts/gpu/trace/link.sh ops), the same runtime for the families that the null
-             one has no kernels for (experts, gpt-oss, Qwen4): a prompt of 20 tokens and a decode step are recorded.  A file
-             with the layer that Qwen4 drafts with runs with drafts too (--drafts: only so)
+             one has no kernels for (experts, gpt-oss, Qwen4): a prompt of 20 tokens and a decode step are recorded.  --drafts:
+             with the layer that Qwen4 drafts with, which the files need then
   --nv       tie-nv (gpu/arm64), built here, against the model of a DGX Spark's driver (gpu/spark/tests/model.py)
   --metal    tie-metal, on a Mac with an Apple GPU
 
@@ -143,8 +143,10 @@ def main():
                 env = dict(os.environ, TIE_MAX_SEQ="1024", **draft, **{"TIE_FAST" if mode == "--fast" else "TIE_EXACT": "t"}, **({"TIE_PLE": table} if table and g.arch == "qwen4exp" else {}))
                 rc, out, err = fuzz.run(guard + [a.trace, file, "ids", ids, "2"], 120, env, td)
                 return rc, err, rc == 0
-            engines += [] if a.drafts else [("tieops, " + m[2:], lambda g, m=m: trace(g, m), None) for m in ("--fast", "--exact")]
-            engines += [("tieops, drafting, " + m[2:], lambda g, m=m: trace(g, m, {"TIE_DRAFT": "1"}), "draft") for m in ("--fast", "--exact")]
+            if a.drafts:
+                engines += [("tieops, drafting, " + m[2:], lambda g, m=m: trace(g, m, {"TIE_DRAFT": "1"}), "draft") for m in ("--fast", "--exact")]
+            else:
+                engines += [("tieops, " + m[2:], lambda g, m=m: trace(g, m), None) for m in ("--fast", "--exact")]
         if a.nv:
             import engine_test as nv
             program, image = nv.build(os.path.join(td, "nv"))
@@ -165,8 +167,6 @@ def main():
         for name, run, archs in engines:
             for g in files:
                 if archs == "draft":
-                    if not any("nextn.eh_proj" in t[0] for t in g.tn) or g.arch != "qwen4exp":
-                        continue
                     fuzz.apply(g, [], file, place)
                     if b"drafting with the model's own layer" not in run(g)[1]:
                         print("FAIL  %s, %s: it doesn't draft" % (name, g.name)); bad += 1

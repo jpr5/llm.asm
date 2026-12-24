@@ -73,6 +73,8 @@ p_k256:                                 ; K % 256 == 0, one matrix
 
 %ifndef SASS_SM120
 p_mv6:                                  ; k_mv_q6kg_4: K % 1024 == 0, whole rows of blocks
+    call f35_new
+    jz .no
     mov eax,[rdi+OPA_K]
     test eax,1023
     jnz .no
@@ -85,6 +87,8 @@ p_mv6:                                  ; k_mv_q6kg_4: K % 1024 == 0, whole rows
     ret
 
 p_dot4:                                 ; k_dot_q4kg_4: four tokens or more, up to 256 rows
+    call f35_new
+    jz .no
     cmp dword [rdi+OPA_ROWS],4
     jb .no
     cmp dword [rdi+OPA_ADD],0
@@ -104,10 +108,53 @@ p_dot4:                                 ; k_dot_q4kg_4: four tokens or more, up 
 ; delta_kernel() -> rsi = the chunk's delta rule, given the gates
 delta_kernel:
     lea rsi,[rel k_delta128_h]
-    test dword [rel ops_mode],PM_FTEST
+    call f35_new
     jnz .r
     lea rsi,[rel q35_k_delta128_prefill]
 .r: ret
+
+; f35_new() -> ZF clear: this GPU has run fast35.inc's kernels and the products that
+; stream-K splits (kq128_args.inc p_kg), or rows under test were asked for. Keeps the registers
+f35_new:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    call kh_sm89
+    lea rcx,[rel f35_ran]
+.l: cmp dword [rcx],-1
+    je .r                               ; (ZF)
+    cmp eax,[rcx]
+    jne .n
+    mov edx,[rel ops_ctx+OC_SMS]
+    cmp edx,[rcx+4]
+    jne .n
+    or edx,1
+    jmp .r
+.n: add rcx,8
+    jmp .l
+.r: pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+section .data
+align 4
+f35_ran:        dd 1, 58,  -1           ; 1: Ada, SMs (L4 58, L40S 142; family.asm)
+section .text
+p_quanta:                               ; k_quant_q8xs_a
+    xor eax,eax
+    call f35_new
+    setnz al
+    ret
 %endif
 
 p_mvg:                                  ; kq_mv_gguf

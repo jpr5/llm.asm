@@ -2657,7 +2657,7 @@ plain file's.
 <a id="qwen38-27b"></a>
 Qwen3.8-27B on the cards (Thu Dec 24, 2026; NVIDIA 595.112.07; sessions q38-card on
 an L4, g2-standard-4, tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge, and for
-speed tie-q38-l4b and tie-q38-l40sb, g6.xlarge and g6e.xlarge),
+speed tie-q38-l4b, tie-q38-l4c and tie-q38-l40sb, g6.xlarge and g6e.xlarge),
 LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes.
 
 Exact mode, on the L40S: the CPU engine's bytes in the logits after prompts of 1,536
@@ -2669,15 +2669,27 @@ most likely token is the same everywhere.  KL divergence / largest difference:
 
 | after | A10G | L4 | L40S |
 |---|---|---|---|
-| a prompt of 1,536 tokens | 1.2e-5 / 0.22 | 7.0e-6 / 0.22 | 6.4e-6 / 0.20 |
-| a prompt of 1,520 tokens | 1.4e-3 / 0.25 | 1.1e-3 / 0.28 | 1.6e-3 / 0.27 |
-| 8 tokens written after it | 1.5e-4 / 0.36 | 1.6e-4 / 0.38 | 8.2e-5 / 0.29 |
-| 16 tokens written after it | 1.8e-5 / 0.21 | 7.4e-6 / 0.20 | 6.9e-6 / 0.18 |
+| a prompt of 1,536 tokens | 1.2e-5 / 0.22 | 2.0e-5 / 0.19 | 6.4e-6 / 0.20 |
+| a prompt of 1,520 tokens | 1.4e-3 / 0.25 | 5.5e-4 / 0.27 | 1.6e-3 / 0.27 |
+| 8 tokens written after it | 1.5e-4 / 0.36 | 1.1e-4 / 0.31 | 8.2e-5 / 0.29 |
+| 16 tokens written after it | 1.8e-5 / 0.21 | 1.9e-5 / 0.20 | 6.9e-6 / 0.18 |
 
-The five requests gave the CPU engine's text on the L4 and the L40S.  On the A10G
-the sampled one left it after 195 characters.
+The five requests gave the CPU engine's text on the L40S.  On the A10G and the L4 the
+sampled one left it after 195 characters.
 
-Two more files on the L4 (g6.xlarge, session tie-q38-l4), fast mode, the same checks:
+<a id="fast-split-products"></a>
+That is allowed in fast mode.  A prompt's large products are split between the card's
+shader modules (SMs), some of them inside a value's sum: two SMs add up a part each,
+and a fixup adds the parts.  The parts are 32-bit floats, so another split rounds in
+another order, and the last bits of the logits differ from the CPU engine's and
+between cards with other numbers of SMs.  The most likely token was the same in every
+check above, but a sampled token is drawn by a random number from all the
+probabilities, and one that falls close to the border of two tokens can take the other
+one.  From there on the text is another one.  Exact mode adds in one fixed order on
+every card.
+
+Two more files on the L4 (g6.xlarge, session tie-q38-l4), fast mode, the same checks,
+with the products on whole tiles or in upstream's split:
 
 | | Qwen3.5-27B | Qwen3.6-27B |
 |---|---|---|
@@ -2699,8 +2711,8 @@ off / on (`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
 | L40S | 2,836 | 2,717 | 40.3 |
 | L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
 | A10G | 1,202 | 1,110 | 28.1 |
-| L4 | 845 | 809 | 14.8 |
-| L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
+| L4 | 900 | 861 | 15.1 |
+| L4, llama.cpp | 828 / 786 | 796 / 859 | 14.9 / 15.0 |
 
 What exactness costs, on the L40S (session tie-q38-l40sc, both modes one after the other):
 
@@ -2713,8 +2725,8 @@ Its matrices take `k_x_gs_*` and `k_x_gr_*`
 ([below](#exact-gemvs-that-read-a-row-in-one-piece)).  Of a 512-token chunk of the long
 prompt they take 61%, the attention 20% and the delta rule 9%.
 
-Of a 512-token chunk of the long prompt on the L4, the matrix products take 79% in
-fast mode, the delta rule 10% and the attention 5%.
+Of a 512-token chunk of the long prompt on the L4, the matrix products take 85% in
+fast mode, the delta rule 6% and the attention 6%.
 
 On Ada, three rows run the Q4_K and Q6_K products of such a chunk on the dense
 families' 128 x 128 tiles, whose loaders read the GGUF's blocks in place
@@ -2723,6 +2735,16 @@ one takes `ffn_gate` and `ffn_up` together and writes the down projection's int8
 rows itself, into the scratch that gate and up have otherwise.  They serve what the
 64 x 128 kernels would launch as whole tiles, so every value stays the same to the
 bit (`make test-gpu-kq128`), and the 27B's logits on the L4 and the L40S too.
+
+On the GPUs in `f35_ran` (`qwen35_args.inc`: the L4), Qwen3.5 files take the kernels of
+`kernels/sm86/fast35.inc` too, which give the bytes of the ones that they replace (`make
+test-gpu-fast35`): `k_delta128_h` (a chunk's delta rule), `k_dot_q4kg_4` (`ssm_alpha`
+and `ssm_beta` for four tokens or more), `k_mv_q6kg_4` (a token's Q6_K products) and
+`k_quant_q8xs_a` (a chunk's int8 rows).  There a 27B file's Q4_K and Q6_K products that
+whole tiles of 128 x 128 would leave SMs idle for are split between all of them
+(`kg_split` in `kq128_args.inc`, `k_kq_fixup_128w` and `_128e`).  That rounds
+[in another order](#fast-split-products), so other sizes, whose logits were not
+compared with it, keep upstream's split.  Elsewhere `TIE_FAST=t` takes all of them.
 
 A chunk of more than 32 tokens has a row of its own there, for the gated attention with
 heads of 256: upstream's `k_flash256_half_4w`, which it builds for Blackwell alone

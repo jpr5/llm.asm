@@ -561,8 +561,20 @@ kg_split:
     pop rdx
     ret
 
-; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split)
+; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another
+; split rounds the sums in another order, so only the 27B files (the one size of Qwen3.5
+; with 5,120 values in a row), whose logits were compared with it, take it where no rows under test are asked for
 p_kg:
+    xor eax,eax
+    call f35_new
+    jz .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .any
+    cmp dword [rdi+OPA_K],5120
+    je .any
+    cmp dword [rdi+OPA_M],5120
+    jne .r
+.any:
     call p_kq
     test eax,eax
     jz .r
@@ -727,8 +739,6 @@ q_kg_glu:
     mov [r12+OC_Q8X_SC],r14
     mov [r12+OC_Q8X_SS],r15
     lea r14,[rel q_kg_whole]
-    test dword [rel ops_mode],PM_FTEST
-    jz .whole
     mov rdi,rbx
     call p_kg
     test eax,eax

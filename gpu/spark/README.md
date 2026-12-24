@@ -13,11 +13,15 @@ no setting changed, a summary without private data, the log in
 |---|---|---|
 | 1 | `python3 gpu/spark/look.py` | says what the machine has; only reads |
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
+| 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 
 | File | |
 |---|---|
 | `nvrm.s` | the client: opens the GPU, gives memory, submits, waits, writes launch descriptors |
-| `hello.s` | the program of step 2 |
+| `start.s` | how every program begins: free memory, time limit, the GPU; and how it says what stopped it |
+| `hello.s`, `steps.s` | the programs of steps 2 and 3 |
+| `job.py` | what their scripts share |
+| `tapes/` | step 3's launches: arguments, kernels, input, and the sum of the right bytes after each; written by `tape.py` |
 | `sm120.s` | kernels as bytes and the descriptor's fields, written by `gen.py` from the NASM sources (a Spark has no NASM) |
 | `sys.s`, `say.s`, `spark.inc` | system calls, printing, macros |
 | `tests/` | a model of the driver and the GPU that the programs run against |
@@ -26,6 +30,11 @@ All memory is the computer's own, cached by the CPU and coherent with the GPU,
 at one address for both.  A program that asks for more than there is can stop
 the whole machine, so each one refuses under 8 GiB free.
 
-`make test-spark-look test-spark-hello` runs the tests without a Spark.  They
-check every request to the driver byte for byte and the launch descriptor
-against the x86-64 engine's; whether the real GPU takes them, only a Spark says.
+A tape comes from the x86-64 engine: its Blackwell build says what it would
+start for the small model, and the repository's SASS emulator computes the
+bytes, with the prompt's scores compared with the CPU engine's.
+
+`make test-spark-look test-spark-hello test-spark-steps` runs the tests
+without a Spark.  They check every request to the driver byte for byte, the
+launch descriptor against the x86-64 engine's and every launch against its
+tape; whether the real GPU takes them, only a Spark says.

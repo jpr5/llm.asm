@@ -14,8 +14,10 @@
 //
 //   gpu_open()                                -> w0 = 0, or g_err's value
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
+//   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
 //   gpu_submit(x0 = commands, x1 = words)
 //   gpu_wait(x0 = address, x1 = value, x2 = ms) -> w0 = 0, 1 = not in time
+//   gpu_launch(x0 = a v03_00 descriptor, x1 = ms) -> w0 = 0, 1 = not in time
 //   gpu_state()                               prints the queue and its error
 //   qmd_new(x0 = descriptor, x1 = code, x2 = its bytes, x3 = constants,
 //           w4 = registers, w5 = bytes of shared memory)
@@ -32,6 +34,7 @@ g_door:         .skip   8               // the doorbell's page
 g_ring:         .skip   8
 g_put:          .skip   8
 g_notifier:     .skip   8
+g_seq:          .skip   8               // the last number that a launch writes at its end
 g_local:        .skip   8
 g_init:         .skip   8
 g_err:          .skip   4
@@ -266,25 +269,31 @@ map_cpu:
 // mem_new(x0 = bytes) -> x0 = address (the CPU's and the GPU's) or 0 with
 //   g_err, w1 = the driver's handle.  Rounded up to 64 KiB; zeroed by the driver.
 // ----------------------------------------------------------------------------
-        .globl  mem_new
+        .globl  mem_new, mem_at
 mem_new:
-        enter   128
-        add     x19, x0, #0xf, lsl #12
-        add     x19, x19, #0xfff
-        and     x19, x19, #~0xffff
-        ldg     x20, g_va                       // on 2 MiB, whatever the page size
-        add     x9, x20, x19
+        ldg     x1, g_va                        // on 2 MiB, whatever the page size
+        add     x9, x1, x0
         add     x9, x9, #0x1ff, lsl #12
         add     x9, x9, #0xfff
         and     x9, x9, #~0x1fffff
         stg     x9, g_va
+mem_at:
+        enter   128
+        lsr     x9, x0, #25                     // under 32 MiB a buffer is asked for as a notifier: the driver maps
+        cmp     x9, #1
+        mov     w22, #13                        // it for itself too.  A large one is not, unless that is refused
+        csel    w22, wzr, w22, hs
+.Lkind:
+        add     x19, x0, #0xf, lsl #12
+        add     x19, x19, #0xfff
+        and     x19, x19, #~0xffff
+        mov     x20, x1
 
         mov     x0, sp                          // NV_MEMORY_ALLOCATION_PARAMS
         mov     x1, #128
         bl      zero
         ldg     w9, g_root
-        mov     w10, #13                        // a notifier: the driver maps it for itself too
-        stp     w9, w10, [sp]
+        stp     w9, w22, [sp]                   // owner, type
         mov32   w9, 0xc101                      // ignore the bank, force the alignment, handle given, no mapping needed
         str     w9, [sp, #8]
         mov32   w9, 0x3a000000                  // system memory, cached by the CPU, pages need not be contiguous
@@ -301,8 +310,17 @@ mem_new:
         mov     x2, sp
         mov     w3, #128
         bl      rm_alloc
-        cbz     w0, 9f
-        mov     w21, w0
+        cbnz    w0, 1f
+        cbnz    w22, 9f
+        puts    "# a large buffer as an image was refused: 0x"
+        ldg     w0, g_err
+        bl      out_hex
+        puts    "\n"
+        mov     w22, #13
+        mov     x0, x19
+        mov     x1, x20
+        b       .Lkind
+1:      mov     w21, w0
 
         mov     x1, x19                         // the CPU's mapping, at the address the GPU will use
         mov     x2, x20
@@ -791,7 +809,9 @@ gpu_open:
         cbz     w0, 4f
         mov     x0, #-110                       // ETIMEDOUT
         b       .Lsys
-4:      mov     w0, #0
+4:      mov     x9, #1
+        stg     x9, g_seq
+        mov     w0, #0
         leave
 .Lsys:  bl      failed
         leave
@@ -824,6 +844,64 @@ gpu_submit:
         str     w9, [x10, #DOORBELL]
         dsb     sy
         ret
+
+// ----------------------------------------------------------------------------
+// gpu_launch(x0 = a descriptor in version 3, anywhere; x1 = ms) -> w0 = 0, or
+//   1 when the GPU did not end it in time.  One launch, waited for: whatever
+//   the descriptor said about what follows it is left out, and at its end all
+//   it wrote is in memory for the CPU.  The caches are dropped before it.
+// ----------------------------------------------------------------------------
+        .equ    L_QMD, 0x1000                   // in g_init's buffer: a copy, version 5, commands
+        .equ    L_QMD5, 0x2000
+        .equ    L_PB, 0x3000
+        .equ    L_SEM, 0x8000
+        .globl  gpu_launch
+gpu_launch:
+        enter
+        mov     x20, x1
+        ldg     x19, g_init
+        add     x9, x19, #L_QMD
+        mov     x10, #QMD3_BYTES
+1:      ldp     x11, x12, [x0], #16
+        stp     x11, x12, [x9], #16
+        subs    x10, x10, #16
+        b.ne    1b
+        add     x0, x19, #L_QMD
+        mov32   w9, 0x44010000                  // at the end: a barrier for system memory
+        str     w9, [x0, #(11 * 4)]
+        stp     wzr, wzr, [x0, #(15 * 4)]       // no launch after this one
+        ldg     w9, g_sass
+        strb    w9, [x0, #(51 * 4 + 3)]
+        ldg     x21, g_seq                      // the first release: the next number; no second one
+        add     x21, x21, #1
+        stg     x21, g_seq
+        add     x9, x19, #L_SEM
+        lsr     x10, x9, #32
+        mov32   w11, QMD_REL0_FLAGS
+        orr     w10, w10, w11
+        stp     w9, w10, [x0, #(24 * 4)]
+        str     x21, [x0, #(26 * 4)]
+        stp     xzr, xzr, [x0, #(28 * 4)]
+        add     x1, x19, #L_QMD5
+        bl      qmd_v5
+        add     x9, x19, #L_PB
+        mov     x11, x9
+        pm      x11, 1, 0x1698, 1               // drop the caches for code, data and constants
+        pw      x11, 0x1011
+        add     x10, x19, #L_QMD5
+        lsr     x10, x10, #8
+        pm      x11, 1, 0x02b4, 1               // the descriptor
+        pr      x11, w10
+        pm      x11, 1, 0x02c0, 1               // go
+        pw      x11, 9
+        add     x0, x19, #L_PB
+        mov     x1, #6
+        bl      gpu_submit
+        add     x0, x19, #L_SEM
+        mov     x1, x21
+        mov     x2, x20
+        bl      gpu_wait
+        leave
 
         .globl  gpu_wait
 gpu_wait:

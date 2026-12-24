@@ -3767,6 +3767,19 @@ test-spark-look:
 .PHONY: test-spark-hello
 test-spark-hello:
 	$(PYTHON) -B gpu/spark/hello_test.py
+# What the engine starts on the GPU for a small Qwen3 and a small Qwen3.5 in
+# exact mode, played launch by launch (gpu/spark/steps.py, tapes/) against the
+# same model; with nasm and numpy on x86-64 also that the tapes hold today's
+# kernels (made by gpu/spark/tape.py; test-spark-steps-emu: the tapes' sums
+# again, their kernels on the SASS emulator, about an hour)
+.PHONY: test-spark-steps test-spark-steps-emu
+test-spark-steps:
+	$(PYTHON) -B gpu/spark/steps_test.py
+	[ "$$(uname -m)" != x86_64 ] || ! command -v nasm > /dev/null || $(PYTHON) -B gpu/spark/tape.py --check
+test-spark-steps-emu:
+	sh scripts/gpu/ops.sh > /dev/null
+	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
+	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

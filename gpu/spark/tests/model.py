@@ -57,11 +57,12 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA05, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24):
+                 runs=None, tpcs=24, no_images=False):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
+        self.no_images = no_images
         self.mem = Memory()
         self.files, self.nfile = {}, 1000
         self.objects, self.nobj = {}, 0xC1D00001
@@ -240,7 +241,12 @@ class Model:
         elif cls == 0x3E:
             self.obj(parent, 0x80)
             size = struct.unpack_from(U64, p, 64)[0]
-            self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, 13), _8=(U32, 0xC101), _24=(U32, 0x3A000000),
+            kind = struct.unpack_from(U32, p, 4)[0]
+            if not kind and self.no_images:
+                return 0x57
+            if kind != 13 and size < 32 << 20:
+                raise Wrong("a small buffer that is no notifier")
+            self.same("system memory", p, pack(128, _0=(U32, root), _4=(U32, kind and 13), _8=(U32, 0xC101), _24=(U32, 0x3A000000),
                                                _28=(U32, 9), _32=(U32, 6), _64=(U64, size), _72=(U64, 0x10000), _88=(U64, size - 1)))
             if size & 0xFFFF or not size:
                 raise Wrong("memory of %d bytes" % size)
@@ -472,21 +478,25 @@ class Model:
             return self.fault(13)
         if self.runs is not None and self.launches >= self.runs:
             return self.fault(13)
+        self.pc = f(1024, 53) << 4
         code, ahead = f(1024, 53) << 4, (f(1920, 9) << 32 | f(1888, 32)) << 8
         if ahead != code or not 1 <= f(1077, 9):
             raise Wrong("what is fetched ahead is not the code")
         k = next((k for k in self.kernels if self.rd(code, len(k["code"])) == k["code"]), None)
         if k is None:
             raise Wrong("no kernel of ours at 0x%x" % code)
-        if f(1128, 9) < k["regs"] + 2:
-            raise Wrong("%d registers" % f(1128, 9))
-        if f(1137, 5) != 1 or f(624, 2) != 1:           # one barrier; a system barrier at the end
+        k = dict(k, **(k["now"](self) if "now" in k else {}))
+        if f(1128, 9) != min(k["regs"] + 2, 255):
+            raise Wrong("%d registers, not %d" % (f(1128, 9), k["regs"] + 2))
+        if f(1152, 11) << 7 != max(k.get("shared", 0), 0x400):
+            raise Wrong("%d bytes of shared memory" % (f(1152, 11) << 7))
+        if f(336, 1):
+            raise Wrong("a launch after this one")
+        if f(1137, 5) != k.get("barriers", 1) or f(624, 2) != 1:    # and a system barrier at the end
             raise Wrong("the descriptor's barriers")
-        if not f(1856, 1) or f(1859, 1):
+        if not f(1856, 1):
             raise Wrong("constants 0 are not valid")
         const = self.rd(f(1344, 51) << 6, f(1395, 13) << 4)
-        if struct.unpack_from("<QQ", const, 0x18) != (0x729400000000, 0x729300000000):
-            raise Wrong("the windows are not in the constants")
         block, grid = (f(1088, 16), f(1104, 16), f(1120, 8)), (f(1248, 32), f(1280, 16), f(1312, 16))
         k["run"](self, const, block, grid)
         self.launches += 1
@@ -497,6 +507,8 @@ class Model:
 
 
 def hello(m, const, block, grid):
+    if struct.unpack_from("<QQ", const, 0x18) != (0x729400000000, 0x729300000000):
+        raise Wrong("the windows are not in the constants")
     out, add = struct.unpack_from("<QI", const, 0x160)
     if block != (256, 1, 1) or grid != (1, 1, 1):
         raise Wrong("block %s, grid %s" % (block, grid))
@@ -512,6 +524,51 @@ def kernel(name):
         t = f.read()
     t = t[t.index("\n%s:" % name):t.index("\n%s_end:" % name)]
     return b"".join(int(x, 16).to_bytes(8, "little") for x in re.findall(r"0x([0-9a-f]{16})", t))
+
+
+def tape(raw):
+    """A tape's records (tape.py): kind, address, bytes, number, what follows"""
+    n = struct.unpack_from("<Q", raw, 8)[0]
+    at, out = 64, []
+    for _ in range(n):
+        kind, _, a, size, x = struct.unpack_from("<IIQQQ", raw, at)
+        follows = {1: size, 2: 288, 3: 0, 4: 64}[kind]
+        out.append((kind, a, size, x, raw[at + 32:at + 32 + follows]))
+        at += 32 + (follows + 7 & ~7)
+    assert at == len(raw)
+    return out
+
+
+class Player:
+    """The GPU's side of a tape: which kernel each launch has to be, with which descriptor and constants.
+    work(model, name, constants, block, grid, shared) computes it; without one it writes nothing."""
+
+    def __init__(self, raw, work=None):
+        self.work, self.launches, self.kernels = work, [], []
+        code, last = {}, {}
+        for kind, a, size, x, b in tape(raw):
+            if kind == 1:
+                last[a] = b
+            elif kind == 2:
+                q = struct.unpack("<64I", b[32:])
+                pc, cva = q[48] | (q[49] & 0x1FFFF) << 32, q[32] | (q[33] & 0x1FFFF) << 32
+                code[pc] = last[pc]
+                self.launches.append({"code": last[pc], "name": b[:32].rstrip(b"\0").decode(), "const": last[cva], "regs": q[20] >> 8 & 0x1FF,
+                                      "barriers": q[23] >> 27, "shared": q[17] & 0x3FFFF, "grid": (q[12], q[13] & 0xFFFF, q[14] & 0xFFFF),
+                                      "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})
+        for pc, c in code.items():
+            self.kernels.append({"code": c, "now": self.now, "run": self.run})
+
+    def now(self, m):
+        self.l = self.launches[m.launches % len(self.launches)]
+        return self.l
+
+    def run(self, m, const, block, grid):
+        l = self.l
+        if (bytes(const), block, grid) != (l["const"], l["block"], l["grid"]) or m.rd(m.pc, len(l["code"])) != l["code"]:
+            raise Wrong("launch %d is not the tape's %s" % (m.launches, l["name"]))
+        if self.work:
+            self.work(m, l["name"], const, block, grid, l["shared"])
 
 
 def run(cmd, model, timeout=60, **kw):

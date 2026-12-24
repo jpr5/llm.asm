@@ -131,7 +131,7 @@ jobs:
       # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
       - run: |
           sudo apt-get install -y --no-install-recommends binutils binutils-aarch64-linux-gnu qemu-user
-          make test-spark-hello
+          make test-spark-hello test-spark-steps
       - run: make test-gpu-accuracy
       # The exact kernels on upstream's SM86 emulator: the static pass over the
       # whole image, then the emulator tests' cases with every hazard collected

@@ -21,15 +21,16 @@ import time
 
 import gen
 import hello
+import job as jobs
 import look
 
-sys.path.insert(0, os.path.join(hello.HERE, "tests"))
+sys.path.insert(0, os.path.join(jobs.HERE, "tests"))
 import model    # noqa: E402
 
 NATIVE = platform.machine() == "aarch64"
 TOOL = os.environ.get("TOOL", "" if NATIVE else "aarch64-linux-gnu-")
 RUN = [] if NATIVE else ["qemu-aarch64"]
-KERNEL = [{"code": model.kernel("k_hello"), "regs": 8, "run": model.hello}]
+KERNEL = [{"code": model.kernel("k_hello"), "regs": 16, "run": model.hello}]
 bad = []
 
 
@@ -44,26 +45,26 @@ def once(program, words=(), **kw):
     return m, rc, out
 
 
-def job(program, machines):
-    """hello.py's main, its runs on the machines in turn -> status, summary, log"""
+def job(program, machines, part=hello):
+    """The job PART (hello.py, steps.py), its runs on the machines in turn -> status, summary, log"""
     look.LOG, out, logs, left = [], io.StringIO(), tempfile.mkdtemp(), list(machines)
 
-    def run(cmd):
+    def run(cmd, limit):
         m = left.pop(0)
         rc, text = model.run(RUN + [program] + cmd[1:], m)
         if m.wrong:
             check("the model takes every request", False, m.wrong)
         return rc, text.splitlines()
-    keep = hello.run, hello.build, look.exists, look.apart, look.driver, sys.argv, shutil.which
-    hello.run, hello.build, look.exists = run, lambda *a: None, lambda p: True
+    keep = jobs.run, jobs.build, look.exists, look.apart, look.driver, sys.argv, shutil.which
+    jobs.run, jobs.build, look.exists = run, lambda *a: None, lambda p: True
     look.apart, look.driver = lambda part: {"programs": [1, ""]}, lambda: look.say("driver", "580.126.09, the open kernel module")
     sys.argv, shutil.which = ["hello.py", "--logs", logs, "--build", logs], lambda t: t
     m, s, platform.machine, platform.system = platform.machine, platform.system, lambda: "aarch64", lambda: "Linux"
     try:
         with contextlib.redirect_stdout(out):
-            rc = hello.main()
+            rc = jobs.main(*part.JOB)
     finally:
-        hello.run, hello.build, look.exists, look.apart, look.driver, sys.argv, shutil.which = keep
+        jobs.run, jobs.build, look.exists, look.apart, look.driver, sys.argv, shutil.which = keep
         platform.machine, platform.system = m, s
     log = "".join(open(os.path.join(logs, f)).read() for f in os.listdir(logs))
     shutil.rmtree(logs)
@@ -72,7 +73,7 @@ def job(program, machines):
 
 def upstream(d, m):
     """The descriptor and the constants as nvrm.asm writes them, for the addresses of the model's last launch"""
-    for src, obj in ((os.path.join(gen.DENSE, "nvrm.asm"), "nvrm.o"), (os.path.join(hello.HERE, "tests", "qmd_x86.asm"), "q.o")):
+    for src, obj in ((os.path.join(gen.DENSE, "nvrm.asm"), "nvrm.o"), (os.path.join(jobs.HERE, "tests", "qmd_x86.asm"), "q.o")):
         subprocess.run(["nasm", "-f", "elf64", "-DSASS_SM120", "-I" + gen.DENSE + "/", "-o", os.path.join(d, obj), src], check=True)
     exe = os.path.join(d, "qmd_x86")
     subprocess.run([os.environ.get("LD", "ld"), "-o", exe, os.path.join(d, "q.o"), os.path.join(d, "nvrm.o")], check=True)
@@ -87,7 +88,7 @@ def upstream(d, m):
 def main():
     d = tempfile.mkdtemp()
     p = os.path.join(d, "hello")
-    said = hello.build(["tests/sys_model.s"] + hello.SOURCES[1:], p, TOOL)
+    said = jobs.build(["tests/sys_model.s"] + jobs.CLIENT[1:] + ["hello.s"], p, TOOL)
     if said:
         sys.exit("hello_test.py: not built:\n" + said)
 
@@ -131,14 +132,14 @@ def main():
     rc, out, log, left = job(p, [new(sm=0xC01, code=0xA5), new(sm=0xC01, code=0xA5), new(sm=0xC01, code=0xA5)])
     check("a shader model by another name: the next number is tried", rc == 0 and "again, launched as 0xa5" in out and "Xid 13" in out and not left, out)
     rc, out, log, left = job(p, [new(runs=0), new(runs=0), new(runs=0)])
-    check("a GPU that refuses the kernel: said, status 1", rc == 1 and len(left) == 1 and "stopped at: the kernel: the GPU did not answer in 5 seconds" in out and
+    check("a GPU that refuses the kernel: said, status 1", rc == 1 and len(left) == 1 and "stopped at: the kernel: the GPU did not answer in time" in out and
           "Xid 13" in out and "NOT RUN TO THE END" in out, (out, left))
     rc, out, log, left = job(p, [new(spoil=3)])
     check("a wrong number: said, status 1", rc == 1 and "launch 3 gave 255 right of 256" in out and "WRONG NUMBERS" in out, out)
     rc, out, log, left = job(p, [new(free_kib=5 << 20)])
     check("too little memory: said, status 1", rc == 1 and "too little free memory" in out, out)
-    hello.LIMIT, t = 1, time.time()
-    st, lines = hello.run([sys.executable, "-c", "import time; print('# the kernel', flush=True); time.sleep(60)"])
+    t = time.time()
+    st, lines = jobs.run([sys.executable, "-c", "import time; print('# the kernel', flush=True); time.sleep(60)"], 1)
     check("a program that hangs: not waited for", st is None and lines == ["# the kernel"] and time.time() - t < 10, (st, lines))
     shutil.rmtree(d)
     print("hello_test: " + ("%d FAILED" % len(bad) if bad else "ok"))

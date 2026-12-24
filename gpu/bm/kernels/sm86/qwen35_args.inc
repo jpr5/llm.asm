@@ -283,19 +283,43 @@ p_glu_kq:
     xor eax,eax
 .r: ret
 
-p_delta_pf:                             ; k_delta128_prefill: B >= 16, vd % 32, hv a power of 2
+p_delta_hk:                             ; the kernels take key head h & (hk - 1)
+    mov ecx,[rdi+DTA_NQK]
     xor eax,eax
-    cmp dword [rdi+OPA_ROWS],16
-    jb .r
-    mov ecx,[rdi+DTA_NV]
-    shl ecx,7
-    test ecx,31
-    jnz .r
-    mov ecx,[rdi+DTA_NV]
+    test ecx,ecx
+    jz .r
     lea edx,[rcx-1]
     test ecx,edx
+    setz al
+.r: ret
+p_delta_pfh:                            ; k_delta128_prefill: B >= 16
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    jae p_delta_hk
+    ret
+p_delta_pf:                             ; and the gates' kernel: hv a power of 2
+    mov ecx,[rdi+DTA_NV]
+    lea edx,[rcx-1]
+    xor eax,eax
+    test ecx,edx
+    jz p_delta_pfh
+    ret
+
+; an F32 matrix (ssm_alpha, ssm_beta): k_gemv_f32_4w
+p_f32mv:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rdi+OPA_ADD],0
+    jne .r
+    test dword [rdi+OPA_K],31
     jnz .r
-    mov eax,1
+    mov ecx,[rdi+OPA_LDY]
+    test ecx,ecx
+    jz .y
+    cmp ecx,[rdi+OPA_M]
+    jne .r
+.y: mov eax,1
 .r: ret
 
 ; the gated attention's rows (Qwen3.5: q and its gate interleaved, the output
@@ -305,20 +329,17 @@ p_qgate:
     test dword [rdi+ATA_FLAGS],ATF_QGATE
     setnz al
     ret
-p_gated:                                ; and as many query heads a KV head as a power of
-    xor eax,eax                         ; two: the kernels take the KV head by a shift
-    test dword [rdi+ATA_FLAGS],ATF_GATE ; (q_attn_common)
+p_gated:                                ; and whole groups of query heads (q_attn_common)
+    xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_GATE
     jz .r
     push rdx
     push rcx
     mov eax,[rdi+ATA_NH]
     xor edx,edx
     div dword [rdi+ATA_NKV]
-    lea ecx,[rax-1]
-    and ecx,eax
-    or ecx,edx
     xor eax,eax
-    test ecx,ecx
+    test edx,edx
     setz al
     pop rcx
     pop rdx
@@ -585,6 +606,18 @@ q_gemv_q8:
     mov eax,[rsi+OPA_M]
     add eax,3
     shr eax,2
+    mov edx,[rsi+OPA_ROWS]
+    QGRID eax, edx, 1
+    ret
+
+q_f32mv:
+    A64 0x00, [rsi+OPA_W]
+    A64 0x08, [rsi+OPA_IN_VA]
+    A64 0x10, [rsi+OPA_OUT_VA]
+    A32 0x18, [rsi+OPA_M]
+    A32 0x1c, [rsi+OPA_K]
+    A32 0x20, [rsi+OPA_WSTRIDE]
+    mov eax,[rsi+OPA_M]
     mov edx,[rsi+OPA_ROWS]
     QGRID eax, edx, 1
     ret
@@ -1104,7 +1137,18 @@ q_delta:
     QGRID eax, 1, 1
     ret
 
-; the chunk's gates, then the chunked delta rule
+; the chunk's gates, then the chunked delta rule; q_delta_pfh: by exact mode's
+; kernel, which takes any number of value heads
+q_delta_pfh:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    mov qword [rel ab_src],0            ; (p_ab_kq: a power of two)
+    call a_x35_gate
+    jmp q_delta_pf.chunk
 q_delta_pf:
     push rbx
     push r12
@@ -1130,6 +1174,7 @@ q_delta_pf:
     mov [r13+12*4],eax
     mov dword [r13+13*4],1
     mov dword [r13+14*4],1
+.chunk:
     lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_delta128_prefill]
     mov edx,128
@@ -1224,10 +1269,16 @@ q_attn_common:
     A32 0x34, [rsi+ATA_NKV]
     mov eax,[rsi+ATA_NH]
     push rdx
+    push rcx
     xor edx,edx
     div dword [rsi+ATA_NKV]
+    lea ecx,[rax-1]                     ; ceil(65536 / group): the KV head of query head h is
+    add ecx,65536                       ; h times it >> 16 (scripts/gpu/kv_group.py)
+    xchg eax,ecx
+    xor edx,edx
+    div ecx
+    pop rcx
     pop rdx
-    bsf eax,eax
     mov [rdi+QA(0x38)],eax
     mov eax,[rsi+ATA_HDIM]
     cvtsi2ss xmm0,rax

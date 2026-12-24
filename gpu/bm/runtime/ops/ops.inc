@@ -312,6 +312,7 @@
 %define PM_FAST         1
 %define PM_EXACT        2
 %define PM_XTEST        4
+%define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode

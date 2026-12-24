@@ -18,7 +18,8 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
             engine, the same counts
 
 The models are small ones with random weights, written here: 96-wide heads, a file cut short, an architecture
-without a graph program, tensor types the kernels do not read; with --moe a mixture of experts asked for exact mode.
+without a graph program, tensor types the kernels do not read; Qwen3.8-27B's shape, which no card has run; with --moe a
+mixture of experts asked for exact mode.
 """
 import argparse
 import json
@@ -76,6 +77,10 @@ def main():
                 with open(p, "wb") as f:
                     f.write(b[:n])
                 cases.append(("a file cut short %s, %s" % (what, mode[2:]), p, mode, "cut short"))
+        new = os.path.join(td, "q35-27b.gguf")          # Qwen3.8-27B's shape, which no card has run
+        with open(new, "wb") as f:
+            f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
+        cases += [("Qwen3.8-27B's shape, " + m[2:], new, m, "has not run on a card yet") for m in ("--fast", "--exact")]
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))
         for name, path, mode, why in cases:
@@ -113,6 +118,17 @@ def main():
         check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
+        rc, got, t = mode(dict(TIE_FAST="t"), [a.gpu, "-m", new, "-c", "auto", "-t", "1", "--worker"])
+        check("Qwen3.8-27B's shape with TIE_FAST=t, for a test: fast mode", rc == 0 and got == "fast", got)
+        g, f32 = gen_fam_gguf.g, os.path.join(td, "q35-f32.gguf")
+        kinds = ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down", "attn_qkv", "attn_gate", "ssm_out")
+        with open(f32, "wb") as f:
+            f.write(g.build35(np.random.default_rng(1), open(os.path.join(g.HERE, "qwen35_chat_template.jinja"), "rb").read(),
+                              shape=(256, 512, 2, 2, 1, 256), rot=64, ab=g.T_F32,
+                              mtypes=dict({n + ".weight": g.T_Q4_K for n in kinds}, **{"token_embd.weight": g.T_Q6_K})))
+        rc, got, t = mode({}, [a.gpu, "-m", f32, "-c", "auto", "-t", "1", "--worker"])
+        check("F32 ssm_alpha in a shape that has run: upstream's engine, as before",
+              rc == 0 and "upstream's Qwen3.5 engine instead" in t and "tie-gpu: READY" in t, "%d: %s" % (rc, t.rstrip().split("\n")[-1]))
         prog = open(a.gpu, "rb").read()
         at = prog.find(b"NULLVRAM") + 8
         small = os.path.join(td, "tie-gpu")

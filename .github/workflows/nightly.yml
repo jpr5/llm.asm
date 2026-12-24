@@ -2,9 +2,6 @@ name: Nightly
 
 # The suites that are too slow for every batch, on main, and only when main has
 # changed since the last night that was green. By hand they always run.
-#
-# Left out: make test-gguf-faults. It did not finish in 30 minutes on 16 CPUs and has to be
-# split first.
 on:
   schedule:
     - cron: "11 10 * * *"   # 02:11 Pacific standard time, before Bare metal and Models
@@ -53,6 +50,9 @@ jobs:
           - { targets: test-fast-e2e-x86 test-fast-prompt-x86 test-fast-native-x86 }
           - { targets: test-tie-chip }
           - { targets: test-gpu-kq128 }
+          # what a real ARM machine can't show (the SKIP lines of rt and numa in Suites): a CPU
+          # without i8mm, and a trace of the system calls. Both are qemu's
+          - { targets: test-rt-sel-a64 test-numa-sel-a64 }
           - { targets: test-quality test-tp-stress-plant-all, on: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v7
@@ -79,3 +79,41 @@ jobs:
           name: nightly-${{ strategy.job-index }}
           path: build/ci-logs/
           if-no-files-found: ignore
+
+  # make test-gguf-faults in two halves, each on a machine of its own kind
+  faults-x86:
+    name: files with a fault, what the x86 engines say
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2 \
+            binutils-aarch64-linux-gnu qemu-user
+      - run: make -j"$(nproc)" gguf-faults-x86
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gguf-faults-x86
+          path: build/gguf-faults-x86.json
+          retention-days: 1
+
+  faults-arm64:
+    name: files with a fault, the ARM engine against that
+    needs: faults-x86
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2
+      - uses: actions/download-artifact@v7
+        with:
+          name: gguf-faults-x86
+          path: build
+      - run: make -j"$(nproc)" test-gguf-faults-a64

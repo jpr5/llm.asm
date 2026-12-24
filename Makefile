@@ -1856,9 +1856,11 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 # rejection by other builds; then the e2e matrix with --numa-interleave=1 for
 # every kernel against V19.
 .PHONY: test-numa-a64
-test-numa-a64: $(A64_RDIR)/asm-llm $(A64_VDIR)/asm-llm-v19 $(A64_EXACT_TARGET) $(GOLDEN_E2E_DEP)
+.PHONY: test-numa-sel-a64
+test-numa-sel-a64: $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(GOLDEN_E2E_DEP)
 	$(PYTHON) $(RT_SEL_PY) numa --rt $(A64_RDIR)/asm-llm --exact $(A64_EXACT_TARGET) \
 		--model $(GOLDEN_E2E)/models/synth-s1-v2.asmbin --run "$(A64_RUN)"
+test-numa-a64: test-numa-sel-a64 $(A64_VDIR)/asm-llm-v19
 	$(PYTHON) $(RT_SEL_PY) e2e --rt $(A64_RDIR)/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--numa-interleave=1 --no-q4k-batch" \
 		--kernels "$(RT_KERNELS)" --run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter "$(E2E)" \
 		--timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
@@ -2939,14 +2941,30 @@ FAULT_DIR := $(BUILD)/faults
 FAULT_FILES ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
 	$(GGUF_DIR)/synth-y1-yarn.gguf $(GGUF_DIR)/synth-q3-q4km.gguf $(MOE_DIR)/synth-m2-q4km.gguf $(MOE_DIR)/synth-n1.gguf \
 	$(MOE_DIR)/synth-q2-q4km.gguf $(FAULT_DIR)/qwen4/synth-q3-udq4km.gguf
-.PHONY: test-gguf-faults
-test-gguf-faults: $(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
+# All in one runs on a machine of either kind, and emulates the other for hours. In two halves
+# (nightly.yml) it takes minutes: make gguf-faults-x86 on x86 writes what those engines say of every
+# file to $(FAULT_JSON), then make test-gguf-faults-a64 with that file on ARM64 makes the same files and compares.
+FAULT_JSON ?= $(BUILD)/gguf-faults-x86.json
+FAULT_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
+FAULT_ALL = $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf \
+	$(FAULT_DIR)/granite/synth-*.gguf $(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
+.PHONY: test-gguf-faults gguf-faults-files gguf-faults-x86 test-gguf-faults-a64
+gguf-faults-files: $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
 	for t in gemma muse gptoss granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(FAULT_DIR)/phi3 --bin none=true > /dev/null 2>&1 || true
 	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
+
+test-gguf-faults: $(TARGET) $(Q35_TARGET) gguf-faults-files
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --x86 $(TARGET) --x86-35 $(Q35_TARGET) \
-		--x86-run "$(X86_RUN)" $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/granite/synth-*.gguf \
-		$(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
+		--x86-run "$(X86_RUN)" --jobs $(FAULT_JOBS) $(FAULT_ALL)
+
+gguf-faults-x86: $(TARGET) $(Q35_TARGET) gguf-faults-files
+	$(PYTHON) scripts/test_gguf_faults.py --x86 $(TARGET) --x86-35 $(Q35_TARGET) --x86-run "$(X86_RUN)" --jobs $(FAULT_JOBS) \
+		--json $(FAULT_JSON) $(FAULT_ALL)
+
+test-gguf-faults-a64: gguf-faults-files
+	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --jobs $(FAULT_JOBS) \
+		--with $(FAULT_JSON) $(FAULT_ALL)
 
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)

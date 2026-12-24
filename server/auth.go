@@ -98,16 +98,20 @@ func (l *evidenceLimit) take(now time.Time) time.Duration {
 // apiKeyInClear: a token is set, TLS is off and the listen address is not a
 // loopback address, so the token can be read on the network.
 func apiKeyInClear(c Config) bool {
-	if c.APIKey == "" || c.TLSCert != "" {
-		return false
-	}
-	host, _, err := net.SplitHostPort(c.Listen)
+	return c.APIKey != "" && c.TLSCert == "" && !loopback(c.Listen)
+}
+
+// openToAll: neither a token nor a client certificate is asked for on an address that is not
+// loopback, and nobody has said that this is meant.
+func openToAll(c Config) bool {
+	return c.APIKey == "" && c.TLSClientCA == "" && !c.NoAPIKey && !loopback(c.Listen)
+}
+
+func loopback(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
-		return true
-	}
-	if host == "localhost" {
 		return false
 	}
 	ip := net.ParseIP(host)
-	return ip == nil || !ip.IsLoopback()
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

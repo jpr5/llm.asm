@@ -114,6 +114,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `scripts/tie replay` exits with status 2 when it can't read the receipt, the request or the server's answer.  It used to exit with 1, which means "no match".  It also refuses `--engine` together with `--url`.
 - `scripts/dist/verify.sh --raw` fails when the signature file isn't beside the download.  It used to pass on the checksum alone, which doesn't show who made the file ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 - The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.2 GiB, and Qwen3-8B in 7.8 GiB, so a 16 GiB machine is enough for it ([sizes](docs/DISTRIBUTION.md#instance-sizes)).
+- On AWS's confidential VMs, `tie verify` doesn't warn any more about a launch measurement that TIE has seen there: the line says where and when.  Any other value is still a warning ([docs](docs/ATTESTATION.md#awss-launch-measurements)).
 - On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 

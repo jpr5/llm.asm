@@ -55,6 +55,48 @@ go_nib:         db 0, 1, 2, 3, 4, 6, 5, 7, 8, 9, 10, 11, 12, 14, 13, 15
 go_low:         times 16 db 15
 section .text
 
+; the fast attention kernels with a window and sinks (heads_fast.inc): the plain ones'
+; banks, the window (0x7fffffff: none) and the sinks
+go_window:                              ; (rsi = the attention's OPA) -> eax
+    mov eax,[rsi+ATA_WINDOW]
+    test eax,eax
+    jnz .r
+    mov eax,0x7fffffff
+.r: ret
+a_h_attn_w:
+    call a_h_attn
+    call go_window
+    mov [rdi+0x1a0],eax
+    mov rax,[rsi+ATA_SINK]
+    mov [rdi+0x1a8],rax
+    ret
+a_attn_fused_bw:                        ; r8 = the attention's
+    push r8
+    call a_attn_fused_bias
+    pop r8
+    push rsi
+    mov rsi,r8
+    call go_window
+    mov [rdi+0x1f0],eax
+    mov rax,[rsi+ATA_SINK]
+    mov [rdi+0x1f8],rax
+    pop rsi
+    ret
+
+; a norm that quantizes too, of 128 k + 64 values alone: other models' norms keep theirs
+p_go_norm_q:
+    call p_h_k64
+    test eax,eax
+    jnz p_x_norm_q
+    ret
+
+; a few tokens' Q8_0 matrix of 128 k + 64 values
+p_go_few:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],32
+    jbe p_h_mm64
+    ret
+
 a_add_bias:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax

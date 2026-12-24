@@ -151,8 +151,16 @@ dense_forms:
     mov ecx,eax
     mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8 | PF_SHARE_Q81
     test ecx,ecx
-    jz .r
+    jz .mx
     or eax,FMT_Q8XS
+.mx:
+    push rax
+    call x_lists
+    mov ecx,eax
+    pop rax
+    test ecx,ecx
+    jz .r
+    or eax,FMT_Q8E
 .r: ret
 
 ; the Q5_K prompt GEMM's predicate and launch: qwen35's (p_kq, q35_kq) as

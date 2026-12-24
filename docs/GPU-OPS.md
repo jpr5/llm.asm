@@ -359,9 +359,13 @@ so that two `PRMT`s, each with a table of eight, and one `LOP3` give four of the
 int8 (`exact_gptoss.inc`, above `XGO_TABLES`).
 
 A row of 2,880 values has two blocks of 32 past the last whole four, which the
-contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
-(`exact_gemmt.inc`). They work 32 tokens at a time, so a few tokens, and the one
-of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
+contract adds up apart. A prompt's matrices take `k_x_gs_mx` (MXFP4) and
+`k_x_gs_q80` (`exact_gemms.inc`): 64 rows by 64 tokens in one workgroup, whose
+eight warps each load and unpack a share of the operands into shared memory, a
+chunk of 256 weights ahead of the products.  In their predecessors, `k_x_gt_*`
+(`exact_gemmt.inc`), each warp read its own operands one step ahead.  On an L4
+those took about 98,000 cycles for two tiles of 32 tokens, most of them spent
+waiting for memory.  A few tokens, and the one of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
 `k_x_gv_mx`, `k_x_gv_q80`): each of a token's experts by itself, without the lists,
 gate and up in one launch (`x_ml_few`).
 

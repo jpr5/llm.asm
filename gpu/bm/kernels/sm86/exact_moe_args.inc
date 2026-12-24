@@ -178,6 +178,16 @@ a_xgm:
     GRID eax,r8w,1
     ret
 
+a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
+    call a_xgm
+    mov r8d,[rsi+OPA_M]
+    shr r8d,6
+    mov eax,[rsi+OPA_ROWS]
+    add eax,63
+    shr eax,6
+    GRID eax,r8w,1
+    ret
+
 ; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
 ; k_x_cvf_q5kg), then k_x_gm_q80
 p_xgm6:

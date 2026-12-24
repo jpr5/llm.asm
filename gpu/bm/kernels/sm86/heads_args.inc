@@ -175,6 +175,19 @@ p_h_k64:
     sete al
 .r: ret
 
+; ... of any 64 k values, 64 k output rows: k_x_gs_q80
+p_h_gs:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],63
+    jnz .r
+    cmp dword [rdi+OPA_K],128
+    jb .r
+    test dword [rdi+OPA_K],63
+    setz al
+.r: ret
+
 ; ... of up to 7 tokens: the eight-lane GEMV (a prompt's GEMMs work 32 tokens at a time)
 ; (p_h_gv: of 64 k values, any k from 2 on)
 p_h_gv64:

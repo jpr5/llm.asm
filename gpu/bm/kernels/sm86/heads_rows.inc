@@ -40,4 +40,4 @@ EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm, 
 ; every row length, as gpt-oss's attention output needs it
 XROW OP_EMBED, WT_Q8_0, LP, ANY, 0, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q80, 72, 0x400, 256, 1, a_h_embed, 0, 0, 0
 XROW OP_MATMUL, WT_Q8_0, LP, ANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gv, 0, k_x_gv_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
-XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm64, 0, k_x_gt_q80, 248, 0x400, 128, 1, a_xgm, 0, 0, 0
+XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

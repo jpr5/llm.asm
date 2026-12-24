@@ -319,10 +319,10 @@ x_ml_glu:
     sub rsp,8
     cmp dword [rbx+OPA_WT],WT_MXFP4
     je .mx
-    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
     jmp .kind
 .mx:
-    QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
+    QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
 .kind:
     add rsp,8
     pop r9
@@ -352,8 +352,8 @@ x_ml_glu:
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
     mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
+    add ecx,63                          ; tiles of 64 tokens
+    shr ecx,6
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d

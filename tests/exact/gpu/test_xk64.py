@@ -74,7 +74,7 @@ def run_gemv(K, c, kname, tag, add):
                         mem.get(Y, np.float32, c.B * c.used * c.M), (c.y0 + c.want if add else c.want).ravel())
 
 
-def run_gemm(K, c, kname, tag, add):
+def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400):
     """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched"""
     mem = xemu.Memory()
     ldy = c.M + 8
@@ -85,7 +85,7 @@ def run_gemm(K, c, kname, tag, add):
     if c.E > 1:
         cnt, tab = lists(c, c.B)
         p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    K.launch(kname, ((c.B + 31) // 32, c.M // 64, c.E), 128, p.bytes(), mem)
+    K.launch(kname, ((c.B + tile - 1) // tile, c.M // 64, c.E), block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
     ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
                       got[:, :c.M].ravel(), (c.y0 + c.want if add else c.want).ravel())

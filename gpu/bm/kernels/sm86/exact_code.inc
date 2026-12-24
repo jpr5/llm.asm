@@ -31,6 +31,7 @@ pack_code_start:
 %include "exact_gemvt.inc"             ; ... and the GEMV on them
 %include "heads_fast.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
+%include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

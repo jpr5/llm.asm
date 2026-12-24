@@ -74,6 +74,7 @@ def build(tmp):
     tool = lambda name, *args: subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", name)] + list(args), check=True,
                                               stdout=subprocess.DEVNULL)
     tool("kv_group.py", os.path.join(sm86, "qwen35-moe"))
+    tool("kq_tail.py", os.path.join(sm86, "dense"))
     objs = []
     for sub, names, prefix in (("dense", ["kernels_sm86.o"], ""), ("qwen35-moe", ["kernels.o"], "q35_"),
                                ("multi-arch", ["kernels_sm86.o", "kernels_moe.o"], "ma_")):

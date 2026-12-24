@@ -75,6 +75,7 @@ src=$top/build/gpu/bm-src
 rm -rf "$src" "$out"
 mkdir -p "$src/scripts" "$out"
 cp -R "$top/00-engine" "$src/00-engine"
+[ "$isa" != sm86 ] || python3 "$top/scripts/gpu/kq_tail.py" "$src/00-engine/kernels/sm86/dense"
 cp -R "$top/gpu/upstream/shared" "$src/shared"
 cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
 bm=$src/00-engine/baremetal

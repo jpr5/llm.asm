@@ -110,7 +110,19 @@ func (w aws) Ready(ctx context.Context, r *Runner, s *Server) error {
 	if s.Kind == GPU {
 		return w.image(ctx, r, s)
 	}
-	return nil
+	return w.quota(ctx, r, s, "L-1216C47A", "standard", "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", 2)
+}
+
+// quota says when the account may not have a machine of need vCPUs at all: a new account
+// can start with very few. Who may not read quotas finds out from AWS later, and so does
+// who has used them up.
+func (w aws) quota(ctx context.Context, r *Runner, s *Server, code, kind, name string, need float64) error {
+	var q struct{ Quota struct{ Value *float64 } }
+	if err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", code, "--output", "json")...); err != nil || q.Quota.Value == nil || *q.Quota.Value >= need {
+		return nil
+	}
+	return fmt.Errorf("the account %s may have %.0f vCPUs of %s machines in %s, and this needs at least %.0f.  Ask AWS for more: Service Quotas, Amazon EC2, "+
+		"%q, in that region", s.Account, *q.Quota.Value, kind, s.Region, need, name)
 }
 
 // image finds the AMI and holds it to what it needs: a TPM, which an AMI has from its
@@ -139,13 +151,7 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 		return fmt.Errorf("the image %s has no TPM, so it can't prove anything.  TIE's images up to v0.8.6 have none: take a later release", s.Image)
 	}
 	s.ImageID = d.Images[0].ImageID
-	// vCPUs of G and VT machines, on demand. Who may not read quotas finds out from AWS later
-	var q struct{ Quota struct{ Value float64 } }
-	if err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", "L-DB2E81BA", "--output", "json")...); err == nil && q.Quota.Value < 4 {
-		return fmt.Errorf("the account %s may have %.0f vCPUs of G machines in %s, and this needs at least 4.  Ask AWS for more: Service Quotas, Amazon EC2, "+
-			"\"Running On-Demand G and VT instances\", in that region", s.Account, q.Quota.Value, s.Region)
-	}
-	return nil
+	return w.quota(ctx, r, s, "L-DB2E81BA", "G", "Running On-Demand G and VT instances", 4)
 }
 
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
@@ -225,7 +231,7 @@ func (w aws) Console(ctx context.Context, r *Runner, s *Server) string {
 	if err != nil || len(m) == 0 {
 		return ""
 	}
-	b, _ := r.Run(ctx, w.with(s, "ec2", "get-console-output", "--latest", "--instance-id", m[0].InstanceID, "--output", "text")...)
+	b, _ := r.Run(ctx, w.with(s, "ec2", "get-console-output", "--latest", "--instance-id", m[0].InstanceID, "--query", "Output", "--output", "text")...)
 	return string(b)
 }
 

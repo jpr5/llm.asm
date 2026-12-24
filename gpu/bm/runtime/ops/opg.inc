@@ -801,6 +801,7 @@ OPG_HCKEYS hc_add
   OPG_VPUSH 0
  %elifidn OPG_W, EXACT
   OPG_EB 13
+  OPG_VPUSH 0
  %elifidn OPG_W, CHUNK
   OPG_EB 14
   OPG_VPUSH 0

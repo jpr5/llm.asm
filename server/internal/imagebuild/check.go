@@ -123,12 +123,13 @@ func (g *GGUF) check(o CheckOptions) (*Report, error) {
 			}
 			continue
 		}
-		if t.Type == "MXFP4" && arch == "gpt-oss" && mxfp4Names.MatchString(t.Name) {
+		if t.Type == "MXFP4" && arch == "gpt-oss" && mxfp4Names.MatchString(t.Name) ||
+			t.Type == "NVFP4" && arch == "inkling2_loop" && nvfp4Names.MatchString(t.Name) {
 			continue
 		}
 		if !slices.Contains(matrixTypes, t.Type) {
 			problem("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "+
-				"Q4_0, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)",
+				"Q4_0, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts and NVFP4 for Inkling 2's only)",
 				t.Name, t.Type)
 		} else if slices.Contains(kTypes, t.Type) && t.Dims[0]%256 != 0 {
 			problem("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)", t.Name, t.Type, t.Dims[0])

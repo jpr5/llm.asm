@@ -54,7 +54,7 @@ func TestRulesAreTheEngines(t *testing.T) {
 		Fat32, Part, Ctx  int64
 		Row               map[string]float64
 		Group             map[string]string
-		Moe               string
+		Moe, NV           string
 		Control, User, Un int
 	}
 	script(t, `
@@ -62,7 +62,7 @@ print(json.dumps(dict(arch=tie.ARCH_BUILD, types=tie.TYPE_NAMES, files=tie.FILE_
     added=sorted(tie.QWEN_ADDED), specials=tie.qwen3_specials(), hashes={k: ["%016x" % h for h in v] for k, v in tie.engine_templates().items()},
     rules=[(k, a.decode(), b.decode()) for k, a, b in tie.template_rules()], programs=tie.template_programs(),
     known={f: {"%016x" % h: n for h, (n, b) in v.items()} for f, v in tie.known_template_texts().items()},
-    fat32=tie.FAT32_MAX, part=tie.GPU_SPLIT, ctx=tie.RAW_CTX, row=tie.RAW_ROW, group=tie.RAW_GROUP, moe=tie.MXFP4_OK.pattern,
+    fat32=tie.FAT32_MAX, part=tie.GPU_SPLIT, ctx=tie.RAW_CTX, row=tie.RAW_ROW, group=tie.RAW_GROUP, moe=tie.MXFP4_OK.pattern, nv=tie.NVFP4_OK.pattern,
     control=tie.TOK_CONTROL, user=tie.TOK_USER, un=tie.TOK_UNUSED)))`, &s)
 	same := func(what string, here, there any) {
 		if !reflect.DeepEqual(here, there) {
@@ -85,6 +85,7 @@ print(json.dumps(dict(arch=tie.ARCH_BUILD, types=tie.TYPE_NAMES, files=tie.FILE_
 	same("Qwen's added tokens", sorted(qwenAdded), s.Added)
 	same("the template programs", names(templatePrograms), s.Programs)
 	same("the MXFP4 names", mxfp4Names.String(), "^"+s.Moe)
+	same("the NVFP4 names", nvfp4Names.String(), "^"+s.NV)
 	same("the limits", []int64{fat32Max, partSize, rawCtx, tokControl, tokUser, tokUnused}, []int64{s.Fat32, s.Part, s.Ctx, int64(s.Control), int64(s.User), int64(s.Un)})
 	same("the rows", rawRow, s.Row)
 	same("the groups", rawGroup, s.Group)
@@ -172,7 +173,7 @@ print(json.dumps(out))`, &there)
 			return int64(most)
 		}
 		for m, used := range map[string]int64{"arm64": f.Arm64, "amd64": f.Amd64} {
-			got := rawMemory(f.Arch, kv("attention.head_count"), kv("attention.head_count_kv"), kv("attention.key_length"), kv("embedding_length"), tensors, m)
+			got := rawMemory(f.Arch, kv("attention.head_count"), kv("attention.head_count_kv"), kv("attention.key_length"), kv("embedding_length"), nil, tensors, m)
 			if got != there[name+" "+m] {
 				t.Errorf("%s, %s: %d, scripts/tie says %d", name, m, got, there[name+" "+m])
 			}

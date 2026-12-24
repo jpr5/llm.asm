@@ -135,9 +135,23 @@ fe_init:
     je .kind
     mov dword [r9+FI_KIND],18
 .kind:
+    mov eax,3                           ; on, off
+    mov rcx,[r8+CTX_TPL_THINK_NL]
+    cmp rcx,2                           ; a template without a think block: off
+    jne .levels
+    mov eax,2
+.levels:
+    cmp rcx,4                           ; Qwen3.8 has levels of effort
+    jne .can
+    mov eax,3 | 8
+.can:
+    mov [r9+FI_THINK],eax
 %else
     mov rax,[rel g_tok_tpl]
     mov [r9+FI_KIND],eax
+    lea rcx,[rel think_kinds]
+    movzx eax,byte [rcx+rax]
+    mov [r9+FI_THINK],eax
 %endif
     lea rdi,[rel ready]
     call fe_ready                       ; the template's ids, for fe_chat
@@ -470,6 +484,11 @@ space_at:
     je .yes3
     jmp .no
 
+; trim_end(rsi, rdx) -> rsi, rdx without white space at the end
+trim_end:
+    push rbx
+    push r12
+    jmp trim.tail
 ; trim(rsi, rdx) -> rsi, rdx without white space at either end
 trim:
     push rbx
@@ -955,7 +974,7 @@ fe_chat:
     ID 3
     CONTENT
     call after_think
-    call trim
+    call trim_end                       ; (white space in front stays)
 .c16_t:
     call b_add
     call b_end
@@ -966,6 +985,11 @@ fe_chat:
     ID 0
     TXT t_asst_nl
     ID 2
+    test ebp,ebp
+    jz .c16_off
+    TXT t_nl
+    jmp .done
+.c16_off:
     ID 3
     jmp .done
 
@@ -1151,6 +1175,9 @@ STR t_qwen25,   "system", 10, "You are Qwen, created by Alibaba Cloud. You are a
 STR t_smol,     "system", 10, "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
 STR t_granite3, "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
 STR t_granite4, "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
+; FI_THINK by the chat template's kind (server/archtmpl.go thinking, shared/chat.inc
+; chat_thinks): 1 on, 2 off, 4 on without the switch; 8 levels of effort, 16 it always reasons
+think_kinds:    db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 27, 2, 2, 7, 7, 3
 s_no_tpl:       db "this image does not render the model's chat template", 0
 s_mi_roles:     db "this model's chat template takes only user and assistant messages", 0
 s_mi_turns:     db "this model's chat template needs user and assistant messages in turn, from a user message", 0

@@ -382,6 +382,7 @@ ggml-org's Q4_0 file (18.9 GB) hasn't been loaded: these are small random files 
 | `make test-nemotron-cross`: logits against `scripts/arch_ref.py`, 1 and 3 threads, chunks and one token at a time, token and chat ids, a file with every matrix Q4_0 | x86-64 (2 vCPU cloud host) with ARM64 under qemu | pass; every exact binary gives the same bytes |
 | The same file with the Q4_0 experts written as Q8_0 blocks of the codes `c - 8` | the same | the same bytes as the Q4_0 file |
 | The first token: `<s>` for the Nemotron 3 file, none for the 3.5 one, chat and `--raw`; also with 3.5's own chat template from the model's file, one user message, thinking off | the same | the ids of the template rendered by jinja2 |
+| Thinking, for Nemotron 3 and 3.5 and Granite 4.2: `-p` without a switch, with `--think` and `--no-think` on both engines; the Go server's conversations (`TestThinkTemplate`) and the no-OS images' (`make test-chat-x86`, `test-chat-a64`) | the same | the prompts of the files' own templates in jinja2, which render alike in the three models' files |
 | `models_test.py`'s `load-q40`, `nemotron-35`, `ask-nemotron-35` against the reference | the same, both engines | the contract's bytes |
 | Q4_0 blocks decoded by `scripts/gguf_to_asmbin.py` against the `gguf` package | the same | bit for bit |
 

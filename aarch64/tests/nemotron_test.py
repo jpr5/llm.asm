@@ -37,8 +37,8 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
           nm35 and nm35q8: one set of bytes for both
   tok     --raw texts on the pixtral / tekken files: the reference tokenizer's ids (BOS first;
           none in the 3.5 file)
-  chat    -p TEXT: the ids of the file's template rendered with jinja2 (thinking off), BOS first in
-          the 3 file and none in the 3.5 one (add_bos_token)
+  chat    -p TEXT: the ids of the file's template rendered with jinja2, without a switch, with
+          --think and with --no-think; BOS first in the 3 file and none in the 3.5 one (add_bos_token)
   refuse  an FFN block after an FFN block, FFN widths that differ, conv kernel 3, a gated FFN,
           a nemotron_h_moe file with more experts than the engine takes: exit 2 and the line of each
 """
@@ -392,12 +392,13 @@ def main():
         for tag in [t for t in ("nm", "nm35") if t in files]:
             g = ga_files[tag]
             tok = arch_ref.tokenizer(g)
-            for t in ("hello world", "12 cats"):
-                exp = tok.encode(arch_ref.chat_prompt(g, t))
+            for t, flags, think in [("hello world", [], None), ("12 cats", [], None)] + [
+                    ("12 cats", ["--think"], True), ("12 cats", ["--no-think"], False)]:
+                exp = tok.encode(arch_ref.chat_prompt(g, t, think))
                 for name, eng in bins:
-                    got = ids_of(eng, files[tag], t, raw=False)
+                    got = ids_of(eng + flags, files[tag], t, raw=False)
                     ok = got == exp
-                    print("%s chat %s %s %r%s" % ("ok  " if ok else "FAIL", tag, name, t,
+                    print("%s chat %s %s %r%s" % ("ok  " if ok else "FAIL", tag, name, " ".join([t] + flags),
                                                  "" if ok else ": %s, reference %s" % (got, exp)))
                     fails += not ok
     if want("refuse"):

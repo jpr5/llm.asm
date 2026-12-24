@@ -368,6 +368,18 @@ engine_info:
 .named:
     mov     [rbx + EI_NAME], rax
     mov     [rbx + EI_TMPL], rdi
+    mov     rdi, [rel g_kind]
+    mov     esi, [rel g_crf]
+    call    chat_thinks
+    cmp     dword [rel g_kind], 13      ; gpt-oss: levels of effort, and it always reasons
+    jne     .levels
+    or      eax, 24
+.levels:
+    cmp     dword [rel g_kind], 20      ; Qwen3.8: levels of effort
+    jne     .thinks
+    or      eax, 8
+.thinks:
+    mov     [rbx + EI_THINK], rax
     mov     rdi, rbx
     pop     rbx
     mov     eax, [rel g_ready + 8]      ; READY payload: max_seq, max_gen, pool threads

@@ -3195,7 +3195,7 @@ CHAT_FAMILIES := gemma/synth-gm gptoss/synth-go granite/synth-g41 granite/synth-
                  nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
 CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
                $(GGUF_DIR)/synth-g4-mix.gguf
-CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
+CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
 $(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py gptoss_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
 	for f in gemma gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done

@@ -3326,8 +3326,10 @@ block's own fp16 scale), so the engine computes with the file's weights.
 expression without the contractions, `\p{N}` one digit at a time, and the
 whole-token rule (`GG_PRE` 8, `g_tok_gpt4o` 2). The file asks for a BOS:
 template 17 is template 16 after `<s>`, and a `--raw` prompt starts with it
-(`g_bpe_bos`). The template's thinking default is on; as for Granite 4.2 the
-engine opens the reply with `<think></think>` (thinking off).
+(`g_bpe_bos`); a file whose `add_bos_token` is false (Nemotron 3.5) has 16. The
+template thinks by default, as Granite 4.2's does, and so does the engine: the
+reply opens with `<think>\n`, with `--no-think` with `<think></think>`
+(`tok_tpl_chat`).
 
 ### exp at large negative arguments
 
@@ -4324,7 +4326,7 @@ The Go server learns the template from the worker's READY frame (its kind
 and special-token ids, "Worker mode") and writes the conversation in it
 itself (`server/archtmpl.go`), as it does for Qwen3.
 
-Not done: `--think` changes nothing for these files; a DeepSeek-R1 distill's earlier reasoning stays in the
+Not done: `--think` changes nothing for these files but Granite 4.2's and Nemotron's; a DeepSeek-R1 distill's earlier reasoning stays in the
 KV cache across `--chat` turns (its template drops it from the history).
 
 ### SentencePiece and Mistral v0.3

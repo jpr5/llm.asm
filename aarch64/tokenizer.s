@@ -309,7 +309,8 @@ tok_encode_bpe:
 // uint64 tok_build_chat_prompt(const char *prompt, uint32 *out_toks,
 //                              uint64 max_toks, int raw_mode, int think_mode)
 // x0 = prompt, x1 = out_toks, x2 = max_toks, x3 = raw_mode, x4 = think_mode
-// (raw / think tested as full 64-bit values, as x86 `test r15, r15`).
+// (raw / think tested as full 64-bit values, as x86 `test r15, r15`; think 4: as the
+// file's template has it, on for Granite 4.2 and Nemotron, off for the others).
 // x0 = tokens written, or -1 (TOK_TOO_LONG) when the prompt does not fit.
 // ----------------------------------------------------------------------------
         .type tok_build_chat_prompt, %function
@@ -364,6 +365,7 @@ tok_build_chat_prompt:
         mov     x0, x19
         mov     x2, x20
         mov     x3, x21
+        mov     x4, x23
         bl      tok_tpl_chat
         ADDR    x9, g_spm                       // SentencePiece: the reply's first piece
         ldr     x10, [x9, #SPM_ON]              // loses its leading space (as llama.cpp's
@@ -380,7 +382,8 @@ tok_build_chat_prompt:
         ldr     x9, [x12, #CTX_TPL_THINK_NL]
         cmp     x9, #4
         b.ne    16f
-        cbz     x23, 16f
+        tst     x23, #~4                        // (0 or 4: off)
+        b.eq    16f
         ADDR    x9, g_tpl_force
         ldr     x9, [x9]
         tbz     x9, #63, 14f
@@ -455,7 +458,8 @@ tok_build_chat_prompt:
         ldr     x11, [x12, #CTX_TPL_THINK_NL]
         cmp     x11, #2
         b.eq    2f
-        cbnz    x23, 3f
+        tst     x23, #~4                        // (0 or 4: off)
+        b.ne    3f
         ldr     w11, [x12, #CTX_TOK_THINK_START]
         str     w11, [x10, #0]
         ldr     w11, [x12, #CTX_TOK_NL2]
@@ -573,7 +577,7 @@ tok_tpl_chat:
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
-        str     x23, [sp, #48]
+        stp     x23, x4, [sp, #48]              // (think_mode)
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
@@ -618,6 +622,18 @@ tok_tpl_chat:
         sub     x2, x22, x23
         bl      tok_tpl_seq
         tbnz    x0, #63, 9f
+        ldr     x9, [sp, #56]                   // thinking on, Granite 4.2 and Nemotron: the
+        cbz     x9, 3f                          // suffix <|im_end|> \n ... <think> </think> ends
+        ADDR    x9, g_tok_tpl                   // in <think> \n
+        ldr     x9, [x9]
+        sub     x9, x9, #16
+        cmp     x9, #1
+        b.hi    3f
+        add     x9, x21, x23, lsl #2
+        ldr     w10, [x9, #4]                   // (its own second token)
+        add     x9, x9, x0, lsl #2
+        stur    w10, [x9, #-4]
+3:
         add     x0, x23, x0
 9:
 .Ltc_ret:

@@ -25,6 +25,7 @@ type fakeEngine struct {
 	ready    atomic.Bool
 	tokens   [][]byte
 	arch     *ArchTemplate
+	tmpl     *TemplateIDs
 	prompt   []uint32 // the ids OnPrompt gets, and NPrompt
 	stop     uint32
 	delay    time.Duration
@@ -55,7 +56,7 @@ func newFake(tokens ...string) *fakeEngine {
 
 func (f *fakeEngine) Ready() bool { return f.ready.Load() }
 func (f *fakeEngine) Info() ReadyInfo {
-	return ReadyInfo{Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch}
+	return ReadyInfo{Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch, Tmpl: f.tmpl}
 }
 
 func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {

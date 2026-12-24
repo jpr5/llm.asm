@@ -119,7 +119,7 @@ func TestChatAsm(t *testing.T) {
 				drv = 0
 			}
 			if kind >= 1 && kind <= 18 {
-				a := &ArchTemplate{Kind: kind, Date: date}
+				a := &ArchTemplate{Kind: kind, Date: date, Think: think}
 				copy(a.IDs[:], ids[:6])
 				if kind == tplQwen4 && think {
 					a.Effort = "high"
@@ -167,6 +167,27 @@ func TestChatAsm(t *testing.T) {
 				if st, _, _ := d.run(t, k, 0, [10]uint32{}, date, []Message{{"user", strings.Repeat("a", size)}}); st != 0 {
 					t.Fatalf("%s: kind %d, %d bytes: %d, want 0", cmd, k, size, st)
 				}
+			}
+		}
+		// what the think switch can do, 19: a template without a think block (Qwen3-Next)
+		for kind := uint32(0); kind <= 21; kind++ {
+			info, k, flags := ReadyInfo{Arch: &ArchTemplate{Kind: kind}}, uint64(kind), uint64(0)
+			if kind == 0 {
+				info.Arch = nil
+			} else if kind == 19 {
+				info, k, flags = ReadyInfo{Tmpl: &TemplateIDs{NoThink: true}}, 0, 4
+			} else if kind > 19 { // Ornith 1.5, Qwen3.8: the programs 19 and 20
+				info, k = ReadyInfo{Tmpl: &TemplateIDs{ThinkNL: true, KeepThink: true, SysEffort: kind == 21}}, uint64(kind-1)
+			}
+			want := int64(0)
+			on, off, def := info.thinking()
+			for i, b := range []bool{on, off, def} {
+				if b {
+					want |= 1 << i
+				}
+			}
+			if st, _, _ := d.run(t, k+512, flags, [10]uint32{}, date, []Message{{"user", "a"}}); st != want {
+				t.Fatalf("%s: kind %d: think switch %d, want %d", cmd, kind, st, want)
 			}
 		}
 		// a reply's tokens as the client gets them

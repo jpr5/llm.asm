@@ -89,7 +89,7 @@ sampled from. Values below -9999 are reported as -9999.
 
 ### Thinking
 
-Off by default, as in the CLI: the prompt ends with an empty
+For Qwen's models it is off by default, as in the CLI: the prompt ends with an empty
 `<think>\n\n</think>\n\n` block and the model answers directly. `"think":
 true` or `"chat_template_kwargs": {"enable_thinking": true}` leaves it out;
 the model then writes its reasoning as `<think>...</think>` at the start of
@@ -97,11 +97,31 @@ the model then writes its reasoning as `<think>...</think>` at the start of
 messages everything up to the last `</think>` is dropped, as in the Qwen3
 template.
 
-Llama 3.x, SmolLM2, Qwen2.5, Granite, Phi-4-mini and Gemma 4 files have no thinking switch (Gemma 4's stays off): `think` changes
-nothing. DeepSeek-R1 distills always reason first; their `<think>...</think>`
+For Nemotron 3 and 3.5 and Granite 4.2 it is on by default, as in their
+templates: the prompt ends in `<think>\n`, so `content` starts with the
+reasoning, then has the closing `</think>` and the answer. `"think": false`
+or `"enable_thinking": false` turns it off. Reasoning counts towards
+`max_tokens`, so give it room. A request with a `response_format` and no
+switch gets no reasoning.
+
+DeepSeek-R1 distills always reason first; their `<think>...</think>`
 text is passed through in `content` as Qwen3's is (with the later R1
-template the prompt already ends in `<think>\n`, so `content` starts with
-the reasoning and holds only the closing `</think>`).
+template the prompt already ends in `<think>\n`, as above).
+
+The switch is never ignored. Where a model can't do what it asks, the answer
+is a 400 with the code `unsupported_parameter`: turning thinking on for Llama
+3.x, Mistral, SmolLM2, Qwen2.5, Qwen3-Next Instruct, Granite before 4.2,
+Phi-4-mini and Gemma 4 (whose thinking isn't offered), and turning it off for
+DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
+
+`"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
+`low`, `medium` and `high` (it always reasons, so not `none`), Qwen4 `low`,
+`high`, `xhigh` and `off`. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
+its template's default; a level turns thinking on there, and `high` is another
+name for `xhigh`. The other models have no levels and answer any other value
+with a 400; use `think` there. `none` together with a switch that turns
+thinking on is a 400 too, and so is a level for Qwen3.8 with one that turns it
+off. The no-OS images take `none` alone; Qwen3.8 thinks at `xhigh` there.
 
 ### Prompt construction
 
@@ -141,6 +161,7 @@ special tokens as ids, role names and the template's other text as text.
 | Granite 3.0 / 3.1 | `<\|start_of_role\|>system<\|end_of_role\|>` with the first system message or Granite's default one ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."), then every other message as `<\|start_of_role\|>role<\|end_of_role\|>` content, each followed by `<\|end_of_text\|>` and a space; no tools or documents. `<\|end_of_text\|>` is token 0 of Granite's vocabulary, so READY's third id is 0 |
 | Phi-4-mini (phi3) | every message as `<\|role\|>` content `<\|end\|>` (`<\|system\|>`, `<\|user\|>`, `<\|assistant\|>`), no newlines, contents as they are, no default system message; the prompt ends in `<\|assistant\|>` |
 | Gemma 4 (gemma4) | `<bos>`, then every message as `<\|turn>role\n` content `<turn\|>\n` with the role `model` for an assistant, contents trimmed, an earlier answer without its thought channels (`<\|channel>...<channel\|>`), answers in a row as one turn; the prompt ends in `<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off; kind 12, a template without that channel, ends in `<\|turn>model\n`). One request at a time: READY grants one slot |
+| Granite 4.2, Nemotron 3 and 3.5 | (Nemotron 3: `<s>`, then) `<\|im_start\|>system\n` the first system message or nothing `<\|im_end\|>\n`, then every message as `<\|im_start\|>role\n` content `<\|im_end\|>\n`; an earlier answer after `<think></think>`, without its reasoning and without white space at its end; the prompt ends in `<\|im_start\|>assistant\n<think>\n`, with thinking off in `<\|im_start\|>assistant\n<think></think>` |
 
 A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and

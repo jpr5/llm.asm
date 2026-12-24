@@ -4262,6 +4262,13 @@ test-gpu-draft:
 	sh scripts/gpu/ops.sh > /dev/null
 	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops $(CURDIR)/build/tieops-draft
 	$(PYTHON) tests/exact/gpu/test_draft.py build/tieops-draft $(CASES)
+# Its switch, TIE_DRAFT, against values and files it isn't meant for, and on cards without the kernels: the container's
+# engine on the tracing driver, no GPU (gpu/vfio/draft_test.py). x86-64 Linux with nasm, ld, numpy and Go
+.PHONY: test-gpu-draft-switch
+test-gpu-draft-switch: build/server/server
+	sh scripts/gpu/vfio.sh nvidia-linux > /dev/null
+	for x in 86 70 120; do sh scripts/gpu/trace/link.sh gpu$$x $(CURDIR)/build/tie-gpu$$x || exit 1; done
+	$(PYTHON) gpu/vfio/draft_test.py --gpu build/tie-gpu86 --volta build/tie-gpu70 --blackwell build/tie-gpu120 --server build/server/server
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,

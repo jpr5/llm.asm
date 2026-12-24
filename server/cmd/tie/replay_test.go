@@ -72,6 +72,16 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 			t.Errorf("%s: exit %d, want 2 and %q:\n%s", c.what, code, c.want, out)
 		}
 	}
+	// what somebody wrote into the files stays within its line
+	for _, c := range []struct{ what, old, new, want string }{
+		{"a field's name", `"role":"assistant",`, `"role":"assistant","a\u001b[2K\nMATCH: \u202e\u0085":1,`, `NO MATCH: a\x1b[2K\nMATCH: \u202e\u0085: `},
+		{"the request's fingerprint", `"input":{"sha256":"`, `"input":{"sha256":"\r\u001b]0;x\u0007`, `the receipt has \r\x1b]0;x\a`},
+	} {
+		code, out := replay(strings.Replace(answer, c.old, c.new, 1))
+		if code != 1 || !strings.Contains(out, c.want) || strings.ContainsAny(out, "\x1b\r\a\u202e\u0085") {
+			t.Errorf("%s: exit %d, want 1 and %q:\n%q", c.what, code, c.want, out)
+		}
+	}
 	// and one without words says that they weren't
 	const none = "  note: only the tokens were compared: there is no text in "
 	for _, a := range []string{`{"receipt":` + receipt + `}`, `{"answer":"The Rhone","receipt":` + receipt + `}`,

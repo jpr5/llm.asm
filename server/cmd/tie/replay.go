@@ -479,7 +479,7 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 	}
 	text := ""
 	if len(parts) > 0 {
-		if f := firstChanged(parts, answerParts(answer)); f != "" {
+		if f := printable(firstChanged(parts, answerParts(answer))); f != "" {
 			say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s", f, f, receipt)
 			say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
 			return false, nil

@@ -3,9 +3,9 @@
 A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
-CUDA.  Steps 1 to 5 ran on one Spark on December 23 and 24, 2026 (driver
-580.196.07): every number and every token right (steps 4 and 5 with Qwen3-4B;
-Qwen3.5-4B has not run there).  Step 6 has not run on one yet.
+CUDA.  All six steps ran on one Spark on December 23 and 24, 2026 (driver
+580.196.07): every number and every token right.  Step 4 ran with Qwen3-4B and
+with Qwen3.5-4B, steps 5 and 6 with Qwen3-4B only.
 
 Each step is a program for the owner of a Spark: no root, nothing installed,
 no setting changed, a summary without private data, the log in
@@ -61,7 +61,7 @@ at one address for both.  The driver gives it in pages of 64 KiB at most, and
 keeps it out of the GPU's L2 cache, unless it is asked.  `g_mem_how` asks for
 pages of 2 MiB (`HOW_HUGE`) and for memory in that cache (`HOW_L2`).  The engine
 asks for both: step 5 showed that reading a prompt is several times as fast then.
-Step 3 plays its tapes both ways (on a Spark, only without the cache so far).
+Step 3 plays its tapes both ways, and on a Spark both gave the right bytes.
 
 What could go wrong with a cache is that one side reads old bytes.
 

@@ -3780,6 +3780,16 @@ test-spark-steps-emu:
 	sh scripts/gpu/ops.sh > /dev/null
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
+# The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
+# x86-64 engine's, for a small Qwen3; needs nasm, numpy, x86-64 Linux, aarch64
+# binutils (TOOL=prefix) and qemu-aarch64. -emu: the whole model on the SASS
+# emulator, the CPU engine's scores (hours)
+.PHONY: test-arm64-engine test-arm64-engine-emu
+test-arm64-engine:
+	$(PYTHON) -B gpu/arm64/gen.py --check
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py launches
+test-arm64-engine-emu: build/asm-llm
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

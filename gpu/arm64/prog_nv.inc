@@ -1,0 +1,1294 @@
+// ============================================================================
+// prog_nv.inc -- the program runner's part for NVIDIA GPUs.  gpu/metal/prog.s
+// includes it when NVOPS is defined and gives it the graph program's strings,
+// expressions, code and tensors.  Here: weights in the pack's layouts,
+// activations with a chunk's rows and with one, states, and what runs them.
+// The x86-64 form: gpu/bm/runtime/ops/prog.asm.
+//
+//   nv_setup(x0 = program, w1 = the context asked for)
+//   nv_prefill(x0 = ids, w1 = how many) -> w0 = the token chosen after them
+//   nv_step(w0 = token)                 -> w0 = the next one
+//   nv_logits() -> x0 = the last scores, w1 = how many
+//   nv_reset()                             a new conversation
+// What can't be done ends the program with a message (die, die2).
+// ============================================================================
+        .equ    PH_FID, 12
+        .equ    PH_CAP, 120
+        .equ    PH_SCRATCH, 140
+
+// a tensor on the GPU, beside the file's record (TR_*)
+        .equ    NT_VA, 0
+        .equ    NT_STRIDE, 8                    // a row's bytes; 0: the program does not read it
+        .equ    NT_LAY, 12
+        .equ    NT_VA2, 16                      // exact mode's prompt rows: address, layout, a row's bytes
+        .equ    NT_LAY2, 24
+        .equ    NT_STRIDE2, 28
+        .equ    NT_ONLY2, 32                    // 1: read as those alone
+        .equ    NT_SIZE, 64
+        .equ    STATE_BYTES, 16384
+        .equ    S_IDS, 0x1000                   // the state block: the prompt's ids
+        .equ    S_OUT, 8                        // and the token written
+        .equ    G_REC, 64                       // a graph's record (enc.s)
+        .equ    CHUNK, 512
+
+.macro  SETG    reg, sym                        // (x17 is lost)
+        adrp    x17, \sym
+        str     \reg, [x17, :lo12:\sym]
+.endm
+.macro  GETW    reg, sym
+        adrp    x17, \sym
+        ldr     \reg, [x17, :lo12:\sym]
+.endm
+.macro  FRAME   bytes=0                         // x19-x28, and BYTES at sp
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+  .if \bytes
+        sub     sp, sp, #((\bytes) + 15) & ~15
+  .endif
+.endm
+.macro  UNFRAME
+        mov     sp, x29
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #96
+        ret
+.endm
+.macro  ALLOC   bytes                           // zeroed memory for both, or the end
+        mov     x0, \bytes
+        bl      mem_need
+.endm
+
+        .text
+// mem_need(x0 = bytes) -> x0 = address
+mem_need:
+        stp     x29, x30, [sp, #-16]!
+        bl      mem_new
+        cbz     x0, 1f
+        ldp     x29, x30, [sp], #16
+        ret
+1:      LADR    x0, s_oom
+        bl      die
+
+// ops_map(x0 = the RoPE tables) -> x0 = where the CPU writes them (Metal: an
+// offset in its arena)
+ops_map:
+        ret
+
+// nt_of(x0 = a tensor's record) -> x1 = its NT_* record; keeps x0, clobbers x9, x10
+nt_of:
+        LADR    x9, g_t
+        sub     x9, x0, x9
+        mov     x10, #48
+        udiv    x9, x9, x10
+        LADR    x1, g_nvt
+        add     x1, x1, x9, lsl #6
+        ret
+
+// ------------------------------------------------------------------- calls --
+// wsel(x0 = tensor, w1 = the call's rows) -> x0 = address, w1 = type, w2 = a
+// row's bytes, w3 = layout: the form this call reads.  Exact mode, a dense
+// file: a prompt reads the Q8_0 rows where there are some; the head and a
+// written token the file's; a group of mixed types and Q5_K always Q8_0
+wsel:
+        mov     x15, x30
+        mov     w14, w1
+        mov     x13, x0
+        bl      nt_of
+        mov     x12, x1
+        ldr     x0, [x12, #NT_VA]
+        ldr     w1, [x13, #TR_TYPE]
+        ldp     w2, w3, [x12, #NT_STRIDE]
+        ldr     x9, [x12, #NT_VA2]
+        cbz     x9, 9f
+        cmp     w1, #WT_Q5_K
+        b.eq    2f
+        ldr     w10, [x12, #NT_ONLY2]
+        cbnz    w10, 2f
+        LDRG    x10, g_head
+        cbnz    x10, 9f
+        cmp     w14, #1
+        b.hi    2f
+        GETW    w10, ops_many
+        cbz     w10, 9f
+2:      mov     x0, x9
+        mov     w1, #WT_Q8_0
+        ldr     w2, [x12, #NT_STRIDE2]
+        ldr     w3, [x12, #NT_LAY2]
+9:      ret     x15
+
+// do_op(x0 = an op's instruction): its record, to the recorder
+do_op:
+        FRAME
+        mov     x19, x0
+        LADR    x20, g_opa
+        mov     x0, x20
+        bl      opa_clear
+        ldrb    w0, [x19, #1]
+        str     w0, [x20, #OPA_OP]
+        mov     w0, #LAY_PACK
+        str     w0, [x20, #OPA_WLAY]
+        LDRG    x0, g_rows
+        LDRG    x1, g_head
+        cmp     x1, #0
+        csinc   w0, w0, wzr, eq                 // a head: one row
+        str     w0, [x20, #OPA_ROWS]
+        SETG    xzr, g_nstk
+        ldrh    w21, [x19, #2]                  // fields
+        add     x22, x19, #4
+1:      cbz     w21, 20f
+        ldrh    w23, [x22]                      // offset, kind, value
+        ldrb    w24, [x22, #2]
+        ldr     w25, [x22, #4]
+        mov     w0, w25
+        cmp     w24, #K_F32
+        b.ls    2f
+        cmp     w24, #K_W2
+        b.ls    3f
+        cmp     w24, #K_TVA
+        b.eq    5f
+        cmp     w24, #K_ACT
+        b.eq    6f
+        cmp     w24, #K_STATE
+        b.eq    7f
+        cmp     w24, #K_ROPE
+        b.eq    8f
+        LADR    x0, s_badcode
+        bl      die
+2:      bl      eval
+        str     w0, [x20, x23]
+        b       9f
+3:      bl      tref_rec                        // a matrix
+        cbz     x0, 30f
+        mov     x26, x0
+        ldr     w1, [x20, #OPA_ROWS]
+        bl      wsel
+        sub     w9, w24, #K_W0
+        LADR    x10, g_stk
+        str     x26, [x10, x9, lsl #3]
+        add     x9, x9, #1
+        SETG    x9, g_nstk
+        cmp     w24, #K_W1
+        b.eq    4f
+        b.hi    41f
+        str     x0, [x20, #OPA_W]
+        str     w1, [x20, #OPA_WT]
+        str     w2, [x20, #OPA_WSTRIDE]
+        str     w3, [x20, #OPA_WLAY]
+        ldr     x9, [x26, #TR_NE1]
+        str     w9, [x20, #OPA_M]
+        ldr     x9, [x26, #TR_NE0]
+        str     w9, [x20, #OPA_K]
+        b       9f
+4:      str     x0, [x20, #OPA_W1]
+        str     w1, [x20, #OPA_WT1]
+        ldr     x9, [x26, #TR_NE1]
+        str     w9, [x20, #OPA_M1]
+        b       9f
+41:     str     x0, [x20, #OPA_W2]
+        str     w1, [x20, #OPA_WT2]
+        b       9f
+5:      bl      tref_rec                        // a vector's address
+        cbz     x0, 30f
+        bl      nt_of
+        ldr     x9, [x1, #NT_VA]
+        str     x9, [x20, x23]
+        b       9f
+6:      str     w25, [x20, x23]                 // an activation: its number is its handle
+        b       9f
+7:      LDRG    x0, g_L
+        LADR    x1, g_stslot
+        lsl     x2, x25, #7
+        add     x2, x2, x0
+        ldr     w2, [x1, x2, lsl #2]
+        cmn     w2, #1
+        b.eq    31f
+        LADR    x1, g_ststr
+        ldr     x3, [x1, x25, lsl #3]
+        LADR    x1, g_stva
+        ldr     x4, [x1, x25, lsl #3]
+        madd    x4, x3, x2, x4
+        str     x4, [x20, x23]
+        b       9f
+8:      and     w0, w25, #0x7fffffff            // a RoPE table: cos, or (the top bit) sin
+        LADR    x1, g_rocs
+        add     x1, x1, x0, lsl #4
+        lsr     w2, w25, #31
+        ldr     x0, [x1, x2, lsl #3]
+        str     x0, [x20, x23]
+9:      add     x22, x22, #8
+        sub     w21, w21, #1
+        b       1b
+20:     ldr     w9, [x20, #OPA_OP]
+        cmp     w9, #OP_LAST_ROW                // reads the prompt's rows, also from a head
+        b.ne    21f
+        ldr     w0, [x20, #OPA_IN]
+        LADR    x1, g_acth
+        ldr     w0, [x1, w0, uxtw #2]
+        str     w0, [x20, #OPA_IN]
+21:     cmp     w9, #OP_MATMUL
+        b.ne    22f
+        LDRG    x10, g_nstk
+        cmp     x10, #2
+        b.lo    22f
+        bl      record_stacked
+        b       25f
+22:     cmp     w9, #OP_ARGMAX
+        b.ne    23f
+        ldr     w0, [x20, #OPA_IN]
+        bl      ops_act_va
+        SETG    x0, g_logits
+        ldr     w0, [x20, #OPA_M]
+        SETG    x0, g_nlogits
+23:     mov     x0, x20
+        bl      ops_record
+25:     cbz     w0, 26f
+        mov     x0, #1
+        SETG    x0, g_bad                       // the graph can't run
+26:     UNFRAME
+30:     LADR    x0, s_notensor
+        LADR    x1, s_empty
+        bl      die2
+31:     LADR    x0, s_nostate
+        bl      die
+
+// record_stacked() -> w0: a MATMUL over 2 or 3 matrices (g_opa, g_stk): those
+// that lie one after another in memory with one type and row length become one
+// call; a call's rows go to OUT from its first matrix's column on, LDY apart
+record_stacked:
+        FRAME
+        LADR    x19, g_opa
+        LADR    x20, g_stk
+        LDRG    x21, g_nstk
+        mov     x22, #0                         // all rows
+        mov     x9, #0
+1:      ldr     x10, [x20, x9, lsl #3]
+        ldr     x10, [x10, #TR_NE1]
+        add     x22, x22, x10
+        add     x9, x9, #1
+        cmp     x9, x21
+        b.lo    1b
+        ldr     w23, [x19, #OPA_LDY]            // given, or all rows when there are several calls
+        mov     x24, #0                         // the call's first matrix
+        mov     x25, #0                         // its column
+2:      cmp     x24, x21
+        b.hs    8f
+        ldr     x0, [x20, x24, lsl #3]
+        ldr     x27, [x0, #TR_NE1]              // the call's rows
+        ldr     w1, [x19, #OPA_ROWS]
+        bl      wsel
+        LADR    x9, g_opa2                      // its record: as given, with this matrix
+        mov     x10, #0
+3:      add     x11, x19, x10
+        ldp     x12, x13, [x11]
+        add     x11, x9, x10
+        stp     x12, x13, [x11]
+        add     x10, x10, #16
+        cmp     x10, #OPA_SIZE
+        b.lo    3b
+        str     x0, [x9, #OPA_W]
+        str     w1, [x9, #OPA_WT]
+        str     w2, [x9, #OPA_WSTRIDE]
+        str     w3, [x9, #OPA_WLAY]
+        str     xzr, [x9, #OPA_W1]
+        str     wzr, [x9, #OPA_WT1]
+        str     wzr, [x9, #OPA_M1]
+        str     xzr, [x9, #OPA_W2]
+        str     wzr, [x9, #OPA_WT2]
+        umaddl  x26, w27, w2, x0                // where the next one would have to lie
+        add     x28, x24, #1
+4:      cmp     x28, x21
+        b.hs    5f
+        ldr     x0, [x20, x28, lsl #3]
+        ldr     w1, [x19, #OPA_ROWS]
+        bl      wsel
+        LADR    x9, g_opa2
+        ldr     w10, [x9, #OPA_WT]
+        ldr     w11, [x9, #OPA_WSTRIDE]
+        cmp     w1, w10
+        ccmp    w2, w11, #0, eq
+        ccmp    x0, x26, #0, eq
+        b.ne    5f
+        ldr     x10, [x20, x28, lsl #3]
+        ldr     x10, [x10, #TR_NE1]
+        add     x27, x27, x10
+        umaddl  x26, w10, w2, x26
+        add     x28, x28, #1
+        b       4b
+5:      LADR    x9, g_opa2
+        str     w27, [x9, #OPA_M]
+        cbnz    x24, 6f                         // one call for all: LDY as given
+        cmp     x27, x22
+        b.eq    7f
+6:      cbnz    w23, 7f
+        str     w22, [x9, #OPA_LDY]
+7:      cbz     x25, 71f
+        ldr     w0, [x19, #OPA_OUT]
+        mov     w1, w25
+        bl      view_of
+        LADR    x9, g_opa2
+        str     w0, [x9, #OPA_OUT]
+71:     mov     x0, x9
+        bl      ops_record
+        cbnz    w0, 9f
+        add     x25, x25, x27
+        mov     x24, x28
+        b       2b
+8:      mov     w0, #0
+9:      UNFRAME
+
+// view_of(w0 = handle, w1 = column) -> w0 = a handle there (one for each)
+view_of:
+        FRAME
+        mov     w19, w0
+        mov     w20, w1
+        LADR    x21, g_views                    // {handle, column, the view's handle, -}
+        LDRG    x22, g_nviews
+        mov     x9, #0
+1:      cmp     x9, x22
+        b.hs    2f
+        add     x10, x21, x9, lsl #4
+        ldp     w11, w12, [x10]
+        ldr     w0, [x10, #8]
+        cmp     w11, w19
+        ccmp    w12, w20, #0, eq
+        b.eq    9f
+        add     x9, x9, #1
+        b       1b
+2:      cmp     x22, #MAX_VIEWS
+        b.lo    3f
+        LADR    x0, s_limits
+        bl      die
+3:      mov     w0, w19
+        bl      ops_act_va
+        add     x0, x0, w20, uxtw #2
+        bl      ops_act
+        add     x10, x21, x22, lsl #4
+        stp     w19, w20, [x10]
+        str     w0, [x10, #8]
+        add     x22, x22, #1
+        SETG    x22, g_nviews
+9:      UNFRAME
+
+// acts_mode(w0 = 0: a chunk's rows, 1: one row) -> w0: the buffers of the
+// activations in what is recorded next
+acts_mode:
+        FRAME
+        mov     w19, w0
+        LDRG    x9, g_mode
+        cmp     x9, x19
+        b.eq    8f
+        bl      ops_settle                      // nothing held across the change
+        cbnz    w0, 9f
+        SETG    x19, g_mode
+        LDRG    x20, g_prog
+        ldr     w20, [x20, #PH_NAC]
+        LADR    x21, g_acts2
+        mov     x22, #0
+1:      cmp     x22, x20
+        b.hs    2f
+        mov     w0, w22
+        add     x9, x21, x22, lsl #4
+        ldr     x1, [x9, x19, lsl #3]
+        bl      ops_act_set
+        add     x22, x22, #1
+        b       1b
+2:      lsl     w0, w20, #1                     // the views go with the old ones
+        bl      ops_acts_keep
+        SETG    xzr, g_nviews
+8:      mov     w0, #0
+9:      UNFRAME
+
+// ------------------------------------------------------------------- setup --
+// layout_of(w0 = GGUF type) -> x0 = its PL_* record, or 0
+layout_of:
+        LADR    x9, pack_layouts
+        LADR    x10, pack_layouts_end
+1:      cmp     x9, x10
+        b.hs    2f
+        ldr     w11, [x9, #PL_WT]
+        cmp     w11, w0
+        b.eq    3f
+        add     x9, x9, #PL_SIZE
+        b       1b
+2:      mov     x9, #0
+3:      mov     x0, x9
+        ret
+
+// src_stride(x0 = tensor) -> x0 = a row's bytes in the file
+src_stride:
+        mov     x15, x30
+        mov     x14, x0
+        ldr     w0, [x14, #TR_TYPE]
+        bl      layout_of
+        ldp     w9, w10, [x0, #PL_BLK_ELEMS]    // values, file bytes of a block
+        ldr     x11, [x14, #TR_NE0]
+        udiv    x11, x11, x9
+        mul     x0, x11, x10
+        ret     x15
+
+// place(x0 = tensor, w1 = its declaration) -> w0: its place among the weights
+place:
+        FRAME
+        mov     x19, x0
+        mov     w20, w1
+        bl      nt_of
+        mov     x21, x1
+        ldr     w9, [x21, #NT_STRIDE]
+        cbnz    w9, 8f                          // placed already
+        LDRG    x9, g_prog                      // a type the program lists
+        ldr     w10, [x9, #PH_TMASK]
+        add     x10, x9, x10
+        ldr     w10, [x10, w20, uxtw #2]
+        ldr     w0, [x19, #TR_TYPE]
+        cbz     w10, 1f
+        cmp     w0, #31
+        b.hi    9f
+        lsr     w10, w10, w0
+        tbz     w10, #0, 9f
+1:      bl      layout_of
+        cbz     x0, 9f
+        ldp     w9, w10, [x0, #PL_BLK_ELEMS]
+        ldr     w11, [x0, #PL_DST_BYTES]
+        ldr     w12, [x0, #PL_ROW_ALIGN]
+        ldr     x13, [x19, #TR_NE0]
+        udiv    x14, x13, x9
+        msub    x15, x14, x9, x13
+        cbnz    x15, 9f                         // no whole blocks
+        mul     x14, x14, x11
+        sub     x12, x12, #1
+        add     x14, x14, x12
+        bic     x14, x14, x12
+        mov     w9, #LAY_PACK
+        stp     w14, w9, [x21, #NT_STRIDE]
+        ldr     x9, [x19, #TR_NE1]
+        mul     x9, x14, x9
+        LDRG    x10, g_wbytes
+        add     x10, x10, #255
+        and     x10, x10, #~255
+        str     x10, [x21, #NT_VA]              // an offset, until there is memory
+        add     x10, x10, x9
+        SETG    x10, g_wbytes
+8:      mov     w0, #0
+        UNFRAME
+9:      mov     w0, #1
+        UNFRAME
+
+// place_all(): the program's tensors, in the order it names them, a layer's
+// together
+place_all:
+        FRAME
+        LDRG    x19, g_prog
+        ldr     w20, [x19, #PH_NTE]
+        ldr     w21, [x19, #PH_TE]
+        add     x21, x19, x21                   // {name, per layer, optional}
+        mov     x22, #0                         // declaration
+1:      cmp     x22, x20
+        b.hs    8f
+        mov     x27, #1                         // layers
+        mov     x28, #12
+        madd    x9, x22, x28, x21
+        ldr     w9, [x9, #4]
+        add     x24, x22, #1                    // the group's end: this one's, or that of all that
+        cbz     w9, 3f                          // follow and are a layer's
+        LADR    x9, g_m
+        ldr     x27, [x9, #M_NL]
+2:      cmp     x24, x20
+        b.hs    3f
+        madd    x9, x24, x28, x21
+        ldr     w9, [x9, #4]
+        cbz     w9, 3f
+        add     x24, x24, #1
+        b       2b
+3:      mov     x25, #0                         // layer
+4:      SETG    x25, g_L
+        mov     x26, x22
+5:      mov     w0, w26
+        bl      tensor_rec
+        cbz     x0, 6f
+        mov     w1, w26
+        bl      place
+        cbnz    w0, 9f
+6:      add     x26, x26, #1
+        cmp     x26, x24
+        b.lo    5b
+        add     x25, x25, #1
+        cmp     x25, x27
+        b.lo    4b
+        SETG    xzr, g_L
+        mov     x22, x24
+        b       1b
+8:      UNFRAME
+9:      madd    x9, x26, x28, x21
+        ldr     w0, [x9]
+        bl      prog_str
+        mov     w1, w25
+        bl      fmt_name
+        mov     x1, x0
+        LADR    x0, s_badtype
+        bl      die2
+
+// named(x0 = tensor, x1 = the end of a name, x2 = its length) -> x0 = 1: it ends so
+named:
+        ldp     x9, x10, [x0]
+        cmp     x10, x2
+        b.lo    2f
+        add     x9, x9, x10
+        sub     x0, x9, x2
+        b       memeq
+2:      mov     x0, #0
+        ret
+
+// sister(x0 = tensor, x1 = how far before its name's end, x2 = what stands
+// there instead, x3 = its length, x4 = 1: and the name ends there) -> x0 =
+// that tensor's record, or 0
+sister:
+        FRAME   256
+        ldp     x9, x10, [x0]
+        cmp     x10, #240
+        b.hi    8f
+        mov     x11, #0
+1:      ldrb    w12, [x9, x11]
+        strb    w12, [sp, x11]
+        add     x11, x11, #1
+        cmp     x11, x10
+        b.lo    1b
+        sub     x11, x10, x1
+        mov     x12, #0
+2:      ldrb    w13, [x2, x12]
+        add     x14, x11, x12
+        strb    w13, [sp, x14]
+        add     x12, x12, #1
+        cmp     x12, x3
+        b.lo    2b
+        add     x11, x11, x3
+        cmp     x4, #0
+        csel    x1, x11, x10, ne
+        mov     x0, sp
+        bl      gguf_tensor
+        UNFRAME
+8:      mov     x0, #0
+        UNFRAME
+
+// groups(): exact mode reads a layer's q, k and v, and its gate and up, as the
+// CPU engines' loaders keep them (docs/EXACT.md): the file's rows where a group
+// has one type, or v is Q6_K beside Q4_K q and k; else the Q8_0 rows of each
+groups:
+        FRAME
+        LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+1:      cbz     x20, 9f
+        mov     x0, x19
+        LADR    x1, n_q
+        mov     x2, #13
+        bl      named
+        cbz     x0, 3f
+        mov     x0, x19
+        mov     x1, #8
+        LADR    x2, n_k1
+        mov     x3, #1
+        mov     x4, #0
+        bl      sister
+        cbz     x0, 8f
+        mov     x21, x0
+        mov     x0, x19
+        mov     x1, #8
+        LADR    x2, n_v1
+        mov     x3, #1
+        mov     x4, #0
+        bl      sister
+        cbz     x0, 8f
+        mov     x22, x0
+        ldr     w9, [x19, #TR_TYPE]
+        ldr     w10, [x21, #TR_TYPE]
+        ldr     w11, [x22, #TR_TYPE]
+        cmp     w9, w10
+        b.ne    2f
+        cmp     w9, w11
+        b.eq    8f
+        cmp     w9, #WT_Q4_K
+        ccmp    w11, #WT_Q6_K, #0, eq
+        b.eq    8f
+2:      mov     x0, x22
+        bl      only2
+        b       5f
+3:      mov     x0, x19
+        LADR    x1, n_gate
+        mov     x2, #15
+        bl      named
+        cbz     x0, 8f
+        mov     x0, x19
+        mov     x1, #11                         // "gate.weight" -> "up.weight"
+        LADR    x2, n_up
+        mov     x3, #9
+        mov     x4, #1
+        bl      sister
+        cbz     x0, 8f
+        mov     x21, x0
+        ldr     w9, [x19, #TR_TYPE]
+        ldr     w10, [x21, #TR_TYPE]
+        cmp     w9, w10
+        b.eq    8f
+5:      mov     x0, x21
+        bl      only2
+        mov     x0, x19
+        bl      only2
+8:      add     x19, x19, #48
+        sub     x20, x20, #1
+        b       1b
+9:      UNFRAME
+only2:  mov     x15, x30
+        bl      nt_of
+        mov     w9, #1
+        str     w9, [x1, #NT_ONLY2]
+        ret     x15
+
+// alt_rows(x0 = tensor) -> x0 = a row's bytes as exact mode's Q8_0 prompt rows,
+// or 0: it has none.  A layer's Q6_K and Q5_K matrices, the Q4_K ones of a mixed
+// group, and Q4_K q and k beside a Q6_K v
+alt_rows:
+        FRAME
+        mov     x19, x0
+        ldp     x9, x10, [x0]
+        cmp     x10, #4
+        b.lo    8f
+        ldr     w9, [x9]
+        ldr     w10, =0x2e6b6c62                // "blk."
+        cmp     w9, w10
+        b.ne    8f
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]
+        cbz     w9, 8f
+        ldr     w11, [x1, #NT_ONLY2]
+        ldr     x9, [x19, #TR_NE0]
+        tst     x9, #255
+        b.ne    8f
+        ldr     w10, [x19, #TR_TYPE]
+        cmp     w10, #WT_Q6_K
+        b.eq    7f
+        cmp     w10, #WT_Q5_K
+        b.eq    7f
+        cmp     w10, #WT_Q4_K
+        b.ne    8f
+        cbnz    w11, 7f
+        mov     x0, x19
+        LADR    x1, n_q
+        mov     x2, #13
+        bl      named
+        cbnz    x0, 1f
+        mov     x0, x19
+        LADR    x1, n_k
+        mov     x2, #13
+        bl      named
+        cbz     x0, 8f
+1:      mov     x0, x19
+        mov     x1, #8
+        LADR    x2, n_v1
+        mov     x3, #1
+        mov     x4, #0
+        bl      sister
+        cbz     x0, 8f
+        ldr     w10, [x0, #TR_TYPE]
+        cmp     w10, #WT_Q6_K
+        b.ne    8f
+7:      ldr     x0, [x19, #TR_NE0]              // K int8, K / 32 f16, to 16
+        add     x0, x0, x0, lsr #4
+        add     x0, x0, #15
+        and     x0, x0, #~15
+        UNFRAME
+8:      mov     x0, #0
+        UNFRAME
+        .ltorg
+
+// load(): the weights' memory, and every tensor there in its layout
+load:
+        FRAME   16
+        LDRG    x0, g_wbytes
+        bl      mem_need
+        mov     x28, x0
+        LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+        ldr     x27, [x9, #M_FILE]
+1:      cbz     x20, 8f
+        mov     x0, x19
+        bl      nt_of
+        ldr     w22, [x1, #NT_STRIDE]
+        cbz     w22, 5f
+        ldr     x9, [x1, #NT_VA]
+        add     x9, x9, x28
+        str     x9, [x1, #NT_VA]
+        mov     x23, x9                         // to
+        ldr     x24, [x19, #TR_OFF]             // from
+        add     x24, x24, x27
+        ldr     x25, [x19, #TR_NE1]             // rows
+        mov     x0, x19
+        bl      src_stride
+        mov     x26, x0
+        ldr     w0, [x19, #TR_TYPE]
+        bl      layout_of
+        ldr     x9, [x0, #PL_CONVERT]
+        str     x9, [sp]
+2:      cbz     x25, 5f                         // in pieces, as the client takes them
+        mov     x0, x23
+        mov     x1, x22
+        mov     x2, x25
+        bl      mem_stage                       // -> where to write, how many rows
+        mov     x21, x0
+        str     x1, [sp, #8]
+3:      mov     x0, x21
+        mov     x1, x24
+        ldr     x2, [x19, #TR_NE0]
+        ldr     x9, [sp]
+        blr     x9
+        add     x21, x21, x22
+        add     x24, x24, x26
+        ldr     x9, [sp, #8]
+        subs    x9, x9, #1
+        str     x9, [sp, #8]
+        sub     x25, x25, #1
+        b.ne    3b
+        mov     x0, x23                         // the rows before x21 belong at x23
+        mov     x1, x21
+        bl      mem_sent                        // -> where the next ones belong
+        mov     x23, x0
+        b       2b
+5:      add     x19, x19, #48
+        sub     x20, x20, #1
+        b       1b
+8:      UNFRAME
+
+// derive(): exact mode's prompt rows, made on the GPU in one graph
+derive:
+        FRAME
+        mov     x21, #0                         // their bytes
+        LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+1:      cbz     x20, 2f
+        mov     x0, x19
+        bl      alt_rows
+        cbz     x0, 11f
+        mov     x22, x0
+        mov     x0, x19
+        bl      nt_of
+        add     x9, x21, #1                     // an offset, and 1
+        str     x9, [x1, #NT_VA2]
+        mov     w9, #LAY_Q8ROWS
+        stp     w9, w22, [x1, #NT_LAY2]
+        ldr     x9, [x19, #TR_NE1]
+        madd    x21, x22, x9, x21
+        add     x21, x21, #255
+        and     x21, x21, #~255
+11:     add     x19, x19, #48
+        sub     x20, x20, #1
+        b       1b
+2:      cbz     x21, 8f
+        ALLOC   x21
+        mov     x23, x0
+        mov     w9, #1
+        SETG    w9, ops_ctx + OC_B
+        LADR    x0, g_prep
+        mov     w1, #GK_DECODE
+        mov     w2, #1
+        bl      ops_begin
+        LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+3:      cbz     x20, 5f
+        mov     x0, x19
+        bl      nt_of
+        mov     x22, x1
+        ldr     x9, [x22, #NT_VA2]
+        cbz     x9, 4f
+        add     x9, x9, x23
+        sub     x24, x9, #1
+        str     x24, [x22, #NT_VA2]
+        LADR    x0, g_opa
+        bl      opa_clear
+        LADR    x0, g_opa
+        mov     w9, #OP_QUANT
+        str     w9, [x0, #OPA_OP]
+        ldr     w9, [x19, #TR_TYPE]
+        str     w9, [x0, #OPA_WT]
+        ldp     w9, w10, [x22, #NT_LAY2]
+        str     w9, [x0, #OPA_WLAY]
+        str     w10, [x0, #OPA_LDY]
+        str     x24, [x0, #OPA_W]
+        ldr     x9, [x22, #NT_VA]
+        str     x9, [x0, #OPA_W1]
+        ldr     w9, [x22, #NT_STRIDE]
+        str     w9, [x0, #OPA_WSTRIDE]
+        ldr     x9, [x19, #TR_NE1]
+        str     w9, [x0, #OPA_M]
+        ldr     x9, [x19, #TR_NE0]
+        str     w9, [x0, #OPA_K]
+        mov     w9, #1
+        str     w9, [x0, #OPA_ROWS]
+        bl      ops_record
+        cbnz    w0, 9f
+4:      add     x19, x19, #48
+        sub     x20, x20, #1
+        b       3b
+5:      bl      ops_end
+        cbnz    w0, 9f
+        LADR    x0, g_prep
+        bl      run_graph
+8:      UNFRAME
+9:      LADR    x0, s_norow
+        bl      die
+
+// run_graph(x0 = graph): the GPU runs it, or the end
+run_graph:
+        stp     x29, x30, [sp, #-16]!
+        bl      enc_run
+        cbnz    w0, 1f
+        ldp     x29, x30, [sp], #16
+        ret
+1:      LADR    x0, s_late
+        bl      die
+
+// buffers(): activations, states, RoPE tables, the scratch forms
+buffers:
+        FRAME
+        LDRG    x19, g_prog
+        bl      ops_reset_acts
+        LADR    x20, g_acts2                    // {a chunk's rows, one row} of each activation
+        mov     x21, #0
+        mov     x28, #0                         // the longest row
+1:      ldr     w9, [x19, #PH_NAC]
+        cmp     x21, x9
+        b.hs    5f
+        ldr     w9, [x19, #PH_AC]
+        add     x22, x19, x9
+        mov     x9, #12
+        madd    x22, x21, x9, x22               // {values, kind, base}
+        ldr     w0, [x22]
+        bl      eval
+        ldr     w23, [x22, #4]
+        cmp     w23, #2
+        b.eq    3f
+        cmp     x0, x28
+        csel    x28, x0, x28, hi
+        lsl     x24, x0, #2
+        ALLOC   x24
+        mov     x25, x0
+        cbz     w23, 4f                         // kind 0: one buffer for both
+        lsl     x24, x24, #9                    // CHUNK rows
+        ALLOC   x24
+        b       4f
+3:      ldr     w9, [x22, #8]                   // a view: columns of another
+        add     x9, x20, x9, lsl #4
+        ldp     x10, x11, [x9]
+        add     x25, x11, x0, lsl #2
+        add     x0, x10, x0, lsl #2
+4:      add     x9, x20, x21, lsl #4
+        stp     x0, x25, [x9]
+        bl      ops_act
+        add     x21, x21, #1
+        b       1b
+5:      mov     x22, #0                         // and a handle on each one's chunk rows that stays:
+51:     cmp     x22, x21                        // a head's last_row reads its prompt's
+        b.hs    52f
+        add     x9, x20, x22, lsl #4
+        ldr     x0, [x9]
+        bl      ops_act
+        LADR    x9, g_acth
+        str     w0, [x9, x22, lsl #2]
+        add     x22, x22, #1
+        b       51b
+52:     SETG    xzr, g_mode
+        // states: a slot for each layer that has one
+        mov     x21, #0
+6:      ldr     w9, [x19, #PH_NST]
+        cmp     x21, x9
+        b.hs    7f
+        ldr     w9, [x19, #PH_ST]
+        add     x22, x19, x9
+        mov     x9, #12
+        madd    x22, x21, x9, x22
+        ldr     w0, [x22]
+        bl      eval
+        add     x23, x0, #255
+        and     x23, x23, #~255
+        mov     x24, #0                         // layer
+        mov     x25, #0                         // slots
+61:     LADR    x9, g_m
+        ldr     x9, [x9, #M_NL]
+        cmp     x24, x9
+        b.hs    64f
+        mov     w26, #-1
+        ldr     w0, [x22, #4]
+        cmn     w0, #1
+        b.eq    62f
+        SETG    x24, g_L
+        bl      eval
+        cbz     x0, 63f
+62:     mov     w26, w25
+        add     x25, x25, #1
+63:     LADR    x9, g_stslot
+        lsl     x10, x21, #7
+        add     x10, x10, x24
+        str     w26, [x9, x10, lsl #2]
+        add     x24, x24, #1
+        b       61b
+64:     SETG    xzr, g_L
+        LADR    x9, g_ststr
+        str     x23, [x9, x21, lsl #3]
+        mul     x24, x23, x25
+        cbz     x24, 65f
+        ALLOC   x24
+        LADR    x9, g_stva
+        str     x0, [x9, x21, lsl #3]
+65:     add     x21, x21, #1
+        b       6b
+        // the RoPE table: cos [context][dims / 2], then sin
+7:      ldr     w9, [x19, #PH_NRO]
+        cmp     w9, #1
+        b.ne    9f
+        ldr     w9, [x19, #PH_RO]
+        add     x22, x19, x9                    // {kind, theta, dims}
+        ldr     w0, [x22, #4]
+        bl      eval
+        mov     w23, w0
+        ldr     w0, [x22, #8]
+        bl      eval
+        orr     x9, x23, x0, lsl #32
+        SETG    x9, g_xrope
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_CTX]
+        mul     x24, x9, x0                     // values in both halves
+        lsl     x25, x24, #2
+        ALLOC   x25
+        SETG    x0, prog_xcs
+        add     x1, x0, x24, lsl #1
+        LADR    x9, g_rocs
+        stp     x0, x1, [x9]
+        bl      xrope_tables
+        // the scratch forms, the state block with the prompt's ids, the argmax's scratch
+        ldr     w0, [x19, #PH_SCRATCH]
+        cmn     w0, #1
+        b.eq    71f
+        bl      eval
+        mov     x28, x0
+71:     LADR    x20, ops_ctx
+        lsl     x21, x28, #9
+        SETG    x21, g_q8e_n
+        ALLOC   x21
+        str     x0, [x20, #OC_Q8E]
+        lsr     x21, x21, #3
+        ALLOC   x21
+        str     x0, [x20, #OC_Q8E_XS]
+        ALLOC   x21
+        str     x0, [x20, #OC_Q8E_XSUM]
+        ALLOC   #STATE_BYTES
+        str     x0, [x20, #OC_STATE]
+        add     x0, x0, #S_IDS
+        str     x0, [x20, #OC_IDS]
+        ALLOC   #4096
+        str     x0, [x20, #OC_SCRATCH]
+        UNFRAME
+9:      LADR    x0, s_limits
+        bl      die
+
+        .globl  nv_setup
+nv_setup:
+        FRAME
+        SETG    x0, g_prog
+        mov     x19, x0
+        mov     w27, w1
+        LADR    x20, g_m
+        mov     x9, #PM_EXACT
+        SETG    x9, ops_mode
+        ldr     w9, [x19, #PH_FID]
+        SETG    w9, ops_ctx + OC_FAM
+        mov     w9, #CHUNK
+        SETG    w9, ops_ctx + OC_MAX_CHUNK
+        mov     x22, #0                         // the file's architecture among the program's
+1:      ldr     w9, [x19, #PH_NARCH]
+        cmp     x22, x9
+        b.hs    90f
+        ldr     w9, [x19, #PH_ARCH]
+        add     x9, x19, x9
+        ldr     w0, [x9, x22, lsl #2]
+        bl      prog_str
+        mov     x23, x0
+        bl      cstrlen
+        ldr     x2, [x20, #(M_ARCH + 8)]
+        cmp     x1, x2
+        b.ne    2f
+        mov     x0, x23
+        ldr     x1, [x20, #M_ARCH]
+        bl      memeq
+        cbnz    x0, 3f
+2:      add     x22, x22, #1
+        b       1b
+3:      mov     w9, #1                          // (what else the program serves is not exact here yet:
+        ldr     x10, [x20, #(M_ARCH + 8)]       // qwen3 alone)
+        cmp     x10, #5
+        b.ne    90f
+        SETG    w9, g_exact_arch
+        ldr     x9, [x20, #M_NL]
+        sub     x9, x9, #1
+        cmp     x9, #PMAXL
+        b.hs    91f
+        str     x27, [x20, #M_CTX]
+        ldr     w0, [x19, #PH_CAP]              // the context: as asked, up to the model's
+        bl      eval
+        cmp     x0, x27
+        csel    x0, x0, x27, lo
+        str     x0, [x20, #M_CTX]
+
+        mov     x21, #0                         // the program's tensors in the file
+4:      ldr     w9, [x19, #PH_NTE]
+        cmp     x21, x9
+        b.hs    7f
+        ldr     w9, [x19, #PH_TE]
+        add     x22, x19, x9
+        mov     x9, #12
+        madd    x22, x21, x9, x22
+        mov     x23, #1
+        ldr     w9, [x22, #4]
+        cbz     w9, 5f
+        ldr     x23, [x20, #M_NL]
+5:      mov     x24, #0
+6:      ldr     w0, [x22]
+        bl      prog_str
+        mov     w1, w24
+        bl      fmt_name
+        bl      gguf_tensor
+        cbnz    x0, 61f
+        ldr     w9, [x22, #8]
+        cbnz    w9, 61f
+        LADR    x0, s_notensor
+        LADR    x1, g_namebuf
+        bl      die2
+61:     LADR    x9, g_tres
+        lsl     x10, x21, #7
+        add     x10, x10, x24
+        str     x0, [x9, x10, lsl #3]
+        add     x24, x24, #1
+        cmp     x24, x23
+        b.lo    6b
+        add     x21, x21, #1
+        b       4b
+7:      mov     x21, #0                         // its scalars, in order
+8:      ldr     w9, [x19, #PH_NSC]
+        cmp     x21, x9
+        b.hs    81f
+        ldr     w9, [x19, #PH_SC]
+        add     x9, x19, x9
+        add     x9, x9, x21, lsl #3
+        ldr     w0, [x9]
+        bl      eval
+        LADR    x9, g_sc
+        str     x0, [x9, x21, lsl #3]
+        add     x21, x21, #1
+        b       8b
+81:     bl      place_all
+        bl      groups
+        bl      load
+        bl      derive
+        bl      buffers
+        bl      record_step                     // what writes a token, recorded once
+        UNFRAME
+90:     LADR    x0, s_noarch
+        ldr     x1, [x20, #M_ARCH]
+        bl      die2
+91:     LADR    x0, s_limits
+        bl      die
+
+// -------------------------------------------------------------------- runs --
+// forward(w0 = rows), head(): the program's code into the open graph
+forward:
+        stp     x29, x30, [sp, #-16]!
+        mov     w0, w0
+        SETG    x0, g_rows
+        SETG    w0, ops_ctx + OC_B
+        SETG    w0, ops_ctx + OC_CHUNK
+        SETG    xzr, g_bad
+        LDRG    x9, g_prog
+        ldp     w0, w1, [x9, #PH_GF]
+        b       1f
+head:
+        stp     x29, x30, [sp, #-16]!
+        mov     x9, #1
+        SETG    x9, g_head
+        LDRG    x9, g_prog
+        ldp     w0, w1, [x9, #PH_GH]
+1:      add     x0, x9, x0
+        bl      run_code
+        SETG    xzr, g_head
+        LDRG    x0, g_bad
+        cbnz    x0, no_row
+        ldp     x29, x30, [sp], #16
+        ret
+no_row:
+        LADR    x0, s_norow
+        bl      die
+
+// record_step(): the graph of one written token
+record_step:
+        FRAME
+        SETG    xzr, g_chunk
+        mov     w0, #1
+        bl      acts_mode
+        cbnz    w0, no_row
+        mov     w9, #1
+        SETG    w9, ops_ctx + OC_B
+        LADR    x0, g_dec
+        mov     w1, #GK_DECODE
+        mov     w2, #0
+        bl      ops_begin
+        mov     w0, #1
+        bl      forward
+        bl      head
+        bl      ops_end
+        cbnz    w0, no_row
+        UNFRAME
+
+// set_state(w0 = token, w1 = start, w2 = rows): the block that the kernels read
+set_state:
+        mov     w3, w2
+        mov     w2, w1
+        mov     w1, w0
+        LADR    x9, ops_ctx
+        ldr     x0, [x9, #OC_STATE]
+        b       pack_state
+
+// room(w0 = rows) -> x0 = the position of the first, or the end
+room:
+        LDRG    x9, g_pos
+        LADR    x10, g_m
+        ldr     x10, [x10, #M_CTX]
+        add     x11, x9, w0, uxtw
+        cmp     x11, x10
+        b.hi    1f
+        mov     x0, x9
+        ret
+1:      LADR    x0, s_full
+        bl      die
+
+        .globl  nv_prefill, nv_step, nv_logits, nv_reset
+nv_reset:
+        SETG    xzr, g_pos
+        ret
+
+nv_prefill:
+        FRAME
+        mov     x19, x0
+        mov     w20, w1
+        LADR    x24, ops_ctx
+1:      mov     w21, #CHUNK
+        cmp     w20, w21
+        csel    w21, w20, w21, lo
+        mov     w0, w21
+        bl      room
+        mov     x22, x0
+        ldr     x0, [x24, #OC_IDS]
+        mov     x1, x19
+        lsl     x2, x21, #2
+        bl      _memcpy
+        mov     w0, #0
+        mov     w1, w22
+        mov     w2, w21
+        bl      set_state
+        mov     x9, #1
+        SETG    x9, g_chunk
+        mov     w0, #0
+        bl      acts_mode
+        cbnz    w0, no_row
+        str     w22, [x24, #OC_START]
+        str     w21, [x24, #OC_B]
+        LADR    x0, g_pf
+        mov     w1, #GK_BATCH
+        mov     w2, #1
+        bl      ops_begin
+        cmp     w21, #1                         // one token is a chunk, too
+        cset    w9, eq
+        SETG    w9, ops_many
+        mov     w0, w21
+        bl      forward
+        SETG    wzr, ops_many
+        cmp     w21, w20                        // the last chunk: the head as well
+        b.ne    2f
+        mov     w0, #1
+        bl      acts_mode
+        cbnz    w0, no_row
+        bl      head
+2:      bl      ops_end
+        cbnz    w0, no_row
+        LADR    x0, g_pf
+        bl      run_graph
+        add     x22, x22, x21
+        SETG    x22, g_pos
+        add     x19, x19, x21, lsl #2
+        subs    w20, w20, w21
+        b.ne    1b
+        SETG    xzr, g_chunk
+        ldr     x9, [x24, #OC_STATE]
+        ldr     w0, [x9, #S_OUT]
+        UNFRAME
+
+nv_step:
+        FRAME
+        mov     w19, w0
+        mov     w0, #1
+        bl      room
+        mov     x22, x0
+        mov     w0, w19
+        mov     w1, w22
+        mov     w2, #1
+        bl      set_state
+        LADR    x0, g_dec
+        bl      run_graph
+        add     x22, x22, #1
+        SETG    x22, g_pos
+        LADR    x9, ops_ctx
+        ldr     x9, [x9, #OC_STATE]
+        ldr     w0, [x9, #S_OUT]
+        UNFRAME
+
+nv_logits:
+        LDRG    x0, g_logits
+        LDRG    x1, g_nlogits
+        ret
+
+        .section .rodata
+n_q:    .ascii  "attn_q.weight"
+n_k:    .ascii  "attn_k.weight"
+n_k1:   .ascii  "k"
+n_v1:   .ascii  "v"
+n_gate: .ascii  "ffn_gate.weight"
+n_up:   .ascii  "up.weight"
+s_oom:  .asciz  "not enough memory"
+s_late: .asciz  "the GPU did not end its work in time"
+s_full: .asciz  "the context is full"
+s_norow: .asciz "the GPU has no kernel for a call of the graph program"
+
+        .equ    MAX_VIEWS, 32
+        .bss
+        .balign 16
+g_nvt:  .skip   8192 * NT_SIZE
+g_acts2: .skip  MAX_AC * 16
+g_views: .skip  MAX_VIEWS * 16
+g_rocs: .skip   MAX_RO * 16
+g_prep: .skip   G_REC
+g_dec:  .skip   G_REC
+g_pf:   .skip   G_REC
+g_wbytes: .skip 8
+g_nviews: .skip 8
+g_mode: .skip   8
+g_pos:  .skip   8
+g_bad:  .skip   8
+g_logits: .skip 8
+g_nlogits: .skip 8
+        .text

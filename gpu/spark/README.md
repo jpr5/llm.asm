@@ -34,6 +34,8 @@ A tape comes from the x86-64 engine: its Blackwell build says what it would
 start for the small model, and the repository's SASS emulator computes the
 bytes, with the prompt's scores compared with the CPU engine's.
 
+The engine that reads a model on this client is [gpu/arm64](../arm64/README.md).
+
 `make test-spark-look test-spark-hello test-spark-steps` runs the tests
 without a Spark.  They check every request to the driver byte for byte, the
 launch descriptor against the x86-64 engine's and every launch against its

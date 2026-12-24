@@ -90,8 +90,8 @@ class Coarse:
         return getattr(self.r, k)
 
 
-def model(name, path):
-    """Writes the file"""
+def model(name, path, other=()):
+    """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3)"""
     def maker(kind):
         return lambda rng, rows, cols: blocks(kind, rows * cols // VALUES[kind])
     keep = dict(g.MAKE), g.q6k_tensor
@@ -106,6 +106,7 @@ def model(name, path):
         types = {p: g.T_Q4_K for p in ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
                                        "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")}
         types.update({"token_embd.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K, "blk.0.ffn_down.weight": g.T_Q6_K})
+        types.update(other)                     # (of the parts that fit a name, the last counts)
         blob, _ = g.build(Coarse(3), tpl, shape=(256, 256, 2, 4, 1, 128), mtypes=types)
     else:
         blob = fam.build_q35(Coarse(3))

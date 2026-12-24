@@ -985,6 +985,13 @@ def gpu_check(report, disk=True, fams=()):
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
     if arch in ("qwen35", "qwen35moe"):
         engine += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
+    if arch in ("qwen35", "qwen35moe"):         # (runtime/ops/prog.asm q35_untried)
+        nh, nkv = report.get("heads") or 0, report.get("kv_heads") or 0
+        why = ("it has an MTP block" if report.get("next_layers") else
+               "it has %d query heads to %d KV heads" % (nh, nkv) if nkv and nh // nkv & (nh // nkv - 1) else "")
+        if why:
+            raise Refused("a Qwen3.5 file of this kind (%s) has not run on a GPU yet, so the engine does not start with it "
+                          "(but with TIE_FAST=t, for a test): the CPU images run it" % why)
     if disk and arch == "qwen4exp":
         raise Refused("a Qwen4 model needs its PLE table, a second file the no-OS disk has no place for: --form container")
     bad = sorted(set(report["tensor_types"]) - types)
@@ -1006,9 +1013,6 @@ def gpu_check(report, disk=True, fams=()):
         if dim % 128:
             raise Refused("the GPU kernels read rows of a multiple of 128 values, this model's have %d: "
                           "the CPU images run it" % dim)
-    if arch in ("qwen35", "qwen35moe") and report.get("kv_heads") and report["heads"] // report["kv_heads"] not in (1, 2, 4, 8):
-        raise Refused("the GPU kernels for %s read 1, 2, 4 or 8 query heads a KV head, this model has %d to %d"
-                      % (arch, report["heads"], report["kv_heads"]))
     if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
                       % (report["bytes"], GPU_MAX))
@@ -1827,7 +1831,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_CHECKS = "8"         # const checks in server/cmd/tie/main.go
+TIE_CHECKS = "9"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
@@ -1894,6 +1898,10 @@ def verify_attest(a):
             args += ["--%s-sha256" % k, getattr(a, k + "_sha256")]
     if a.fetch_certs:
         args += ["--fetch-certs"]
+    if a.machine_id:
+        args += ["--machine-id", a.machine_id]
+    if a.machine_secret:
+        args += ["--machine-secret", os.path.abspath(a.machine_secret)]
     if a.nvidia_collateral:
         args += ["--nvidia-collateral", os.path.abspath(a.nvidia_collateral)]
     for p in a.attest_platform or []:
@@ -1911,10 +1919,10 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "expect", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "expect", "machine_id", "machine_secret", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256",
-                "efi", "image_digest", "config", "expect", "allow_no_platform", "evidence", "request", "at"),
+                "efi", "image_digest", "config", "expect", "machine_id", "machine_secret", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2307,6 +2315,9 @@ def main(argv):
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
                         "certificate and the revocation list; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
                         "NVIDIA's reference values and revocation answers")
+    v.add_argument("--machine-id", metavar="ID", help="the machine it has to be, as the cloud names it: Azure's vmId, an AWS instance's id (nitrotpm), "
+                   "on Google Cloud (tdx) PROJECTNUMBER/ZONE/INSTANCEID")
+    v.add_argument("--machine-secret", metavar="FILE", help="the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or tie start's server.json")
     v.add_argument("--nvidia-collateral", metavar="FILE",
                    help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "
                         "--receipt finds it beside the evidence)")

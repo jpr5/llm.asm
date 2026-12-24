@@ -260,6 +260,11 @@ pack_table:
         .word   152, 0x4400, 128, 1
         .quad   a_x35_attn, 0, p_x35_att
         .word   0, 0xffffffff, 0x3, 2, 0, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x6, 0
+        .quad   KO_k_x_attn35
+        .word   152, 0x8800, 128, 1
+        .quad   a_x35_attn, 0, p_x35_att_any
+        .word   0, 0xffffffff, 0x3, 2, 0, 0
         .word   4, 0xffffffff, 0x1, 0x1, 0x6, 0
         .quad   KO_k_x_rope_b
         .word   64, 0x400, 32, 1

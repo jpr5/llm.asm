@@ -244,20 +244,25 @@ a_x_attn:
         GRID    w11, w9, w10
         ret
 
-// att_groups() -> w9 CTAs in x for the kernels of groups of 4: a group of 8
-// is two on one KV head
+// att_groups() -> w9 CTAs in x for the kernels of groups of 4: a group of 8 (of
+// heads of 256: of 6 and 7, too) is two on one KV head, which take 8 less the
+// group's heads twice
 att_groups:
         ldr     w10, [x1, #ATA_NH]
         ldr     w9, [x1, #ATA_NKV]
         cmp     w10, w9, lsl #2
         b.eq    1f
-        ldr     w9, [x0, #0x190]
-        lsr     w9, w9, #1
-        str     w9, [x0, #0x190]
-        mov     w9, #1
-        str     w9, [x0, #0x1b4]
-1:      lsr     w9, w10, #2
-        ret
+        ldr     w12, [x0, #0x190]
+        lsr     w12, w12, #1
+        str     w12, [x0, #0x190]
+        lsl     w12, w9, #3
+        sub     w12, w12, w10
+        udiv    w12, w12, w9
+        lsl     w12, w12, #16
+        orr     w12, w12, #1
+        str     w12, [x0, #0x1b4]
+        lsl     w9, w9, #1
+1:      ret
 
 a_x_attn_b:                                     // 8 tokens a CTA, a warp a token
         mov     x15, x30
@@ -547,6 +552,10 @@ a_x35_delta:
         CQ      0x170, OPA_W
         CQ      0x178, OPA_W2
         ldr     w10, [x1, #DTA_NV]
+        mov     w9, #0x7fffffff                 // ceil(2^31 / value heads)
+        add     w9, w9, w10
+        udiv    w9, w9, w10
+        str     w9, [x0, #0x188]
         ldr     w9, [x1, #OPA_ROWS]
         mul     w9, w9, w10
         str     w9, [x0, #0x180]
@@ -919,10 +928,10 @@ p_x_rope_r:                                     // the first 96 of 128, nothing 
         ret
 
 // Qwen3.5.  Its alpha and beta (at most 64 rows) are f32 dot products in exact
-// mode, whatever the file's type; only Q8_0 has a row for that
+// mode, whatever the file's type; of the proven rows Q8_0's alone does that
         .equ    X35_ABM, 64
         .globl  p_x_norm_l, p_x35_mv, p_x35_mm, p_x35_dot, p_x35_conv, p_x35_delta, p_x35_gnorm, p_x35_rope
-        .globl  p_x35_att, p_x35_att_t, p_x35_att_b, p_x35_att_c, p_x35_glu1, p_x35_glub
+        .globl  p_x35_att, p_x35_att_any, p_x35_att_t, p_x35_att_b, p_x35_att_c, p_x35_glu1, p_x35_glub
 p_x_norm_l:
         ldr     w9, [x0, #OPA_K]
         tst     w9, #31
@@ -963,12 +972,9 @@ p_x35_conv:
         cmp     w10, w9, lsl #7
         cset    w0, eq
         ret
-p_x35_delta:                                    // value heads: a power of two
+p_x35_delta:
         ldr     w9, [x0, #DTA_NV]
         cbz     w9, no
-        sub     w10, w9, #1
-        tst     w9, w10
-        b.ne    no
         ldr     w9, [x0, #DTA_NQK]
         cmp     w9, #0
         cset    w0, ne
@@ -994,6 +1000,22 @@ p_x35_rope:                                     // heads of 256, 64 rotary dims,
         cmp     w9, #256
         cset    w0, eq
         ret
+// CTAs of four query heads (att_groups), or to NONE: groups of 4, 6, 7 and 8
+.macro  X35CTAS r, t, u, none
+        ldr     \r, [x0, #ATA_NKV]
+        cbz     \r, \none
+        ldr     \t, [x0, #ATA_NH]
+        udiv    \u, \t, \r
+        msub    \t, \u, \r, \t
+        cbnz    \t, \none
+        cmp     \u, #4
+        b.eq    9f
+        sub     \u, \u, #6
+        cmp     \u, #2
+        b.hi    \none
+        lsl     \r, \r, #1
+9:
+.endm
 p_x35_att_c:                                    // a cache of whole tiles of 32 positions and at most 128
         ldr     w9, [x0, #ATA_KVSTRIDE]         // chunks, whose outputs fit FMT_Q8E's rows
         tst     w9, #(32 * 1024 - 1)
@@ -1003,26 +1025,31 @@ p_x35_att_c:                                    // a cache of whole tiles of 32 
         lsr     w9, w9, #19
         cmp     w9, #128
         b.hi    no
-        ldr     w10, [x0, #ATA_NH]
+        X35CTAS w10, w12, w13, no
         mul     w9, w9, w10
-        mov     w11, #((4096 + 32) / 4)
+        mov     w11, #(4096 + 32)
         mul     w9, w9, w11
         LDRG    w11, g_q8e_n
         cmp     w9, w11
         b.hi    no
-        b       p_x35_att_t
+        b       p_x35_att_any
 p_x35_att_b:                                    // at most 65,536 positions
         ldr     w9, [x0, #ATA_KVSTRIDE]
         mov     w10, #(65536 * 1024)
         cmp     w9, w10
         b.hi    no
+        X35CTAS w10, w12, w13, no
+p_x35_att_any:
+        mov     w13, #8
+        b       1f
 p_x35_att_t:                                    // groups of 4
         ldr     w9, [x0, #ATA_NKV]
         ldr     w10, [x0, #ATA_NH]
         cmp     w10, w9, lsl #2
         b.ne    no
-p_x35_att:                                      // heads of 256, a gate, a group of 4 at most
-        ldr     w9, [x0, #ATA_HDIM]
+p_x35_att:                                      // heads of 256, a gate, a group of 4 at most (or 8)
+        mov     w13, #4
+1:      ldr     w9, [x0, #ATA_HDIM]
         cmp     w9, #256
         b.ne    no
         ldr     w9, [x0, #ATA_FLAGS]
@@ -1037,7 +1064,7 @@ p_x35_att:                                      // heads of 256, a gate, a group
         msub    w12, w11, w9, w10
         cbnz    w12, no
         sub     w11, w11, #1
-        cmp     w11, #4
+        cmp     w11, w13
         cset    w0, lo
         ret
 p_x35_glub:

@@ -159,6 +159,15 @@ def main():
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
+        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
+                               (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):
+            why = None
+            try:
+                tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, next_layers=0, tensor_types={"Q4_K": 1}, bytes=1), **change))
+            except tie.Refused as e:
+                why = str(e)
+            ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
+
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:
         o.write(i.read())

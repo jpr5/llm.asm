@@ -704,6 +704,9 @@ alt_rows:
         bl      nt_of
         ldr     w9, [x1, #NT_STRIDE]
         cbz     w9, 8f
+        ldr     x9, [x19, #TR_NE1]              // (ssm_alpha and ssm_beta: read as the file has them)
+        cmp     x9, #64
+        b.ls    8f
         ldr     x9, [x19, #TR_NE0]
         tst     x9, #255
         b.ne    8f
@@ -1151,7 +1154,11 @@ nv_setup:
         cmp     x10, x11
         b.ne    90f
         SETG    w9, g_exact_arch
+        LADR    x0, s_nextn                     // the blocks that guess ahead, after the layers: not run
+        bl      gguf_meta_at
         ldr     x9, [x20, #M_NL]
+        sub     x9, x9, w0, uxtw
+        str     x9, [x20, #M_NL]
         sub     x9, x9, #1
         cmp     x9, #PMAXL
         b.hs    91f
@@ -1494,6 +1501,7 @@ n_k1:   .ascii  "k"
 n_v1:   .ascii  "v"
 n_gate: .ascii  "ffn_gate.weight"
 n_up:   .ascii  "up.weight"
+s_nextn: .asciz "nextn_predict_layers"
 s_full: .asciz  "the context is full"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
 

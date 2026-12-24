@@ -46,30 +46,32 @@
         .equ    KO_k_x_cv_q5kg, 0x54f00
         .equ    KO_k_x_cv_q4kg, 0x56300
         .equ    KO_k_x_dot_q8g, 0x56900
-        .equ    KO_k_x_conv35, 0x56e00
-        .equ    KO_k_x_cstate35, 0x5a700
-        .equ    KO_k_x_gate35, 0x5ac00
-        .equ    KO_k_x_delta35, 0x5d400
-        .equ    KO_k_x_gnorm35, 0x61600
-        .equ    KO_k_x_rope35, 0x65000
-        .equ    KO_k_x_attn35, 0x66e00
-        .equ    KO_k_x_attn35_t, 0x70000
-        .equ    KO_k_x_ip_q80, 0x79800
-        .equ    KO_k_x_gate_add, 0x79c00
-        .equ    KO_k_x_attn35_b, 0x7b200
-        .equ    KO_k_x_attn35_c, 0x9bc00
-        .equ    KO_k_x_attn35_m, 0xa6000
-        .equ    KO_k_moe_rt_rows, 0xab800
-        .equ    KO_k_moe_rt_split, 0xabb00
-        .equ    KO_k_gate_add, 0xabe00
-        .equ    KO_k_copy16, 0xac500
-        .equ    KO_k_q4_hc_act, 0xac700
-        .equ    KO_k_q4_hc_add, 0xaca00
-        .equ    KO_k_q4_gnorm_sig, 0xad000
-        .equ    KO_k_q4_delta_gates, 0xad500
-        .equ    KO_k_q4_mv_bf16, 0xada00
-        .equ    KO_k_q4_fill, 0xae000
-        .equ    KO_k_q4_bucket_slots, 0xae200
+        .equ    KO_k_x_dot_f32g, 0x56e00
+        .equ    KO_k_x_dot_q4kg, 0x57300
+        .equ    KO_k_x_conv35, 0x58000
+        .equ    KO_k_x_cstate35, 0x5b900
+        .equ    KO_k_x_gate35, 0x5be00
+        .equ    KO_k_x_delta35, 0x5e600
+        .equ    KO_k_x_gnorm35, 0x62800
+        .equ    KO_k_x_rope35, 0x66200
+        .equ    KO_k_x_attn35, 0x68000
+        .equ    KO_k_x_attn35_t, 0x71200
+        .equ    KO_k_x_ip_q80, 0x7aa00
+        .equ    KO_k_x_gate_add, 0x7ae00
+        .equ    KO_k_x_attn35_b, 0x7c400
+        .equ    KO_k_x_attn35_c, 0x9cf00
+        .equ    KO_k_x_attn35_m, 0xa7400
+        .equ    KO_k_moe_rt_rows, 0xacc00
+        .equ    KO_k_moe_rt_split, 0xacf00
+        .equ    KO_k_gate_add, 0xad200
+        .equ    KO_k_copy16, 0xad900
+        .equ    KO_k_q4_hc_act, 0xadb00
+        .equ    KO_k_q4_hc_add, 0xade00
+        .equ    KO_k_q4_gnorm_sig, 0xae400
+        .equ    KO_k_q4_delta_gates, 0xae900
+        .equ    KO_k_q4_mv_bf16, 0xaee00
+        .equ    KO_k_q4_fill, 0xaf400
+        .equ    KO_k_q4_bucket_slots, 0xaf600
 // Their registers, shared memory and block
         .equ    KR_k_x_argmax_p1, 32
         .equ    KS_k_x_argmax_p1, 0x400

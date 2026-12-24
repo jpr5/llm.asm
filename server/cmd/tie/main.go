@@ -150,6 +150,7 @@ type common struct {
 	noPlatform, fetch     bool
 	jsonOut               bool
 	nvidia                string
+	machine, secretFile   string
 	tdx                   tdxFlags
 }
 
@@ -173,6 +174,8 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
 	oneVar(fs, &c.expectFile, "expect", "bare metal: the boot image, the LLM.CFG and the build manifest expected, in one file (tie expect writes it), in place of --efi, --image-digest, --config and --manifest")
+	oneVar(fs, &c.machine, "machine-id", "the machine it has to be, as the cloud names it, and not the server: on Azure the VM's vmId, on AWS (nitrotpm) the instance's id, on Google Cloud (tdx) PROJECTNUMBER/ZONE/INSTANCEID")
+	oneVar(fs, &c.secretFile, "machine-secret", "file with the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or the server.json that tie start keeps: shows that this is that machine")
 	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
 }
@@ -195,7 +198,13 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	}
 	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
 		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
-		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
+		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, MachineID: c.machine}
+	if c.secretFile != "" {
+		var err error
+		if e.MachineSecret, err = attest.ReadMachineSecret(c.secretFile); err != nil {
+			return e, fmt.Errorf("--machine-secret: %v", err)
+		}
+	}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
 		if err != nil {
@@ -314,7 +323,7 @@ func fileSHA256(name string) (string, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie checks) and runs no tie with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 8
+const checks = 9
 
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
@@ -490,10 +499,16 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s %s: %s: %s", method, url, resp.Status, strings.TrimSpace(string(b)))
+		err := fmt.Errorf("%s %s: %s: %s", method, url, resp.Status, strings.TrimSpace(string(b)))
+		if resp.StatusCode == http.StatusUnauthorized {
+			err = fmt.Errorf("%w: %v", errUnauthorized, err)
+		}
+		return nil, err
 	}
 	return b, nil
 }
+
+var errUnauthorized = errors.New("the server wants its token")
 
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
 func cmdVerify(args []string) (bool, error) {
@@ -502,7 +517,7 @@ func cmdVerify(args []string) (bool, error) {
 	c.flags(fs)
 	url := oneOf(fs, "attest", "the server's URL")
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
-	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation, but the token is sent before that check")
+	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation. The token goes out before that check only if the server gives no evidence without it (ATTEST_OPEN=1)")
 	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
 	recFile := oneOf(fs, "receipt", "a receipt, or the whole answer that carried it. With --attest the server has to be the one that made it, not started again since")
 	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent, checked against the receipt")
@@ -548,7 +563,16 @@ func cmdVerify(args []string) (bool, error) {
 		}
 	}
 	cl := newClient(*insecure)
-	raw, err := cl.request("GET", ask, *token, nil)
+	https, early := strings.HasPrefix(strings.ToLower(base), "https://"), false
+	first := "" // a server that a CA vouches for may have the token, any other has to ask for it
+	if https && !*insecure {
+		first = *token
+	}
+	raw, err := cl.request("GET", ask, first, nil)
+	if errors.Is(err, errUnauthorized) && *token != first {
+		early = https && *insecure // who gets it isn't known yet
+		raw, err = cl.request("GET", ask, *token, nil)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -582,7 +606,6 @@ func cmdVerify(args []string) (bool, error) {
 	if nv != nil {
 		exp.GPUReference = nv
 	}
-	https := strings.HasPrefix(strings.ToLower(base), "https://")
 	if https {
 		exp.TLSKey = hex.EncodeToString(cl.peer)
 	}
@@ -595,8 +618,8 @@ func cmdVerify(args []string) (bool, error) {
 	if !https {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: plainHTTP})
 	}
-	if ev.Platform != nil && ev.Platform.Type != attest.PlatformNitroTPM { // AWS's document names the instance
-		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: notWhose})
+	if early {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "the token was sent BEFORE this check, to whoever answered: the server gives no evidence without it (ATTEST_OPEN=1 on the server changes that)"})
 	}
 	show("attestation "+base, res)
 	if *save != "" {
@@ -610,11 +633,7 @@ func cmdVerify(args []string) (bool, error) {
 }
 
 // plainHTTP is the same for evidence and for a receipt, so that tie start says it once.
-const plainHTTP = "plain HTTP: what goes over this connection can be read on the way, and only a receipt ties an answer to the attested server (use https where the server has it)"
-
-// notWhose is what a check from outside leaves open: the hardware says what a machine
-// is, and not which one.
-const notWhose = "NOT checked whose machine this is: somebody between you and yours, with a machine of their own that proves the same, could have answered in its place"
+const plainHTTP = "plain HTTP: what goes over this connection, the token too, can be read on the way, and only a receipt ties an answer to the attested server (use https where the server has it)"
 
 // receiptFiles reads the receipt and the request, nil for one not given.
 func receiptFiles(receipt, request string) (rec, req []byte, err error) {

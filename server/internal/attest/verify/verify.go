@@ -91,6 +91,12 @@ type Expect struct {
 	// connection to the server was made with; the measured tls event must
 	// equal it. Empty: the tls event, if any, is reported only.
 	TLSKey string
+	// MachineID: the machine it has to be, by the cloud's own name for it, which has to
+	// come from the cloud and not from the server: on Azure the VM's id (vmId), on AWS
+	// (nitrotpm) the instance's, on Google Cloud's TDX PROJECTNUMBER/ZONE/INSTANCEID.
+	MachineID string
+	// MachineSecret: what whoever started the machine gave it (attest.MachineBinding).
+	MachineSecret []byte
 	// ImageDigests: accepted Authenticode digests (hex) of the bare-metal
 	// image's BOOTX64.EFI (ImageDigestsFile): SHA-256s, checked against PCR 4's
 	// boot application events, and on platform tdx SHA-384s, against RTMR1's.
@@ -131,6 +137,7 @@ type Result struct {
 	Checks      []Check
 	PCRValue    []byte
 	ModelSHA256 string
+	machine     string // as the signed part of the evidence names it: checkMachine
 }
 
 // OK: no check failed.
@@ -232,6 +239,7 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		r.add(false, "GPU report present (google-vtpm claims a genuine GPU)")
 	}
 	verifyGPU(r, ev, exp)
+	checkMachine(r, ev, exp)
 	return r
 }
 
@@ -492,6 +500,7 @@ func verifyRuntimeData(r *Result, ev *attest.Evidence, runtimeData []byte, akPub
 		}
 	}
 	r.add(match, "runtime data's HCLAkPub is the key that signed the quote")
+	r.machine, _ = rt.VMConfiguration["vmUniqueId"].(string)
 	if len(rt.VMConfiguration) > 0 {
 		keys := make([]string, 0, len(rt.VMConfiguration))
 		for k := range rt.VMConfiguration {

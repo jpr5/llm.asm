@@ -3,9 +3,9 @@
 A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
-CUDA.  Steps 1 to 4 ran on one Spark on December 23, 2026 (driver 580.196.07):
-every number and every token right (step 4 with Qwen3-4B; Qwen3.5-4B has not
-run there).  Steps 5 and 6 have not run on one yet.
+CUDA.  Steps 1 to 5 ran on one Spark on December 23 and 24, 2026 (driver
+580.196.07): every number and every token right (steps 4 and 5 with Qwen3-4B;
+Qwen3.5-4B has not run there).  Step 6 has not run on one yet.
 
 Each step is a program for the owner of a Spark: no root, nothing installed,
 no setting changed, a summary without private data, the log in
@@ -38,6 +38,11 @@ the whole machine, so each one refuses under 8 GiB free.
 A launch is over when the number that it writes at its end is there.  The queue's
 read pointer is no use for that: on the Spark it was still 0 after 101
 submissions had ended.  A run that fails is never repeated by the program.
+
+A script that is ended from outside, by `timeout` or Ctrl-C, stops what it
+started first, writes its summary and its log, and ends with status 1.  What
+would run on by itself (nvidia-smi, llama-bench, vLLM's container) has a time
+limit of its own as well, for the case that the script is killed.
 
 A tape comes from the x86-64 engine: its Blackwell build says what it would
 start for the small model, and the repository's SASS emulator computes the

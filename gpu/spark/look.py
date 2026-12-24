@@ -33,6 +33,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -94,6 +95,21 @@ def say(key="", val=""):
 
 def note(line):
     LOG.append(clean("  # " + line))
+
+
+class Stopped(SystemExit):
+    """Somebody ends this program: a time limit around it, Ctrl-C, a closed terminal"""
+
+
+def stoppable():
+    """From here on SIGTERM, SIGINT and SIGHUP end this program the way an error does: every `finally` still
+    runs, and what it started is stopped with it.  A second one doesn't disturb that"""
+    def stop(number, _):
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        raise Stopped(128 + number)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, stop)
 
 
 # ------------------------------------------------------------------- reading --
@@ -331,10 +347,13 @@ def apart(part):
     cmd = [sys.executable, "-B", os.path.abspath(__file__), "--part", part] + (["--root", ROOT] if ROOT else [])
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, start_new_session=True)
     end = time.time() + LIMIT
-    while p.poll() is None and time.time() < end:       # (the output is a few kB: less than a pipe holds)
-        time.sleep(0.05)
-    if p.poll() is None:
-        p.kill()                                        # not waited for: it may be stuck in the driver
+    try:
+        while p.poll() is None and time.time() < end:   # (the output is a few kB: less than a pipe holds)
+            time.sleep(0.05)
+    finally:
+        if p.poll() is None:
+            p.kill()                                    # not waited for: it may be stuck in the driver
+    if p.returncode is None:
         return {"error": "no answer in %d seconds" % LIMIT}
     o, e = p.communicate()
     note("%s: %s" % (part, o.decode().strip()))
@@ -450,6 +469,7 @@ def main():
     if platform.system() != "Linux" or platform.machine() != "aarch64":
         print("look.py is for Linux on ARM64 (a DGX Spark); this is %s on %s." % (platform.system(), platform.machine()))
         return 2
+    stoppable()
     t0 = time.time()
     say("TIE on a DGX Spark, job 1: look (reads only)")
     system()

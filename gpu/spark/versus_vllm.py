@@ -16,8 +16,8 @@ def main():
     model = sys.argv[1]
     with open(sys.argv[2]) as f:
         g = json.load(f)
-    llm = vllm.LLM(model=model, max_model_len=g["context"], gpu_memory_utilization=g["memory"], enable_prefix_caching=False,
-                   max_num_seqs=16, seed=0)
+    llm = vllm.LLM(model=model, max_model_len=g["context"], gpu_memory_utilization=g["memory"], kv_cache_memory_bytes=g["cache"],
+                   enable_prefix_caching=False, max_num_seqs=16, seed=0)
 
     def take(ids, n, many=1):
         t = time.perf_counter()

@@ -47,6 +47,9 @@ def ref():
         L.ref_rope_apply.argtypes = [p, p, p, sz, sz]
         L.ref_argmax.restype, L.ref_argmax.argtypes = ctypes.c_uint64, [p, sz]
         L.ref_attend_head.argtypes = [p, p, p, sz, sz, f, sz, p]
+        L.ref_attend_cached.argtypes = [p, p, p, sz, sz, sz, f, sz, i, p, p]
+        L.ref_oai_act.argtypes = [p, p, p, p, sz]
+        L.ref_saxpy.argtypes = [p, p, sz, f]
         L.ref_att_scale.restype, L.ref_att_scale.argtypes = f, [sz]
         _ref = L
     return _ref

@@ -37,8 +37,9 @@ def main():
                 assert struct.unpack_from("<I", b, at)[0] == 4          # a u32
                 f.seek(at + 4)
                 f.write(struct.pack("<I", 1 << 18))
-            # t: whatever GPU this is not. Fast mode's experts take the real files' shapes, not these
-            for exact in ("t",) if "moe" in name else ("", "t"):
+            # t: whatever GPU this is not. Fast mode's experts take the real files' shapes, not these;
+            # gpt-oss has no fast rows yet (families/gptoss.asm: requires EXACT)
+            for exact in ("t",) if "moe" in name or "gptoss" in name else ("", "t"):
                 wrong, less = [], set()
                 for c in CONTEXTS:
                     env = dict(os.environ, TIE_MAX_SEQ=str(c), **({"TIE_EXACT": exact} if exact else {}))

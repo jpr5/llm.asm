@@ -3986,6 +3986,13 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
+# experts, attention with biases, sinks and a window on every second layer),
+# and its kernels one by one
+.PHONY: test-exact-gpu-prompts-gptoss
+test-exact-gpu-prompts-gptoss: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xgptoss.py
+	sh scripts/gpu/test_exact_prompts.sh gptoss
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

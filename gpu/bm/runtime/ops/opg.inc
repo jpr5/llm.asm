@@ -27,7 +27,8 @@
 ;   tensor NAME "gguf name" [optional] [types T...]
 ;   ltensor NAME "blk.%d.name" [optional] [types T...]   (per layer)
 ;                           (types: the GGUF types the program and its pack
-;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k iq4_nl iq4_xs;
+;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k iq4_nl iq4_xs
+;                           mxfp4;
 ;                           none: any; another type: the file is not served)
 ;   act NAME E [rows]       (f32, E elements; rows: x MAX_CHUNK)
 ;   view NAME = ACT + E     (E elements into ACT's first row)
@@ -39,8 +40,12 @@
 ;                               argmax last_row conv_l2 delta gated_norm
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
-;                               qsa_index;
+;                               qsa_index add_bias;
 ;                               the keys below)
+;
+;   attention's window=E: a sliding window, the positions a row sees, its
+;   own among them (0: all). An expression, so any layers may have one:
+;   window=(L % 2) ? 0 : win
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
@@ -165,6 +170,10 @@
  %define OPG_KK_%1_bv           6
  %define OPG_KO_%1_kpool        156
  %define OPG_KK_%1_kpool        1
+ %define OPG_KO_%1_window       160
+ %define OPG_KK_%1_window       1
+ %define OPG_KO_%1_sink         168
+ %define OPG_KK_%1_sink         6
 %endmacro
 OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
@@ -200,6 +209,14 @@ OPG_DELTAKEYS delta
 %define OPG_KK_moe_route_used   1
 %define OPG_KO_moe_route_flags  52
 %define OPG_KK_moe_route_flags  1
+%define OPG_KO_moe_route_bias   64
+%define OPG_KK_moe_route_bias   6
+%define OPG_KO_moe_glu_bg       64
+%define OPG_KK_moe_glu_bg       6
+%define OPG_KO_moe_glu_bu       72
+%define OPG_KK_moe_glu_bu       6
+%define OPG_KO_moe_glu_bd       80
+%define OPG_KK_moe_glu_bd       6
 %define OPG_KO_moe_glu_used     48
 %define OPG_KK_moe_glu_used     1
 %define OPG_KO_moe_glu_nexp     56
@@ -277,6 +294,7 @@ OPG_HCKEYS hc_add
 %define OPG_GT_bf16     30
 %define OPG_GT_iq4_nl   20
 %define OPG_GT_iq4_xs   23
+%define OPG_GT_mxfp4    31              ; (type 39, in the masks' bit 31: no file has a type 31)
 
 ; expression byte codes (the runtime's evaluator)
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
@@ -795,6 +813,7 @@ OPG_HCKEYS hc_add
   OPG_VPUSH 0
  %elifidn OPG_W, EXACT
   OPG_EB 13
+  OPG_VPUSH 0
  %elifidn OPG_W, CHUNK
   OPG_EB 14
   OPG_VPUSH 0
@@ -1908,6 +1927,7 @@ OPG_HCKEYS hc_add
  %unmacro ple_mix 1+
  %unmacro scale 1+
  %unmacro qsa_index 1+
+ %unmacro add_bias 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2113,6 +2133,10 @@ OPG_HCKEYS hc_add
 %macro scale 1+
  OPG_STMT %1
  OPG_OP scale, 17
+%endmacro
+%macro add_bias 1+
+ OPG_STMT %1
+ OPG_OP add_bias, 28
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

@@ -114,7 +114,7 @@ How close fast mode is, over 4,096 tokens of wikitext-2 in sequences of 512 (sco
 
 Qwen4's files have a small extra layer that guesses the token after the next one (`blk.40`, `nextn_predict_layers` 1; the MTP block, for multi-token prediction).  The NVIDIA engine can use it to run two tokens in one pass.  A right guess saves a step.  A wrong one costs some time and nothing else.
 
-**It is off.**  No card has run it yet.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container.  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
+**It is off** unless you ask for it, and has run on an L4 only.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container.  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
 
 **The answers don't change.**  The engine still takes one token and gives the scores for the next.  With drafting it computes the scores after the guess in the same pass.  When the server's next token is the one guessed, they are the answer.  When it isn't, they are thrown away, and the token runs as always.  So it makes no difference to a token or its probability whether the server takes the best token or draws one, and a receipt doesn't mention drafts.
 
@@ -160,6 +160,23 @@ It takes memory for the block's cache (4 KiB a position), a copy of the recurren
 
 `make test-gpu-draft` runs a small file of UD-IQ4_XS's types, with a block, on the emulator (no GPU).  Exact mode's logits are compared with the contract's reference, fast mode's with its own without drafts, both with right and wrong guesses.
 
+On an L4 (AWS g6.xlarge, driver 595, December 24, 2026), Unsloth's UD-IQ4_XS and its table, context 2,048:
+
+- With and without drafts the logits were the same bytes, all 248,320 after a prompt and after each of 47 tokens, in exact and in fast mode.  So were those of the small file, whose guesses are all wrong.
+- Eight questions through the server, each once with temperature 0 and once with 0.8 and a seed: the same 16 answers with and without drafts, in both modes.
+- In exact mode with drafts, the five recorded requests gave the recorded answers, and three answers of 192 tokens the CPU engine's tokens.
+- It took about 110 MiB more of the card's memory.
+
+`tieops`, 192 tokens after a short prompt, the middle of three runs, tokens/s:
+
+| text | guesses right (exact) | exact | with drafts | fast | with drafts |
+|---|---|---|---|---|---|
+| a Python function with tests | 89% | 37.8 | 47.6 | 67.2 | 81.2 |
+| an explanation | 77% | 38.0 | 45.4 | 66.7 | 71.5 |
+| a story | 57% | 38.2 | 40.2 | 67.2 | 66.9 |
+
+llama.cpp v1.2.0 wrote 66.4 tokens/s on the same card and file, without drafts.
+
 ## Checked
 
 Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP block, 4 streams, PLE at layer 1 with 8 heads, indexer top_k 16 so a 36-token prompt uses the selection; `synth-q1` all Q8_0, `synth-q2-q4km` a Q4_K_M file's types, `synth-q3-udq4km` and `synth-q4-udq4kxl` those of Unsloth's UD-Q4_K_M and UD-Q4_K_XL, the table IQ4_NL or Q8_0), in an arm64 Linux container on an Apple M5 Max:
@@ -200,4 +217,4 @@ Memory: with UD-Q4_K_M and an 8,192-token context (the container image's default
 
 On a Mac the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
-Not yet: on NVIDIA, exact mode on other cards than the A10G and the L4 ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; [drafting](#drafting) with the MTP block on a card, and anywhere but on sm86; `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.
+Not yet: on NVIDIA, exact mode on other cards than the A10G and the L4 ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; [drafting](#drafting) with the MTP block on other cards than the L4, and anywhere but on sm86; `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

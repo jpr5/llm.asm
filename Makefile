@@ -3760,6 +3760,13 @@ test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
 .PHONY: test-spark-look
 test-spark-look:
 	$(PYTHON) -B gpu/spark/look_test.py
+# One kernel through the ARM64 client of NVIDIA's driver (gpu/spark/hello.py,
+# nvrm.s) against a model of the driver and the GPU; needs python3, aarch64
+# binutils (TOOL=prefix) and, off ARM64, qemu-aarch64; with nasm on x86-64 also
+# that sm120.s is current and the launch descriptor is upstream's
+.PHONY: test-spark-hello
+test-spark-hello:
+	$(PYTHON) -B gpu/spark/hello_test.py
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

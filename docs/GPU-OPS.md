@@ -2524,7 +2524,8 @@ plain file's.
 
 <a id="qwen38-27b"></a>
 Qwen3.8-27B on the cards (Thu Dec 24, 2026; NVIDIA 595.112.07; sessions q38-card on
-an L4, g2-standard-4, and tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge),
+an L4, g2-standard-4, tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge, and for
+speed tie-q38-l4b and tie-q38-l40sb, g6.xlarge and g6e.xlarge),
 LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes.
 
 Exact mode, on the L40S: the CPU engine's bytes in the logits after prompts of 1,536
@@ -2564,29 +2565,29 @@ tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention off / 
 | | 512-token prompt | 4,096-token prompt | 128 tokens written |
 |---|---|---|---|
 | L40S, exact | 1,286 | 1,112 | 25.1 |
-| L40S, fast | 2,770 | 2,532 | 40.3 |
+| L40S, fast | 2,777 | 2,626 | 40.3 |
 | L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
 | A10G, fast | 1,202 | 1,110 | 28.1 |
-| L4, fast (Qwen3.6-27B's file) | 793 | 737 | 14.7 |
+| L4, fast | 845 | 809 | 14.8 |
 | L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
 
-Of a 512-token chunk of the long prompt, the matrix products take 75% in fast mode,
-the attention 9% and the delta rule 9%.
+Of a 512-token chunk of the long prompt on the L4, the matrix products take 79% in
+fast mode, the delta rule 10% and the attention 5%.
 
-On Ada, two rows run the Q4_K products of such a chunk on the dense families'
-128 x 128 tiles, whose loader reads the GGUF's blocks in place (`k_kq4g_imma_128`,
-`k_kq4g_glu_128` in `kq128.inc`).  The second one takes `ffn_gate` and `ffn_up`
-together and writes the down projection's int8 rows itself, into the scratch that
-gate and up have otherwise.  They serve what the 64 x 128 kernels would launch as
-whole tiles, so every value stays the same to the bit (`make test-gpu-kq128`), and
-the 27B's logits on the L4 and the L40S too.
+On Ada, three rows run the Q4_K and Q6_K products of such a chunk on the dense
+families' 128 x 128 tiles, whose loaders read the GGUF's blocks in place
+(`k_kq4g_imma_128`, `k_kq6g_imma_128`, `k_kq4g_glu_128` in `kq128.inc`).  The last
+one takes `ffn_gate` and `ffn_up` together and writes the down projection's int8
+rows itself, into the scratch that gate and up have otherwise.  They serve what the
+64 x 128 kernels would launch as whole tiles, so every value stays the same to the
+bit (`make test-gpu-kq128`), and the 27B's logits on the L4 and the L40S too.
 
-A chunk of more than 32 tokens has a third one there, for the gated attention with
+A chunk of more than 32 tokens has a row of its own there, for the gated attention with
 heads of 256: upstream's `k_flash256_half_4w`, which it builds for Blackwell alone
 (`scripts/gpu/flash_tiles.py` takes it into the pack).  Four tiles of 16 tokens share
 the keys and values through shared memory, and the next ones are fetched meanwhile.
-It gives the bytes of the kernel it replaces (`make test-gpu-gated`).  That one is a
-`TROW`: no card has run it.
+It gives the bytes of the kernel it replaces (`make test-gpu-gated`), on the L4 and
+the L40S too.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run

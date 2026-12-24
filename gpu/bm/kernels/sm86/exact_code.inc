@@ -31,6 +31,7 @@ pack_code_start:
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "exact_gemvt.inc"             ; ... and the GEMV on them
 %include "exact_gemvr.inc"             ; ... four rows a warp
+%include "exact_q5r.inc"               ; ... and Q5_0 rows for it
 %include "heads_fast.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)

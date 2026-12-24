@@ -431,6 +431,11 @@ which loses nothing: the codes minus 16 and the file's own scales
 (`q5_conv.inc`; `PL_AS` says that a layout's device rows are of another type).
 Unsloth's 30B-A3B file has a Q5_1 matrix in each layer with experts; it becomes
 Q8_0 rows by the float route, as on the CPU.
+For one token's products the pack can also make rows of five bits a weight from those
+(`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), which
+`k_x_gr_q50` reads (`exact_gemvr.inc`); prompts keep the Q8_0 rows (`q5r_args.inc`,
+`LAY_Q5ROWS`). It gives the bytes of `k_x_mv_q80`. No card has run it, so it is under
+test in both modes (`q5r_rows.inc`), and a normal start doesn't make the rows.
 `ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
 program pads it with rows of zeros (`perm pad to=64`).
 

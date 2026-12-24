@@ -104,6 +104,7 @@ pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 %ifndef SASS_SM120                      ; (not run on such a card)
+%include "q5r_rows.inc"
 %include "newx_rows.inc"
 %include "heads_rows.inc"
 %include "mamba_rows.inc"
@@ -1564,6 +1565,7 @@ pack_derive:
 %include "gemma_args.inc"
 %include "moe_lists_args.inc"
 %include "mamba_args.inc"
+%include "q5r_args.inc"
 %include "nmoe_args.inc"
 %include "gptoss_args.inc"
 %endif

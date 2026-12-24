@@ -1670,11 +1670,11 @@ test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR
 		then r=pass; else r=fail; fi; echo "   kernel test rt-$$k: $$r"; \
 		if [ $$k = il16sdot ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
 	echo "== planted: e2e (must FAIL for --kernel il16sdot only)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --kernels "$(RT_KERNELS)" \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "$(RT_KERNELS)" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter '$(if $(E2E),$(E2E),^tdet-)' --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
-	test "$$(grep -c '^FAIL' $$d/e2e.log)" = 1; grep -q '^FAIL  --kernel il16sdot' $$d/e2e.log; \
+	test "$$(grep -c '^FAIL' $$d/e2e.log)" = 1; grep -q '^FAIL .*--kernel il16sdot' $$d/e2e.log; \
 	echo "test-rt-plant-a64: the planted il16sdot bug is caught by both tests, the other kernels pass"
 
 # --- 7a. Q4 weights (.asmbin v3: Q4_0, Q4_K; q4.inc, q4il.inc) ----------------
@@ -1775,16 +1775,16 @@ test-q4kp-a64: $(A64_KTQ4KP) $(A64_KTQ4KQ) $(A64_KTQ4KPM)
 test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 test-q4kb-a64 test-q4kp-a64
 
 # Planted bugs, each in a copy of the sources (build/a64/q4plant/<name>):
-#   exact-q4k   exact Q4_K kernel subtracts the wrong half of the min term:
+#   exact-q4k   exact Q4_K kernel adds the min term instead of subtracting it:
 #               the golden kernel test must fail for matmul_q4k_range only and
 #               the exact e2e run for a Q4_K model only
 #   q4il        q4il kernel: one code vector meets the wrong activations: the
 #               fast Q4 kernel test must fail for rt-q4il only, the e2e run
-#               for --q4-kernel q4il only
+#               for --q4-kernel q4il and without the option, not for q4r1
 #   q4k-repack  Q4_K repack takes a min's high bits from the wrong place: as
 #               q4il, visible only through Q4_K matrices
-Q4_PLANT_X_OLD  := fsub    v17.4s, v17.4s, v25.4s
-Q4_PLANT_X_NEW  := fsub    v17.4s, v17.4s, v24.4s
+Q4_PLANT_X_OLD  := fsub    s16, s16, s17
+Q4_PLANT_X_NEW  := fadd    s16, s16, s17
 Q4_PLANT_IL_OLD := Q4IV    80, 1, 3, 1
 Q4_PLANT_IL_NEW := Q4IV    80, 1, 3, 2
 Q4_PLANT_RP_OLD := ubfx    w11, w20, \#18, \#2
@@ -1840,12 +1840,13 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 			--a64-run "$(A64_RUN)" --golden $(GOLDEN) > $$d/kt-$$k.log 2>&1; then r=pass; else r=fail; fi; \
 		echo "   fast Q4 kernel test rt-$$k: $$r"; \
 		if [ $$k = q4il ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
-	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il only)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --kernels "q4:q4r1 q4:q4il" \
+	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the default, which is q4il)"; \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "q4:q4r1 q4:q4il" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter "$$kf" --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
-	test "$$(grep -c '^FAIL' $$d/e2e.log)" = 1; grep -q '^FAIL  --q4-kernel q4il' $$d/e2e.log; \
+	test "$$(grep -c '^FAIL' $$d/e2e.log)" = 2; grep -q '^FAIL .*--q4-kernel q4il' $$d/e2e.log; \
+	grep -q '^PASS .*--q4-kernel q4r1' $$d/e2e.log; \
 	done; \
 	echo "test-q4-plant-a64: every planted Q4 bug is caught by the kernel test and the e2e test of its kernel only"
 

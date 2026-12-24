@@ -127,6 +127,11 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm python3-numpy
       - run: make test-gpu-programs
+      - run: make test-spark-look
+      # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
+      - run: |
+          sudo apt-get install -y --no-install-recommends binutils binutils-aarch64-linux-gnu qemu-user
+          make test-spark-hello
       - run: make test-gpu-accuracy
       # The exact kernels on upstream's SM86 emulator: the static pass over the
       # whole image, then the emulator tests' cases with every hazard collected
@@ -141,6 +146,22 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
+
+  finite:
+    name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: [sm86, sm120, sm70]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-finite FINITE_OPTS=${{ matrix.pack }}
 
   confidential:
     name: The engine on a card in confidential mode (a model of the card, no GPU)
@@ -247,14 +268,38 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35moe
 
+  prompts-gptoss:
+    name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-exact-gpu-prompts-gptoss
+
+  fast-gptoss:
+    name: gpt-oss's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-prompts-gptoss
+
   prompts-gemma:
-    name: Gemma 4's exact prompt and decode logits on the SASS emulator against the CPU engine's (the ${{ matrix.model }}'s heads)
+    name: Gemma 4's exact prompt and decode logits on the SASS emulator against the CPU engine's (the ${{ matrix.model }}'s shapes)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }]
+        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -266,7 +311,7 @@ jobs:
           GEMMA: ${{ matrix.file }}
 
   gemma:
-    name: Gemma 4 on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine, fast logits)
+    name: Gemma 4 on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -281,7 +326,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
       - run: make test-gpu-gemma-server
       - run: make test-gpu-gemma-kernels
-      - run: make test-gpu-gemma-fast
 
   prompts-muse:
     name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})
@@ -319,17 +363,23 @@ jobs:
       - run: make test-gpu-muse-kernels
       - run: make test-gpu-muse-fast
 
-  prompts-gptoss:
-    name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
+  fast-gemma:
+    name: Gemma 4's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (the ${{ matrix.model }}'s shapes)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-exact-gpu-prompts-gptoss
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-gpu-gemma-fast
+        env:
+          GEMMA: ${{ matrix.file }}
 
   sm70:
     name: sm70 (Volta) pack (tieops built with it, its kernels' timing, its prompt GEMM against upstream's on the emulator)
@@ -401,7 +451,7 @@ jobs:
   gfx11:
     name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
       # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
@@ -410,9 +460,12 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm llvm-20
       - run: make test-gfx11-isa
         timeout-minutes: 5
+      # the waits RDNA3 and RDNA2 leave to software, LLVM 20's pass the judge
+      - run: make test-gfx-hazards
+        timeout-minutes: 10
       # each kernel's cases in both wave orders and with v_rcp / v_sqrt
       # perturbed (about two minutes)
       - run: make test-gfx11-kernels
@@ -425,3 +478,6 @@ jobs:
       # CPU engine's logits (gen_gguf.py's files first)
       - run: make test-gfx11-prompts
         timeout-minutes: 10
+      # A damaged model file in fast mode, on the three AMD packs
+      - run: make test-gpu-finite FINITE_OPTS=--amd
+        timeout-minutes: 25

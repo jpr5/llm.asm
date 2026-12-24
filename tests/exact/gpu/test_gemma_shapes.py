@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""test_gemma_shapes.py [TIEOPS] [--keep DIR] [--models 12b,31b,muse]: the real shapes of Gemma 4 12B and 31B, and of
-Muse Glimmer 1.5 30B, start and record, without a GPU.
+"""test_gemma_shapes.py [TIEOPS] [--keep DIR] [--models 12b,31b,26b-a4b,muse]: the real shapes of Gemma 4 12B, 31B and
+26B-A4B, and of Muse Glimmer 1.5 30B, start and record, without a GPU.
 
 The small files of gen_fam_gguf.py have the real head groupings and small everything else. Here: sparse files with
 the real models' dimensions, layer pattern, vocabulary size and per-tensor types (their matrices are holes, so a
@@ -26,19 +26,23 @@ import muse_test as mt  # noqa: E402
 Q8, Q4, Q6 = gt.T_Q8_0, gt.T_Q4_K, gt.T_Q6_K
 MODELS = {"12b": dict(dim=3840, hidden=15360, layers=48, heads=16, kvs=8, kvg=1),
           "31b": dict(dim=5376, hidden=21504, layers=60, heads=32, kvs=16, kvg=4),
+          "26b-a4b": dict(dim=2816, hidden=2112, layers=30, heads=16, kvs=8, kvg=2, moe=(128, 8, 704)),
           "muse": dict(dim=6656, hidden=19968, layers=52, heads=32, kvh=2)}
 MIXES = {"muse": ("q4_k", "q4_k_m")}          # (Meta's file; Q6_K among the types)
 WINDOW = 1024
 
 
-def types_of(mix, layers):
+def types_of(mix, layers, moe):
     """Per-tensor types: Q8_0 throughout, or llama.cpp's Q4_K_M (attn_v and ffn_down Q6_K in half the layers)."""
     if mix == "q8_0":
         return {}
-    t = {k: Q4 for k in ("emb", "q", "k", "v", "o", "gate", "up", "down")}
+    t = {k: Q4 for k in ("emb", "q", "k", "v", "o", "gate", "up", "down", "gu_exps")}
     for i in range(layers):
         if i < layers // 8 or i >= 7 * layers // 8 or (i - layers // 8) % 3 == 2:
             t["blk.%d.attn_v.weight" % i] = t["blk.%d.ffn_down.weight" % i] = Q6
+        if moe:                         # (rows of 2112 and 704 are no K-quants': Q5_1 or Q8_0 for them)
+            t["blk.%d.ffn_down.weight" % i] = t["blk.%d.ffn_down_exps.weight" % i] = \
+                Q8 if t.get("blk.%d.ffn_down.weight" % i) == Q6 else 7
     return t
 
 
@@ -48,7 +52,7 @@ def write_muse(mix):
     more = range(len(tokens), 202048)
     t = {k: Q4 for k in ("emb", "lm", "q", "k", "v", "agate", "o", "gate", "up", "down")}
     if mix == "q4_k_m":
-        t.update({k: v for k, v in types_of(mix, m["layers"]).items() if k.startswith("blk.")}, lm=Q6)
+        t.update({k: v for k, v in types_of(mix, m["layers"], None).items() if k.startswith("blk.")}, lm=Q6)
     return mt.build(rng, (tokens + [b"<more%d>" % i for i in more], ttypes + [1] * len(more), merges), hd=128, window=2048, ctx=131072,
                     types=t, blank=True, **m)
 
@@ -58,7 +62,8 @@ def write(path, name, mix, vocab):
     pattern = [(i + 1) % 6 != 0 for i in range(m["layers"])]
     head, vecs, size = write_muse(mix) if name == "muse" else gt.build(np.random.default_rng(1), dim=m["dim"], hidden=m["hidden"], pattern=pattern, heads=m["heads"],
                                 kvs=m["kvs"], hds=256, kvg=m["kvg"], hdg=512, window=WINDOW, softcap=30.0, vocab=vocab[0],
-                                merges=vocab[1], types=types_of(mix, m["layers"]), ctx=262144, blank=True)
+                                merges=vocab[1], types=types_of(mix, m["layers"], m.get("moe")), ctx=262144, moe=m.get("moe"),
+                                blank=True)
     with open(path, "wb") as f:
         f.write(head)
         for at, b in vecs:
@@ -72,7 +77,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tieops", nargs="?", default=os.path.join(ROOT, "build/gpu/ops/tieops"))
     ap.add_argument("--keep", help="write the files here and leave them")
-    ap.add_argument("--models", default="12b,31b")
+    ap.add_argument("--models", default="12b,31b,26b-a4b")
     a = ap.parse_args()
     tieops, bad = os.path.abspath(a.tieops), 0
     vocab = gt.vocabulary(262144)
@@ -87,7 +92,7 @@ def main():
                 size = write(path, name, mix, vocab)
                 for mode in ("", "t"):
                     for ctx in (4096, 32768):
-                        env = dict(os.environ, TIE_MAX_SEQ=str(ctx), **({"TIE_EXACT": mode} if mode else {}))
+                        env = dict(os.environ, TIE_MAX_SEQ=str(ctx), **({"TIE_EXACT": mode} if mode else {"TIE_FAST": "t"}))    # (t: rows under test too)
                         r = subprocess.run([tieops, path, "nullids", ids, "2"], env=env, capture_output=True, timeout=900)
                         t = r.stderr.decode("utf-8", "replace")
                         ok = r.returncode == 0 and "ops: ready" in t and "no kernel" not in t and "out of" not in t

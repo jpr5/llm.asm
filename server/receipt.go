@@ -84,6 +84,7 @@ type receiptOutput struct {
 	SHA256       string `json:"sha256"`
 	Tokens       uint64 `json:"tokens"`
 	FinishReason string `json:"finish_reason"`
+	Text         string `json:"text_sha256"` // of message.content's UTF-8; receipts up to v0.8.6 have none
 }
 
 type receipt struct {
@@ -129,6 +130,7 @@ type receiptRun struct {
 	r              receipt
 	att            *attDevice // signs the receipt; nil: this server does not attest
 	prompt, output *tokenHash
+	words          hash.Hash // the text as the client gets it
 }
 
 // receiptFacts are those of the server: the same in every receipt.
@@ -290,7 +292,7 @@ func (s *Server) startReceipt(raw []byte, p *parsedChat) (*receiptRun, *apiError
 	}
 	in := sha256.Sum256(raw)
 	g := &p.gen
-	rr := &receiptRun{att: s.att, prompt: newTokenHash(), output: newTokenHash(), r: receipt{
+	rr := &receiptRun{att: s.att, prompt: newTokenHash(), output: newTokenHash(), words: sha256.New(), r: receipt{
 		Spec: receiptSpec, Model: f.model, Engine: f.engine, Arithmetic: arithmeticVersion(), Mode: "exact",
 		Input: receiptDigest{hex.EncodeToString(in[:])},
 		Settings: receiptSettings{Temperature: float32Number(g.Temperature), TopP: float32Number(g.TopP),
@@ -312,6 +314,13 @@ func (rr *receiptRun) token(id uint32) {
 	}
 }
 
+// text adds a piece of the answer's text, as it goes to the client.
+func (rr *receiptRun) text(s string) {
+	if rr != nil {
+		io.WriteString(rr.words, s)
+	}
+}
+
 // complete: the engine reported the whole prompt it read.
 func (rr *receiptRun) complete(d *Done) bool { return rr.prompt.n == uint64(d.NPrompt) }
 
@@ -319,7 +328,8 @@ func (rr *receiptRun) complete(d *Done) bool { return rr.prompt.n == uint64(d.NP
 func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
 	rr.r.Prompt = rr.prompt.sum()
 	o := rr.output.sum()
-	rr.r.Output = receiptOutput{SHA256: o.SHA256, Tokens: o.Tokens, FinishReason: finishReason(d.Stop)}
+	rr.r.Output = receiptOutput{SHA256: o.SHA256, Tokens: o.Tokens, FinishReason: finishReason(d.Stop),
+		Text: hex.EncodeToString(rr.words.Sum(nil))}
 	rr.r.Created = created
 	var b bytes.Buffer
 	if err := json.NewEncoder(&b).Encode(rr.r); err != nil {

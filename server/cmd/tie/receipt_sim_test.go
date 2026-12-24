@@ -59,7 +59,7 @@ func TestTieVerifyReceipt(t *testing.T) {
 
 	run := func(args ...string) (int, string) {
 		c := exec.Command(python, append([]string{tie, "verify"}, args...)...)
-		c.Env = append(os.Environ(), "TIE_ATTEST_BIN="+os.Args[0], "TIE_ATTEST_TEST_MAIN=1")
+		c.Env = append(os.Environ(), "TIE_BIN="+os.Args[0], "TIE_TEST_MAIN=1")
 		out, _ := c.CombinedOutput()
 		return c.ProcessState.ExitCode(), string(out)
 	}

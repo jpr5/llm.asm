@@ -31,11 +31,11 @@ A request that cannot have a receipt is refused with a 400 and the code `receipt
 ## Replaying
 
 ```bash
-scripts/tie replay answer.json request.json --url http://localhost:8080
+scripts/tie replay answer.json request.json --url http://localhost:8080 --model model.gguf
 scripts/tie replay answer.json request.json --engine build/asm-llm --model model.gguf
 ```
 
-The first asks a running server, a container or a bare-metal image. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
+The first asks a running server, a container or a bare-metal image. `--model` is your copy of the model file: its SHA-256 has to be the receipt's. Without it, that the server ran this file is the server's word, and a note says so. Qwen4 has a second file, its PLE table: `--ple FILE`, in both forms. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. `scripts/tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
 
 ```
 MATCH: 24 output tokens, sha256 e0ccaf5d2fa07558637034efdb5b19d68671775f5ca427c268c1d34b96df1c9b, and the same text
@@ -50,44 +50,63 @@ NO MATCH: arithmetic: the receipt has "tie-exact/0.1", the replay "tie-exact/0.2
   the output tokens are the same
 ```
 
-Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. When the tokens differ too, and one of the two releases is from before one that [corrected an error](EXACT.md#corrections-to-01), `tie replay` says that the correction can be the reason: replay such a receipt on the release that made it. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
+Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. When the tokens differ too, and one of the two releases is from before one that [corrected an error](EXACT.md#corrections-to-01), `scripts/tie replay` says that the correction can be the reason: replay such a receipt on the release that made it. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
 
 ## Signed receipts
 
-A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.
+A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.  The no-OS image does it [another way](#receipts-of-the-no-os-image).
 
 Save the evidence once for every start of the server, while it runs. After that the check is offline, and the server can be gone:
 
 ```bash
-scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --save evidence/
-scripts/tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON
+tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --save evidence/
+tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON --model model.gguf
 ```
 
-`--receipt` takes the receipt or the whole answer that carried it. `--manifest`, `--snp-measurement` and `--tdx-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. Evidence from Azure whose launch measurement is neither pinned nor [one TIE has seen there](ATTESTATION.md#azures-launch-measurements) fails. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
+`--receipt` takes the receipt or the whole answer that carried it. `--model` is your copy of the model file (or give `--model-sha256`), and `--ple` or `--ple-sha256` the same for Qwen4's PLE table. A manifest that names no model, or no table where one was measured, needs them, or the check fails. `--manifest`, `--snp-measurement` and `--tdx-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. Evidence from Azure whose launch measurement is neither pinned nor [one TIE has seen there](ATTESTATION.md#azures-launch-measurements) fails. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
 
 - the evidence itself, with every check of `tie verify --attest` except that the nonce is a new one and that the TLS key is the connection's: the signature chain of AMD, Intel or AWS, the launch measurement, the measurements, the manifest;
 - the receipt's signature fits the receipt and its key;
 - the evidence names that key;
+- the measured model (and PLE table) is the manifest's, and the one you gave;
 - the receipt's model (and PLE table) is the measured one, and its engine version and commit are those of the measured build manifest;
-- with `--request`, the receipt was made for that request, byte for byte.
+- with `--request`, the receipt was made for that request, byte for byte;
+- when the file is the whole answer, its text and why it ended are the receipt's.  A message with anything else in it, or a second answer, fails: the receipt doesn't cover that.
 
 **The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
 
 **AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. Evidence from Intel TDX with Intel's collateral beside it (`--fetch-certs --save`) needs it after about a month, when the [collateral](ATTESTATION.md#what-the-check-covers) runs out; without collateral it does not, and a warning says that the TCB status was not checked. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
 
+### Receipts of the no-OS image
+
+The confidential VM image, and [the GPU image on AWS](ATTESTATION.md#on-awss-gpu-instances), have no TLS and no key to sign with.  Their receipts are unsigned, but [the hardware can vouch for one](ATTESTATION.md#evidence-for-a-receipt).  On AWS NitroTPM does, and `tie verify` needs `--attest-platform nitrotpm`.  Ask while the image runs:
+
+```bash
+curl -s http://HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" --data-binary @request.json > answer.json
+tie verify --attest http://HOST:8080 --token "$TOKEN" --receipt answer.json --request request.json \
+    --manifest BUILD.JSON --efi BOOTX64.EFI --config LLM.CFG --fetch-certs --save evidence/
+tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON --efi BOOTX64.EFI --config LLM.CFG
+```
+
+The second line asks for evidence for this one receipt and checks both.  The third checks the same again later, offline.  When it passes, the image you named, running that model on a genuine confidential VM, got exactly this request and gave exactly this text.  Nobody between you and the VM changed either.
+
+They could still read both: this gives no secrecy.  For that you need TLS, so a container.
+
+The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  The confidential VM image has done this on Azure, on an AMD machine (DC2as_v5); on Intel TDX only under QEMU so far.  The GPU image did it on AWS, on a g6.xlarge.
+
 ### What a verified receipt proves
 
 - This receipt was made by a process that held a key measured, on an AMD SEV-SNP or Intel TDX confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`. On [Google Cloud with an NVIDIA GPU](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) it is Google, and `--attest-platform google-vtpm`.) The key existed only in that server's memory.
-- Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens.
+- Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens and of the answer's text.
 
 ### What it still does not prove
 
 - **That nobody with root in the VM interfered.** Root can read the key from the server's memory, or run another program that has the right digests measured with a key of its own. Someone who rents a confidential VM can do that too, so evidence is worth what you know of the VM it came from: save it yourself, from a server you or someone you trust runs. [ATTESTATION.md](ATTESTATION.md#limits-and-unknowns) has the whole list.
 - **When the answer was given.** `created` is signed, but it is still the server's clock. The key puts the answer after that start of the server, no more.
 - **That the answer is right.**
-- **That the text you hold is the answer.** The receipt has the fingerprint of the answer's tokens, not of its text. `tie replay` with the whole answer compares the text.
+- **For a receipt from v0.8.6 or earlier, that the text you hold is the answer.**  It has the fingerprint of the tokens, not of the text, and the check says so.  `scripts/tie replay` with the whole answer compares the text.
 
-A replay and a signature answer different questions. `tie replay` shows that the answer follows from the model and the request, and trusts nobody. The signature shows which server gave it. `tie replay` reads signed receipts and leaves the signature alone.
+A replay and a signature answer different questions. `scripts/tie replay` shows that the answer follows from the model and the request, and trusts nobody. The signature shows which server gave it. `scripts/tie replay` reads signed receipts and leaves the signature alone.
 
 ### The signature
 
@@ -123,7 +142,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
  "input":{"sha256":"…"},
  "prompt":{"sha256":"…","tokens":27},
  "settings":{"temperature":0.7,"top_p":0.95,"seed":5241258477405124,"max_tokens":40,"thinking":false,"context":2048,"kv":"f32"},
- "output":{"sha256":"…","tokens":24,"finish_reason":"stop"},
+ "output":{"sha256":"…","tokens":24,"finish_reason":"stop","text_sha256":"…"},
  "created":1797987043}
 ```
 
@@ -139,11 +158,12 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `prompt` | fingerprint and count of the token ids the model read: the chat template's tokens and yours |
 | `settings.temperature`, `top_p` | the 32-bit floats the engine used, in the fewest digits that give them back |
 | `settings.seed` | the seed used: yours, or the one the server picked when the request had none (1 to 2^53 - 1, so every JSON reader keeps it exactly) |
-| `settings.max_tokens`, `thinking`, `context` | as used, defaults filled in; `context` is the server's context length |
+| `settings.max_tokens`, `thinking`, `context` | as used, defaults filled in (`thinking` is true for a model that thinks by default); `context` is the server's context length |
 | `settings.kv` | the KV cache's number format (`--kv`): `f32` unless the server was started otherwise |
-| `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen4, Muse Glimmer) |
-| `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |
+| `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen3.8 when it thinks, Qwen4, Muse Glimmer) |
+| `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `scripts/tie replay` gets the same prompt on another day |
 | `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop` or `length`) |
+| `output.text_sha256` | SHA-256 of the answer's text ([which bytes](#the-text)).  Receipts from v0.8.6 and earlier don't have it |
 | `created` | the answer's `created`: Unix time in seconds |
 | `signature` | only from a server that attests: [its signature](#the-signature) |
 
@@ -152,6 +172,18 @@ What else a request can hold (`response_format`, `logit_bias`) is covered by `in
 **Encodings.** Every fingerprint is a SHA-256 in 64 lowercase hex digits. A token sequence is hashed as its ids in order, each as 4 bytes, little-endian, with nothing between, before or after. The receipt itself is JSON with no blanks and the keys in the order above, so the container and the bare-metal images write the same bytes for the same facts (the example is broken into lines for reading).
 
 A receipt can be checked without TIE's tools: hash the request, hash the model file, run them, and hash the token ids.
+
+### The text
+
+`output.text_sha256` is over `choices[0].message.content`: the string after JSON decoding, as UTF-8, with nothing added.  How the JSON was written (`<` or `\u003c`) makes no difference.  The bytes aren't normalized, so an `é` in one code point and one in two give different fingerprints.
+
+- **Streaming**: the `delta.content` strings of all chunks, joined in order.  It's the same text and the same fingerprint as without `stream`.
+- **Thoughts and tool calls**: TIE has no fields of its own for them.  What the model writes, `<think>` and `<tool_call>` blocks included, is in `content`, and so in the fingerprint.  Taking them out before you compare changes it.
+- **Stop strings**: TIE refuses them, other than the model's own end of turn, so nothing is cut off the text for them.  The end-of-turn token itself isn't in the text.
+- **Bytes that aren't UTF-8**: a token can hold half a letter, and a model can write bytes that never become one.  Each such byte is one U+FFFD (`EF BF BD`) in the answer, and a letter that the end of the answer cuts off is a single one.  The fingerprint is over what you get, U+FFFD included.
+- **An empty answer** has the SHA-256 of nothing, `e3b0c442…7852b855`.
+
+To check a streamed answer by hand, put its text in a file without a newline at the end and run `sha256sum`.  The server, the x86 image and the ARM image are held to one list of cases, [`tests/receipt/text.json`](../tests/receipt/text.json).
 
 ## The model's fingerprint
 
@@ -186,7 +218,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
 - On a GPU, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.
-- Only the CPU container signs.  A GPU receipt is unsigned: there is no attestation on GPUs yet. The bare-metal images' receipts are unsigned, also on a confidential VM.
+- Only a server that attests signs.  Of the releases, that is the CPU container.  The containers for NVIDIA GPUs and for the V710 don't attest, so their receipts are unsigned.  So are the no-OS images'; on a confidential VM the hardware [vouches for one](#receipts-of-the-no-os-image) when asked.  On Google's g4-standard-48 the CPU container [attests](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) and signs, but computes on the CPU.  Our image for that machine's GPU signs too, and is [not released](GPU-CC.md#the-server-on-this-engine).
 
 ## Tests
 
@@ -194,7 +226,8 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 |---|---|
 | `make test-server` (`receipt_test.go`) | the receipt's exact bytes, streamed and not; off by default; refused in fast mode, by an engine that cannot give the prompt's tokens and after the model file changed; gpt-oss's date; the arithmetic version against the golden suite |
 | `make test-attest` | signed receipts against the TPM simulator, go-sev-guest's test signer and the recorded evidence, through the server's API and `tie verify --receipt`: a good one, streamed and not; a changed one, field by field; one from another start; one whose model, PLE table, engine version or request is another; an unsigned one; evidence with the key written in; an expired certificate; receipts and evidence recorded on confidential VMs on AWS, Azure and Google Cloud (SEV-SNP, and Intel TDX on the last two) and on AWS Graviton, each over two starts of the server ([what was run where](ATTESTATION.md#tested)) |
-| `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `tie replay` matching, and naming each changed field and a changed text |
+| `make test-receipt-text-x86`, `test-receipt-text-a64` | the text and its fingerprint in the bare-metal images, whole and in pieces, on the cases of `tests/receipt/text.json`; `make test-server` runs the same cases through the server |
+| `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `scripts/tie replay` matching, and naming each changed field and a changed text |
 | `make test-sha256-x86`, `test-sha256-a64` | the bare-metal SHA-256: the official vectors, and Python's `hashlib` on 361 random messages, with the CPU's SHA instructions and without |
 | `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, replays in both directions, the refusals |
 | `make test-gpu-receipt` | the NVIDIA forms without a GPU (root, one 1 GiB hugepage): the container's receipts byte for byte the CPU container's except the output, replays, the refusals; the bare-metal GPU image under QEMU against the container, its model in one file and in parts |

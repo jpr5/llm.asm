@@ -192,6 +192,18 @@ pack_layouts:
     dd WT_MXFP4, 32, 17, 17, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc)
     dq cv_mxfp4
 %endif
+    dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
+    dq cv_q50
+    dd WT_Q5_1, 32, 24, 34, 16, WT_Q8_0 ; (rounded: the float route)
+    dq cv_q51
+%ifndef SASS_SM120
+    dd WT_EXPERTS | WT_Q4_K, 256, 144, 144, 16, WT_Q4_K   ; the file's blocks (k_x_gm_q4kg)
+    dq cv_q4kb
+    dd WT_EXPERTS | WT_Q6_K, 256, 210, 272, 16, WT_Q8_0  ; the others as Q8_0 rows
+    dq cv_q6k80
+    dd WT_EXPERTS | WT_Q5_K, 256, 176, 272, 16, WT_Q8_0
+    dq cv_q5k80
+%endif
 pack_layouts_end:
 
 ; the code images the encoder uploads (start, end): the dense kernels
@@ -639,6 +651,21 @@ a_attn_b_common:
     mov [rdi+0x1a0],eax
     mov eax,[rdx+OC_GQA_PAIR]
     mov [rdi+0x1a4],eax
+    ; k_atk_*: the CTAs of a K/V head (two of its heads each, the last one
+    ; when they are odd) and what divides by them
+    push rcx
+    push rdx
+    mov eax,[rdx+OC_GQA_GROUP]
+    mov [rdi+0x1b0],eax
+    lea ecx,[rax+1]
+    shr ecx,1
+    mov [rdi+0x1ac],ecx
+    lea eax,[rcx+65535]
+    xor edx,edx
+    div ecx
+    mov [rdi+0x1a8],eax
+    pop rdx
+    pop rcx
     ret
 a_attn_b_f16p:
     mov rax,[rdx+OC_F16P]
@@ -802,11 +829,22 @@ s_gemm_hmma:
     ret
 
 ; batched attention: the FP32 kernel up to 32 tokens, the HMMA one above
+; (attn_kv.inc's where p_atk says so)
 s_attn_f16p:
+%ifndef SASS_SM120
+    lea r11,[rel k_atk_f16p]
+    call p_atk
+    jc s_atk
+%endif
     lea rax,[rel k_causal_gqa_batch_f16_outf16]
     lea r11,[rel k_causal_gqa_hmma_batch_f16_outf16]
     jmp s_attn
 s_attn_q8:
+%ifndef SASS_SM120
+    lea r11,[rel k_atk_q8]
+    call p_atk
+    jc s_atk
+%endif
     lea rax,[rel k_causal_gqa_batch_f16]
     lea r11,[rel k_causal_gqa_hmma_batch_f16]
 s_attn:
@@ -843,6 +881,47 @@ s_attn:
     call patch_kernel
     pop rbx
     ret
+
+%ifndef SASS_SM120
+; p_atk(edx = B) -> carry: a chunk for attn_kv.inc's kernels, more than 32
+; tokens, on Ada
+p_atk:
+    cmp edx,33
+    jb .no
+    push rax
+    push rcx
+    push r11
+    call kh_sm89
+    pop r11
+    pop rcx
+    cmp eax,1
+    pop rax
+    jne .no
+    stc
+    ret
+.no:
+    clc
+    ret
+
+; s_atk: r11 = k_atk_q8 / k_atk_f16p, a CTA for two heads of a K/V head by 16
+; tokens: grid (n_kv ceil(g / 2), ceil(B / 16))
+s_atk:
+    push rbx
+    mov ebx,[rcx+OC_GQA_GROUP]
+    inc ebx
+    shr ebx,1
+    imul ebx,[rsi+ATA_NKV]
+    lea ecx,[rdx+15]
+    shr ecx,4
+    mov edx,ebx
+    mov rsi,r11
+    mov r8d,0x34444000
+    mov r9d,0x00400030
+    mov r10d,0x0022A801                 ; 168 registers
+    call patch_kernel
+    pop rbx
+    ret
+%endif
 
 ; ---------------------------------------------------------------------------
 ; Layout converters: (rdi = device row, rsi = GGUF row, rdx = columns)
@@ -1470,9 +1549,11 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "dense_args.inc"
+%include "q5_conv.inc"
 %ifndef SASS_SM120
 %include "heads_args.inc"
 %include "gemma_args.inc"
+%include "moe_lists_args.inc"
 %include "gptoss_args.inc"
 %include "muse_args.inc"
 %endif

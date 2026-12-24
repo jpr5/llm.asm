@@ -113,7 +113,7 @@
 
 extern engine_load, engine_init, engine_info, engine_step, engine_cancel
 extern engine_frame, engine_front      ; a frame's request; the front end's table
-extern g_exact_ask                     ; 1: exact mode, 2: fast (gpu/bm/engine.asm)
+extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
 extern g_ctx                           ; the context the engine checks a prompt against
 extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
 extern g_ple                           ; Qwen4's second file: address, bytes
@@ -293,6 +293,18 @@ lv_main:
     mov edi,EXIT_REFUSED                ; another start would be the same
     call plat_exit
 .mode_ok:
+    ; TIE_FAST=t, for a test on a card: fast mode takes rows that no card has run
+    ; (kernels/sm86/tie_rows.inc, TROW)
+    cmp dword [rel g_exact_ask],1
+    je .fast_ok
+    lea rdi,[rel s_env_fast]
+    call lv_env_get
+    test rax,rax
+    jz .fast_ok
+    cmp word [rax],'t'
+    jne .fast_ok
+    mov dword [rel g_exact_ask],3
+.fast_ok:
     cmp byte [rel g_worker],0
     jne .have_worker
     lea rdi,[rel s_usage]
@@ -1275,6 +1287,7 @@ s_e_unknown:    db "unknown option", 0
 s_e_noval:      db "this option needs a value", 0
 s_e_num:        db "not a number in range", 0
 s_env_exact:    db "TIE_EXACT=", 0
+s_env_fast:     db "TIE_FAST=", 0
 s_e_exact:      db "tie-gpu: not starting: TIE_EXACT=1 asks for exact mode and ENGINE_ARGS names a fast one: leave one of them out", 10, 0
 s_e_memshare:   db "one worker drives one GPU: more than one worker (WORKERS above 1) is not supported", 0
 s_e_nomodel:    db "no model: -m FILE.gguf", 0

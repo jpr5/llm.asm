@@ -23,7 +23,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
-                          '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n')
+                          '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "exact_moe.inc"\n%include "gemma_moe.inc"\n')
     return K
 
 
@@ -95,6 +95,51 @@ def t_norm(rng):
             want = np.array([(x[b] + rms(y[b], w, eps)) * (s if scaled else F(1)) for b in range(B)], F)
             tag = "%s K=%d B=%d scale=%d" % (name[2:], Kd, B, scaled)
             ok &= xtest.report(tag, mem.get(X, F, B * Kd), want.ravel()) and untouched(tag, mem.get(X + B * Kd * 4, np.uint8, 256))
+    return ok
+
+
+def t_rnorm(rng):
+    """the router's input: rmsnorm with weights 1, times c, times a row"""
+    k, ok = kern(), True
+    for Kd, B, c, weighted in [(256, 3, 1 / 16, 1), (2816, 2, 1 / np.sqrt(F(2816)), 1), (1152, 1, 1.0, 0), (32, 2, 0.3, 1)]:
+        x = (rng.standard_normal((B, Kd)) * np.exp2(rng.integers(-6, 6, (B, 1)))).astype(F)
+        w, c, eps = rng.uniform(0.1, 3, Kd).astype(F), F(c), F(1e-6)
+        mem = xemu.Memory()
+        Y = mem.zeros((B * Kd + 64) * 4, 0xA5)
+        p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(x)).q(0x170, mem.put(w) if weighted else 0).d(0x178, Kd).f(0x17c, float(eps))
+             .d(0x180, Kd).d(0x184, Kd).d(0x188, 0).f(0x190, float(c)))
+        k.launch("k_x_norm_mul", (B, 1, 1), 128, p.bytes(), mem)
+        want = np.array([rms(x[b], np.ones(Kd, F), eps) * c * (w if weighted else F(1)) for b in range(B)], F)
+        tag = "norm_mul K=%d B=%d weights=%d" % (Kd, B, weighted)
+        ok &= xtest.report(tag, mem.get(Y, F, B * Kd), want.ravel()) and untouched(tag, mem.get(Y + B * Kd * 4, np.uint8, 256))
+    return ok
+
+
+def t_moesum(rng):
+    """the chosen experts' rows in rank order: ((y ds) w), the first as it is"""
+    k, ok = kern(), True
+    for M, B, used, scaled, add in [(2816, 2, 8, 1, 0), (300, 3, 8, 1, 1), (256, 2, 4, 0, 0), (40, 1, 1, 1, 0), (64, 2, 6, 1, 0)]:
+        ids = np.stack([rng.permutation(128)[:used] for _ in range(B)]).astype(np.uint32)
+        w, ds = np.sort(rng.random((B, used)).astype(F))[:, ::-1], rng.uniform(0.5, 1.5, 128).astype(F)
+        D, o0 = rng.standard_normal((B * used, M)).astype(F), rng.standard_normal((B, M)).astype(F)
+        D[::used, ::7] = -0.0                   # (a first term of -0 stays -0 beside others of -0)
+        if used == 1:
+            D[:, ::3] = -0.0
+        mem = xemu.Memory()
+        O = mem.zeros((B * M + 64) * 4, 0xA5)
+        mem.write(O, o0.tobytes())
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(D)).q(0x170, mem.put(np.concatenate([ids, np.ascontiguousarray(w).view(np.uint32)], 1)))
+             .d(0x178, M).d(0x17c, used).d(0x180, add).d(0x184, M).d(0x188, M).q(0x198, mem.put(ds) if scaled else 0))
+        k.launch("k_x_moe_sum_r", ((M + 255) // 256, B, 1), 256, p.bytes(), mem)
+        want = np.zeros((B, M), F)
+        for b in range(B):
+            y = None
+            for j in range(used):
+                t = D[b * used + j] * (ds[ids[b, j]] if scaled else F(1)) * w[b, j]
+                y = t if y is None else y + t
+            want[b] = o0[b] + y if add else y
+        tag = "moe_sum_r M=%d B=%d used=%d scales=%d add=%d" % (M, B, used, scaled, add)
+        ok &= xtest.report(tag, mem.get(O, F, B * M), want.ravel()) and untouched(tag, mem.get(O + B * M * 4, np.uint8, 256))
     return ok
 
 
@@ -269,7 +314,7 @@ def t_attn1(rng):
     return ok
 
 
-GROUPS = {"embed": t_embed, "norm": t_norm, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attn1": t_attn1}
+GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attn1": t_attn1}
 
 
 def main():

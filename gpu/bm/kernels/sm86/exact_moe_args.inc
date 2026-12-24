@@ -19,14 +19,72 @@
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
+; x_experts() -> rax: the tensor record of the file's first layer with experts
+; (its down matrices), 0: none
+x_experts:
+    push rbx
+    push r12
+    sub rsp,40
+    xor ebx,ebx
+.l: mov dword [rsp],'blk.'
+    lea rdi,[rsp+4]
+    mov eax,ebx
+    xor edx,edx
+    mov ecx,10
+    div ecx
+    test eax,eax
+    jz .u
+    add al,'0'
+    stosb
+.u: lea eax,[rdx+'0']
+    stosb
+    lea rsi,[rel x_exps]
+    mov ecx,x_exps_n
+    rep movsb
+    mov rsi,rdi
+    mov rdi,rsp
+    sub rsi,rdi
+    call t_find
+    test rax,rax
+    jnz .r
+    inc ebx
+    cmp ebx,99
+    jbe .l
+    xor eax,eax
+.r: add rsp,40
+    pop r12
+    pop rbx
+    ret
+x_exps:     db ".ffn_down_exps.weight"
+x_exps_n    equ $ - x_exps
+
+; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
+; too, for which the exact rows' form and scratch are made: MXFP4, Q8_0, Q5_0 or Q5_1
+; ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
+; their own)
+x_lists:
+    call x_experts
+    test rax,rax
+    jz .r
+    mov ecx,[rax+TR_TYPE]
+    xor eax,eax
+    cmp ecx,WT_MXFP4
+    je .y
+    cmp ecx,WT_Q5_0
+    je .y
+    cmp ecx,WT_Q5_1
+    je .y
+    cmp ecx,WT_Q8_0
+    jne .r
+.y: inc eax
+.r: ret
+
 ; x_moe_alloc() -> rax 0 | -1: the scratch, for a file with experts
 x_moe_alloc:
     sub rsp,8
     mov qword [rel xm_q8],0
     mov qword [rel xm_cv],0
-    lea rdi,[rel moe_name]
-    mov esi,moe_name_n
-    call t_find
+    call x_experts
     test rax,rax
     jz .ok
     mov edi,XM_CODES + 2 * XM_SCALES + XM_LISTS + XM_LOGITS + XM_CV
@@ -548,10 +606,18 @@ x_mg:
 
 ; x_mg_glu(rbx = OPA, eax = h's ldb) -> rax the launch or 0 (clobbers r15, rbp):
 ; h = silu(gate) up, quantized (k_x_swiglu on the B used rows of A4)
+%ifndef SASS_SM120
+x_mg_gelu:                              ; the same with gelu(gate)
+    mov ebp,eax
+    sub rsp,8
+    QNEW k_x_geglu, 64, 0x400, 256, 0, 0
+    jmp x_mg_glu.bank
+%endif
 x_mg_glu:
     mov ebp,eax
     sub rsp,8
     QNEW k_x_swiglu, 64, 0x400, 256, 0, 0
+.bank:
     test rax,rax
     jz .r
     mov r15,rax

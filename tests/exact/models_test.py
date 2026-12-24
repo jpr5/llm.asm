@@ -56,7 +56,7 @@ import steps_test as S  # noqa: E402
 import worker_test  # noqa: E402
 from gen_steps import steps  # noqa: E402
 
-Q2K, Q3K, Q4K, Q5K, Q6K, F32T, F16T, BF16T = G.T_Q2_K, G.T_Q3_K, G.T_Q4_K, G.T_Q5_K, G.T_Q6_K, G.T_F32, G.T_F16, G.T_BF16
+Q40, Q2K, Q3K, Q4K, Q5K, Q6K, F32T, F16T, BF16T = G.T_Q4_0, G.T_Q2_K, G.T_Q3_K, G.T_Q4_K, G.T_Q5_K, G.T_Q6_K, G.T_F32, G.T_F16, G.T_BF16
 rng, template = S.rng, S.template
 PROJ = ["%s.weight" % x for x in ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down")]
 EMB = "token_embd.weight"
@@ -267,6 +267,12 @@ CASES.update({
     "ask-granite4h-q6": case(lambda: S.granite(types=dict(q=Q4K, k=Q4K, v=Q6K, o=Q6K, gate=Q6K, up=Q6K, down=Q6K, emb=Q6K, out_proj=Q6K, **{"in": Q4K})), ask=True),
     "ask-nemotron-q6": case(lambda: S.nemotron(types=dict(q=Q6K, k=Q6K, v=Q6K, o=Q6K, out_proj=Q4K, up=Q6K, down=Q6K, out=Q6K, **{"in": Q6K})), ask=True),
     "ask-gemma4-q6": case(lambda: gemma(dim=256, hidden=512, heads=8, softcap=30.0, types=dict(G4, v=Q6K, o=Q6K, gate=Q6K, up=Q6K, down=Q6K, emb=Q6K)), ask=True),
+    # Q4_0 matrices; Nemotron 3.5 Lightning's Q4_0 file in small (Q4_0 experts, 16 heads on a KV head)
+    "load-q40": case(lambda: qwen3(mtypes=of(Q40, emb=Q40))),
+    "nemotron-35": case(lambda: nemotron(moe=True, heads=16, kvh=1, F=160, types=dict({k: Q8 for k in (
+        "emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh")}, up_exps=Q40, down_exps=Q40)), n=20),
+    "ask-nemotron-35": case(lambda: nemotron(moe=True, heads=16, kvh=1, F=160, types=dict({k: Q8 for k in (
+        "emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh")}, up_exps=Q40, down_exps=Q40)), ask=True),
 })
 
 

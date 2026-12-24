@@ -30,14 +30,16 @@
 # shared expert, Q5_K and Q6_K down rows), the same prompts.
 # gemma: Gemma 4's layers (heads of 256 with a sliding window, of 512 without),
 # synth-gm-g16.gguf (the 12B's grouping of heads) and synth-gm-g8.gguf (the
-# 31B's): one token, generated tokens, a tail, and nine tokens, past the window.
+# 31B's): one token, generated tokens, a tail, nine tokens, past the window,
+# and 18 in chunks of 8, where the sliding layers' caches (16 rows then) wrap.
 # A generated token reads Q6_K rows there: the contract's own model gives its
-# logits (tests/exact/gpu/ref_steps.py). GEMMA: one of the two files alone.
+# logits (tests/exact/gpu/ref_steps.py). And synth-gm-a4b.gguf (26B-A4B's experts).
+# All of these rows are under test until a card has run them (TIE_EXACT=t). GEMMA: g16, g8 or a4b alone.
 # gptoss: synth-gptoss.gguf (gpt-oss's shapes: MXFP4 experts, rows of 320 and
 # 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
 # prompts and a chunk past the window with two generated tokens; and
 # synth-gptoss-e.gguf (32 experts, subnormal scales, blocks of zeros, a window
-# of 3, groups of 4 query heads).
+# of 3, groups of 4 query heads); and synth-gptoss-q8.gguf (Q8_0 experts).
 # muse: Muse Glimmer's layers (heads of 128, a window of 6 with RoPE, or neither),
 # synth-mu-g16.gguf (the 30B's 16 query heads to a KV head, every matrix Q4_K) and
 # synth-mu-mix.gguf (2, Q6_K among the types), as gemma's. MUSE: g16 or mix alone.
@@ -65,7 +67,7 @@ q35moe)
 	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
 gptoss)
 	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
-	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
+	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf $out/synth-gptoss-q8.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;
@@ -74,7 +76,7 @@ h64)
 	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
 gemma)
 	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
-	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf"
+	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf"
 	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
 muse)
 	out=$out-muse; cpu=${CPU_ENGINE:-$top/build/asm-llm}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256
@@ -97,6 +99,7 @@ elif [ ! -f "$model" ]; then
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
 fi
 # (the phi3 file's 1,024 tokens, the granite one's 4,099: ids of their own)
+case ${1:-} in gemma | muse) seq -s , 300 29 793 > "$out/ids18" ;; esac
 [ -z "${1:-}" ] || for n in 1 3 5 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
@@ -110,19 +113,20 @@ if [ "${1:-}" = h64 ]; then
 	[ $rc = 0 ]
 elif [ "${1:-}" = gemma ]; then
 	rc=0
-	export STEPS_REF=1
-	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done
+	export STEPS_REF=1 TIE_EXACT=${TIE_EXACT:-t}    # (rows under test)
+	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" "$out/ids18:8+1" || rc=1; done
 	[ $rc = 0 ]
 elif [ "${1:-}" = muse ]; then
 	rc=0
 	export STEPS_REF=1
-	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done
+	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" "$out/ids18:8+1" || rc=1; done
 	[ $rc = 0 ]
 elif [ "${1:-}" = gptoss ]; then
 	rc=0                                # (1,100 tokens)
 	for n in 1 3 5 9 20; do seq -s , 30 37 $((30 + 37 * (n - 1))) > "$out/ids$n"; done
 	prompts "$out/synth-gptoss.gguf" "$out/ids1" "$out/ids5:4" "$out/ids9+2" "$out/ids20" || rc=1
 	prompts "$out/synth-gptoss-e.gguf" "$out/ids3+1" "$out/ids20" || rc=1
+	prompts "$out/synth-gptoss-q8.gguf" "$out/ids3+1" || rc=1
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

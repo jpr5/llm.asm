@@ -90,6 +90,7 @@ func TestSimGoogle(t *testing.T) {
 			}
 			// a receipt, against the evidence of its start
 			const request = `{"messages":[]}`
+			exp.Nonce = nil
 			wantNone(t, VerifyReceipt(d.SignReceipt([]byte(unsigned("weights", request))), []byte(request), ev, exp))
 			d.Close()
 		}

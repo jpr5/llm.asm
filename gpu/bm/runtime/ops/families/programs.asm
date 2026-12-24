@@ -60,7 +60,6 @@ prog_qwen4:
 align 8
 prog_gemma4:
 %include "gemma4.asm"
-align 8
 prog_gptoss:
 %include "gptoss.asm"
 align 8

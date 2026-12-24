@@ -308,6 +308,11 @@ engine_init:
     cmp     eax, 2
     mov     edx, CRF_NOBLOCK
     cmove   ecx, edx
+    cmp     eax, 3                      ; 3 and 4: the programs 19 and 20 (chat_rules.inc)
+    jb      .crf
+    add     eax, 16
+    mov     [rel g_kind], rax
+.crf:
     mov     [rel g_crf], rcx
 .ok:
     xor     eax, eax
@@ -363,6 +368,18 @@ engine_info:
 .named:
     mov     [rbx + EI_NAME], rax
     mov     [rbx + EI_TMPL], rdi
+    mov     rdi, [rel g_kind]
+    mov     esi, [rel g_crf]
+    call    chat_thinks
+    cmp     dword [rel g_kind], 13      ; gpt-oss: levels of effort, and it always reasons
+    jne     .levels
+    or      eax, 24
+.levels:
+    cmp     dword [rel g_kind], 20      ; Qwen3.8: levels of effort
+    jne     .thinks
+    or      eax, 8
+.thinks:
+    mov     [rbx + EI_THINK], rax
     mov     rdi, rbx
     pop     rbx
     mov     eax, [rel g_ready + 8]      ; READY payload: max_seq, max_gen, pool threads
@@ -469,7 +486,7 @@ build_generate:
     xor     edx, edx
     cmp     eax, 13                     ; (gpt-oss, Muse Glimmer: their prompt has the date)
     cmove   edx, [rel g_day]
-    cmp     eax, 19
+    cmp     eax, 21
     cmove   edx, [rel g_day]
     mov     [rbx + GR_DAY], edx
     mov     rax, [rbx + GR_FLAGS]

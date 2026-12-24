@@ -7,7 +7,7 @@
 #   4-console.sh      5-http-test.sh  6-cleanup.sh
 # Stop and restart requests: 7-stop-test.sh (stoptest.py)
 # CVM=1: the confidential VM image (make baremetal-image-x86-cvm: x64, an
-# AMD SEV-SNP size, booted through a Compute Gallery image definition of
+# AMD SEV-SNP size, or VM_SIZE=Standard_DC2es_v6 for Intel TDX, booted through a Compute Gallery image definition of
 # security type ConfidentialVMSupported, the token in the user data).
 #
 # Everything the scripts create lives in one resource group ($RG), which

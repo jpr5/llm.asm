@@ -1,8 +1,9 @@
 name: Worker
 
 # The worker protocol suites (aarch64/tests/worker_test.py, every group) on
-# both engines, and the exporter test, on every push to any branch and on
-# pull requests. Synthetic models only: nothing is downloaded.
+# both engines, the exporter test, and receipts end to end (make test-receipt-*), on
+# every push to any branch and on pull requests. Synthetic models only: no model is
+# downloaded.
 on:
   push:
   pull_request:
@@ -22,6 +23,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7   # shallow: test-export fetches the history it needs
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
@@ -35,6 +40,8 @@ jobs:
         run: make test-qwen4-ready-x86
       - name: make test-export
         run: make test-export
+      - name: make test-receipt-x86
+        run: make test-receipt-x86
 
   arm64:
     name: worker suites (arm64)
@@ -42,6 +49,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
@@ -50,6 +61,8 @@ jobs:
         run: make test-worker-a64
       - name: make test-qwen4-ready-a64
         run: make test-qwen4-ready-a64
+      - name: make test-receipt-a64
+        run: make test-receipt-a64
       # The Qwen3.5 fixtures without the x86 recordings: the worker test reads
       # only the models.
       - name: make test-q35-worker-a64

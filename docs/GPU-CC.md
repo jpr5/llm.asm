@@ -261,7 +261,7 @@ cross as one batch of up to 2 MiB.
 - The driver makes the channel keys in a session (SPDM) with the GPU. The GPU signs
   the session's key exchange; the driver checks that signature with the certificate
   chain the GPU gave, but leaves the chain itself unchecked, to the verifier.
-- The report `tie-attest gpu` checks is asked for inside that session, and the chain
+- The report `tie gpu` checks is asked for inside that session, and the chain
   that comes with it is the session's. So a chain up to NVIDIA's root and a
   good report say that the keys are shared with that GPU, not with a machine in
   between. This is read from the source, not tried with a false GPU. It holds only if
@@ -273,7 +273,7 @@ cross as one batch of up to 2 MiB.
   NVIDIA's in confidential mode.
 - The server must refuse to load a model until the GPU's own report has passed, with
   confidential mode on, developer mode off and NVIDIA's reference values met. The
-  last is not in `tie-attest` yet.
+  last is not in `tie` yet.
 - Not covered: the host can always stop the machine, and sees sizes and times.
 
 ## What the VM's evidence must add
@@ -527,7 +527,7 @@ with a signed receipt. The keys that signed the image were made for tests, and n
 
 None of it may come from the server that you check:
 
-- **`tie-attest`**, built from source that you have read (`make tie-attest`).
+- **`tie`**, built from source that you have read (`make tie`).
 - **PCR 4 and 7** of the image, from the file beside it (`tie-g4.img.json`). You can build the image yourself instead. PCR 4 is the
   boot file's hash without its signature, so you need no key of ours; PCR 7 comes from our three certificates. Two builds of ours gave the
   same PCR 4. Nobody else has built it yet.
@@ -538,9 +538,9 @@ None of it may come from the server that you check:
 ### The check
 
 ```bash
-tie-attest verify --url https://HOST:8443 --insecure-tls --attest-platform google-vtpm \
+tie verify --attest https://HOST:8443 --insecure-tls --attest-platform google-vtpm \
   --pcr 4=HEX --pcr 7=HEX --pcr 12=$(printf '0%.0s' $(seq 64)) --pcr 13=$(printf '0%.0s' $(seq 64)) \
-  --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --save DIR
+  --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --fetch-certs --save DIR
 ```
 
 The token comes from `TIE_TOKEN`. **It is sent before the TLS key is checked**, so use one made for the check, or change it when the
@@ -560,32 +560,31 @@ check fails. The command ends with 0 only if no line says `FAIL`. Read the `warn
 **For one answer**, ask for a receipt (`"receipt": true`; the server has to run in exact mode) and check it against the saved evidence:
 
 ```bash
-tie-attest receipt --receipt ANSWER.json --evidence DIR --request REQUEST.json   # and the platform and pins as above
+tie verify --receipt ANSWER.json --evidence DIR --request REQUEST.json   # and the platform and pins as above
 ```
 
 It proves that this server signed this output for this request with this model. The GPU has no part in that signature. Two things to know:
 
 - `REQUEST.json` has to be the bytes that were sent. `curl -d @FILE` leaves out the line end; `--data-binary @FILE` does not.
 - **The receipt covers the answer's tokens, not its text.** Change a word in the saved answer and this check still passes.
-  `tie replay` finds that: it computes the answer again, on any machine with the model, a CPU too, and compares the text.
+  `scripts/tie replay` finds that: it computes the answer again, on any machine with the model, a CPU too, and compares the text.
 
 On our G4 the receipt named the same output, by its SHA-256, as the CPU engine's 80 tokens for that prompt on another machine.
 That is the strongest check here, as it needs nobody's word. It shows that the answer is right, not where it was computed.
 
 ### What the GPU's report leaves out
 
-`tie-attest` prints these as warnings each time:
-
-- **The firmware's values are not compared** with those that NVIDIA publishes. Old or changed GPU firmware would pass. Google's
-  [go-nvattest-tools](https://github.com/google/go-nvattest-tools) does compare them, and passed our card.
-- **Revocation is not asked about.** The same tool does, and passed our card.
+- **Whether its firmware is NVIDIA's, and whether a certificate was revoked.** Add `--fetch-certs`: `tie` then gets NVIDIA's
+  signed reference values and its answers on revocation and holds the report against them
+  ([how](ATTESTATION.md#nvidia-gpu-reports)). Without it two warnings say that old or changed firmware would pass. The evidence
+  of our G4 passed with it.
 - **Confidential mode is not in the report**, as far as we know. NVIDIA's driver says that it is on, for production, with developer
   mode off, and the server does not start otherwise. With step 4 that driver is the one in the image.
 
 ### The relay gap
 
 **The GPU's report does not say which machine the GPU is in.** A VM without one could send the number to be signed to somebody who has a
-genuine GPU, and put the signed report into its own evidence. `tie-attest` cannot tell the difference: such a report passes step 7.
+genuine GPU, and put the signed report into its own evidence. `tie` cannot tell the difference: such a report passes step 7.
 
 What closes the gap is step 4, not the GPU:
 
@@ -709,7 +708,6 @@ hang left to explain.
 
 1. What the image needs before it is published ([above](#the-image-for-it)): licences, a place for the signing key, new kernels.
 2. Runs of hours, and key changes that come by themselves.
-3. NVIDIA's reference values and revocation in `tie-attest`.
-4. Sampling: with a temperature the scores of every token, 0.6 MB, cross encrypted, about 2.5 ms a token.
-5. One driver (595) and one card were tried. The channel structure is different from
+3. Sampling: with a temperature the scores of every token, 0.6 MB, cross encrypted, about 2.5 ms a token.
+4. One driver (595) and one card were tried. The channel structure is different from
    driver 610 on; the probe has only the older one. Hopper needs its own key rotation.

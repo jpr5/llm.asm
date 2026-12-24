@@ -52,6 +52,10 @@ func cmdGPU(args []string) (bool, error) {
 	file := oneOf(fs, "report", "the GPU's report and certificates (JSON), as TIE or NVIDIA's tools save them")
 	nonceHex := oneOf(fs, "nonce", "the nonce you had the GPU asked with, hex; default the file's own, which doesn't show that the report is fresh")
 	at := oneOf(fs, "at", atHelp)
+	fetch := fs.Bool("fetch-certs", false, "get NVIDIA's reference values and revocation answers from NVIDIA, which then sees the driver, the VBIOS and the certificates' serial numbers")
+	save := oneOf(fs, "save", "with --fetch-certs: the file to keep them in, for --nvidia-collateral")
+	var collateral string
+	nvidiaFlag(fs, &collateral)
 	fs.BoolVar(&jsonOut, "json", false, "print the checks as JSON")
 	if err := parse(fs, args); err != nil {
 		return false, err
@@ -74,6 +78,9 @@ func cmdGPU(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if *save != "" && (!*fetch || len(reports) > 1) {
+		return false, fmt.Errorf("--save goes with --fetch-certs and one report")
+	}
 	all := true
 	for i, f := range reports {
 		n := *nonceHex
@@ -84,16 +91,33 @@ func cmdGPU(args []string) (bool, error) {
 		if err != nil || len(nonce) != 32 {
 			return false, fmt.Errorf("the nonce must be 32 bytes of hex (--nonce)")
 		}
-		res, ms := verify.VerifyGPU(&f.GPUReport, verify.Expect{Nonce: nonce, Now: now})
+		exp := verify.Expect{Nonce: nonce, Now: now}
+		nv, err := nvidia(&f.GPUReport, collateral, "", *fetch, now)
+		if err != nil {
+			return false, err
+		}
+		if nv != nil {
+			exp.GPUReference = nv
+			if *save != "" {
+				if err := writeNVIDIA(*save, nv); err != nil {
+					return false, err
+				}
+			}
+		}
+		title := "GPU measurements, not compared with NVIDIA's published values"
+		if nv != nil {
+			title = "GPU measurements"
+		}
+		res, ms := verify.VerifyGPU(&f.GPUReport, exp)
 		if *nonceHex == "" {
 			res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "the nonce is the file's own: nothing shows when this report was made"})
 		}
 		show(fmt.Sprintf("GPU report %d of %d in %s", i+1, len(reports), *file), res)
 		if jsonOut {
-			b, _ := json.Marshal(map[string]any{"section": "GPU measurements, not compared with NVIDIA's published values", "measurements": ms})
+			b, _ := json.Marshal(map[string]any{"section": title, "measurements": ms})
 			fmt.Println(string(b))
 		} else {
-			fmt.Println("  GPU measurements, not compared with NVIDIA's published values:")
+			fmt.Printf("  %s:\n", title)
 			for _, m := range ms {
 				fmt.Printf("    %2d %s\n", m.Index, m.Value)
 			}

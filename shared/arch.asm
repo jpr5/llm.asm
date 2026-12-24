@@ -537,7 +537,10 @@ arch_tpls:
     dq      tn_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
     ; 18 Qwen4 (the Qwen3.5 build and ARM64: no rule of this build gives it)
     dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
-    ; 19 Muse Glimmer: the system message as the file's template writes it with no
+    ; 19, 20: chat_rules.inc's programs for Ornith 1.5 and Qwen3.8, no file's kind
+    dq      0, 0, 0, 0, 0, 0, 0
+    dq      0, 0, 0, 0, 0, 0, 0
+    ; 21 Muse Glimmer: the system message as the file's template writes it with no
     ; tools and no system message of the caller's, today's date ('D'), the
     ; default reasoning strength; the reply is messages to "self", "commentary"
     ; and "user" and ends at <|eot|> (<|eom|> ends a message, not the turn)

@@ -93,20 +93,11 @@ var ErrUnsigned = errors.New("the receipt is not signed: the server that made it
 // differs from what the server wrote (the order of the keys, too) is a
 // change, and Verify says so.
 func SplitReceipt(raw []byte) ([]byte, *ReceiptSignature, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return nil, nil, fmt.Errorf("receipt: %v", err)
+	c, err := ReceiptBytes(raw)
+	if err != nil {
+		return nil, nil, err
 	}
-	if _, ok := top["spec"]; !ok {
-		if raw, ok = top["receipt"]; !ok {
-			return nil, nil, errors.New("no receipt in it")
-		}
-	}
-	var c bytes.Buffer
-	if err := json.Compact(&c, raw); err != nil {
-		return nil, nil, fmt.Errorf("receipt: %v", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(c.Bytes()))
+	dec := json.NewDecoder(bytes.NewReader(c))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return nil, nil, errors.New("the receipt is not a JSON object")
 	}
@@ -130,7 +121,26 @@ func SplitReceipt(raw []byte) ([]byte, *ReceiptSignature, error) {
 		if err := json.Unmarshal(v, sig); err != nil {
 			return nil, nil, fmt.Errorf("the receipt's signature: %v", err)
 		}
-		return append(append([]byte(nil), c.Bytes()[:end]...), '}'), sig, nil
+		return append(append([]byte(nil), c[:end]...), '}'), sig, nil
 	}
 	return nil, nil, ErrUnsigned
+}
+
+// ReceiptBytes is the receipt as the server wrote it, without blanks. raw is
+// the receipt or the whole answer that carried it.
+func ReceiptBytes(raw []byte) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, fmt.Errorf("receipt: %v", err)
+	}
+	if _, ok := top["spec"]; !ok {
+		if raw, ok = top["receipt"]; !ok {
+			return nil, errors.New("no receipt in it")
+		}
+	}
+	var c bytes.Buffer
+	if err := json.Compact(&c, raw); err != nil {
+		return nil, fmt.Errorf("receipt: %v", err)
+	}
+	return c.Bytes(), nil
 }

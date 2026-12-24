@@ -19,9 +19,10 @@
 ;   family NAME ID          arch NAME|"NAME"...     tokenizer dense|qwen35
 ;   weights pack|gguf       flags N (llm_info)      shortname "Name"
 ;   scratch E               (the largest K of a matmul input)
-;   context cap=E per_pos=E reserve=E [per_layer=E]
-;                           (a position's bytes: per_pos, and per_layer, which may
-;                           use L and per-layer tensors, summed over the layers)
+;   context cap=E per_pos=E reserve=E [cache=E]
+;                           (a context of MAXSEQ positions takes per_pos bytes for
+;                           each, and cache, which may use L, per-layer tensors
+;                           and MAXSEQ, in each layer)
 ;   requires E              (the program serves a file of its arch only when
 ;                           E, over the file's metadata, is not 0: picked
 ;                           before a program of the same arch listed after it)
@@ -43,12 +44,9 @@
 ;                               argmax last_row conv_l2 delta gated_norm
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
-;                               qsa_index norm_add softcap geglu
+;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate;
 ;                               the keys below)
-;
-;   norm's ones=R in place of weight=T: weights 1, a row of the table of a
-;   rope R with rot=0 (every cos 1 and sin 0: a layer without RoPE takes it)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
 ;   own among them (0: all). An expression, so any layers may have one:
@@ -61,7 +59,9 @@
 ; array of at most 64 entries is its bits, entry i as bit i),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
-; rounded once), + - * / % << >> == != < <= > >= && || ! and
+; rounded once), ring(W) (the rows a cache needs that is read through a sliding
+; window of W positions: W - 1 and a prompt chunk's, up to a power of two;
+; MAXSEQ where that is less, or W is 0), + - * / % << >> == != < <= > >= && || ! and
 ; c ? a : b. Float arithmetic is used when either side is f32. A weight is
 ; NAME, NAME[L] (a per-layer tensor) and NAME|OTHER (OTHER when NAME is
 ; absent). An op's value runs to the next key=. Write % with a space after
@@ -187,8 +187,6 @@ OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
 %define OPG_KO_norm_weight      48
 %define OPG_KK_norm_weight      6
-%define OPG_KO_norm_ones        48
-%define OPG_KK_norm_ones        9
 %define OPG_KO_norm_eps         56
 %define OPG_KK_norm_eps         2
 %define OPG_KO_norm_flags       60
@@ -219,6 +217,12 @@ OPG_DELTAKEYS delta
 %define OPG_KK_norm_add_eps     2
 %define OPG_KO_norm_add_scale   64
 %define OPG_KK_norm_add_scale   6
+%define OPG_KO_norm_mul_weight  48
+%define OPG_KK_norm_mul_weight  6
+%define OPG_KO_norm_mul_eps     56
+%define OPG_KK_norm_mul_eps     2
+%define OPG_KO_norm_mul_c       64
+%define OPG_KK_norm_mul_c       2
 %define OPG_KO_gated_norm_eps   56
 %define OPG_KK_gated_norm_eps   2
 %define OPG_KO_gated_norm_hdim  60
@@ -235,6 +239,16 @@ OPG_DELTAKEYS delta
 %define OPG_KK_moe_glu_bu       6
 %define OPG_KO_moe_glu_bd       80
 %define OPG_KK_moe_glu_bd       6
+%define OPG_KO_moe_glu_flags    52
+%define OPG_KK_moe_glu_flags    1
+%define OPG_KO_moe_glu_act      88
+%define OPG_KK_moe_glu_act      1
+%define OPG_KO_moe_glu_ds       96
+%define OPG_KK_moe_glu_ds       6
+%define OPG_KO_moe_glu_sum      104
+%define OPG_KK_moe_glu_sum      1
+%define OPG_KO_moe_route_scale  92
+%define OPG_KK_moe_route_scale  2
 %define OPG_KO_moe_glu_used     48
 %define OPG_KK_moe_glu_used     1
 %define OPG_KO_moe_glu_nexp     56
@@ -305,6 +319,8 @@ OPG_HCKEYS hc_add
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0
 %define OPG_GT_f16      1
+%define OPG_GT_q5_0     6
+%define OPG_GT_q5_1     7
 %define OPG_GT_q8_0     8
 %define OPG_GT_q4_k     12
 %define OPG_GT_q5_k     13
@@ -318,7 +334,7 @@ OPG_HCKEYS hc_add
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14; ADD 0x10 SUB
-; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22);
+; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
 ; (float)(a / (b c)) in binary64, rounded once)
 
@@ -861,6 +877,8 @@ OPG_HCKEYS hc_add
   OPG_XFUN 7
  %elifidn OPG_W, fdiv64
   OPG_XFUN 8
+ %elifidn OPG_W, ring
+  OPG_XFUN 9
  %elifdef OPG_N%[OPG_P]_sc_%[OPG_W]
   OPG_EB 5
   OPG_EI OPG_N%[OPG_P]_sc_%[OPG_W]
@@ -892,7 +910,7 @@ OPG_HCKEYS hc_add
  OPG_VPUSH 0
 %endmacro
 
-%macro OPG_XFUN 1                       ; a function's frame: 1 meta_or 2 metaf_or (aux: the key's token) 3 f32 4 u32 5 sqrt 6 min 7 max 8 fdiv64 (aux: arguments)
+%macro OPG_XFUN 1                       ; a function's frame: 1 meta_or 2 metaf_or (aux: the key's token) 3 f32 4 u32 5 sqrt 6 min 7 max 8 fdiv64 9 ring (aux: arguments)
  OPG_NEEDP OPG_X + 1, '(', 'expected ('
  %if %1 <= 2
   OPG_XKEY OPG_X + 2
@@ -950,6 +968,13 @@ OPG_HCKEYS hc_add
   %endif
   OPG_EB 0x39
   OPG_VPUSH 1
+ %elif OPG_FID_ == 9
+  OPG_VPOP
+  %if OPG_VT || OPG_FAX != 1
+   OPG_ERR 'ring takes one integer'
+  %endif
+  OPG_EB 0x23
+  OPG_VPUSH 0
  %else
   %if OPG_FAX != 2
    OPG_ERR 'min / max take two arguments'
@@ -1310,7 +1335,9 @@ OPG_HCKEYS hc_add
   %endrep
  %endif
  ; perm pairs hd=E | perm partial hd=E rot=E rows=E: the rows' order on the
- ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm)
+ ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm). perm experts
+ ; (3): a stack of experts, for which a pack may have layouts of its own
+ ; (WT_EXPERTS; prog.asm place)
  %assign OPG_TXK_%[OPG_TEC] 0
  %assign OPG_TXA_%[OPG_TEC] 0xffffffff
  %assign OPG_TXB_%[OPG_TEC] 0xffffffff
@@ -1325,12 +1352,19 @@ OPG_HCKEYS hc_add
    %if OPG_R
     %assign OPG_TXK_%[OPG_TEC] 2
    %else
-    OPG_ERR 'perm pairs|partial key=E...'
+    OPG_ISKW OPG_K + 1, experts
+    %if OPG_R
+     %assign OPG_TXK_%[OPG_TEC] 3
+    %else
+     OPG_ERR 'perm pairs|partial key=E...|experts'
+    %endif
    %endif
   %endif
-  OPG_KVP OPG_K + 2
-  OPG_KVEXPR hd, 0
-  %assign OPG_TXA_%[OPG_TEC] OPG_EID
+  %if OPG_TXK_%[OPG_TEC] != 3
+   OPG_KVP OPG_K + 2
+   OPG_KVEXPR hd, 0
+   %assign OPG_TXA_%[OPG_TEC] OPG_EID
+  %endif
   %if OPG_TXK_%[OPG_TEC] == 2
    OPG_KVEXPR rot, 0
    %assign OPG_TXB_%[OPG_TEC] OPG_EID
@@ -1338,7 +1372,11 @@ OPG_HCKEYS hc_add
    %assign OPG_TXC_%[OPG_TEC] OPG_EID
   %endif
   %assign OPG_TXN OPG_TXN + 1
-  %assign OPG_K OPG_TN + 1
+  %if OPG_TXK_%[OPG_TEC] == 3
+   %assign OPG_K OPG_K + 2
+  %else
+   %assign OPG_K OPG_TN + 1
+  %endif
  %endif
  OPG_LAST OPG_K
  %assign OPG_TEC OPG_TEC + 1
@@ -1459,7 +1497,7 @@ OPG_HCKEYS hc_add
  %assign OPG_ROT_%[OPG_ROC] OPG_EID
  OPG_KVEXPR dims, 0
  %assign OPG_ROD_%[OPG_ROC] OPG_EID
- ; optional: rot=E (rotary dims: cos 1, sin 0 past rot / 2), freqs=T (the
+ ; optional: rot=E (rotary dims: cos 1, sin 0 past rot / 2; 0: a layer without RoPE), freqs=T (the
  ; inverse frequencies divided by T's f32 values), factor=E (cos and sin
  ; times E): OPG_ROX / OPG_ROF / OPG_ROA, -1 when not given
  %assign OPG_ROX_%[OPG_ROC] 0xffffffff
@@ -1504,9 +1542,9 @@ OPG_HCKEYS hc_add
  %assign OPG_CTX1 OPG_EID
  OPG_KVEXPR reserve, 0
  %assign OPG_CTX2 OPG_EID
- OPG_KVHAS per_layer
+ OPG_KVHAS cache
  %if OPG_KVI
-  OPG_KVEXPR per_layer, 1
+  OPG_KVEXPR cache, 1
   %assign OPG_CTXL OPG_EID
  %endif
  %assign OPG_CTX 1
@@ -1778,7 +1816,7 @@ OPG_HCKEYS hc_add
  ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
  ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a count
  ; of 3: then the requirement's expression; of 4: that or -1, then the
- ; context's per-layer bytes
+ ; context's cache expression
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0
@@ -1960,6 +1998,7 @@ OPG_HCKEYS hc_add
  %unmacro scale 1+
  %unmacro qsa_index 1+
  %unmacro norm_add 1+
+ %unmacro norm_mul 1+
  %unmacro softcap 1+
  %unmacro geglu 1+
  %unmacro add_bias 1+
@@ -2174,6 +2213,10 @@ OPG_HCKEYS hc_add
  OPG_STMT %1
  OPG_OP norm_add, 18
 %endmacro
+%macro norm_mul 1+
+ OPG_STMT %1
+ OPG_OP norm_mul, 29
+%endmacro
 %macro softcap 1+
  OPG_STMT %1
  OPG_OP softcap, 19
@@ -2188,7 +2231,7 @@ OPG_HCKEYS hc_add
 %endmacro
 %macro sgate 1+
  OPG_STMT %1
- OPG_OP sgate, 29
+ OPG_OP sgate, 30
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

@@ -4,6 +4,7 @@
 ; GSP_BYTES and GSP_CRC32 (scripts/gpu/bm.sh), F_* and crc32 (upstream's
 ; crc32.inc), payloads, and the k_gsp_* strings
 ; ============================================================================
+extern g_fw, g_fw_len
 ; ---------------------------------------------------------------------------
 ; GF_PRELOAD: GSP.DAT from the boot volume, before ExitBootServices.
 ; -> rax = 0, or -1 (missing, unreadable, wrong length or CRC32: printed)
@@ -66,6 +67,8 @@ ga10x_preload:
     jne .bad
     mov [payloads+16],r13
     mov [payloads+24],r12
+    mov [g_fw],r13                      ; measured with the model (nitro.asm)
+    mov [g_fw_len],r12
     lea rdi,[k_gsp_ok]
     call efi_puts
     xor eax,eax

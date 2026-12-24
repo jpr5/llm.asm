@@ -45,6 +45,8 @@ version 3 layout of Qwen3.5 holds Q8_0 only; both engines run such a file
 from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
+import os
+import re
 import struct
 import sys
 
@@ -55,15 +57,15 @@ HT_BITS, FIB_MULT = 19, 0x9E3779B97F4A7C15
 HT_SIZE, HT_MASK = 1 << HT_BITS, (1 << HT_BITS) - 1
 MAX_SEQ_LEN = 4096                      # export_weights.py's default
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
-T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS = 6, 7, 20, 23
+T_Q4_0, T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS, T_IQ3_S = 2, 6, 7, 20, 23, 21
 # bytes of a block in the file and weights in it
 BLOCK = {T_F32: (4, 1), T_F16: (2, 1), T_BF16: (2, 1), T_Q8_0: (34, 32), T_Q2_K: (84, 256), T_Q3_K: (110, 256),
-         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q5_0: (22, 32),
-         T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256)}
+         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q4_0: (18, 32), T_Q5_0: (22, 32),
+         T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256), T_IQ3_S: (110, 256)}
 IQ4_VALUES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.float32)
 SRC_ROW = {t: (lambda K, b=b, n=n: K // n * b) for t, (b, n) in BLOCK.items()}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
-              20: "IQ4_NL", 23: "IQ4_XS", 30: "BF16"}
+              20: "IQ4_NL", 21: "IQ3_S", 23: "IQ4_XS", 30: "BF16"}
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
 # texts of the template tokens, in the order of the v3 header fields (the newline tokens in the BPE alphabet)
@@ -191,6 +193,14 @@ def q5_0_ints(blk):
     return (q.astype(np.int16) - 16).astype(np.int8), d
 
 
+def q4_0_rows(blk):
+    """[n, K/32, 18] GGUF Q4_0 blocks (fp16 d, 16 bytes of codes, low nibbles first; weight d * (c - 8)) ->
+    Q8_0 rows with no arithmetic: q8 = c - 8, the block's own scale."""
+    n, nb, _ = blk.shape
+    v = (np.concatenate([blk[:, :, 2:] & 15, blk[:, :, 2:] >> 4], axis=2).astype(np.int16) - 8).astype(np.int8)
+    return np.concatenate([v.reshape(n, nb * 32).view(np.uint8), blk[:, :, :2].reshape(n, nb * 2)], axis=1)
+
+
 def q5_0_rows(blk):
     """-> Q8_0 rows with no arithmetic: q8 = q - 16 (it fits), the block's own scale."""
     n, nb, _ = blk.shape
@@ -304,6 +314,15 @@ def float_rows(blk, t):
             s_ = np.arange(8)
             d = d * ((((lo >> (4 * s_)) & 15) | (((hi >> (2 * s_)) & 3) << 4)) - 32).astype(np.float32)
         return (d[..., None] * k).astype(np.float32).reshape(n, -1)
+    if t == T_IQ3_S:                    # (d * (2 sc + 1)) * +-(2 k + 1), k from the format's table of rows of four
+        rows = np.array([int(x, 16) for x in re.findall(r"0x([0-9a-f]{4})", open(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "shared", "iq3s_grid.inc")).read())], np.uint32)
+        i = b[:, :, 2:66].astype(np.uint32) | np.unpackbits(b[:, :, 66:74], axis=2, bitorder="little").astype(np.uint32) << 8
+        k = ((rows[i][..., None] >> (4 * np.arange(4, dtype=np.uint32))) & 15).reshape(n, nsb, 8, 32)
+        neg = np.unpackbits(b[:, :, 74:106], axis=2, bitorder="little").reshape(n, nsb, 8, 32)
+        sc = np.stack([b[:, :, 106:110] & 15, b[:, :, 106:110] >> 4], axis=3).reshape(n, nsb, 8)
+        d = half(b[:, :, 0:2]) * (2 * sc.astype(np.float32) + 1)
+        return (d[..., None] * np.where(neg, -1, 1) * (2 * k.astype(np.float32) + 1)).astype(np.float32).reshape(n, -1)
     if t in (T_Q4_K, T_Q5_K):
         d, dmin = half(b[:, :, 0:2]), half(b[:, :, 2:4])
         sc, mn = k4_scales(b[:, :, 4:16])
@@ -359,7 +378,7 @@ def ints_q8_rows(v, dbits):
     return np.concatenate([q8.reshape(n, K).view(np.uint8), sc.view(np.uint8).reshape(n, K // 16)], axis=1)
 
 
-ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q5_0: q5_0_rows}
+ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q4_0: q4_0_rows, T_Q5_0: q5_0_rows}
 
 
 def rows_for(g, name, M, K, r0=0, r1=None, q4k_to_q8=False):
@@ -387,6 +406,8 @@ def file_weights(g, name, M, K, r0=0, r1=None):
     blk = np.asarray(g.m[off:off + (r1 - r0) * rs]).reshape(r1 - r0, rs)
     if t == T_Q8_0:
         return dequant(q8_rows(blk.reshape(r1 - r0, -1, 34)), 0, K)
+    if t == T_Q4_0:
+        return dequant(q4_0_rows(blk.reshape(r1 - r0, -1, 18)), 0, K)
     if t == T_Q5_0:
         return dequant(q5_0_rows(blk.reshape(r1 - r0, -1, 22)), 0, K)
     if t in (T_Q6_K, T_Q3_K):
@@ -563,10 +584,24 @@ def f32_matrix(g, name, M, K):
     return file_weights(g, name, M, K).astype("<f4").tobytes()
 
 
+def template_flags(kv):
+    """HDR_FLAG2_KEEP_THINK (32) and HDR_FLAG2_EFFORT (64) of a file whose chat template writes them
+    (shared/model_rules.inc: the sets qwen35k and qwen35e)."""
+    h = 0xcbf29ce484222325
+    for c in kv["tokenizer.chat_template"]:
+        h = (h ^ c) * 0x100000001b3 & 0xffffffffffffffff
+    rules = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared", "model_rules.inc")).read()
+    for name, flags in (("qwen35k", 32), ("qwen35e", 32 | 64)):
+        if "MR_TPL %s, 0x%016x," % (name, h) in rules:
+            return flags
+    return 0
+
+
 def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every matrix is Q8_0 or refused)
     """Qwen3.5 (general.architecture qwen35) -> .asmbin v3 with a layer table (scripts/ASMBIN_V3.md)."""
     kv = g.kv
     dim, hidden, n_layers = kv["qwen35.embedding_length"], kv["qwen35.feed_forward_length"], kv["qwen35.block_count"]
+    n_layers -= kv.get("qwen35.nextn_predict_layers", 0)        # the MTP blocks: not run
     n_heads, n_kv = kv["qwen35.attention.head_count"], kv["qwen35.attention.head_count_kv"]
     head_dim = kv["qwen35.attention.key_length"]
     interval = kv["qwen35.full_attention_interval"]
@@ -576,8 +611,6 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
         raise SystemExit("unsupported Gated DeltaNet shape")
     conv = 2 * n_lk * lin_d + val
     vocab = len(kv["tokenizer.ggml.tokens"])
-    if "output.weight" in g.tensors:
-        raise SystemExit("untied lm_head")
     qd, kvd = n_heads * head_dim, n_kv * head_dim
     ids = specials(g)
 
@@ -653,6 +686,8 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
             pad64()
             descs.append(struct.pack("<II16Q", 1 if lin else 0, 0, *s))
         off_norm = vec("output_norm.weight", dim)
+        untied = "output.weight" in g.tensors
+        off_lm = q8([("output.weight", vocab, dim, None)]) if untied else 0
         size = pad64()
         f.seek(off_table)
         f.write(b"".join(descs))
@@ -660,10 +695,10 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
         hdr = struct.pack("<4sIIIIIIIIIffIIIIQQQQQQ16s", MAGIC, 3, dim, hidden, n_layers, n_heads, n_kv, head_dim,
                           vocab, min(MAX_SEQ_LEN, kv["qwen35.context_length"]),
                           kv["qwen35.attention.layer_norm_rms_epsilon"], kv["qwen35.rope.freq_base"],
-                          ids[2], ids[0], HT_MASK, 1 | 2 | 4, off_tok, off_embed, off_layers, 0, off_norm, size,
-                          b"\0" * 16)
+                          ids[2], ids[0], HT_MASK, (0 if untied else 1) | 2 | 4, off_tok, off_embed, off_layers, 0, off_norm, size,
+                          struct.pack("<QQ", off_lm, 0))
         hdr += struct.pack("<QQIIIIIIII", off_table, mask, n_lk, lin_h, lin_d, lin_d, conv_k,
-                           kv["qwen35.rope.dimension_count"], 1 | 2, 0)     # output gate, norms hold 1 + w
+                           kv["qwen35.rope.dimension_count"], 1 | 2 | template_flags(kv), 0)   # output gate, norms hold 1 + w
         hdr += struct.pack("<10I", *ids)
         f.write(hdr + b"\0" * (256 - len(hdr)))
     print("wrote %s (%d bytes)" % (out_path, size))

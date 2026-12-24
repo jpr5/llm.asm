@@ -44,7 +44,7 @@ scratch max(max(dim, qd), ff)
 ; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
 u32 kvb    = 2 + 2 * EXACT
 
-context cap=min(meta_or(@context_length,4096),32768) per_pos=nlayer*kvd*2*kvb+hd*16 reserve=WTS+(7*ff+3*dim+2*qd+qkvd)*2048+402653184
+context cap=min(meta_or(@context_length,4096),32768) per_pos=hd*8 cache=2*kvd*kvb*(((swa >> L) % 2) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+3*dim+2*qd+qkvd)*2048+402653184
 
 tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
@@ -76,22 +76,23 @@ act gu     2 * ff rows
 view up    = gu + ff
 act logits vocab
 
-state kc   nkv * MAXSEQ * hd * kvb
-state vc   nkv * MAXSEQ * hd * kvb
+; (a sliding layer's cache is a ring: opg.inc)
+state kc   kvd * kvb * (((swa >> L) % 2) ? ring(win) : MAXSEQ)
+state vc   kvd * kvb * (((swa >> L) % 2) ? ring(win) : MAXSEQ)
 rope  rs   static theta=theta dims=hd
 rope  r1   static theta=theta dims=hd rot=0
 
 graph forward
   embed w=emb out=y k=dim
-  norm in=y out=x ones=r1 eps=eps k=dim m=dim
+  norm_mul in=y out=x eps=eps c=1.0 k=dim m=dim
   for L in nlayer
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
     matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
     matmul w=wg[L] in=xn out=g m=qd k=dim
     ; flags: q and k normed (1), adjacent pairs (32), FP16 KV (2, fast)
     if (swa >> L) % 2
-      rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rs sin=rs nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=35 window=win
-      attention in=qkv out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd window=win
+      rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rs sin=rs nh=nh nkv=nkv hdim=hd kvstride=ring(win)*hd*kvb scale=scale eps=eps flags=35 window=win
+      attention in=qkv out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=ring(win)*hd*kvb scale=scale eps=eps flags=2 k=qd window=win
     else
       rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=r1 sin=r1 nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=35
       attention in=qkv out=att kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=2 k=qd

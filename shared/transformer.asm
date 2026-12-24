@@ -920,6 +920,13 @@ model_init:
     jz      .think_set
     mov     eax, 2
 .think_set:
+    test    dword [r15 + HDR_FLAGS2], HDR_FLAG2_KEEP_THINK ; 3: earlier answers keep their think block,
+    jz      .think_keep                 ; 4: and the system turn names the reasoning effort
+    mov     eax, [r15 + HDR_FLAGS2]
+    shr     eax, 6
+    and     eax, 1
+    add     eax, 3
+.think_keep:
     mov     [rbx + CTX_TPL_THINK_NL], rax
     LOAD_TOK HDR_TOK_IM_START,    CTX_TOK_IM_START,    TOK_IM_START
     LOAD_TOK HDR_TOK_IM_END,      CTX_TOK_IM_END,      TOK_IM_END

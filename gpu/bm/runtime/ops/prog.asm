@@ -105,7 +105,7 @@ default rel
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
 %define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression
-%define EXT_PLAYER      16              ; u32 (a count of 4: EXT_REQ or -1, then) the
+%define EXT_CACHE      16              ; u32 (a count of 4: EXT_REQ or -1, then) the
                                         ; expression of a position's bytes in a layer
 
 ; field kinds
@@ -141,7 +141,7 @@ default rel
 extern ops_watch
 extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
-extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
+extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
@@ -338,18 +338,40 @@ no_row_why:
 .width:
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN3
     jne .mode
-    lea rax,[rel s_no_heads]
     cmp dword [rel g_opa+ATA_HDIM],128
-    jne .r
+    je .mode
+    mov esi,PM_FAST | PM_FTEST          ; fast mode has them: it is the mode, or no card
+    lea rdi,[rel g_opa]                 ; has run them
+    call .row_in
+    test rax,rax
+    jnz .mode
+    lea rax,[rel s_no_heads]
+    ret
 .mode:
     mov rax,[rel ops_why]               ; the pack's own reason
     test rax,rax
     jnz .r
-    lea rax,[rel s_no_exact]
     test dword [rel ops_mode],PM_EXACT
+    jz .fast
+    lea rax,[rel s_no_exact]
+    ret
+.fast:
+    cmp byte [rel ops_err],2
+    jne .none
+    mov esi,PM_FTEST
+    lea rdi,[rel ops_refused]
+    call .row_in
+    test rax,rax
+    lea rax,[rel s_untested]
     jnz .r
+.none:
     lea rax,[rel s_no_row]
 .r: ret
+.row_in:                                ; (a predicate may leave its own reason)
+    push qword [rel ops_why]
+    call ops_row_in
+    pop qword [rel ops_why]
+    ret
 .no:
     xor eax,eax
     ret
@@ -662,6 +684,7 @@ gguf_index:
     mov dword [r14+TR_LAY],0
     mov qword [r14+TR_VA2],0
     mov dword [r14+TR_ONLY2],0
+    mov dword [r14+TR_FTYPE],0
     mov dword [r14+TR_PERM],0           ; the file's row order (plan_perm)
     ; file row stride
     mov edi,[r14+TR_TYPE]
@@ -1320,6 +1343,8 @@ eval:
     je .fsqrt
     cmp eax,0x39
     je .fdiv64
+    cmp eax,0x23
+    je .ring
     ; binary
     mov r14d,eax
     POP2
@@ -1595,6 +1620,28 @@ eval:
     divsd xmm0,xmm1
     cvtsd2ss xmm0,xmm0
     movd eax,xmm0
+    PUSHV rax
+    jmp .l
+.ring:                                  ; ring(w): the rows of a cache read through
+    dec r13d                            ; a window of w positions. A chunk's rows are
+    mov rax,[rsp+r13*8]                 ; all written before its first is read
+    mov rdx,[rel g_max_seq]
+    test rax,rax
+    jz .ring_all
+    add rax,[rel g_chunk_max]
+    sub rax,2                           ; w - 1 + the chunk, up to a power of two
+    bsr rcx,rax                         ; (at least 1: g_chunk_max is, w is; 0 leaves 1)
+    mov eax,1
+    jz .ring_n
+    inc ecx
+    shl rax,cl
+.ring_n:
+    cmp rax,rdx
+    cmova rax,rdx
+    jmp .ring_p
+.ring_all:
+    mov rax,rdx
+.ring_p:
     PUSHV rax
     jmp .l
 .divz:
@@ -1942,6 +1989,7 @@ place:
     mov rbx,rdi
     cmp dword [rbx+TR_STRIDE],0
     jne .ok                             ; placed already (a tensor read twice)
+    mov dword [rbx+TR_USED],1
     mov eax,[rel g_lay]
     mov [rbx+TR_LAY],eax
     cmp eax,LAY_GGUF
@@ -1954,11 +2002,37 @@ place:
     mov [rbx+TR_VA],rax                 ; an offset until the upload
     jmp .placed
 .pk:
+    call tx_kind                        ; an expert stack (perm experts): the layout
+    cmp eax,3                           ; for its type there, where the pack has one
+    jne .pl
+    mov edi,[rbx+TR_TYPE]
+    or edi,WT_EXPERTS
+    call layout_of
+    test rax,rax
+    jz .pl
+    mov ecx,[rbx+TR_TYPE]
+    mov r8,rax
+    or ecx,WT_EXPERTS
+    mov [rbx+TR_FTYPE],ecx
+    mov eax,[r8+PL_AS]
+    mov [rbx+TR_TYPE],eax
+    cmp eax,WT_Q4_K                     ; its rows are the file's blocks
+    jne .own
+    mov dword [rbx+TR_LAY],LAY_GGUF
+    jmp .own
+.pl:
     mov edi,[rbx+TR_TYPE]
     call layout_of
     test rax,rax
     jz .bad
     mov r8,rax
+    mov eax,[r8+PL_AS]                  ; rows of another type from here on
+    test eax,eax
+    jz .own
+    mov ecx,[rbx+TR_TYPE]
+    mov [rbx+TR_FTYPE],ecx
+    mov [rbx+TR_TYPE],eax
+.own:
     mov rax,[rbx+TR_NE0]
     xor edx,edx
     mov ecx,[r8+PL_BLK_ELEMS]
@@ -1993,6 +2067,26 @@ place:
     pop rbx
     ret
 
+; tx_kind(g_pdecl = a tensor's decl) -> eax: its row order's kind, 0: none
+tx_kind:
+    mov rdx,[rel g_prog]
+    mov eax,[rdx+PH_EXT]
+    test eax,eax
+    jz .r
+    cmp dword [rdx+rax],2
+    jb .no
+    mov eax,[rdx+rax+EXT_TX]
+    test eax,eax
+    jz .r
+    mov ecx,[rel g_pdecl]
+    shl ecx,4
+    add eax,ecx
+    mov eax,[rdx+rax]
+.r: ret
+.no:
+    xor eax,eax
+    ret
+
 ; plan_perm(rbx = tensor record, g_pdecl = its decl) -> eax 0 | -1: the
 ; device order of its rows (TR_PERM, TR_PHD, TR_PROT, TR_PROWS) when the
 ; program asks for one (perm, the extensions' row orders) and its hd
@@ -2021,6 +2115,8 @@ plan_perm:
     add eax,ecx
     lea r13,[r12+rax]
     cmp dword [r13],0
+    je .none
+    cmp dword [r13],3                   ; (place's)
     je .none
     mov edi,[r13+4]
     call eval
@@ -2379,9 +2475,9 @@ mark_muse:
 
 ; size_context: positions for the KV cache. A host's context (bm_env
 ; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
-; else the program's cap rounded down to a power of two, halved until
-; per_pos x positions fits the device memory left after its reserve (floor
-; 2048)
+; else the program's cap rounded down to a power of two, halved until what
+; the positions take (ctx_bytes) fits the device memory left after its reserve
+; (floor 2048)
 size_context:
     push rbx
     push r12
@@ -2440,14 +2536,14 @@ size_context:
     sub r8,rax
     jc .floor
     push r8
-    mov edi,[r12+PH_PERPOS]
-    call eval
-    call layer_bytes
     pop r8
 .try:
-    mov rdx,rax
-    imul rdx,rbx
-    cmp rdx,r8
+    push r8
+    push r8
+    call ctx_bytes
+    pop r8
+    pop r8
+    cmp rax,r8
     jbe .pick
     shr rbx,1
     cmp rbx,2048
@@ -2468,20 +2564,24 @@ size_context:
     pop rbx
     ret
 
-; layer_bytes(rax = a position's bytes) -> rax: with the context's per_layer
-; expression added for every layer
-layer_bytes:
+; ctx_bytes(rbx = positions) -> rax: what a context of them takes of the device:
+; per_pos for each, and each layer's cache (the context's cache expression)
+; with MAXSEQ the positions asked about
+ctx_bytes:
     push rbx
     push r12
     push r13
-    mov rbx,rax
+    mov [rel g_max_seq],rbx
     mov r12,[rel g_prog]
+    mov edi,[r12+PH_PERPOS]
+    call eval
+    imul rbx,rax
     mov eax,[r12+PH_EXT]
     test eax,eax
     jz .d
     cmp dword [r12+rax],4
     jb .d
-    mov r13d,[r12+rax+EXT_PLAYER]
+    mov r13d,[r12+rax+EXT_CACHE]
     mov dword [rel g_L],0
 .l: mov eax,[rel g_L]
     cmp eax,[rel g_nlayers]
@@ -2583,6 +2683,7 @@ upload_weights:
     push r13
     push r14
     push r15
+    call fin_init
     mov rdi,[rel g_wts_bytes]
     test rdi,rdi
     jz .ok
@@ -2644,6 +2745,9 @@ upload_weights:
     mov rsi,r12
     mov rdx,r15
     call stream
+    mov rdi,r12
+    mov rsi,r15
+    call fin_range
     mov rdi,r13
     mov rsi,[rel g_stage]
     mov rdx,r15
@@ -2710,7 +2814,11 @@ up_one:
     push r13
     push r14
     push r15
+    mov edi,[rbx+TR_FTYPE]
+    test edi,edi
+    jnz .ft
     mov edi,[rbx+TR_TYPE]
+.ft:
     call layout_of
     mov r15,rax
     mov r12,[rbx+TR_OFF]
@@ -2746,6 +2854,8 @@ up_one:
     mov rsi,rax
     mov rdi,[rsp]
 .cv:
+    mov rax,[rel g_urow]                ; (an embedding's rows are never reordered)
+    call fin_up
     mov rdx,[rbx+TR_NE0]
     call [r15+PL_CONVERT]
     inc qword [rel g_urow]
@@ -2778,6 +2888,8 @@ up_one:
     pop r13
     pop r12
     ret
+
+%include "finite.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
 stream:
@@ -3387,9 +3499,7 @@ alloc_ropes:
 ; tables), [max_seq][dims/2]. The table's extras (g_ro_idx; the CPU engines'
 ; arch_rope_freqs and arch_rope_cs): rot, the frequencies over the first rot
 ; dims (theta ^ (-2i / rot)) and cos 1, sin 0 in the columns past rot / 2;
-; rot = 0, no frequencies: every cos 1 and sin 0, for a layer without RoPE
-; (at least 512 rows then, so that the table also has a row of ones for
-; norm's ones=);
+; rot = 0, no frequencies: every cos 1 and sin 0, for a layer without RoPE;
 ; freqs, each inverse frequency divided (binary64) by the tensor's f32
 ; value; factor, cos and sin times it (binary32) unless it is 0 or 1
 rope_static:
@@ -3401,15 +3511,8 @@ rope_static:
     call rope_extras
     test rax,rax
     jnz .oom
-    mov rax,[rel g_max_seq]
-    mov [rel g_rope_rows],rax
     cmp qword [rel g_rope_rot],0
-    jne .freqs
-    cmp rax,512
-    jae .nodivs
-    mov qword [rel g_rope_rows],512
-    jmp .nodivs
-.freqs:
+    je .nodivs
     lea rdi,[rel inv_freq]
     mov rsi,[rel g_rope_rot]
     movd xmm0,[rel g_rope_theta]
@@ -3438,7 +3541,7 @@ rope_static:
     mov r12,[rel g_rope_dims]
     shl r12,1                           ; bytes per position (dims/2 x 4)
     mov r13,r12
-    imul r13,[rel g_rope_rows]
+    imul r13,[rel g_max_seq]
     lea rdi,[r13*2]
     xor esi,esi
     call fam_alloc
@@ -3453,9 +3556,9 @@ rope_static:
     mov r14,rax                         ; positions per piece
     xor r15d,r15d
 .piece:
-    cmp r15,[rel g_rope_rows]
+    cmp r15,[rel g_max_seq]
     jae .done
-    mov rax,[rel g_rope_rows]
+    mov rax,[rel g_max_seq]
     sub rax,r15
     cmp rax,r14
     cmova rax,r14
@@ -4675,8 +4778,12 @@ set_state:
 run_decode:
     push rbx
     push r12
-    mov ebx,edi
     mov r12d,esi
+    push rdi
+    mov rsi,rsp
+    mov ecx,1
+    call fin_tokens
+    pop rbx                             ; the token
     mov edi,[rel g_pos]
     call pack_regime
     cmp eax,[rel g_regime]
@@ -4712,6 +4819,7 @@ run_decode:
 .done:
     inc dword [rel g_pos]
 .out:
+    call fin_out
     call out_token
     pop r12
     pop rbx
@@ -4744,6 +4852,7 @@ lo_reset:
     push rbx
     push r12
     mov dword [rel g_pos],0
+    call fin_reset
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
     xor ebx,ebx
@@ -4855,6 +4964,9 @@ lo_prefill:
     call run_decode
     jmp .next
 .batch:
+    mov rsi,r12
+    mov rcx,r14
+    call fin_tokens
     mov rdi,[rel ops_ctx+OC_IDS]
     mov rsi,r12
     mov rcx,r14
@@ -4925,6 +5037,7 @@ lo_prefill:
     call say_graph
     call gpu_timeout
 .done:
+    call fin_out
     pop r15
     pop r14
     pop r13
@@ -5118,6 +5231,7 @@ s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
+s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
@@ -5145,7 +5259,7 @@ k_think_end:    db "</think>", 0
 gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
-type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
+type_blocks:    dd 0, 1, 4,  1, 1, 2,  6, 32, 22,  7, 32, 24,  8, 32, 34,  12, 256, 144,  13, 256, 176
                 dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data
@@ -5186,7 +5300,6 @@ g_st_va:        resq MAX_ST
 g_st_bytes:     resq MAX_ST
 g_st_off:       resq MAX_ST * MAX_LAYERS ; a layer's part of the state (-1: none)
 g_ro_cos:       resq MAX_RO
-g_rope_rows:    resq 1
 g_ro_sin:       resq MAX_RO
 g_stk:          resq 3
 g_views:        resq 64

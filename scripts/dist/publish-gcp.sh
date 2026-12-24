@@ -15,6 +15,7 @@
 #   VISIBILITY        public (default) or private
 #   IMG               the image file (default: what raw-image.sh built)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images
+#   ATTEST=1          amd64: the raw image for confidential VMs (Intel TDX); names end in -attest
 #   CLOUDSDK_CONFIG   gcloud's configuration directory (default: gcloud's own)
 #
 # Names: a Compute Engine name has lower-case letters, digits and hyphens
@@ -46,11 +47,12 @@ need_var GCP_PROJECT "the Google Cloud project id that holds the images"
 raw_image
 if [ "$RAW_ARCH" = amd64 ]; then GCP_ARCH=X86_64; else GCP_ARCH=ARM64; fi
 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
-: "${FAMILY:=$(safe "$PROJECT-$ROW-$RAW_ARCH")}"
+[ "$ATTEST" = 0 ] || GCP_FEATURES=$GCP_FEATURES,TDX_CAPABLE   # the raw image for confidential VMs
+: "${FAMILY:=$(safe "$PROJECT-$ROW-$RAW_ARCH$GPU_SUFFIX")}"
 need_tool gcloud "the Google Cloud CLI"
 need_tool python3
 export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT" CLOUDSDK_CORE_DISABLE_PROMPTS=1
-NAME=$(safe "$PROJECT-$ROW-v$VERSION-$RAW_ARCH")
+NAME=$(safe "$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX")
 [ "${#NAME}" -le 63 ] || die "image name $NAME is longer than 63 characters"
 [ "${#FAMILY}" -le 63 ] || die "family $FAMILY is longer than 63 characters"
 STATE="$WORK/publish"

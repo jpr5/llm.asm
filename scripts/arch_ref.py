@@ -560,14 +560,15 @@ def template_env(today=False, drop_items=False, date=None):
 
 def chat_prompt(g, prompt, think=None, today=False, drop_items=False):
     """The file's chat template for one user message and the generation prompt. think: None for the
-    engine's default (a Qwen3 file: enable_thinking false; other files get no enable_thinking)."""
+    engine's default (a Qwen3 file: enable_thinking false; other files get no enable_thinking:
+    Granite 4.2's and Nemotron's templates think then)."""
     kv = g.kv
     toks = kv["tokenizer.ggml.tokens"]
     bos = toks[kv["tokenizer.ggml.bos_token_id"]].decode() if "tokenizer.ggml.bos_token_id" in kv else ""
     eos = toks[kv["tokenizer.ggml.eos_token_id"]].decode() if "tokenizer.ggml.eos_token_id" in kv else ""
     t = template_env(today, drop_items).from_string(kv["tokenizer.chat_template"].decode())
     extra = {}
-    if think is None and kv["general.architecture"] in (b"qwen3", b"nemotron_h", b"nemotron_h_moe"):
+    if think is None and kv["general.architecture"] == b"qwen3":
         think = False
     if think is not None:
         extra["enable_thinking"] = think

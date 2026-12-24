@@ -69,7 +69,8 @@ the optional subtotal and tax, and files the claim's burst pipe under
 `name` and `strict` are optional and change nothing: the reply follows the
 schema either way. `"think": true` (or `enable_thinking`) together with a
 `response_format` other than text is refused (400, `unsupported_parameter`):
-the reasoning would have to be JSON too.
+the reasoning would have to be JSON too. Without the switch, a model that
+thinks by default (Nemotron, Granite 4.2) doesn't think for such a request.
 
 ## What the reply guarantees
 

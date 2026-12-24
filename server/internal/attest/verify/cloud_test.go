@@ -3,7 +3,7 @@ package verify
 // Evidence recorded from real SEV-SNP guests running an image built on
 // them from this tree with scripts/tie build --row qwen3-0.6b-q8_0 --form
 // server --attest, TIE_ATTEST=1 and a self-signed TLS_CERT, fetched over
-// https with tie-attest verify --save: AWS (c6a.large with AmdSevSnp,
+// https with tie verify --save: AWS (c6a.large with AmdSevSnp,
 // us-east-2; the report signed by AWS's VLEK) and Google Cloud
 // (n2d-standard-2 SEV_SNP Confidential VM, us-central1-a; the VCEK from
 // AMD's KDS, fetched by the server at start). The tampered recordings ran

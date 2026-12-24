@@ -136,4 +136,6 @@ s_usage:  .asciz "usage: cpus_probe [-c cpus] [-g cgroup_root] [-P proc_cgroup] 
 
         .bss
         .balign 8
+        .global g_chat_pos
+g_chat_pos:     .skip 8                         // main.s has it; tokenizer.o, linked with the engine's objects, asks for it
 proc_arg: .skip 8                               // -P value (0 = default)

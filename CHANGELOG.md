@@ -7,6 +7,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Exact mode has a new version of its arithmetic, `tie-exact/0.2`.**  A receipt replays only on a release with the same version, so replay the ones you have on the release that made them.
 
 **Added**
+- The no-OS image attests on Google Cloud's Intel TDX, run on a c3-standard-4.  It's the image you build for confidential VMs, with an `.asmbin` model.  `tie verify` checks Google's firmware, the boot file, the settings and the model ([docs](docs/BAREMETAL-X86.md#intel-tdx-on-google-cloud)).
 - Attestation on Google Cloud's g4-standard-48, a Confidential VM with an NVIDIA RTX PRO 6000 ([docs](docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).  `tie verify --attest-platform google-vtpm` checks that Google vouches for the VM and NVIDIA for the GPU.  TIE still computes the answers there on the CPU.
 - The GPU container has kernels for NVIDIA's Blackwell cards, such as the RTX PRO 6000, in fast mode: for Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B.  It's the same image as for the A10G, L4, L40S and V100, and it picks the kernels by the card.  Exact mode isn't available there: the container stops and says so.  The container ran on an RTX PRO 4500, not yet on an RTX PRO 6000 ([docs](gpu/README.md#the-gpu-container)).
 - A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine, and exact mode gave the CPU's answers there.  Qwen3-4B's image comes with the release, signed; Qwen3-8B's you build yourself ([docs](docs/GPU-AMD.md#the-container)).
@@ -20,7 +21,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On NVIDIA's L4, fast mode reads the prompts of 7B and 8B Q4_K_M files faster ([speeds](docs/GPU-OPS.md#l4-prompts)).  The answers are the same.
 - On Apple GPUs, exact mode gives the CPU's bytes without the exceptions it had for extremely small numbers.  It reads prompts slightly more slowly in exchange.
 - Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
-- `tie-attest` on the no-OS image's evidence: when you give no image to compare with, it now fails if more than one program booted.  It used to warn.  Run `make tie-attest` again after you upgrade.
+- **Run `make tie-attest` again after you upgrade.**  `tie verify` won't use one from another release.
+- `tie verify` on the no-OS image's evidence: when you give no image to compare with, it now fails if more than one program booted, on Azure too.  It used to warn.  It takes the image and its settings itself now, with `--efi`, `--image-digest` and `--config`.
 - The docs say plainly what the no-OS image's evidence doesn't show: that your chats are answered by the machine that attests.  For that, run the server in a container with TLS ([docs](docs/ATTESTATION.md#the-bare-metal-image)).
 
 **Fixed**

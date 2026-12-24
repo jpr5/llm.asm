@@ -907,10 +907,12 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 
 ## The bare metal image
 
-The x86 confidential VM image (`make baremetal-image-x86-cvm`, Azure
-DCasv5, AMD SEV-SNP with the paravisor) attests the same way as the
+The x86 confidential VM image (`make baremetal-image-x86-cvm`) attests on Azure
+(DCasv5, AMD SEV-SNP with the paravisor) the same way as the
 server, through the VM's vTPM, with no hashing or signing code of its own
-(`x86/baremetal/platform/attest.asm`; default images do not contain it).
+(`x86/baremetal/platform/attest.asm`; default images do not contain it). The
+same image attests on [Google Cloud's Intel TDX](#on-google-clouds-intel-tdx)
+too. On Azure:
 
 - **Measured at boot.** Before it leaves boot services, the image asks the
   firmware (`EFI_TCG2_PROTOCOL.HashLogExtendEvent`) to measure into PCR 15,
@@ -941,7 +943,7 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   vTPM (`TPM2_Hash`), giving the server's exact qualifying data and report
   data. The image does not fetch the VCEK; `tie-attest --fetch-certs` gets
   it from AMD.
-- **Verifying.** `tie-attest verify --url URL --token T --fetch-certs
+- **Verifying.** `tie verify --attest URL` with the same options, or `tie-attest verify --url URL --token T --fetch-certs
   --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
   server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
   manifest and model), plus the event log replayed to PCR 4 and PCR 15,
@@ -987,10 +989,8 @@ server, through the VM's vTPM, with no hashing or signing code of its own
 
 ### On Google Cloud's Intel TDX
 
-**Not run on a TDX machine yet.** `tie-attest` checks this evidence, and has been
-tested with evidence made up by a test signer.
-
-There is no vTPM in it. The CPU keeps the registers, and Intel signs
+Run on a c3-standard-4 ([what was seen](BAREMETAL-X86.md#on-a-c3-standard-4)). There
+is no vTPM in it. The CPU keeps the registers, and Intel signs
 them with the quote:
 
 | register | what is in it | the check |
@@ -1008,6 +1008,15 @@ them with the quote:
   well-formed partition table. Any other digest counts as a program that ran,
   whatever the log calls it. Drivers are in the same register, so there is no
   second one to pin.
+- **Asking for it.** `GET /v1/attestation?nonce=HEX`, as on Azure. Google's quoting
+  service took about 0.1 s: the request waits, chats go on, and a second
+  request waits for the first. No quote within 60 seconds is a 500; a request
+  made while the host still holds an earlier one gets a 503.
+- **Verifying.** As above, without `--fetch-certs` (the quote has its certificates
+  in it), or with it for [Intel's word on the platform](#what-the-check-covers).
+- **The model has to be an `.asmbin` file.** The image reads a GGUF file piece by
+  piece and never has it whole, so it measures no model then, and the check fails.
+  This holds on Azure too.
 - **What it does not show** is the same as on Azure: who answered.
 
 ## Tested
@@ -1050,7 +1059,14 @@ them with the quote:
   model, manifest or `LLM.CFG`; an old nonce; a TD in debug mode or one that can
   be migrated; container evidence passed off as the image's, and the reverse. The
   replay itself is checked on a genuine boot (`TestTDXGenuineEventLog`): the quote
-  and event log that Google publishes with go-tdx-guest.
+  and event log that Google publishes with go-tdx-guest. `make
+  test-baremetal-tdx-x86` boots the image under QEMU with stand-ins and holds what
+  it serves to the same checks.
+- The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
+  2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
+  Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and
+  one letter of `BOOTX64.EFI` each failed exactly the check meant for it, though all
+  three started and answered.
 - RTMRs pinned without MRTD (`TestCloudTDX`), on the evidence recorded on Google
   Cloud, live and with a receipt: right or wrong values fail; with MRTD pinned
   too, or no RTMR pinned, it passes. On Azure's a right RTMR passes with an MRTD on
@@ -1291,7 +1307,7 @@ them with the quote:
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
-  two pinned checks; the bare-metal image on Intel TDX, Google Cloud's or Azure's; AWS eu-west-1, m6a/r6a and larger sizes
+  two pinned checks; the bare-metal image on Azure's Intel TDX; AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer

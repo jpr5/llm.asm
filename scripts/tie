@@ -65,13 +65,15 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--snp-measurement HEX]... [--save DIR] [--fetch-certs]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
                      [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
       platform is up to date; without it a warning says that was not checked.
       On Azure a launch measurement that is neither given (--snp-measurement,
       on Intel TDX --tdx-measurement) nor one TIE has seen there fails; the
-      line gives the value and the option to pin it
+      line gives the value and the option to pin it. --efi (or --image-digest)
+      and --config are for the no-OS image: the boot file and settings expected
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
@@ -1840,6 +1842,12 @@ def verify_attest(a):
         args += ["--engine-sha256", a.engine_sha256]
     if a.server_sha256:
         args += ["--server-sha256", a.server_sha256]
+    for f in a.efi or []:
+        args += ["--efi", os.path.abspath(f)]
+    for d in a.image_digest or []:
+        args += ["--image-digest", d]
+    if a.config:
+        args += ["--config", os.path.abspath(a.config)]
     if a.fetch_certs:
         args += ["--fetch-certs"]
     for p in a.attest_platform or []:
@@ -1857,7 +1865,7 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
@@ -2227,6 +2235,11 @@ def main(argv):
                    help="with --attest or --receipt: the engine binary's sha256 (without it, the manifest's, if that is for this machine)")
     v.add_argument("--server-sha256", metavar="HEX",
                    help="with --attest or --receipt: the server binary's sha256; without it a warning says that nothing was compared with it")
+    v.add_argument("--efi", action="append", metavar="FILE",
+                   help="with --attest, the no-OS image: the BOOTX64.EFI that has to be all that booted (repeatable: any of them)")
+    v.add_argument("--image-digest", action="append", metavar="HEX",
+                   help="with --attest, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX SHA-384)")
+    v.add_argument("--config", metavar="FILE", help="with --attest, the no-OS image: the LLM.CFG it has to run with")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",

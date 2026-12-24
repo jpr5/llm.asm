@@ -105,8 +105,9 @@ default rel
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
 %define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression (-1: none)
-%define EXT_CHK         16              ; u32 (a count of 5) the check's expression (-1: none)
-%define EXT_SHP         20              ; ... and u32 x 2 per tensor decl: weights per row, rows (-1: 1)
+%define EXT_TT          16              ; u32 (a count of 6) u32 per tensor decl: the types under test (0: none)
+%define EXT_CHK         20              ; ... the check's expression (-1: none)
+%define EXT_SHP         24              ; ... and u32 x 2 per tensor decl: weights per row, rows (-1: 1)
 
 ; field kinds
 %define K_U32           1
@@ -210,13 +211,13 @@ ops_entry:
     call check_file
     test rax,rax
     jnz .bad_shape
-    call plan_tensors
-    test rax,rax
-    jnz .bad_tensor
     call q35_untried
     lea rdi,[rel s_q35_untried]
     test eax,eax
     jnz .file
+    call plan_tensors
+    test rax,rax
+    jnz .bad_tensor
     call mark_groups
     call size_context
     call alloc_runtime
@@ -308,6 +309,10 @@ ops_entry:
 .bad_graph:
     cmp qword [rel g_oom],0             ; (not for want of a kernel)
     jne .oom
+    xor ebx,ebx
+    lea rdi,[rel s_full]
+    cmp byte [rel ops_err],5            ; (nor for a kernel: enc_slot)
+    je .fail
     call no_row_why
     mov rbx,rax
     lea rdi,[rel s_bad_graph]
@@ -398,12 +403,13 @@ ops_probe:
     call check_file
     test rax,rax
     jnz .yes
+    call q35_untried                    ; a kind that no card has run: ops_entry says so, and
+    cmp eax,1                           ; the host's other engine does not get it, whatever its
+    je .yes                             ; matrices' types are
+    ja .no                              ; F32 ssm_alpha in another kind: that engine, as before
     call plan_tensors
     test rax,rax
     jnz .no
-    call q35_untried                    ; F32 ssm_alpha in a file of a kind that has run: as
-    cmp eax,2                           ; before, the host's other engine
-    je .no
 .yes:
     xor eax,eax
     jmp .r
@@ -780,6 +786,7 @@ gguf_index:
     mov qword [r14+TR_VA2],0
     mov dword [r14+TR_ONLY2],0
     mov dword [r14+TR_PERM],0           ; the file's row order (plan_perm)
+    mov dword [r14+TR_SRCT],0
     ; file row stride
     mov edi,[r14+TR_TYPE]
     mov rsi,[r14+TR_NE0]
@@ -948,6 +955,7 @@ gguf_index_ple:
     xor eax,eax
     mov [r14+TR_VA2],rax
     mov [r14+TR_PERM],eax
+    mov [r14+TR_SRCT],eax
     mov [r14+TR_NEXT],eax
     mov dword [r14+TR_LAY],LAY_HOST
     mov edi,[r14+TR_TYPE]
@@ -1843,7 +1851,7 @@ check_file:
     test eax,eax
     jz .bad
     lea r13,[r12+rax]
-    cmp dword [r13],5
+    cmp dword [r13],6
     jb .bad                             ; (opg.inc gives every program one)
     mov edi,[r12+PH_CAP]                ; a context of 0 positions
     call eval
@@ -2216,6 +2224,20 @@ type_ok:
 .bit:
     bt eax,ecx
     jnc .no
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz .ok
+    mov eax,[r8+PH_EXT]                 ; a type that only rows under test read
+    test eax,eax
+    jz .ok
+    cmp dword [r8+rax],6
+    jb .ok
+    mov eax,[r8+rax+EXT_TT]
+    test eax,eax
+    jz .ok
+    add rax,r8
+    mov eax,[rax+rsi*4]
+    bt eax,ecx
+    jc .no
 .ok:
     mov eax,1
     ret
@@ -2251,6 +2273,10 @@ place:
     mov [rbx+TR_LAY],eax
     cmp eax,LAY_GGUF
     jne .pk
+    mov edi,[rbx+TR_TYPE]
+    call recode_of
+    test rax,rax
+    jnz .rc
     mov eax,[rbx+TR_SRCSTR]
     test eax,eax
     jz .bad
@@ -2265,6 +2291,12 @@ place:
     call layout_of
     test rax,rax
     jz .bad
+    jmp .rows
+.rc:                                    ; read as Q6_K from here on (recode.inc)
+    mov ecx,[rbx+TR_TYPE]
+    mov [rbx+TR_SRCT],ecx
+    mov dword [rbx+TR_TYPE],WT_Q6_K
+.rows:                                  ; rows of its own: rax = their layout
     mov r8,rax
     mov rax,[rbx+TR_NE0]
     xor edx,edx
@@ -2764,7 +2796,7 @@ upload_weights:
     mov r13,[rel g_wts_va]
     mov r14,[rel g_data_bytes]
 .g: test r14,r14
-    jz .ok
+    jz .rc
     mov r15d,STAGE_BYTES
     cmp r14,r15
     cmovb r15,r14
@@ -2783,6 +2815,21 @@ upload_weights:
     add r13,r15
     sub r14,r15
     jmp .g
+.rc:                                    ; then the tensors rewritten as Q6_K
+    xor ebp,ebp
+.rcl:
+    cmp rbp,[rel g_nt]
+    jae .ok
+    imul rbx,rbp,TR_SIZE
+    lea rdx,[rel t_rec]
+    add rbx,rdx
+    inc rbp
+    cmp dword [rbx+TR_SRCT],0
+    je .rcl
+    call up_one
+    test rax,rax
+    jnz .oom
+    jmp .rcl
 .pack:
     ; tensors in device order (their VAs ascending): each converted on the
     ; CPU, whole rows per staging chunk
@@ -2841,8 +2888,15 @@ up_one:
     push r13
     push r14
     push r15
+    mov edi,[rbx+TR_SRCT]
+    test edi,edi
+    jz .own
+    call recode_of
+    jmp .lay
+.own:
     mov edi,[rbx+TR_TYPE]
     call layout_of
+.lay:
     mov r15,rax
     mov r12,[rbx+TR_OFF]
     add r12,[rel g_data]                ; source row
@@ -2913,6 +2967,7 @@ up_one:
     ret
 
 %include "finite.inc"
+%include "recode.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
 stream:
@@ -5277,6 +5332,7 @@ s_mib:          db " MiB", 0
 s_ctx_top:      db "ops: context ", 0
 s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
+s_full:         db "ops: more launches than the engine keeps descriptors for (encoders: MAX_SLOTS, DYN_SLOT0)", 10, 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_bad_shape:    db "ops: the file contradicts itself: ", 0
 s_keys:         db "its keys", 0
@@ -5318,7 +5374,7 @@ gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
 type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
+                dd 14, 256, 210,  30, 1, 2,  11, 256, 110,  21, 256, 110,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data
 align 8

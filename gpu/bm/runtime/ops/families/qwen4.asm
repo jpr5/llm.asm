@@ -195,8 +195,8 @@ graph forward
       matmul w=iqp[L] in=x out=iq
       matmul w=ikp[L] in=x out=ik
       qsa_index in=iq in2=ik out=isl a3=isc w=iqn[L] w1=ikn[L] raw=ikr pool=ikq nh=nih hd=ikd top=itop kpool=kpool eps=eps rot=rot theta=theta m=itop / kpool + 4
-      rope_kv in=qkvz in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot eps=eps flags=27
-      attention in=q in2=qkvz a3=asc a4=isl out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=26 kpool=kpool
+      rope_kv in=qkvz in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot kvstride=MAXSEQ*hd*kvb eps=eps flags=27
+      attention in=q in2=qkvz a3=asc a4=isl out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb flags=26 kpool=kpool
       matmul w=wo[L] in=og out=mo
     end
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc

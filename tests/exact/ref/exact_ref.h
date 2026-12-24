@@ -36,7 +36,8 @@ enum {
     REF_Q4_K     = 2,   /* K/2 packed codes, K/256 16-byte headers        */
     REF_Q6_K     = 3,   /* K/256 GGUF blocks of 210 bytes                 */
     REF_Q8_0_F32 = 4,   /* K int8 codes, then K/32 fp32 scales (v1)       */
-    REF_MXFP4    = 5    /* K/2 packed codes, then K/32 scale bytes         */
+    REF_MXFP4    = 5,   /* K/2 packed codes, then K/32 scale bytes         */
+    REF_NVFP4    = 7    /* K/2 packed codes, then K/16 scale bytes         */
 };
 size_t ref_row_bytes(int wtype, size_t K);
 int    ref_k_ok(int wtype, size_t K);         /* K a multiple of the block */
@@ -87,6 +88,8 @@ void  ref_attend_merge(const float *o, size_t stride, const float *ml, size_t nc
  * their first row at position lo */
 void  ref_attend_cached(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t head_dim,
                         float att_scale, size_t chunk, int kv, const float *sink, float *out);
+void  ref_attend_bias(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t head_dim,
+                      float scale, size_t chunk, int kv, const float *sink, const float *bias, float *out);
 void  ref_kvq_row(const float *x, size_t n, int8_t *q, float *scale);   /* an 8-bit cache row */
 float ref_att_scale(size_t head_dim);         /* 1 / sqrt(head_dim) */
 

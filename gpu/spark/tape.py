@@ -28,8 +28,10 @@ A tape, after xz (little-endian; every record starts on 8 bytes):
 Needs x86-64 Linux with nasm, ld, make, python3 and numpy.
 """
 import argparse
+import atexit
 import lzma
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -354,6 +356,7 @@ def check():
     """Every kernel on the tapes is, byte for byte, in the pack as it is now, and whole"""
     import model as spark                       # tests/model.py
     d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
     o = os.path.join(d, "ops_pack.o")
     inc = ["-I" + os.path.join(ROOT, *p.split("/")) + "/" for p in (
         "gpu/bm/runtime/ops", "gpu/bm/kernels/sm86", "00-engine/kernels/sm86/dense", "00-engine/kernels/sm86/qwen35-moe",
@@ -366,7 +369,12 @@ def check():
     for path in sorted(os.listdir(os.path.join(HERE, "tapes"))):
         with lzma.open(os.path.join(HERE, "tapes", path)) as f:
             raw = f.read()
-        launches = spark.Player(raw).launches       # (it stops at a kernel that is not whole)
+        try:
+            launches = spark.Player(raw).launches   # (it stops at a kernel that is not whole, or not the pack's)
+        except spark.Wrong as e:
+            print("tapes/%s: %s" % (path, e))
+            bad += 1
+            continue
         old = sorted({l["name"] for l in launches if l["code"] not in pack})
         print("tapes/%s: %d launches of %d kernels, %s" % (path, len(launches), len({l["name"] for l in launches}),
               "NOT today's: %s; make it again" % " ".join(old) if old else "all today's"))
@@ -384,6 +392,7 @@ def main():
     ap.add_argument("--prompts", default="1,33")
     a = ap.parse_args()
     work = tempfile.mkdtemp(prefix="tape-")
+    atexit.register(shutil.rmtree, work, True)
     engine = {}
     for v, build, link in (("86", "ops.sh", "link.sh"), ("120", "ops_sm120.sh", "link120.sh")):
         engine[v] = os.path.join(work, "trace" + v)

@@ -1,7 +1,7 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]
 //
 // PROMPTS: a text file, a line for each: how many tokens to write, then the
 // prompt's ids.  Every prompt is a new conversation; what is written is the token
@@ -9,6 +9,10 @@
 // SCORES: a file that gets the scores each token was chosen from, f32, a row each.
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
+// HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).
+// PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
+// gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
+// nothing.
 //
 // It says, for the log too ('#'): the memory it took, each prompt's time, the
 // tokens and their time, and each one's log-probability as docs/EXACT.md defines
@@ -17,11 +21,12 @@
 // Status: 0 done, 1 refused (said where), 3 too little free memory.
 // ============================================================================
         .include "spark.inc"
-        .equ    M_CTX, 64                       // (gpu/metal/metal.inc)
-        .equ    M_FBYTES, 160
+        .include "metal.inc"                    // (gpu/metal: the model's record)
         .equ    TEXT_BYTES, 1 << 20
         .equ    IDS_MAX, 65536
         .equ    N_MAX, 4096
+        .equ    FLOOR, 500
+        .equ    LIGHT_BAR, 0x44030000           // between launches: a barrier for the GPU alone
 
         .bss
         .balign 16
@@ -32,10 +37,13 @@ g_lnp:          .skip   N_MAX * 8
 g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
+g_pick:         .skip   8                       // how many ids can be written (0: all)
 
         .section .rodata
         .balign 16
 program:        .incbin "qwen3.opb"
+        .balign 16
+program35:      .incbin "qwen35.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -69,10 +77,29 @@ _start:
         cmp     x9, #7
         b.lo    2f
         ldr     x1, [x28, #40]
+        ldrh    w9, [x1]
+        cmp     w9, #'-'
+        csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
-        mov     w0, #0                          // Qwen3's family
-        bl      proven
+        ldr     x9, [sp]
+        cmp     x9, #8
+        b.lo    22f
+        ldr     x0, [x28, #48]
+        bl      parse_u64
+        stg     w0, g_mem_how
+        tbz     w0, #2, 22f
+        mov32   w9, LIGHT_BAR
+        stg     w9, g_membar
+22:
+        la      x24, program                    // x24: the graph program, by the file's architecture
+        la      x9, g_m
+        ldr     x9, [x9, #(M_ARCH + 8)]
+        cmp     x9, #6                          // "qwen35" (nv_setup compares the name)
+        cset    w0, eq                          // its family's bit in chips.s
+        b.ne    21f
+        la      x24, program35
+21:     bl      proven
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -93,7 +120,18 @@ _start:
         mrs     x22, cntvct_el0
         bl      enc_init
         cbnz    w0, stopped
-        la      x0, kernels
+        ldr     x9, [sp]
+        cmp     x9, #9
+        b.lo    31f
+        mov     x0, #-100
+        ldr     x1, [x28, #56]
+        mov     x2, #0x241
+        mov     x3, #0644
+        os      SYS_openat
+        tbnz    x0, #63, no_scores
+        mov     x23, x0
+        bl      enc_prof
+31:     la      x0, kernels
         la      x1, kernels_end
         sub     x1, x1, x0
         bl      enc_code
@@ -101,8 +139,13 @@ _start:
         ldr     x0, [x28, #16]
         bl      parse_u64
         mov     w1, w0
-        la      x0, program
+        mov     x0, x24
         bl      nv_setup
+        la      x9, program35
+        cmp     x24, x9
+        b.ne    33f
+        bl      pickable
+33:
         puts    "model: ready in "
         mov     x0, x22
         bl      us_since
@@ -117,7 +160,17 @@ _start:
         ldg     x0, g_taken
         lsr     x0, x0, #20
         bl      out_dec
-        puts    " MiB\n"
+        puts    " MiB, in pages of 2 MiB: "
+        ldg     x0, g_huge
+        lsr     x0, x0, #20
+        bl      out_dec
+        puts    "\n"
+        ldr     x9, [sp]
+        cmp     x9, #9
+        b.lo    32f
+        mov     w0, #FLOOR
+        bl      nv_floor
+32:
 
         mov     w27, #0                         // w27: the prompt's number
         la      x26, g_text                     // x26: where its line starts
@@ -200,7 +253,7 @@ _start:
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]\n"
         mov     w0, #1
         b       quit
 
@@ -218,7 +271,7 @@ proven:
         ldr     x9, [x20]
         cmp     x9, x22
         b.eq    3f
-        add     x20, x20, #24
+        add     x20, x20, #32
         b       1b
 2:      puts    "unknown (architecture 0x"
         mov     w0, w22
@@ -228,10 +281,11 @@ proven:
         bl      out_hex
         puts    ")"
         mov     w23, #0
+        mov     w24, #0
         b       4f
-3:      add     x0, x20, #12
+3:      add     x0, x20, #16
         bl      out_str
-        ldr     w23, [x20, #8]
+        ldp     w23, w24, [x20, #8]
 4:      puts    ", tie-exact/"
         la      x0, exact_version
         bl      out_str
@@ -239,8 +293,37 @@ proven:
         tbz     w23, #0, 5f
         puts    ": its sm_120 kernels ran right on this chip before\n"
         leave
-5:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
+5:      lsr     w24, w24, w19
+        tbz     w24, #0, 6f
+        puts    ": its sm_120 kernels ran right on this chip before, but some have other bytes now\n"
         leave
+6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
+        leave
+
+// pickable(): a Qwen3.5 file's ids from the first trailing UNUSED entry on are
+// never written, so its log-probabilities leave them out (docs/EXACT.md)
+pickable:
+        enter
+        la      x0, s_types
+        mov     x1, #(s_types_end - s_types)
+        bl      gguf_kv
+        cbz     x0, 9f
+        cmp     w1, #9                          // an array of i32
+        b.ne    9f
+        ldr     w9, [x0]
+        cmp     w9, #5
+        b.ne    9f
+        ldur    x10, [x0, #4]
+        add     x11, x0, #12
+1:      cbz     x10, 9f
+        sub     x12, x10, #1
+        ldr     w9, [x11, x12, lsl #2]
+        cmp     w9, #5
+        b.ne    2f
+        mov     x10, x12
+        b       1b
+2:      stg     x10, g_pick
+9:      leave
 
 // us_since(x0 = a time of cntvct_el0) -> x0 = microseconds
 us_since:
@@ -254,7 +337,7 @@ us_since:
         ret
 
 // note(w0 = the token chosen, w1 = its place): its log-probability, the CPU
-// engine's softmax and logarithm over all scores; the scores to their file
+// engine's softmax and logarithm over the scores of all ids that can be written; the scores to their file
 note:
         enter
         mov     w19, w0
@@ -265,12 +348,18 @@ note:
         mov     w9, #(262144)
         cmp     x22, x9
         b.hi    2f
+        ldg     x24, g_pick
+        cmp     x24, #0
+        ccmp    x24, x22, #2, ne                // (none said, or more than there are: all)
+        csel    x24, x24, x22, ls
+        cmp     x24, #0
+        csel    x24, x22, x24, eq
         la      x0, g_p
-        lsl     x2, x22, #2
+        lsl     x2, x24, #2
         mov     x1, x21
         bl      _memcpy
         la      x0, g_p
-        mov     x1, x22
+        mov     x1, x24
         bl      softmax_avx2
         la      x9, g_p
         ldr     s0, [x9, w19, uxtw #2]
@@ -367,6 +456,8 @@ no_scores:
         bl      die
 
         .section .rodata
+s_types:        .ascii  "tokenizer.ggml.token_type"
+s_types_end:
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

@@ -42,7 +42,7 @@ def rules():
             add(a[0], a[1], None)
         elif op == "CONV":
             add(a[0], "4", a[1])
-        elif op in ("F32M", "FMAT", "PARTS", "RUN", "F16M"):
+        elif op in ("F32M", "FMAT", "PARTS", "RUN", "F16M", "TRN", "FB", "TAB"):
             add(a[0], a[1], a[2])
         elif op == "MAT":
             for i in range(4, len(a), 2):
@@ -122,6 +122,10 @@ def widths(kv, arch, layer=None):
     hc, lr = n("hyper_connection.count"), n("hyper_connection.low_rank"); ikl, ih = n("attention.indexer.key_length"), n("attention.indexer.head_count")
     ple = n("embedding_length_per_layer_input"); w = dict(HEAD2=head // 2, PLEL=ple * n("block_count"), ONE=1, DIM=dim, HEADS=heads, HEAD=head, QDIM=heads * head, KVDIM=kvh * head, QG=2 * heads * head, HIDDEN=n("feed_forward_length") or n("expert_shared_feed_forward_length"),
              E=e, F=f, EF=e * f, E2F=2 * e * f, EDIM=e * dim, PLE=n("embedding_length_per_layer_input"), HCDIM=hc * dim, LR=lr, LRHC=lr + hc, IKL=ikl, IQR=ih * ikl)
+    if arch == "inkling2_loop":
+        swa = layer is not None and n("attention.sliding_window_pattern"); rel = n("attention.relative_length")
+        head = n("attention.key_length"); w.update(HEAD=head, QDIM=heads * head, KVDIM=kvh * head, REL=rel, RDIM=heads * rel, RANK=n("loop.gate_rank"), DIM2=2 * dim, DYN=4 * kvh, THREE=3, FOUR=4,
+                                                   EXT=n("attention.sliding_window") if swa else n("attention.relative_extent"))
     mamba = dict(w, INNER=inner, GROUPS=grp, GSIZE=inner // grp if grp else 0, SSMH=dt, CH=inner + 2 * grp * st, SINROWS=2 * inner + 2 * grp * st + dt)
     val = inner; delta = dict(w, LINH=dt, LINHD=inner // dt if dt else 0, VAL=val, CH=val + 2 * grp * st, CHVAL=2 * val + 2 * grp * st, LINH2=2 * dt)
     return [mamba, delta, dict(delta, HIDDEN=n("expert_shared_feed_forward_length")), dict(w, HIDDEN=f)]
@@ -141,7 +145,7 @@ def fit(g, kv, tn, other={}):
             out.append([name, dims, t, off]); continue
         short = re.sub(r"^blk\.\d+\.", "", name); cand = list(RULES.get(short, ()))
         if not name.startswith("blk."):
-            cand = [("DIM", str(vocab)), ("DIM", None), ("HCDIM", None), ("HCDIM", "LR"), ("LR", "HCDIM"), ("HEAD2", None), ("DIM", "PLEL"), ("PLE", None), ("PLEL", str(vocab))]
+            cand = [("DIM", str(vocab)), ("DIM", None), ("HCDIM", None), ("HCDIM", "LR"), ("LR", "HCDIM"), ("HEAD2", None), ("DIM", "PLEL"), ("PLE", None), ("PLEL", str(vocab)), ("DIM", str(d[-1]))]
         rows = 1
         for x in d[1:]:
             rows *= x
@@ -278,6 +282,8 @@ def apply(g, ops, path):
         for x in tn:
             if x[0] in base and x[3] == base[x[0]][3] and size(x[1], x[2]) > size(base[x[0]][1], base[x[0]][2]) and size(x[1], x[2]) < 1 << 33:
                 end += -end % 4096; x[3] = end; end += size(x[1], x[2])
+        if end > 3 << 30:                                                   # a model of that size is no bug
+            raise OverflowError("a file of %d bytes" % end)
     h = [b"GGUF", struct.pack("<IQQ", 3, (len(tn) if nt is None else nt) % (1 << 64), (len(kv) if nk is None else nk) % (1 << 64))]
     for k, v in kv:
         k = k.encode("utf-8", "surrogateescape"); h += [struct.pack("<Q", len(k)), k, v]
@@ -339,6 +345,18 @@ def sound(g, rnd):
         put("expert_shared_feed_forward_length", block * pick(1, 2, 3, 8, 33))
     if g.arch == "qwen4exp" and few():
         put("hyper_connection.count", pick(2, 3, 4, 8)); put("hyper_connection.low_rank", 32 * pick(1, 2, 4, 8, 24)); ikl = 32 * pick(1, 2, 4, 8); put("attention.indexer.key_length", ikl); put("attention.indexer.head_count", pick(1, 2, 4, 16))
+    if g.arch == "inkling2_loop":
+        put("rope.dimension_count", 0)
+        if few():
+            r_ = 8 * pick(1, 2, 3, 4, 8); put("attention.relative_length", r_); put("loop.gate_rank", pick(1, 2, 7, 16, 64, 255, 256))
+        if few():
+            put("attention.relative_extent", pick(1, 2, 7, 8, 9, 40, 1024, 5000)); put("attention.sliding_window", pick(1, 2, 7, 8, 9, 40, 1024))
+        if few():
+            nl = n("block_count"); b = pick(1, 2, 3, 4, 8); st = b * rnd.randrange(0, (nl - 1) // b + 1); put("attn_res.block_size", b); put("loop.start", st); put("loop.end", rnd.randrange(st + 1, nl + 1)); put("loop.count", pick(1, 2, 3, 15))
+        if few():
+            put("expert_feed_forward_length", 64 * pick(1, 2, 3, 16, 33, 64)); e = pick(1, 2, 3, 8, 33, 64, 257, 512); put("expert_count", e); put("expert_used_count", min(e, pick(1, 2, 16, 32)))
+        if few():
+            put("embedding_length", 64 * pick(1, 2, 3, 5, 8, 12))
     if few():
         put("context_length", pick(1, 2, 63, 64, 65, 300, 4096, 1 << 20)); put("attention.sliding_window", pick(1, 2, 3, 64, 1024))
         if not any(v[:4] == b"\x09\0\0\0" and k.startswith(a) for k, v in g.kv):
@@ -371,7 +389,7 @@ def mutate(g, rnd):
             y = num(k); ops.append(["num", k, y if y < 1 << 17 or rnd.random() < 0.1 else y & 1023])
         ops += [["fit"], ["again"]]
     if rnd.random() < 0.04:                                                 # the architecture twice
-        a = rnd.choice(sorted({"qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "granitehybrid", "nemotron_h", "nemotron_h_moe"}))
+        a = rnd.choice(sorted({"qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "granitehybrid", "nemotron_h", "nemotron_h_moe", "inkling2_loop"}))
         ops.append(["first" if rnd.random() < 0.5 else "more", "general.architecture", (struct.pack("<IQ", 8, len(a)) + a.encode()).hex()])
     for _ in range(rnd.choice((0, 0, 1, 2)) if shape else rnd.choice((1, 1, 2, 2, 3, 4, 6))):
         r = rnd.random()

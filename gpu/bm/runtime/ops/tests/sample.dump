@@ -1,4 +1,4 @@
-family 7  tokenizer 2  weights gguf  flags 31  short "sample"  3168 bytes
+family 7  tokenizer 2  weights gguf  flags 31  short "sample"  3200 bytes
 arch llama gpt-neox qwen3
 context cap=max(meta_or(@context_length, 4096), 512) per_pos=(s0 * 4) reserve=(WTS + (s4 << 20))
 scratch -
@@ -20,7 +20,7 @@ tensor t0 "token_embd.weight" types q8_0 q4_k q6_k shape k=s0 m=count("tokenizer
 ltensor t1 "blk.%d.attn_norm.weight" types f32 f16 bf16 shape k=(((L % 2) == 0) ? s0 : (2 * s0))
 ltensor t2 "blk.%d.attn_q.weight" optional shape k=s0 m=(s1 * 128)
 ltensor t3 "blk.%d.attn_k.weight" optional types q5_k perm partial hd=128 rot=64 rows=(s1 * 128) shape k=s0 m=(s1 * 128)
-tensor t4 "output.weight" optional types q4_k perm pairs hd=2 shape k=s0 m=rows(t0)
+tensor t4 "output.weight" optional types q4_k test q8_0 iq4_xs perm pairs hd=2 shape k=s0 m=rows(t0)
 act a0 s0 rows
 act a1 (s1 * s4) rows
 act a2 rows(t0)

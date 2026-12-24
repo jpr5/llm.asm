@@ -48,7 +48,7 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'qsa_index': {48: ('raw', 8), 56: ('pool', 8), 64: ('nh', 1), 68: ('hd', 1), 72: ('top', 1),
                         76: ('kpool', 1), 80: ('eps', 2), 84: ('rot', 1), 88: ('theta', 2)},
           'scale': {48: ('c', 2)}}
-GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
+GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 11: 'q3_k', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 21: 'iq3_s', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',
        0x22: '>>', 0x30: '+.', 0x31: '-.', 0x32: '*.', 0x33: '/.', 0x37: '<.', 0x38: '>.'}
@@ -87,22 +87,27 @@ class Prog:
         self.tmask = self.table('tmask', h['ntensor'], '<I')
         # the extensions: a count of offsets, then the RoPE tables' extras (rot,
         # freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a
-        # count of 3: then the requirement's expression; of 5: then the check's and
-        # the tensors' shapes (weights per row, rows)
+        # count of 3: then the requirement's expression; of 6: that, the masks of
+        # the types under test, the check's expression and the tensors' shapes
+        # (weights per row, rows)
         self.rx = [(NONE, NONE, NONE)] * h['nrope']
         self.tx = [(0, NONE, NONE, NONE)] * h['ntensor']
+        self.tt = [(0,)] * h['ntensor']
         self.sh = [(NONE, NONE)] * h['ntensor']
         self.extsecs = []
         if self.ext:
             h['ext'] = self.ext
             (n,) = self.table('ext', 1, '<I')[0:1][0]
-            need(n in (2, 3, 5), 'extension count %d' % n)
+            need(n in (2, 3, 6), 'extension count %d' % n)
             h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
             h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n >= 3 else NONE
-            h['check'], h['sh'] = struct.unpack_from('<II', b, self.ext + 16) if n == 5 else (NONE, 0)
+            h['tt'], h['check'], h['sh'] = struct.unpack_from('<III', b, self.ext + 16) if n == 6 else (0, NONE, 0)
             self.secs[-1] = ('ext', self.ext, self.ext + 4 + 4 * n)
-            need(h['rx'] or h['tx'] or h['req'] != NONE or n == 5 and (h['check'] != NONE or h['sh']), 'an empty extension table')
+            need(h['rx'] or h['tx'] or h['req'] != NONE or h['tt'] or h['check'] != NONE or h['sh'], 'an empty extension table')
             self.extsecs.append('ext')
+            if h['tt']:
+                self.tt = self.table('tt', h['ntensor'], '<I')
+                self.extsecs.append('tt')
             if h['rx']:
                 self.rx = self.table('rx', h['nrope'], '<III')
                 self.extsecs.append('rx')
@@ -363,8 +368,10 @@ class Prog:
         o.append('strings ' + ' '.join('%d:"%s"' % x for x in enumerate(self.strings)))
         for i, (e, f) in enumerate(self.scalars):
             o.append('%s s%d = %s' % ('f32' if f else 'u32', i, self.eref(e)))
-        for i, ((n, l, opt), (m,), (pk, pa, pr, pn), (sk, sm)) in enumerate(zip(self.tensors, self.tmask, self.tx, self.sh)):
-            ty = [GTYPES.get(t, str(t)) for t in range(32) if m >> t & 1]
+        for i, ((n, l, opt), (m,), (pk, pa, pr, pn), (tt,), (sk, sm)) in enumerate(zip(self.tensors, self.tmask, self.tx, self.tt, self.sh)):
+            ty = [GTYPES.get(t, str(t)) for t in range(32) if (m & ~tt) >> t & 1]
+            if tt:
+                ty += ['test'] + [GTYPES.get(t, str(t)) for t in range(32) if tt >> t & 1]
             perm = ''
             if pk == 1:
                 perm = ' perm pairs hd=%s' % self.eref(pa)

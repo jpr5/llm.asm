@@ -3,7 +3,7 @@
 NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
 
     engine_test.py launches [--trace ENGINE]   every launch is the x86-64 engine's
-    engine_test.py shape [--trace ENGINE]      the same for a file of Qwen3-4B's shape
+    engine_test.py shape [--trace ENGINE]      the same for files of Qwen3-4B's and Qwen3.5-4B's shape
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
 
@@ -11,13 +11,16 @@ launches: the x86-64 engine's Blackwell build and tie-nv read the same small
 file and the same prompts.  Launch by launch, kernel, grid, block, registers,
 shared memory, the split of a core's memory, prefetch, barriers and every
 argument are compared; addresses must agree buffer by buffer, and each word of
-the weights that the CPU wrote.  shape: the real model's 36 layers, sizes and
-types, its weights zeros (3 GB of disk while it runs); no weights are compared.  The x86-64 side is the tracing driver's
+the weights that the CPU wrote.  shape: the real models' layers and sizes, their
+weights zeros (3 GB of disk while it runs); no weights are compared.  The x86-64 side is the tracing driver's
 (scripts/gpu/trace); without --trace it is built here (nasm, make).
 
-TOOL names a cross toolchain, RUN what runs its programs (qemu-aarch64).
+--cpu names Qwen3's engine; Qwen3.5's is beside it (make build/asm-llm
+build/asm-llm-qwen35).  Qwen3.5's 248,320 embedding rows are converted on the
+emulator, too: about three hours of one core.  TOOL names a cross toolchain, RUN what runs its programs (qemu-aarch64).
 """
 import argparse
+import importlib.util
 import os
 import re
 import struct
@@ -32,6 +35,8 @@ sys.path[:0] = [os.path.join(ROOT, *p.split("/")) for p in ("gpu/spark", "gpu/sp
 import gen_steps    # noqa: E402
 import model    # noqa: E402
 import tape     # noqa: E402
+sys.path.append(os.path.join(ROOT, "00-engine", "tools", "trace"))
+import synth_gguf   # noqa: E402
 
 NATIVE = os.uname().machine == "aarch64"
 TOOL = os.environ.get("TOOL", "" if NATIVE else "aarch64-linux-gnu-")
@@ -82,8 +87,9 @@ class Gpu(model.Model):
     """The GPU that runs chains of launches: each is kept, and computed if there is something that can"""
     DROPS, CHAINS = (0x1011, 0x10), True
 
-    def __init__(self, image, work=None, **kw):
+    def __init__(self, image, work=None, lose=(), **kw):
         super().__init__([], mem=16 << 30, free_kib=100 << 20, **kw)
+        self.lose = lose                            # launches whose time the program never sees
         self.image, self.work, self.list, self.base = image, work, [], None
 
     def launch(self, va):
@@ -108,12 +114,23 @@ class Gpu(model.Model):
             self.launches += 1
             if self.work:
                 self.work(self, l)
-            if f(288, 1):
-                if f(289, 2) != 2 or not f(300, 1) or not f(291, 1):
-                    raise Wrong("the release at the end")
-                self.wr(f(480, 40), struct.pack("<II", f(544, 32), f(576, 32)))
+            self.clock += 1000
+            told = False
+            for on, size, bar, wide, at, low in ((288, 289, 291, 300, 480, 544), (304, 305, 307, 316, 768, 832)):
+                if not f(on, 1):
+                    continue
+                if f(size, 2) == 0 and not f(wide, 1):              # four words: a number, the time
+                    if told:
+                        time.sleep(0.001)                           # (the program may be there first)
+                    if self.launches not in self.lose:
+                        self.wr(f(at, 40), struct.pack("<IIQ", f(low, 32), 0, self.clock))
+                elif f(size, 2) == 2 and f(wide, 1) and f(bar, 1) and f(624, 2) == 1:
+                    self.wr(f(at, 40), struct.pack("<II", f(low, 32), f(low + 32, 32)))
+                    told = True
+                else:
+                    raise Wrong("a release of another kind")
             if not f(336, 1):
-                if not f(288, 1):
+                if not told:
                     raise Wrong("a chain that ends without a word")
                 return
             va = f(384, 32) << 8
@@ -128,14 +145,14 @@ def build(folder):
         return os.path.join(folder, "tie-nv"), f.read()
 
 
-def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1):
+def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=()):
     """-> status, what it said, the scores"""
     p, s = os.path.join(folder, "ids"), os.path.join(folder, "scores")
     with open(p, "w") as f:
         f.write((" ".join(map(str, [n] + ids)) + "\n") * times)
     if os.path.exists(s):
         os.remove(s)
-    rc, out = model.run(RUN + [program, file, p, str(context), "0", s], gpu, timeout)
+    rc, out = model.run(RUN + [program, file, p, str(context), "0", s, *more], gpu, timeout)
     scores = b""
     if os.path.exists(s):
         with open(s, "rb") as f:
@@ -167,7 +184,7 @@ class Shapes(tape.Trace):
 def kernel_names():
     """offset in the exact image -> name"""
     with open(os.path.join(ROOT, "gpu", "arm64", "kernels120.inc")) as f:
-        return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if ".equ" in l}
+        return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if " KO_" in l}
 
 
 def same(trace, gpu):
@@ -220,7 +237,9 @@ def code(trace, q, size):
 
 
 RUNS = (("Q4_K_M", 1, 3, 4096), ("Q4_K_M", 33, 3, 4096), ("Q4_K_M", 600, 2, 1024), ("Q4_K_M", 512, 1, 1000), ("Q4_K_M", 513, 2, 4096),
-        ("mixed", 1, 2, 4096), ("mixed", 40, 2, 4096))          # file, prompt, tokens written, context
+        ("mixed", 1, 2, 4096), ("mixed", 40, 2, 4096),
+        ("Qwen3.5", 1, 3, 4096), ("Qwen3.5", 33, 3, 4096), ("Qwen3.5", 600, 2, 1024), ("Qwen3.5", 513, 2, 4096),
+        ("Qwen3.5", 20, 2, 1000))                               # file, prompt, tokens written, context
 
 
 def tracer(a, work, data):
@@ -252,11 +271,40 @@ def one(name, program, image, trace, file, n, steps, context, work, kind):
 def shape(a, work):
     program, image = build(os.path.join(work, "b"))
     file = os.path.join(work, "4b.gguf")
-    subprocess.run([sys.executable, os.path.join(ROOT, "00-engine", "tools", "trace", "synth_gguf.py"), "qwen3-4b", file], check=True,
-                   stdout=subprocess.DEVNULL)
     trace = tracer(a, work, False)
-    for n, steps, context in ((1, 2, 4096), (600, 2, 8192), (30, 1, 32768)):
-        one("Qwen3-4B's shape", program, image, trace, file, n, steps, context, work, Shapes)
+    synth_gguf.MODELS["qwen35-4b"] = QWEN35_4B
+    for name, model_of, runs in (("Qwen3-4B's shape", "qwen3-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 32768))),
+                                 ("Qwen3.5-4B's shape", "qwen35-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 65536)))):
+        if a.only and a.only not in name:
+            continue
+        head, data, _ = synth_gguf.build(model_of)
+        with open(file, "wb") as f:
+            f.write(head)
+            f.truncate(len(head) + data)
+        for n, steps, context in runs:
+            one(name, program, image, trace, file, n, steps, context, work, Shapes)
+
+
+def qwen35_4b(c, layers, mix):
+    """synth_gguf's Qwen3.5 with the 4B's 32 value heads, and a Q4_K_M file's types"""
+    meta, t, *rest = synth_gguf.qwen35(c, layers, mix)
+    wide = {"attn_gate": 1, "attn_qkv": 1, "ssm_conv1d": 1, "ssm_out": 0, "ssm_a": 0, "ssm_dt": 0, "ssm_alpha": 1, "ssm_beta": 1}
+    types = {"token_embd": tape.g.T_Q6_K, "attn_qkv": tape.g.T_Q5_K, "ssm_out": tape.g.T_Q5_K, "ssm_alpha": tape.g.T_Q8_0,
+             "ssm_beta": tape.g.T_Q8_0}
+    out = []
+    for name, shape, ty in t:
+        part = name.split(".")[2 if name.startswith("blk.") else 0]
+        if part in wide:                            # 2,048 -> 4,096 values, 16 -> 32 heads
+            k = wide[part]
+            shape = tuple(x + 2048 if i == k and x >= 2048 else 2 * x if i == k else x for i, x in enumerate(shape))
+        layer = int(name.split(".")[1]) if name.startswith("blk.") else 0
+        q4 = tape.g.T_Q6_K if part in ("attn_v", "ffn_down") and synth_gguf.more_bits(layer, layers) else tape.g.T_Q4_K
+        out.append((name, shape, ty if ty == synth_gguf.F32 else types.get(part, q4)))
+    meta.update({"qwen35.ssm.time_step_rank": 32, "qwen35.ssm.inner_size": 4096})
+    return (meta, out, *rest)
+
+
+QWEN35_4B = qwen35_4b, dict(name="Qwen3.5-4B", dim=2560, ff=9216, heads=16, kv_heads=4, vocab=248320, layers=32), None
 
 
 def launches(a, work):
@@ -266,27 +314,61 @@ def launches(a, work):
     q4, q6, q8 = tape.g.T_Q4_K, tape.g.T_Q6_K, tape.g.T_Q8_0
     mixed = {"blk.0.attn_k.weight": q6, "blk.0.ffn_up.weight": q8, "blk.0.attn_output.weight": q8, "blk.1.attn_v.weight": q8,
              "blk.1.ffn_gate.weight": q6, "blk.1.ffn_up.weight": q6, "blk.1.ffn_down.weight": q8, "token_embd.weight": q4}
-    files = [("Q4_K_M", ()), ("mixed", mixed)]
-    for name, types in files:
-        tape.model("qwen3", os.path.join(work, name + ".gguf"), types)
+    for name, family, types in (("Q4_K_M", "qwen3", ()), ("mixed", "qwen3", mixed), ("Qwen3.5", "qwen35", ())):
+        tape.model(family, os.path.join(work, name + ".gguf"), types)
     for name, n, steps, context in RUNS if not a.only else [r for r in RUNS if r[0] == a.only]:
         file = os.path.join(work, name + ".gguf")
         one(name, program, image, trace, file, n, steps, context, work, tape.Trace)
     # a second conversation in one run starts where the first did
-    gpu = Gpu(image)
-    rc, out, _ = engine(program, gpu, file, [5, 6, 7], 3, 4096, work, times=2)
-    first = next(i for i, l in enumerate(gpu.list) if kernel_names()[l["at"]].startswith("k_x_embed"))
-    talk = [(l["at"], l["const"], l["grid"]) for l in gpu.list[first:]]
-    with open(os.path.join(ROOT, "server", "exact.version")) as f, open(os.path.join(ROOT, "gpu", "chips.tsv")) as c:
-        version, record = f.read().strip(), c.read()
-    said = True
-    for chip, name in (((0x1B0, 0xB), "GB20B"), ((0x1B0, 2), "GB202"), ((0x1C0, 1), "unknown (architecture 0x1c0, implementation 0x1)")):
-        rc2, o, _ = engine(program, Gpu(image, chip=chip), file, [5], 1, 512, work)
-        ran = "ran\tsm120-exact-%s\tqwen3\t%s\t" % (version, name) in record
-        said = said and rc2 == 0 and "chip: %s, tie-exact/%s: its sm_120 kernels %s" % (name, version, "ran right" if ran else "are not proven") in o
-    check("the chip is named, and whether it is proven", said, o[:1500])
-    check("two prompts in one run: the same launches twice", rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
-          out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
+    gen = generator()
+    version = gen.exact_version()
+    proofs = gen.proofs(version)[1]
+    for family, name in (("qwen3", "Q4_K_M"), ("qwen35", "Qwen3.5")):
+        if a.only and name != a.only:
+            continue
+        file = os.path.join(work, name + ".gguf")
+        gpu = Gpu(image)
+        clean = Recurrent(gpu) if family == "qwen35" else None
+        rc, out, _ = engine(program, gpu, file, [5, 6, 7], 3, 4096, work, times=2)
+        first = next(i for i, l in enumerate(gpu.list) if kernel_names()[l["at"]].startswith("k_x_embed"))
+        talk = [(l["at"], l["const"], l["grid"]) for l in gpu.list[first:]]
+        said = True
+        for chip, called in (((0x1B0, 0xB), "GB20B"), ((0x1B0, 2), "GB202"), ((0x1C0, 1), "unknown (architecture 0x1c0, implementation 0x1)")):
+            rc2, o, _ = engine(program, Gpu(image, chip=chip), file, [5], 1, 512, work)
+            words = {None: "are not proven on this chip yet", True: "ran right on this chip before\n",
+                     False: "ran right on this chip before, but some have other bytes now"}
+            state = not proofs[called, family] if (called, family) in proofs else None
+            said = said and rc2 == 0 and "chip: %s, tie-exact/%s: its sm_120 kernels %s" % (called, version, words[state]) in o
+        check("%s: the chip is named, and whether it is proven" % name, said, o[:1500])
+        check("%s, two prompts in one run: the same launches twice" % name, rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
+              out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
+        if clean:
+            check("%s: the second prompt finds its recurrent states zero" % name, clean.found == [True] * 8, clean.found)
+
+
+class Recurrent:
+    """What each prompt finds in the DeltaNet layers' states, which this GPU then fills"""
+
+    def __init__(self, gpu):
+        self.names, self.found = kernel_names(), []
+        gpu.work = self.work
+
+    def work(self, m, l):
+        name = self.names[l["at"]]
+        at = {"k_x_cstate35": (0x170, 0x190, 12), "k_x_delta35": (0x188, 0x19C, 128 * 128 * 4)}.get(name)
+        if at:                                      # state, its rows (a value head's: 128 x 128), a row's bytes
+            va, n = struct.unpack_from("<Q", l["const"], at[0])[0], struct.unpack_from("<I", l["const"], at[1])[0] * at[2]
+            if struct.unpack_from("<I", l["const"], 0x1A0)[0] == 3:             # a prompt
+                self.found.append(not any(m.rd(va, n)))
+            m.wr(va, b"\1" * n)
+
+
+def generator():
+    """gpu/arm64/gen.py (there is another gen.py beside the model)"""
+    spec = importlib.util.spec_from_file_location("arm64_gen", os.path.join(ROOT, "gpu", "arm64", "gen.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    return gen
 
 
 def emulator():
@@ -299,11 +381,7 @@ def emulator():
     tieops = os.path.join(ROOT, "build", "gpu", "ops", "tieops")
     if not os.path.exists(tieops):
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops.sh")], check=True, stdout=subprocess.DEVNULL)
-    at = {}
-    for l in subprocess.run(["nm", tieops], stdout=subprocess.PIPE, check=True).stdout.decode().splitlines():
-        p = l.split()
-        if len(p) == 3:
-            at[p[2]] = int(p[0], 16)
+    at = {n: v for n, _, v in generator().Obj(tieops).syms if n}
     with open(tieops, "rb") as f:
         elf = f.read()
     off, size, num = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
@@ -352,9 +430,13 @@ def whole(a, work):
     # the CPU engine shows all scores after a prompt only: after a written token they can be compared where no layer has Q6_K
     q4, q8 = tape.g.T_Q4_K, tape.g.T_Q8_0
     plain = {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q8}
-    for name, types, prompt, steps in (("Q4_K_M", (), 9, 3), ("no Q6_K in the layers", plain, 40, 2)):
+    for name, family, types, prompt, steps in (("Q4_K_M", "qwen3", (), 9, 3), ("no Q6_K in the layers", "qwen3", plain, 40, 2),
+                                               ("Qwen3.5", "qwen35", (), 9, 3)):
+        if a.only and name != a.only:
+            continue
         file = os.path.join(work, "model.gguf")
-        tape.model("qwen3", file, types)
+        tape.model(family, file, types)
+        cpu_engine = a.cpu and a.cpu + ("-qwen35" if family == "qwen35" and not NATIVE else "")     # (ARM64's one engine has both)
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
         t0 = time.time()
@@ -364,9 +446,9 @@ def whole(a, work):
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         n = len(scores) // steps
         for k in range(steps if a.cpu and n else 0):
-            if k == 0 or types:
+            if k == 0 or types or family == "qwen35":     # (Qwen3.5 reads one kind of rows for both)
                 f = os.path.join(work, "cpu.f32")
-                subprocess.run([a.cpu, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", "--exact",
+                subprocess.run([cpu_engine, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", "--exact",
                                 "--dump-logits", f], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 with open(f, "rb") as g:
                     want = g.read()
@@ -375,7 +457,7 @@ def whole(a, work):
                 check("%s, %d tokens read, %d written: %d scores are the CPU engine's" % (name, prompt, k, n // 4), not diff and len(x) == len(y),
                       "%d differ" % diff)
         if a.cpu and n:                             # each token as the CPU engine writes it: its id and its log-probability over all scores
-            cpu = gen_steps.steps([a.cpu], file, ids, steps, ["--exact", "-c", "4096"])
+            cpu = gen_steps.steps([cpu_engine], file, ids, steps, ["--exact", "-c", "4096"])
             lnp = [int(x, 16) for x in re.search(r"# lnp (.*)", out).group(1).split()]
             want = [(struct.unpack_from("<Q", b)[0], struct.unpack_from("<I", b, 16)[0]) for b in cpu] if isinstance(cpu, list) else cpu
             check("%s: %d tokens written, each one and its log-probability the CPU engine's" % (name, steps), want == list(zip(lnp, got)), (want, lnp, got))
@@ -386,7 +468,7 @@ def main():
     ap.add_argument("what", choices=("launches", "shape", "whole"))
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
-    ap.add_argument("--only", help="launches: this file alone")
+    ap.add_argument("--only", help="this file alone")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:
         globals()[a.what](a, work)

@@ -217,7 +217,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -259,8 +259,9 @@ mounted.
   card yet, so the engine does not start with them.  For a test on a card,
   `TIE_FAST=t` starts it in fast mode.  Fast mode then needs 24 GB for a 27B
   Q4_K_M file; exact mode makes its own rows of the weights beside the file's,
-  35 GB together.  Unsloth's UD files have IQ4 matrices, which the GPU engine
-  doesn't read.
+  35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
+  UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
+  refuses them.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
@@ -276,13 +277,13 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S, the
-  GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 on
+  the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
   24 GB card has room for 8,192.
 - A mixture of experts' file may be larger than the machine's memory: a
   g5.xlarge (16 GB) serves both.
-- Qwen4 runs in fast mode only.
+- Qwen4 has a context of 2,048 tokens, in either mode.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
@@ -312,8 +313,8 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`).  Qwen4 has no
-exact rows yet.  Asked for exact mode where it has none, the engine does not
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the L4
+Qwen4 too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

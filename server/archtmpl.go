@@ -38,6 +38,11 @@ package main
 //  21 Muse Glimmer <|begin_of_text|> <|start|> <|message|> <|eot|> <|eom|> (messages to a
 //                 recipient; a reply ends at <|eot|> or <|end_of_text|>)
 //
+//  22 Inkling 2   <|message_system|> <|content_text|> <|end_message|> <|message_user|>
+//                 <|content_model_end_sampling|> <|content_thinking|>; <|message_model|>
+//                 is the id after <|message_user|>, which the engine checks (no
+//                 generation prompt: the model names its messages)
+//
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
 // which the engine encodes on its own as the CLI does with the template's
@@ -69,7 +74,11 @@ package main
 // message (the date, a first system message as its instructions, the
 // reasoning strength, the recipients), then <|start|>role<|message|>
 // content<|eot|>, an assistant's to its recipient "user", without its
-// reasoning, and breaks "<|" in every content (museEsc; no tools).
+// reasoning, and breaks "<|" in every content (museEsc; no tools); Inkling 2
+// writes every message as its role's token, <|content_text|>content
+// <|end_message|>, an assistant's without its reasoning and with
+// <|content_model_end_sampling|> after it, and the thinking effort as a system
+// message in front of the first message that is not one (no tools, no images).
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -108,6 +117,7 @@ const (
 	tplChatMLBos = 17 // 16 after the BOS <s> (Nemotron 3)
 	tplQwen4     = 18 // Qwen4: "Reasoning effort is set to E." first, <think> after the assistant header
 	tplMuse      = 21 // Muse Glimmer: messages to "self", "commentary" and "user"
+	tplInkling   = 22 // Inkling 2: messages of text and of thoughts, "Thinking effort level: E"
 )
 
 const (
@@ -121,7 +131,7 @@ const (
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
 	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4,
-	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4, tplMuse: 5}
+	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4, tplMuse: 5, tplInkling: 6}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -134,10 +144,15 @@ type ArchTemplate struct {
 	IDs  [6]uint32
 	// Effort: gpt-oss's reasoning effort in its system message (low, medium,
 	// high; "" is medium, the template's default); Qwen4's (xhigh, high, low,
-	// off; "" is off); Muse Glimmer's (low, medium, high, xhigh; "" is xhigh)
+	// off; "" is off); Muse Glimmer's (low, medium, high, xhigh; "" is xhigh);
+	// Inkling 2's (inklingEfforts; "" is high)
 	Effort string
 	// Think: the reply opens with an open think block (Granite 4.2, Nemotron)
 	Think bool
+	// Answer: the generation prompt opens the message of the answer, so that the
+	// reply is its text alone (response_format). gpt-oss, Muse Glimmer, Inkling 2,
+	// whose replies are messages
+	Answer bool
 	// Date: the date in gpt-oss's and Muse Glimmer's system message (YYYY-MM-DD);
 	// empty: today's.
 	Date string
@@ -174,7 +189,7 @@ func (info ReadyInfo) thinking() (on, off, byDefault bool) {
 	switch info.Arch.Kind {
 	case tplR1, tplR1Think:
 		return true, false, true
-	case tplGptOss, tplQwen4, tplMuse:
+	case tplGptOss, tplQwen4, tplMuse, tplInkling:
 		return true, true, false
 	case tplChatMLTh, tplChatMLBos:
 		return true, true, true
@@ -204,6 +219,8 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<|return|>", "<|call|>"}
 	case tplMuse:
 		return []string{"<|eot|>", "<|end_of_text|>"}
+	case tplInkling:
+		return []string{"<|content_model_end_sampling|>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
 }
@@ -563,6 +580,42 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			}
 			b.tok(eot)
 		}
+	case tplInkling:
+		system, text, end, user, done := id[0], id[1], id[2], id[3], id[4]
+		effort := func() {
+			b.tok(system, text)
+			b.text("Thinking effort level: " + inklingEfforts[t.Effort])
+			b.tok(end)
+		}
+		said := false
+		for i, m := range msgs {
+			if m.Role != "system" && m.Role != "developer" && !said {
+				said = true
+				effort()
+			}
+			c := m.Content
+			switch m.Role {
+			case "user":
+				b.tok(user)
+			case "assistant":
+				b.tok(user + 1) // <|message_model|>
+				c = stripThink(c)
+			default:
+				b.tok(system)
+			}
+			b.tok(text)
+			b.text(c)
+			if openLast && i == len(msgs)-1 {
+				return
+			}
+			b.tok(end)
+			if m.Role == "assistant" {
+				b.tok(done)
+			}
+		}
+		if !said {
+			effort()
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -620,6 +673,8 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 		b.tok(t.IDs[2])
 	case tplMuse:
 		b.tok(t.IDs[3])
+	case tplInkling:
+		b.tok(t.IDs[2])
 	}
 }
 
@@ -674,9 +729,22 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 	case tplGptOss:
 		b.tok(t.IDs[0])
 		b.text("assistant")
+		if t.Answer {
+			b.tok(t.IDs[3])
+			b.text("final")
+			b.tok(t.IDs[1])
+		}
 	case tplMuse:
 		b.tok(t.IDs[1])
 		b.text("assistant")
+		if t.Answer {
+			b.text(" to=user")
+			b.tok(t.IDs[2])
+		}
+	case tplInkling: // the model names its message
+		if t.Answer {
+			b.tok(t.IDs[3]+1, t.IDs[1])
+		}
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")
@@ -693,16 +761,14 @@ func (t *ArchTemplate) Prompt(msgs []Message) []Segment {
 
 // OpenPrompt renders the messages with the last (user) message left open,
 // and the segments that close it and start the reply (Muse Glimmer: the
-// message to the user, whose text comes next).
+// message to the user, Inkling 2: a message of text, whose text comes next).
 func (t *ArchTemplate) OpenPrompt(msgs []Message) (prefix, reply []Segment) {
 	var b, r segBuilder
 	t.render(&b, msgs, true)
 	t.closeUser(&r)
-	t.generationPrompt(&r)
-	if t.Kind == tplMuse {
-		r.text(" to=user")
-		r.tok(t.IDs[2])
-	}
+	a := *t
+	a.Answer = t.Kind == tplMuse || t.Kind == tplInkling
+	a.generationPrompt(&r)
 	return b.done(), r.done()
 }
 
@@ -717,6 +783,12 @@ func (t *ArchTemplate) effort() string {
 	if t.Kind == tplMuse {
 		if t.Effort == "" {
 			return "xhigh"
+		}
+		return t.Effort
+	}
+	if t.Kind == tplInkling {
+		if t.Effort == "" {
+			return "high"
 		}
 		return t.Effort
 	}
@@ -772,6 +844,10 @@ var museStrength = strings.NewReplacer("Reasoning effort", "Reasoning strength",
 
 // museEfforts: reasoning_effort as the number the system message names
 var museEfforts = map[string]string{"low": "8", "medium": "32", "high": "256", "xhigh": "512", "": "512"}
+
+// inklingEfforts: reasoning_effort as the number the system message names
+var inklingEfforts = map[string]string{"none": "0", "minimal": "0.1", "low": "0.2", "medium": "0.7", "high": "0.9",
+	"xhigh": "0.99", "max": "0.99", "": "0.9"}
 
 // museSystem: Muse Glimmer's system message as its template writes it with no
 // tools: model identity, knowledge cutoff, the date, the instructions, the
@@ -830,15 +906,22 @@ type replyFilter interface {
 }
 
 // NewFilter: the reply filter of the template, or nil (the text as it is).
-// gpt-oss: harmonyFilter; Muse Glimmer: museFilter.
+// gpt-oss: harmonyFilter; Muse Glimmer: museFilter; Inkling 2: inklingFilter.
 func (t *ArchTemplate) NewFilter(think bool) replyFilter {
+	state := 0
+	if t.Answer { // the message is open
+		state = 2
+	}
 	if t.Kind == tplMuse {
-		return &museFilter{start: t.IDs[1], msg: t.IDs[2], eot: t.IDs[3], eom: t.IDs[4], think: think}
+		return &museFilter{start: t.IDs[1], msg: t.IDs[2], eot: t.IDs[3], eom: t.IDs[4], think: think, state: state}
+	}
+	if t.Kind == tplInkling {
+		return &inklingFilter{text: t.IDs[1], end: t.IDs[2], thinking: t.IDs[5], think: think, state: state}
 	}
 	if t.Kind != tplGptOss {
 		return nil
 	}
-	return &harmonyFilter{start: t.IDs[0], msg: t.IDs[1], end: t.IDs[2], ch: t.IDs[3], think: think}
+	return &harmonyFilter{start: t.IDs[0], msg: t.IDs[1], end: t.IDs[2], ch: t.IDs[3], think: think, state: state, fin: state / 2}
 }
 
 // harmonyFilter: a gpt-oss reply is messages, <|channel|>NAME<|message|>TEXT
@@ -891,6 +974,43 @@ func (f *harmonyFilter) cut(id uint32, b []byte) []byte {
 		}
 		return nil
 	case 2:
+		return b
+	}
+	return nil
+}
+
+// inklingFilter: an Inkling 2 reply is messages, <|message_model|>CONTENT
+// TEXT<|end_message|>; the client gets the text of those whose content is
+// <|content_text|> and, with thinking on, of <|content_thinking|>, framed as
+// harmonyFilter frames another channel's; no other content (a tool call). The
+// engine's CLI does the same (main go_emit).
+type inklingFilter struct {
+	text, end, thinking uint32
+	think               bool
+	state               int // 0 outside a message's text, 1 thoughts, 2 an answer's, 3 not writing
+}
+
+func (f *inklingFilter) cut(id uint32, b []byte) []byte {
+	switch id {
+	case f.text:
+		f.state = 2
+		return nil
+	case f.thinking:
+		if f.think {
+			f.state = 1
+			return []byte("<think>\n")
+		}
+		f.state = 3
+		return nil
+	case f.end:
+		thoughts := f.state == 1
+		f.state = 0
+		if thoughts {
+			return []byte("\n</think>\n\n")
+		}
+		return nil
+	}
+	if f.state == 1 || f.state == 2 {
 		return b
 	}
 	return nil

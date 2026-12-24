@@ -123,7 +123,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     return "hang", b"", False
                 return rc, out if isinstance(out, bytes) else out.encode("latin1", "replace"), rc == 0
-            engines.append(("tie-nv", spark, ("qwen3",)))
+            engines.append(("tie-nv", spark, ("qwen3", "qwen35")))
         if a.metal:
             def metal(g, mode):
                 rc, out, err = fuzz.run([a.metal, "-m", file, "-c", "256", mode, "--ids", "5,6,7", "-n", "2"] +

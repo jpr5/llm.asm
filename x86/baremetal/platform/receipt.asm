@@ -249,6 +249,10 @@ rc_write:
     test    qword [g_gen + GR_FLAGS], GRF_THINK
     cmovz   rdi, rax
     call    ob_s
+    cmp     qword [g_engine_info + EI_TMPL], 22
+    jne     .no_ink
+    S       ',"reasoning_effort":"high"' ; Inkling 2: the thinking effort of its system message
+.no_ink:
     mov     edi, [g_gen + GR_DAY]       ; gpt-oss, Muse Glimmer: what the system message says
     test    edi, edi
     jz      .no_day

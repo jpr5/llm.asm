@@ -16,7 +16,7 @@ tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0 shape k=dim m=count("
 ltensor nrm      "blk.%d.attn_norm.weight"  types f32 bf16 f16 shape k=(L % 2 == 0) ? dim : 2 * dim
 ltensor wq       "blk.%d.attn_q.weight" optional shape m=nh * 128 k=dim
 ltensor wk       "blk.%d.attn_k.weight" optional types q5_k perm partial hd=128 rot=64 rows=nh * 128 shape k=dim m=nh * 128
-tensor  head     "output.weight" optional  types q4_k perm pairs hd=2 shape k=dim m=rows(emb)
+tensor  head     "output.weight" optional  types q4_k test q8_0 iq4_xs perm pairs hd=2 shape k=dim m=rows(emb)
 check nh > 0 && dim % nh == 0 && rows(emb) >= ends(@a.first, "b.second") || count(@list) == 3
 
 f32 eps   = metaf_or(@attention.layer_norm_rms_epsilon, 1e-6)

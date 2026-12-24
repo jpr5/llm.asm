@@ -462,10 +462,11 @@ didn't cover:
 | a file with a damaged header, refused by TIE's own GPU engine, was given to upstream's Qwen3.5 one, which checks less. Test: the same | `gpu/bm/engine.asm` | fixed |
 | tie-metal and the ARM64 engine for NVIDIA's driver read a GGUF file's lengths, counts and offsets without comparing them with its end. Test: `make test-gpu-hostile-nv`, and `scripts/gpu/test_hostile_files.py --metal` on a Mac | `gpu/metal/gguf.s`, `prog.s` | fixed |
 | a Gemma 4 file whose experts are more than about four times as wide as the model had the x86-64 CPU engine write past a buffer, and crash or hang. ARM64's buffer was right. Test: `make test-hostile-files` | `shared/gemma.inc` | fixed |
-| `scripts/tie check` and `build` ran a file's chat template with no limit on time or memory, and in whatever jinja2 was installed, also one whose sandbox has a known way out. Test: `make test-tie` | `scripts/tie` | fixed (a process of its own, with limits; such a jinja2 is refused) |
+| `scripts/tie check` and `build` ran a file's chat template with no limit on time or memory, and in whatever jinja2 was installed, also one whose sandbox has a known way out. The compiled `tie build` had a time limit only. Test: `make test-tie`, `TestHostileTemplates` | `scripts/tie`, `server/internal/imagebuild` | fixed (a process of its own, with limits; such a jinja2 is refused) |
 | `scripts/tie check` ended in a Python error for keys of another type, arrays inside arrays or an alignment of 0, and printed names out of the file as they came. Test: the same | `scripts/tie` | fixed |
+| the ARM64 CPU engine printed a tensor's unknown type number with one wrong character, which could be a control character. Test: `make test-hostile-files` | `aarch64/gguf.s` | fixed |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines
-for every family but Gemma 4 above, with its tokenizers, merges and list of templates
+for every family but Gemma 4 above, Inkling 2's and Qwen4's among them, with its tokenizers, merges and list of templates
 (`make fuzz-files`), the `.asmbin` loader of both, versions 1 to 4 (`make fuzz-files`, `scripts/test_model_check.py`), and the
 server's reading of a GGUF file's architecture (`FuzzGGUFArch`).

@@ -266,6 +266,7 @@ me_range:   .asciz "error: a value out of range\n"
         .globl g_gm_emb, g_gm_embq4, g_gm_ready, g_gm_s, g_gm_plemb, g_gm_plprj
         .globl g_mu_on, g_gm_lmq4
         .globl g_gm_plnrm, g_gm_plwt, g_go_win, g_go_yarn, g_go_ready, g_q4_on
+        .globl g_ik_lt, g_ik_h, g_ik_en, g_ik_oq, g_ik_lm, g_ik_ready
         .zerofill __DATA,__bss,g_ctx,CTX_SIZE,6
         .zerofill __DATA,__bss,g_ld,LD_END,6
         .zerofill __DATA,__bss,g_tokfile,8,3
@@ -293,4 +294,10 @@ me_range:   .asciz "error: a value out of range\n"
         .zerofill __DATA,__bss,g_go_win,8,3
         .zerofill __DATA,__bss,g_go_yarn,40,3
         .zerofill __DATA,__bss,g_go_ready,4,2
+        .zerofill __DATA,__bss,g_ik_lt,8,3
+        .zerofill __DATA,__bss,g_ik_h,144,3
+        .zerofill __DATA,__bss,g_ik_en,8,3
+        .zerofill __DATA,__bss,g_ik_oq,8,3
+        .zerofill __DATA,__bss,g_ik_lm,8,3
+        .zerofill __DATA,__bss,g_ik_ready,4,2
         .zerofill __DATA,__bss,g_q4_on,8,3

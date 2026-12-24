@@ -68,14 +68,17 @@ def attempt(cmd, limit, keep=None):
     return status
 
 
-def main(title, log, about, play, words, file=None):
+def main(title, log, about, play, words, file=None, options=None):
     """A job: play(the build's folder) -> status; words: what a status means, for the summary's last line.  file: what
-    the job is given a path to; then play(folder, path), and nothing else may compute on the GPU"""
+    the job is given a path to; then play(folder, path), and nothing else may compute on the GPU.
+    options(parser): adds arguments; then play(folder, path, arguments)"""
     ap = argparse.ArgumentParser(description=about)
     if file:
         ap.add_argument("file", help=file)
     ap.add_argument("--logs", default=os.path.join(WHERE, "logs"), help="where the log goes")
     ap.add_argument("--build", default=os.path.join(WHERE, "build"), help="where the program is built")
+    if options:
+        options(ap)
     a = ap.parse_args()
     if platform.system() != "Linux" or platform.machine() != "aarch64":
         print("This is for Linux on ARM64 (a DGX Spark), not for %s on %s." % (platform.system(), platform.machine()))
@@ -93,7 +96,7 @@ def main(title, log, about, play, words, file=None):
     if file and ml.get("programs", [0])[0]:
         say("Another program computes on the GPU.  Stop it first (llama.cpp, vLLM; nvidia-smi lists it), then start this again.")
         return 2
-    status = play(a.build, a.file) if file else play(a.build)
+    status = play(a.build, a.file, a) if options else play(a.build, a.file) if file else play(a.build)
     say("")
     say(words.get(status, "NOT RUN TO THE END") + ", %.1f seconds" % (time.time() - t0))
     try:

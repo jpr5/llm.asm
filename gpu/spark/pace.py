@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
+Spark's GPU, and what the way the GPU sees the computer's memory changes.
+
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf
+
+The file is ask.py's (it names the link, the size and the SHA-256); nothing is
+downloaded.  The engine is built as for ask.py, then started seven times, one
+after the other: five times for speed, with its memory given to the GPU in four
+ways (the first one once more at the end), and twice with a clock on every
+launch: the first way and the fastest of the others.  Each run reads two of ask.py's questions twice and must write the
+recorded tokens, with the recorded probabilities.  The first run that does not
+end well, or writes anything else, ends the job.
+
+No root, nothing installed, no setting changed, no network.  It asks nvidia-smi
+ten times a second for the GPU's clocks, power and temperature.  About 5 GiB of
+memory, and it does not start with less than 15 GiB free, nor while another
+program computes on the GPU.  It is over within 6 minutes (usually 2).  The log
+goes to ~/tie-spark/logs.
+
+Exit status: 0 measured, and every token was right, 1 not, 2 this can't run here.
+"""
+import collections
+import os
+import re
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+import ask
+import job
+from look import note, say
+
+LIMIT = 45          # seconds for a run (it ends itself after 40)
+NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,670 and 24
+HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "pages of 2 MiB"),
+       (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
+SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
+RECORD = 160        # gpu/arm64/enc.s, PR_*
+LATE = []           # launches whose time was not there: the next one's holds both
+
+
+class Clocks:
+    """What nvidia-smi says while the runs go on"""
+
+    def __init__(self):
+        self.seen, self.p = [], None
+        try:
+            self.p = subprocess.Popen(["nvidia-smi", "--query-gpu=" + ",".join(SMI), "--format=csv,noheader,nounits", "-lms", "100"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for l in self.p.stdout:
+            self.seen.append((time.time(), [x.strip() for x in l.decode("utf-8", "replace").split(",")]))
+
+    def between(self, a, b):
+        """-> in words: each number's lowest and highest"""
+        rows = [v for t, v in list(self.seen) if a <= t <= b and len(v) == len(SMI)]
+        out = []
+        for i, what in ((0, "%s MHz"), (1, "memory %s MHz"), (2, "%s W"), (3, "%s C")):
+            n = [float(v[i]) for v in rows if re.match(r"[\d.]+$", v[i])]
+            if n:
+                out.append(what % ("%.0f" % n[0] if min(n) == max(n) else "%.0f to %.0f" % (min(n), max(n))))
+        held = sorted({v[4] for v in rows} - {"0x0000000000000000", "0x0000000000000001"})
+        return ", ".join(out + (["held back: " + " ".join(held)] if held else [])) or "nvidia-smi says nothing"
+
+    def end(self):
+        if self.p:
+            self.p.terminate()
+
+
+def kernels():
+    """offset -> name"""
+    with open(os.path.join(ask.ROOT, "gpu", "arm64", "kernels120.inc")) as f:
+        return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if " KO_" in l}
+
+
+def right(questions, lines):
+    """Did the run write what is recorded? -> [(tokens read, us, steps, us)] or None"""
+    text = "\n".join(lines)
+    reads = re.findall(r"^prompt \d+: (\d+) tokens in (\d+) us", text, re.M)
+    wrote = re.findall(r"^answer \d+: (\d+) steps in (\d+) us, tokens((?: \d+)+)\n# lnp((?: [0-9a-f]+)+)", text, re.M)
+    if len(reads) != len(questions) or len(wrote) != len(questions):
+        return None
+    for q, (_, _, tokens, lnp) in zip(questions, wrote):
+        if [int(x) for x in tokens.split()] != q["want"] or ask.sums(lnp, q["n"]) != q["lnp"]:
+            return None
+    return [(int(a), int(b), int(c), int(d)) for (a, b), (c, d, _, _) in zip(reads, wrote)]
+
+
+def graphs(path):
+    """A profile -> its graphs: {kind, new, n, the CPU's times in us, launches: (name, ns, grid, weights read)}"""
+    name, out = kernels(), []
+    with open(path, "rb") as f:
+        b = f.read()
+    at = 0
+    while at + RECORD <= len(b):
+        mark, _, start, kind, new, n, _, before, given, done, freq = struct.unpack_from("<IIQIIIIQQQQ", b, at)
+        if mark != 0xFFFFFFFF or at + RECORD * (n + 1) > len(b):
+            break
+        g = {"new": new, "n": n, "cpu": (given - before) * 1e6 / freq, "wait": (done - given) * 1e6 / freq, "launches": []}
+        last = start
+        for i in range(n):
+            at += RECORD
+            code, _, end, x, y, z = struct.unpack_from("<IIQIHH", b, at)
+            k = name.get(code, "0x%x" % code)
+            if not end:
+                end = last
+                LATE.append(k)
+            m, _, stride = struct.unpack_from("<III", b, at + 48 + 0x28)
+            g["launches"].append((k, end - last, (x, y, z), m * stride * (x if "_mm_" in k else 1) if k.startswith(("k_x_mv_", "k_x_mm_")) else 0))
+            last = end
+        g["gpu"] = (last - start) / 1000
+        out.append(g)
+        at += RECORD
+    return out
+
+
+def table(title, gs):
+    """What each kernel took, a graph"""
+    t, n, w = collections.Counter(), collections.Counter(), collections.Counter()
+    for g in gs:
+        for k, ns, _, b in g["launches"]:
+            t[k] += ns
+            n[k] += 1
+            w[k] += b
+    total = sum(t.values())
+    say("%s: %.2f ms on the GPU in %d launches; %.0f us more until the CPU saw its end" % (
+        title, total / 1e6 / len(gs), gs[0]["n"], sum(g["wait"] - g["gpu"] for g in gs) / len(gs)))
+    for k, ns in t.most_common():
+        say("  %-14s %4.0f x  %8.3f ms  %5.1f%%%s" % (k, n[k] / len(gs), ns / 1e6 / len(gs), 100 * ns / total,
+                                                      "  its weights at %.0f GB/s" % (w[k] / ns) if w[k] else ""))
+
+
+def play(folder, path):
+    model, questions = ask.recorded()
+    questions = [q for name in NAMES for q in questions if q["name"] == name] * ask.ROUNDS
+    need = 8 + 3 * model["bytes"] / (1 << 30)
+    free = ask.available()
+    say("memory", "%.0f GiB available; this takes about 5 and wants %.0f free" % (free, need))
+    if free < need:
+        return 3
+    if not ask.right_file(path, model):
+        return 6
+    engine = ask.build(folder)
+    if not engine:
+        return 1
+    prompts, profile = os.path.join(folder, "prompts"), os.path.join(folder, "profile")
+    with open(prompts, "w") as f:
+        for q in questions:
+            f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
+    clocks = Clocks()
+    try:
+        return runs(engine, path, prompts, profile, questions, clocks)
+    finally:
+        clocks.end()
+        for p in (prompts, profile):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def runs(engine, path, prompts, profile, questions, clocks):
+    def go(how, *more):
+        lines, t0 = [], time.time()
+        status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *more], LIMIT, lines)
+        got = right(questions, lines) if status == 0 else None
+        if status == 0 and not got:
+            say("  OTHER TOKENS or probabilities than the recorded ones")
+        return status or (0 if got else 2), got, "\n".join(lines), clocks.between(t0, time.time())
+    best = None
+    say("")
+    for i, (how, words) in enumerate(HOW):
+        say("run %d: %s" % (i + 1, words))
+        status, got, text, seen = go(how)
+        if status:
+            return status
+        a, b = got[len(NAMES):]                         # the second time round
+        speed = b[0] * 1e6 / b[1], a[2] * 1e6 / a[3], b[2] * 1e6 / b[3]
+        m = re.search(r"^memory: (\d+) MiB, in pages of 2 MiB: (\d+)", text, re.M)
+        say("  a prompt of %d tokens at %.0f tokens/s; answers at %.1f tokens/s, after the long prompt at %.1f" % (b[0], *speed))
+        say("  %s of %s MiB in pages of 2 MiB; %s" % (m.group(2), m.group(1), seen))
+        if how and (best is None or speed[0] * speed[1] > best[0]):
+            best = speed[0] * speed[1], how, words
+    for how, words in (HOW[0], best[1:]):         # as in job 4, and the fastest of the other ways
+        say("")
+        say("with a clock on every launch: " + words)
+        status, got, text, seen = go(how, profile)
+        if status:
+            return status
+        del LATE[:]
+        gs = graphs(profile)
+        steps = sum(q["n"] for q in questions)
+        note("%d graphs, %d bytes, %d launches without a time: %s" % (len(gs), os.path.getsize(profile), len(LATE), " ".join(LATE[:9])))
+        floor = next((g for g in gs if g["n"] == 500), None)
+        turns, at = [], next(i for i, g in enumerate(gs) if g is floor) + 1 if floor else 0
+        for q in questions:                             # a prompt's chunks, then a graph for each token but the first
+            chunks = -(-len(q["ids"]) // 512)
+            turns.append((gs[at:at + chunks], gs[at + chunks:at + chunks + len(q["want"]) - 1]))
+            at += chunks + len(q["want"]) - 1
+        if not floor or at != len(gs) or len(LATE) > sum(g["n"] for g in gs) // 100 or not all(ns >= 0 for g in gs for _, ns, _, _ in g["launches"]):
+            back = [(g["n"], i, k) for g in gs for i, (k, ns, _, _) in enumerate(g["launches"]) if ns < 0]
+            say("  the profile is not whole: %d graphs, %d tokens, %d launches without a time, %d with a wrong one %s" % (
+                len(gs), steps, len(LATE), len(back), back[:3]))
+            return 4
+        say("  a launch that does next to nothing: %.2f us" % statistics.median(ns / 1000 for _, ns, _, _ in floor["launches"][1:]))
+        (_, short), (chunks, late) = turns[len(NAMES):]
+        table("  a prompt's chunk of 512 tokens", chunks[:3])
+        table("  a token written", short)
+        table("  a token written after the long prompt", late)
+        say("  the CPU, to record a chunk: %.0f us" % statistics.mean(g["cpu"] for g in chunks[1:3]))
+    return 0
+
+
+JOB = ("TIE on a DGX Spark, job 5: where the time goes", "j5-pace",
+       "Measures TIE's engine with Qwen3-4B on a DGX Spark's GPU, run by run and launch by launch.", play,
+       {0: "MEASURED: every run wrote the right tokens", 2: "OTHER TOKENS than the recorded ones", 3: "NOT RUN: too little free memory",
+        4: "NOT MEASURED: the profile is not whole", 6: "NOT RUN: another file"},
+       "Qwen3-4B-Q4_K_M.gguf, unsloth's, 2,497,281,312 bytes")
+
+if __name__ == "__main__":
+    sys.exit(job.main(*JOB))

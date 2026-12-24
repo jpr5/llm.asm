@@ -51,6 +51,9 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 cosim_py=$top/gpu/bm/kernels/${cosim_pack:-gfx11}/tests/hw/cosim.py
 abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 tie=$(abs "$1"); cpu=$(abs "$2"); model=$(abs "$3"); shift 3
+# (Qwen4's table of n-gram rows, beside the model: MODEL.ple)
+ple=
+if [ -f "$model.ple" ]; then ple=$model.ple; export TIE_PLE="$ple"; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 rc=0
@@ -95,7 +98,7 @@ for c in "$@"; do
 	k=0
 	while [ $k -le $step ]; do
 		out=$d/cpu.f32.$((k + 1)); [ $k = $step ] && out=$d/cpu.f32
-		"$cpu" -m "$model" -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$out" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" || break
+		"$cpu" -m "$model" ${ple:+--ple "$ple"} -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$out" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" || break
 		echo "$(cat "$d/ids"),0" > "$d/ids"
 		k=$((k + 1))
 	done

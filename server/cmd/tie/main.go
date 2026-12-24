@@ -6,7 +6,11 @@
 //	tie list [CLOUD], tie stop NAME [--dry-run], tie verify NAME
 //	tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR]
 //	                  [--receipt FILE [--request FILE]] [expectations]
+//	tie verify --url URL | --image IMAGE [--rerun] | --model FILE [--manifest BUILD.JSON]     (verify_image.go)
 //	tie replay RECEIPT REQUEST --url URL | --engine ASM-LLM --model FILE     (replay.go)
+//	tie build MODEL.gguf --name NAME --base REPO --license FILE     (build.go)
+//	tie check MODEL.gguf, tie raw-memory MODEL.gguf ARCH     (check.go)
+//	tie chip [--bench]     (chip.go)
 //	tie offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie verify --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
 //	tie gpu --report FILE [--nonce HEX] [--at TIME] [--json] [--fetch-certs [--save FILE] | --nvidia-collateral FILE]
@@ -34,7 +38,8 @@
 // --config LLM.CFG (one without token=: the image refuses a token in its
 // measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
 // is saved with the evidence.
-// Exit status 0 when every check passes, 1 when one fails, 2 on usage errors.
+// Exit status 0 when every check passes, 1 when one fails, 2 on usage errors, 3 when --rerun had
+// nothing to run and the rest passed.
 package main
 
 import (
@@ -62,6 +67,7 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/imagebuild"
 	"llm-asm/server/internal/start"
 )
 
@@ -323,7 +329,7 @@ func fileSHA256(name string) (string, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie checks) and runs no tie with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 9
+const checks = 10
 
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
@@ -356,9 +362,13 @@ func usage() {
 
   tie verify --attest URL           check any TIE server
   tie verify --receipt FILE --evidence DIR    check a saved answer, without a network
+  tie verify --url URL | --image IMAGE | --model FILE    check a server, an image or a file against its build manifest
   tie replay ANSWER REQUEST --url URL         ask again, and see that the same answer comes
   tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
+  tie build MODEL.gguf --name NAME --base REPO --license FILE    a container image of a model of your own
+  tie check MODEL.gguf              whether the engine takes a model file, and what is wrong with it
+  tie chip [--bench]                what the engine makes of this machine's CPU, and how fast each of its kernels is
   tie version                       this program's release, and the images it can start
 
 start and stop take --dry-run: they show the commands and change nothing in the cloud.
@@ -393,6 +403,14 @@ func main() {
 		}
 	case "replay":
 		ok, err = cmdReplay(os.Args[2:])
+	case "build":
+		ok, err = cmdBuild(os.Args[2:])
+	case "chip":
+		ok, err = cmdChip(os.Args[2:])
+	case "check":
+		ok, err = cmdCheck(os.Args[2:])
+	case "raw-memory":
+		ok, err = cmdRawMemory(os.Args[2:])
 	case "offline":
 		ok, err = cmdOffline(os.Args[2:])
 	case "expect":
@@ -401,6 +419,11 @@ func main() {
 		ok, err = cmdGPU(os.Args[2:])
 	default:
 		usage()
+	}
+	var refused *imagebuild.Refused // a line for each problem, each made printable already
+	if errors.As(err, &refused) {
+		fmt.Fprintln(os.Stderr, "tie:", err)
+		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
@@ -523,10 +546,20 @@ func cmdVerify(args []string) (bool, error) {
 	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent, checked against the receipt")
 	evFile := oneOf(fs, "evidence", "with --receipt, without a network: the directory --save wrote, or an evidence file, of the server start that made the receipt")
 	at := oneOf(fs, "at", "with --evidence: "+atHelp+", for nitrotpm the document's own time")
+	var p plainVerify
+	p.flags(fs)
 	if err := parse(fs, args); err != nil {
 		return false, err
 	}
 	jsonOut = c.jsonOut
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if p.wanted(given) {
+		if err := verifyOptions(given); err != nil {
+			return false, err
+		}
+		return p.run(&c, *token)
+	}
 	switch {
 	case *url != "" && (*evFile != "" || *at != ""):
 		return false, errors.New("--evidence and --at go with --receipt alone: --attest asks the server for new evidence")
@@ -541,7 +574,7 @@ func cmdVerify(args []string) (bool, error) {
 	case *url == "" && *recFile != "":
 		return false, errors.New("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
 	case *url == "":
-		return false, errors.New("what to check: NAME, --attest URL, or --receipt FILE --evidence DIR")
+		return false, errors.New("what to check: NAME, --attest URL, --receipt FILE --evidence DIR, --url URL, --image IMAGE, or --model FILE --manifest BUILD.JSON")
 	}
 	base := strings.TrimRight(*url, "/")
 	nonce := make([]byte, 32)

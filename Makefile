@@ -316,8 +316,8 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/q4ksel.inc
-$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/q4ksel.inc
+$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
 # AVX1=1 checks Q4_0 only
@@ -738,7 +738,7 @@ $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 $(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -772,7 +772,7 @@ A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
 A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
-               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/q6k.inc $(A64_DIR)/mx.inc $(A64_DIR)/constants.inc
+               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/q6k.inc $(A64_DIR)/mx.inc $(A64_DIR)/nv.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
 # objcopy makes matmul's file-local shared state visible to the test drivers only
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
@@ -1622,7 +1622,7 @@ test-rt-a64: test-rt-sel-a64 test-rt-kernels-a64 test-rt-e2e-a64
 # grammar (scripts/tie parse_cpu_line): ARM64 chips through --midr (and
 # RT_RUN_NOI8MM), x86-64 natively on an x86_64 host (and X86_RUN_NOVNNI: a
 # runner for a CPU without AVX-512 VNNI). test-tie-chip: tie chip and tie chip
-# --bench on a small GGUF file, with the x86 engine natively (x86_64 host) and
+# --bench, scripts/tie and the compiled one, on a small GGUF file, with the x86 engine natively (x86_64 host) and
 # the ARM64 one (A64_RUN: under qemu-user), and on a CPU without i8mm
 # (RT_RUN_NOI8MM: il8mmla refused).
 CPU_LINE_PY    := $(A64_DIR)/tests/cpu_line_test.py
@@ -1637,13 +1637,15 @@ test-cpu-line: $(A64_DUAL_TARGET) $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(CPU_
 			$(if $(strip $(X86_RUN_NOVNNI)),--x86-run-novnni "$(X86_RUN_NOVNNI)")) \
 		--model $(GOLDEN_E2E)/models/synth-s3-v2.asmbin --q4-model $(GOLDEN_E2E)/models/synth-q0-q40e.asmbin
 
-test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) $(GGUF_DIR)/gguf.json
-	$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --engine $(TARGET) \
-		--model $(GGUF_DIR)/synth-g4-mix.gguf)
-	$(PYTHON) $(CPU_LINE_PY) bench --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
-		--model $(GGUF_DIR)/synth-g4-mix.gguf
-	$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --engine $(A64_DUAL_TARGET) \
-		--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf)
+test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) $(GGUF_DIR)/gguf.json $(BUILD)/tie
+	for t in scripts/tie $(BUILD)/tie; do \
+		$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(TARGET) \
+			--model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1;) \
+		$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+			--model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1; \
+		$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(A64_DUAL_TARGET) \
+			--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1;) \
+	done
 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
@@ -2204,7 +2206,8 @@ $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/
 # go-sev-guest's test-only AMD signer.
 tie: $(BUILD)/tie
 
-$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json server/cmd/tie/*.go)
+$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json \
+		server/internal/imagebuild/*.go server/internal/imagebuild/known/* server/internal/imagebuild/known/*/* server/internal/modelcrc/*.go server/cmd/tie/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
 
 test-attest:
@@ -2330,9 +2333,13 @@ image-server-multi: image-multi-check
 # The release scripts (scripts/dist/) against stand-ins for cosign, docker,
 # make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up
 # its own version tag, publish-aws.sh's checks. No registry, no cloud.
-.PHONY: test-dist
+.PHONY: test-dist test-tie-build
 test-dist:
 	sh scripts/dist/test.sh
+
+# tie build and scripts/tie build make the same images of two small models (Docker with buildx, a clean checkout)
+test-tie-build: $(BUILD)/tie $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/dist/test_tie_build.py --tie $(BUILD)/tie --dir $(GGUF_DIR)
 
 # Runs the worker and server tests (make test-worker-x86 test-server-x86 or
 # test-worker-a64 test-server) inside a PLATFORM build, on that platform.
@@ -2492,7 +2499,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2910,6 +2917,31 @@ test-muse-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
 		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
+# Inkling 2 (GGUF inkling2_loop): small generated files (NVFP4, Q4_K and Q8_0 experts, a loop of
+# layers with its control matrices, attention residuals, short convolutions, a bias per distance,
+# the effort template and a BPE vocabulary) against a NumPy forward pass of llama.cpp's graph
+# (aarch64/tests/inkling_test.py): token ids, chat ids, logits, the same bytes at 1 and 3 threads
+# and from every binary given, prompts read in chunks against one token at a time, refusals.
+#   make test-inkling-a64          exact and fast builds (under qemu on x86 hosts)
+#   make test-inkling-x86          the x86 engine (also with --kernel avx2)
+#   make test-inkling-cross        x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-inkling-a64 test-inkling-x86 test-inkling-cross
+test-inkling-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+
+test-inkling-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
+
+test-inkling-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling-cross --run "$(A64_RUN)" --only tok,chat,logits,same,refuse \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
+		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2"
+
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
 		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
@@ -2923,8 +2955,8 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 # scripts/tie check on the generated files: what it refuses, the chat
 # template test and rewrite, and the engine on a rewritten file (same bytes).
 .PHONY: test-tie
-test-tie: $(TARGET) $(GGUF_DIR)/gguf.json
-	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET)
+test-tie: $(TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/tie
+	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET) --tie $(BUILD)/tie
 
 # The quality check (scripts/eval_quant.py) and the calibration tool
 # (scripts/make_imatrix.py) on tiny checkpoints: numpy only, no engine, a second.
@@ -2947,10 +2979,10 @@ FAULT_FILES ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(
 FAULT_JSON ?= $(BUILD)/gguf-faults-x86.json
 FAULT_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 FAULT_ALL = $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/muse/synth-mu.gguf $(FAULT_DIR)/muse/synth-mu-f.gguf $(FAULT_DIR)/gptoss/synth-*.gguf \
-	$(FAULT_DIR)/granite/synth-*.gguf $(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
+	$(FAULT_DIR)/inkling/synth-ink-s.gguf $(FAULT_DIR)/granite/synth-*.gguf $(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
 .PHONY: test-gguf-faults gguf-faults-files gguf-faults-x86 test-gguf-faults-a64
 gguf-faults-files: $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
-	for t in gemma muse gptoss granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
+	for t in gemma muse gptoss inkling granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(FAULT_DIR)/phi3 --bin none=true > /dev/null 2>&1 || true
 	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
 
@@ -3261,15 +3293,15 @@ test-chat-a64: $(BM_BUILD)/chat_drv
 # families' engine tests): CHAT_REQUESTS of bm_test.py to the image and to the Go
 # front end driving the Linux binary; the answers and the token counts must agree.
 CHAT_DIR ?= $(BUILD)/chat-models
-CHAT_FAMILIES := gemma/synth-gm muse/synth-mu gptoss/synth-go granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
+CHAT_FAMILIES := gemma/synth-gm muse/synth-mu gptoss/synth-go inkling/synth-ink granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
                  nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
 CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
                $(GGUF_DIR)/synth-g4-mix.gguf
 CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
-$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gptoss_test.py granite_test.py nemotron_test.py \
+$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py muse_test.py gptoss_test.py inkling_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
-	for f in gemma muse gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
-	for f in gemma muse gptoss granite nemotron; do \
+	for f in gemma muse gptoss inkling granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
+	for f in gemma muse gptoss inkling granite nemotron; do \
 		$(PYTHON) $(A64_DIR)/tests/$${f}_test.py --out $(CHAT_DIR)/$$f --only none || exit 1; done
 	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(CHAT_DIR)/phi3 --bin none=true > /dev/null || [ -s $(CHAT_DIR)/phi3/synth-phi3-k.gguf ]
 	$(PYTHON) $(A64_DIR)/tests/spm_test.py --keep $(CHAT_DIR)/spm --bin none=true > /dev/null || [ -s $(CHAT_DIR)/spm/spm-made-rand.gguf ]
@@ -3907,18 +3939,10 @@ test-gpu-programs:
 # with nasm.  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
 .PHONY: test-gpu-hostile-files test-gpu-hostile-nv
 HOSTILE_SECONDS ?= 0
-HOSTILE_GPU_DIR := $(BUILD)/hostile-gpu
-test-gpu-hostile-files: $(GUARD_RUN) $(GGUF_DIR)/gguf.json
-	sh scripts/gpu/null_linux.sh
-	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(HOSTILE_GPU_DIR)
-	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(HOSTILE_GPU_DIR)/qwen4
-	printf '%s\n' $(HOSTILE_GPU_DIR)/synth-*.gguf $(HOSTILE_GPU_DIR)/qwen4/synth-q3-udq4km.gguf $(GGUF_DIR)/synth-g4-mix.gguf \
-		$(GGUF_DIR)/synth-y1-yarn.gguf | xargs -P $(FAULT_JOBS) -I{} $(PYTHON) scripts/gpu/test_hostile_files.py \
-		--gpu $(BUILD)/gpu/vfio/null-linux/tie-gpu --guard $(GUARD_RUN) --seconds $(HOSTILE_SECONDS) --seed $(FUZZ_FILES_SEED) \
-		--keep $(FUZZ_FILES_KEEP) {} $(HOSTILE_GPU_DIR)/qwen4/synth-ple-iq4nl.gguf
-test-gpu-hostile-nv: $(GGUF_DIR)/gguf.json
-	$(PYTHON) scripts/gpu/test_hostile_files.py --nv --seconds $(HOSTILE_SECONDS) --seed $(FUZZ_FILES_SEED) --keep $(FUZZ_FILES_KEEP) \
-		$(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-y1-yarn.gguf
+test-gpu-hostile-files:
+	sh scripts/gpu/hostile.sh files $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
+test-gpu-hostile-nv:
+	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
 # exact, or the engine takes a smaller one and says so (no GPU)
 test-gpu-contexts:
@@ -3969,9 +3993,9 @@ test-spark-steps-emu:
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen3
 	$(PYTHON) -B gpu/spark/steps_test.py --emu qwen35
 # The ARM64 engine for NVIDIA GPUs (gpu/arm64): its launches and weights are the
-# x86-64 engine's, for a small Qwen3; needs nasm, numpy, x86-64 Linux, aarch64
-# binutils (TOOL=prefix) and qemu-aarch64. -emu: two whole models on the SASS
-# emulator, the CPU engine's scores (half an hour)
+# x86-64 engine's, for a small Qwen3 and a small Qwen3.5; needs nasm, numpy, x86-64 Linux, aarch64
+# binutils (TOOL=prefix) and qemu-aarch64. -emu: whole models on the SASS
+# emulator, the CPU engine's scores (Qwen3's half an hour, Qwen3.5's hours)
 .PHONY: test-arm64-engine test-arm64-engine-emu
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
@@ -3980,7 +4004,13 @@ test-arm64-engine:
 # verdicts, the engine reading a file of that shape against the model
 test-spark-ask:
 	$(PYTHON) -B gpu/spark/ask_test.py
-test-arm64-engine-emu: build/asm-llm
+# How fast, and where the time goes (gpu/spark/pace.py): the job against the model
+test-spark-pace:
+	$(PYTHON) -B gpu/spark/pace_test.py
+# Beside llama.cpp and vLLM (gpu/spark/versus.py), with stand-ins for all three
+test-spark-versus:
+	$(PYTHON) -B gpu/spark/versus_test.py
+test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
@@ -4040,6 +4070,7 @@ test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
+	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)
@@ -4070,6 +4101,14 @@ test-gpu-attnkv:
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
+# The sm86 pack's own products with IQ4_XS and IQ4_NL matrices (gpu/bm/
+# kernels/sm86/iq4.inc: dense UD files) on the same emulator: the static pass,
+# then against the CPU engines' reference decoder (needs nasm, python3 with numpy)
+# and the types rewritten as Q6_K at the upload (runtime/ops/recode.inc; ld)
+.PHONY: test-gpu-iq4
+test-gpu-iq4:
+	$(PYTHON) tests/exact/gpu/test_recode.py
+	$(PYTHON) tests/exact/gpu/test_iq4.py
 # The IQ4_XS expert gates and ups of the sm86 pack (Qwen4's UD-IQ4_XS files):
 # upstream's few-row and grouped kernels on the SASS emulator, launched as the
 # pack launches them, against NumPy (needs nasm, make, python3 with numpy)
@@ -4194,6 +4233,11 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
+# experts; needs cc too)
+.PHONY: test-exact-gpu-prompts-q4
+test-exact-gpu-prompts-q4: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q4
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

@@ -60,6 +60,13 @@ ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
 ; Q8_0 of a chunk of 16 or more: the IMMA GEMMs on the copies' rows
 ROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_q8g, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_q8g, 0, 17, 8192
+%ifndef SASS_SM120
+; IQ4_XS and IQ4_NL matrices (iq4.inc; dense UD files): one token, a chunk
+TROW OP_MATMUL, WT_IQ4_XS, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mvg, 0, k_iq4xs_mv, 96, 0x400, 128, 1, q_mvg, 0, 9, 4096
+TROW OP_MATMUL, WT_IQ4_NL, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mvg, 0, k_iq4nl_mv, 96, 0x400, 128, 1, q_mvg, 0, 9, 4096
+TROW OP_MATMUL, WT_IQ4_XS, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, k_gemm_iq4xs_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
+TROW OP_MATMUL, WT_IQ4_NL, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, k_gemm_iq4nl_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
+%endif
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
 TROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
@@ -88,7 +95,22 @@ ROW OP_FFN_GLU, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0,
 %ifdef SASS_SM120
 ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_glu_hmma120, 0, q35_k_gemm_q4k_hmma_sm86, 122, 0x4000, 128, 1, q_glu_hmma120, 0, 17, 4096
 %endif
-ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
+ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_glu_same, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
+; ... gate and up of two types, or of one that the rows above do not take (dense UD
+; files): a launch each, then the SwiGLU of the forms above. GLU_TWO type, GEMV,
+; its registers, GEMM: one token, a chunk of 16 or more, other chunks
+%macro GLU_TWO 4
+TROW OP_FFN_GLU, %1, LG, ONE, F35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_glu_two1, 0, %2, %3, 0x400, 128, 1, q_glu_two1, 0, 9, 4096
+TROW OP_FFN_GLU, %1, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_two, 0, %4, 128, 0x7C00, 256, 1, q_glu_two, 0, 17, 8192
+TROW OP_FFN_GLU, %1, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_glu_few, 0, %4, 128, 0x7C00, 256, 1, q_glu_two, 0, 17, 8192
+%endmacro
+GLU_TWO WT_Q4_K, q35_k_mv_q4kg, 96, q35_k_gemm_kq4g_imma_64x128
+GLU_TWO WT_Q5_K, q35_k_mv_q5kg, 96, q35_k_gemm_kq5g_imma_64x128
+GLU_TWO WT_Q6_K, q35_k_matvec_q6_k_q8_1, 48, q35_k_gemm_kq6g_imma_64x128
+%ifndef SASS_SM120
+GLU_TWO WT_IQ4_XS, k_iq4xs_mv, 96, k_gemm_iq4xs_imma_64x128
+GLU_TWO WT_IQ4_NL, k_iq4nl_mv, 96, k_gemm_iq4nl_imma_64x128
+%endif
 ; the shared expert's gate | up on Q8_0 copies: one token (K 2048, the Q8_1
 ; row), a chunk of 16 or more (IMMA GEMMs), other rows (two GEMVs)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_sgu1, 0, q35_k_shared_gu_q8_dp4a, 48, 0x400, 128, 1, q_sgu1, 0, 9, 4096

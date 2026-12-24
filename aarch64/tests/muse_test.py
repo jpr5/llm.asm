@@ -28,6 +28,9 @@ for byte, and so must those whose NAME starts with "fastn" (--fast-native).
                      embedding and output.weight too
   synth-mu-m.gguf    the same shape, a mix: attn_v and ffn_down Q6_K,
                      output.weight Q6_K, the embedding Q8_0, the rest Q4_K
+  synth-mu-f.gguf    a layer of each kind, dim 256, 8 heads, ffn_down and
+                     output.weight Q6_K, the rest Q4_K: small, for
+                     scripts/test_gguf_faults.py's many loads
 
   logits  --dump-all-logits of a prompt of 24 tokens (and one of --long,
           default 700, past the window and one attention chunk of 512
@@ -286,7 +289,8 @@ def main():
     q4 = {k: T_Q4_K for k in ("emb", "lm", "q", "k", "v", "agate", "o", "gate", "up", "down")}
     big = dict(dim=512, hidden=768, heads=32, window=40, layers=4)
     shapes = {"mu": (vocab, dict(small=("o", "down"), cap=0.25)), "mu-k": (vocab, dict(big, types=q4, swa_base=False)),
-              "mu-m": (vocab, dict(big, types=dict(q4, v=T_Q6_K, down=T_Q6_K, lm=T_Q6_K, emb=T_Q8_0)))}
+              "mu-m": (vocab, dict(big, types=dict(q4, v=T_Q6_K, down=T_Q6_K, lm=T_Q6_K, emb=T_Q8_0))),
+              "mu-f": (vocab, dict(dim=256, hidden=256, heads=8, layers=2, pattern=[True, False], types=dict(q4, down=T_Q6_K, lm=T_Q6_K)))}
     if a.vocab_from:
         shapes["mu-v"] = (go.real_vocabulary(a.vocab_from), dict(layers=4))
     files = {}

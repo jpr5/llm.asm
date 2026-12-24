@@ -662,6 +662,9 @@ What else it does differently:
   and `az vm restart` did the same and came back running. The token came
   from the user data (`metadata: token from the Azure user data`), `/v1/`
   refused requests without it, and a chat and a streamed chat answered.
+- **ACPI tables that name addresses** to read and write (MCFG, HPET, SPCR) are not
+  used, as they may be the host's word. Azure's VMs have none of the first two, and
+  the third says COM1, which the image takes anyway.
 - **A GGUF model** is read whole into memory, measured, and given to the engine
   from there; the copy is freed before the image leaves the firmware. The default
   image reads the file piece by piece.

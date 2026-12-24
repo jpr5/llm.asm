@@ -8,7 +8,8 @@
  *   pick     (platform-cvm/nic.o) which drivers a confidential VM image asks at
  *            all. On Azure the card is on VMBus, on Google Cloud it is gVNIC; a
  *            driver that finds a PCI card writes where the card's BARs say, and in a
- *            confidential VM those are the host's words.
+ *            confidential VM those are the host's words. And which ACPI tables it reads
+ *            there (platform-cvm/acpi.o): not those that name addresses.
  * ========================================================================== */
 #include <stdint.h>
 #include <stdio.h>
@@ -129,9 +130,31 @@ CARD(virtio_net, "v")
 CARD(netvsc, "n")
 CARD(gvnic, "g")
 int gvnic_retry(void) { return 1; }
+
+void *acpi_find(u32 signature);
+extern u8 *g_rsdp;
+static u32 sig4(const char *s) { u32 v; memcpy(&v, s, 4); return v; }
+/* an RSDP, its XSDT and one table of each kind */
+static void tables(void) {
+	static const char *names[] = {"MCFG", "HPET", "SPCR", "APIC", "FACP"};
+	static _Alignas(8) u8 rsdp[40], xsdt[36 + 5 * 8], t[5][64];
+	u32 len = sizeof xsdt;
+	u64 at = (u64)xsdt;
+	rsdp[15] = 2, memcpy(rsdp + 24, &at, 8), memcpy(xsdt + 4, &len, 4);
+	for (int i = 0; i < 5; i++)
+		memcpy(t[i], names[i], 4), at = (u64)t[i], memcpy(xsdt + 36 + 8 * i, &at, 8);
+	g_rsdp = rsdp;
+	for (int vm = 0; vm < 3; vm++) {
+		g_tdx = vm == 1, g_cvm_iso = vm == 2;
+		for (int i = 0; i < 5; i++)
+			CHECK(!acpi_find(sig4(names[i])) == (vm && i < 3), "tables: %s, VM %d", names[i], vm);
+	}
+	if (!fails) printf("ok   tables: a confidential VM reads none that names an address\n");
+}
 void gvnic_json(void) {}
 
 int main(void) {
+	tables();
 	static const struct { u64 tdx, iso; const char *want, *what; } t[] = {
 		{0, 0, "evng", "an ordinary VM"}, {1, 0, "g", "an Intel TDX guest without a paravisor"}, {0, 1, "n", "an Azure confidential VM"}};
 	for (int i = 0; i < 3; i++) {

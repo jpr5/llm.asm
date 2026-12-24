@@ -3716,7 +3716,7 @@ test-gvnic-x86: $(BMX_BUILD)/gvnic_mock $(BMX_BUILD)/gvnic_mock_tdx
 # confidential VM image asks
 $(BMX_BUILD)/virtio_attack: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform/virtio_net.o
 	$(BMX_CC) -O1 -Wall -Wextra -static -DVIRTIO $^ -o $@
-$(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/nic.o
+$(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/nic.o $(BMX_BUILD)/platform-cvm/acpi.o
 	$(BMX_CC) -O1 -Wall -Wextra -static $^ -o $@
 .PHONY: test-nic-attack-x86
 test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick

@@ -193,6 +193,8 @@ jobs:
           persist-credentials: false
       # main's list too: the tag's copy may be of an older branch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
         if: env.GCP == 'true'
         with:
           persist-credentials: false
@@ -237,6 +239,8 @@ jobs:
       dry: ${{ steps.matrix.outputs.dry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       # main's list too: the tag's copy may be of an older branch
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -404,6 +408,8 @@ jobs:
       COMPARE_REF: ${{ inputs.compare_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Free disk space for the weights
         run: |
@@ -985,7 +991,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
 
       - name: Tools (cross binutils, nasm, FAT and GPT tools, numpy for the export)
         run: |
@@ -1127,7 +1133,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
 
       - name: Tools (nasm, FAT and GPT tools, numpy for the checks)
         run: |
@@ -1910,6 +1916,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
       - name: Log in
@@ -1978,7 +1986,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
       - name: cosign (pinned by its sha256)
         if: github.ref_type == 'tag'
         run: sh scripts/ci/cosign.sh

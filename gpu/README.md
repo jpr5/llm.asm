@@ -260,8 +260,9 @@ mounted.
 - Qwen3.8-27B runs in fast mode on the A10G, L4 and L40S, and in exact mode on the
   L40S: LM Studio's Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).
   Exact mode makes its own rows of the weights beside the file's, 35 GB together,
-  more than the A10G and L4 have.  Files of the same shape start on the same cards:
-  Qwen3.5-27B and Qwen3.6-27B, which weren't tried.  Files whose `ssm_alpha` is F32,
+  more than the A10G and L4 have.  Files of the same shape start on the same cards;
+  Unsloth's Q4_K_M file of Qwen3.5-27B and LM Studio's of Qwen3.6-27B ran on the L4.
+  Files whose `ssm_alpha` is F32,
   and other files with an MTP block, such as Ornith 1.5's, have not run, so the
   engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of

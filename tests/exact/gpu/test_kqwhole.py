@@ -44,6 +44,7 @@ def build():
 %%define OC_FX %d
 %%define WT_Q4_K %d
 %%define KQ_KSH 6
+%%define KQ_FEW %s
 %%define QA(x) (x)
 ; choose(OPA, context, scratch) -> bit 0 p_kh_whole, bit 1 q_kq launches whole tiles
     push rbx
@@ -90,7 +91,8 @@ entry:  times 28 db 0
         times 28 db 0
         dd %d, 0
 ops_ctx: times 64 db 0
-""" % (OPA_M, OPA_K, OPA_ROWS, OPA_WT, OPA_ADD, OC_SMS, OC_FX, WT_Q4_K, choice,
+""" % (OPA_M, OPA_K, OPA_ROWS, OPA_WT, OPA_ADD, OC_SMS, OC_FX, WT_Q4_K,
+       re.search(r"^%define KQ_FEW +(\d+)", open(os.path.join(SM86, "tie_rows.inc")).read(), re.M).group(1), choice,
        cut(args, "p_kh_whole:\n", "; p_kh_dn:"), re.search(r"^kq_ctas:\n.*?^\.r: ret\n", pack, re.S | re.M).group(0),
        m, n, per_sm)
     with tempfile.TemporaryDirectory() as d:

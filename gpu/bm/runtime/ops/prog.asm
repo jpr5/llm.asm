@@ -224,6 +224,7 @@ ops_entry:
 %ifdef OPS_DRAFT
     call dr_ask
 %endif
+    call rows_max
     call size_context
     call alloc_runtime
     test rax,rax
@@ -3078,13 +3079,16 @@ size_context:
     call der_bytes
     pop rdx
     add rax,rdx
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .rs
-    push rax                            ; exact mode: and its Q8_0 prompt rows
+    push rax                            ; and the Q8_0 rows it makes (exact mode's prompt rows, Qwen4's BF16)
     call alt_bytes
     pop rdx
     add rax,rdx
-.rs:
+%ifdef OPS_DRAFT
+    push rax                            ; and the rows of its larger chunks (the program's reserve
+    call rows_bytes                     ; counts MAX_CHUNK of them)
+    pop rdx
+    add rax,rdx
+%endif
     mov rcx,[rel g_env]
     mov r8,[rcx+QE_VRAM_FREE]
     sub r8,rax
@@ -3209,6 +3213,72 @@ alt_bytes:
     pop r13
     pop rbx
     ret
+
+%ifdef OPS_DRAFT
+; rows_bytes(rbx = positions) -> rax: what a chunk's rows past MAX_CHUNK take: the activations'
+; (alloc_buffers), the pack's int8 rows and the experts' lists (pack_forms_alloc, moe_alloc)
+rows_bytes:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rel g_max_seq],rbx
+    mov r12,[rel g_prog]
+    xor r14d,r14d                       ; values a row
+    xor r15d,r15d                       ; the longest
+    xor ebx,ebx
+.a: cmp ebx,[r12+PH_NACT]
+    jae .d
+    mov eax,[r12+PH_AC]
+    imul ecx,ebx,12
+    add rax,rcx
+    lea r13,[r12+rax]
+    inc ebx
+    cmp dword [r13+4],1
+    jne .a
+    mov edi,[r13]
+    call eval
+    add r14,rax
+    cmp rax,r15
+    cmova r15,rax
+    jmp .a
+.d: lea rax,[r15+r14*2]
+    lea rax,[rax*2+16384]
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    sub ecx,MAX_CHUNK
+    imul rax,rcx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
+
+; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
+; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 in fast mode on the sm86
+; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
+; of what a chunk reads, and more tokens read them only once too
+rows_max:
+    mov eax,MAX_CHUNK
+%ifdef OPS_DRAFT
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .set
+    mov rcx,[rel g_arch]
+    mov rdx,'qwen4exp'
+    cmp [rcx],rdx
+    jne .set
+    mov eax,BIG_CHUNK
+.set:
+%endif
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    mov rcx,[rel g_chunk_max]
+    dec rcx                             ; (0: not set)
+    cmp rcx,rax
+    jb .r
+    mov [rel g_chunk_max],rax
+.r: ret
 
 ; alloc_runtime() -> rax 0 | -1: staging, the op runtime and its code
 alloc_runtime:
@@ -3759,8 +3829,8 @@ alloc_buffers:
     jz .oom
     lea rcx,[rel g_act_one]
     mov [rcx+rbx*8],rax
-    mov rax,r14
-    imul rax,rax,MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    imul rax,r14
 .one:
     add rax,255
     and rax,-256
@@ -4510,7 +4580,8 @@ rope_extras:
 ; positions (the qwen35 engine's x87 arithmetic: the same bytes)
 rope_angles_init:
     push rbx
-    mov edi,MAX_CHUNK * 1024
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    shl edi,10
     mov esi,ALLOC_BARVRAM & ~8
     call fam_alloc
     test rax,rax
@@ -5977,7 +6048,7 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 
 section .data
 align 8
-g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most
+g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
@@ -6020,7 +6091,11 @@ g_view_h:       resd 64
 inv_freq:       resb MAX_ROPE * 4       ; binary64, dims / 2
 rope_freq:      resd MAX_ROPE           ; (binary64, dims / 2, in exact mode)
 rope_cache:     resd ROPE_CACHE_N * MAX_ROPE
+%ifdef OPS_DRAFT
+rope_host:      resd BIG_CHUNK * 256    ; (Qwen4's: at most 256 dims)
+%else
 rope_host:      resd MAX_CHUNK * MAX_ROPE
+%endif
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64

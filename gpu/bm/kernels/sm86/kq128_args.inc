@@ -153,7 +153,10 @@ kh_is_whole:
     div ecx
     cmp eax,90
     jae .whole
-    ; and when a CTA would get no step of the tiles past the whole rounds (kq_ctas)
+    ; and for tiles of few steps, or when a CTA would get no step of the tiles past the whole
+    ; rounds (kq_ctas)
+    cmp dword [rdi+OPA_K],KQ_FEW
+    jbe .whole
     cmp r8d,r9d
     jbe .no
     mov eax,r8d

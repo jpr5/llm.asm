@@ -83,6 +83,9 @@
 ; rows do (one that some GPUs have run: x_new, x_newe, exact_moe_args.inc)
 %define PM_NEW      PM_XTEST
 
+; a prompt GEMM's tiles of so many values or fewer are never split between CTAs (kq_ctas)
+%define KQ_FEW      512
+
 ; the GEMVs on rows of 64 k values (exact_gemvr.inc) and their registers
 %define XGV_Q80     k_x_gr_q80
 %define XGV_MX      k_x_gr_mx

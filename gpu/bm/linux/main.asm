@@ -35,7 +35,7 @@
 ;                                   upstream qwen35 --bench's measure)
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
-; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
+; TIE_CHUNK=N prompt chunks of N tokens at most (1..2048; a test knob);
 ; TIE_SMS=N the kernels' work divided among N of the GPU's SMs (a test knob:
 ; fast mode's sums of split tiles round differently, scripts/quality/
 ; gpu_accuracy.py);
@@ -271,7 +271,7 @@ _start:
     jmp .env
 .maxseq4b:
     mov rax,'TIE_CHUN'                  ; TIE_CHUNK=N: prompt chunks of N
-    cmp [rsi],rax                       ; tokens at most (1..512)
+    cmp [rsi],rax                       ; tokens at most (1..2048; prog.asm rows_max)
     jne .maxseq5
     cmp word [rsi+8],'K='
     jne .env
@@ -280,7 +280,7 @@ _start:
     call parse_u64
     pop rcx
     lea rdx,[rax-1]
-    cmp rdx,512
+    cmp rdx,2048
     jae .env
     extern g_chunk_max
     mov [rel g_chunk_max],rax

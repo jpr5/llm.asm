@@ -94,6 +94,8 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+| 18 | `copy` | runtime only: K words a row, IN to OUT (a recurrent state kept aside and put back: [drafting](#drafting-on-sm86)) |
+| 27 | `hc_cat` | OUT[b, s] = [IN[b] | IN2[b, s]] for the HC streams s: K values and K values, a row of 2K a stream (Qwen4's draft block) |
 | 28 | `add_bias` | OUT[b, 0..K) (+)= IN[b] + W0 (F32 [K]); with `add=1` the sum in brackets is rounded first |
 
 *Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
@@ -537,6 +539,29 @@ Checked without a GPU:
   prompts of 1, 15, 16, 512, 600 and 2,040 ids and of three decode steps is recorded, not
   run.  (It doesn't show how many launches 40 layers take.)
 
+#### Drafting on sm86
+
+What drafting does and what stays the same: [QWEN4.md](QWEN4.md#drafting).  It is off, and no card has
+run it.  `TIE_DRAFT=1` turns it on.
+
+- `runtime/ops/draft.inc` (in `prog.asm`, with `OPS_DRAFT`) does it below `lo_step`, whose interface stays
+  the same.  It records the pass over two tokens, the copies back and the draft block, once for each of the
+  two places its streams can be in: a decode step's buffer and the second token's.
+- The draft block is the `if DRAFT` part of `families/qwen4.asm`.  It is recorded with exact mode's rows in
+  both modes.  Its cache is f32.
+- The pass over two tokens (`encoders/qmd3_lanes.inc`): the launches of a decode step twice, each token a chain of its
+  own, one launch waiting for the one before, as in any graph.  Both chains are cut before the ops in which
+  the second token reads what the first wrote (`rope_kv`, `conv_l2`, `delta`, `ple_mix`).  A recurrent state is
+  copied aside before the second token goes on with it.  The last launch of
+  each piece releases a semaphore, and the channel waits for both before it starts the next two pieces.
+  The emulator runs one launch at a time, so it can't show a race.  `replay.py` looks for one instead: when a
+  launch touches a word that the piece beside it wrote, it fails.  `test_draft.py` runs the pieces in both
+  orders (`second`: the second token's first), because a read before the other's write shows only in one of them.
+- A pack takes part with `pack_run_keep` and `pack_run_back` (its own history on the host's side),
+  `pack_state_plain`, `pack_draft_alloc` and `pack_lane` (`kernels/sm86/draft_args.inc`).
+- `TIE_DRAFT_MISS=N` makes every Nth guess another token: a test's switch.
+- `TIE_PROF` leaves the lanes' launches out.
+
 ## Weights and activations
 
 Weight types are GGML's numbers (`WT_F32` 0, `F16` 1, `Q8_0` 8, `Q4_K` 12,
@@ -598,7 +623,9 @@ source declares:
   eps=eps ...`; a value runs to the next `key=`), `for L in E`, `if E ...
   else ... end`. `B` is the graph's rows, `CHUNK` 1 in a prompt chunk's
   graphs (its forward and the head after it) and 0 in a decode step's,
-  `EXACT` 1 in exact mode.
+  `EXACT` 1 in exact mode, `DRAFT` 1 while a runtime that drafts records
+  the draft block ([below](#drafting-on-sm86)) and 0 everywhere else.  A
+  call's `rows=E` makes it one over E rows, whatever the graph's.
 
 Write `%` with a space after it: NASM reads `%name` as its own.
 

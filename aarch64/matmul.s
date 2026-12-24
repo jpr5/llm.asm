@@ -1644,6 +1644,7 @@ q8b_pxi8:  .skip Q8B_MAX * (Q8_MAX_K / 32) * 4
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
         .include "q6k.inc"                      // fast mode's Q6_K rows
         .include "mx.inc"                       // MXFP4 rows (gpt-oss experts)
+        .include "nv.inc"                       // NVFP4 rows (Inkling 2's)
 
 // ----------------------------------------------------------------------------
 // One vector of a prompt chunk anywhere in memory (moe.inc's pool jobs over

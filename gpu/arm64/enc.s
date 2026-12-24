@@ -18,6 +18,8 @@
 //   q_new(w0 = kernel, w1 = registers, w2 = shared bytes, w3 = threads) -> x0 = one more slot
 //   enc_end()                           the open graph is done
 //   enc_run(x0 = graph)                 -> w0 = 0, or 1: it did not end in time
+//   enc_prof(w0 = a file)               from then on each launch says when it ended,
+//                                       and each run of a graph is written there
 //
 // The client (gpu_submit, gpu_wait, mem_new, qmd_base, qmd_v5) is nvrm.s's.
 // ============================================================================
@@ -32,6 +34,10 @@
         .equ    CFG_BATCH, 17                   // 64 KiB shared
         .equ    PF_DECODE, 8192                 // how much of a kernel is fetched ahead
         .equ    PF_BATCH, 16384
+        .equ    LAST_BAR, 0x44010000            // a graph's last launch: all of it is in system memory, for the CPU
+        .equ    REL_STAMP, 1 << 23              // release four words: a number, the GPU's time in ns
+        .equ    PR_SIZE, 160                    // a profile's record (gpu/spark/pace.py reads them)
+        .equ    PR_CONST, 48                    // the first 112 bytes of a launch's constants
         .equ    C_DONE, 0x2000                  // in the control page: the number, pushbuffers
         .equ    C_PB, 0x1000
 
@@ -48,8 +54,11 @@
         .globl  enc_init
 enc_init:
         ENTER
+        LDRG    w19, g_mem_how                  // (the number that the CPU waits for: as the queue's memory)
+        STRG    wzr, g_mem_how
         mov     x0, #0x10000
         bl      mem_new
+        STRG    w19, g_mem_how
         cbz     x0, 9f
         STRG    x0, g_ctrl
         IMM     x0, (MAX_SLOTS * DEV_SLOT)
@@ -174,8 +183,24 @@ ops_qmd:
         str     w10, [x19, #(33 * 4)]
 3:      LDRG    w9, g_membar                    // what one launch wrote is there for the next
         str     w9, [x19, #(11 * 4)]
-        mov     w0, #0
+        LDRG    x9, g_stamps
+        cbz     x9, 4f
+        bl      stamp_of
+        stp     w9, w10, [x19, #(24 * 4)]
+        str     w11, [x19, #(26 * 4)]
+4:      mov     w0, #0
         LEAVE
+
+// stamp_of(x9 = g_stamps, x19 = slot) -> w9, w10: a release's address, w11 its number
+stamp_of:
+        LADR    x11, g_host
+        sub     x11, x19, x11
+        lsr     x11, x11, #10
+        add     x9, x9, x11, lsl #4
+        add     w11, w11, #1
+        lsr     x10, x9, #32
+        orr     w10, w10, #REL_STAMP
+        ret
 
         .globl  q_new
 q_new:
@@ -244,7 +269,14 @@ enc_end:
         str     w9, [x21, #QMD_DEP0_CTRL_OFF]
         b       4f
 3:      str     w9, [x21, #QMD_DEP0_CTRL_OFF]   // the last: all of it in memory, then the number
-        LDRG    w9, g_membar
+        LDRG    x9, g_stamps
+        cbz     x9, 31f
+        mov     x19, x21                        // its time by the second release
+        bl      stamp_of
+        LDRG    x19, g_cur
+        stp     w9, w10, [x21, #(28 * 4)]
+        str     w11, [x21, #(30 * 4)]
+31:     IMM     w9, LAST_BAR
         str     w9, [x21, #(11 * 4)]
         LDRG    x9, g_ctrl
         add     x9, x9, #C_DONE
@@ -295,7 +327,26 @@ enc_run:
         and     w9, w9, #7
         add     x21, x21, #C_PB
         add     x21, x21, x9, lsl #8
-        IMM     w9, (0x20010000 | 1 << 13 | 0x1698 >> 2) // drop caches: the data's, or all when the
+        LDRG    x12, g_stamps
+        cbz     x12, 1f
+        ldr     w9, [x19, #GRA_SLOT0]           // the numbers of the run before go
+        add     x9, x12, x9, lsl #4
+        ldr     w10, [x19, #GRA_N]
+2:      stp     xzr, xzr, [x9], #16
+        subs    w10, w10, #1
+        b.ne    2b
+        IMM     w9, (0x20050000 | 0x005c >> 2)  // the queue writes when the first launch may start
+        IMM     x10, (MAX_SLOTS * 16)
+        add     x12, x12, x10
+        stp     xzr, xzr, [x12]
+        lsr     x10, x12, #32
+        stp     w9, w12, [x21]
+        mov     w9, #1
+        stp     w10, w9, [x21, #8]
+        IMM     w9, 0x03100001
+        stp     wzr, w9, [x21, #16]
+        add     x21, x21, #24
+1:      IMM     w9, (0x20010000 | 1 << 13 | 0x1698 >> 2) // drop caches: the data's, or all when the
         ldr     w11, [x19, #GRA_DYN]                    // constants or the code are new
         ldr     w12, [x19, #GRA_INVALL]
         str     wzr, [x19, #GRA_INVALL]
@@ -316,14 +367,125 @@ enc_run:
         stp     w9, w10, [x21, #24]
         mov     x0, x21
         mov     x1, #8
+        LDRG    x9, g_stamps
+        cbz     x9, 1f
+        sub     x0, x0, #24
+        mov     x1, #14
+1:      isb
+        mrs     x23, cntvct_el0
         bl      gpu_submit
         LDRG    x0, g_ctrl
         add     x0, x0, #C_DONE
         mov     x1, x20
         LDRG    x2, g_run_ms
         bl      gpu_wait
-        LEAVE
+        cbnz    w0, 9f
+        LDRG    x9, g_stamps
+        cbz     x9, 8f
+        isb
+        mrs     x24, cntvct_el0
+        mov     x0, x19
+        mov     x1, x23
+        mov     x2, x24
+        bl      prof_write
 8:      mov     w0, #0
+9:      LEAVE
+
+        .globl  enc_prof
+enc_prof:
+        ENTER
+        STRG    w0, g_prof_file
+        LDRG    w19, g_mem_how
+        STRG    wzr, g_mem_how
+        IMM     x0, ((MAX_SLOTS + 1) * 16)
+        bl      mem_new
+        STRG    w19, g_mem_how
+        STRG    x0, g_stamps
+        isb
+        mrs     x9, cntvct_el0
+        STRG    x9, g_prof_last
+        LEAVE
+
+// prof_write(x0 = graph, x1 = the CPU's time at its submission, x2 = at its end):
+// a record for the run, then one for each launch
+prof_write:
+        ENTER
+        mov     x19, x0
+        LADR    x20, g_prof_buf
+        LDRG    w22, g_prof_run
+        add     w9, w22, #1
+        STRG    w9, g_prof_run
+        mov     w9, #-1
+        stp     w9, w22, [x20]
+        LDRG    x23, g_stamps
+        IMM     x9, (MAX_SLOTS * 16)
+        add     x9, x23, x9
+        ldr     x9, [x9, #8]
+        str     x9, [x20, #8]
+        ldr     w9, [x19, #GRA_KIND]
+        ldr     w10, [x19, #GRA_DYN]
+        stp     w9, w10, [x20, #16]
+        ldr     w24, [x19, #GRA_N]
+        str     w24, [x20, #24]
+        mrs     x9, cntfrq_el0                  // a launch's time may arrive after the number that ended the wait:
+        add     x28, x2, x9, lsr #2             // each is waited for, 250 ms at most for all
+        LDRG    x9, g_prof_last
+        stp     x9, x1, [x20, #32]
+        mrs     x9, cntfrq_el0
+        stp     x2, x9, [x20, #48]
+        add     x21, x20, #PR_SIZE
+        ldr     w25, [x19, #GRA_SLOT0]
+        LADR    x26, g_host
+        add     x26, x26, x25, lsl #10
+        add     x23, x23, x25, lsl #4
+        LDRG    x27, g_code
+1:      add     x9, x23, #8
+5:      ldar    x10, [x9]
+        cbnz    x10, 6f
+        isb
+        mrs     x10, cntvct_el0
+        cmp     x10, x28
+        b.lo    5b
+6:      ldp     w9, w10, [x26, #(48 * 4)]       // the kernel, the time, the grid, the block
+        and     w10, w10, #0x1ffff
+        orr     x9, x9, x10, lsl #32
+        sub     x9, x9, x27
+        stp     w9, w22, [x21]
+        ldp     x9, x10, [x23], #16
+        str     x10, [x21, #8]
+        str     w9, [x21, #24]
+        ldr     w9, [x26, #GRID_X]
+        ldr     w10, [x26, #GRID_Y]
+        str     w9, [x21, #16]
+        strh    w10, [x21, #20]
+        ldrh    w10, [x26, #GRID_Z]
+        strh    w10, [x21, #22]
+        ldrh    w9, [x26, #BLOCK_X]
+        str     w9, [x21, #28]
+        add     x9, x26, #(CBUF + 0x160)
+        add     x10, x21, #PR_CONST
+        mov     x11, #(PR_SIZE - PR_CONST)
+2:      ldp     x12, x13, [x9], #16
+        stp     x12, x13, [x10], #16
+        subs    x11, x11, #16
+        b.ne    2b
+        add     x26, x26, #SLOT
+        add     x21, x21, #PR_SIZE
+        subs    w24, w24, #1
+        b.ne    1b
+3:      sub     x2, x21, x20
+        cbz     x2, 4f
+        LDRG    w0, g_prof_file
+        mov     x1, x20
+        mov     x8, #64                         // write
+        bl      sys_call
+        cmp     x0, #0
+        b.le    4f                              // (a profile that can't be written ends early; its reader says so)
+        add     x20, x20, x0
+        b       3b
+4:      isb
+        mrs     x9, cntvct_el0
+        STRG    x9, g_prof_last
         LEAVE
 
         .data
@@ -335,6 +497,11 @@ g_run_ms:       .quad   30000                   // how long one graph may take
         .balign 256
 g_host:         .skip   MAX_SLOTS * SLOT
         .balign 8
+g_prof_buf:     .skip   (DYN_SLOT0 + 1) * PR_SIZE
+g_stamps:       .skip   8                       // where launches write their times, or 0
+g_prof_last:    .skip   8
+g_prof_run:     .skip   4
+g_prof_file:    .skip   4
 g_ctrl:         .skip   8
 g_pool:         .skip   8
 g_code:         .skip   8

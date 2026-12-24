@@ -131,8 +131,8 @@ The engine recognises the file's template when it loads it and says which one it
 READY frame: a kind and the ids of the template's special tokens. The image has a program for
 every kind, one table for ARM64 and x86-64 (`shared/chat_rules.inc`, run by `aarch64/chat.inc`
 and `shared/chat.inc`): Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, DeepSeek-R1, ChatML, Mistral,
-SmolLM2, Granite 3 and 4, Phi-4-mini, Gemma 4, Muse Glimmer, gpt-oss, Nemotron 3. System messages, several
-turns, the think block and what is left out of a reply (gpt-oss's channel names, Muse Glimmer's recipients) are the Go
+SmolLM2, Granite 3 and 4, Phi-4-mini, Gemma 4, Muse Glimmer, gpt-oss, Inkling 2, Nemotron 3. System messages, several
+turns, the think block and what is left out of a reply (gpt-oss's channel names, Muse Glimmer's recipients, Inkling 2's thoughts) are the Go
 server's, byte for byte: `make test-chat-a64` and `test-chat-x86` compare the two on random
 conversations, `make test-baremetal-chat-a64` and `-x86` boot a small file of each family.
 A reply ends at the tokens the engine has for the family.

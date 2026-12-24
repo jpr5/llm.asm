@@ -284,7 +284,8 @@ def cmd_bench(a):
     env = dict(os.environ)
     if a.run:
         env["TIE_ENGINE_RUN"] = a.run
-    base = [sys.executable, a.tie, "chip", "--engine", a.engine]
+    with open(a.tie, "rb") as f:            # scripts/tie, or the compiled one
+        base = ([sys.executable] if f.read(2) == b"#!" else []) + [os.path.abspath(a.tie), "chip", "--engine", a.engine]
     p = subprocess.run(base, capture_output=True, text=True, env=env, timeout=600)
     d = parse(p.stdout.rstrip("\n")) if p.stdout.count("\n") == 1 else None
     check(p.returncode == 0 and d is not None, "tie chip: the line (%r)" % (p.stdout + p.stderr)[-300:])

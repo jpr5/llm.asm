@@ -1,0 +1,102 @@
+package main
+
+// tie build MODEL.gguf: a container image of a model of the user's own, from the engine
+// and the server that this release published. scripts/tie build compiles them, in a
+// checkout; the images have the same files, settings and labels
+// (scripts/dist/test_tie_build.py compares them).
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+
+	"llm-asm/server/internal/imagebuild"
+)
+
+func cmdBuild(args []string) (bool, error) {
+	fs := flag.NewFlagSet("build", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: tie build MODEL.gguf|URL --name NAME --base REPO[@COMMIT] --license FILE [options]\n"+
+			"A container image of a model of your own (docs/build-your-own.md): the file is checked, asked two questions in\n"+
+			"exact mode, and put beside the engine and the server of this release. Nothing is uploaded unless you --push.")
+		fs.PrintDefaults()
+	}
+	b := &imagebuild.Build{Command: "tie build " + strings.Join(args, " "), Say: func(f string, a ...any) { fmt.Printf(f+"\n", a...) }}
+	oneVar(fs, &b.Name, "name", "the model's name, in lower case: it names the image tags and files")
+	oneVar(fs, &b.Base, "base", "the Hugging Face repository (and commit) of the base model, REPO[@COMMIT]")
+	oneVar(fs, &b.License, "license", "the licence text of the weights: it goes into the image")
+	oneVar(fs, &b.Notice, "notice", "a notice of your own for the image")
+	oneVar(fs, &b.SHA256, "sha256", "the model file has to have this sha256; needed for a URL")
+	as := templateAs(fs)
+	platforms := fs.String("platforms", "linux/arm64,linux/amd64", "what the image runs on")
+	raw := fs.String("raw", "", "also the image without an operating system, a disk: arm64, amd64 or arm64,amd64")
+	fs.BoolVar(&b.Eval, "eval", false, "also the image without the server, for the command line")
+	fs.BoolVar(&b.Attest, "attest", false, "the server can prove what it runs (docs/ATTESTATION.md); without this the image has no code for it")
+	oneVar(fs, &b.Push, "push", "push to REGISTRY/OWNER/NAME, with the login of docker or podman; without this the image is a file")
+	oneVar(fs, &b.Out, "out", "the output folder; default build/tie/NAME")
+	oneVar(fs, &b.LlamaCpp, "llama-cpp", "the llama.cpp commit the file was converted with (recorded)")
+	fs.BoolVar(&b.SkipReference, "skip-reference", false, "no reference answer: nothing here runs the engine")
+	fs.BoolVar(&b.EmuCheck, "emulated-check", false, "also load the file with the other platform's engine, under emulation (slow)")
+	oneVar(fs, &b.Parts, "parts", "take the engine and the server from this list instead of the release's own (scripts/dist/parts.py)")
+	source := fs.Bool("from-source", false, "compile the engine and the server: runs scripts/tie build in the checkout you are in")
+	gpu := fs.String("gpu", "", "with --form container: also the container for NVIDIA GPUs, nvidia-linux (other GPUs, and disks: only with --from-source)")
+	form := fs.String("form", "server", "container: what --gpu makes")
+	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")
+	row := fs.String("row", "", "only with --from-source")
+	ami := fs.Bool("ami", false, "only with --from-source")
+	dry := fs.Bool("dry-run", false, "only with --from-source")
+	l := files(fs, args)
+	if *source {
+		return fromSource(args)
+	}
+	b.GPU = *gpu == imagebuild.GPULinux && *form == "container"
+	switch {
+	case *row != "":
+		return false, onlyScript("--row")
+	case *gpu != "" && !b.GPU:
+		return false, onlyScript("--gpu " + *gpu + " --form " + *form)
+	case *form == "container" && !b.GPU:
+		return false, errors.New("--form container is the GPU container form: give --gpu nvidia-linux")
+	case *form != "server" && !b.GPU:
+		return false, onlyScript("--form " + *form)
+	case *ami:
+		return false, onlyScript("--ami")
+	case *dry:
+		return false, onlyScript("--dry-run")
+	case len(l) != 1:
+		return false, errors.New("build needs one file: MODEL.gguf, or its URL")
+	}
+	if err := checkTemplateAs(*as); err != nil {
+		return false, err
+	}
+	b.Model, b.TemplateAs = l[0], *as
+	list := func(s string) []string {
+		return slices.DeleteFunc(strings.Split(s, ","), func(x string) bool { return x == "" })
+	}
+	b.Platforms, b.Raw = list(*platforms), list(*raw)
+	err := b.Run()
+	return err == nil, err
+}
+
+func onlyScript(option string) error {
+	return fmt.Errorf("%s is not in this program yet: scripts/tie build has it, in a checkout of the release (docs/build-your-own.md)", option)
+}
+
+// fromSource hands over to the checkout this is run in, which compiles.
+func fromSource(args []string) (bool, error) {
+	if _, err := os.Stat("scripts/tie"); err != nil {
+		return false, errors.New("--from-source compiles what is in a checkout: run it in the folder that has scripts/tie")
+	}
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--from-source" || a == "-from-source" })
+	c := exec.Command("python3", append([]string{"scripts/tie", "build"}, args...)...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := c.Run()
+	if x := new(exec.ExitError); errors.As(err, &x) {
+		os.Exit(x.ExitCode())
+	}
+	return err == nil, err
+}

@@ -469,7 +469,7 @@ REFUSE = {
                             "token, expert widths a multiple of 32 up to 4096)"),
     "bad-go-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
                              "error: the chat template in the GGUF file is none the engine knows "
-                             "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer)"),
+                             "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss, Muse Glimmer, Inkling 2)"),
 }
 
 

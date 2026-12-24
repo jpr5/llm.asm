@@ -33,6 +33,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from unittest import mock
 
 import numpy as np
 
@@ -80,7 +81,14 @@ def main():
         new = os.path.join(td, "q35-27b.gguf")          # Qwen3.8-27B's shape, which no card has run
         with open(new, "wb") as f:
             f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
-        cases += [("Qwen3.8-27B's shape, " + m[2:], new, m, "has not run on a card yet") for m in ("--fast", "--exact")]
+        q3k, g = os.path.join(td, "q35-27b-q3k.gguf"), gen_fam_gguf.g       # the same with a type that no GPU row reads
+        with open(q3k, "wb") as f, mock.patch.object(g, "T_Q4_K", g.T_Q3_K):
+            f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
+        ud = os.path.join(td, "q35-ud.gguf")            # and with a UD file's types
+        with open(ud, "wb") as f:
+            f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True, True))
+        cases += [("Qwen3.8-27B's shape%s, %s" % (w, m[2:]), p, m, "has not run on a card yet")
+                  for w, p in (("", new), (" in Q3_K", q3k), (" and a UD file's types", ud)) for m in ("--fast", "--exact")]
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))
         for name, path, mode, why in cases:
@@ -118,8 +126,9 @@ def main():
         check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
-        rc, got, t = mode(dict(TIE_FAST="t"), [a.gpu, "-m", new, "-c", "auto", "-t", "1", "--worker"])
-        check("Qwen3.8-27B's shape with TIE_FAST=t, for a test: fast mode", rc == 0 and got == "fast", got)
+        for w, p in (("", new), (" and a UD file's types", ud)):
+            rc, got, t = mode(dict(TIE_FAST="t"), [a.gpu, "-m", p, "-c", "auto", "-t", "1", "--worker"])
+            check("Qwen3.8-27B's shape%s with TIE_FAST=t, for a test: fast mode" % w, rc == 0 and got == "fast", got)
         g, f32 = gen_fam_gguf.g, os.path.join(td, "q35-f32.gguf")
         kinds = ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down", "attn_qkv", "attn_gate", "ssm_out")
         with open(f32, "wb") as f:

@@ -909,14 +909,16 @@ ops_end:
         ret
 
         .section .rodata
-out_slots:                                      // the slots each op writes: bit n, 0 IN, 1 IN2, 2 OUT, 3 A3 ..
-        .byte   0, 4, 4, 4, 4, 4, 4, 0, 4, 0            // -, embed, norm, matmul, rope_kv, attention, swiglu, argmax, last_row, quant
-        .byte   4 | 2 | 8, 4 | 64, 4, 4 | 8, 4          // conv_l2, delta, gated_norm, ffn_glu, moe_route
-        .byte   4 | 8 | 16 | 32, 4, 4, 0, 0             // moe_glu, gate_add, scale, -, -
-        .byte   4, 4, 4, 4, 4, 4 | 16 | 32, 4 | 8       // Qwen4's
-        .byte   0, 4                                    // -, add_bias
+out_slots:                                      // the slots each op writes, the x86-64 recorder's table
+        OUT_SLOTS
         .if     (. - out_slots) - OP_COUNT
-        .error  "out_slots: one byte an op (OP_COUNT, gpu/bm/runtime/ops/graph.asm's table)"
+        .error  "out_slots: one byte an op (gpu/bm/runtime/ops/graph.asm)"
+        .endif
+        .if     OP_COUNT > 32
+        .error  "pack_hold_ops has 32 bits"
+        .endif
+        .if     (FMT_Q8E - 64) | (OPA_SIZE & 15) | (OPA_NACT - 8)
+        .error  "g_own has six forms, a call is copied 16 bytes at a time, act_slot knows 8 slots"
         .endif
 
         .bss

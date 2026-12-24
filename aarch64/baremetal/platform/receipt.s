@@ -234,7 +234,11 @@ rc_write:
         tst     x9, #GRF_THINK
         csel    x0, x0, x10, ne
         bl      ob_s
-        ldr     w0, [x21, #GR_DAY]              // gpt-oss, Muse Glimmer: what the system message says
+        ldr     x9, [x22, #EI_TMPL]
+        cmp     x9, #22
+        b.ne    1f
+        S       s_effort_high                   // Inkling 2: the thinking effort of its system message
+1:      ldr     w0, [x21, #GR_DAY]              // gpt-oss, Muse Glimmer: what the system message says
         cbz     w0, 2f
         add     x1, sp, #96
         bl      plat_date
@@ -343,6 +347,7 @@ s_seed:         .asciz ",\"seed\":"
 s_max:          .asciz ",\"max_tokens\":"
 s_think:        .asciz ",\"thinking\":"
 s_effort:       .asciz ",\"reasoning_effort\":\""
+s_effort_high:  .asciz ",\"reasoning_effort\":\"high\""
 s_medium:       .asciz "medium"
 s_xhigh:        .asciz "xhigh"
 s_day:          .asciz "\",\"prompt_date\":\""

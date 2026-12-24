@@ -140,6 +140,8 @@ jobs:
       # No FMAX / FMIN of the sm86 images reads an immediate MOV's register
       # under 5 cycles after it (a second)
       - run: make test-gpu-fmnmx-imm
+      # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder
+      - run: make test-gpu-iq4
       # Qwen4's IQ4_XS experts on the emulator against NumPy
       - run: make test-gpu-iq4xs
       # Every context size has kernels for its graphs
@@ -281,6 +283,25 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35moe
+
+  prompts-q4:
+    name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's, ${{ matrix.case }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # (tokens:chunk+generated: scripts/gpu/exact_prompts.sh; each takes long)
+        case: ["3+1", "20:16+1"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-exact-gpu-prompts-q4
+        env:
+          CASES: ${{ matrix.case }}
 
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's

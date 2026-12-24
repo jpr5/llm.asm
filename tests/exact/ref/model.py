@@ -23,7 +23,7 @@ import gguf_to_asmbin as ga  # noqa: E402
 
 F = np.float32
 LIB = None
-Q8_0, Q4_K, Q6_K, MXFP4 = 0, 2, 3, 5                      # exact_ref.h's weight types
+Q8_0, Q4_K, Q6_K, MXFP4, NVFP4 = 0, 2, 3, 5, 7                      # exact_ref.h's weight types
 
 
 def load(path=None, build_dir=None, cc="cc"):
@@ -44,6 +44,7 @@ def load(path=None, build_dir=None, cc="cc"):
             ("ref_softmax_ml", None, [p, z, p]), ("ref_silu_mul", None, [p, p, z]), ("ref_dot_f32", f, [p, p, z]),
             ("ref_saxpy", None, [p, p, z, f]), ("ref_att_scale", f, [z]),
             ("ref_attend_cached", None, [p, p, p, z, z, z, f, z, C.c_int, p, p]),
+            ("ref_attend_bias", None, [p, p, p, z, z, z, f, z, C.c_int, p, p, p]),
             ("ref_oai_act", None, [p, p, p, p, z]), ("ref_gelu_mul", None, [p, p, z]), ("ref_softcap", None, [p, z, f]),
             ("ref_ssm_dt", None, [f, f, f, p, p]), ("ref_ssm_head", None, [p, p, p, p, p, z, z, f, f, f]),
             ("ref_conv4", None, [p, p, p, z]), ("ref_dn_head", None, [p, p, p, p, p, f, f]),
@@ -55,7 +56,7 @@ def load(path=None, build_dir=None, cc="cc"):
 
 
 def P(a):
-    return a.ctypes.data
+    return a.ctypes                             # (keeps a temporary array alive through the call)
 
 
 def f32(a):
@@ -171,7 +172,8 @@ class Model:
         self.kv, self.cache = g.kv, kv
         self.arch = g.kv["general.architecture"].decode()
         self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "muse-glimmer": Muse, "gpt-oss": GptOss, "qwen35": Qwen35,
-                          "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4}.get(self.arch, Model)
+                          "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4,
+                          "inkling2_loop": Inkling}.get(self.arch, Model)
         self.dim, self.layers = self.k("embedding_length"), self.k("block_count")
         self.eps = F(self.k("attention.layer_norm_rms_epsilon"))
         self.setup()
@@ -202,6 +204,10 @@ class Model:
         if t == 39:                             # MXFP4 blocks {scale byte, 16 code bytes}: the codes, then the scales
             blk = self.g.raw(name, M * K // 32 * 17).reshape(M, K // 32, 17)
             return Matrix(M, K, (MXFP4, sort(np.concatenate([blk[:, :, 1:].reshape(M, -1), blk[:, :, 0]], axis=1))))
+        if t == 40:                             # NVFP4 blocks {4 scale bytes, 32 code bytes}: the same; the scale 0x7F is 0
+            blk = self.g.raw(name, M * K // 64 * 36).reshape(M, K // 64, 36)
+            sc = np.where(blk[:, :, :4] == 0x7F, 0, blk[:, :, :4] & 0x7F).astype(np.uint8)
+            return Matrix(M, K, (NVFP4, sort(np.concatenate([blk[:, :, 4:].reshape(M, -1), sc.reshape(M, -1)], axis=1))))
         rows, wt = ga.rows_for(self.g, name, M, K, q4k_to_q8=to_q8)
         prompt, own = (wt, sort(rows)), None
         if t == 14 and (keep or only):
@@ -989,6 +995,214 @@ class Qwen4(Qwen35):
         y = f32(self.norms(g, n["pn"][2]).reshape(-1)).copy()
         LIB.ref_conv4(P(y), P(self.phist[pos % self.ng]), P(n["pw"]), len(y))
         return res + (g + swiglu(y, np.ones(len(y), F)).reshape(self.hc, -1))
+
+
+class Inkling(Model):
+    """Inkling 2 Mini: some layers run several times (a loop); attention without RoPE, a bias by distance instead; short
+    convolutions; every block looks back at the ends of earlier groups of layers."""
+
+    def setup(self):
+        k = self.k
+        self.heads, self.kvh, self.hd = k("attention.head_count")[0], k("attention.head_count_kv")[0], k("attention.key_length")
+        self.scale, self.isd, self.nrel = LIB.ref_att_scale(self.hd), LIB.ref_att_scale(self.dim), k("attention.relative_length")
+        self.start_l, self.end_l, self.passes, self.block = k("loop.start"), k("loop.end"), k("loop.count"), k("attn_res.block_size")
+        self.emb, self.head = self.mat("token_embd.weight", to_q8=True), self.mat("output.weight", to_q8=True)
+        self.en, self.norm, self.oq = self.vec("token_embd_norm.weight"), self.vec("output_norm.weight"), self.vec("output_res_query.weight")
+        self.ids, self.es, self.ls = k("vocab_size_unpadded"), None, None
+        self.head = part(self.head, 0, self.ids)
+        self.one = np.ones(2 * self.dim, F)
+        self.c5, self.c9 = F(1) / np.sqrt(F(5)), F(1) / np.sqrt(F(9))
+        self.L = [self.make_layer(l) for l in range(self.layers)]
+        core = list(range(self.start_l, self.end_l))
+        self.visits = [(l, 0) for l in range(self.end_l)] + [(l, p) for p in range(1, self.passes) for l in core] + [(l, 0) for l in range(self.end_l, self.layers)]
+
+    def small(self, name):
+        """An F32 or BF16 tensor as binary32, rows first."""
+        dims, t, _ = self.g.tensors[name]
+        if t == 0:
+            return self.vec(name).reshape(dims[::-1])
+        assert t == 30, name
+        return (np.frombuffer(self.g.raw(name, 2 * int(np.prod(dims))).tobytes(), "<u2").astype(np.uint32) << 16).view(F).reshape(dims[::-1])
+
+    def make_layer(self, l):
+        b, n = "blk.%d." % l, {"swa": self.k("attention.sliding_window_pattern")[l]}
+        n["an"] = [self.vec(b + x) for x in (["attn_norm.weight"] * 3 if n["swa"] else ["attn_%s_inp_norm.weight" % c for c in "qkv"])]
+        n["fn"], n["fq"] = self.vec(b + "ffn_norm.weight"), self.vec(b + "ffn_res_query.weight")
+        for x, name in (("q", "attn_q"), ("k", "attn_k"), ("v", "attn_v"), ("r", "attn_rel"), ("g", "attn_gate"), ("o", "attn_output")):
+            n[x] = self.mat(b + name + ".weight", to_q8=True)
+        for x, name in (("ck", "attn_k_conv"), ("cv", "attn_v_conv"), ("co", "attn_post_conv"), ("cf", "ffn_post_conv")):
+            n[x] = f32(self.small(b + name + ".weight").T)      # by tap, the oldest first
+        n["qc"], n["rc"] = self.small(b + "attn_q_clip.weight"), self.small(b + "attn_rel_clip.weight")
+        n["tab"], n["sink"] = f32(self.small(b + "attn_rel_bias.weight").T), f32(self.small(b + "attn_sink_proj.weight"))
+        if l:
+            n["aq"] = self.vec(b + "attn_res_query.weight").reshape(-1, self.dim)
+        if not n["swa"]:
+            n["tk"], n["tv"] = f32(self.small(b + "attn_k_conv_proj.weight")), f32(self.small(b + "attn_v_conv_proj.weight"))
+        if self.start_l <= l < self.end_l:
+            n["mq"] = self.vec(b + "loop_msg_query.weight").reshape(4, -1)
+            n["ctl"] = [(f32(self.small(b + "loop_%s_ctrl_down.weight" % c)), f32(self.small(b + "loop_%s_ctrl_forget.weight" % c).T),
+                         f32(self.small(b + "loop_%s_ctrl_gain.weight" % c).T)) for c in ("q", "k", "v", "ffn")]
+        n["router"], n["pb"] = f32(self.small(b + "ffn_gate_inp.weight")), self.vec(b + "exp_probs_b.bias")
+        n["egu"], n["edn"] = self.mat(b + "ffn_gate_up_exps.weight"), self.mat(b + "ffn_down_exps.weight", to_q8=True)
+        n["egs"], n["eds"] = (self.vec(b + x) if self.has(b + x) else None for x in ("ffn_gate_up_exps.scale", "ffn_down_exps.scale"))
+        return n
+
+    def dots(self, m, x):
+        x = f32(x)
+        return np.array([LIB.ref_dot_f32(P(f32(r)), P(x), len(x)) for r in m], F)
+
+    def unit(self, x):
+        return rmsnorm(x, self.one[:len(x)], F(1e-6))
+
+    def mix(self, states, queries):
+        """states: normed, oldest first. Per query their weighted sum, the weights softmax(state . query / sqrt(dim))."""
+        out = []
+        for q in queries:
+            s = self.dots(states, q) * self.isd
+            m = s[0]
+            for v in s[1:]:
+                m = v if v > m else m
+            e, t = [cut(F(LIB.ref_exp(float(v - m)))) for v in s], F(0)
+            for v in e:
+                t = t + v
+            y = np.zeros(self.dim, F)
+            for v, st in zip(e, states):
+                LIB.ref_saxpy(P(y), P(f32(st)), self.dim, v / t)
+            out.append(y)
+        return out
+
+    def control(self, cur, msg, ctl):
+        """(1 - forget) cur + gain msg."""
+        d = self.dots(ctl[0], np.concatenate([self.unit(cur), self.unit(msg)]))
+        out = []
+        for m in ctl[1:]:
+            y = np.zeros(self.dim, F)
+            for v, col in zip(d, m):
+                LIB.ref_saxpy(P(y), P(f32(col)), self.dim, v)
+            LIB.ref_softcap(P(y), self.dim, 1.0)
+            out.append(y)
+        return (cur - out[0] * cur) + out[1] * msg
+
+    def conv(self, x, taps, hist, dyn=None):
+        """x: this position's row; hist: the three before it, moved on. dyn: per head four more taps, the newest first."""
+        old, y = [f32(x)] + [h.copy() for h in hist[::-1]], f32(x).copy()
+        LIB.ref_conv4(P(y), P(hist), P(taps), len(y))
+        if dyn is not None:
+            w = len(y) // len(dyn)
+            for h, t in enumerate(dyn):
+                yh = y[h * w:(h + 1) * w].copy()
+                for g in range(4):
+                    LIB.ref_saxpy(P(yh), P(f32(old[g][h * w:(h + 1) * w])), w, t[g])
+                y[h * w:(h + 1) * w] = yh
+        return (f32(x) + y) * (self.c5 if dyn is None else self.c9)
+
+    def clip(self, x, t):
+        """Rows no longer than t."""
+        out, t = f32(x).copy(), F(t)
+        for r in out:
+            z = np.zeros(-(-len(r) // 32) * 32, F)
+            z[:len(r)] = r
+            n = np.sqrt(F(LIB.ref_dot_f32(P(z), P(z), len(z))))
+            r *= t / (n if n > t else t)
+        return out
+
+    def visit(self, l, i, cur, blocks, msg, pos):
+        """One layer; i: which visit, so which cache. blocks: the normed ends of the groups before."""
+        n, x0, st, kvh, hd = self.L[l], cur, self.state[i], self.kvh, self.hd
+        if not st:
+            st += [[], [np.zeros((3, c), F) for c in (kvh * hd, kvh * hd, self.dim, self.dim)]]
+        kv, hist = st
+        inp = [cur] * 3
+        if l:
+            m = self.mix(blocks + [self.unit(cur)], n["aq"])
+            inp = [m[0]] * 3 if n["swa"] else m
+        if msg is not None:
+            msg = self.mix(msg, n["mq"])
+            inp = [self.control(inp[j], msg[j], n["ctl"][j]) for j in range(3)]
+        hq, hk, hv = (rmsnorm(inp[j], n["an"][j], self.eps) for j in range(3))
+        dk, dv = (None, None) if n["swa"] else (self.dots(n["tk"], hk).reshape(kvh, 4), self.dots(n["tv"], hv).reshape(kvh, 4))
+        k = self.clip(self.conv(n["k"](hk), n["ck"], hist[0], dk).reshape(kvh, hd), self.k("attention.qk_clip"))
+        v = np.stack([self.unit(r) for r in self.conv(n["v"](hv), n["cv"], hist[1], dv).reshape(kvh, hd)])
+        q = self.clip(n["q"](hq).reshape(self.heads, hd) * n["qc"], self.k("attention.qk_clip"))
+        r = self.clip(n["r"](hq).reshape(self.heads, -1) * n["rc"], self.k("attention.relative_clip"))
+        floor = self.k("attention.log_scale_floor")
+        if not n["swa"] and pos + 1 > floor:
+            tau = F(1.0 + float(F(self.k("attention.log_scale_alpha"))) * LIB.ref_log(float(pos + 1) / float(floor)))
+            q, r = q * tau, r * tau
+        sink = self.dots(n["sink"], hq)
+        kv.append((k, v))
+        lo = max(pos + 1 - self.k("attention.sliding_window"), 0) if n["swa"] else 0
+        K, V = np.stack([s[0] for s in kv[lo:]], 1), np.stack([s[1] for s in kv[lo:]], 1)
+        o, ext = [], n["tab"].shape[1]
+        for h in range(self.heads):
+            b = np.zeros(ext, F)                # by distance
+            for j in range(self.nrel):
+                LIB.ref_saxpy(P(b), P(f32(n["tab"][j])), ext, r[h][j])
+            d = pos - np.arange(lo, pos + 1)
+            bias = f32(np.where(d < ext, b[np.minimum(d, ext - 1)], F(0)))
+            y, g = np.empty(hd, F), h * kvh // self.heads
+            LIB.ref_attend_bias(P(f32(q[h])), P(f32(K[g])), P(f32(V[g])), lo, len(d), hd, self.scale, 512, self.cache, P(f32([sink[h]])), P(bias), P(y))
+            o.append(y)
+        o = f32(np.concatenate(o))
+        LIB.ref_sigmoid_mul(P(o), P(f32(n["g"](hq))), len(o))
+        o = self.conv(n["o"](o), n["co"], hist[2])
+        if l % self.block == 0:
+            blocks.append(self.unit(x0))
+            cur = o
+        else:
+            cur = x0 + o
+        h = self.mix(blocks + [self.unit(cur)], [n["fq"]])[0]
+        if msg is not None:
+            h = self.control(h, msg[3], n["ctl"][3])
+        return cur + self.conv(self.experts(n, rmsnorm(h, n["fn"], self.eps)), n["cf"], hist[3])
+
+    def experts(self, n, h):
+        E, used, acc = len(n["router"]), self.k("expert_used_count"), np.zeros(self.dim, F)
+        p = np.array([sig(v) for v in self.dots(n["router"], h)], F)
+        sel = top_k(p + n["pb"], used)
+        t = F(0)
+        for e in sel:
+            t = t + p[e]
+        t, ff = t + F(1e-20), n["egu"].M // E // 2
+        beta, up = F(self.k("activation.situ_beta")), F(self.k("activation.situ_linear_beta"))
+        for e in sorted(sel):                   # by id
+            w = p[e] / t * F(self.k("expert_weights_scale"))
+            gu = part(n["egu"], 2 * e * ff, 2 * (e + 1) * ff)(h)
+            if n["egs"] is not None:
+                gu = gu * n["egs"][e]
+            g, a, u = f32(gu[:ff]).copy(), f32(gu[:ff]).copy(), f32(gu[ff:]).copy()
+            LIB.ref_softcap(P(a), ff, beta)
+            LIB.ref_sigmoid_mul(P(a), P(g), ff)
+            LIB.ref_softcap(P(u), ff, up)
+            y = part(n["edn"], e * self.dim, (e + 1) * self.dim)(a * u)
+            LIB.ref_saxpy(P(acc), P(y), self.dim, w if n["eds"] is None else w * n["eds"][e])
+        return acc
+
+    def start(self):
+        self.pos, self.state = 0, [[] for _ in self.visits]
+
+    def step(self, t, gen=False):
+        x, blocks = rmsnorm(self.emb.row(t), self.en, self.eps), []
+        prelude = before = bank = None
+        for i, (l, p) in enumerate(self.visits):
+            if l == self.start_l:
+                if p == 0:
+                    prelude, before = x, list(blocks)
+                else:                           # the pass before: the ends of its groups but the first's start, and its own
+                    bank = blocks[len(before) + 1:] + [self.unit(x)]
+                    x, blocks = prelude, list(before)
+            x = self.visit(l, i, x, blocks, bank if p else None, self.pos)
+        self.pos += 1
+        self.last = blocks + [self.unit(x)]
+        return self.out(self.last)
+
+    def final(self, st):
+        return rmsnorm(self.mix(st, [self.oq])[0], self.norm, self.eps)
+
+    def out(self, st):
+        z = f32(self.head(self.final(st))).copy()
+        LIB.ref_softcap(P(z), len(z), F(self.k("final_logit_softcapping")))
+        return z
 
 
 def cut(v):

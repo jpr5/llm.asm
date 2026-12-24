@@ -8,12 +8,12 @@ read only while generating: docs/EXACT.md, Q6_K.)
 
 The CPU's logits are taken with gdb where the engine picks the token (argmax_f32), so --cpu and --cpu35 are builds
 with their symbols: make inference LDFLAGS="--gc-sections -z noexecstack -z noseparate-code", and the same with
-MODEL_ARCH=qwen35 (qwen35, qwen35moe and qwen3moe files). Their hashes and token ids are kept in --refs (one small
+MODEL_ARCH=qwen35 (qwen35, qwen35moe, qwen3moe and qwen4exp files). Their hashes and token ids are kept in --refs (one small
 file per model and prompt), so that machine needs no GPU, and the GPU's needs only them: without --tieops only the
 references are made. TIEOPS is scripts/gpu/ops.sh's, on a GPU box with NVIDIA's driver. --xtest: TIE_EXACT=t, for a
 GPU that a model's exact mode is not offered on (docs/GPU-OPS.md). --prompt: one prompt of N made-up ids in place of
 the two. --contexts: the GPU's run once at each context (default 4096): which kernels read the cache, and how, goes
-by its length.
+by its length. MODEL.gguf.ple, if there, is a Qwen4 file's table of n-gram rows.
 
 Exit status 0: every step the same bytes, 1: not.
 """
@@ -71,17 +71,17 @@ def main():
         f.write(TAP)
     bad = 0
     for m in a.models:
-        name = os.path.basename(m)
+        name, ple = os.path.basename(m), m + ".ple" if os.path.exists(m + ".ple") else None
         for what, text in (("short", SHORT), ("long", LONG)) if not a.prompt else ((str(a.prompt), None),):
             r = os.path.join(refs, "%s-%s-%d.json" % (name, what, a.tokens))
             if not os.path.exists(r):
                 with open(m, "rb") as f:
                     head = f.read(1 << 16)
-                cpu = a.cpu35 if a.cpu35 and any(x in head for x in (b"qwen35", b"qwen3moe")) else a.cpu
+                cpu = a.cpu35 if a.cpu35 and any(x in head for x in (b"qwen35", b"qwen3moe", b"qwen4exp")) else a.cpu
                 made = [(i * 7919 + 1013) % 900 + 100 for i in range(a.prompt or 0)]
                 ask = ["-p", text] if text else ["--tokens", ",".join(map(str, made))]
                 p = subprocess.run(["gdb", "-q", "-batch", "-nx", "-x", tap, "--args", cpu, "-m", m, "-c", str(max(4096, len(made) + a.tokens + 64)),
-                                    "-t", str(a.threads), "--exact", "--print-tokens", *ask, "-n", str(a.tokens)], capture_output=True, stdin=subprocess.DEVNULL)
+                                    "-t", str(a.threads), "--exact", "--print-tokens", *(["--ple", ple] if ple else []), *ask, "-n", str(a.tokens)], capture_output=True, stdin=subprocess.DEVNULL)
                 t = p.stdout.decode("utf-8", "replace") + "\n" + p.stderr.decode("utf-8", "replace")
                 got = dict(prompt=made or ids(t, "PROMPT_TOKENS"), tokens=ids(t, "GEN_TOKENS"),
                            steps=[[int(n), h] for n, h in re.findall(r"STEP (\d+) ([0-9a-f]{32})", t)])
@@ -102,7 +102,7 @@ def main():
                 if os.path.exists(dump):
                     os.remove(dump)
                 n = len(want["tokens"])
-                env = dict(os.environ, TIE_EXACT="t" if a.xtest else "1", TIE_CACHED="1", TIE_MAX_SEQ=ctx, TIE_DUMP_STEPS=dump)
+                env = dict(os.environ, TIE_EXACT="t" if a.xtest else "1", TIE_CACHED="1", TIE_MAX_SEQ=ctx, TIE_DUMP_STEPS=dump, **(dict(TIE_PLE=ple) if ple else {}))
                 p = subprocess.run([a.tieops, m, "ids", path, str(n)], env=env, capture_output=True, stdin=subprocess.DEVNULL)
                 t = p.stdout.decode("utf-8", "replace") + "\n" + p.stderr.decode("utf-8", "replace")
                 size = os.path.getsize(dump) if os.path.exists(dump) else 0

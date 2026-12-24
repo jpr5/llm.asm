@@ -59,8 +59,16 @@ moe_row_bytes:
     imul eax,eax,176
     ret
 .6: cmp edi,WT_Q6_K
-    jne .no
+    jne .x
     imul eax,eax,210
+    ret
+.x: cmp edi,WT_IQ4_XS
+    jne .n
+    imul eax,eax,136
+    ret
+.n: cmp edi,WT_IQ4_NL
+    jne .no
+    imul eax,eax,144
     ret
 .no:
     xor eax,eax

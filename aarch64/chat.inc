@@ -9,7 +9,7 @@
 // -1: the template refuses the messages, CR_WHY says why
 // chat_reply(x0 = CF_*, x1 = bytes, x2 = n, w3 = token id, x4 = READY's ids) -> x1, x2: a
 // token of the reply as the client gets it (server/archtmpl.go harmonyFilter,
-// museFilter, TrimsReplySpace). Leaf; clobbers x9-x12
+// museFilter, inklingFilter, TrimsReplySpace). Leaf; clobbers x9-x12
 // chat_name(x0 = kind) -> x0 = its family's name, 0: no such kind
 // chat_thinks(x0 = kind, x1 = CRF_* of the model) -> w0 = CTH_*: what a request's think
 // switch can do (server/archtmpl.go thinking). Leaf; clobbers x9
@@ -28,6 +28,7 @@
         .equ    CRF_THINK,      1               // thinking is on
         .equ    CRF_OPENS,      2               // kind 0: the prompt then ends in <think> \n (Qwen3.5)
         .equ    CRF_NOBLOCK,    4               // kind 0: the template has no think block (Qwen3-Next)
+        .equ    CRF_ANSWER,     8               // the reply is JSON: the prompt opens the answer's message
 
         .equ    CTH_ON,         1               // thinking can be turned on
         .equ    CTH_OFF,        2               // and off
@@ -98,12 +99,12 @@ ct_k_\n:
         CT_ENUM \pre, \rest
         .endif
 .endm
-        CT_ENUM CTO, ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE
+        CT_ENUM CTO, ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE, IDN
         .set    ct_n, 0
         CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, AFTEREND, ESC, ESCVIS, INSTR
         .set    ct_n, 0
         CT_ENUM CTC, USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT, NOSTRENGTH
+        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT, NOSTRENGTH, NOTSYS1, ANSWER
         .set    ct_n, 0
         .equ    CTR_PLAIN,      0
         .equ    CTR_GEMMA,      1
@@ -114,6 +115,9 @@ ct_k_\n:
 .endm
 .macro  CT_ID n
         CT_OP   ID, \n
+.endm
+.macro  CT_IDN n
+        CT_OP   IDN, \n
 .endm
 .macro  CT_LIT text
         CT_OP   LIT, CTT_\text
@@ -178,7 +182,7 @@ ct_k_\n:
         .text
 // x19 = CR_*, x20 = the program, x21 = where the next byte goes, x22 = the end of the room,
 // x23 = the message at hand, x24 = messages left with it, x25 = the loop's first line,
-// x26 = the segment being written (0: none), x27 = CT_SEP was here, w28 = the line's argument
+// x26 = the segment being written (0: none), x27 = CT_SEP or NOTSYS1 was here, w28 = the line's argument
         .type chat_render, %function
 chat_render:
         stp     x29, x30, [sp, #-112]!
@@ -210,11 +214,17 @@ chat_render:
         .hword  .Lo_id - .Lct_ops, .Lo_lit - .Lct_ops, .Lo_sep - .Lct_ops, .Lo_cut - .Lct_ops
         .hword  .Lo_role - .Lct_ops, .Lo_body - .Lct_ops, .Lo_date - .Lct_ops, .Lo_each - .Lct_ops
         .hword  .Lo_next - .Lct_ops, .Lo_take - .Lct_ops, .Lo_again - .Lct_ops, .Lo_when - .Lct_ops
-        .hword  .Lct_op - .Lct_ops, .Lo_turns - .Lct_ops, .Lo_done - .Lct_ops
+        .hword  .Lct_op - .Lct_ops, .Lo_turns - .Lct_ops, .Lo_done - .Lct_ops, .Lo_idn - .Lct_ops
         .balign 4
 
+.Lo_idn:
+        ldr     x9, [x19, #CR_IDS]
+        ldr     w0, [x9, w28, uxtw #2]
+        add     w0, w0, #1
+        b       .Lo_tok
 .Lo_id: ldr     x9, [x19, #CR_IDS]
         ldr     w0, [x9, w28, uxtw #2]
+.Lo_tok:
         cbz     x26, 1f                         // into the open token segment, or a new one
         ldr     w9, [x26]
         cmp     w9, #1
@@ -343,8 +353,20 @@ chat_render:
         .hword  .Lw_asstx - .Lct_conds, .Lw_sys - .Lct_conds, .Lw_nsys - .Lct_conds, .Lw_sysx - .Lct_conds
         .hword  .Lw_sysid - .Lct_conds, .Lw_systx - .Lct_conds, .Lw_think - .Lct_conds, .Lw_nothink - .Lct_conds
         .hword  .Lw_closed - .Lct_conds, .Lw_opened - .Lct_conds, .Lw_turn - .Lct_conds, .Lw_turnend - .Lct_conds
-        .hword  .Lw_thsys - .Lct_conds, .Lw_thsysx - .Lct_conds, .Lw_nostr - .Lct_conds
+        .hword  .Lw_thsys - .Lct_conds, .Lw_thsysx - .Lct_conds, .Lw_nostr - .Lct_conds, .Lw_nsys1 - .Lct_conds
+        .hword  .Lw_answer - .Lct_conds
         .balign 4
+.Lw_answer:
+        tst     w1, #CRF_ANSWER
+        b.ne    .Lct_op
+        b       .Lw_no
+.Lw_nsys1:                                      // no system message at hand, the first time
+        cmp     w0, #CM_SYSTEM
+        b.eq    .Lw_no
+        mov     x9, x27
+        mov     x27, #1
+        cbz     x9, .Lct_op
+        b       .Lw_no
 .Lw_thsys:
         tbz     w1, #0, .Lw_no                  // CRF_THINK
         b       .Lw_sys
@@ -812,6 +834,8 @@ chat_reply:
         b.eq    .Lcf_harmony
         cmp     w9, #21
         b.eq    .Lcf_muse
+        cmp     w9, #22
+        b.eq    .Lcf_inkling
         cmp     w9, #7                          // Mistral: SentencePiece's space in front of a reply
         b.ne    1f
         cbz     x2, 1f
@@ -892,6 +916,28 @@ chat_reply:
         CT_ADDR x1, ct_think_close
         mov     x2, #11
         ret
+.Lcf_inkling:                                   // <|content_text|> 1, <|end_message|> 2, <|content_thinking|> 5
+        ldp     w9, w10, [x4, #4]
+        cmp     w3, w10
+        b.eq    .Lcf_end
+        cmp     w3, w9
+        b.eq    6f
+        ldr     w9, [x4, #20]
+        cmp     w3, w9
+        b.eq    7f
+        ldrb    w9, [x0, #CF_STATE]
+        cmp     w9, #2
+        b.eq    1b
+        b       .Lcf_none
+6:      mov     w9, #2
+        strb    w9, [x0, #CF_STATE]
+        mov     w9, #1
+        strb    w9, [x0, #CF_CHAN]
+        b       .Lcf_none
+7:      mov     w9, #1
+        strb    w9, [x0, #CF_STATE]
+        strb    wzr, [x0, #CF_CHAN]
+        b       .Lcf_message
 .Lcf_muse:                                      // <|start|> 1, <|message|> 2, <|eot|> 3, <|eom|> 4; CF_CHAN
         ldp     w9, w10, [x4, #4]               // 1: the message is not to "self"
         cmp     w3, w10
@@ -959,7 +1005,7 @@ chat_thinks:
         cbz     x9, 2f
         cmp     x9, #13                         // gpt-oss
         b.eq    1f
-        cmp     x9, #18                         // Qwen4, Ornith 1.5, Qwen3.8, Muse Glimmer
+        cmp     x9, #18                         // Qwen4, Ornith 1.5, Qwen3.8, Muse Glimmer, Inkling 2
         b.hs    1f
         mov     w0, #(CTH_ON | CTH_DEFAULT)
         cmp     x9, #3                          // DeepSeek-R1

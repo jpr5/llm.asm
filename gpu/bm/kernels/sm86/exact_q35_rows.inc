@@ -30,4 +30,4 @@ EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_b
 EROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_c, 0, k_x_attn35_c, 248, 0x6000, 128, 1, a_x35_attn_c, 0, 0, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_t, 0, k_x_attn35_t, 152, 0xC600, 128, 1, a_x35_attn, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att, 0, k_x_attn35, 152, 0x4400, 128, 1, a_x35_attn, 0, 0, 0
-EROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_any, 0, k_x_attn35, 152, 0x8800, 128, 1, a_x35_attn, 0, 0, 0
+EROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_att_any, 0, k_x_attn35, 152, 0x8800, 128, 1, a_x35_attn, 0, 26, 0

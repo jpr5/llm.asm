@@ -162,7 +162,7 @@ A prompt's chunks go through the block too, its keys and values alone, 128 posit
 
 The pass over two tokens is a decode step's launches twice, each token with buffers of its own, the two side by side on the card.  No kernel changes, so nothing rounds differently, in exact mode or in fast mode.  The second token waits for the first wherever it needs its result: in every layer, before it reads the keys or the state.
 
-The block itself runs on exact mode's kernels in both modes.  Its result is only a guess.
+The block itself runs on exact mode's kernels in both modes.  Its result is only a guess.  It chooses among the 98,304 most common tokens while the last 64 tokens needed no others, because the whole output matrix takes most of its time.
 
 It takes memory for the block's cache (4 KiB a position), a copy of the recurrent states, and the second token's buffers.
 
@@ -181,11 +181,11 @@ On an L4 (AWS g6.xlarge, driver 595, December 24, 2026), Unsloth's UD-IQ4_XS and
 
 | text | guesses right (exact) | exact | with drafts | fast | with drafts |
 |---|---|---|---|---|---|
-| a Python function with tests | 89% | 37.8 | 47.6 | 67.2 | 81.2 |
-| an explanation | 77% | 38.0 | 45.4 | 66.7 | 71.5 |
-| a story | 57% | 38.2 | 40.2 | 67.2 | 66.9 |
+| a Python function with tests | 89% | 51.1 | 66.5 | 67.2 | 85.7 |
+| an explanation | 75% | 51.0 | 61.4 | 67.0 | 75.2 |
+| a story | 57% | 51.0 | 55.0 | 67.0 | 70.2 |
 
-llama.cpp v1.2.0 wrote 66.4 tokens/s on the same card and file, without drafts.
+llama.cpp v1.2.0 wrote 66.4 tokens/s on the same card and file, without drafts: compare that with fast mode.
 
 ## Checked
 

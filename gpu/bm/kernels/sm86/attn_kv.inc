@@ -12,6 +12,7 @@
 ; the tile before; the loads are waited for at the top of the next pass.
 ;
 ;   k_atk_q8     int8 rows and scales (FMT_Q8)     k_atk_f16p  FP16 (FMT_F16P)
+;   k_atk_f32    FP32, as the Qwen3-MoE engine's k_causal_gqa_hmma_batch_f16_outf32
 ;     grid (n_kv ceil(g / 2), ceil(B / 16)), block 64, registers 168, shmem
 ;     0x4000; g = the heads of a K/V head
 ;     upstream's constants, and [0x1a8] u32 ceil(65536 / c), [0x1ac] u32 c =
@@ -525,7 +526,7 @@
     S_MOV_R             R15, R163, CTRL_ALU(1)              ; lane
     S_SHF_R_U32_I       R22, R163, 2, CTRL_ALU(1)
     S_LOP3_I            R23, R163, 3, LOP3_AND, CTRL_ALU(6)
-%if %1
+%if %1 == 1
     ; Each accumulator pair spans two adjacent head columns. Write the two
     ; token rows directly, keeping the short final tile predicated.
     S_IADD3_R R30, R21, R22, RZ, CTRL_WAIT(16,6)
@@ -554,6 +555,45 @@
         %endrep
         %assign _tile _tile+1
     %endrep
+%elif %1 == 2
+    ; the 16 rows of 128 through shared memory, then 16 bytes a lane
+    S_SHL_I             R24, R19, 13, CTRL_ALU(6)           ; w * 8192
+    S_IMAD_I            R24, R22, 512, R24, CTRL_ALU(6)     ; + g * 512
+    S_IMAD_I            R24, R23, 8, R24, CTRL_ALU(6)       ; + t * 8
+    S_IADD3_I           R25, R24, 4096, RZ, CTRL_WAIT(16, 6) ; + 8 rows (R18: B)
+    %assign _j 0
+    %rep 16
+        S_STS_64        R24, (_j*32), (60+_j*4), CTRL_RD(5, 1)
+        S_STS_64        R25, (_j*32), (62+_j*4), CTRL_RD(5, 1)
+        %assign _j _j+1
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_BAR_SYNC          CTRL_WAIT(32, 6)
+
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R32, 0x194, CTRL_ALU(6)             ; q_dim
+    S_SHL_I             R2, R19, 13, CTRL_ALU(6)
+    S_IMAD_I            R2, R15, 16, R2, CTRL_ALU(6)        ; the row in shared memory, + 16 lane
+    S_IMAD_R            R6, R21, R32, RZ, CTRL_ALU(6)
+    S_IMAD_I            R6, R20, 128, R6, CTRL_ALU(6)
+    S_IMAD_I            R6, R15, 4, R6, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R6, 4, R4, CTRL_ALU(6)          ; &out[first row][head][4 lane]
+    S_SHL_I             R7, R32, 2, CTRL_ALU(6)             ; a row, bytes
+    S_MOV_R             R3, R21, CTRL_ALU(1)
+    S_MOV_I             R8, 0, CTRL_ALU(6)
+
+%%f32_lp:
+    S_ISETP_U32_R       CMP_LT, P0, R3, R18, CTRL_YLD(13)
+    S_BRA               %%ep_done, PRED_NP0, CTRL_ALU(5)
+    S_LDS_128           R40, R2, 0, CTRL_WR(0, 4)
+    S_STG_E_128         R4, 0, R40, CTRL_RD_WAIT(1, 1, 2)
+    S_IMAD_WIDE_U32_I   R4, R7, 1, R4, CTRL_WAIT(2, 1)
+    S_IADD3_I           R2, R2, 512, RZ, CTRL_ALU(1)
+    S_IADD3_I           R3, R3, 1, RZ, CTRL_ALU(1)
+    S_IADD3_I           R8, R8, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_LT, P1, R8, 16, CTRL_YLD(13)
+    S_BRA               %%f32_lp, PRED_P1, CTRL_ALU(5)
 %else
     ; smem_out_row0 (R24) = w*2048 + g*128 + t*2; smem_out_row1 (R25) = R24 + 1024
     S_SHL_I             R24, R19, 11, CTRL_ALU(6)           ; w * 2048
@@ -635,10 +675,13 @@
     S_END_KERNEL
 %endmacro
 
-global k_atk_q8, k_atk_f16p
+global k_atk_q8, k_atk_f16p, k_atk_f32
 align 256
 k_atk_q8:
     KA_ATTN 0
 align 256
 k_atk_f16p:
     KA_ATTN 1
+align 256
+k_atk_f32:
+    KA_ATTN 2

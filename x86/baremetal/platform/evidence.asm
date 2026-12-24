@@ -210,7 +210,7 @@ log_walk:
     test    r11d, r11d
     jz      .a
     mov     r12, [rel g_att_ndig]
-    cmp     r12, 3
+    cmp     r12, ATT_EVENTS
     jae     .a
     shl     r12, 5
     lea     rax, [rel g_att_dig]
@@ -393,6 +393,14 @@ ob_events:
     cmp     qword [rel g_att_ndig], 4   ; a GPU image: the GPU's firmware
     jb      .end
     OBS     `,`
+%ifdef BM_TLS                           ; no GPU image, but one with HTTPS: its key
+    lea     rdi, [rel s_n_tls]
+    lea     rsi, [rel s_p_tls]
+    mov     edx, 3
+    xor     ecx, ecx
+    call    ob_event
+    jmp     .end
+%endif
     lea     rdi, [rel s_n_firmware]
     lea     rsi, [rel s_p_firmware]
     mov     edx, 3
@@ -650,6 +658,12 @@ TCGEV   ev_config, "tie:config"
 TCGEV   ev_manifest, "tie:manifest"
 TCGEV   ev_model, "tie:model"
 TCGEV   ev_firmware, "tie:firmware"
+%ifdef BM_TLS
+global ev_tls
+TCGEV   ev_tls, "tie:tls"
+s_n_tls:        db "tls", 0
+s_p_tls:        db "HTTPS key", 0
+%endif
 hexdig:         db "0123456789abcdef"
 b64dig:         db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 s_n_config:     db "config", 0

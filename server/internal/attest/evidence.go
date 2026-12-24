@@ -48,8 +48,18 @@ var (
 // log comes with the evidence. On AWS (nitro.asm) the same with NitroTPM.
 const KindBareMetal = "baremetal"
 
-// BareMetalEvents are the bare-metal image's measurements, in order.
+// BareMetalEvents are the bare-metal image's measurements, in order. After them comes
+// tls from an image with HTTPS (x86/baremetal/platform/tls.asm): TLSKeyDigest of the key
+// that it made at this start.
 var BareMetalEvents = []string{"config", "manifest", "model"}
+
+// CheckBareMetalEvents: exactly these events, in order.
+func CheckBareMetalEvents(events []Event) error {
+	if n := len(BareMetalEvents); len(events) == n+1 && events[n].Name == "tls" && !events[n].Absent {
+		events = events[:n]
+	}
+	return CheckEventsAre(events, BareMetalEvents)
+}
 
 // GPUImageEvents are those of the no-OS GPU image on AWS (nitro.asm): the GPU's
 // firmware, which the image loads, too.

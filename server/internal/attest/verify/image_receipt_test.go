@@ -46,7 +46,7 @@ func (h *qemuGuest) receipts(ctx context.Context, t *testing.T, exp Expect, cove
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+h.token)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

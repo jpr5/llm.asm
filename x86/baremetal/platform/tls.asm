@@ -67,36 +67,59 @@ extern plat_alloc, plat_fatal, plat_unix_time, kputs, kputu
 extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip
 
 section .text
-global tls_init, tls_new, tls_pump, tls_text, tls_tx, tls_bye
+global tls_key, tls_init, g_tls_info, tls_new, tls_pump, tls_text, tls_tx, tls_bye
 global tls_alloc, tls_free, tls_random, tls_time, tls_abort
 
-; tls_init(): the server's key and certificate, and every connection's buffers. Stops
-; the machine if it can't: it would be open to everybody on the way.
-tls_init:
+; tls_key() -> rax = 0, or why there can't be any HTTPS (a text for the console). Makes the
+; server's key: new at every start, nowhere but in this VM's memory. Before ExitBootServices,
+; as attest.asm measures its public half (g_tls_info). There is no plat_alloc yet, so the
+; server's settings live in the image's own memory.
+tls_key:
     push    rbx
-    push    r12
-    sub     rsp, 8
     mov     eax, 1
     cpuid                               ; rbx is free here
     mov     eax, ecx
     and     eax, NEEDS
     cmp     eax, NEEDS
-    lea     rdi, [rel s_no_aes]
-    jne     .fatal
+    lea     rax, [rel s_no_aes]
+    jne     .r
     shr     ecx, 30                     ; RDRAND
     and     ecx, 1
     mov     [rel g_tls_rdrand], rcx
     mov     eax, 7
     xor     ecx, ecx
     cpuid
-    mov     eax, ebx
-    shr     eax, 18                     ; RDSEED
-    and     eax, 1
-    mov     [rel g_tls_rdseed], rax
-    or      rax, [rel g_tls_rdrand]
-    lea     rdi, [rel s_no_random]
-    jz      .fatal
+    shr     ebx, 18                     ; RDSEED
+    and     ebx, 1
+    mov     [rel g_tls_rdseed], rbx
+    lea     rax, [rel s_no_random]
+    or      rbx, [rel g_tls_rdrand]
+    jz      .r
+    lea     rdi, [rel g_tls_keep]
+    call    pool_use
+    lea     rax, [rel tls_start]
+    lea     rdi, [rel g_tls_info]
+    call    tls_guard
+    lea     rcx, [rel s_no_key]
+    cmp     rax, DIED
+    je      .no
+    test    rax, rax
+    jz      .no
+    mov     [rel g_tls_server], rax
+    xor     eax, eax
+.r: pop     rbx
+    ret
+.no:
+    mov     rax, rcx
+    pop     rbx
+    ret
 
+; tls_init(): the certificate, now that the address is known, and every connection's
+; buffers. Stops the machine if it can't: it would be open to everybody on the way.
+tls_init:
+    push    rbx
+    push    r12
+    sub     rsp, 8
     lea     rbx, [rel g_tls]
     xor     r12d, r12d
 .l: mov     edi, TCP_RX_SIZE
@@ -114,19 +137,9 @@ tls_init:
     cmp     r12d, TCP_MAX_CONN
     jb      .l
 
-    mov     edi, TLS_POOL               ; for good
-    call    plat_alloc
-    test    rax, rax
-    jz      .no_mem
-    mov     rdi, rax
-    call    pool_use
-    lea     rax, [rel tls_start]
-    lea     rdi, [rel g_tls_info]
-    call    tls_guard
-    cmp     rax, DIED
-    je      .failed
-    mov     [rel g_tls_server], rax
-    mov     rdi, rax
+    lea     rax, [rel g_tls_keep]
+    mov     [rel g_tls_pool], rax
+    mov     rdi, [rel g_tls_server]
     lea     rax, [rel tls_certificate]
     lea     rsi, [rel g_net_ip]
     mov     edx, 1
@@ -581,7 +594,8 @@ g_tls_pool:     resq 1                  ; where tls_alloc takes memory from
 g_tls_back:     resq 1                  ; tls_guard's stack, 0 outside
 g_tls_rdseed:   resq 1
 g_tls_rdrand:   resq 1
-g_tls_info:     resb 96                 ; the public key (SubjectPublicKeyInfo, 91 bytes)
+g_tls_info:     resb TLS_INFO + 5
 g_tls_cert:     resb CERT_MAX
 alignb 16
 g_tls_out:      resb TLS_OUT
+g_tls_keep:     resb TLS_POOL           ; the key and the server's settings, for good

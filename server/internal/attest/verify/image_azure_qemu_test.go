@@ -174,6 +174,7 @@ func TestAzureTDXImage(t *testing.T) {
 		m := boot(t, dir, image, cfg, 2, "-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0")
 		m.token = "secret"
 		m.says("http: listening on")
+		m.https(t)
 		return m, cfg
 	}
 
@@ -190,6 +191,7 @@ func TestAzureTDXImage(t *testing.T) {
 	if r.ModelSHA256 != hexSHA("weights") {
 		t.Errorf("model %s", r.ModelSHA256)
 	}
+	h.between(ctx, t, exp)
 	h.fetch(ctx, t, "abcd", 400)
 
 	t.Run("a receipt", func(t *testing.T) {

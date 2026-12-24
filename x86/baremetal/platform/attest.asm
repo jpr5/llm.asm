@@ -16,7 +16,9 @@
 ; not there is measured as zero bytes (the digest of nothing) and marked
 ; absent. The bytes the engine runs on are the bytes that were hashed: the
 ; engine takes the model from that buffer, whole (LOAD_WHOLE) or, a GGUF file,
-; piece by piece (efi_copy_read).
+; piece by piece (efi_copy_read). With HTTPS (BM_TLS) a fourth, "tie:tls": the public
+; half of the key that tls.asm has just made (SubjectPublicKeyInfo), whose SHA-256 a client
+; compares with the key of its own connection.
 ;
 ; After ExitBootServices (the vTPM's CRB interface, our own driver):
 ;   attest_http       GET /v1/attestation?nonce=HEX (16 to 64 bytes): the
@@ -78,6 +80,9 @@ extern g_tdx, tdx_extend, tdx_quote_start, tdx_quote_poll
 extern g_tdx_quote, g_tdx_quote_len, g_tdx_log, g_tdx_log_len
 extern k_memeq
 extern md_quote_start, md_quote_poll, g_tcbs
+%ifdef BM_TLS
+extern ev_tls, g_tls_info
+%endif
 
 %define HCL_TD          32              ; HCL report: the TD report in it,
 %define HCL_TYPE        1224            ; u32: the hardware report's type,
@@ -115,14 +120,14 @@ measure:
     cmp     qword [rel g_tdx], 0
     je      tcg2_extend
 ; in a TDX guest: SHA-256 of the bytes, kept as the next of g_att_dig
-; (config, manifest, model), into RTMR3
+; (config, manifest, model, tls), into RTMR3
     push    rbx
     push    r12
     push    r13
     mov     r12, rdi
     mov     r13, rsi
     mov     rbx, [rel g_att_ndig]
-    cmp     rbx, 3
+    cmp     rbx, ATT_EVENTS
     jae     .fail
     shl     rbx, 5
     lea     rax, [rel g_att_dig]
@@ -266,6 +271,12 @@ attest_efi_files:
 .mod:
     lea     rdx, [rel ev_model]
     call    measure
+%ifdef BM_TLS
+    lea     rdi, [rel g_tls_info]
+    mov     esi, TLS_INFO
+    lea     rdx, [rel ev_tls]
+    call    measure
+%endif
     rdtsc
     shl     rdx, 32
     or      rax, rdx
@@ -601,7 +612,7 @@ attest_http:
     push    r13
     push    r14
     push    r15
-    cmp     qword [rel g_att_ndig], 3   ; measured before ExitBootServices
+    cmp     qword [rel g_att_ndig], ATT_EVENTS ; measured before ExitBootServices
     jb      .off
     cmp     qword [rel g_att_fail], 0
     jne     .off
@@ -921,7 +932,7 @@ attest_http:
     mov     rdx, rbx
     call    sha_of
     inc     r12
-    cmp     r12, 3
+    cmp     r12, ATT_EVENTS
     jb      .m
     movdqu  xmm0, [rbx]
     movdqu  xmm1, [rbx + 16]

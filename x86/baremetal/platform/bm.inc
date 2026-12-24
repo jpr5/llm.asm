@@ -393,3 +393,10 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %else
 %define TCP_RAW_SIZE    TCP_RX_SIZE
 %endif
+; what a confidential VM image measures: LLM.CFG, the manifest, the model, and the key of its HTTPS
+%ifdef BM_TLS
+%define ATT_EVENTS      4
+%define TLS_INFO        91              ; the public key as a SubjectPublicKeyInfo
+%else
+%define ATT_EVENTS      3
+%endif

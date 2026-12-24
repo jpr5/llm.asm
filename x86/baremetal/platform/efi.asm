@@ -65,6 +65,9 @@ extern cvm_probe_efi
 %ifdef BM_ATTEST
 global efi_puthex, efi_putu
 extern attest_efi_cfg, attest_efi_files
+%ifdef BM_TLS
+extern tls_key
+%endif
 %endif
 %ifdef BM_CVM
 extern tdx_detect, cvm_detect
@@ -422,6 +425,12 @@ efi_entry:
     call    efi_acpi_report
 %ifdef BM_CVMPROBE
     call    cvm_probe_efi
+%endif
+%ifdef BM_TLS
+    call    tls_key                     ; the key of HTTPS, which is measured next
+    mov     rdi, rax
+    test    rax, rax
+    jnz     .fail
 %endif
 %ifdef BM_ATTEST
     call    attest_efi_files            ; the manifest, the model, the event log

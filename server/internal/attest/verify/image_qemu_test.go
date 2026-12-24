@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +50,8 @@ const ( // tdx_sim.asm's SF_*
 type qemuGuest struct {
 	t      *testing.T
 	url    string
+	client *http.Client
+	key    string // TLSKeyDigest of an image with HTTPS (TIE_IMAGE_TLS), as our connections see it
 	token  string
 	serial string
 	exited chan struct{}
@@ -105,7 +111,7 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 	free := must(net.Listen("tcp", "127.0.0.1:0"))
 	port := free.Addr().(*net.TCPAddr).Port
 	free.Close()
-	m.url = fmt.Sprintf("http://127.0.0.1:%d", port)
+	m.url, m.client = fmt.Sprintf("http://127.0.0.1:%d", port), http.DefaultClient
 	q := strings.Fields(os.Getenv("TIE_QEMU"))
 	cmd := exec.Command(q[0], slices.Concat(q[1:], []string{"-M", "q35", "-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
 		"-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=pflash,format=raw,file=" + vars,
@@ -148,6 +154,66 @@ func bootTDX(t *testing.T, f *fakeTDX, flags uint32, cfg string, smp int) *tdxHo
 	t.Cleanup(func() { h.com.Close() })
 	go h.serve()
 	return h
+}
+
+// https: this image serves HTTPS. From here on every connection has to be with one key.
+func (h *qemuGuest) https(t *testing.T) {
+	t.Helper()
+	if os.Getenv("TIE_IMAGE_TLS") == "" {
+		return
+	}
+	h.url = strings.Replace(h.url, "http:", "https:", 1)
+	addr := strings.TrimPrefix(h.url, "https://")
+	c, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.key = hex.EncodeToString(attest.TLSKeyDigest(c.ConnectionState().PeerCertificates[0]))
+	c.Close()
+	h.client = pinned(h.key)
+}
+
+// pinned is a client that takes a server with this key alone, whatever its certificate says.
+func pinned(key string) *http.Client {
+	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if k := hex.EncodeToString(attest.TLSKeyDigest(cs.PeerCertificates[0])); k != key {
+				return fmt.Errorf("the key is %s, not %s", k, key)
+			}
+			return nil
+		}}}}
+}
+
+// between: with HTTPS, the evidence is for a connection with the image's key, and not for
+// one with somebody in between, who passes everything on.
+func (h *qemuGuest) between(ctx context.Context, t *testing.T, exp Expect) {
+	t.Helper()
+	nonce := hex.EncodeToString(exp.Nonce)
+	if h.key == "" {
+		return
+	}
+	exp.TLSKey = h.key
+	r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp)
+	if !r.OK() {
+		t.Fatalf("%q", failedChecks(r))
+	}
+	hasCheck(t, r, "ok", "measured TLS key is the one this connection was made with")
+
+	image := must(url.Parse(h.url))
+	pass := httputil.NewSingleHostReverseProxy(image)
+	pass.Transport = h.client.Transport
+	other := httptest.NewTLSServer(pass)
+	defer other.Close()
+	theirs := *h
+	theirs.url, theirs.client = other.URL, other.Client()
+	exp.TLSKey = hex.EncodeToString(attest.TLSKeyDigest(other.Certificate()))
+	onlyFail(t, verifyBody(t, theirs.fetch(ctx, t, nonce, 200), exp), "measured TLS key is the one this connection was made with")
+
+	plain := *h
+	plain.url, plain.client = strings.Replace(h.url, "https:", "http:", 1), http.DefaultClient
+	if _, body, err := plain.get(ctx, nonce); err == nil {
+		t.Errorf("plain HTTP was answered: %.300s", body)
+	}
 }
 
 func (h *qemuGuest) text() string {
@@ -236,12 +302,15 @@ func (h *qemuGuest) says(want string) {
 func (h *qemuGuest) get(ctx context.Context, nonce string) (int, []byte, error) {
 	req := must(http.NewRequestWithContext(ctx, "GET", h.url+"/v1/attestation?nonce="+nonce, nil))
 	req.Header.Set("Authorization", "Bearer "+h.token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
+	if h.key != "" && h.client.Transport != nil && resp.StatusCode == 200 && !strings.Contains(string(b), `"name":"tls","path":"HTTPS key","sha256":"`+h.key) {
+		h.t.Errorf("the key of the connection is not in the evidence: %.600s", b)
+	}
 	return resp.StatusCode, b, err
 }
 
@@ -260,7 +329,7 @@ func (h *qemuGuest) chat(t *testing.T) {
 	start := time.Now()
 	req := must(http.NewRequest("POST", h.url+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`)))
 	req.Header.Set("Authorization", "Bearer "+h.token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +358,7 @@ func (h *qemuGuest) inTurn(ctx context.Context, t *testing.T, exp Expect) {
 	var wg sync.WaitGroup
 	// the image looks at its connections place by place: the first place is held,
 	// and becomes free for one of the last to come
-	first := must(net.Dial("tcp", strings.TrimPrefix(h.url, "http://")))
+	first := must(net.Dial("tcp", h.url[strings.Index(h.url, "//")+2:]))
 	defer first.Close()
 	time.Sleep(300 * time.Millisecond)
 	for i := range 5 {
@@ -346,6 +415,7 @@ func TestTDXImage(t *testing.T) {
 	t.Run("evidence", func(t *testing.T) {
 		h := bootTDX(t, f, 0, cfg, 4)
 		h.says("http: listening on")
+		h.https(t)
 		for _, s := range []string{"sim: #VE of CPUID and HLT ok", "sim: device registers ok", "tdx: Intel TDX guest, 48 address bits, 4-level paging, attributes 0x0000000010000000", "cpu: 4 of 4 cores started",
 			"tdx: firmware event log: "} {
 			if !strings.Contains(h.text(), s) {
@@ -357,6 +427,7 @@ func TestTDXImage(t *testing.T) {
 			t.Fatalf("%q", failedChecks(r))
 		}
 		hasCheck(t, r, "ok", "boot image is the expected BOOTX64.EFI")
+		h.between(ctx, t, exp)
 		if r.ModelSHA256 != hexSHA("weights") {
 			t.Errorf("model %s", r.ModelSHA256)
 		}
@@ -428,6 +499,7 @@ func TestTDXImage(t *testing.T) {
 		exp.ConfigSHA256 = hexSHA(cfg)
 		h := bootTDX(t, f, 0, cfg, 2)
 		h.says("http: listening on")
+		h.https(t)
 		h.receipts(ctx, t, exp, "REPORT_DATA starts with the hash of the nonce and the receipt", func() int {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -444,6 +516,7 @@ func TestTDXImage(t *testing.T) {
 		h.says("48 address bits, 5-level paging")
 		h.says("cpu: other cores found in 5-level paging: 0\ncpu: 3 of 3 cores started")
 		h.says("http: listening on")
+		h.https(t)
 		if r := check(t, fetch(t, h, nonce, 200), exp); !r.OK() {
 			t.Errorf("%q", failedChecks(r))
 		}
@@ -452,6 +525,7 @@ func TestTDXImage(t *testing.T) {
 		h := bootTDX(t, f, sfLogElsewhere, cfg, 1)
 		h.says("tdx: the CCEL table points outside the firmware's memory: not read")
 		h.says("http: listening on")
+		h.https(t)
 		onlyFail(t, check(t, fetch(t, h, nonce, 200), exp), "event log parses")
 	})
 	t.Run("a mailbox outside the firmware's memory", func(t *testing.T) {
@@ -459,15 +533,18 @@ func TestTDXImage(t *testing.T) {
 		h.says("cpu: the wakeup mailbox lies outside the firmware's memory: not used")
 		h.says("cpu: 1 of 2 cores started")
 		h.says("http: listening on")
+		h.https(t)
 	})
 	t.Run("cores that do not come", func(t *testing.T) {
 		h := bootTDX(t, f, sfCoresDeaf, cfg, 3)
 		h.says("cpu: 1 of 3 cores started")
 		h.says("http: listening on")
+		h.https(t)
 	})
 	t.Run("no shared memory", func(t *testing.T) {
 		h := bootTDX(t, f, sfNoShare, cfg, 1)
 		h.says("http: listening on")
+		h.https(t)
 		fetch(t, h, nonce, 500)
 		if !strings.Contains(h.text(), "tdx: the host did not share the memory asked for") {
 			t.Error("does not say why")

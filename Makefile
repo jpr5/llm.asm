@@ -3482,11 +3482,25 @@ $(BMX_BUILD)/tls-small/image.elf: $(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_e
 	$(BMX_NASM) -DBM_CVM -DBM_TLS -DTLS_POOL=8192 $(BMX_DIR)/platform/tls.asm -o $(dir $@)tls.o
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
 		-T $(BMX_DIR)/platform/link.ld $(filter-out %/tls.o,$(BMX_TLS_OBJS)) $(dir $@)tls.o $(TLS_BUILD)/tls.o $(BMX_ENG_echo) -o $@
-$(BMX_BUILD)/tls-small/BOOTX64.EFI: $(BMX_BUILD)/tls-small/image.elf
+# and the stand-in for Intel TDX (test-baremetal-tdx-x86) with it
+$(BMX_BUILD)/platform-tdxsim-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM -DBM_TLS $< -o $@
+BMX_TDXSIM_TLS_OBJS := $(BMX_TLS_OBJS:$(BMX_BUILD)/platform-tls/%=$(BMX_BUILD)/platform-tdxsim-tls/%) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+$(BMX_BUILD)/tdxsim-tls/image.elf: $(BMX_TDXSIM_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_TDXSIM_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-small/BOOTX64.EFI: %/BOOTX64.EFI: %/image.elf
 	$(X86_OBJCOPY) -O binary $< $@
 	truncate -s %4096 $@
-.PHONY: baremetal-x86-tls test-baremetal-tls-x86
+.PHONY: baremetal-x86-tls test-baremetal-tls-x86 test-baremetal-tls-evidence-x86
 baremetal-x86-tls: $(BMX_BUILD)/tls-$(BMX_ENGINE)/BOOTX64.EFI
+# Its evidence, over HTTPS: test-baremetal-tdx-x86 and test-baremetal-azure-x86 with this image
+test-baremetal-tls-evidence-x86: tls-sources $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-echo/BOOTX64.EFI
+	cd server && TIE_IMAGE_TLS=1 TIE_TDX_IMAGE=$(abspath $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI) TIE_CVM_IMAGE=$(abspath $(BMX_BUILD)/tls-echo/BOOTX64.EFI) \
+		TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m \
+		-tags tpmsim -run '^(TestTDXImage|TestAzureTDXImage)$$' ./internal/attest/verify
 # That image in QEMU: the ordinary images' tests over HTTPS, and HTTPS itself
 BMX_TLS_TEST = $(PYTHON) $(BMX_DIR)/tests/tls_test.py
 BMX_TLS_ARGS = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/tls-echo/BOOTX64.EFI

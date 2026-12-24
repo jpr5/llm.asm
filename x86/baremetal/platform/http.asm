@@ -124,7 +124,7 @@ http_serve:
     test    rax, rax
     jnz     .stop
 %ifdef BM_TLS
-    call    tls_turn                    ; whose handshake goes on in this round
+    call    tls_turn                    ; whose handshakes go on in this round
 %endif
     lea     rbx, [rel g_tcbs]
     xor     r12d, r12d
@@ -287,6 +287,8 @@ http_conn:
     test    rax, rax
     js      .close
     jz      .wait
+    cmp     eax, 2                      ; it waits for the server, not for the client
+    je      .ret
     mov     rdi, rbx
     call    tls_text
     mov     r12, rax

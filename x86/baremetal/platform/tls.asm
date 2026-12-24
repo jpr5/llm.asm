@@ -11,9 +11,10 @@
 ; without memory: such a call ends in tls_abort, which goes back to where tls_guard was
 ; called. The connection is reset, and its pool starts over. Nothing else is touched:
 ; the server's settings, which all connections read, are in another pool and don't change.
-; All of it runs on the boot core, between two steps of the engine. So one connection's
-; handshake goes on in each round (tls_turn): a signature for each of 32 connections in
-; one round would hold up everybody's answers.
+; All of it runs on the boot core, between two steps of the engine. So no more than TLS_TURNS
+; handshakes go on in each round (tls_turn): a signature for each of 32 connections in one
+; round would hold up everybody's answers. One alone would be too few: a step can take
+; seconds, and 32 clients who come together would wait for 64 of them.
 ; ============================================================================
 
 %include "bm.inc"
@@ -24,13 +25,16 @@
 %define TL_TEXT_LEN     24
 %define TL_POOL         32
 %define TL_EVIDENCE     40              ; tls_evidence has let its request through
+%define TL_TURNS        48              ; the turns its handshake has had, up to 2
+%define H_START         T_APP + 8       ; http.asm: from when READ_TIMEOUT_S counts
+%define TLS_TURNS       4               ; handshakes in one round, each under 1 ms
 %define TL_SHIFT        1               ; a record here is half a TCP record
 %define TL_SIZE         64
 %if TL_SIZE << TL_SHIFT != T_SIZE
 %error "tl_of divides by T_SIZE"
 %endif
-%if TL_SIZE != 64 || TCP_MAX_CONN & (TCP_MAX_CONN - 1)
-%error "tls_turn counts connections in 64s, and a power of two of them"
+%if TL_SIZE != 64 || TCP_MAX_CONN & (TCP_MAX_CONN - 1) || TCP_MAX_CONN > 64
+%error "tls_turn counts connections in 64s, a power of two of them, and has a bit for each"
 %endif
 %define TLS_HELLO       1               ; in its handshake
 %define TLS_OPEN        2
@@ -362,6 +366,7 @@ tls_new:
     mov     [rbx + TL_STATE], rax
     mov     [rbx + TL_TEXT_LEN], rax
     mov     [rbx + TL_EVIDENCE], rax
+    mov     [rbx + TL_TURNS], rax
     mov     rdi, [rbx + TL_POOL]
     call    pool_use
     lea     rax, [rel tls_accept]
@@ -379,12 +384,14 @@ tls_new:
     pop     rbx
     ret
 
-; tls_turn(): at the start of a round, the next connection after the last one whose handshake
-; has something to read. None: the last one keeps the turn, and has nothing to do.
+; tls_turn(): at the start of a round, the next TLS_TURNS connections after the last one
+; whose handshakes have something to read.
 tls_turn:
-    mov     rcx, [rel g_tls_turn]
+    mov     rcx, [rel g_tls_last]
     lea     r8, [rel g_tls]
     lea     r9, [rel g_tcbs]
+    xor     r11d, r11d                  ; a bit for each that has its turn
+    mov     esi, TLS_TURNS
     mov     r10d, TCP_MAX_CONN
 .l: inc     ecx
     and     ecx, TCP_MAX_CONN - 1
@@ -397,10 +404,13 @@ tls_turn:
     jne     .n
     cmp     qword [r9 + rax + T_RX_LEN], 0
     je      .n
-    mov     [rel g_tls_turn], rcx
-    ret
+    bts     r11, rcx
+    mov     [rel g_tls_last], rcx
+    dec     esi
+    jz      .r
 .n: dec     r10d
     jnz     .l
+.r: mov     [rel g_tls_turn], r11
     ret
 
 ; tls_evidence(rdi = tcb): a request for evidence without a token -> rax = 1: go on, 0: too
@@ -448,7 +458,8 @@ tls_evidence:
     ret
 
 ; tls_pump(rdi = tcb): what TCP has, as far as it goes. -> rax = 1: there may be
-; more of the request (tls_text), 0: not yet, -1: the connection is over
+; more of the request (tls_text), 0: not yet, 2: not yet, and not for want of the
+; client: its handshake waits for a turn, -1: the connection is over
 tls_pump:
     push    rbx
     push    r12
@@ -471,8 +482,12 @@ tls_pump:
     mov     rdx, r12
     sub     rdx, rcx
     shr     rdx, 6
-    cmp     rdx, [rel g_tls_turn]
-    jne     .idle
+    mov     rcx, [rel g_tls_turn]
+    bt      rcx, rdx
+    jnc     .later
+    cmp     qword [r12 + TL_TURNS], 2
+    jae     .mine
+    inc     qword [r12 + TL_TURNS]
 .mine:
     ; room for all that this call can say: a handshake's answer, or an alert
     mov     eax, TCP_TX_SIZE - TLS_OUT
@@ -534,6 +549,13 @@ tls_pump:
     or      dword [rbx + T_FLAGS], TF_FIN_RCVD ; as when TCP's other end has closed its side
 .text:
     mov     eax, 1
+    jmp     .r
+.later:                                 ; the client's time begins when it is its turn again.
+    cmp     qword [r12 + TL_TURNS], 2   ; Twice, as a handshake takes: not for one that comes
+    jae     .idle                       ; byte by byte
+    call    plat_clock_ns
+    mov     [rbx + H_START], rax
+    mov     eax, 2
     jmp     .r
 .idle:
     mov     rax, [r12 + TL_STATE]       ; 1 with TLS_OPEN, 0 in the handshake
@@ -685,7 +707,8 @@ section .bss
 alignb 16
 g_tls:          resb TCP_MAX_CONN * TL_SIZE
 g_tls_step:     resb SP_SIZE
-g_tls_turn:     resq 1                  ; tls_turn: a connection's number
+g_tls_turn:     resq 1                  ; tls_turn: a bit for each connection,
+g_tls_last:     resq 1                  ; and the number of the last one
 g_tls_ev_last:  resq 1                  ; tls_evidence: when it was last counted up,
 g_tls_ev_left:  resq 1                  ; and how many are left
 g_tls_server:   resq 1

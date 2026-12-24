@@ -237,7 +237,7 @@ renders its own built-in templates and refuses a Qwen file whose template
 is not on its list of hashes. `scripts/tie build` may put a known
 template's text into a user's file in place of an unknown one that renders
 the same; that rendering runs once, at build time, on the builder's own
-machine and file, in jinja2's sandbox, never in an image
+machine and file, in jinja2's sandbox (a version with a known hole is refused), never in an image
 ([build-your-own.md](build-your-own.md#chat-templates)).
 
 ## What is not defended
@@ -439,3 +439,10 @@ didn't cover:
 | `scripts/tie replay` and `verify --url` printed a server's or a file's text as it came, so it could rewrite the lines above it on a terminal | `scripts/tie` | fixed (as in `tie`) |
 | three release jobs that sign what they build took Go's build cache from other workflow runs, whose actions are named by tag, not by hash | `.github/workflows/release.yml` | fixed (no cache there, and no checkout but the site's keeps its token) |
 | an ENA card that made a completion queue longer than asked for, or a virtio card that counted more sent frames than there are buffers, had the driver read or write past its memory | `platform/ena.*`, `virtio_net.*` | fixed; these hosts are trusted |
+| `tie build` and `scripts/tie build` wrote the command with the model's address into `BUILD.JSON`, with the login or the signature that an address can have.  The file is in the image, and the server gives it out (`scripts/tie`: releases up to v0.8.6).  Test: `TestBuildKeepsTheAddressSecret` | `server/internal/imagebuild/build.go`, `scripts/tie` | fixed (the address goes in without them) |
+| the engine in an image that `verify --image --rerun` tries out could leave a link where its scores belong, and the program read the file it led to on your computer, for a checksum, or without end (`scripts/tie`: releases up to v0.8.6).  Test: `TestHostileEngine` | `server/internal/imagebuild/reference.go`, `scripts/tie` | fixed (a link is refused) |
+| the same engine could write without end into the memory of `tie`, and its container ran on when `tie` gave up (not in a release).  Test: the same | `server/internal/imagebuild/reference.go` | fixed (16 MiB, and the container is stopped) |
+| `tie build --push`: a registry could lead the login or the model on to plain HTTP, or to a server on your own computer (not in a release).  Test: `TestRegistryLeadsNowhereElse` | `server/internal/imagebuild/registry.go` | fixed |
+| `tie build` rendered an unknown chat template with any `jinja2`; before 3.1.6 a template could leave its sandbox (not in a release).  Test: `TestRenderWithBrokenSandbox` | `server/internal/imagebuild/known/render.py` | fixed (such a `jinja2` is refused) |
+| the release's program `tie` took the digests that `tie start` and `tie build` rely on from the registry by tag, and was signed with them: whoever can write to the registry could have moved a tag in between (not in a release).  Test: `make test-dist` | `.github/workflows/release.yml` | fixed (only from images that the release signed) |
+| the jobs that push and sign ran whatever `crane` was newest on GitHub, unchecked, and built the images on base images named by tag (releases up to v0.8.6; we know of no misuse) | `.github/workflows/release.yml`, `Dockerfile` | fixed (one version, held against Go's checksum database; base images by digest); BuildKit itself is still taken by tag |

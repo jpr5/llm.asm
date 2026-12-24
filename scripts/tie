@@ -1826,7 +1826,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_CHECKS = "7"         # const checks in server/cmd/tie/main.go
+TIE_CHECKS = "8"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
@@ -2062,7 +2062,7 @@ CORRECTED = {"tie-exact/0.1": (0, 8, 6)}
 def corrected(rec, new):
     """The two receipts' tokens differ, and one engine is from before a correction, the other is not: what to say of it."""
     at = CORRECTED.get(rec["arithmetic"]) if rec["arithmetic"] == new["arithmetic"] else None
-    old = [bool(m) and tuple(map(int, m.groups())) < at for m in (re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(r["engine"]["version"]))
+    old = [bool(m) and tuple(map(int, m.groups())) < at for m in (re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(field(r, "engine.version")))
                                                                 for r in (rec, new))] if at else [0, 0]
     if old[0] == old[1]:
         return ""
@@ -2114,6 +2114,8 @@ def load_receipt(path):
 def replay_body(raw, rec):
     """The request again, with every setting as the receipt has it."""
     body = json.loads(raw)
+    if not isinstance(body, dict):
+        raise Refused("the request is no JSON object")
     for k in ("model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs",
               "top_logprobs", "reasoning_effort"):
         body.pop(k, None)
@@ -2132,6 +2134,8 @@ def local_server(a):
     for f in (server, a.engine, a.model) + ((a.ple,) if a.ple else ()):
         if not os.path.exists(f):
             raise Refused("%s not found (make server; make)" % f)
+    if not re.fullmatch("[a-z0-9_]+", str(a.kv)):   # it goes on the engine's command line
+        raise Refused("the receipt's settings.kv is %s: no such cache" % json.dumps(a.kv))
     with socket.socket() as k:
         k.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % k.getsockname()[1]
@@ -2149,6 +2153,10 @@ def local_server(a):
 
 
 def replay(a):
+    if a.url and (a.engine or a.server):
+        raise Refused("--engine and --server start a server here, --url asks one that runs: give one of them")
+    if a.server and not a.engine:
+        raise Refused("--server needs --engine")
     rec, parts = load_receipt(a.receipt)
     raw = open(a.request, "rb").read()
     got = hashlib.sha256(raw).hexdigest()
@@ -2185,7 +2193,7 @@ def replay(a):
         if proc:
             proc.terminate()
             proc.communicate()
-    new = ans.get("receipt")
+    new = field(ans, "receipt")
     if not isinstance(new, dict):
         raise Refused("the server's answer has no receipt (a release from before receipts?)")
     if a.save:
@@ -2204,13 +2212,14 @@ def replay(a):
             if why:
                 say("  " + why)
             if not f.startswith("output."):
-                say("  the output tokens are " + ("the same" if rec["output"]["sha256"] == new["output"]["sha256"] else "different"))
-            if rec["output"]["sha256"] != new["output"]["sha256"] and corrected(rec, new):
+                say("  the output tokens are " + ("the same" if rec["output"]["sha256"] == field(new, "output.sha256") else "different"))
+            if rec["output"]["sha256"] != field(new, "output.sha256") and corrected(rec, new):
                 say(corrected(rec, new))
             return 1
     if parts and parts != answer_parts(ans):
         have, want = dict(parts), dict(answer_parts(ans))
-        f = next(k for k in sorted(set(have) | set(want), key=lambda k: (k != "text", k)) if k not in have or k not in want or have[k] != want[k])
+        f = next((k for k in sorted(set(have) | set(want), key=lambda k: (k != "text", k)) if k not in have or k not in want or have[k] != want[k]),
+                 "answer")              # a name that is there twice
         say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s" % (f, f, a.receipt))
         say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
         return 1
@@ -2295,7 +2304,7 @@ def main(argv):
                         "without it the RTMRs can hold anything, and the check fails")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
-                        "certificate; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
+                        "certificate and the revocation list; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
                         "NVIDIA's reference values and revocation answers")
     v.add_argument("--nvidia-collateral", metavar="FILE",
                    help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "
@@ -2352,7 +2361,10 @@ def main(argv):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "replay":
-            return replay(a)
+            try:
+                return replay(a)
+            except (OSError, ValueError) as e:  # a file or an answer that can't be read is no "no match"
+                raise Refused(str(e))
         if a.cmd == "chip":
             return chip(a)
         if a.cmd == "check":

@@ -547,7 +547,7 @@
     %endif
     S_IADD3_R           R40, R17, R16, RZ, CTRL_WAIT(8, 6)
     %endif
-    %if %1 != 5
+    %if %1 != 6
     S_I2F_S32           R40, R40, CTRL_ALU(1)
     %endif
 %endmacro

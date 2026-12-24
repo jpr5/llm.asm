@@ -17,7 +17,7 @@ from test_xk64 import Case, run_gemm
 from test_xmoe import quant_rows
 
 F = np.float32
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemmt exact_gptoss exact_nmoe"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gptoss exact_nmoe"
 REF_Q4_0 = 1
 
 

@@ -4014,6 +4014,12 @@ test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
+# A request whose graph the GPU has no kernel for, or never finishes, ends in an
+# error, in the GPU container and the no-OS GPU image, without a GPU: the null
+# family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
+.PHONY: test-gpu-fail
+test-gpu-fail:
+	sh scripts/gpu/test_fail.sh --image
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

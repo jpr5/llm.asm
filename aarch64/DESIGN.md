@@ -3659,7 +3659,9 @@ refused (GENERATE with GRAMMAR), 15 the model's output is not finite: a logit
 the engine can pick from is infinite or NaN (looked at before a bias or a
 grammar's -inf), or a value of a HIDDEN vector is. 15 comes in place of DONE,
 after the TOKEN frames of the tokens before it, and the next request starts a
-new conversation; the CLI prints the message and exits 1. Codes 2, 3, 10
+new conversation; the CLI prints the message and exits 1. 16, the GPU
+engine's alone: it has no kernel for a graph of the request, or a graph did
+not end; as 15, in place of DONE. Codes 2, 3, 10
 and 11 are fatal: the worker sends ERROR and exits with status 5 (after a
 bad length or version it cannot find the next frame boundary). All others
 reject one request.

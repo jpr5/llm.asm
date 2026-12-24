@@ -2,13 +2,52 @@
 ; kernels/sm86/mamba_args.inc - argument writers and predicates of
 ; mamba_rows.inc (exact_mamba.inc's kernels)
 ; ============================================================================
-p_ssm_conv:
+; p_nh(rdi = OPA) -> eax 1: this file may run here: rows under test were asked
+; for; or it is a nemotron_h (Nemotron 3 Nano 4B), in exact mode on a GPU that
+; x_ran names (exact_moe_args.inc). Else 0, and why in ops_why. Keeps rdi
+extern s_untested
+p_nh:
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .y
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .no
+    cmp dword [rel g_arch_buf+4],'tron'
+    jne .no
+    cmp word [rel g_arch_buf+8],'_h'
+    jne .no
+    cmp byte [rel g_arch_buf+10],0      ; (nemotron_h_moe: no card has run one)
+    jne .no
+    test dword [rel ops_mode],PM_EXACT
+    jnz x_moe_ran
+.y: mov eax,1
+    ret
+.no:
+    lea rax,[rel s_untested]
+    mov [rel ops_why],rax
     xor eax,eax
+    ret
+
+; nemotron_rows.inc's: another row's predicate for a file that p_nh takes
+%macro P_NH 2
+%1:
+    call p_nh
+    test eax,eax
+    jnz %2
+    ret
+%endmacro
+P_NH p_nh_k64, p_h_k64
+P_NH p_nh_mm64, p_h_mm64
+P_NH p_nh_few, p_go_few
+P_NH p_nh_norm_q, p_go_norm_q
+
+p_ssm_conv:
     cmp dword [rdi+OPA_K],4             ; four taps, a bias
-    jne .r
+    jne .no
     cmp qword [rdi+OPA_W1],0
-    setne al
-.r: ret
+    jne p_nh
+.no:
+    xor eax,eax
+    ret
 
 a_ssm_conv:
     push rbx

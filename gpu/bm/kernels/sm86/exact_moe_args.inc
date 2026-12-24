@@ -344,7 +344,7 @@ x_moe_ran:
     lea rbx,[rel x_ran]
 .l: cmp dword [rbx],0
     je .no
-    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp": the 5th .. 8th bytes
+    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "nemotron_h": the 5th .. 8th bytes
     cmp ecx,[rbx]
     jne .n
     cmp edx,[rbx+4]
@@ -375,6 +375,7 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text

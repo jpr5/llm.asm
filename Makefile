@@ -4239,7 +4239,8 @@ test-exact-gpu-prompts-nmoe: $(TARGET)
 .PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
 test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
-# The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids
+# The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
+# without a switch for tests, only those that a card has run start
 .PHONY: test-gpu-mamba-server
 test-gpu-mamba-server:
 	sh scripts/gpu/test_mamba_server.sh

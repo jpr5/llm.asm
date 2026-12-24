@@ -6,6 +6,10 @@
 ; and predicates: nmoe_args.inc. They keep the contract's steps, so a row
 ; serves both modes; no card has run them (TIE_FAST=t, TIE_EXACT=t)
 ; ============================================================================
+; MROW, MROWF: a TROW and an XROW in one (tie_rows.inc)
+%macro MROW 19
+    FROW_ %{1:19}, (PM_FTEST | PM_XTEST)
+%endmacro
 %macro MROWF 20
     FROW_ %{1:19}, (PM_FTEST | PM_XTEST | %20)
 %endmacro

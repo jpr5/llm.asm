@@ -291,7 +291,8 @@ without `TIE_PROF`:
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
 
-Exact mode of these two families, and of Qwen4, is for the GPUs it has run on: `x_ran`
+Exact mode of these two families, of Qwen4 and of Nemotron 3 Nano 4B is for the GPUs
+it has run on: `x_ran`
 (`exact_moe_args.inc`) lists architecture, Ada or not, and SM count (L4 58,
 A10G 80, L40S 142). On any other GPU `TIE_EXACT=1` does not start,
 with a line that says why; `TIE_EXACT=t` runs it for a check there, and an
@@ -394,7 +395,7 @@ crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
 the kernels' (`test_xattn.py attnw_h64`). `make test-gpu-prompts-gptoss` holds fast
 mode's logits close to the CPU's.
 
-### Mamba-2 on sm86: Nemotron 3, Nemotron 3.5, Granite 4.0-H (under test)
+### Mamba-2 on sm86: Nemotron 3, Nemotron 3.5, Granite 4.0-H
 
 Three programs. `nemotronh.asm` runs `nemotron_h` (Nemotron 3 Nano 4B): a layer
 is a Mamba-2 mixer, or attention without positions, or a feed-forward block with
@@ -437,9 +438,41 @@ is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
 the pack's Q4_K rows, and `k_x_gt_q40` reads it.
 
-No card has run any of it, and its speed is unknown. An `MROW` is a `TROW` and an
-`XROW` in one ("Rows that no card has run"), so the engine starts with these
-models in neither mode, and `tie build` has no GPU form for them. `make test-exact-gpu-prompts-mamba` and
+*Which files start.* A card has run Nemotron 3 Nano 4B, an L4. So that file starts in
+fast mode on the cards of this pack, and in exact mode on the L4 alone (`x_ran`, by the
+architecture `nemotron_h`). Its rows are `mamba_rows.inc`'s and `nemotron_rows.inc`'s, and
+`p_nh` keeps every other file out of them. Files with experts and Granite's start in
+neither mode: the experts' rows and the attention with 16 heads a KV head are `MROW`s, a
+`TROW` and an `XROW` in one ("Rows that no card has run"). `tie build` has no GPU form for
+any of these models; `scripts/gpu/container.sh` makes the container for the 4B
+([gpu/README.md](../gpu/README.md#the-gpu-container)).
+
+On an L4 (Google g2-standard-4, driver 595.112.07, December 24, 2026), against the CPU
+engine with `--exact` on the same machine:
+
+- NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`: all logits after prompts of 1, 20, 106
+  and 600 tokens, the same bytes; the five recorded requests
+  ([EXACT.md](EXACT.md#reference-answers)) through the server and `tie-gpu`, the recorded
+  tokens.
+- The five small files below, two shaped as Nemotron 3.5 and two as Granite 4.0-H: all
+  logits after eight prompts each, of 1 to 600 tokens, two of them in chunks of 4 and of 64,
+  the same bytes.
+- Fast mode, the 4B: KL to exact mode's logits 1.0e-3 after prompts of 100, 106 and 700
+  tokens, with the same top token.
+
+Speed with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on
+the same card and file:
+
+| tokens/s | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|
+| exact | 2,650 | 2,280 | 53.0 |
+| fast | 4,500 | 4,220 | 56.7 |
+| llama.cpp v1.2.0 | 4,409 ± 121 | 4,375 ± 21 | 83.1 |
+
+Writing is the slow part: 70% of a token is the one-row products of the Q5_0 matrices, which
+the device holds as Q8_0 rows, half as many bytes again.
+
+`make test-exact-gpu-prompts-mamba` and
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
 `test_xnmoe.py`), then prompts of up to 20 tokens on five small files against the
 CPU engine. One of 520, which crosses a chunk of 512, and a generated token
@@ -2201,7 +2234,7 @@ server stops with it. For a test, `TIE_FAST=t` takes the fast ones and
 `TIE_EXACT=t` the exact ones: tieops reads both, tie-gpu the first. When a card
 has run a row, it becomes a `ROW` or an `EROW`, and the model leaves
 `GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's, gpt-oss's
-and the Mamba-2 models'.
+and the Mamba-2 models' but Nemotron 3 Nano 4B's.
 
 The bare-metal image takes the mode from the user data (`TIE_EXACT=1`) or
 `LLM.CFG` (`engine=--exact`), the VFIO worker from `--exact`:

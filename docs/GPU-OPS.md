@@ -94,22 +94,23 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+| 17 | `scale` | OUT = IN * c |
+| 18 | `norm_add` | OUT += rmsnorm(IN) * weight (eps), then OUT *= the one value of `scale` where the call gives one: a norm on a sub-layer's output |
+| 19 | `softcap` | OUT = c tanh(IN / c), by the steps of docs/EXACT.md "Gemma 4" in both modes |
+| 27 | `geglu` | OUT = gelu(IN) * IN2 (M, LDY), the tanh form |
 
 *Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
 of positions a row sees, its own among them: the row at position p attends to
 `max(p + 1 - window, 0) .. p`, and 0 means all of them. It is an expression of
 the layer, so any layers can have one, each its own (`window=(L % 2) ? 0 :
-win`). The KV cache keeps every position either way. In exact mode the chunks
+win`). The KV cache keeps every position, or, where every kernel of the layer
+can read a ring, only those it needs ("Shorter caches"). In exact mode the chunks
 of 512 end where they do without a window, so a row's first one may be short
 (docs/EXACT.md). Only rows with `PM_WINDOW` in `PE_MODE` take such a call: the
 runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
 it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
 (`k_x_attn_w_h64`, `k_x_attn_tw_h64`).
-| 17 | `scale` | OUT = IN * c |
-| 18 | `norm_add` | OUT += rmsnorm(IN) * weight (eps), then OUT *= the one value of `scale` where the call gives one: a norm on a sub-layer's output |
-| 19 | `softcap` | OUT = c tanh(IN / c), by the steps of docs/EXACT.md "Gemma 4" in both modes |
-| 27 | `geglu` | OUT = gelu(IN) * IN2 (M, LDY), the tanh form |
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -2587,9 +2588,8 @@ yet.  What differs from Qwen3:
   heads of 256.  The sixth sees every position, with heads of 512, fewer KV
   heads and RoPE frequencies of its own.  The program reads a layer's kind off
   the rows of `attn_q`: heads times head width.
-- Each kind has its own KV cache.  A `state`'s size may use the layer (`L`), and
-  `context`'s key `per_layer=E` gives the bytes a position takes in layer `L`,
-  so that the context is sized from the layers' sum.
+- Each kind has its own KV cache, a sliding layer's only as long as its window
+  needs ("Shorter caches", below).
 - `v` goes through an RMSNorm without weights (`rope_kv` flag 64).  A global
   layer has no `attn_v`: its `v` is `k` before the norm and RoPE (flag 128).
 - The outputs of attention and of the feed-forward are normed before they are
@@ -2622,11 +2622,36 @@ an assumed Q4_K_M mix of types.  It asked for this much:
 
 | | fast, 4,096 tokens | fast, 32,768 | exact, 4,096 | exact, 32,768 |
 |---|---|---|---|---|
-| 12B | 9.3 GiB | 18.6 GiB | 12.5 GiB | 31.0 GiB |
-| 31B | 23.9 GiB | 48.1 GiB | 33.1 GiB | 81.3 GiB |
+| 12B | 8.7 GiB | 9.2 GiB | 11.3 GiB | 12.2 GiB |
+| 31B | 22.4 GiB | 24.6 GiB | 30.0 GiB | 34.5 GiB |
 
-A sliding layer keeps every position in its cache, not only the window's.  So
-the 31B needs a card of 48 GB.
+The 31B's weights take 20.2 GiB in the form the kernels read.  With the caches
+and buffers that is about all a 24 GB card has, even at 4,096 tokens, so plan on
+an L40S (48 GB) for it.
+
+### Shorter caches
+
+A layer with a sliding window never reads a position from before the window, so
+its KV cache can be a ring: position p in row p mod the ring's rows.  Any program
+can have one, for some layers or all:
+
+- `ring(W)`, in an expression, is the rows such a cache needs: W - 1 and the
+  tokens of a prompt chunk (512), up to a power of two.  A chunk writes all its
+  rows before it reads the first.  Where the context is shorter, or W is 0, it is
+  the context.
+- A `state`'s size may use the layer (`L`), and so may the ring:
+  `state ks rows(wk[L]) * ring(win) * kvb`.  `kvstride` has to say the same.
+- `context`'s key `cache=E` is what layer `L`'s cache takes at MAXSEQ positions.
+  The runtime adds the layers up when it picks a context.  `per_pos` is then
+  what a position takes besides.
+- The kernels keep the real positions, for RoPE, the window and exact mode's
+  chunks of 512.  Only a row's address is masked, with the rows less one.  The
+  writer finds the rows from `kvstride` (`gm_mask`, `gemma_args.inc`).  A layer
+  may only have a ring if every kernel that serves it does this: today those for
+  heads of 256 and 512.
+
+Nothing else changes: the engine never goes back to an earlier position but to
+the first (`lo_reset`).
 
 Checked without a GPU:
 
@@ -2636,7 +2661,8 @@ Checked without a GPU:
 - `make test-exact-gpu-prompts-gemma`: exact mode's logits of whole prompts and of
   generated tokens on the SASS emulator, on small files with the two models'
   head groupings and a window of 6.  A prompt's are the CPU engine's bytes.  A
-  generated token's are the bytes of the contract's model (`ref_steps.py`).
+  generated token's are the bytes of the contract's model (`ref_steps.py`).  One
+  prompt goes on past the ring's end.
 - `make test-gpu-gemma-fast`: fast mode's logits of such a prompt and of a
   generated token, near the CPU engine's.
 - `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are

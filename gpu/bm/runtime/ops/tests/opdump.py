@@ -88,7 +88,7 @@ class Prog:
         # the extensions: a count of offsets, then the RoPE tables' extras (rot,
         # freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a
         # count of 3: then the requirement's expression; of 4: that or NONE,
-        # then the context's per-layer bytes
+        # then the context's cache expression
         self.rx = [(NONE, NONE, NONE)] * h['nrope']
         self.tx = [(0, NONE, NONE, NONE)] * h['ntensor']
         self.extsecs = []
@@ -98,9 +98,9 @@ class Prog:
             need(n in (2, 3, 4), 'extension count %d' % n)
             h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
             h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n >= 3 else NONE
-            h['per_layer'] = struct.unpack_from('<I', b, self.ext + 16)[0] if n == 4 else NONE
+            h['cache'] = struct.unpack_from('<I', b, self.ext + 16)[0] if n == 4 else NONE
             self.secs[-1] = ('ext', self.ext, self.ext + 4 + 4 * n)
-            need(h['rx'] or h['tx'] or h['req'] != NONE or h['per_layer'] != NONE, 'an empty extension table')
+            need(h['rx'] or h['tx'] or h['req'] != NONE or h['cache'] != NONE, 'an empty extension table')
             self.extsecs.append('ext')
             if h['rx']:
                 self.rx = self.table('rx', h['nrope'], '<III')
@@ -258,6 +258,9 @@ class Prog:
             elif c in (0x1f, 0x20):
                 x, y = pop(2)
                 st.append('%s(%s, %s)' % ('min' if c == 0x1f else 'max', x, y))
+            elif c == 0x23:
+                (x,) = pop(1)
+                st.append('ring(%s)' % x)
             elif c == 0x39:
                 x, y, z = pop(3)
                 st.append('fdiv64(%s, %s, %s)' % (x, y, z))
@@ -339,7 +342,7 @@ class Prog:
             h['flags'], self.sref(h['short']), len(self.b)))
         o.append('arch ' + ' '.join(self.strings[a] for (a,) in self.arch))
         o.append('context cap=%s per_pos=%s reserve=%s' % tuple(self.eref(h[k]) for k in ('cap', 'per_pos', 'reserve'))
-                 + ('' if h.get('per_layer', NONE) == NONE else ' per_layer=' + self.eref(h['per_layer'])))
+                 + ('' if h.get('cache', NONE) == NONE else ' cache=' + self.eref(h['cache'])))
         o.append('scratch ' + ('-' if h['scratch'] == NONE else self.eref(h['scratch'])))
         if h.get('req', NONE) != NONE:
             o.append('requires ' + self.eref(h['req']))

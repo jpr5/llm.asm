@@ -105,7 +105,7 @@ default rel
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
 %define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression
-%define EXT_PLAYER      16              ; u32 (a count of 4: EXT_REQ or -1, then) the
+%define EXT_CACHE      16              ; u32 (a count of 4: EXT_REQ or -1, then) the
                                         ; expression of a position's bytes in a layer
 
 ; field kinds
@@ -1298,6 +1298,8 @@ eval:
     je .fsqrt
     cmp eax,0x39
     je .fdiv64
+    cmp eax,0x23
+    je .ring
     ; binary
     mov r14d,eax
     POP2
@@ -1573,6 +1575,28 @@ eval:
     divsd xmm0,xmm1
     cvtsd2ss xmm0,xmm0
     movd eax,xmm0
+    PUSHV rax
+    jmp .l
+.ring:                                  ; ring(w): the rows of a cache read through
+    dec r13d                            ; a window of w positions. A chunk's rows are
+    mov rax,[rsp+r13*8]                 ; all written before its first is read
+    mov rdx,[rel g_max_seq]
+    test rax,rax
+    jz .ring_all
+    add rax,[rel g_chunk_max]
+    sub rax,2                           ; w - 1 + the chunk, up to a power of two
+    bsr rcx,rax                         ; (at least 1: g_chunk_max is, w is; 0 leaves 1)
+    mov eax,1
+    jz .ring_n
+    inc ecx
+    shl rax,cl
+.ring_n:
+    cmp rax,rdx
+    cmova rax,rdx
+    jmp .ring_p
+.ring_all:
+    mov rax,rdx
+.ring_p:
     PUSHV rax
     jmp .l
 .divz:
@@ -2293,9 +2317,9 @@ mark_gemma:
 
 ; size_context: positions for the KV cache. A host's context (bm_env
 ; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
-; else the program's cap rounded down to a power of two, halved until
-; per_pos x positions fits the device memory left after its reserve (floor
-; 2048)
+; else the program's cap rounded down to a power of two, halved until what
+; the positions take (ctx_bytes) fits the device memory left after its reserve
+; (floor 2048)
 size_context:
     push rbx
     push r12
@@ -2354,14 +2378,14 @@ size_context:
     sub r8,rax
     jc .floor
     push r8
-    mov edi,[r12+PH_PERPOS]
-    call eval
-    call layer_bytes
     pop r8
 .try:
-    mov rdx,rax
-    imul rdx,rbx
-    cmp rdx,r8
+    push r8
+    push r8
+    call ctx_bytes
+    pop r8
+    pop r8
+    cmp rax,r8
     jbe .pick
     shr rbx,1
     cmp rbx,2048
@@ -2382,20 +2406,24 @@ size_context:
     pop rbx
     ret
 
-; layer_bytes(rax = a position's bytes) -> rax: with the context's per_layer
-; expression added for every layer
-layer_bytes:
+; ctx_bytes(rbx = positions) -> rax: what a context of them takes of the device:
+; per_pos for each, and each layer's cache (the context's cache expression)
+; with MAXSEQ the positions asked about
+ctx_bytes:
     push rbx
     push r12
     push r13
-    mov rbx,rax
+    mov [rel g_max_seq],rbx
     mov r12,[rel g_prog]
+    mov edi,[r12+PH_PERPOS]
+    call eval
+    imul rbx,rax
     mov eax,[r12+PH_EXT]
     test eax,eax
     jz .d
     cmp dword [r12+rax],4
     jb .d
-    mov r13d,[r12+rax+EXT_PLAYER]
+    mov r13d,[r12+rax+EXT_CACHE]
     mov dword [rel g_L],0
 .l: mov eax,[rel g_L]
     cmp eax,[rel g_nlayers]

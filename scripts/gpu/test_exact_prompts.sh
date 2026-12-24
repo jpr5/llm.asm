@@ -30,7 +30,8 @@
 # shared expert, Q5_K and Q6_K down rows), the same prompts.
 # gemma: Gemma 4's layers (heads of 256 with a sliding window, of 512 without),
 # synth-gm-g16.gguf (the 12B's grouping of heads) and synth-gm-g8.gguf (the
-# 31B's): one token, generated tokens, a tail, and nine tokens, past the window.
+# 31B's): one token, generated tokens, a tail, nine tokens, past the window,
+# and 18 in chunks of 8, where the sliding layers' caches (16 rows then) wrap.
 # A generated token reads Q6_K rows there: the contract's own model gives its
 # logits (tests/exact/gpu/ref_steps.py). GEMMA: one of the two files alone.
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
@@ -82,6 +83,7 @@ elif [ ! -f "$model" ]; then
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
 fi
 # (the phi3 file's 1,024 tokens, the granite one's 4,099: ids of their own)
+[ "${1:-}" != gemma ] || seq -s , 300 29 793 > "$out/ids18"
 [ -z "${1:-}" ] || for n in 1 3 5 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
@@ -96,7 +98,7 @@ if [ "${1:-}" = h64 ]; then
 elif [ "${1:-}" = gemma ]; then
 	rc=0
 	export STEPS_REF=1
-	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done
+	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" "$out/ids18:8+1" || rc=1; done
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

@@ -16,11 +16,11 @@
 ; A layer's kind and KV heads are read off its q and k rows: nh heads, so a
 ; head is rows(wq) / nh wide, which is key_length_swa or key_length.
 ;
-; The two kinds keep their caches apart (ks vs, kg vg), a position's row at its
-; own number. A cache of fewer rows than positions (a ring) needs the rows of a
-; window and of a chunk and a power of two: the kernels take position & (rows -
-; 1) already (gemma_args.inc gm_rows); the program and lo_* then have to keep
-; a request from going back past what the ring still has.
+; The two kinds keep their caches apart (ks vs, kg vg). A global layer's holds
+; every position. A sliding one's is a ring (ring(win), opg.inc): the window's
+; positions and a prompt chunk's, position p in row p mod the ring's rows, which
+; the kernels find from the caches' stride (gemma_args.inc gm_mask). Nothing
+; goes back to an earlier position but to position 0 (lo_reset).
 ;
 ; Not served, and refused by the requirement below: per-layer embeddings and
 ; shared KV layers (E2B, E4B) and experts (26B-A4B).
@@ -74,7 +74,7 @@ tensor  out_norm "output_norm.weight"  types f32
 u32 vocab  = rows(emb)
 
 ; (after the tensors: the KV rows are each layer's own)
-context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 per_layer=2*rows(wk[L])*kvb reserve=WTS+(7*ff+4*dim+4*qmax)*2048+402653184
+context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 cache=2*rows(wk[L])*kvb*((rows(wq[L]) == nh * hds) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+4*dim+4*qmax)*2048+402653184
 
 act x      dim rows
 act xn     dim rows
@@ -85,8 +85,8 @@ act gu     2 * ff rows
 view up    = gu + ff
 act logits vocab
 
-state ks   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) == nh * hds
-state vs   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) == nh * hds
+state ks   rows(wk[L]) * ring(win) * kvb when rows(wq[L]) == nh * hds
+state vs   rows(wk[L]) * ring(win) * kvb when rows(wq[L]) == nh * hds
 state kg   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) != nh * hds
 state vg   rows(wk[L]) * MAXSEQ * kvb when rows(wq[L]) != nh * hds
 rope  rs   static theta=thetas dims=hds
@@ -104,8 +104,8 @@ graph forward
     end
     ; flags: q, k and v normed (1 + 64), v is k (128), FP16 KV (2, fast)
     if rows(wq[L]) == nh * hds
-      rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=ks vcache=vs cos=rs sin=rs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=MAXSEQ*hds*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L]) window=win
-      attention in=qkv out=att kcache=ks vcache=vs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=MAXSEQ*hds*kvb scale=1.0 eps=eps flags=2 k=nh*hds window=win
+      rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=ks vcache=vs cos=rs sin=rs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=ring(win)*hds*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L]) window=win
+      attention in=qkv out=att kcache=ks vcache=vs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=ring(win)*hds*kvb scale=1.0 eps=eps flags=2 k=nh*hds window=win
     else
       rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kg vcache=vg cos=rg sin=rg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L])
       attention in=qkv out=att kcache=kg vcache=vg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=2 k=nh*hdg

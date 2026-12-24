@@ -19,9 +19,10 @@
 ;   family NAME ID          arch NAME|"NAME"...     tokenizer dense|qwen35
 ;   weights pack|gguf       flags N (llm_info)      shortname "Name"
 ;   scratch E               (the largest K of a matmul input)
-;   context cap=E per_pos=E reserve=E [per_layer=E]
-;                           (a position's bytes: per_pos, and per_layer, which may
-;                           use L and per-layer tensors, summed over the layers)
+;   context cap=E per_pos=E reserve=E [cache=E]
+;                           (a context of MAXSEQ positions takes per_pos bytes for
+;                           each, and cache, which may use L, per-layer tensors
+;                           and MAXSEQ, in each layer)
 ;   requires E              (the program serves a file of its arch only when
 ;                           E, over the file's metadata, is not 0: picked
 ;                           before a program of the same arch listed after it)
@@ -55,7 +56,9 @@
 ; metaf / metaf_or for f32 values ('@' is "<general.architecture>."),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
-; rounded once), + - * / % << >> == != < <= > >= && || ! and
+; rounded once), ring(W) (the rows a cache needs that is read through a sliding
+; window of W positions: W - 1 and a prompt chunk's, up to a power of two;
+; MAXSEQ where that is less, or W is 0), + - * / % << >> == != < <= > >= && || ! and
 ; c ? a : b. Float arithmetic is used when either side is f32. A weight is
 ; NAME, NAME[L] (a per-layer tensor) and NAME|OTHER (OTHER when NAME is
 ; absent). An op's value runs to the next key=. Write % with a space after
@@ -299,7 +302,7 @@ OPG_HCKEYS hc_add
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14; ADD 0x10 SUB
-; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22);
+; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
 ; (float)(a / (b c)) in binary64, rounded once)
 
@@ -842,6 +845,8 @@ OPG_HCKEYS hc_add
   OPG_XFUN 7
  %elifidn OPG_W, fdiv64
   OPG_XFUN 8
+ %elifidn OPG_W, ring
+  OPG_XFUN 9
  %elifdef OPG_N%[OPG_P]_sc_%[OPG_W]
   OPG_EB 5
   OPG_EI OPG_N%[OPG_P]_sc_%[OPG_W]
@@ -873,7 +878,7 @@ OPG_HCKEYS hc_add
  OPG_VPUSH 0
 %endmacro
 
-%macro OPG_XFUN 1                       ; a function's frame: 1 meta_or 2 metaf_or (aux: the key's token) 3 f32 4 u32 5 sqrt 6 min 7 max 8 fdiv64 (aux: arguments)
+%macro OPG_XFUN 1                       ; a function's frame: 1 meta_or 2 metaf_or (aux: the key's token) 3 f32 4 u32 5 sqrt 6 min 7 max 8 fdiv64 9 ring (aux: arguments)
  OPG_NEEDP OPG_X + 1, '(', 'expected ('
  %if %1 <= 2
   OPG_XKEY OPG_X + 2
@@ -931,6 +936,13 @@ OPG_HCKEYS hc_add
   %endif
   OPG_EB 0x39
   OPG_VPUSH 1
+ %elif OPG_FID_ == 9
+  OPG_VPOP
+  %if OPG_VT || OPG_FAX != 1
+   OPG_ERR 'ring takes one integer'
+  %endif
+  OPG_EB 0x23
+  OPG_VPUSH 0
  %else
   %if OPG_FAX != 2
    OPG_ERR 'min / max take two arguments'
@@ -1485,9 +1497,9 @@ OPG_HCKEYS hc_add
  %assign OPG_CTX1 OPG_EID
  OPG_KVEXPR reserve, 0
  %assign OPG_CTX2 OPG_EID
- OPG_KVHAS per_layer
+ OPG_KVHAS cache
  %if OPG_KVI
-  OPG_KVEXPR per_layer, 1
+  OPG_KVEXPR cache, 1
   %assign OPG_CTXL OPG_EID
  %endif
  %assign OPG_CTX 1
@@ -1759,7 +1771,7 @@ OPG_HCKEYS hc_add
  ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
  ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a count
  ; of 3: then the requirement's expression; of 4: that or -1, then the
- ; context's per-layer bytes
+ ; context's cache expression
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0

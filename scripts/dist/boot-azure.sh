@@ -16,10 +16,10 @@
 #                  Ampere v5 sizes get no quota on new subscriptions,
 #                  the Cobalt 100 v6 sizes are not offered to every
 #                  subscription), Standard_D2as_v7 (AMD, NVMe) for amd64
-#   ATTEST=1       amd64: IMAGE is one for confidential VMs. It gets one (AMD
-#                  SEV-SNP, default size Standard_DC2as_v5 and region westus, as
-#                  tie start has them), and has to prove what it runs:
-#                  TIE=the program tie, EXPECT=its IMG.expect.json
+#   ATTEST=1       amd64: IMAGE is one for confidential VMs. It gets one (default
+#                  size Standard_DC2as_v5, AMD SEV-SNP, and region westus, as tie
+#                  start has them; Standard_DC2es_v6 is Intel TDX), and has to
+#                  prove what it runs: TIE=the program tie, EXPECT=its IMG.expect.json
 #   MYIP           the address the HTTP port is opened to (default: this
 #                  machine's public address)
 #   WAIT           seconds smoke.sh waits for the answer (default 1200: the first
@@ -43,6 +43,11 @@ cvm_check
 SECURITY="--security-type Standard"
 if [ "$ATTEST" = 1 ]; then
 	: "${LOCATION:=westus}" "${VM_SIZE:=Standard_DC2as_v5}"
+	case $VM_SIZE in
+	Standard_[DE]C*a*_v*) PLATFORM=azure-sev-snp ;;
+	Standard_[DE]C*e*_v*) PLATFORM=azure-tdx ;;
+	*) die "ATTEST=1: $VM_SIZE is no size for confidential VMs (Standard_DC2as_v5, Standard_DC2es_v6)" ;;
+	esac
 	SECURITY="--security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false"
 fi
 : "${LOCATION:=westus2}"
@@ -94,7 +99,7 @@ set -- $SECURITY -g "$RG" -n "$N" -l "$LOCATION" --size "$VM_SIZE" --image "$IMA
 	--os-disk-name "$N-os" --os-disk-delete-option Delete --nic-delete-option Delete \
 	--admin-username tie --ssh-key-values "$TMPD/key.pub" \
 	--user-data "$UD" --accept-term --tags "purpose=$(safe "$PROJECT")-boot"
-case $VM_SIZE in *_v6|*_v7) set -- "$@" --disk-controller-type NVMe ;; esac
+case $ATTEST$VM_SIZE in 0*_v6|0*_v7) set -- "$@" --disk-controller-type NVMe ;; esac
 az_ network nsg create -g "$RG" -n "$N-nsg" -l "$LOCATION" -o none
 az_ network nsg rule create -g "$RG" --nsg-name "$N-nsg" -n http --priority 1000 --direction Inbound --access Allow \
 	--protocol Tcp --source-address-prefixes "$MYIP/32" --destination-port-ranges 8080 -o none
@@ -112,7 +117,7 @@ if TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "http://$IP:8080"; then
 	code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://$IP:8080/v1/models" || echo 000)
 	[ "$code" = 401 ] || die "/v1/models without the token answered $code, not 401"
 	say "ok: /v1/models without the token -> 401"
-	[ "$ATTEST" = 0 ] || prove azure-sev-snp "$(az_ vm show -g "$RG" -n "$N" --query vmId -o tsv)" "http://$IP:8080"
+	[ "$ATTEST" = 0 ] || prove "$PLATFORM" "$(az_ vm show -g "$RG" -n "$N" --query vmId -o tsv)" "http://$IP:8080"
 else
 	say "::error::$IMAGE gave no answer"
 	az_ vm boot-diagnostics get-boot-log -g "$RG" -n "$N" 2>/dev/null | tail -40 || true

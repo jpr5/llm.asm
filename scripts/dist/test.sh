@@ -971,6 +971,10 @@ CFG
 	check "boot-azure ATTEST=1: a confidential VM as tie start makes it" calls_re "vm create --security-type ConfidentialVM --os-disk-security-encryption-type VMGuestStateOnly --enable-vtpm true --enable-secure-boot false .* -l westus --size Standard_DC2as_v5 "
 	check "boot-azure ATTEST=1: it has to prove what it runs, and whose it is" calls_re "^tie verify --attest http://192.0.2.1:8080 .*--expect $AF --attest-platform azure-sev-snp --fetch-certs --machine-id vm-id-1"
 	check "boot-azure ATTEST=1: passed, and the VM is deleted" sh -c "[ $_rc -eq 0 ] && grep -q 'az vm delete' '$STUB/calls'"
+	bo boot-azure.sh ATTEST=1 VM_SIZE=Standard_DC2es_v6 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1 on Intel TDX" sh -c "[ $_rc -eq 0 ] && grep -q '^tie verify .*--attest-platform azure-tdx ' '$STUB/calls' && ! grep -q NVMe '$STUB/calls'"
+	bo boot-azure.sh ATTEST=1 VM_SIZE=Standard_D2as_v7 TIE="$T/btbin/tie" EXPECT="$AF"
+	check "boot-azure ATTEST=1 on a size that is none: refused, nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q ' create ' '$STUB/calls'"
 	echo 1 > "$STUB/tie.rc"; bo boot-azure.sh ATTEST=1 TIE="$T/btbin/tie" EXPECT="$AF"
 	check "boot-azure ATTEST=1: it does not prove it: fails, and the VM is deleted" sh -c "[ $_rc -ne 0 ] && grep -q 'az vm delete' '$STUB/calls'"
 	rm "$STUB/tie.rc"; bo boot-azure.sh ATTEST=1

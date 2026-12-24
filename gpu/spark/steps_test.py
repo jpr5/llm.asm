@@ -102,7 +102,7 @@ def main():
             f.write(raw)
         player = model.Player(raw, work)
         m = model.Model(player.kernels, **kw)
-        rc, out = model.run(t.RUN + [p, path, str(rounds)] + (["a5", "9999"] if work else []), m, timeout)
+        rc, out = model.run(t.RUN + [p, path, str(rounds)] + (["a4", "9999"] if work else []), m, timeout)
         return m, rc, out, len(player.launches)
 
     tapes = {}

@@ -3,7 +3,8 @@ far as the programs of gpu/spark use them (hello_test.py; tests/sys_model.s is
 the other end).
 
 The driver: every request is compared byte for byte with what the driver's
-structures want (open-gpu-kernel-modules 580.126.09 to 621.73.07), handles
+structures want (open-gpu-kernel-modules 580.126.09 to 621.73.07; the first
+Spark that answered has 580.196.07 and shader model 0xa04, the defaults here), handles
 must exist and be of the right class, and memory is given out as system memory
 only: the GPU has none of its own.  The GPU: it reads the queue when its
 doorbell rings, follows the commands, reads through the addresses that the
@@ -54,16 +55,17 @@ class Model:
     UUID = bytes(range(0x40, 0x50))
     CARD, GPU_ID, INST, MINOR = 3, 0x5A00, 0, 0
     TOKEN = 0x00C10021
+    DROPS, CHAINS = (0x1011,), False        # which caches a launch must drop first; does one launch start the next?
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
-    def __init__(self, kernels, params=368, sm=0xA05, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False):
+    def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
         self.no_images = no_images
-        self.mem = Memory()
+        self.mem = Memory(mem)
         self.files, self.nfile = {}, 1000
         self.objects, self.nobj = {}, 0xC1D00001
         self.gpu_maps = {}              # address -> (bytes, offset): the space the queue uses
@@ -457,10 +459,12 @@ class Model:
         elif g.get((1, 0)) != 0xCEC0:
             raise Wrong("a method before its object")
         elif m == 0x2C0:
-            if v != 9 or g.get((1, 0x1698)) != 0x1011:
+            if v != 9 or g.get((1, 0x1698)) not in self.DROPS:
                 raise Wrong("a launch without its caches dropped")
             self.launch(g[1, 0x2B4] << 8)
             g[1, 0x1698] = 0
+        elif m == 0x298 and self.CHAINS and not v:           # the scheduler's cache of descriptors
+            pass
         elif m not in (0x7B0, 0x7B4, 0x2A0, 0x2A4, 0x790, 0x794, 0x2E4, 0x2E8, 0x2EC, 0x1698, 0x2B4):
             raise Wrong("compute method 0x%x" % m)
 

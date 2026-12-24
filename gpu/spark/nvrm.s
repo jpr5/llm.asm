@@ -9,18 +9,27 @@
 //     to be moved
 //   - every wait ends, and a failure says at which step and with which status
 //
+// Where memory is, is this file's business alone: g_membar and the functions
+// mem_* are what a card with its own memory would need others of (buffers there,
+// a staging buffer and the copy engine).
+//
 // Nothing outlives the process: the driver frees all of it when the files
 // close.  Every function keeps x19-x28; the others are free to change.
 //
 //   gpu_open()                                -> w0 = 0, or g_err's value
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
 //   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
+//   mem_put(x0 = to, x1 = from, x2 = bytes)   what the GPU will read
+//   mem_stage(x0 = to, x1 = a row's bytes, x2 = rows) -> x0 = where the CPU
+//           writes them, x1 = how many rows fit there
+//   mem_sent(x0 = to, x1 = the end of what was written) -> x0 = where the next go
 //   gpu_submit(x0 = commands, x1 = words)
 //   gpu_wait(x0 = address, x1 = value, x2 = ms) -> w0 = 0, 1 = not in time
 //   gpu_launch(x0 = a v03_00 descriptor, x1 = ms) -> w0 = 0, 1 = not in time
 //   gpu_state()                               prints the queue and its error
 //   qmd_new(x0 = descriptor, x1 = code, x2 = its bytes, x3 = constants,
 //           w4 = registers, w5 = bytes of shared memory)
+//   qmd_base(the same)                        without the windows in the constants
 //   qmd_v5(x0 = the v03_00 descriptor, x1 = where its v05_00 goes)
 // ============================================================================
         .include "spark.inc"
@@ -65,6 +74,11 @@ g_cards:        .skip   72 * 64
 g_mapext:       .skip   9264
         .balign 16
 g_p:            .skip   512             // a request's parameters
+
+        .data
+        .balign 4
+        .globl  g_membar
+g_membar:       .word   0x44010000              // at a launch's end: a barrier for system memory (all of it is)
 
         .section .rodata
 s_ctl:          .asciz  "/dev/nvidiactl"
@@ -400,6 +414,32 @@ mem_at:
         leave
 9:      mov     x0, #0
         leave
+
+// ----------------------------------------------------------------------------
+// The CPU writes where the GPU reads.  Both see one memory, coherent; what is
+// still on its way when a launch is submitted waits for gpu_submit's barrier.
+// ----------------------------------------------------------------------------
+        .globl  mem_put, mem_stage, mem_sent
+mem_put:
+        cmp     x2, #16
+        b.lo    2f
+1:      ldp     x9, x10, [x1], #16
+        stp     x9, x10, [x0], #16
+        sub     x2, x2, #16
+        cmp     x2, #16
+        b.hs    1b
+2:      cbz     x2, 4f
+3:      ldrb    w9, [x1], #1
+        strb    w9, [x0], #1
+        subs    x2, x2, #1
+        b.ne    3b
+4:      ret
+mem_stage:
+        mov     x1, x2
+        ret
+mem_sent:
+        mov     x0, x1
+        ret
 
 // new_channel() -> w0 = the queue, or 0 with g_err.  Drivers up to R595 take
 // 368 bytes of parameters, from R610 on 376: the shorter is tried first (a
@@ -867,7 +907,7 @@ gpu_launch:
         subs    x10, x10, #16
         b.ne    1b
         add     x0, x19, #L_QMD
-        mov32   w9, 0x44010000                  // at the end: a barrier for system memory
+        ldg     w9, g_membar
         str     w9, [x0, #(11 * 4)]
         stp     wzr, wzr, [x0, #(15 * 4)]       // no launch after this one
         ldg     w9, g_sass
@@ -959,8 +999,15 @@ gpu_state:
 // ----------------------------------------------------------------------------
 // The launch descriptor: upstream's gpu_fill_qmd_base and gpu_qmd_to_v5.
 // ----------------------------------------------------------------------------
-        .globl  qmd_new
+        .globl  qmd_new, qmd_base
 qmd_new:
+        mov     x9, #(SHARED_WINDOW_HI << 32 & 0xffff00000000)
+        str     x9, [x3, #0x18]                 // the windows, where the code looks for them
+        mov     x9, #(LOCAL_WINDOW_HI << 32 & 0xffff00000000)
+        str     x9, [x3, #0x20]
+        mov32   x9, 0xfffdc0
+        str     x9, [x3, #0x28]
+qmd_base:
         enter
         mov     x19, x0
         mov     x20, x3
@@ -971,7 +1018,7 @@ qmd_new:
         str     w9, [x19, #(4 * 4)]
         mov32   w9, 0x20000000                  // drop the data cache first
         str     w9, [x19, #(5 * 4)]
-        mov32   w9, 0x44010000                  // at the end: a barrier for system memory (all of it is)
+        ldg     w9, g_membar
         str     w9, [x19, #(11 * 4)]
         mov     w9, #1                          // a grid of one block
         stp     w9, w9, [x19, #(12 * 4)]
@@ -1014,12 +1061,6 @@ qmd_new:
         ldg     w10, g_sass                     // the shader model the code is for
         orr     w9, w9, w10, lsl #24
         str     w9, [x19, #(51 * 4)]
-        mov     x9, #(SHARED_WINDOW_HI << 32 & 0xffff00000000)
-        str     x9, [x20, #0x18]                // the windows, where the code looks for them
-        mov     x9, #(LOCAL_WINDOW_HI << 32 & 0xffff00000000)
-        str     x9, [x20, #0x20]
-        mov32   x9, 0xfffdc0
-        str     x9, [x20, #0x28]
         leave
 
 // qmd_v5: a row of qmd5_rows moves one field (at most 56 bits): from bit, to

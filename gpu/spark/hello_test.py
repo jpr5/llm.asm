@@ -57,7 +57,7 @@ def job(program, machines, part=hello):
         return rc, text.splitlines()
     keep = jobs.run, jobs.build, look.exists, look.apart, look.driver, sys.argv, shutil.which
     jobs.run, jobs.build, look.exists = run, lambda *a: None, lambda p: True
-    look.apart, look.driver = lambda part: {"programs": [1, ""]}, lambda: look.say("driver", "580.126.09, the open kernel module")
+    look.apart, look.driver = lambda part: {"programs": [1, ""]}, lambda: look.say("driver", "580.196.07, the open kernel module")
     sys.argv, shutil.which = ["hello.py", "--logs", logs, "--build", logs], lambda t: t
     m, s, platform.machine, platform.system = platform.machine, platform.system, lambda: "aarch64", lambda: "Linux"
     try:
@@ -93,18 +93,18 @@ def main():
         sys.exit("hello_test.py: not built:\n" + said)
 
     m, rc, out = once(p)
-    check("R580, shader model 0xa05: 100 launches, 25600 numbers right", rc == 0 and not m.wrong and m.launches == 100 and
-          "launches: 100, 25600 numbers right" in out and "48 cores, shader model 0xa05, launched as 0xa5" in out, (rc, m.wrong, out))
+    check("R580, shader model 0xa04: 100 launches, 25600 numbers right", rc == 0 and not m.wrong and m.launches == 100 and
+          "launches: 100, 25600 numbers right" in out and "48 cores, shader model 0xa04, launched as 0xa4" in out, (rc, m.wrong, out))
     if platform.machine() == "x86_64" and shutil.which("nasm"):
         check("sm120.s is what the sources give", open(gen.OUT).read() == gen.text())
         want = upstream(d, m)
         check("the launch descriptor is upstream's, byte for byte", m.last[0] == want[0],
               [(i, "%02x %02x" % (a, b)) for i, (a, b) in enumerate(zip(m.last[0], want[0])) if a != b])
         check("the windows in the constants are upstream's", m.last[1][0x18:0x30] == want[1])
-    m, rc, out = once(p, params=376, sm=0xA04)
-    check("R610's queue parameters, shader model 0xa04", rc == 0 and not m.wrong and m.launches == 100 and "launched as 0xa4" in out, (m.wrong, out))
-    m, rc, out = once(p, ["a4"], code=0xA4)
-    check("a shader model given by hand", rc == 0 and "shader model 0xa05, launched as 0xa4" in out, (m.wrong, out))
+    m, rc, out = once(p, params=376, sm=0xA05)
+    check("R610's queue parameters, shader model 0xa05", rc == 0 and not m.wrong and m.launches == 100 and "launched as 0xa5" in out, (m.wrong, out))
+    m, rc, out = once(p, ["a5"], code=0xA5)
+    check("a shader model given by hand", rc == 0 and "shader model 0xa04, launched as 0xa5" in out, (m.wrong, out))
     m, rc, out = once(p, dma_map=0x40)
     check("the client's own space takes no mapping: noted, and on", rc == 0 and "took no mapping: 0x40" in out and not m.wrong, (m.wrong, out))
     m, rc, out = once(p, free_kib=(8 << 20) - 1)

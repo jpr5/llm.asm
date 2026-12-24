@@ -11,13 +11,17 @@
 //   quit                          (a jump) w0 = the status
 // ============================================================================
         .include "spark.inc"
-        .equ    NEED_KIB, 8 << 20               // 8 GiB free: a full Spark can stop answering
 
         .bss
         .balign 8
 g_text:         .skip   4096
 g_limit:        .skip   32
 
+        .data
+        .balign 8
+        .globl  g_need_kib
+g_need_kib:     .quad   8 << 20                 // 8 GiB free: a full Spark can stop answering.  A program with a
+                                                // model adds what that takes
         .section .rodata
 s_meminfo:      .asciz  "/proc/meminfo"
 s_avail:        .ascii  "MemAvailable:"
@@ -51,10 +55,14 @@ begin:
         lsr     x0, x19, #20
         bl      out_dec
         puts    " GiB\n"
-        mov32   x9, NEED_KIB
+        ldg     x9, g_need_kib
         cmp     x19, x9
         b.hs    3f
-        puts    "stopped: this needs 8 GiB of free memory; nothing was opened\n"
+        puts    "stopped: this needs "
+        ldg     x0, g_need_kib
+        lsr     x0, x0, #20
+        bl      out_dec
+        puts    " GiB of free memory; nothing was opened\n"
         mov     w0, #3
         b       quit
 

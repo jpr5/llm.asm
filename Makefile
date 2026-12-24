@@ -4128,6 +4128,10 @@ test-exact-gpu-prompts-nmoe: $(TARGET)
 .PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
 test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
+# The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids
+.PHONY: test-gpu-mamba-server
+test-gpu-mamba-server:
+	sh scripts/gpu/test_mamba_server.sh
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

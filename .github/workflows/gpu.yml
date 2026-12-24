@@ -293,15 +293,19 @@ jobs:
       - run: make test-gpu-prompts-gptoss
 
   prompts-mamba:
-    name: Nemotron's and Granite 4.0-H's exact kernels, prompts and fast mode on the SASS emulator (${{ matrix.what }})
+    name: Nemotron's and Granite 4.0-H's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        what: [exact-gpu-prompts-mamba, exact-gpu-prompts-nmoe, gpu-prompts-mamba, gpu-prompts-nmoe]
+        what: [exact-gpu-prompts-mamba, exact-gpu-prompts-nmoe, gpu-prompts-mamba, gpu-prompts-nmoe, gpu-mamba-server]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh

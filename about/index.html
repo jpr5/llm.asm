@@ -210,24 +210,40 @@
   <div class="wrap">
     <div class="prose">
       <h2 id="h-back">What TIE gives back</h2>
-      <p>When I fix something that helps the engine itself, I offer it to llm.asm.</p>
+      <p>TIE began with llm.asm, so what helps the engine itself goes back to it. Everyone who uses that project gets it too.</p>
     </div>
     <dl class="claims about-grid about-four">
       <div>
-        <dt>Speed</dt>
-        <dd>Faster kernels for 4-bit and 6-bit models on NVIDIA GPUs, and for newer Intel and AMD chips.</dd>
+        <dt>Speed on NVIDIA GPUs</dt>
+        <dd>Kernels that read 4&#8209;bit and 6&#8209;bit model files the way they're stored, for prompts and for answers, mixture-of-experts models included.</dd>
       </div>
       <div>
-        <dt>Hardware</dt>
-        <dd>Support for NVIDIA's L4 and L40S, the cards the big clouds rent out.</dd>
+        <dt>Speed on x86 CPUs</dt>
+        <dd>Faster prompts on Intel and AMD chips with AVX-512, and faster long conversations.</dd>
       </div>
       <div>
-        <dt>Correctness</dt>
-        <dd>Timing bugs in the GPU code that could change an answer, prompts that were cut short, and damaged model files that used to load anyway.</dd>
+        <dt>New hardware</dt>
+        <dd>NVIDIA's L4 and L40S, the cards the big clouds rent out, and fixes for its newest generation, Blackwell.</dd>
       </div>
       <div>
-        <dt>Structure and tests</dt>
-        <dd>A common way to describe a model to the GPU engine, and an emulator that tests GPU code with no GPU.</dd>
+        <dt>More models</dt>
+        <dd>Qwen2.5 and Qwen3.5 on the shared GPU design, and larger Qwen3 models on the CPU.</dd>
+      </div>
+      <div>
+        <dt>Right answers</dt>
+        <dd>Timing bugs in the GPU code that could change an answer, long prompts that were cut short, and model settings that were ignored.</dd>
+      </div>
+      <div>
+        <dt>Safer loading</dt>
+        <dd>Damaged or unsupported model files are refused, and a processor that can't run the engine gets a clear message.</dd>
+      </div>
+      <div>
+        <dt>A shared structure</dt>
+        <dd>One way to describe a model to the GPU engine, so a new model no longer needs an engine of its own.</dd>
+      </div>
+      <div>
+        <dt>Tests without a GPU</dt>
+        <dd>An emulator that runs the GPU code and checks its timing, and recordings that catch any change in what the GPU is asked to do.</dd>
       </div>
     </dl>
   </div>

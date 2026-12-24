@@ -36,14 +36,14 @@ def clean(raw):
 
 class Boot:
     def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max", netdev=None,
-                 nicdev="virtio-net-pci", machine="q35", crc=None, tpm=False):
+                 nicdev="virtio-net-pci", machine="q35", crc=None, tpm=False, efi=None):
         self.args = args
         self.dir = tempfile.mkdtemp(prefix="bmx-")
         cfgf = os.path.join(self.dir, "llm.cfg")
         with open(cfgf, "w") as f:
             f.write(cfg)
         self.img = os.path.join(self.dir, "disk.img")
-        cmd = ["sh", args.mkimage, self.img, args.efi, cfgf]
+        cmd = ["sh", args.mkimage, self.img, efi or args.efi, cfgf]
         if payload:
             cmd += [payload, "MODEL.BIN"]
         env = dict(os.environ, BOOT_NAME="BOOTX64.EFI")
@@ -297,6 +297,8 @@ def main():
     ap.add_argument("--qemu", default="qemu-system-x86_64")
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--gguf-efi", help="measured: the confidential VM image with the real engine")
+    ap.add_argument("--gguf", help="measured: a GGUF file for it")
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
     run = set(args.cases)
@@ -359,6 +361,24 @@ def main():
                       len(ext) == 3 and (ext[2] == hashlib.sha256(data).hexdigest()) == (model is data), str(ext))
         finally:
             shutil.rmtree(d, ignore_errors=True)
+        if args.gguf:
+            # a GGUF file, of which the engine makes its own image: measured whole,
+            # and not kept
+            h, size = hashlib.sha256(), os.path.getsize(args.gguf)
+            with open(args.gguf, "rb") as f:
+                h.update(f.read())
+            b = Boot(args, "mode=server\nmodel=MODEL.BIN\nip=10.0.2.15/24\n", smp=2, payload=args.gguf, tpm=True, efi=args.gguf_efi,
+                     netdev="user,id=n0,restrict=on")
+            try:
+                ready = b.wait_for("http: listening on", args.timeout)
+                text = b.text()
+                with open(b.tpm_log, errors="replace") as f:
+                    ext = pcr15_extends(f.read())
+            finally:
+                b.close()
+            check("measured: a GGUF file: starts", ready and "model %d bytes" % size in text and "payload 0 bytes" in text, text[-2000:])
+            check("measured: a GGUF file: PCR 15's third event is its sha256", len(ext) == 3 and ext[2] == h.hexdigest(),
+                  "%s, not %s" % (ext, h.hexdigest()))
     if want("smp"):
         for n in (1, 2, 4):
             boot_case(args, "smp %d" % n, prompt, smp=n, want=answer)

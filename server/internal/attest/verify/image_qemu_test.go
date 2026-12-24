@@ -42,16 +42,21 @@ const ( // tdx_sim.asm's SF_*
 	sfVEPrivate
 )
 
-// tdxHost is QEMU with the image in it, and the TDX module's and the host's part.
-type tdxHost struct {
+// qemuGuest is QEMU with an image in it.
+type qemuGuest struct {
 	t      *testing.T
-	f      *fakeTDX
-	log    []LogEvent
 	url    string
+	token  string
 	serial string
-	cmd    *exec.Cmd
-	com    net.Conn
 	exited chan struct{}
+}
+
+// tdxHost is such a machine, and the TDX module's and the host's part.
+type tdxHost struct {
+	*qemuGuest
+	f   *fakeTDX
+	log []LogEvent
+	com net.Conn
 
 	mu     sync.Mutex
 	rtmr3  []byte
@@ -60,68 +65,79 @@ type tdxHost struct {
 	answer func(quote []byte) (status uint64, size uint32, data []byte, wait time.Duration)
 }
 
+func writeFile(t *testing.T, name string, b []byte) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// boot starts QEMU with a disk made of image, cfg as LLM.CFG, the files of
+// dir/LICENSES and the model "weights".
+func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGuest {
+	t.Helper()
+	m := &qemuGuest{t: t, serial: filepath.Join(dir, "serial"), exited: make(chan struct{})}
+	disk := filepath.Join(dir, "disk.img")
+	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, writeFile(t, filepath.Join(dir, "llm.cfg"), []byte(cfg)), writeFile(t, filepath.Join(dir, "m"), []byte("weights")), "MODEL.BIN")
+	mk.Env = append(os.Environ(), "BOOT_NAME=BOOTX64.EFI", "LICENSES_DIR="+filepath.Join(dir, "LICENSES"))
+	if out, err := mk.CombinedOutput(); err != nil {
+		t.Fatalf("mkimage: %v\n%s", err, out)
+	}
+	fw := os.Getenv("TIE_FW")
+	vars := writeFile(t, filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))
+	free := must(net.Listen("tcp", "127.0.0.1:0"))
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+	m.url = fmt.Sprintf("http://127.0.0.1:%d", port)
+	q := strings.Fields(os.Getenv("TIE_QEMU"))
+	cmd := exec.Command(q[0], slices.Concat(q[1:], []string{"-M", "q35", "-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
+		"-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=pflash,format=raw,file=" + vars,
+		"-drive", "if=none,format=raw,id=d0,file=" + disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-10.0.2.15:8080", port), "-device", "virtio-net-pci,disable-modern=on,netdev=n0",
+		"-serial", "file:" + m.serial, "-display", "none", "-monitor", "none", "-no-reboot"}, args)...)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { cmd.Wait(); close(m.exited) }()
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		<-m.exited
+		if t.Failed() {
+			t.Logf("console:\n%s", m.text())
+		}
+	})
+	return m
+}
+
 func bootTDX(t *testing.T, f *fakeTDX, flags uint32, cfg string, smp int) *tdxHost {
 	t.Helper()
 	image := os.Getenv("TIE_TDX_IMAGE")
 	dir := t.TempDir()
-	h := &tdxHost{t: t, f: f, log: bootedOnTDX(must(os.ReadFile(image))), serial: filepath.Join(dir, "serial"), rtmr3: make([]byte, 48), exited: make(chan struct{})}
+	h := &tdxHost{f: f, log: bootedOnTDX(must(os.ReadFile(image))), rtmr3: make([]byte, 48)}
 	// what boots counts by its Authenticode digest
 	digests := must(ImageDigestsFile(image))
 	h.log[slices.IndexFunc(h.log, func(e LogEvent) bool { return e.Type == evEFIBootSvcsApp })].Digest = must(hex.DecodeString(digests[1]))
 	log := ccel(h.log)
 	late := uint32(len(log) - len(ccel(h.log[:len(h.log)-2]))) // written at ExitBootServices
-	lic := filepath.Join(dir, "LICENSES")
-	write := func(name string, b []byte) string {
-		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return name
-	}
-	write(filepath.Join(lic, "SIM.LOG"), append(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, flags), late), log...))
-	write(filepath.Join(lic, "BUILD.JSON"), []byte(snpManifest()))
-	disk := filepath.Join(dir, "disk.img")
-	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, write(filepath.Join(dir, "llm.cfg"), []byte(cfg)), write(filepath.Join(dir, "m"), []byte("weights")), "MODEL.BIN")
-	mk.Env = append(os.Environ(), "BOOT_NAME=BOOTX64.EFI", "LICENSES_DIR="+lic)
-	if out, err := mk.CombinedOutput(); err != nil {
-		t.Fatalf("mkimage: %v\n%s", err, out)
-	}
-	fw := os.Getenv("TIE_FW")
-	vars := write(filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))
+	writeFile(t, filepath.Join(dir, "LICENSES", "SIM.LOG"), append(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, flags), late), log...))
+	writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), []byte(snpManifest()))
 	sock := filepath.Join(dir, "com2")
 	l := must(net.Listen("unix", sock))
 	defer l.Close()
-	free := must(net.Listen("tcp", "127.0.0.1:0"))
-	port := free.Addr().(*net.TCPAddr).Port
-	free.Close()
-	h.url = fmt.Sprintf("http://127.0.0.1:%d", port)
-	q := strings.Fields(os.Getenv("TIE_QEMU"))
-	h.cmd = exec.Command(q[0], append(q[1:], "-M", "q35", "-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
-		"-drive", "if=pflash,format=raw,readonly=on,file="+fw, "-drive", "if=pflash,format=raw,file="+vars,
-		"-drive", "if=none,format=raw,id=d0,file="+disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-10.0.2.15:8080", port), "-device", "virtio-net-pci,disable-modern=on,netdev=n0",
-		"-serial", "file:"+h.serial, "-serial", "unix:"+sock, "-display", "none", "-monitor", "none", "-no-reboot")...)
-	if err := h.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { h.cmd.Wait(); close(h.exited) }()
-	t.Cleanup(func() {
-		h.cmd.Process.Kill()
-		<-h.exited
-		h.com.Close()
-		if t.Failed() {
-			t.Logf("console:\n%s", h.text())
-		}
-	})
+	h.qemuGuest = boot(t, dir, image, cfg, smp, "-serial", "unix:"+sock)
 	l.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second))
 	h.com = must(l.Accept())
+	t.Cleanup(func() { h.com.Close() })
 	go h.serve()
 	return h
 }
 
-func (h *tdxHost) text() string {
+func (h *qemuGuest) text() string {
 	b, _ := os.ReadFile(h.serial)
 	return strings.ReplaceAll(string(b), "\r", "")
 }
@@ -186,7 +202,7 @@ func (h *tdxHost) host(answer func([]byte) (uint64, uint32, []byte, time.Duratio
 }
 
 // says waits for a line on the console.
-func (h *tdxHost) says(want string) {
+func (h *qemuGuest) says(want string) {
 	h.t.Helper()
 	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if strings.Contains(h.text(), want) {
@@ -204,8 +220,9 @@ func (h *tdxHost) says(want string) {
 	h.t.Fatalf("does not say %q", want)
 }
 
-func (h *tdxHost) get(ctx context.Context, nonce string) (int, []byte, error) {
+func (h *qemuGuest) get(ctx context.Context, nonce string) (int, []byte, error) {
 	req := must(http.NewRequestWithContext(ctx, "GET", h.url+"/v1/attestation?nonce="+nonce, nil))
+	req.Header.Set("Authorization", "Bearer "+h.token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -213,6 +230,84 @@ func (h *tdxHost) get(ctx context.Context, nonce string) (int, []byte, error) {
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, b, err
+}
+
+func (h *qemuGuest) fetch(ctx context.Context, t *testing.T, nonce string, status int) []byte {
+	t.Helper()
+	code, body, err := h.get(ctx, nonce)
+	if err != nil || code != status {
+		t.Fatalf("%d, %v: %.300s", code, err, body)
+	}
+	return body
+}
+
+// chat: one is answered, and soon.
+func (h *qemuGuest) chat(t *testing.T) {
+	t.Helper()
+	start := time.Now()
+	req := must(http.NewRequest("POST", h.url+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`)))
+	req.Header.Set("Authorization", "Bearer "+h.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if d := time.Since(start); resp.StatusCode != 200 || !strings.Contains(string(body), "HELLO") || d > 5*time.Second {
+		t.Errorf("chat: %d after %v: %.300s", resp.StatusCode, d, body)
+	}
+}
+
+func verifyBody(t *testing.T, body []byte, exp Expect) *Result {
+	t.Helper()
+	var ev attest.Evidence
+	if err := json.Unmarshal(body, &ev); err != nil {
+		t.Fatalf("%v: %.300s", err, body)
+	}
+	return Verify(&ev, exp)
+}
+
+// inTurn: five requests for evidence, sent one after the other while the first is
+// held up, are answered in that order.
+func (h *qemuGuest) inTurn(ctx context.Context, t *testing.T, exp Expect) {
+	t.Helper()
+	var mu sync.Mutex
+	var order []int
+	var wg sync.WaitGroup
+	// the image looks at its connections place by place: the first place is held,
+	// and becomes free for one of the last to come
+	first := must(net.Dial("tcp", strings.TrimPrefix(h.url, "http://")))
+	defer first.Close()
+	time.Sleep(300 * time.Millisecond)
+	for i := range 5 {
+		if i == 3 {
+			first.Close()
+			time.Sleep(300 * time.Millisecond)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e := exp
+			e.Nonce = bytes.Repeat([]byte{byte('a' + i)}, 32)
+			code, body, err := h.get(ctx, hex.EncodeToString(e.Nonce))
+			mu.Lock()
+			order = append(order, i)
+			mu.Unlock()
+			if err != nil || code != 200 {
+				t.Errorf("%d, %v: %.300s", code, err, body)
+			} else if r := verifyBody(t, body, e); !r.OK() {
+				t.Errorf("%q", failedChecks(r))
+			}
+		}()
+		time.Sleep(300 * time.Millisecond)
+	}
+	for range 5 {
+		h.chat(t)
+	}
+	wg.Wait()
+	if !slices.IsSorted(order) {
+		t.Errorf("answered in the order %v", order)
+	}
 }
 
 func TestTDXImage(t *testing.T) {
@@ -229,21 +324,10 @@ func TestTDXImage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	check := func(t *testing.T, body []byte, exp Expect) *Result {
-		t.Helper()
-		var ev attest.Evidence
-		if err := json.Unmarshal(body, &ev); err != nil {
-			t.Fatalf("%v: %.300s", err, body)
-		}
-		return Verify(&ev, exp)
-	}
+	check := verifyBody
 	fetch := func(t *testing.T, h *tdxHost, nonce string, status int) []byte {
 		t.Helper()
-		code, body, err := h.get(ctx, nonce)
-		if err != nil || code != status {
-			t.Fatalf("%d, %v: %.300s", code, err, body)
-		}
-		return body
+		return h.fetch(ctx, t, nonce, status)
 	}
 
 	t.Run("evidence", func(t *testing.T) {
@@ -265,36 +349,9 @@ func TestTDXImage(t *testing.T) {
 		}
 		fetch(t, h, "abcd", 400)
 
-		// chats go on while the host takes its time
-		h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 8 * time.Second })
-		var wg sync.WaitGroup
-		for i := range 3 { // and one request waits for the other
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				e := exp
-				e.Nonce = bytes.Repeat([]byte{byte('a' + i)}, 32)
-				code, body, err := h.get(ctx, hex.EncodeToString(e.Nonce))
-				if err != nil || code != 200 {
-					t.Errorf("%d, %v: %.300s", code, err, body)
-				} else if r := check(t, body, e); !r.OK() {
-					t.Errorf("%q", failedChecks(r))
-				}
-			}()
-		}
-		for range 10 {
-			start := time.Now()
-			resp, err := http.Post(h.url+"/v1/chat/completions", "application/json", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if d := time.Since(start); resp.StatusCode != 200 || !strings.Contains(string(body), "HELLO") || d > 5*time.Second {
-				t.Errorf("chat: %d after %v: %.300s", resp.StatusCode, d, body)
-			}
-		}
-		wg.Wait()
+		// chats go on while the host takes its time, and the others wait their turn
+		h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 4 * time.Second })
+		h.inTurn(ctx, t, exp)
 
 		// somebody who gave up does not hold up the next one for good
 		h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 3 * time.Second })
@@ -339,14 +396,14 @@ func TestTDXImage(t *testing.T) {
 			})
 		}
 		t.Run("nothing for a minute", func(t *testing.T) {
-			h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 70 * time.Second })
+			h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 100 * time.Second }) // (a busy host's TCG guest has slow clocks)
 			start := time.Now()
 			fetch(t, h, nonce, 500)
 			if d := time.Since(start); d < 55*time.Second {
 				t.Errorf("given up after %v", d)
 			}
 			fetch(t, h, nonce, 503) // the host still has the buffer
-			time.Sleep(time.Until(start.Add(75 * time.Second)))
+			time.Sleep(time.Until(start.Add(105 * time.Second)))
 		})
 		h.host(nil)
 		if r := check(t, fetch(t, h, nonce, 200), exp); !r.OK() {

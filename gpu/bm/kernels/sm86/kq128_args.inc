@@ -527,6 +527,8 @@ kg_split:
     mov ebx,[rel ops_ctx+OC_SMS]
     test ebx,ebx
     jz .no
+    cmp dword [rdi+OPA_K],KQ_FEW        ; (kq_ctas)
+    jbe .no
     mov r8d,[rdi+OPA_ROWS]
     add r8d,127
     shr r8d,7
@@ -562,14 +564,18 @@ kg_split:
     ret
 
 ; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another
-; split rounds the sums in another order, so only the 27B files (the one size of Qwen3.5
-; with 5,120 values in a row), whose logits were compared with it, take it where no rows under test are asked for
+; split rounds the sums in another order, so without the rows under test only the kind of file
+; takes it whose logits were compared with it: Qwen3.8-27B's, 5,120 values in a row (as in
+; Qwen3.5-27B and 3.6-27B) and an MTP block (which those two don't have)
+extern g_q35_mtp
 p_kg:
     xor eax,eax
     call f35_new
     jz .r
     test dword [rel ops_mode],PM_FTEST
     jnz .any
+    cmp dword [rel g_q35_mtp],0
+    je .r
     cmp dword [rdi+OPA_K],5120
     je .any
     cmp dword [rdi+OPA_M],5120

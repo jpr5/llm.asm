@@ -3443,6 +3443,23 @@ $(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
 	truncate -s %4096 $$@
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
+# HTTPS for that image, being built (x86/baremetal/tls: rustls and HACL*, pinned by hash). Not in
+# any image yet. tls-sources is the one step that needs a network.
+.PHONY: tls-sources tls test-tls
+TLS_DIR := x86/baremetal/tls
+TLS_BUILD := $(BUILD)/tls
+TLS_IN := $(wildcard $(TLS_DIR)/* $(TLS_DIR)/src/*)
+tls-sources:
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fetch
+$(TLS_BUILD)/tls.o: $(TLS_IN)
+	BUILD=$(TLS_BUILD) CROSS=$(if $(filter x86_64,$(HOST_ARCH)),,x86_64-linux-gnu-) sh $(TLS_DIR)/build.sh lib $@
+tls: $(TLS_BUILD)/tls.o
+# x86-64 Linux with openssl, curl, go. The same bytes again from another folder, then the tests
+test-tls: tls-sources $(TLS_BUILD)/tls.o
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs x86-64 code: x86_64 host only"; exit 1; }
+	sh $(TLS_DIR)/tests/same.sh $(TLS_BUILD)
+	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh test $(TLS_BUILD)/tls_test
+	$(PYTHON) $(TLS_DIR)/tests/test_tls.py $(TLS_BUILD)
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS

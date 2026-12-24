@@ -1,0 +1,80 @@
+# Everything the HTTPS code of the no-OS image is made of that isn't in this repository.
+# build.sh fetches it and refuses a file whose sha256 is another. The Rust crates are in Cargo.lock,
+# by sha256 too.
+#
+# hacl  COMMIT              https://github.com/hacl-star/hacl-star (MIT; the assembly and LICENSE: Apache 2.0)
+# h     SHA256 PATH         a file of that commit
+# rust  VERSION             the compiler (MIT or Apache 2.0). Not in the image, but for its core library
+# r     HOST SHA256 NAME    a package of that version for a build on HOST
+# test  COMMIT              https://github.com/C2SP/wycheproof (Apache 2.0). For the tests only
+# t     SHA256 PATH         a file of that commit
+
+hacl f557259007db9933442dde10aa995c1b00bd3446
+h c5accbbd8546e94c34aed24afe689a617627d18eed5a6c48277e48db57c23851 LICENSE
+h 0dbaf9994197b6755d77aa54ac22b0d01f0d802ba728dffad6394b2ad8b15836 dist/gcc-compatible/EverCrypt_AEAD.c
+h 60ecdccd9c8c9c192f879ee3beb6894ef0335c0eab3b9fabd60a95feac48f2f0 dist/gcc-compatible/EverCrypt_AEAD.h
+h e58b3747bdae62a6b392977ebea5faa130e62c94ca482d7a23bd0ace4d976a20 dist/gcc-compatible/EverCrypt_AutoConfig2.h
+h 727bc398be531023f0897a51bf0da426556a64304b4f6bc13d4959ce9417744a dist/gcc-compatible/EverCrypt_Chacha20Poly1305.h
+h 8112c5901e32ca3de5f67cd1f3d8ba911daa5ac62281acaf5ee4123a8e917e20 dist/gcc-compatible/EverCrypt_Error.h
+h 7a9d3965d78c9c8f4e8e19194e1d36ad9e5ccc6bb7cabc7a8e3c766fab9b9107 dist/gcc-compatible/Hacl_Curve25519_51.c
+h 7ce84fb31c68cf00888f04aef9e63aa601f4b45d2c670e165c30234f1ab73883 dist/gcc-compatible/Hacl_Curve25519_51.h
+h 9a61e7187ba98fd28a5ff553669ea63e6846c2467ee6cb962059ae59d38bfd5a dist/gcc-compatible/Hacl_HKDF.c
+h db8b355ffbdf7765ecc622153c8216cc954404d1b58b889354416a959ad33d0a dist/gcc-compatible/Hacl_HKDF.h
+h c90a0a2e32b6491304087dc931b69904edbd541f681bd56abe7c91e0bcb16811 dist/gcc-compatible/Hacl_HMAC.c
+h 889464443155b66f8b3ebe03637d23da8bb888a65d1ef3d8d7cb5aafe8ff2d1f dist/gcc-compatible/Hacl_HMAC.h
+h ad40f6c9fa6505481e14fa8874013aa20c8059645a2500ae5d805e7e06e601a3 dist/gcc-compatible/Hacl_Hash_Blake2b.h
+h 030f132e4ed6b1e090d5e4a04efdbdaf1506f2dc37d4d3d05886bfa7182753ab dist/gcc-compatible/Hacl_Hash_Blake2s.h
+h 28c9f19569978072833605bc42200b2ab1071525b8efea61be9141f1cbcc8338 dist/gcc-compatible/Hacl_Hash_MD5.h
+h 31668dfc3ca17727633c9aaeee266c38f9c388178ed5a73811d0d4a58a9a728e dist/gcc-compatible/Hacl_Hash_SHA1.h
+h 5b34672d592299b6557051c905b453cc968981f0e6529e6c48a12e43434aa273 dist/gcc-compatible/Hacl_Hash_SHA2.c
+h 616685799d2d029411ec8fe5c15aaedd481ecd75edf29161b12cf3d9f20b7d4c dist/gcc-compatible/Hacl_Hash_SHA2.h
+h b78af2ab666d61fcde8be555e650431095555cba6cbbc4a0ec91b4e1deb2ca87 dist/gcc-compatible/Hacl_Hash_SHA3.h
+h f2268e129df10215b942657c6e95d2f870d820533a1c2085e39021f994f6e703 dist/gcc-compatible/Hacl_IntTypes_Intrinsics.h
+h 24f1e716811d8c0e7d3991075f8db4c4d702cb4fcc009088ff72eefd5373ed55 dist/gcc-compatible/Hacl_IntTypes_Intrinsics_128.h
+h 5bc854fe08765681fa241b51460e7a0107fc3ebc4f8db21435656c515e5937d5 dist/gcc-compatible/Hacl_Krmllib.h
+h f373b621104fd101016656b05f61084ee2a4abe668475f5e8b74eb3453447324 dist/gcc-compatible/Hacl_P256.c
+h 54b4246476dae5adeb3e5231f31a4067847600533e3569c7b9468009b168319a dist/gcc-compatible/Hacl_P256.h
+h cca8d27c422c4fdaa3907bcf8c938a97dc6cc31bb9fe963174ec53f109d7640e dist/gcc-compatible/Hacl_Spec.h
+h efc7bd11460744768425aedf4e004d3ad3397a5489752b80044ae785f30b78d4 dist/gcc-compatible/Hacl_Streaming_Types.h
+h 3e5233675d4711383cff4141ca401dd544c61d7174ea9ba9ece970bbfba7c147 dist/gcc-compatible/internal/EverCrypt_AEAD.h
+h 2260ce773822ff8bc04337203ea9978b78ca000d1f4908a333b785feb4b07b7c dist/gcc-compatible/internal/Hacl_Bignum25519_51.h
+h bed839146aa5bb98bdc42dc51262d9f0929b6d858850c988f1974e641a1db8d4 dist/gcc-compatible/internal/Hacl_Bignum_Base.h
+h 2a1d42c12242cfafb53aae94811c41fbe6a384275ada589bfbc890776dd1df7d dist/gcc-compatible/internal/Hacl_Curve25519_51.h
+h 96c2a973bc01b1295f7af67c7de3839facfeee36c8848d7d88c62695de98ab21 dist/gcc-compatible/internal/Hacl_HMAC.h
+h f262738390f56e8e9692acadecd1434c688075047d788283e1fb45d920ea6956 dist/gcc-compatible/internal/Hacl_Hash_Blake2b.h
+h a4728e43deb0a9d8213b8ddcbda68a63bc73a12fb99aad54b7d28b314776a0d4 dist/gcc-compatible/internal/Hacl_Hash_Blake2s.h
+h fd3f0171d861935ad8177f832dd1f1dc0a3fa38a9a1ce2afc1538e9fbc5b2df3 dist/gcc-compatible/internal/Hacl_Hash_MD5.h
+h 63c58363ff95e8146d5628dab2da25bc2fd0e8b590fd4823b512c33f843355bb dist/gcc-compatible/internal/Hacl_Hash_SHA1.h
+h 709c6272f77e2368f6cc0bf36527e3b16dd5d5f3dc26a2afdef8238200af8770 dist/gcc-compatible/internal/Hacl_Hash_SHA2.h
+h cf49d536a5663379fb4517018b4b3f8a232f8d4c7ddc7edfd60163d13f98a530 dist/gcc-compatible/internal/Hacl_Hash_SHA3.h
+h d0f85cc010234fddd2e9c5c60be458b5498e5b754bc1902328005a958a99b357 dist/gcc-compatible/internal/Hacl_Krmllib.h
+h f408debba7241bdb4d82091af9b6c6d2240c6c724394252c6bcf0d6907456449 dist/gcc-compatible/internal/Hacl_P256.h
+h 1afeb654c66dd032503506ee90ebb5804c769ce8bac2f5023d9dde17f4495719 dist/gcc-compatible/internal/Hacl_P256_PrecompTable.h
+h 9c7f49b54b1e62d94313caad444d3bad4ad48fb24d08be5859f85fbae598d727 dist/gcc-compatible/internal/Hacl_Spec.h
+h 76997c7069a347ac78b65d26354a0324d54add4ca7a02e7be36d6d5e1c9702e0 dist/gcc-compatible/internal/Hacl_Streaming_Types.h
+h dba6205a4c8deb6a41b8bf704765edd98309d268ddde7b410efe64949d74760c dist/gcc-compatible/internal/Vale.h
+h 8467d5c74e691fbe95ba8ca4f3d8a9c106ec01b1f09768583838d5a7e01b425d dist/gcc-compatible/lib_intrinsics.h
+h 25decbcadf1fef51f473daa4975a3754480fc903b03068bf95f149fb5349456e dist/gcc-compatible/libintvector.h
+h c5a04a1f99807cea29ac1832ba17d8a3d3805862d3a713642583be2106e04edb dist/karamel/include/krml/internal/compat.h
+h b2bf3987517cc52bb759679af1c7419ce54afc846766668f0ca5e321653b0fc2 dist/karamel/include/krml/internal/target.h
+h ea6fc7766230993ddea9b2e9b537323a337eb1752eb80fc74303ebb5b03e897e dist/karamel/include/krml/internal/types.h
+h e04c778323be6ea171d0225b70fde1599f2d690e44d28860d8fe1dc3b5146f0a dist/karamel/include/krml/lowstar_endianness.h
+h be115d2ee6ba250d3af2c0d5173531833d43bba3c57d4b4a9ffc7d0317906960 dist/karamel/krmllib/dist/minimal/FStar_UInt128.h
+h 8c625eb24fe5cba899cf4c5030aa5929ae19c77a13f2089b086d7ce2c66081e7 dist/karamel/krmllib/dist/minimal/FStar_UInt_8_16_32_64.h
+h c21cfe74bcbab804fc7a1e112e070ae7e70a0446106b7c77d651a517ee19631e dist/karamel/krmllib/dist/minimal/LowStar_Endianness.h
+h dd608b8d1cd2cc8398f8c36a0684d42d2d7d8a304b67d2dda298389521f5a18f dist/karamel/krmllib/dist/minimal/fstar_uint128_gcc64.h
+h a378526daf7950127997c31a1c84fcfdf7e8efd990459a16594b4b54adb422ef dist/vale/aesgcm-x86_64-linux.S
+rust 1.99.1
+r x86_64 2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f rustc-1.99.1-x86_64-unknown-linux-gnu
+r x86_64 53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a cargo-1.99.1-x86_64-unknown-linux-gnu
+r x86_64 109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958 rust-std-1.99.1-x86_64-unknown-linux-gnu
+r x86_64 ae62c0c5ea47af55eb432dabc8f4a92c1815965633fc3ecf4056c02948f302cf rust-std-1.99.1-x86_64-unknown-none
+r aarch64 acdcdfe09ae1f103aa9a2b7f88903a9588bc2e99288af10e6fbf5514e2e49f25 rustc-1.99.1-aarch64-unknown-linux-gnu
+r aarch64 5156832e0c1254e9b49a79edabdc6d4c35f32f8fc1cf3ca700f268ff96087ab0 cargo-1.99.1-aarch64-unknown-linux-gnu
+r aarch64 e25668477083d6a9ddb87b9beb9c00742225f38233ccb4bfba3afa7a07427f52 rust-std-1.99.1-aarch64-unknown-linux-gnu
+r aarch64 ae62c0c5ea47af55eb432dabc8f4a92c1815965633fc3ecf4056c02948f302cf rust-std-1.99.1-x86_64-unknown-none
+test cb2308fa39a7451e03405ef4796d62dc9924d82d
+t 985e5ecc172e181eaf49e89508b9470dcf478002eb7e8559c707eb42dc97dfe7 testvectors_v1/aes_gcm_test.json
+t 35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d testvectors_v1/x25519_test.json
+t 2d201cfa61d1bf95e6f5d07d96634b4a348b31e8eaa277ad7c8d09677b7a743f testvectors_v1/hmac_sha256_test.json
+t bb2b462a38b251cb52a2aede706d6d4b62b26864f4e80c95497507ddb07c5f1e testvectors_v1/hkdf_sha256_test.json

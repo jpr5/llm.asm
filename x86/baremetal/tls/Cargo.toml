@@ -1,0 +1,24 @@
+# HTTPS for the no-OS image (src/lib.rs). Cargo.lock pins every crate by its sha256.
+[package]
+name = "tie-tls"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+vectors = []
+
+[dependencies]
+rustls = { version = "=0.23.49", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = true

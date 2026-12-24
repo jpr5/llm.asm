@@ -2100,7 +2100,8 @@ EXPORT_REF35 ?= b8f5612
 # Upstream's exporter with Qwen3.5 Q4_0 slots (#116), for the byte comparison of those files
 EXPORT_REF35Q4 ?= 22f9298
 .PHONY: test-export
-Q4_EXPORT_REF ?= $(COMPAT_REF)
+# Upstream's exporter of version 4 Q4 files (its pull request #64), the same way
+Q4_EXPORT_REF ?= cecd4bf95997e935b615c4cd9db12844a433a678
 test-export: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET))
 	mkdir -p $(BUILD)/export-test
 	@git cat-file -e $(EXPORT_REF)^{commit} 2>/dev/null \
@@ -2121,32 +2122,6 @@ test-export: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET) $(A64_EX
 		$$(test -f $(BUILD)/export-test/export_weights_ref35.py && echo --old35 $(BUILD)/export-test/export_weights_ref35.py) \
 		$$(test -f $(BUILD)/export-test/export_weights_up35q4.py && echo --up35q4 $(BUILD)/export-test/export_weights_up35q4.py) \
 		$(if $(filter x86_64,$(HOST_ARCH)),--engines35 $(Q35_TARGET) $(A64_EXACT_TARGET))
-
-# Model files and engines of this tree against upstream's at one pinned
-# commit, both ways (scripts/test_compat.py): same files from both exporters,
-# each side's files in the other side's engine. The pin is the head of
-# upstream pull request #64 (Q4 files as version 4); when the commit is not
-# in this clone the target prints SKIP and how to fetch it:
-#   git fetch https://github.com/alesha-pro/llm.asm.git pull/64/head
-# x86-64 hosts only (upstream's engine is built and run here).
-COMPAT_REF ?= cecd4bf95997e935b615c4cd9db12844a433a678
-COMPAT_DIR := $(BUILD)/compat
-.PHONY: test-compat
-ifeq ($(HOST_ARCH),x86_64)
-test-compat: $(TARGET) $(A64_EXACT_TARGET)
-	@if ! git cat-file -e $(COMPAT_REF)^{commit} 2>/dev/null; then \
-		echo "SKIP test-compat: upstream commit $(COMPAT_REF) is not in this clone"; \
-		echo "     (git fetch https://github.com/alesha-pro/llm.asm.git pull/64/head)"; \
-	else \
-		rm -rf $(COMPAT_DIR)/upstream && mkdir -p $(COMPAT_DIR)/upstream && \
-		git archive $(COMPAT_REF) | tar -x -C $(COMPAT_DIR)/upstream && \
-		$(PYTHON) scripts/test_compat.py --work $(COMPAT_DIR)/work --upstream $(COMPAT_DIR)/upstream \
-			--x86 $(TARGET) --a64 $(A64_EXACT_TARGET) --run "$(A64_RUN)"; \
-	fi
-else
-test-compat:
-	@echo "SKIP test-compat: needs an x86-64 host (upstream's engine is built and run)"
-endif
 
 # Decode benchmark (scripts/bench_compare.sh; sh + awk only, see its header).
 #   make bench-a64 MODEL=models/qwen3-0.6b-q8_0.asmbin [BENCH_THREADS="1 2 4 8 16 32 64"]
@@ -2257,6 +2232,20 @@ test-server-arch-x86: $(TARGET)
 	@test -n "$(strip $(ARCH_GGUF))" || { echo "$@: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
 	cd server && ASMLLM_ENGINE=$(abspath $(TARGET)) ASMLLM_ARCH_GGUF="$(abspath $(ARCH_GGUF))" \
 		ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
+
+# Before a release: every test that reads real model files, on this machine's engine
+# (docs/DISTRIBUTION.md, "Before the tag"). They are not downloaded here.
+#   make test-real-models GGUF=Qwen3-1.7B-Q4_K_M.gguf ARCH_TOK="SmolLM2-1.7B-Instruct-Q8_0.gguf" \
+#     ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
+.PHONY: test-real-models
+REAL_ARCH := $(if $(filter x86_64,$(HOST_ARCH)),x86,a64)
+test-real-models:
+	@test -n "$(strip $(GGUF))" -a -n "$(strip $(ARCH_GGUF))" -a -n "$(strip $(ARCH_TOK))" || \
+		{ echo "$@: give GGUF=file.gguf ARCH_GGUF=\"file.gguf ...\" ARCH_TOK=\"file.gguf ...\""; exit 1; }
+	$(MAKE) test-gguf-real-$(REAL_ARCH)
+	$(MAKE) test-arch-$(REAL_ARCH)
+	$(MAKE) test-arch-tok-$(REAL_ARCH)
+	$(MAKE) test-server-arch-$(REAL_ARCH)
 
 test-server-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }

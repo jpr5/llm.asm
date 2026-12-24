@@ -147,6 +147,7 @@ jobs:
           - { suite: gguf,    targets: test-baremetal-gguf-a64 }
           - { suite: verify,  targets: test-baremetal-verify-a64 test-baremetal-receipt-a64 test-baremetal-parts-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
+          - { suite: big,     targets: test-baremetal-dual-a64 test-baremetal-big-a64 test-baremetal-big-q4k-a64 }
     steps:
       - uses: actions/checkout@v7
 

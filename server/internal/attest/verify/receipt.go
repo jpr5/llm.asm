@@ -155,6 +155,11 @@ func answerText(raw []byte) (text, finish string, held bool, err error) {
 	if err != nil || top["spec"] != nil {
 		return "", "", false, err
 	}
+	for k := range top { // Go's programs, tie start among them, read "Choices" as choices
+		if k != "choices" && strings.EqualFold(k, "choices") {
+			return "", "", false, fmt.Errorf("it is under %q, and not under choices", k)
+		}
+	}
 	var choices []json.RawMessage
 	if json.Unmarshal(top["choices"], &choices) != nil || len(choices) == 0 {
 		return "", "", false, nil

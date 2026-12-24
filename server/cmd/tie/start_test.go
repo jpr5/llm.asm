@@ -97,7 +97,11 @@ func fakeTool() {
 		if opt("--subscription") == "nope" {
 			die("ERROR: Subscription 'nope' not found. Check the spelling and casing and try again.")
 		}
-		say(m{"id": "sub-1", "name": "Test Sub", "state": "Enabled", "user": m{"name": "me@example.com"}})
+		name := "Test Sub"
+		if b, err := os.ReadFile(filepath.Join(dir, "label")); err == nil {
+			name = string(b)
+		}
+		say(m{"id": "sub-1", "name": name, "state": "Enabled", "user": m{"name": "me@example.com"}})
 	case is("vm list-usage"):
 		limit, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		say([]m{{"name": m{"value": "cores"}, "currentValue": "0", "limit": "60"},

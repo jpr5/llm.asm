@@ -73,7 +73,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
 | `--name tie-NAME` | the name, instead of one made from the model's |
-| `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer |
+| `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
 
 `~/.tie` is only for you to read: `server.json` in it holds the server's access token.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.
 

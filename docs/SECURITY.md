@@ -167,6 +167,10 @@ Container (`server/`):
   that would decode into large structures cannot exhaust memory. The Go
   heap gets a soft limit from the container's memory limit unless
   `GOMEMLIMIT` is set. Test: `TestPreAdmissionMemoryBounded`.
+- Settings: `API_KEY`, `API_KEY_FILE`, `TLS_CERT`, `TLS_KEY` or
+  `TLS_CLIENT_CA` given but empty (a secret that did not arrive) stops the start; it
+  never means "without". `NO_API_KEY=1` says that no token is meant, and a
+  server without one logs a warning. Test: `TestEmptyProtectionRefused`.
 - Token compared as SHA-256 digests in constant time, never logged; with
   `API_KEY` set everything but `GET /healthz` and `GET /readyz` needs it,
   `/metrics` included. Logs carry method, path, status, sizes and token
@@ -390,3 +394,11 @@ receipts.
 | DHCP answers taken by transaction id alone; any ARP reply for the next hop | `platform/net.s`, `metadata.s` | fixed (`chaddr`, server identifier, outstanding request) |
 | a layer-2 neighbour answering first | image | open: layer-2 attacker only |
 | a model file damaged inside its tokenizer tables loaded, then crashed the engine or hung it at the first prompt | `shared/transformer.asm`, `aarch64/loader.s` | fixed |
+
+Our own second review, begun on December 23, 2026, looks for the same kinds
+of holes in everything that came in after the audit, and in the places the audit
+didn't cover:
+
+| finding | where | status |
+|---|---|---|
+| `API_KEY=` with an empty value (a secret that did not arrive) served everyone; an empty `TLS_CLIENT_CA` asked nobody for a certificate (releases up to v0.8.6) | `server/main.go` | fixed (the server does not start) |

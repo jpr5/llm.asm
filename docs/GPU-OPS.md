@@ -790,7 +790,11 @@ exact mode any one-token prompt (a call of one token too: the CPU engines
 read every prompt token with their prompt rows), is a decode step or a B = 1
 chunk graph as the pack says (`pack_tail_batch`: the dense engine runs its
 chunk graph). `step(token)` runs the regime's decode
-graph. The host writes only the state block (token, position, B and what
+graph. When a graph can't be recorded (no kernel for a call) or doesn't end,
+`ops_failed` is set until the next `reset`: the engine reads it after every
+call (`graph_failed`) and ends the request with error 16, status 500 and
+`engine_error` at the API, without a token, a score or a receipt from it
+(`make test-gpu-fail`). The host writes only the state block (token, position, B and what
 the family's kernels read: `pack_state`) and, for RoPE `angles` tables, the
 rows of the chunk's positions (an x87 copy of upstream qwen35's, 1024
 positions cached).

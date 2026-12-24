@@ -115,6 +115,8 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk
       - run: sudo env "PATH=$PATH" make test-gpu-receipt
+      - name: A request that the GPU cannot compute ends in an error
+        run: sudo env "PATH=$PATH" make test-gpu-fail
 
   programs:
     name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit

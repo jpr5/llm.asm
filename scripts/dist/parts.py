@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""parts.py [--out FILE] REGISTRY/NAME:TAG ... -- what tie build puts a model beside.
+"""parts.py [--out FILE] [--layout DIR [--boot NAME=FILE ...]] REGISTRY/NAME:TAG ... -- what tie build puts a model beside.
 
 Writes server/internal/imagebuild/parts.json, which is built into tie: the engine and the
 server of a release for each platform, each a layer of one of its published server images,
@@ -13,6 +13,19 @@ One image of the engine build qwen3, one of qwen35 (they differ on x86-64), and 
 attestation, if there is any. All have to be of one release: the same version, commit and
 date, and where two have the same program the same bytes. It reads them from the registry
 without a login, as tie will. The models are not downloaded.
+
+--layout DIR also writes an image of these programs and nothing else, an OCI layout that
+`crane push --index DIR REGISTRY/NAME:parts-vVERSION` publishes (NAME that of the images
+above). Its layers are the same bytes, so a registry holds them once, and they stay when a
+model's image is deleted. Only there are the boot files of the images without an operating system:
+
+  --boot arm64=build/a64/bm/asmllm-dual/BOOTAA64.EFI     both engine builds
+  --boot amd64:qwen3=build/x86/bm/asmllm/BOOTX64.EFI
+  --boot amd64:qwen35=build/x86/bm/asmllm-qwen35/BOOTX64.EFI
+  --boot amd64:qwen3:attest=build/x86/bm/cvm-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
+
+parts.py --rows MATRIX REGISTRY/NAME VERSION prints the images to give it, for the release
+workflow's matrix of images.
 """
 import argparse
 import gzip
@@ -91,12 +104,91 @@ def image(ref):
     return release, parts
 
 
+def boot(spec, repository):
+    """The parts and the layer of a boot file: [part, ...], the layer's bytes."""
+    m = re.fullmatch(r"(arm64|amd64:(qwen3|qwen35)(:attest)?)=(.+)", spec)
+    if not m:
+        raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE or amd64:BUILD:attest=FILE" % spec)
+    machine = m[1].split(":")[0]
+    with open(m[4], "rb") as f:
+        efi = f.read()
+    if efi[:2] != b"MZ":
+        raise Refused("%s is no boot file" % m[4])
+    flat = io.BytesIO()
+    with tarfile.open(fileobj=flat, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        i = tarfile.TarInfo({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine])
+        i.size, i.mode = len(efi), 0o644
+        t.addfile(i, io.BytesIO(efi))
+    b = gzip.compress(flat.getvalue(), 9, mtime=0)
+    part = {"name": "boot-attest" if m[3] else "boot", "platform": "linux/" + machine, "repository": repository, "layer": "sha256:" + si.sha256(b),
+            "diff_id": "sha256:" + si.sha256(flat.getvalue()), "size": len(b), "sha256": si.sha256(efi)}
+    return [dict(part, arch=a) for a in (("qwen3", "qwen35") if machine == "arm64" else (m[2],))], b
+
+
+def layout(out, release, parts, made):
+    """An OCI layout: for each platform the parts' layers, named by an annotation."""
+    os.makedirs(os.path.join(out, "blobs", "sha256"))
+
+    def put(b):
+        if not isinstance(b, bytes):
+            b = json.dumps(b, sort_keys=True, separators=(",", ":")).encode()
+        with open(os.path.join(out, "blobs", "sha256", si.sha256(b)), "wb") as f:
+            f.write(b)
+        return {"digest": "sha256:" + si.sha256(b), "size": len(b)}
+    index = []
+    for platform in sorted({x["platform"] for x in parts}):
+        names, layers = {}, []
+        for x in parts:
+            if x["platform"] == platform:
+                names.setdefault(x["layer"], (x, []))[1].append(" ".join(filter(None, (x["name"], x.get("arch")))))
+        for digest, (x, what) in names.items():
+            b = made.get(digest) or si.Registry(*x["repository"].split("/", 1)).blob({"digest": digest})
+            layers.append(dict(put(b), mediaType="application/vnd.oci.image.layer.v1.tar+gzip", annotations={"io.github.jpr5.tie.parts": ", ".join(what)}))
+        arch = platform.split("/")[1]
+        labels = {OCI + k: v for k, v in release.items()}
+        labels.update({OCI + "title": "tie-parts", OCI + "licenses": "MIT AND BSD-3-Clause AND Apache-2.0"})
+        config = put({"architecture": arch, "os": "linux", "created": release["created"], "config": {"Labels": labels},
+                      "rootfs": {"type": "layers", "diff_ids": [names[l["digest"]][0]["diff_id"] for l in layers]}})
+        m = put({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "layers": layers,
+                 "config": dict(config, mediaType="application/vnd.oci.image.config.v1+json")})
+        index.append(dict(m, mediaType="application/vnd.oci.image.manifest.v1+json", platform={"architecture": arch, "os": "linux"}))
+    with open(os.path.join(out, "index.json"), "w") as f:
+        json.dump({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": index}, f)
+    with open(os.path.join(out, "oci-layout"), "w") as f:
+        f.write('{"imageLayoutVersion":"1.0.0"}')
+
+
+def rows(matrix, repo, version):
+    """The images to read, from the release workflow's matrix: the first server row of each
+    engine build that runs on both platforms, and the first of each with attestation."""
+    with open(os.path.join(HERE, "models.tsv")) as f:
+        head = f.readline().rstrip("\n").split("\t")
+        table = {r["row"]: r for r in (dict(zip(head, l.rstrip("\n").split("\t"))) for l in f)}
+    out = {}
+    for x in json.loads(matrix):
+        r = table[x["row"]]
+        if x["kind"] == "server" and r["platforms"].count(",") == 1:
+            out.setdefault((bool(x.get("attest")), r["arch"]), "%s:server-%s-v%s%s" % (repo, x["row"], version, x.get("attest", "")))
+    if (False, "qwen3") not in out or (False, "qwen35") not in out:
+        raise Refused("the release has no server image of each engine build")
+    attest = [out[k] for k in sorted(out) if k[0]][:1]          # its server is the same whatever the model
+    return [out[False, "qwen3"], out[False, "qwen35"]] + attest
+
+
 def main():
+    if sys.argv[1:2] == ["--rows"]:
+        try:
+            print(" ".join(rows(*sys.argv[2:])))
+        except (Refused, TypeError, ValueError, KeyError) as e:
+            sys.exit("parts.py --rows: %s" % e)
+        return
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--out", default=OUT)
+    p.add_argument("--layout", metavar="DIR")
+    p.add_argument("--boot", action="append", default=[], metavar="NAME=FILE")
     p.add_argument("images", nargs="+", metavar="REF")
     a = p.parse_args()
-    release, parts = None, {}
+    release, parts, made = None, {}, {}
     try:
         for ref in a.images:
             this, l = image(ref)
@@ -107,6 +199,15 @@ def main():
                 key = (x["name"], x["platform"], x.get("arch", ""))
                 if parts.setdefault(key, x)["sha256"] != x["sha256"]:
                     raise Refused("%s has another %s for %s than an image before it" % (ref, x["name"], x["platform"]))
+        if a.boot and not a.layout:
+            raise Refused("--boot needs --layout: no other image has a boot file as a layer")
+        for spec in a.boot:
+            l, b = boot(spec, a.images[0].rsplit(":", 1)[0])
+            for x in l:
+                made[x["layer"]] = b
+                parts[x["name"], x["platform"], x["arch"]] = x
+        if a.layout:
+            layout(a.layout, release, [parts[k] for k in sorted(parts)], made)
     except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError) as e:
         sys.exit("parts.py: %s" % e)
     for (name, platform, arch), x in sorted(parts.items()):

@@ -75,7 +75,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On Apple GPUs, exact mode gives the CPU's bytes for extremely small numbers too.  It reads prompts slightly more slowly in exchange.
 
 **Fixed**
-- Fast mode with a Q4_K file on NVIDIA's L4 and L40S no longer reads a place in the GPU's shared memory that nothing has written, which could happen when a short prompt met a small matrix.  A test found it.  We know of no wrong answer from it.
+- Fast mode with a Q4_K file on NVIDIA's A10G, L4 and L40S no longer reads a place in the GPU's shared memory that nothing has written, which could happen when a short prompt met a small matrix.  A test found it.  We know of no wrong answer from it.
 - `scripts/tie build` labels the image of a model of your own with your licence (`LicenseRef-Weights`).  It said Apache-2.0, whatever the model's licence was.
 - `scripts/tie check --template-as` works without jinja2, as its message says.  The template is replaced, and the comparison is left out.
 - In a conversation with Nemotron 3 or Granite 4.2, spaces and newlines in front of an earlier reply stay in the prompt, as their templates have it.

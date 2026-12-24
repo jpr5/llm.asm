@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// Fuzz targets for what an HTTP client controls (request bodies of the three
+// Fuzz targets for what an HTTP client controls (request bodies of the
 // POST routes) and for the frames and the head file the server reads. The
 // seeds run with every `go test`; `go test -fuzz FuzzChatBody -fuzztime 60s`
 // (one target at a time) mutates them.
@@ -32,6 +32,8 @@ var fuzzSeeds = []string{
 	`{"messages":[{"role":"user","content":"m"}],"questions":[{"type":"choice","options":["a","a"]}]}`,
 	`{"model":"kev-latest","input":{"a":[1,2,{"b":null}],"c":"d"},"questions":[{"id":"q","type":"single_choice","prompt":"p","options":[{"id":"x","description":"d"},{"id":"y"}]}]}`,
 	`{"input":"t","questions":[{"id":"q","type":"boolean","prompt":"p"},{"id":"r","type":"score","prompt":"p","min":0,"max":10},{"id":"s","type":"multi_choice","prompt":"p","options":["a","b"]}]}`,
+	`{"input":["a","é"],"encoding_format":"base64","dimensions":4}`, `{"input":[[1,2],[3]]}`, `{"input":[1,2,151935]}`, `{"input":[1,"a"]}`,
+	`{"query":"q","documents":["a",{"text":"b"}],"top_n":1,"return_documents":true,"instruction":"i"}`, `{"query":"q","documents":[{}]}`,
 	`[]`, `null`, `{`, `{"messages":`, `{"messages":[{}]}`, "\xff\xfe", `{"messages":[{"role":"user","content":5}],"max_tokens":1e99}`,
 }
 
@@ -87,9 +89,11 @@ func fuzzRoute(f *testing.F, path string) {
 	})
 }
 
-func FuzzChatBody(f *testing.F)      { fuzzRoute(f, "/v1/chat/completions") }
-func FuzzDecideBody(f *testing.F)    { fuzzRoute(f, "/v1/decide") }
-func FuzzSystemOneBody(f *testing.F) { fuzzRoute(f, "/v1/systemone") }
+func FuzzChatBody(f *testing.F)       { fuzzRoute(f, "/v1/chat/completions") }
+func FuzzDecideBody(f *testing.F)     { fuzzRoute(f, "/v1/decide") }
+func FuzzSystemOneBody(f *testing.F)  { fuzzRoute(f, "/v1/systemone") }
+func FuzzEmbeddingsBody(f *testing.F) { fuzzRoute(f, "/v1/embeddings") }
+func FuzzRerankBody(f *testing.F)     { fuzzRoute(f, "/v1/rerank") }
 
 // The engine's frames: a payload of any bytes is an error or a value, never a panic.
 func FuzzEngineFrames(f *testing.F) {

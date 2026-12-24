@@ -225,6 +225,7 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 			r.note("info", "PCR %d (SHA-384) %x", p, v)
 		}
 	}
+	r.machine, _, _ = strings.Cut(doc.ModuleID, "-tpm") // i-INSTANCE-tpmNUMBER
 	r.note("info", "document from %q, made %s", doc.ModuleID, made.Format(time.RFC3339))
 
 	// 4. What was measured against what the client expects.
@@ -247,8 +248,6 @@ func verifyNitroBoot(r *Result, ev *attest.Evidence, doc *attest.NitroDocument, 
 	}
 	r.add(bytes.Equal(pcr4, doc.PCRs[4]), "event log replays to the signed PCR 4")
 	checkBooted(r, "PCR 4", "sha384", booted(log, crypto.SHA384), exp)
-	if exp.PCRs[2] == "" {
-		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%x)", doc.PCRs[2])
-	}
+	checkDrivers(r, attest.PlatformNitroTPM, hex.EncodeToString(doc.PCRs[2]), true, exp)
 	checkConfig(r, ev, exp)
 }

@@ -123,7 +123,11 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	if strings.HasPrefix(s.Image, "ami-") {
 		args = append(args, "--image-ids", s.Image)
 	} else {
-		args = append(args, "--owners", s.Owner, "--filters", "Name=name,Values="+s.Image)
+		owner := s.Owner
+		if owner == "" { // an image of the user's own: anybody can give a public one its name
+			owner = "self"
+		}
+		args = append(args, "--owners", owner, "--filters", "Name=name,Values="+s.Image)
 	}
 	if err := r.JSON(ctx, &d, w.with(s, args...)...); err != nil {
 		return err
@@ -207,7 +211,9 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 	}
 	for _, i := range m {
 		if i.PublicIPAddress != "" {
-			s.Machine = i.InstanceID
+			if s.Kind == GPU { // AWS's document names it, and AMD's report doesn't
+				s.Machine = i.InstanceID
+			}
 			return i.PublicIPAddress, nil
 		}
 	}

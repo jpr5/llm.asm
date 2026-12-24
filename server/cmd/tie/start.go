@@ -30,9 +30,13 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/start"
 )
+
+// notEncrypted is said wherever a server without TLS is shown.
+const notEncrypted = "NOT ENCRYPTED: the token and the chats can be read on the way to this server"
 
 const question = "In one sentence: what is a confidential virtual machine?"
 
@@ -148,6 +152,7 @@ func accountFlag(fs *flag.FlagSet, p *string) {
 	fs.Var(o, "project", "the same, for google")
 }
 
+// who names the account. Its label and the user's name are the cloud's words.
 func who(s *start.Server) string {
 	w := s.Account
 	if s.Label != "" && s.Label != s.Account {
@@ -156,7 +161,24 @@ func who(s *start.Server) string {
 	if s.User != "" {
 		w += ", signed in as " + s.User
 	}
-	return w
+	return printable(w)
+}
+
+// where fills in the region and what else is empty, for list and stop. Any region of AWS's
+// will do there: a GPU machine can be where there is no confidential VM.
+func where(c start.Cloud, s *start.Server) error {
+	if c.ID() == "aws" && s.Region != "" {
+		return nil
+	}
+	return c.Defaults(s)
+}
+
+// title is the cloud, and on AWS the region: what it says is about that one alone.
+func title(c start.Cloud, s *start.Server) string {
+	if c.ID() == "aws" {
+		return c.Title() + " in " + s.Region
+	}
+	return c.Title()
 }
 
 var notInName = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -223,6 +245,7 @@ func cmdStart(args []string) (bool, error) {
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
 	dry := fs.Bool("dry-run", false, "show the commands, ready to paste, and change nothing in the cloud")
+	plain := fs.Bool("plain-http", false, "with --no-os or --gpu: go on although the connection is not encrypted")
 	keep := fs.Bool("keep", false, "leave the machine running when a check fails, to look into it")
 	if err := parse(fs, args); err != nil {
 		return false, err
@@ -244,6 +267,13 @@ func cmdStart(args []string) (bool, error) {
 		s.Kind = start.NoOS
 	case *gpu != "":
 		s.Kind, s.Size = start.GPU, *gpu
+	}
+	switch {
+	case s.Kind != start.Container && !*plain:
+		return false, errors.New("an image without an operating system has no HTTPS yet, so the token and every chat can be read on the way to the server, and whoever reads the token can use the server.  " +
+			"To go on anyway, add --plain-http.  Without --no-os and --gpu the server has HTTPS")
+	case s.Kind == start.Container && *plain:
+		return false, errors.New("--plain-http goes with --no-os or --gpu: this server has HTTPS")
 	}
 	proof, file := manifest, "BUILD.JSON"
 	if s.Kind != start.Container {
@@ -324,34 +354,35 @@ func cmdStart(args []string) (bool, error) {
 	}
 	var source string
 	s.Price, source = c.Price(ctx, s)
-	where := s.Region
+	place := s.Region
 	if s.Zone != "" {
-		where = s.Zone
+		place = s.Zone
 	}
-	price := "not known to this program for " + where + "; see the cloud's price list for " + s.Size
+	price := "not known to this program for " + place + "; see the cloud's price list for " + s.Size
 	if s.Price > 0 {
 		price = fmt.Sprintf("about $%.2f an hour (%s)", s.Price, source)
 	}
 	say("To create on %s:", c.Title())
 	say("  account  %s", who(s))
-	say("  where    %s", where)
+	say("  where    %s", place)
 	say("  machine  %s: %s", s.Name, c.Machine(s))
 	say("  runs     %s", s.Image)
 	if s.Kind == start.Container {
 		say("  open     port %d (https), only to %s.  No ssh, no login", s.Port(), s.Allow)
 	} else {
-		say("  open     port %d, only to %s.  No login.  NOT ENCRYPTED: others on the way can read the chat", s.Port(), s.Allow)
+		say("  open     port %d, only to %s.  No login", s.Port(), s.Allow)
+		say("           %s", notEncrypted)
 	}
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
-	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, where) && s.SNP == "" && s.TDX == "" {
+	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
 		option := "--snp-measurement"
 		if s.Cloud == "google" {
 			option = "--tdx-measurement"
 		}
 		say("\nNOT TESTED in %s.  On %s, TIE has only been tested in %s.  Another region can run other firmware, and the check refuses firmware that TIE has not seen."+
-			"  The machine is then deleted, and costs a few cents.  The check names the firmware's value, and %s accepts it.", where, c.Title(), strings.Join(l, ", "), option)
+			"  The machine is then deleted, and costs a few cents.  The check names the firmware's value, and %s accepts it.", place, c.Title(), strings.Join(l, ", "), option)
 	}
 
 	b := make([]byte, 24)
@@ -359,6 +390,11 @@ func cmdStart(args []string) (bool, error) {
 		return false, err
 	}
 	s.Token = hex.EncodeToString(b)
+	if s.Kind == start.Container {
+		if s.Secret, err = attest.NewMachineSecret(); err != nil {
+			return false, err
+		}
+	}
 	s.Created = time.Now().Truncate(time.Second)
 	if !*dry && !*yes && !confirm("Create it?") {
 		return false, errors.New("nothing was created")
@@ -494,7 +530,9 @@ func pause(ctx context.Context) {
 // is not known yet: nothing is sent and nothing is believed. Now and then it looks
 // at the console, where a server that can't start says so.
 func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		// nor does it send this computer anywhere, to a server on it for example
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	end := time.Now().Add(upWithin)
 	last := "no answer"
 	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
@@ -547,6 +585,14 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	} else {
 		expect = append(expect, "--expect", filepath.Join(dir, "image.expect.json"))
 	}
+	if s.Kind == start.Container { // the secret is in this file
+		expect = append(expect, "--machine-secret", filepath.Join(dir, "server.json"))
+	}
+	if s.Machine != "" {
+		expect = append(expect, "--machine-id", s.Machine)
+	} else if s.Kind != start.Container {
+		return false, fmt.Errorf("%s's id is not known, so nothing can show that the evidence is from it", s.Name)
+	}
 	if s.ServerSHA256 != "" {
 		expect = append(expect, "--server-sha256", s.ServerSHA256)
 	}
@@ -580,17 +626,18 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
 		return ok, nil
 	}
-	live := []string{"--attest", serverURL(s), "--token", s.Token, "--save", evidence}
+	// The container's evidence needs no token, and the token waits until it has passed. A
+	// no-OS image answers nothing without one, and has no TLS
+	live := []string{"--attest", serverURL(s), "--save", evidence, "--token"}
 	if s.Kind == start.Container {
-		live = append(live, "--insecure-tls") // its key is in the evidence
+		live = append(live, "", "--insecure-tls") // its key is in the evidence
+	} else {
+		live = append(live, s.Token)
 	}
-	if ok, err := step("The server", live...); err != nil || !ok {
+	if ok, err := step("The server", live...); errors.Is(err, errUnauthorized) {
+		return false, errors.New("the server gives no evidence without its token, and the token is not sent to a server that hasn't been checked: the image is from before this version of tie start")
+	} else if err != nil || !ok {
 		return false, err
-	}
-	// AWS's document names its instance. Another one's proves nothing about ours
-	if s.Machine != "" && s.Kind == start.GPU && !strings.Contains(lines.String(), fmt.Sprintf("document from %q", s.Machine)) {
-		fmt.Printf("  FAIL the evidence is not from %s, the machine that was started\n", s.Machine)
-		return false, nil
 	}
 	var pin []byte
 	if s.Kind == start.Container {
@@ -647,16 +694,21 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		return false, err
 	}
-	proved, open := "A genuine AMD confidential VM runs this engine, this server and this model, and gave this answer.",
-		"whoever has root in the VM can fake it, and that is "+c.Admins(s)+"."
-	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat, but not change an answer that you check"
+	proved, open := "A genuine AMD confidential VM signed this answer, and says that it runs this engine, this server and this model.",
+		"whoever has root in the VM can make it say so, and that is "+printable(c.Admins(s))+".  "+
+			"It is the VM that was started here: only that one was given a secret, and its evidence ties the secret to the key of this connection.  "+
+			"Somebody who can read that machine's settings in the account could pass for it."
+	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat and the token, and use the server with it.  They can't change an answer that you check"
 	switch s.Kind {
 	case start.NoOS:
-		proved = "A genuine confidential VM runs this image, with nothing else in it, and this model, and gave this answer."
+		proved = "The confidential VM that was started here is genuine, runs this image, with nothing else in it, and this model, and gave this answer."
 		open = noTLS + "."
 	case start.GPU:
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
 		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."
+	}
+	if s.Kind != start.Container {
+		fmt.Printf("\n%s.\n", notEncrypted)
 	}
 	fmt.Printf(`
 %s
@@ -686,6 +738,17 @@ func cost(s *start.Server) string {
 	return fmt.Sprintf("about $%.2f an hour until then", s.Price)
 }
 
+// stopped keeps that the server is gone, and forgets its token.
+func stopped(s *start.Server) error {
+	s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
+	if dir, err := dirOf(s.Name); err == nil {
+		for _, f := range []string{"curl.conf", "cloud-init.yaml", "user-data.txt"} {
+			os.Remove(filepath.Join(dir, f))
+		}
+	}
+	return save(s)
+}
+
 // remove deletes everything that carries the server's mark and looks again. The error
 // names what is left.
 func remove(c start.Cloud, s *start.Server) error {
@@ -707,11 +770,7 @@ func remove(c start.Cloud, s *start.Server) error {
 	var still error
 	for i := 0; i < 5; i++ {
 		if left, still = c.Left(ctx, runner, s); still == nil && len(left) == 0 {
-			s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
-			if dir, e := dirOf(s.Name); e == nil {
-				os.Remove(filepath.Join(dir, "curl.conf"))
-			}
-			return save(s)
+			return stopped(s)
 		}
 		if err != nil {
 			break
@@ -744,11 +803,12 @@ func cmdStop(args []string) (bool, error) {
 		return false, errors.New("which one?  tie list shows them")
 	}
 	s, err := load(name)
+	started := "" // the account it was started in
 	switch {
 	case err == nil && (*cloud != "" && *cloud != s.Cloud || ask.Region != "" && ask.Region != s.Region):
 		return false, fmt.Errorf("%s was started on %s, in %s", name, s.Cloud, s.Region)
 	case err == nil && ask.Account != "":
-		s.Account = ask.Account
+		started, s.Account = s.Account, ask.Account
 	case errors.Is(err, os.ErrNotExist):
 		if *cloud == "" {
 			return false, fmt.Errorf("this computer knows no %s.  If it was started on another one: tie stop %s --cloud CLOUD --account ACCOUNT", name, name)
@@ -762,7 +822,10 @@ func cmdStop(args []string) (bool, error) {
 		return false, err
 	}
 	if s == ask {
-		if err := errors.Join(start.CheckName(name), c.Defaults(s)); err != nil {
+		if err := s.Check(); err != nil {
+			return false, err
+		}
+		if err := where(c, s); err != nil {
 			return false, err
 		}
 	}
@@ -771,15 +834,17 @@ func cmdStop(args []string) (bool, error) {
 	if err := c.SignedIn(ctx, runner, s); err != nil {
 		return false, err
 	}
+	if started != "" && s.Account != started { // there it would be found gone, and run on
+		return false, fmt.Errorf("%s was started in the account %s, not in %s", name, started, who(s))
+	}
 	left, err := c.Left(ctx, runner, s)
 	if err != nil {
 		return false, err
 	}
 	if len(left) == 0 {
-		say("There is nothing of %s on %s, in %s.", name, c.Title(), who(s))
+		say("There is nothing of %s on %s, in %s.", name, title(c, s), who(s))
 		if s.Stopped.IsZero() && s != ask && !*dry {
-			s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
-			return true, save(s)
+			return true, stopped(s)
 		}
 		return true, nil
 	}
@@ -850,7 +915,13 @@ func cmdList(args []string) (bool, error) {
 		}
 		regions := []string{""}
 		if id == "aws" {
-			regions = []string{"us-east-2", "eu-west-1"}
+			// where start goes by itself, and where this computer has gone
+			regions = []string{"us-east-2", "eu-west-1", "us-west-2"}
+			for _, s := range ours {
+				if s.Cloud == "aws" && !slices.Contains(regions, s.Region) {
+					regions = append(regions, s.Region)
+				}
+			}
 		}
 		for _, r := range regions {
 			places = append(places, &start.Server{Cloud: id, Account: account, Region: r})
@@ -879,16 +950,17 @@ func cmdList(args []string) (bool, error) {
 	defer cancel()
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	n, all := 0, true
+	var open []string // without TLS
 	for _, p := range places {
 		c, err := start.ByID(p.Cloud)
 		if err != nil {
 			return false, err
 		}
-		if err = c.Defaults(p); err == nil {
+		if err = where(c, p); err == nil {
 			if err = c.SignedIn(ctx, runner, p); err == nil {
 				var fs []start.Found
 				if fs, err = c.List(ctx, runner, p); err == nil {
-					say("%s, %s: %d", c.Title(), who(p), len(fs))
+					say("%s, %s: %d", title(c, p), who(p), len(fs))
 					for _, f := range fs {
 						if n++; n == 1 {
 							fmt.Fprintln(w, "NAME\tCLOUD\tWHERE\tSTATE\tADDRESS\tMODEL\tSTARTED\tPRICE")
@@ -897,22 +969,28 @@ func cmdList(args []string) (bool, error) {
 						for _, s := range ours {
 							if s.Name == f.Name && s.Cloud == p.Cloud && s.Account == p.Account {
 								model, started = s.Model, s.Created.Local().Format("Jan 2, 3:04 pm")
+								if s.Kind != start.Container {
+									open = append(open, s.Name)
+								}
 								if s.Price > 0 {
 									price = fmt.Sprintf("$%.2f/h", s.Price)
 								}
 							}
 						}
-						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.Name, p.Cloud, f.Region, printable(f.State), printable(f.Address), printable(model), started, price)
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.Name, p.Cloud, printable(f.Region), printable(f.State), printable(f.Address), printable(model), started, price)
 					}
 				}
 			}
 		}
 		if err != nil {
 			all = false
-			say("%s: %s", c.Title(), printable(err.Error()))
+			say("%s: %s", title(c, p), printable(err.Error()))
 		}
 	}
 	w.Flush()
+	for _, name := range open {
+		fmt.Printf("%s: %s\n", name, notEncrypted)
+	}
 	if !all {
 		return false, errors.New("not every account could be asked, so there may be more")
 	}
@@ -928,7 +1006,8 @@ func verifyNamed(name string, args []string) (bool, error) {
 	}
 	s, err := load(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("this computer knows no %s: tie list shows what it knows.  Any other server: tie verify --attest URL", name)
+		return false, fmt.Errorf("this computer knows no %s: tie list shows what it knows.  If it was started on another computer, check it there: what shows that it is your machine "+
+			"is in ~/.tie/%s on that one.  Any server: tie verify --attest URL, which doesn't show whose machine answers", name, name)
 	} else if err != nil {
 		return false, err
 	}
@@ -941,7 +1020,7 @@ func verifyNamed(name string, args []string) (bool, error) {
 	}
 	ctx, cancel := interruptible()
 	defer cancel()
-	if s.Address == "" { // started by hand, from --dry-run
+	if s.Address == "" || s.Machine == "" && (s.Kind != start.Container || s.Cloud == "azure") { // started by hand, from --dry-run, or by an earlier tie
 		if err := c.SignedIn(ctx, runner, s); err != nil {
 			return false, err
 		}

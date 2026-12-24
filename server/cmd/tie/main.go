@@ -6,6 +6,11 @@
 //	tie list [CLOUD], tie stop NAME [--dry-run], tie verify NAME
 //	tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR]
 //	                  [--receipt FILE [--request FILE]] [expectations]
+//	tie verify --url URL | --image IMAGE [--rerun] | --model FILE [--manifest BUILD.JSON]     (verify_image.go)
+//	tie replay RECEIPT REQUEST --url URL | --engine ASM-LLM --model FILE     (replay.go)
+//	tie build MODEL.gguf --name NAME --base REPO --license FILE     (build.go)
+//	tie check MODEL.gguf, tie raw-memory MODEL.gguf ARCH     (check.go)
+//	tie chip [--bench]     (chip.go)
 //	tie offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie verify --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
 //	tie gpu --report FILE [--nonce HEX] [--at TIME] [--json] [--fetch-certs [--save FILE] | --nvidia-collateral FILE]
@@ -33,7 +38,8 @@
 // --config LLM.CFG (one without token=: the image refuses a token in its
 // measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
 // is saved with the evidence.
-// Exit status 0 when every check passes, 1 when one fails, 2 on usage errors.
+// Exit status 0 when every check passes, 1 when one fails, 2 on usage errors, 3 when --rerun had
+// nothing to run and the rest passed.
 package main
 
 import (
@@ -61,6 +67,7 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/imagebuild"
 	"llm-asm/server/internal/start"
 )
 
@@ -149,6 +156,7 @@ type common struct {
 	noPlatform, fetch     bool
 	jsonOut               bool
 	nvidia                string
+	machine, secretFile   string
 	tdx                   tdxFlags
 }
 
@@ -166,12 +174,14 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
-	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
+	fs.BoolVar(&c.fetch, "fetch-certs", false, "AMD SEV-SNP: fetch a missing VCEK and the revocation list from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
 	oneVar(fs, &c.expectFile, "expect", "bare metal: the boot image, the LLM.CFG and the build manifest expected, in one file (tie expect writes it), in place of --efi, --image-digest, --config and --manifest")
+	oneVar(fs, &c.machine, "machine-id", "the machine it has to be, as the cloud names it, and not the server: on Azure the VM's vmId, on AWS (nitrotpm) the instance's id, on Google Cloud (tdx) PROJECTNUMBER/ZONE/INSTANCEID")
+	oneVar(fs, &c.secretFile, "machine-secret", "file with the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or the server.json that tie start keeps: shows that this is that machine")
 	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
 }
@@ -194,7 +204,13 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	}
 	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
 		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
-		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
+		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, MachineID: c.machine}
+	if c.secretFile != "" {
+		var err error
+		if e.MachineSecret, err = attest.ReadMachineSecret(c.secretFile); err != nil {
+			return e, fmt.Errorf("--machine-secret: %v", err)
+		}
+	}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
 		if err != nil {
@@ -313,7 +329,7 @@ func fileSHA256(name string) (string, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie checks) and runs no tie with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 7
+const checks = 10
 
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
@@ -346,8 +362,13 @@ func usage() {
 
   tie verify --attest URL           check any TIE server
   tie verify --receipt FILE --evidence DIR    check a saved answer, without a network
+  tie verify --url URL | --image IMAGE | --model FILE    check a server, an image or a file against its build manifest
+  tie replay ANSWER REQUEST --url URL         ask again, and see that the same answer comes
   tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
+  tie build MODEL.gguf --name NAME --base REPO --license FILE    a container image of a model of your own
+  tie check MODEL.gguf              whether the engine takes a model file, and what is wrong with it
+  tie chip [--bench]                what the engine makes of this machine's CPU, and how fast each of its kernels is
   tie version                       this program's release, and the images it can start
 
 start and stop take --dry-run: they show the commands and change nothing in the cloud.
@@ -380,6 +401,16 @@ func main() {
 		} else {
 			ok, err = cmdVerify(rest)
 		}
+	case "replay":
+		ok, err = cmdReplay(os.Args[2:])
+	case "build":
+		ok, err = cmdBuild(os.Args[2:])
+	case "chip":
+		ok, err = cmdChip(os.Args[2:])
+	case "check":
+		ok, err = cmdCheck(os.Args[2:])
+	case "raw-memory":
+		ok, err = cmdRawMemory(os.Args[2:])
 	case "offline":
 		ok, err = cmdOffline(os.Args[2:])
 	case "expect":
@@ -388,6 +419,11 @@ func main() {
 		ok, err = cmdGPU(os.Args[2:])
 	default:
 		usage()
+	}
+	var refused *imagebuild.Refused // a line for each problem, each made printable already
+	if errors.As(err, &refused) {
+		fmt.Fprintln(os.Stderr, "tie:", err)
+		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
@@ -486,10 +522,16 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s %s: %s: %s", method, url, resp.Status, strings.TrimSpace(string(b)))
+		err := fmt.Errorf("%s %s: %s: %s", method, url, resp.Status, strings.TrimSpace(string(b)))
+		if resp.StatusCode == http.StatusUnauthorized {
+			err = fmt.Errorf("%w: %v", errUnauthorized, err)
+		}
+		return nil, err
 	}
 	return b, nil
 }
+
+var errUnauthorized = errors.New("the server wants its token")
 
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
 func cmdVerify(args []string) (bool, error) {
@@ -498,16 +540,26 @@ func cmdVerify(args []string) (bool, error) {
 	c.flags(fs)
 	url := oneOf(fs, "attest", "the server's URL")
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
-	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation, but the token is sent before that check")
+	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation. The token goes out before that check only if the server gives no evidence without it (ATTEST_OPEN=1)")
 	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
 	recFile := oneOf(fs, "receipt", "a receipt, or the whole answer that carried it. With --attest the server has to be the one that made it, not started again since")
 	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent, checked against the receipt")
 	evFile := oneOf(fs, "evidence", "with --receipt, without a network: the directory --save wrote, or an evidence file, of the server start that made the receipt")
 	at := oneOf(fs, "at", "with --evidence: "+atHelp+", for nitrotpm the document's own time")
+	var p plainVerify
+	p.flags(fs)
 	if err := parse(fs, args); err != nil {
 		return false, err
 	}
 	jsonOut = c.jsonOut
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if p.wanted(given) {
+		if err := verifyOptions(given); err != nil {
+			return false, err
+		}
+		return p.run(&c, *token)
+	}
 	switch {
 	case *url != "" && (*evFile != "" || *at != ""):
 		return false, errors.New("--evidence and --at go with --receipt alone: --attest asks the server for new evidence")
@@ -522,7 +574,7 @@ func cmdVerify(args []string) (bool, error) {
 	case *url == "" && *recFile != "":
 		return false, errors.New("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
 	case *url == "":
-		return false, errors.New("what to check: NAME, --attest URL, or --receipt FILE --evidence DIR")
+		return false, errors.New("what to check: NAME, --attest URL, --receipt FILE --evidence DIR, --url URL, --image IMAGE, or --model FILE --manifest BUILD.JSON")
 	}
 	base := strings.TrimRight(*url, "/")
 	nonce := make([]byte, 32)
@@ -544,7 +596,16 @@ func cmdVerify(args []string) (bool, error) {
 		}
 	}
 	cl := newClient(*insecure)
-	raw, err := cl.request("GET", ask, *token, nil)
+	https, early := strings.HasPrefix(strings.ToLower(base), "https://"), false
+	first := "" // a server that a CA vouches for may have the token, any other has to ask for it
+	if https && !*insecure {
+		first = *token
+	}
+	raw, err := cl.request("GET", ask, first, nil)
+	if errors.Is(err, errUnauthorized) && *token != first {
+		early = https && *insecure // who gets it isn't known yet
+		raw, err = cl.request("GET", ask, *token, nil)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -556,7 +617,7 @@ func cmdVerify(args []string) (bool, error) {
 		// the bare-metal image serves no VCEK: fetched here from AMD, and
 		// saved with the evidence so it can be checked offline
 		if err := verify.FillVCEK(&ev); err != nil {
-			fmt.Fprintln(os.Stderr, "tie:", err)
+			fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
 		} else if b, err := json.Marshal(&ev); err == nil {
 			raw = b
 		}
@@ -568,6 +629,9 @@ func cmdVerify(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
 		return false, err
 	}
+	if err := amdRevocation(&exp, &ev, "", c.fetch); err != nil {
+		return false, err
+	}
 	nv, err := nvidia(ev.GPU, c.nvidia, "", c.fetch, exp.Now)
 	if err != nil {
 		return false, err
@@ -575,7 +639,6 @@ func cmdVerify(args []string) (bool, error) {
 	if nv != nil {
 		exp.GPUReference = nv
 	}
-	https := strings.HasPrefix(strings.ToLower(base), "https://")
 	if https {
 		exp.TLSKey = hex.EncodeToString(cl.peer)
 	}
@@ -585,10 +648,11 @@ func cmdVerify(args []string) (bool, error) {
 	} else {
 		res = verify.Verify(&ev, exp)
 	}
-	if !https && ev.Receipt != "" {
-		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: what you sent and got could be read on the way; this receipt is the server's all the same"})
-	} else if !https {
-		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: nothing ties this connection to the attested server (use https to check its TLS key)"})
+	if !https {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: plainHTTP})
+	}
+	if early {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "the token was sent BEFORE this check, to whoever answered: the server gives no evidence without it (ATTEST_OPEN=1 on the server changes that)"})
 	}
 	show("attestation "+base, res)
 	if *save != "" {
@@ -600,6 +664,9 @@ func cmdVerify(args []string) (bool, error) {
 	verdict(ok)
 	return ok, nil
 }
+
+// plainHTTP is the same for evidence and for a receipt, so that tie start says it once.
+const plainHTTP = "plain HTTP: what goes over this connection, the token too, can be read on the way, and only a receipt ties an answer to the attested server (use https where the server has it)"
 
 // receiptFiles reads the receipt and the request, nil for one not given.
 func receiptFiles(receipt, request string) (rec, req []byte, err error) {
@@ -628,6 +695,9 @@ func saveEvidence(dir string, raw, nonce []byte, exp verify.Expect) error {
 		return err
 	}
 	if err := saveCollateral(dir, exp.TDXCollateral); err != nil {
+		return err
+	}
+	if err := saveAMD(dir, exp.AMDRevocation); err != nil {
 		return err
 	}
 	key := filepath.Join(dir, "tls-key.hex")
@@ -686,6 +756,9 @@ func cmdOffline(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
 	}
+	if err := amdRevocation(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
+		return false, err
+	}
 	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(*evFile), c.fetch, exp.Now); err != nil {
 		return false, err
 	} else if nv != nil {
@@ -741,6 +814,9 @@ func verifySaved(c *common, recFile, reqFile, evFile, at string) (bool, error) {
 		return false, err
 	}
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(evFile), c.fetch); err != nil {
+		return false, err
+	}
+	if err := amdRevocation(&exp, &ev, filepath.Dir(evFile), c.fetch); err != nil {
 		return false, err
 	}
 	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(evFile), c.fetch, exp.Now); err != nil {

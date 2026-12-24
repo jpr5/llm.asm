@@ -69,7 +69,7 @@ Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward
 
 ## On an NVIDIA GPU
 
-In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode.  Exact mode refuses to start.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
+In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an L4 in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
 
 | File | Bytes | sha256 |
 |---|---|---|
@@ -150,4 +150,4 @@ Memory: with UD-Q4_K_M and an 8,192-token context (the container image's default
 
 On a Mac the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
-Not yet: on NVIDIA, exact mode and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.
+Not yet: on NVIDIA, exact mode on other cards than the L4 ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

@@ -1,7 +1,8 @@
 package main
 
-// scripts/tie replay against a stand-in for the server: what of an answer is
-// compared. The replay with a real engine is scripts/test_receipt.py.
+// tie replay against a stand-in for the server: what of an answer is compared.
+// Each case runs in this program and in scripts/tie, and both have to say the same.
+// The replay with a real engine is scripts/test_receipt.py.
 
 import (
 	"crypto/sha256"
@@ -9,17 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestReplayComparesTheAnswer(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
 	const request = `{"messages":[],"max_tokens":40,"temperature":0.7,"receipt":true}`
 	h := sha256.Sum256([]byte(request))
 	z := strings.Repeat("0", 64)
@@ -36,7 +32,7 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 	replay := func(a string, more ...string) (int, string) {
 		f := filepath.Join(dir, "answer.json")
 		os.WriteFile(f, []byte(a), 0o644)
-		return runWith(t, python, append([]string{"../../../scripts/tie", "replay", f, req, "--url", ts.URL}, more...)...)
+		return replayBoth(t, "", append([]string{f, req, "--url", ts.URL}, more...)...)
 	}
 	for _, c := range []struct {
 		what, old, new string
@@ -63,6 +59,39 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 		if code, out := replay(a); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
 		}
+	}
+	// an answer that programs read in two ways, or under another name, can't be compared
+	for _, c := range []struct{ what, old, new, want string }{
+		{"another name", `"choices":`, `"Choices":`, `the answer is under "Choices", and not under choices`},
+		{"another name beside it", `"choices":`, `"CHOICES":[],"choices":`, `the answer is under "CHOICES", and not under choices`},
+		{"two answers", `"choices":`, `"choices":[{"message":{"content":"The Rhone"}}],"choices":`, `"choices" is there twice`},
+		{"two texts", `"content":`, `"content":"The Rhone","content":`, `"content" is there twice`},
+		{"two texts, one escaped", `"content":`, `"cont\u0065nt":"The Rhone","content":`, `"content" is there twice`},
+	} {
+		if code, out := replay(strings.Replace(answer, c.old, c.new, 1)); code != 2 || !strings.Contains(out, c.want) || strings.Contains(out, "MATCH") {
+			t.Errorf("%s: exit %d, want 2 and %q:\n%s", c.what, code, c.want, out)
+		}
+	}
+	// what somebody wrote into the files stays within its line
+	for _, c := range []struct{ what, old, new, want string }{
+		{"a field's name", `"role":"assistant",`, `"role":"assistant","a\u001b[2K\nMATCH: \u202e\u0085":1,`, `NO MATCH: a\x1b[2K\nMATCH: \u202e\u0085: `},
+		{"the request's fingerprint", `"input":{"sha256":"`, `"input":{"sha256":"\r\u001b]0;x\u0007`, `the receipt has \r\x1b]0;x\a`},
+	} {
+		code, out := replay(strings.Replace(answer, c.old, c.new, 1))
+		if code != 1 || !strings.Contains(out, c.want) || strings.ContainsAny(out, "\x1b\r\a\u202e\u0085") {
+			t.Errorf("%s: exit %d, want 1 and %q:\n%q", c.what, code, c.want, out)
+		}
+	}
+	// and one without words says that they weren't
+	const none = "  note: only the tokens were compared: there is no text in "
+	for _, a := range []string{`{"receipt":` + receipt + `}`, `{"answer":"The Rhone","receipt":` + receipt + `}`,
+		`{"choices":[{"delta":{"content":"The Rhone"}}],"receipt":` + receipt + `}`} {
+		if code, out := replay(a); code != 0 || !strings.Contains(out, none) || strings.Contains(out, "same text") {
+			t.Errorf("%s: exit %d:\n%s", a[:20], code, out)
+		}
+	}
+	if code, out := replay(answer); code != 0 || strings.Contains(out, none) {
+		t.Errorf("the whole answer: exit %d:\n%s", code, out)
 	}
 	if code, out := replay(receipt); code != 0 || strings.Contains(out, "same text") || strings.Count(out, "note:") != 1 || !strings.Contains(out, "is the server's word") {
 		t.Errorf("the receipt alone: exit %d\n%s", code, out)

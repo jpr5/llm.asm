@@ -20,6 +20,11 @@ func TestLine(t *testing.T) {
 			t.Errorf("%s: %s\nwant %s", goos, got, want)
 		}
 	}
+	for goos, want := range map[string]string{"linux": "'o'\\''b; x \u2019'", "windows": "'o''b; x \u2019\u2019'"} {
+		if got := line([]string{"o'b; x \u2019"}, goos); got != want {
+			t.Errorf("%s: %s\nwant %s", goos, got, want)
+		}
+	}
 }
 
 // Nothing that cmd.exe, sh or PowerShell reads as more than text gets into a command.
@@ -72,7 +77,7 @@ func TestCheck(t *testing.T) {
 
 func TestCloudInit(t *testing.T) {
 	for cloud, device := range map[string]string{"azure": "/dev/tpmrm0", "google": "/dev/sev-guest", "aws": "/dev/sev-guest"} {
-		b, err := CloudInit(&Server{Cloud: cloud, Token: "secret", Image: "ghcr.io/x/y:1", Model: "m\nExecStart=/bin/sh"})
+		b, err := CloudInit(&Server{Cloud: cloud, Token: "secret", Secret: "machine-secret", Image: "ghcr.io/x/y:1", Model: "m\nExecStart=/bin/sh"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,9 +89,12 @@ func TestCloudInit(t *testing.T) {
 		if c.Users == nil || len(c.Users) != 0 || c.SSHPwauth { // null would be the default user
 			t.Errorf("somebody can log in: %+v", c)
 		}
-		unit := c.WriteFiles[1].Content
+		unit := c.WriteFiles[2].Content
 		if !strings.Contains(unit, "--device "+device+" ") || strings.Count(unit, "ExecStart=") != 1 || strings.Contains(unit, "secret") {
 			t.Errorf("%s:\n%s", cloud, unit)
+		}
+		if strings.Count(string(b), "machine-secret") != 1 || !strings.Contains(unit, " -e ATTEST_OPEN=1 ") || !strings.Contains(unit, "/run/tie/machine ") {
+			t.Errorf("%s: the machine's secret:\n%s", cloud, b)
 		}
 		// systemd would give the files back to root
 		if strings.Contains(unit, "chown -R") || strings.Contains(unit, " /run/tie ") {

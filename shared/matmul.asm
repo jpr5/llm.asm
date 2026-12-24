@@ -2336,6 +2336,7 @@ matmul_q4_dispatch:
     jmp     matmul_q4_0_range
 
 %include "matmul_mx.inc"
+%include "matmul_nv.inc"
 
 %if 1 ; Qwen3.5 build: moe.inc; default build: gemma.inc (26B-A4B's experts)
 ; ----------------------------------------------------------------------------

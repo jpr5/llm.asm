@@ -63,6 +63,8 @@ threads: 0
 
 # The bearer token every request but /healthz and /readyz needs.
 apiKey:
+  # false: anyone who can reach the Service can use it (the chart sets NO_API_KEY=1,
+  # unless env or extraEnv brings an API_KEY or API_KEY_FILE of yours).
   enabled: true
   # A Secret of yours, and its key holding the token.
   existingSecret: ""

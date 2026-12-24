@@ -36,7 +36,7 @@ Prebuilt, with the Qwen3-0.6B Q8_0 weights inside (about 615 MB per platform):
 ```bash
 docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b
 docker run --rm ghcr.io/jpr5/tie:eval-qwen3-0.6b -p "Hello" -n 64
-docker run --rm -p 8080:8080 --read-only ghcr.io/jpr5/tie:server-qwen3-0.6b
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 --read-only ghcr.io/jpr5/tie:server-qwen3-0.6b
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
@@ -115,7 +115,7 @@ the file the server downloads into `/models` on first start and checks
 volume, so the file is downloaded once:
 
 ```bash
-docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
 ```
 
 ## Build
@@ -246,8 +246,9 @@ and the image's health check follows
 ([server/README.md](../server/README.md#tls)). `API_KEY`, or
 `API_KEY_FILE` with a mounted file, requires a bearer token on everything
 except `/healthz` and `/readyz`
-([server/README.md](../server/README.md#bearer-token)). Neither was tested
-in the images:
+([server/README.md](../server/README.md#bearer-token)). Without a token the
+server starts only with `NO_API_KEY=1`, as in the commands on this page that
+stay on `127.0.0.1`. HTTPS and the token file weren't tested in the images:
 
 ```bash
 docker run --rm -p 8443:8080 --read-only --cap-drop ALL -v /etc/asm-llm/tls:/tls:ro \
@@ -255,7 +256,7 @@ docker run --rm -p 8443:8080 --read-only --cap-drop ALL -v /etc/asm-llm/tls:/tls
 ```
 
 ```bash
-docker run --rm -p 8080:8080 --read-only --cap-drop ALL \
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 --read-only --cap-drop ALL \
   --security-opt no-new-privileges --cpus=8 asm-llm:latest-server
 
 curl -s localhost:8080/readyz
@@ -280,7 +281,7 @@ draft:
 ```bash
 mkdir -p models && curl -L -o models/Qwen3-8B-Q4_K_M.gguf \
   https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
-docker run --rm -p 8080:8080 -v $PWD/models:/models:ro \
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v $PWD/models:/models:ro \
   -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
   -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 ```

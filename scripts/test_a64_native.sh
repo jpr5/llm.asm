@@ -145,6 +145,7 @@ for s in $suites; do
 	note=""; [ "$n" -gt 0 ] && note=" ($n SKIP lines)"
 	[ $r = FAIL ] && note="$note log: $logs/$s.log"
 	printf '%s  %-11s %5ss%s\n' $r "$s" $(( $(date +%s) - start )) "$note"
+	grep '^SKIP' "$logs/$s.log" | sort | uniq -c | sed 's/^ *\([0-9]*\) SKIP */        \1 x /'
 done
 [ $fails -eq 0 ] && { echo "test-a64-native: all suites passed"; exit 0; }
 echo "test-a64-native: $fails suite(s) failed"; exit 1

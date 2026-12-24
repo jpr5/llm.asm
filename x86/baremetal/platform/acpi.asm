@@ -10,15 +10,16 @@
 section .text
 global acpi_find, acpi_google, g_rsdp
 %ifdef BM_CVM
-extern g_tdx
+extern g_tdx, g_cvm_iso
 %endif
 
 ; acpi_find(edi = signature, 4 ASCII bytes little-endian) -> rax = table or 0
 ; Clobbers rcx, rdx, rsi, r8.
 acpi_find:
 %ifdef BM_CVM
-    cmp     qword [rel g_tdx], 0        ; a TDX guest: the tables are the host's word,
-    je      .any                        ; and these name addresses to read and write
+    mov     rax, [rel g_tdx]            ; a confidential VM (TDX, or any on Azure): the tables may
+    or      rax, [rel g_cvm_iso]        ; be the host's word, and these name addresses to read and
+    jz      .any                        ; write. (Azure has no MCFG and no HPET, and its SPCR says COM1)
     cmp     edi, 'MCFG'
     je      .none
     cmp     edi, 'HPET'

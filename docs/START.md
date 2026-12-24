@@ -21,7 +21,7 @@ tie stop NAME                        # delete it
 1. It shows the account, the region, the machine, who may connect and the price an hour.  Then it asks.  Only `yes` creates anything.
 2. It creates the machine and everything it needs under one name.  On Azure that is a resource group of its own, on Google Cloud a network of its own, on AWS a security group.  Each carries the mark `tie-start=NAME`.
 3. The machine installs Docker and starts the image.  Port 8443 (https) is open to your address only.  There is no ssh and no user to log in as.  The TLS key is made in the machine, in memory.
-4. It checks the proof, as `tie verify --attest` does ([what is checked](ATTESTATION.md#verifying)): a genuine AMD chip, this engine, this server and this model, and that your connection ends there.
+4. It checks the proof, as `tie verify --attest` does ([what is checked](ATTESTATION.md#verifying)): a genuine AMD chip vouches for a VM, that VM says it runs this engine, this server and this model, your connection ends in it, and [it is the VM that `start` created](ATTESTATION.md#whose-machine-it-is).  Only then does it send the access token.
 5. It asks a question, and checks that the signed answer is this server's.
 6. It keeps the request, the answer, the evidence and the result in `~/.tie/NAME/check-TIME/`.  [They can be checked later](RECEIPTS.md#signed-receipts), when the server is gone.
 
@@ -39,20 +39,28 @@ These are list prices of December 2026, with the disk and the address.  On Azure
 
 ## What the proof leaves open
 
-Whoever has root in the VM can fake it.  Nobody can log in, but whoever may change machines in your cloud account can get root, and so could someone who changes the machine's disk.  [All limits](ATTESTATION.md#limits-and-unknowns).
+**Whoever has root in the VM can make it say anything about its programs.**  Nobody can log in, but whoever may change machines in your cloud account can get root, and so could someone who changes the machine's disk.
+
+**Whoever can read the machine's settings could pass for it.**  `start` gives the machine a secret in its user data, and that secret shows that it is yours.  On Google Cloud and AWS, people who may read the user data in your account have the secret too.  On Azure the hardware's proof also names the machine, so the secret alone isn't enough.
+
+**`tie verify NAME` works on the computer that ran `start`.**  The secret is there, in `~/.tie/NAME/server.json`.  From another computer, `tie verify --attest URL` checks what the server runs, but not whose machine it is, and a warning says so.
+
+**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.
+
+[All limits](ATTESTATION.md#limits-and-unknowns).
 
 **On Azure, TIE has only been tested in `westus`.**  Another region can run other firmware, and the check refuses firmware that TIE has not seen ([the list](ATTESTATION.md#azures-launch-measurements)).  `start` says so before it asks.  The check names the firmware's value.  Once [you trust it](ATTESTATION.md#azures-launch-measurements), `--snp-measurement VALUE` accepts it.  The same goes for Google Cloud with `--no-os` outside `us-central1-a`, with `--tdx-measurement`.
 
 ## Without an operating system
 
 ```bash
-tie start azure --no-os --model qwen3-4b            # or google
-tie start aws --gpu g6.xlarge --model qwen3-4b      # with an NVIDIA GPU
+tie start azure --no-os --plain-http --model qwen3-4b            # or google
+tie start aws --gpu g6.xlarge --plain-http --model qwen3-4b      # with an NVIDIA GPU
 ```
 
 These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can log in, because there is nothing to log in to.  Instead of a signature, each answer gets [evidence from the hardware](RECEIPTS.md#receipts-of-the-no-os-image).
 
-- **They have no TLS.**  Others between you and the machine can read the chat.  They can't change an answer that you check.
+- **They have no TLS yet,** so `start` goes on only with `--plain-http`.  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
 
@@ -72,10 +80,11 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
+| `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
 | `--name tie-NAME` | the name, instead of one made from the model's |
-| `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer |
+| `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
 
-`~/.tie` is only for you to read: `server.json` in it holds the server's access token.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.
+`~/.tie` is only for you to read: `server.json` in it holds the server's access token and its secret.  `stop` forgets the token, and keeps the secret, so that saved answers can still be checked.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.
 
 ## Using the server
 

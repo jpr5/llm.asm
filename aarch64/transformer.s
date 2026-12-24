@@ -39,6 +39,16 @@
         .arch   armv8.2-a+dotprod
         .include "constants.inc"
 
+// LDG x, symbol: a 64-bit global read; STG x, symbol, tmp: written
+.macro  LDG reg, sym
+        ADDR    \reg, \sym
+        ldr     \reg, [\reg]
+.endm
+.macro  STG reg, sym, tmp
+        ADDR    \tmp, \sym
+        str     \reg, [\tmp]
+.endm
+
         .text
         .global g_ctx
         .global g_model_err
@@ -2018,6 +2028,7 @@ transformer_forward:
 .Ltf_own:
         cmp     x9, #2
         b.eq    gptoss_forward
+        b.hi    inkling_forward                 // 3: Inkling 2 (inkling.inc)
         b       gemma_forward
 
         .type tfb_swap, %function
@@ -3120,8 +3131,13 @@ tfb_verify:
         adrp    x9, g_gm_on                     // 2: gpt-oss (gptoss.inc)
         ldr     x9, [x9, :lo12:g_gm_on]
         cmp     x9, #2
-        b.ne    4f
+        b.lo    4f
+        b.hi    6f
         bl      gptoss_chunk
+        b       5f
+6:
+        mov     x3, #0                          // 3: Inkling 2 (inkling.inc)
+        bl      inkling_chunk
         b       5f
 4:
         bl      gemma_chunk
@@ -4570,6 +4586,13 @@ gqa_attn_range:
         b.eq    gm_range
         cmp     x2, #4                          // packed 4: a gpt-oss job (gptoss.inc)
         b.eq    go_range
+        cmp     x2, #6                          // packed 6: an Inkling 2 job, the function in x0
+        b.ne    3f                              // (inkling.inc)
+        mov     x9, x0
+        mov     x0, x3
+        mov     x1, x4
+        br      x9
+3:
         stp     x29, x30, [sp, #-GA_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -4780,6 +4803,15 @@ gqa_attn_range:
         add     x26, x26, #1
         b       1b
 2:
+        LDG     x9, g_att_rel                   // Inkling 2: a bias per distance on the scores
+        cbz     x9, .Lga_norel
+        mov     x0, x25
+        ldr     x1, [sp, #GA_T0]
+        ldr     x2, [sp, #GA_T1]
+        ldr     x3, [sp, #GA_POS]
+        ldr     x4, [sp, #GA_HEAD]
+        bl      ik_relbias
+.Lga_norel:
         // softmax of scores[t0..t1] as an array of its own; with chunks, its
         // max and sum go after the output (ga_merge)
         ldr     x9, [sp, #GA_T0]
@@ -7248,5 +7280,6 @@ g_q6split: .skip 8                              // ... its first Q6_K row (at g_
 
         .include "gemma.inc"
         .include "gptoss.inc"
+        .include "inkling.inc"
         .include "qwen4.inc"
         .include "state.inc"

@@ -311,7 +311,7 @@ def main():
     ap.add_argument("--work", required=True)
     ap.add_argument("--old", help="exporter before sharded support (git show <rev>:scripts/export_weights.py)")
     ap.add_argument("--engine", help="asm-llm binary to load the exported files with")
-    ap.add_argument("--q4-ref", help="exporter of upstream pull request #64 (git show COMPAT_REF:scripts/export_weights.py)")
+    ap.add_argument("--q4-ref", help="exporter of upstream pull request #64 (git show Q4_EXPORT_REF:scripts/export_weights.py)")
     ap.add_argument("--engines", nargs=2, metavar=("X86", "A64"))
     ap.add_argument("--run", default="", help="prefix for the A64 binary (e.g. qemu-aarch64)")
     ap.add_argument("--old35", help="upstream exporter that introduced .asmbin v3 (git show <rev>:scripts/export_weights.py)")

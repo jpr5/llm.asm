@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""gen.py -- the parts of the ARM64 engine for NVIDIA GPUs that come from the
+x86-64 one's sources, so that both have one pack: an ARM64 machine that builds
+the engine needs as, ld and python3, no NASM.  They are checked in:
+
+  ops.inc        the op interface's numbers (gpu/bm/runtime/ops/ops.inc), a graph
+                 program's (prog.asm, as X_PH_* and X_K_*: prog_nv.inc compares them
+                 with the runner's) and the slots each op writes (graph.asm)
+  rows120.s      the pack's exact-mode rows for sm_120 as the x86-64 build has
+                 them (gpu/bm/kernels/sm86/ops_pack.asm, -DSASS_SM120), with
+                 the argument writers of pack.s, and where each kernel starts
+  pack120.xz     that build's exact kernels, and the graph programs
+
+    python3 gpu/arm64/gen.py            writes them (needs nasm)
+    python3 gpu/arm64/gen.py --check    says whether they are what the sources give
+    python3 gpu/arm64/gen.py --unpack DIR    pack120.xz's files and chips.s, for a build
+"""
+import hashlib
+import lzma
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+OPS = os.path.join(ROOT, "gpu", "bm", "runtime", "ops")
+PACK = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86")
+NASM = os.environ.get("NASM", "nasm")
+FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Qwen3 and Qwen3.5 ones
+# family 2's rows that a file without experts never takes (its matrices are read from the rows made at load, its heads
+# are 256 wide): pack.s has no writers for them
+EXPERTS = {"a_xgm", "q_xgm6", "a_xwv", "a_xmr", "x_mg", "x_mg_grp", "a_x35_ip", "a_x35_glu1q8", "a_x35_glubq8", "a_x35_ga",
+           "a_x_rope35", "a_x_attn35"}
+QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
+PROGRAMS = ["qwen3", "qwen35"]
+CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
+PM_EXACT, ROW = 2, 96
+
+
+def ops_inc():
+    o = ["// ops.inc -- written by gen.py from gpu/bm/runtime/ops/ops.inc; do not edit."]
+    seen = set()
+    with open(os.path.join(OPS, "ops.inc")) as f:
+        for l in f:
+            m = re.match(r"%define\s+(\w+)\s+([^;]*?)\s*(;.*)?$", l)
+            if m and m.group(2) and m.group(1) not in seen:
+                seen.add(m.group(1))
+                o.append("        .equ    %s, %s" % (m.group(1), m.group(2)))
+    with open(os.path.join(OPS, "prog.asm")) as f:
+        o += ["        .equ    X_%s, %s" % m for m in re.findall(r"^%define\s+((?:PH|K)_\w+)\s+(\d+)\b", f.read(), re.M)]
+    with open(os.path.join(OPS, "graph.asm")) as f:
+        t = f.read()
+    rows = re.match(r"(?:\s*db [^;\n]*(?:;.*)?\n(?:\s*;.*\n)*)+", t[t.index("\nout_slots:\n") + 12:]).group(0)
+    o += [".macro  OUT_SLOTS                               // bit n: the op writes slot n (0 IN, 1 IN2, 2 OUT, 3 .. A3 ..)"]
+    o += ["        .byte   " + m for m in re.findall(r"^\s*db ([^;\n]*?)\s*(?:;.*)?$", rows, re.M)] + [".endm"]
+    return "\n".join(o) + "\n"
+
+
+class Obj:
+    """An ELF64 object of NASM's: sections, symbols, relocations"""
+
+    def __init__(self, path):
+        with open(path, "rb") as f:
+            self.b = b = f.read()
+        off, = struct.unpack_from("<Q", b, 40)
+        size, n, sn = struct.unpack_from("<HHH", b, 58)
+        self.sec = [struct.unpack_from("<IIQQQQIIQQ", b, off + i * size) for i in range(n)]
+        names = self.data(sn)
+        self.name = [names[s[0]:names.index(b"\0", s[0])].decode() for s in self.sec]
+        i = self.name.index(".symtab")
+        st, strs = self.data(i), self.data(self.sec[i][6])
+        self.syms = []                  # name, section, value
+        for k in range(0, len(st), 24):
+            a, _, _, shn, v, _ = struct.unpack_from("<IBBHQQ", st, k)
+            self.syms.append((strs[a:strs.index(b"\0", a)].decode(), shn, v))
+        self.at = {}
+        for s, shn, v in self.syms:
+            if s and 0 < shn < 0xFF00 and not s.startswith(".") and "." not in s:
+                self.at.setdefault((shn, v), []).append(s)
+
+    def data(self, i):
+        return self.b[self.sec[i][4]:self.sec[i][4] + self.sec[i][5]]
+
+    def index(self, name):
+        return next((s[1], s[2]) for s in self.syms if s[0] == name)
+
+    def relocs(self, section):
+        """offset -> name of what it points to"""
+        d, out = self.data(self.name.index(".rela" + section)), {}
+        for k in range(0, len(d), 24):
+            off, info, add = struct.unpack_from("<QQq", d, k)
+            s, shn, v = self.syms[info >> 32]
+            if shn and add + v or shn and not s:
+                shn = shn if shn < 0xFF00 else 0
+                out[off] = min(self.at[shn, v + add], key=lambda s: s.startswith("pack_"))
+            else:
+                out[off] = s
+        return out
+
+
+def pack():
+    """-> rows120.s, the kernels' image"""
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "p.o")
+        inc = ["-I%s/" % p for p in (OPS, PACK, os.path.join(ROOT, "00-engine/kernels/sm86/dense"),
+                                     os.path.join(ROOT, "00-engine/kernels/sm86/qwen35-moe"), os.path.join(ROOT, "gpu/upstream/shared"))]
+        subprocess.run([NASM, "-Werror", "-f", "elf64", "-DSASS_SM120", *inc, "-o", o, os.path.join(PACK, "ops_pack.asm")], check=True, cwd=d)
+        x = Obj(o)
+    (sec, a), (_, b) = x.index("pack_code_start"), x.index("pack_code_end")
+    image = x.data(sec)[a:b]
+    if any(s.startswith(".rela.rodata") for s in x.name):
+        raise SystemExit("gen.py: the kernels have relocations")
+    kernels = {n: v - a for (s, v), names in x.at.items() if s == sec and a <= v < b for n in names if n.startswith("k_")}
+    dsec, t = x.index("pack_table")
+    end = x.index("pack_table_end")[1]
+    table, rel = x.data(dsec), x.relocs(".data")
+    rows, used, numbers = [], set(), {}
+    for r in range(t, end, ROW):
+        f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
+        mode, fam = f[4], f[17]
+        kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
+        if not mode & PM_EXACT or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
+            continue
+        if kernel not in kernels:
+            raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)
+        rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
+                    "        .quad   %s, %s, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, %d" % (
+                        *f[:6], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
+        used |= {n for n in (args, shape, pred) if n}
+        numbers.setdefault(kernel, f[7:10])
+    hsec, h = x.index("pack_hold_ops")
+    lay = x.index("pack_layouts")[1], x.index("pack_layouts_end")[1]
+    o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",
+         "// sm_120 (PE_*, ops.inc): kernel an offset in the image, then its functions in pack.s.",
+         '        .include "kernels120.inc"', "        .section .rodata", "        .balign 8",
+         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *rows, "pack_table_end:",
+         "// weight layouts (PL_*)", "pack_layouts:"]
+    for r in range(lay[0], lay[1], 32):
+        if struct.unpack_from("<I", table, r + 20)[0]:      # PL_AS, rows of another type (Q5_0, Q5_1): pack.s has no converter
+            continue
+        o.append("        .word   %d, %d, %d, %d, %d, 0\n        .quad   %s" % (*struct.unpack_from("<5I", table, r), rel[r + 24]))
+    o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
+          '        .section .note.GNU-stack, "", %progbits']
+    k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
+    k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
+    # what the writers start themselves (QNEW): registers, shared memory, block, as the row or the x86-64 writer has them
+    for name in ("exact_args.inc", "exact_q35_args.inc"):
+        with open(os.path.join(PACK, name)) as f:
+            for n, *v in re.findall(r"^\s*QNEW (k_x_\w+), *(\w+), *(\w+), *(\w+), *0, *0", f.read(), re.M):
+                numbers.setdefault(n, [int(x, 0) for x in v])
+    k += ["// Their registers, shared memory and block"]
+    k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]
+    return "\n".join(o) + "\n", "\n".join(k) + "\n", image
+
+
+def program(name):
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "p")
+        subprocess.run([NASM, "-f", "bin", "-I", OPS + "/", "-o", o, os.path.join(OPS, "families", name + ".asm")], check=True, cwd=d)
+        with open(o, "rb") as f:
+            return f.read()
+
+
+def parts():
+    """What unpack() writes, by name"""
+    rows, kernels, image = pack()
+    files = [("kernels120.bin", image)] + [(p + ".opb", program(p)) for p in PROGRAMS]
+    raw = b"".join(struct.pack("<32sQ", n.encode(), len(b)) + b for n, b in files)
+    return {"ops.inc": ops_inc().encode(), "rows120.s": rows.encode(), "kernels120.inc": kernels.encode(), "pack120.xz": raw}
+
+
+def unpack(folder):
+    """pack120.xz's files into a folder (what the engine's build includes)"""
+    with lzma.open(os.path.join(HERE, "pack120.xz")) as f:
+        raw = f.read()
+    at = 0
+    while at < len(raw):
+        name, n = struct.unpack_from("<32sQ", raw, at)
+        with open(os.path.join(folder, name.rstrip(b"\0").decode()), "wb") as f:
+            f.write(raw[at + 40:at + 40 + n])
+        at += 40 + n
+
+
+def sums():
+    """kernel -> the first 8 hex digits of its bytes' SHA-256, from the files that are checked in"""
+    with tempfile.TemporaryDirectory() as d:
+        unpack(d)
+        with open(os.path.join(d, "kernels120.bin"), "rb") as f:
+            image = f.read()
+    with open(os.path.join(HERE, "kernels120.inc")) as f:
+        at = {l.split("KO_")[1].split(",")[0]: int(l.split(",")[1], 0) for l in f if " KO_" in l}
+    ends = sorted(at.values()) + [len(image)]
+    return {n: hashlib.sha256(image[a:next(b for b in ends if b > a)]).hexdigest()[:8] for n, a in at.items()}
+
+
+def exact_version():
+    with open(os.path.join(ROOT, "server", "exact.version")) as f:
+        return f.read().strip()
+
+
+def proofs(version):
+    """gpu/chips.tsv -> its chips; (chip, family) -> the kernels whose bytes today did not run right there, [] when all did"""
+    now, known, ran, blind = sums(), [], {}, set()
+    with open(os.path.join(ROOT, "gpu", "chips.tsv")) as f:
+        for l in f:
+            c = l.rstrip("\n").split("\t")
+            if c[0] == "chip":
+                known.append((c[1], int(c[2], 0), int(c[3], 0)))
+            elif c[0] == "ran" and c[1] == "sm120-exact-" + version:
+                k = ran.setdefault((c[3], c[2]), {})
+                if c[8] == "-":
+                    blind.add((c[3], c[2]))
+                    continue
+                for n, s in (x.split("=") for x in c[8].split()):
+                    k[n] = k.get(n, False) or now.get(n) == s
+    return known, {key: sorted(n for n, same in k.items() if not same) + ["(bytes not recorded)"] * (key in blind and not k) for key, k in ran.items()}
+
+
+def chips(version):
+    """-> chips.s: the chips of gpu/chips.tsv, and for which families this pack's exact kernels ran right on each"""
+    known, state = proofs(version)
+    proven, other = {}, {}
+    for (chip, family), changed in state.items():
+        d = other if changed else proven
+        d[chip] = d.get(chip, 0) | 1 << CHIP_FAMILIES.index(family)
+    o = ["// chips.s -- written by gen.py from gpu/chips.tsv", "        .section .rodata", "        .balign 8", "        .globl  chips, chips_end, exact_version",
+         "// architecture, implementation; bit n: family n proven; bit n: it ran, some kernels in other bytes; name", "chips:"]
+    o += ["        .word   0x%x, 0x%x, %d, %d\n        .ascii  \"%s\"\n        .zero   %d" % (
+        a, i, proven.get(n, 0), other.get(n, 0), n, 16 - len(n)) for n, a, i in known]
+    o += ["chips_end:", 'exact_version:  .asciz  "%s"' % version, '        .section .note.GNU-stack, "", %progbits']
+    return "\n".join(o) + "\n"
+
+
+def main():
+    if sys.argv[1:2] == ["--unpack"]:
+        with open(os.path.join(sys.argv[2], "chips.s"), "w") as o:
+            o.write(chips(exact_version()))
+        return unpack(sys.argv[2])
+    check, bad = sys.argv[1:] == ["--check"], 0
+    for name, b in parts().items():
+        path = os.path.join(HERE, name)
+        if check:
+            with (lzma.open if name.endswith(".xz") else open)(path, "rb") as f:
+                same = f.read() == b
+            print("gpu/arm64/%s: %s" % (name, "what the sources give" if same else "NOT what the sources give: python3 gpu/arm64/gen.py"))
+            bad += not same
+        else:
+            with open(path, "wb") as f:
+                f.write(lzma.compress(b, preset=9 | lzma.PRESET_EXTREME) if name.endswith(".xz") else b)
+    for (chip, family), changed in sorted(proofs(exact_version())[1].items()):     # said, no failure: a chip is not always at hand
+        print("gpu/chips.tsv: %s on %s: %s" % (family, chip, "every kernel that ran right there has the same bytes today" if not changed else
+                                               "not proven with today's bytes: " + " ".join(changed)))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

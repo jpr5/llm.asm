@@ -1,9 +1,9 @@
 # Build your own model
 
-`scripts/tie build` turns a GGUF file of your own (a fine-tune of a model TIE supports) into the same artifacts we ship: a multi-arch container image, and on request raw bare-metal images and a private AWS AMI. It runs where you run it, on your machine, in your CI or in your AWS account, so your weights never leave your hands. Our own releases are built with the same command.
+`tie build` turns a GGUF file of your own (a fine-tune of a model TIE supports) into a container image like the ones we ship, and with `--raw` into a disk image without an operating system.  It runs where you run it, so your weights never leave your hands.
 
 ```bash
-scripts/tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-14B@40c0698 \
+tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-14B@40c0698 \
     --license LICENSE-weights.txt
 ```
 
@@ -12,13 +12,42 @@ It does four things, in order:
 1. **Checks** the file against the engine's load-time rules and stops with one line per problem ([What is checked](#what-is-checked)).
 2. **Runs it once in exact mode** with the engine that goes into the image, and records the answer.
 3. **Writes a build manifest**: the model file's sha256, where it came from, its licence, the build recipe and that reference answer.
-4. **Builds the images** with the release scripts (`scripts/dist/build-push.sh`, `raw-image.sh`, `publish-aws.sh`), with the manifest inside every one of them.
+4. **Writes the images**, with the manifest inside every one of them.
+
+## tie and scripts/tie
+
+There are two programs, and they build the same image from the same model.
+
+| | `tie build` | `scripts/tie build` |
+|---|---|---|
+| What it is | [the program `tie`](START.md), one file for Mac, Linux and Windows | a Python script in this repository |
+| The engine and the server | the ones that the release published.  Their digests are built into the program | compiled from the checkout |
+| Needs | nothing but the file.  For the reference answer Linux, or Docker or Podman | a checkout, Docker with buildx, Python 3, git |
+| Container for CPUs, `--eval`, `--attest`, `--push` | yes | yes |
+| Without an operating system, `--raw` | yes, if the release published its boot files on their own | yes |
+| Container for NVIDIA GPUs, `--gpu nvidia-linux --form container` | yes | yes |
+| Other GPU images, `--gpu` | not yet | yes |
+| An AMI, `--ami` | not yet | yes |
+| Rows of our own releases, `--row` | not yet | yes |
+| An engine or a server that you changed | no | yes |
+
+**No release has the program `tie` yet.**  The next one can, and until then use `scripts/tie build` in a checkout of a release tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so.  `check`, `raw-memory`, `chip` and `verify` work.
+
+`tie build --from-source`, in the folder of a checkout, runs `scripts/tie build` with the same options.
 
 ## Before you start
 
+For `tie build`:
+
+- The program.
+- For the reference answer: on Linux nothing more, though it uses Docker or Podman when they are there.  On a Mac or on Windows Docker or Podman.  Without them `--skip-reference` builds without that answer, and `verify` then has nothing to compare an answer with.
+- For a Qwen file with a chat template that the engine doesn't know: Python 3 with `jinja2` ([Chat templates](#chat-templates)).
+
+For `scripts/tie build`:
+
 - A clone of this repository at a release tag (the engine version is taken from the tag).
 - Docker with buildx. Both platforms build on either kind of host without emulation.
-- Python 3. `jinja2` only if your chat template is not one the engine knows ([Chat templates](#chat-templates)).
+- Python 3, and `jinja2` as above.
 - For `--raw`: nothing more. A Linux host with `nasm`, `mtools`, `dosfstools`, `gdisk` and binutils for the image's architecture uses its own; elsewhere the boot file and the disk are made in a container (`scripts/dist/raw-tools.Dockerfile`). For `--ami`: the AWS CLI and an S3 bucket (`BUCKET`), as in [DISTRIBUTION.md](DISTRIBUTION.md#your-own-ami).
 
 ## From a fine-tune to a GGUF file
@@ -50,8 +79,10 @@ Q4_K_M or Q8_0 are the types to pick. Others load, see [Weight types](#weight-ty
 ## Building
 
 ```bash
-scripts/tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
+tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
 ```
+
+The options are the same for `scripts/tie build`, but where the table names one of the two.
 
 | Option | |
 |---|---|
@@ -64,9 +95,13 @@ scripts/tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [opt
 | `--platforms` | default `linux/arm64,linux/amd64` |
 | `--eval` | also the `eval` image (engine and model, no server) |
 | `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)) |
-| `--ami` | a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
-| `--push REGISTRY/OWNER/NAME` | push to your registry; without it the images are written as OCI archives under `build/tie/NAME/` |
+| `--ami` | `scripts/tie` only: a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
+| `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
+| `--out DIR` | another folder than `build/tie/NAME/` |
+| `--skip-reference` | no reference answer |
+| `--from-source` | `tie` only: compile, with `scripts/tie build` |
 | `--attest` | the server image can attest on an AMD SEV-SNP or Intel TDX confidential VM, or on AWS Graviton, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
+| `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. `scripts/tie build --help` has the other GPU forms |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
 | `--llama-cpp COMMIT` | recorded in the manifest |
 | `--emulated-check` | see [What is checked](#what-is-checked) |
@@ -75,10 +110,14 @@ Without `--push`, load and run the server image:
 
 ```bash
 docker load -i build/tie/NAME/NAME-server.oci.tar     # needs Docker's containerd image store
-docker run --rm -p 8080:8080 <the tag it printed>
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 <the tag it printed>
 ```
 
-The command with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
+The same input gives the same image from `tie build`, bit for bit: the times in it are the release's, and nothing is drawn at random.  An image of `scripts/tie build` has the same files, settings and labels, but Docker writes the time of the build into it, and an SBOM and a build record beside it, which `tie build` doesn't make.
+
+`tie build` holds the engine and the server that it downloads against the digests built into it, and the registry can't hand out others.  They are kept in `~/.cache/tie` (`TIE_CACHE`).
+
+`scripts/tie build` with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
 
 Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAME server` with your own key, or keyless from your CI.
 
@@ -95,23 +134,25 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
 
-`scripts/tie check FILE.gguf` runs the checks alone; with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused), about how much memory the machine needs on each architecture and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk.
+`tie check FILE.gguf` runs the checks alone (`scripts/tie check` prints the same); with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused), about how much memory the machine needs on each architecture and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk.
 
 ## Chat templates
 
-The engine never runs a chat template. It has the templates of the families it reads built in and renders those itself, and it refuses a file whose `tokenizer.chat_template` is not one it knows: a Qwen3 or Qwen3.5 file's by hash, the other families' by the special tokens and fixed texts the template writes. `scripts/tie check` prints which one it found. The bare-metal images render the same templates ([BAREMETAL.md](BAREMETAL.md#chat-templates)). That keeps template code, which is a small program, out of the engine and out of the image.
+The engine never runs a chat template. It has the templates of the families it reads built in and renders those itself, and it refuses a file whose `tokenizer.chat_template` is not one it knows: a Qwen3 or Qwen3.5 file's by hash, the other families' by the special tokens and fixed texts the template writes. `tie check` prints which one it found. The bare-metal images render the same templates ([BAREMETAL.md](BAREMETAL.md#chat-templates)). That keeps template code, which is a small program, out of the engine and out of the image.
 
-Fine-tuning tools often save a template of their own: reformatted, a comment added, a tool-call branch rewritten. for a Qwen3 or Qwen3.5 file `scripts/tie build` handles that like this:
+Fine-tuning tools often save a template of their own: reformatted, a comment added, a tool-call branch rewritten. For a Qwen3 or Qwen3.5 file `tie build` handles that like this:
 
 1. **Known by hash**: kept.
 2. **Not known, but renders the same**: the file's template and each known one are rendered on 78 conversations (system, user and assistant turns, with and without the generation prompt, thinking on, off and unset). If one known template gives the same text in every case, the file gets that template's exact text (the header is rewritten; the tensor data is copied unchanged), and the manifest records the original's sha256 and `"action": "replaced-equivalent"`.
 3. **Renders differently**: refused, with the first difference. If your model was trained on the engine's format anyway, `--template-as qwen3` (or `qwen35`) replaces it and records `"action": "replaced-approved"` with that first difference. Otherwise the model needs a format the engine has.
 
+Step 2 is the one that needs Python with `jinja2`, in `tie` too: it has to be the renderer that Hugging Face uses, because another one could read an unusual template differently.  Without it such a file is refused, and `--template-as` goes on without the comparison.
+
 Why this is safe: the rendering in step 2 happens once, at build time, on your machine, with your own file, in jinja2's sandbox (the template can read the test conversations and nothing else). Nothing in the image ever interprets a template, and the only templates an image can carry are ones whose hash the engine lists. An arbitrary template never runs where requests arrive. The cost is that a model trained on a genuinely different format cannot be served until the engine learns that format.
 
 ## Added tokens and grown vocabularies
 
-The vocabulary is read from the file, so tokens a fine-tune adds load like any other. `scripts/tie check` lists the control and user-defined tokens that are not Qwen's own. Two things to know:
+The vocabulary is read from the file, so tokens a fine-tune adds load like any other. `tie check` lists the control and user-defined tokens that are not Qwen's own. Two things to know:
 
 - The model can write an added token, and the engine prints its text, control tokens included (the proof fine-tune below answers `<|tie_ok|> Try to go to bed at the same time every night.`). Only the end-of-turn tokens stop the answer.
 - Text in a prompt is not split into special tokens: `<|my_token|>` typed into a message is read as ordinary text, not as the token's id ([MODELS.md](MODELS.md#tokenizer)).
@@ -151,13 +192,15 @@ Exact mode gives the same bytes on every chip and thread count ([VERIFICATION.md
 
 ```bash
 # a running server: its manifest, and its chat answer against the reference
-docker run -d -p 8080:8080 -e TIE_EXACT=1 IMAGE
-scripts/tie verify --url http://localhost:8080
+docker run -d -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -e TIE_EXACT=1 IMAGE
+tie verify --url http://localhost:8080
 # an image: the model file and engine inside it, the label, and the reference re-run with its own engine
-scripts/tie verify --image IMAGE --platform linux/arm64 --rerun
+tie verify --image IMAGE --platform linux/arm64 --rerun
 # a model file against a manifest
-scripts/tie verify --model my-model-Q4_K_M.gguf --manifest BUILD.JSON
+tie verify --model my-model-Q4_K_M.gguf --manifest BUILD.JSON
 ```
+
+`scripts/tie verify` prints the same.
 
 Exit status 0: everything you asked for was checked and passed.  1: a check failed.  2: it could not run, or an option does not apply.  3: `--rerun` had nothing to run, because the image has no model in it or the manifest no reference (`--skip-reference`), and the rest passed.
 
@@ -190,4 +233,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `scripts/tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `scripts/tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container of `tie build` on a GPU (its files are the ones of `scripts/tie build`); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

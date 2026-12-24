@@ -141,6 +141,7 @@ model_json() {
 }
 WLIC=Apache-2.0
 case $R_MODEL in nemotron-3-nano-*) WLIC=LicenseRef-NVIDIA-Nemotron-Open-Model-License ;; esac
+[ "$R_KIND" != user ] || WLIC=LicenseRef-Weights     # /licenses/WEIGHTS-LICENSE.TXT, the owner's
 LICENSES="MIT AND $WLIC"
 [ "$KIND" = server ] && LICENSES="MIT AND $WLIC AND BSD-3-Clause"
 RUN_URL=""

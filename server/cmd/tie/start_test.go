@@ -97,7 +97,11 @@ func fakeTool() {
 		if opt("--subscription") == "nope" {
 			die("ERROR: Subscription 'nope' not found. Check the spelling and casing and try again.")
 		}
-		say(m{"id": "sub-1", "name": "Test Sub", "state": "Enabled", "user": m{"name": "me@example.com"}})
+		name := "Test Sub"
+		if b, err := os.ReadFile(filepath.Join(dir, "label")); err == nil {
+			name = string(b)
+		}
+		say(m{"id": "sub-1", "name": name, "state": "Enabled", "user": m{"name": "me@example.com"}})
 	case is("vm list-usage"):
 		limit, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		say([]m{{"name": m{"value": "cores"}, "currentValue": "0", "limit": "60"},
@@ -140,6 +144,8 @@ func fakeTool() {
 		put("vm", g, "")
 	case is("network public-ip list"):
 		say([]m{{"ipAddress": "192.0.2.7"}})
+	case is("vm show"):
+		say(m{"vmId": "0a0a0a0a-1111-2222-3333-444444444444"})
 	case is("vm list"):
 		if len(list("vm")) > 0 {
 			say([]m{{"powerState": "VM running", "publicIps": "192.0.2.7"}})
@@ -148,7 +154,7 @@ func fakeTool() {
 	case is("config list"): // gcloud
 		say(m{"core": m{"account": "me@example.com", "project": os.Getenv("FAKE_PROJECT")}})
 	case is("projects describe"):
-		say(m{"name": "Test Project"})
+		say(m{"name": "Test Project", "projectNumber": "123"})
 	case is("compute machine-types describe"):
 		say(m{})
 	case is("compute regions describe"):
@@ -180,7 +186,7 @@ func fakeTool() {
 		case "get-serial-port-output":
 			fmt.Println("tie-server-gave-up")
 		case "describe":
-			say(m{"name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
+			say(m{"id": "456", "name": w[i+1], "networkInterfaces": []m{{"accessConfigs": []m{{"natIP": "192.0.2.8"}}}}})
 		case "list":
 			out := []m{}
 			for _, x := range list(kind) {
@@ -623,7 +629,7 @@ func TestStartNoOS(t *testing.T) {
 		want        []string // in what is said, and then in what is run
 		run         []string
 	}{
-		{"azure", "azure", e, []string{"--no-os", "--dry-run"}, true, []string{"port 8080", "NOT ENCRYPTED", "no operating system"},
+		{"azure", "azure", e, []string{"--no-os", "--dry-run"}, true, []string{"port 8080", "NOT ENCRYPTED: the token and the chats can be read on the way", "no operating system"},
 			[]string{"--specialized", "--enable-secure-boot false", "--user-data ", "--destination-port-ranges 8080"}},
 		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
 			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
@@ -645,7 +651,7 @@ func TestStartNoOS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		args := append([]string{c.cloud, "--image", "proj/img", "--expect", w.write("x.expect.json", string(b)), "--allow", "203.0.113.5"}, c.args...)
+		args := append([]string{c.cloud, "--image", "proj/img", "--expect", w.write("x.expect.json", string(b)), "--allow", "203.0.113.5", "--plain-http"}, c.args...)
 		ok, out, errs := w.run(cmdStart, "", args...)
 		if ok != c.code || w.things() != "" {
 			t.Errorf("%s, %s: %v, left %q\n%s", c.cloud, c.what, ok, w.things(), errs)
@@ -655,7 +661,7 @@ func TestStartNoOS(t *testing.T) {
 	}
 	b, _ := fast.JSON()
 	args := func(w *world) []string {
-		return []string{"aws", "--gpu", "g6.xlarge", "--dry-run", "--allow", "203.0.113.5", "--image", "tie-x", "--expect", w.write("x.expect.json", string(b))}
+		return []string{"aws", "--gpu", "g6.xlarge", "--plain-http", "--dry-run", "--allow", "203.0.113.5", "--image", "tie-x", "--expect", w.write("x.expect.json", string(b))}
 	}
 	w := newWorld(t, healthy) // an AMI from before
 	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "has no TPM, so it can't prove anything") {
@@ -667,7 +673,7 @@ func TestStartNoOS(t *testing.T) {
 		t.Errorf("no quota: %v\n%s", ok, errs)
 	}
 	w = newWorld(t, healthy)
-	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {
+	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--plain-http", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {
 		t.Errorf("no expectation: %v\n%s", ok, errs)
 	}
 }
@@ -691,7 +697,7 @@ func TestStartSaysUntested(t *testing.T) {
 		w := newWorld(t, up)
 		args := append(c.args, "--allow", "203.0.113.5", "--image", "x/y")
 		if slices.Contains(args, "--no-os") {
-			args = append(args, "--expect", w.write("e", string(e)))
+			args = append(args, "--plain-http", "--expect", w.write("e", string(e)))
 		} else {
 			args = append(args, "--manifest", w.build)
 		}

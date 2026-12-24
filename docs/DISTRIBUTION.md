@@ -157,7 +157,7 @@ the server's user) and `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE`,
 downloads the file, continues a cut transfer, checks size and sha256 and
 only then serves ([server/README.md](../server/README.md#model-file-downloaded-at-start)):
 
-    docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+    docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
 
 A Qwen4 model is two files. The second line of its pin file, with `ple` as
 the sixth field, pins the PLE table: any repository, the file with its folder
@@ -1388,6 +1388,10 @@ tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-
 
 `start-images.py` reads the attesting images back from the registry, without a login, and writes what each has to prove into `server/internal/start/images.json`.  `tie-program.sh` builds that into the program.  So whoever trusts the signed program needs no other file.  The same source, Go version and images give the same bytes.
 
+What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py` reads the engine and the server for each platform out of the release's server images, and the GPU program out of its NVIDIA container, each a layer of its own, and writes their digests into `server/internal/imagebuild/parts.json`.  The models are not downloaded.  Those layers have to stay in the registry as long as that `tie` is in use.
+
+With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system.  Only then does `tie build --raw` work, because the boot files are nowhere else but inside whole disks.  It is not set, and the job has not run yet.
+
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
 
 `publish` waits for the `tie` job.  A dry run (`attest_rows`) builds the images, checks the list against the runner's own registry, and builds `tie` without images.
@@ -1593,6 +1597,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
+| `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` and `--boot NAME=FILE`: an image of them and the boot files |
 | `tie-program.sh MODEL=REF ...` | [the program `tie`](#images-with-attestation-and-the-program-tie): `STEPS="build sign upload"` |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
@@ -1673,10 +1678,20 @@ checks the others.
    out of next.
 5. **Website and model pages.**  The hand-written pages on `gh-pages`, and the
    model pages, which come from `scripts/site/`.  Push them once the release is
-   published: their commands use the newest release's number.
+   published: their commands use the newest release's number.  **For the first
+   release after v0.8.6:** the server doesn't start without a token any more, so
+   every run line there needs `API_KEY` or `NO_API_KEY=1`.  That's ready on the
+   branches `site-api-key` (for `scripts/site/`) and `site-api-key-pages` (for
+   `gh-pages`).
 6. **GPU containers.**  Run the ones of this commit on a GPU, the V710's with
    `scripts/gpu/v710-check.sh` ([GPU containers](#gpu-containers)).
-7. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
+7. **Real model files.**  `make test-real-models` with files of each family
+   ([TESTING.md](TESTING.md)), on an x86-64 and on an ARM64 machine.  No
+   workflow runs these.
+8. **Security review.**  `docs/ATTACK-SURFACE.md` is checked in CI.  Before version 1,
+   and before a release with a new listening path or file format, also a full pass over
+   it: what came in since the last one, attacked place by place.
+9. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.
 

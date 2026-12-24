@@ -504,6 +504,8 @@ virtio_net_tx:
 .rl:
     cmp     [r8 + 2], r9w
     je      .rl_done
+    cmp     r11, QSIZE                  ; all are free: the device counts too many
+    jae     .rl_done
     mov     rax, r9
     and     rax, [rbx + Q_MASK]
     mov     eax, [r8 + 4 + rax * 8]

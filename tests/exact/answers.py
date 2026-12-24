@@ -429,6 +429,7 @@ class Local:
         if log:
             run = ["%s %s --tee %s" % (sys.executable, os.path.abspath(__file__), log)] + run
         env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS")}
+        env["NO_API_KEY"] = "1"
         env.setdefault("REQUEST_TIMEOUT", "2h")             # (a model larger than the memory reads its rows from the swap)
         self.err = tempfile.TemporaryFile()
         self.p = subprocess.Popen([a.server, "-listen", addr, "-engine", engine, "-model", path, "-exact", "-ctx", str(a.ctx),

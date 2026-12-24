@@ -11,9 +11,12 @@
 #                  refused, unless NO_IMAGES=1
 #   MACHINES       the same for images without an operating system: arguments
 #                  of start-images.py --machine, space separated
+#   PARTS          the server images whose engine and server `tie build` puts a model
+#                  beside, space separated, as parts.py takes them; or a file that
+#                  parts.py wrote. With none `tie build` knows no engine, and says so
 # build    build/dist/tie/: the five programs, static, without cgo. The same source,
-#          Go version and images give the same bytes. The checkout's own
-#          images.json is put back afterwards
+#          Go version, images and parts give the same bytes. The checkout's own
+#          images.json and parts.json are put back afterwards
 # sign     cosign sign-blob of each program -> .sigstore.json beside it (keyless in
 #          the release workflow, or COSIGN_KEY as in sign.sh)
 # upload   all of it to the release vVERSION of $GH_REPO (default: the repository of
@@ -21,15 +24,19 @@
 #          of the same name are replaced; on a published release refused.
 . "$(dirname "$0")/config.sh"
 dist_names; dist_version; cert_identity
-: "${STEPS:=build}" "${MACHINES:=}" "${NO_IMAGES:=}"
+: "${STEPS:=build}" "${MACHINES:=}" "${NO_IMAGES:=}" "${PARTS:=}"
 OUT="$REPO/build/dist/tie"
 LIST="$REPO/server/internal/start/images.json"
+PARTS_LIST="$REPO/server/internal/imagebuild/parts.json"
 PROGRAMS="tie-macos-arm64 tie-macos-amd64 tie-linux-amd64 tie-linux-arm64 tie-windows-amd64.exe"
 for S in $STEPS; do
 	case $S in build|sign|upload) ;; *) die "STEPS: build, sign, upload" ;; esac
 done
 
-put_back() { [ ! -f "$OUT/images.json.checkout" ] || mv "$OUT/images.json.checkout" "$LIST"; }
+put_back() {
+	[ ! -f "$OUT/images.json.checkout" ] || mv "$OUT/images.json.checkout" "$LIST"
+	[ ! -f "$OUT/parts.json.checkout" ] || mv "$OUT/parts.json.checkout" "$PARTS_LIST"
+}
 
 step_build() {
 	need_tool go
@@ -39,11 +46,17 @@ step_build() {
 		rm -rf "${OUT:?}"
 		mkdir -p "$OUT"
 		cp "$LIST" "$OUT/images.json.checkout"
+		cp "$PARTS_LIST" "$OUT/parts.json.checkout"
 		trap put_back EXIT
 	fi
 	if [ $# -gt 0 ] || [ -n "$MACHINES" ]; then
 		for _m in $MACHINES; do set -- "$@" --machine "$_m"; done
 		run python3 "$DIST/start-images.py" "$@"
+	fi
+	if [ -f "$PARTS" ]; then run cp "$PARTS" "$PARTS_LIST"
+	elif [ -n "$PARTS" ]; then
+		# shellcheck disable=SC2086
+		run python3 "$DIST/parts.py" $PARTS
 	fi
 	for P in $PROGRAMS; do
 		_t=${P#tie-}; _t=${_t%.exe}
@@ -53,6 +66,7 @@ step_build() {
 	done
 	if [ -n "$DRY_RUN" ]; then say "+ write tie-SHA256SUMS and tie-NOTICE.txt in $OUT"; return 0; fi
 	cp "$LIST" "$OUT/images.json"           # what is in them, to look at
+	cp "$PARTS_LIST" "$OUT/parts.json"
 	put_back; trap - EXIT
 	{
 		cat "$REPO/licenses/notices/tie.txt"

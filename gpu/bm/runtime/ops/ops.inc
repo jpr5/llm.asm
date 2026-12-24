@@ -36,11 +36,13 @@
 %define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
 %define WT_Q5_1         7               ; (the same)
 %define WT_Q8_0         8
+%define WT_Q3_K         11
 %define WT_Q4_K         12
 %define WT_Q5_K         13
 %define WT_Q6_K         14
 %define WT_BF16         30
 %define WT_IQ4_NL       20
+%define WT_IQ3_S        21
 %define WT_IQ4_XS       23
 %define WT_MXFP4        39
 %define WT_EXPERTS      0x80            ; pack_layouts only: | a type: its rows in a stack of experts
@@ -386,6 +388,7 @@
 %define TR_USED         100             ; u32 1: a tensor the program reads
 %define TR_FTYPE        104             ; u32 the file's type, where the device rows are of
                                         ;   another (PL_AS; 0: TR_TYPE)
+%define TR_SRCT         108             ; u32 the file's type of a tensor rewritten as Q6_K (recode.inc), or 0
 %define TR_SIZE         112
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)

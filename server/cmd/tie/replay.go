@@ -1,0 +1,529 @@
+package main
+
+// tie replay RECEIPT REQUEST: run a request again with its receipt's settings and
+// say match or no match (docs/RECEIPTS.md). It prints what scripts/tie replay
+// prints; TestReplayAsTheScript holds one to the other.
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const receiptSpec = "replay-receipt/0"
+
+// receiptFields are compared in this order. The names of the model and the context
+// length may differ between two servers that give the same answer, so they are not here.
+var receiptFields = []string{"spec", "arithmetic", "mode", "engine.name", "engine.version", "engine.commit", "model.sha256",
+	"model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
+	"settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
+	"settings.kv", "prompt.tokens", "prompt.sha256",
+	"output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256"}
+
+var receiptMayLack = []string{"model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
+	"output.text_sha256"} // up to v0.8.6
+
+var receiptWhy = map[string]string{
+	"arithmetic":  "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
+	"engine":      "replay on the release that made the receipt",
+	"model":       "not the model file the receipt was made with",
+	"prompt":      "the model read other tokens: another chat template",
+	"settings.kv": "start the server with ENGINE_ARGS=--kv and the receipt's value",
+}
+
+// correctedAt: the release that corrected an error in an arithmetic version without a
+// new number (docs/EXACT.md, "Corrections to 0.1").
+var correctedAt = map[string][3]int{"tie-exact/0.1": {0, 8, 6}}
+
+var (
+	releaseOf = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
+	exact0    = regexp.MustCompile(`^tie-exact/0\.\d+$`)
+	kvName    = regexp.MustCompile(`^[a-z0-9_]+$`)
+)
+
+// corrected is what to say when the two receipts' tokens differ, and one engine is
+// from before a correction and the other is not.
+func corrected(rec, now any) string {
+	arithmetic := plain(field(rec, "arithmetic"))
+	at, ok := correctedAt[arithmetic]
+	if !ok || !equal(field(rec, "arithmetic"), field(now, "arithmetic")) {
+		return ""
+	}
+	before := func(r any) bool {
+		m := releaseOf.FindStringSubmatch(plain(field(r, "engine.version")))
+		if m == nil {
+			return false
+		}
+		var v [3]int
+		for i := range v {
+			v[i], _ = strconv.Atoi(m[i+1]) // too long a number: the largest int
+		}
+		return slices.Compare(v[:], at[:]) < 0
+	}
+	old := before(rec)
+	if old == before(now) {
+		return ""
+	}
+	on := "that release or a later one"
+	if old {
+		on = "the release that made it, " + plain(field(rec, "engine.version"))
+	}
+	return fmt.Sprintf("  this alone does not mean that the receipt or the answer was changed: release %d.%d.%d corrected errors of %s, and an\n"+
+		"  answer that hit one gives other tokens since then. Replay it on %s to be sure\n"+
+		"  (docs/EXACT.md, \"Corrections to 0.1\")", at[0], at[1], at[2], arithmetic, on)
+}
+
+type part struct {
+	name  string
+	value any
+}
+
+// answerParts is what a chat answer says: every choice, its message field by field, and
+// why it stopped. Nothing for a stream's chunk, which has no message.
+func answerParts(answer any) []part {
+	var out []part
+	choices, _ := field(answer, "choices").([]any)
+	for i, c := range choices {
+		o, ok := c.(*object)
+		if !ok {
+			continue
+		}
+		if _, chunk := o.at["delta"]; chunk {
+			continue
+		}
+		at := ""
+		if i > 0 {
+			at = fmt.Sprintf("choices[%d].", i)
+		}
+		if m, ok := o.get("message").(*object); ok {
+			for _, k := range slices.Sorted(slices.Values(m.keys)) {
+				name := k
+				if k == "content" {
+					name = "text"
+				}
+				out = append(out, part{at + name, m.get(k)})
+			}
+		} else {
+			out = append(out, part{at + "message", o.get("message")})
+		}
+		out = append(out, part{at + "finish_reason", o.get("finish_reason")})
+	}
+	return out
+}
+
+// firstChanged names the first part that differs, the text before all others; "" when none does.
+func firstChanged(have, want []part) string {
+	if slices.EqualFunc(have, want, func(a, b part) bool { return a.name == b.name && equal(a.value, b.value) }) {
+		return ""
+	}
+	h, w := map[string]any{}, map[string]any{}
+	var names []string
+	for _, p := range have {
+		h[p.name] = p.value
+		names = append(names, p.name)
+	}
+	for _, p := range want {
+		w[p.name] = p.value
+		names = append(names, p.name)
+	}
+	slices.Sort(names)
+	if slices.Contains(names, "text") {
+		names = append([]string{"text"}, names...)
+	}
+	for _, n := range names {
+		a, inHave := h[n]
+		b, inWant := w[n]
+		if inHave != inWant || !equal(a, b) {
+			return n
+		}
+	}
+	return "answer" // a name that is there twice
+}
+
+// loadReceipt reads the receipt, and what the answer says when the file is the whole answer.
+// noWords: the file is an answer, or a part of one, with nothing in it to compare.
+func loadReceipt(path string) (receipt *object, says []part, noWords bool, err error) {
+	var b []byte
+	if path == "-" {
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, nil, false, err
+	}
+	v, err := readOnce(b)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("%s: %v", path, err)
+	}
+	parts, inAnswer := answerParts(v), false
+	rec, _ := v.(*object)
+	if rec != nil && !slices.Contains(rec.keys, "spec") {
+		for _, k := range rec.keys { // Go's programs read "Choices" as choices, and would show that
+			if k != "choices" && strings.EqualFold(k, "choices") {
+				return nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
+			}
+		}
+		rec, _ = rec.get("receipt").(*object)
+		inAnswer = true
+	}
+	if rec == nil || !slices.Contains(rec.keys, "spec") {
+		return nil, nil, false, fmt.Errorf("%s holds no receipt", path)
+	}
+	if spec, ok := rec.get("spec").(string); spec != receiptSpec {
+		if spec = plain(rec.get("spec")); ok {
+			spec = "'" + spec + "'"
+		}
+		return nil, nil, false, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
+	}
+	for _, f := range receiptFields {
+		if !slices.Contains(receiptMayLack, f) && field(rec, f) == nil {
+			return nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
+		}
+	}
+	return rec, parts, inAnswer && len(parts) == 0, nil
+}
+
+// replayBody is the request again, with every setting as the receipt has it.
+func replayBody(raw []byte, rec *object) ([]byte, error) {
+	v, err := readJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	body, ok := v.(*object)
+	if !ok {
+		return nil, errors.New("it is no JSON object")
+	}
+	for _, k := range []string{"model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs", "top_logprobs", "reasoning_effort"} {
+		body.drop(k)
+	}
+	s := rec.get("settings").(*object) // loadReceipt has read fields of it
+	for _, k := range []string{"temperature", "top_p", "seed", "max_tokens"} {
+		body.set(k, s.get(k))
+	}
+	body.set("think", s.get("thinking"))
+	body.set("receipt", true)
+	for _, k := range []string{"reasoning_effort", "prompt_date"} {
+		if v, ok := s.at[k]; ok {
+			body.set(k, v)
+		}
+	}
+	return []byte(dump(body, ", ", ": ")), nil
+}
+
+type replayer struct {
+	url, token, engine, model, ple, server, save string
+}
+
+// local starts the Go server with the given engine and model on a free local port. stop ends it.
+func (a *replayer) local(kv string) (url string, stop func(), err error) {
+	server := a.server
+	if server == "" {
+		server = filepath.Join("build", "server", "server")
+		if exe, err := os.Executable(); err == nil { // build/tie
+			if f := filepath.Join(filepath.Dir(exe), "server", "server"); exists(f) {
+				server = f
+			}
+		}
+	}
+	files := []string{server, a.engine, a.model}
+	if a.ple != "" {
+		files = append(files, a.ple)
+	}
+	for _, f := range files {
+		if !exists(f) {
+			return "", nil, fmt.Errorf("%s not found (make server; make)", f)
+		}
+	}
+	if !kvName.MatchString(kv) { // it goes on the engine's command line
+		return "", nil, fmt.Errorf("the receipt's settings.kv is %s: no such cache", dump(kv, ", ", ": "))
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	addr := l.Addr().String()
+	l.Close()
+	if !strings.ContainsRune(server, filepath.Separator) {
+		server = "." + string(filepath.Separator) + server // the file that was looked at, not one in PATH
+	}
+	c := exec.Command(server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact", "-engine-args", "--exact --kv "+kv)
+	if a.ple != "" {
+		c.Args = append(c.Args, "-ple", a.ple)
+	}
+	c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
+		k, _, _ := strings.Cut(e, "=")
+		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH"}, k)
+	})
+	c.Env = append(c.Env, "NO_API_KEY=1") // ours alone, on a loopback port, for one request
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	if err := c.Start(); err != nil {
+		return "", nil, err
+	}
+	ended := make(chan struct{})
+	go func() { c.Wait(); close(ended) }()
+	stop = func() {
+		if c.Process.Signal(syscall.SIGTERM) != nil {
+			c.Process.Kill()
+		}
+		<-ended
+	}
+	url = "http://" + addr
+	look := &http.Client{Timeout: 5 * time.Second}
+	for {
+		if resp, err := look.Get(url + "/readyz"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return url, stop, nil
+			}
+		}
+		select {
+		case <-ended:
+			s := []rune(strings.TrimSpace(stderr.String()))
+			return "", nil, fmt.Errorf("the server stopped: %s", string(s[max(0, len(s)-600):]))
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// ask sends the request and returns the answer.
+func (a *replayer) ask(url string, body []byte) (any, error) {
+	req, err := http.NewRequest("POST", strings.TrimRight(url, "/")+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	c := newClient(false).http
+	c.Timeout = time.Hour
+	if f := os.Getenv("SSL_CERT_FILE"); f != "" { // Go looks at it by itself, but not on a Mac
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(b) {
+			return nil, fmt.Errorf("SSL_CERT_FILE: %s has no certificate", f)
+		}
+		c.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse } // the token stays here
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %v", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the server refused the replay (%d): %s", resp.StatusCode, strings.TrimSpace(strings.ToValidUTF8(string(b), "\ufffd")))
+	}
+	v, err := readJSON(b)
+	if err != nil {
+		return nil, fmt.Errorf("the server's answer: %v", err)
+	}
+	return v, nil
+}
+
+func cmdReplay(args []string) (bool, error) {
+	fs := flag.NewFlagSet("replay", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: tie replay RECEIPT REQUEST --url URL [--token T] [--model FILE] [--ple FILE] [--save FILE]\n"+
+			"       tie replay RECEIPT REQUEST --engine ASM-LLM --model FILE [--ple FILE] [--server SERVER] [--save FILE]\n"+
+			"RECEIPT: the receipt, or the answer that carried it (- : stdin); REQUEST: the request body as sent")
+		fs.PrintDefaults()
+	}
+	var a replayer
+	oneVar(fs, &a.url, "url", "the server to ask")
+	fs.StringVar(&a.token, "token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
+	oneVar(fs, &a.engine, "engine", "an asm-llm binary: start the server here with it")
+	oneVar(fs, &a.model, "model", "the model file: with --engine the one to run, with --url one that the receipt has to name")
+	oneVar(fs, &a.ple, "ple", "the same for the PLE table, a Qwen4 model's second file")
+	oneVar(fs, &a.server, "server", "with --engine: the server binary (default: build/server/server)")
+	oneVar(fs, &a.save, "save", "write the replay's own receipt")
+	var files []string
+	for fs.Parse(args); fs.NArg() > 0; fs.Parse(args) { // options before, between and after the two files
+		files, args = append(files, fs.Arg(0)), fs.Args()[1:]
+	}
+	switch {
+	case len(files) != 2:
+		return false, errors.New("replay needs two files: RECEIPT REQUEST")
+	case a.url != "" && (a.engine != "" || a.server != ""):
+		return false, errors.New("--engine and --server start a server here, --url asks one that runs: give one of them")
+	case a.server != "" && a.engine == "":
+		return false, errors.New("--server needs --engine")
+	}
+	return a.run(files[0], files[1])
+}
+
+// run says whether they match; an error means that the replay could not be run.
+func (a *replayer) run(receipt, request string) (bool, error) {
+	say := func(format string, v ...any) { fmt.Printf(format+"\n", v...) }
+	js := func(v any) string { return dump(v, ", ", ": ") }
+	rec, parts, noWords, err := loadReceipt(receipt)
+	if err != nil {
+		return false, err
+	}
+	raw, err := os.ReadFile(request)
+	if err != nil {
+		return false, err
+	}
+	h := sha256.Sum256(raw)
+	if got, want := hex.EncodeToString(h[:]), field(rec, "input.sha256"); !equal(got, want) {
+		say("NO MATCH: input.sha256: the receipt has %s, %s has %s", plain(want), request, got)
+		say("  not the request the receipt was made for (it must be the body as sent, byte for byte)")
+		return false, nil
+	}
+	// the files at hand: with --url, what the server says of its own proves nothing about them
+	for _, f := range []struct{ name, file string }{{"model.sha256", a.model}, {"model.ple_sha256", a.ple}} {
+		if f.file == "" {
+			continue
+		}
+		if st, err := os.Stat(f.file); err != nil || !st.Mode().IsRegular() {
+			return false, fmt.Errorf("%s not found", f.file)
+		}
+		got, err := fileSHA256(f.file)
+		if err != nil {
+			return false, err
+		}
+		if want := field(rec, f.name); !equal(got, want) {
+			has := "none"
+			if want != nil && want != "" {
+				has = plain(want)
+			}
+			say("NO MATCH: %s: the receipt has %s, %s has %s", f.name, has, f.file, got)
+			say("  not the file the receipt was made with")
+			return false, nil
+		}
+	}
+	body, err := replayBody(raw, rec)
+	if err != nil {
+		return false, fmt.Errorf("%s: %v", request, err)
+	}
+	url := a.url
+	if url == "" {
+		if a.engine == "" || a.model == "" {
+			return false, errors.New("replay needs --url, or --engine and --model")
+		}
+		var stop func()
+		if url, stop, err = a.local(plain(field(rec, "settings.kv"))); err != nil {
+			return false, err
+		}
+		defer stop()
+	}
+	answer, err := a.ask(url, body)
+	if err != nil {
+		return false, err
+	}
+	now, ok := field(answer, "receipt").(*object)
+	if !ok {
+		return false, errors.New("the server's answer has no receipt (a release from before receipts?)")
+	}
+	if a.save != "" {
+		if err := os.WriteFile(a.save, []byte(dump(now, ",", ":")), 0o644); err != nil {
+			return false, err
+		}
+	}
+	for _, f := range receiptFields {
+		want, have := field(rec, f), field(now, f)
+		if f == "output.text_sha256" && (want == nil || have == nil) {
+			continue // one of the two releases does not write it
+		}
+		if equal(want, have) {
+			continue
+		}
+		say("NO MATCH: %s: the receipt has %s, the replay %s", f, js(want), js(have))
+		group, _, _ := strings.Cut(f, ".")
+		why := receiptWhy[f]
+		if why == "" {
+			why = receiptWhy[group]
+		}
+		if f == "arithmetic" && (exact0.MatchString(plain(want)) || exact0.MatchString(plain(have))) {
+			why += "\n  a version 0.N is from before the final release: the arithmetic can change in any release, and an " +
+				"answer replays only on the same 0.N"
+		}
+		if why != "" {
+			say("  %s", why)
+		}
+		same := equal(field(rec, "output.sha256"), field(now, "output.sha256"))
+		if group != "output" {
+			say("  the output tokens are %s", map[bool]string{true: "the same", false: "different"}[same])
+		}
+		if c := corrected(rec, now); !same && c != "" {
+			say("%s", c)
+		}
+		return false, nil
+	}
+	text := ""
+	if len(parts) > 0 {
+		if f := printable(firstChanged(parts, answerParts(answer))); f != "" {
+			say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s", f, f, receipt)
+			say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
+			return false, nil
+		}
+		text = ", and the same text"
+	}
+	say("MATCH: %s output tokens, sha256 %s%s", plain(field(rec, "output.tokens")), plain(field(rec, "output.sha256")), text)
+	if noWords {
+		say("  note: only the tokens were compared: there is no text in %s", receipt)
+	}
+	asked, _ := readJSON(raw) // replayBody has read it
+	for _, k := range [][2]string{{"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},
+		{"max_completion_tokens", "max_tokens"}, {"think", "thinking"}, {"prompt_date", "prompt_date"}} {
+		want, have := field(asked, k[0]), field(rec, "settings."+k[1])
+		if want != nil && !equal(want, have) && !nearly(want, have) {
+			say("  note: the request asks for %s %s, and the answer was made with %s", k[0], js(want), js(have))
+		}
+	}
+	if a.url != "" && a.model == "" {
+		say("  note: that it ran this model file is the server's word: --model FILE compares yours with the receipt")
+	} else if ple := field(rec, "model.ple_sha256"); a.url != "" && ple != nil && ple != "" && a.ple == "" {
+		say("  note: that it ran this PLE table is the server's word: --ple FILE compares yours with the receipt")
+	}
+	if slices.Contains(rec.keys, "signature") {
+		say("  note: a replay does not check the receipt's signature: tie verify --receipt does")
+	}
+	if equal(field(rec, "engine.version"), "unknown") || equal(field(rec, "engine.commit"), "unknown") {
+		say("  note: the server does not know its version or commit, so the engines were not compared in full")
+	}
+	return true, nil
+}
+
+// nearly: the engine's floats have 32 bits.
+func nearly(want, have any) bool {
+	w, ok := want.(json.Number)
+	if !ok || !isFloat(w) {
+		return false
+	}
+	x, ok1 := number(want)
+	y, ok2 := number(have)
+	if !ok1 || !ok2 {
+		return false
+	}
+	a, _ := x.Float64()
+	b, _ := y.Float64()
+	return math.Abs(a-b) <= 1e-6*math.Abs(a)
+}

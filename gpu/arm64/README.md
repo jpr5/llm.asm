@@ -1,0 +1,63 @@
+# The engine for NVIDIA GPUs on ARM64
+
+`tie-nv`: TIE's op runtime on an ARM64 machine with an NVIDIA GPU, straight to
+NVIDIA's kernel driver, without CUDA and without a C library.  The first machine
+is a DGX Spark, whose CPU and GPU share one memory.  It reads a GGUF file of the
+Qwen3 or the Qwen3.5 family (without experts) in exact mode, token ids in, token
+ids out.  On December 23, 2026 it ran on
+one Spark, driver 580.196.07: Qwen3-4B's four recorded questions, twice, every
+token and its probability as recorded.  Qwen3.5 has not run on a GPU here.
+
+    sh gpu/arm64/build.sh                   needs as, ld and python3 -> build/arm64/tie-nv
+    build/arm64/tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]
+
+| Part | Where it is | Shared with |
+|---|---|---|
+| graph program (`.opb`) | `gpu/bm/runtime/ops/families` | every engine |
+| what runs it: strings, expressions, code, tensors, RoPE tables; the GGUF reader | `gpu/metal/prog.s`, `gguf.s` | Metal (`NVOPS` leaves Metal's part out, `elf.py` rewrites the syntax) |
+| calls, weights, activations, set-up, runs | `prog_nv.inc` | |
+| recorder: calls to rows of the pack, forms between them | `rec.s` | (a port of `gpu/bm/runtime/ops/graph.asm`) |
+| encoder: launch slots, one hardware chain for a graph | `enc.s` | (a port of `encoders/qmd3.asm`) |
+| pack: arguments, conditions, weight conversion | `pack.s` | (a port of `gpu/bm/kernels/sm86`'s functions) |
+| pack: table, kernels, numbers of the op interface | `rows120.s`, `kernels120.inc`, `pack120.xz`, `ops.inc` | written by `gen.py` from the x86-64 engine's sources |
+| the driver's client | `gpu/spark/nvrm.s` | the Spark's jobs (`gpu/spark`) |
+| RoPE angles | `aarch64/math.s`, `arch.s` | the CPU engine |
+
+Metal's own recorder (`gpu/metal/opsrt.s`) is not shared: it orders Metal's
+command buffers and knows Metal's forms.  This one is the x86-64 engine's, so
+that both start the same launches.
+
+Where memory is, is the client's business: `mem_new`, `mem_put`, `mem_stage`,
+`mem_sent` and `g_membar` in `nvrm.s`.  On a Spark the CPU writes where the GPU
+reads.  A card with its own memory would need those functions once more, with a
+staging buffer and the copy engine; they are not written.
+
+HOW is how it asks for memory (`HOW_*` in `gpu/spark/spark.inc`; 0 without it).
+PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
+clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a
+table of it.  Without PROFILE no launch differs from the x86-64 engine's.
+
+When it starts, it names the chip, by the driver's architecture and implementation
+number and not by the shader model, and says whether its kernels ever ran right on
+that chip: [gpu/chips.tsv](../chips.tsv) is the record, one row for each run, with
+the kernels that it started and their bytes.  A kernel that has changed since is not
+proven there any more, and the engine says so.  A chip without a row is told and used
+all the same.
+
+## Tests, without a GPU
+
+`make test-arm64-engine`: the program runs (natively or under qemu-aarch64)
+against a model of the driver and the GPU, and the x86-64 engine's Blackwell
+build against the tracing driver, with the same files and prompts.  Launch by
+launch the kernel, its descriptor and every argument must be the same, addresses
+buffer by buffer, and so must the converted weights.  `engine_test.py shape` does it for files with
+Qwen3-4B's and Qwen3.5-4B's layers and sizes.
+
+A second prompt in one run finds Qwen3.5's recurrent states zero again.
+
+`make test-arm64-engine-emu`: two small Qwen3 files from start to end, every
+kernel on the SASS emulator.  All 151,936 scores after the prompt, and after each
+written token where they can be compared, are the CPU engine's bytes, and so are
+the tokens.  About half an hour.  Then a small Qwen3.5: all 248,320 scores
+after the prompt and after each written token, and the log-probabilities.  Hours,
+because its embedding rows are converted there, too.

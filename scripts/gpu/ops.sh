@@ -12,7 +12,9 @@
 # prefixed q35_; kernels/sm86/multi-arch: kernels_sm86, kernels_moe, prefixed
 # ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified but for a cycle
-# of stall where a kernel reads a maximum too early (fmnmx_stalls.py).
+# of stall where a kernel reads a maximum too early (fmnmx_stalls.py) and the
+# Qwen3.5 attention's KV head, for any group of query heads (kv_group.py).
+# kq_macros.inc: the macros of their K-quant prompt GEMM (kq_macros.py).
 # Needs nasm, GNU ld / objcopy, python3, make.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,7 +31,9 @@ sh_=$src/shared
 # 1. upstream's objects
 make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
+python3 "$top/scripts/gpu/kv_group.py" "$q35"
 make -s -C "$q35" build/kernels.o
+python3 "$top/scripts/gpu/kq_macros.py" "$dense" "$out/kq_macros.inc"
 ma=$src/00-engine/kernels/sm86/multi-arch
 make -s -C "$ma" build/kernels_sm86.o build/kernels_moe.o
 python3 "$top/scripts/gpu/fmnmx_stalls.py" "$dense/build/kernels_sm86.o" "$q35/build/kernels.o" \
@@ -44,7 +48,7 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 
 # 2. TIE's objects (programs.o: the graph programs)
 ops=$top/gpu/bm/runtime/ops
-inc="-I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
+inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
 nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"

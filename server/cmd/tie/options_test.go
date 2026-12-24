@@ -317,7 +317,7 @@ func TestExpectFile(t *testing.T) {
 	good := file(nil, "", "")
 	good = good[:2:2]
 	commands := map[string][]string{
-		"tie": {os.Args[0], "offline", "--evidence", testdata + "nitrotpm-bm-evidence.json", "--nonce", nonceOf(t, "nitrotpm-bm"), "--attest-platform", "nitrotpm"},
+		"tie": {os.Args[0], "offline", "--evidence", testdata + "nitrotpm-bm-evidence.json", "--nonce", nonceOf(t, "nitrotpm-bm"), "--attest-platform", "nitrotpm", "--at", "2026-12-24T04:21:00Z"},
 		"tie, a receipt": {os.Args[0], "verify", "--receipt", testdata + "nitrotpm-bm-capital-answer.json", "--evidence", testdata + "nitrotpm-bm-capital-evidence.json",
 			"--attest-platform", "nitrotpm"},
 	}

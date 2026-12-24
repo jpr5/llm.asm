@@ -33,10 +33,11 @@ const Schema = "tie.attestation/v1"
 // The measurements, in the order they are extended into the PCR. The first
 // four are always there; ple (a Qwen4 model's table), draft and kev only when
 // the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate),
+// machine when it was given a secret (MachineBinding),
 // receipt (ReceiptSignature.KeyDigest of the receipt key) not from servers older than it.
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"ple", "draft", "kev", "tls", ReceiptEvent}
+	OptionalEvents = []string{"ple", "draft", "kev", "tls", MachineEvent, ReceiptEvent}
 )
 
 // KindBareMetal marks evidence from the bare-metal image on an Azure

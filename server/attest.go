@@ -67,7 +67,11 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 		files = append(files, attest.File{Name: "kev", Path: cfg.KevHead})
 	}
 	if tlsCert != nil {
-		files = append(files, attest.File{Name: "tls", Path: cfg.TLSCert, Digest: attest.TLSKeyDigest(tlsCert)})
+		key := attest.TLSKeyDigest(tlsCert)
+		files = append(files, attest.File{Name: "tls", Path: cfg.TLSCert, Digest: key})
+		if len(cfg.AttestMachine) > 0 {
+			files = append(files, attest.File{Name: attest.MachineEvent, Digest: attest.MachineBinding(cfg.AttestMachine, key)})
+		}
 	}
 	return files
 }
@@ -76,6 +80,12 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 // any failure stops the server (a server asked to attest does not run
 // unattested).
 func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (*attDevice, error) {
+	if cfg.AttestMachineFile != "" {
+		var err error
+		if cfg.AttestMachine, err = attest.ReadMachineSecret(cfg.AttestMachineFile); err != nil {
+			return nil, err
+		}
+	}
 	opt := attest.Options{
 		PCR: cfg.AttestPCR, Files: attestFiles(cfg, tlsCert),
 		Arch: runtime.GOARCH, Mode: cfg.PromptMode,
@@ -184,7 +194,13 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badRequest("receipt", "unsupported_parameter", "this server signs its receipts: ask for evidence with a nonce alone"))
 		return
 	}
+	done := s.evidence.take(r.Context())
+	if done == nil {
+		s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "evidence_busy", "", "too many requests for evidence; retry later"})
+		return
+	}
 	ev, err := s.att.Evidence(nonce, s.build)
+	done()
 	if err != nil {
 		s.log.Error("attestation", "err", err)
 		writeError(w, http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence")

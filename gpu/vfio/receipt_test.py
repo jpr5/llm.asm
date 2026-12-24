@@ -45,7 +45,7 @@ class Server:
             self.url = "http://127.0.0.1:%d" % s.getsockname()[1]
         env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "TIE_EXACT")}
         env.update(LISTEN=self.url[7:], MODEL_PATH=os.path.abspath(model), MODEL_NAME="m", ENGINE_PATH=engine, ENGINE_ARGS=mode,
-                   CTX_LEN="2048", SLOTS="1", WORKERS="1")
+                   CTX_LEN="2048", SLOTS="1", WORKERS="1", NO_API_KEY="1")
         self.log = tempfile.TemporaryFile()
         self.p = subprocess.Popen([binary, "-build-manifest", version], env=env, stdout=self.log, stderr=self.log)
         for _ in range(3000):
@@ -109,7 +109,8 @@ def main():
         for m in a.models:
             name = os.path.basename(m)
             with open(m, "rb") as f:
-                qwen35 = b"qwen35" in f.read(4096)
+                head = f.read(4096)
+            qwen35, thinks = b"qwen35" in head, b"qwen3" in head
             engine = a.cpu35 if qwen35 and a.cpu35 else a.cpu
             cpu = Server(a.server, engine, m, "--exact", build)
             gpu = Server(a.server, a.gpu, m, "--exact", build)
@@ -119,6 +120,10 @@ def main():
                 for what, q in REQUESTS + ([LONG] if ctx == 2048 else []) + ([FULL] if ctx <= 512 or not a.same else []):
                     body = json.dumps(dict(q, receipt=True)).encode()
                     (cs, ct), (gs, gt) = cpu.post(body), gpu.post(body)
+                    if q.get("think") and not thinks:       # refused, in the same words; then without it
+                        check("%s: %s: a model that can't think" % (name, what), cs == gs == 400 and ct == gt and "unsupported_parameter" in gt, gt.strip()[:120])
+                        body = json.dumps(dict({k: v for k, v in q.items() if k != "think"}, receipt=True)).encode()
+                        (cs, ct), (gs, gt) = cpu.post(body), gpu.post(body)
                     c, g = receipt(ct), receipt(gt)
                     hide = r'"created":\d+' if a.same else r'"output":\{[^}]*\}|"created":\d+'
                     ok = cs == gs == 200 and c and g and re.sub(hide, "", c) == re.sub(hide, "", g)

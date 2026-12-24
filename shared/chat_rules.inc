@@ -5,7 +5,8 @@ CT_NOTE once per pass: the texts, the programs, the table of kinds. Text of a no
 CT_NOTE The programs write what server/archtmpl.go and server/template.go write, segment for segment
 CT_NOTE (server/chat_asm_test.go holds them against each other).
 CT_NOTE
-CT_NOTE CT_ID n: the special token n of READY. It ends the piece of text before it
+CT_NOTE CT_ID n: the special token n of READY. It ends the piece of text before it. CT_IDN n: the token whose id is
+CT_NOTE one more than that one (Inkling 2: message_model after message_user)
 CT_NOTE CT_LIT text, CT_ROLE, CT_BODY how: text into the piece. CT_CUT ends the piece: a piece is one TEXT segment
 CT_NOTE CT_ROLE GEMMA: the role, model for an assistant. CT_DATE: today, YYYY-MM-DD
 CT_NOTE CT_BODY: the text of the message. RAW as it is, TRIM without white space at its ends, AFTER what follows its
@@ -18,6 +19,8 @@ CT_NOTE CT_EACH to CT_NEXT: once per message left. CT_TAKE: this message is done
 CT_NOTE CT_WHEN condition to CT_END: only if it holds. They do not nest. FIRSTSYS: the message at hand is a system message
 CT_NOTE THINKSYS: that, and thinking is on
 CT_NOTE NOSTRENGTH: the piece so far names no reasoning strength
+CT_NOTE ANSWER: the reply is JSON (response_format): a program whose replies are messages then opens the answer
+CT_NOTE NOTSYS1: the message at hand is no system message, or none is left: the first time only
 CT_NOTE CT_TURNS: refuse messages that are not user and assistant in turn. CT_DONE: the prompt is complete
 
 CT_TEXT nl
@@ -157,6 +160,8 @@ CT_B 34
 CT_S "."
 CT_TEXT to_user
 CT_S " to=user"
+CT_TEXT inkling_effort
+CT_S "Thinking effort level: 0.9"
 CT_TEXT end
 
 CT_NOTE ---- 0: Qwen3, and Qwen3.5 with the ids of its READY frame: im_start, im_end, think, end of think, user
@@ -510,6 +515,11 @@ CT_END
 CT_NEXT
 CT_ID 0
 CT_LIT assistant
+CT_WHEN ANSWER
+CT_ID 3
+CT_LIT final
+CT_ID 1
+CT_END
 CT_DONE
 
 CT_NOTE ---- 14 Granite 4.0, 15 Granite 4.1: no default system message ----
@@ -808,5 +818,53 @@ CT_ID 3
 CT_NEXT
 CT_ID 1
 CT_LIT assistant
+CT_WHEN ANSWER
+CT_CUT
+CT_LIT to_user
+CT_ID 2
+CT_END
 CT_DONE
-CT_KIND 22, "end"
+
+CT_NOTE ---- 22 Inkling 2, thinking effort 0.9 (the default of its template): before the first message that is no
+CT_NOTE system message. No generation prompt: the model names its messages ----
+CT_KIND 22, "inkling-2"
+CT_EACH
+CT_WHEN NOTSYS1
+CT_ID 0
+CT_ID 1
+CT_LIT inkling_effort
+CT_ID 2
+CT_END
+CT_WHEN SYSTEM
+CT_ID 0
+CT_END
+CT_WHEN USER
+CT_ID 3
+CT_END
+CT_WHEN ASST
+CT_IDN 3
+CT_END
+CT_ID 1
+CT_WHEN ASST
+CT_BODY VISIBLE
+CT_END
+CT_WHEN NOTASST
+CT_BODY RAW
+CT_END
+CT_ID 2
+CT_WHEN ASST
+CT_ID 4
+CT_END
+CT_NEXT
+CT_WHEN NOTSYS1
+CT_ID 0
+CT_ID 1
+CT_LIT inkling_effort
+CT_ID 2
+CT_END
+CT_WHEN ANSWER
+CT_IDN 3
+CT_ID 1
+CT_END
+CT_DONE
+CT_KIND 23, "end"

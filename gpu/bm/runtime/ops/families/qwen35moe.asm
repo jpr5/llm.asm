@@ -17,7 +17,7 @@ flags 1
 shortname "Qwen3.5 MoE"
 
 u32 dim     = meta(@embedding_length)
-u32 nlayer  = meta(@block_count)
+u32 nlayer  = meta(@block_count) - meta_or(@nextn_predict_layers, 0) ; (the MTP blocks after them: not run)
 u32 interval = meta_or(@full_attention_interval, 4)
 u32 nh      = meta(@attention.head_count)
 u32 nkv     = meta(@attention.head_count_kv)
@@ -56,8 +56,8 @@ ltensor attn_norm "blk.%d.attn_norm.weight"  types f32
 ltensor post_norm "blk.%d.post_attention_norm.weight"  types f32
 ltensor wqkv      "blk.%d.attn_qkv.weight" optional  types q8_0 q4_k q5_k q6_k
 ltensor wz        "blk.%d.attn_gate.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor walpha    "blk.%d.ssm_alpha.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor wbeta     "blk.%d.ssm_beta.weight" optional  types q8_0 q4_k q5_k q6_k
+ltensor walpha    "blk.%d.ssm_alpha.weight" optional  types f32 q8_0 q4_k q5_k q6_k
+ltensor wbeta     "blk.%d.ssm_beta.weight" optional  types f32 q8_0 q4_k q5_k q6_k
 ltensor conv      "blk.%d.ssm_conv1d.weight" optional  types f32
 ltensor ssm_a     "blk.%d.ssm_a" optional  types f32
 ltensor dt_bias   "blk.%d.ssm_dt.bias" optional  types f32

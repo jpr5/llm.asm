@@ -59,8 +59,16 @@ moe_row_bytes:
     imul eax,eax,176
     ret
 .6: cmp edi,WT_Q6_K
-    jne .no
+    jne .x
     imul eax,eax,210
+    ret
+.x: cmp edi,WT_IQ4_XS
+    jne .n
+    imul eax,eax,136
+    ret
+.n: cmp edi,WT_IQ4_NL
+    jne .no
+    imul eax,eax,144
     ret
 .no:
     xor eax,eax
@@ -1073,8 +1081,13 @@ q_q3_attn:
     mov ecx,0x188
     jmp q3_state
 ; the chunk's kernel by its rows, as multi-arch's .p_gqa_f32: the FP32
-; kernel up to 32 tokens, the HMMA one above
+; kernel up to 32 tokens, the HMMA one above (attn_kv.inc's where p_atk says so)
 s_q3_attn:
+%ifndef SASS_SM120
+    lea r11,[rel k_atk_f32]
+    call p_atk
+    jc s_atk
+%endif
     lea rax,[rel ma_k_causal_gqa_batch_f16_outf32]
     lea r11,[rel ma_k_causal_gqa_hmma_batch_f16_outf32]
     jmp s_attn

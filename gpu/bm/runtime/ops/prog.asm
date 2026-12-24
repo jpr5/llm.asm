@@ -104,9 +104,10 @@ default rel
                                         ; then the RoPE extras' and row orders' offsets
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
-%define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression
-%define EXT_CACHE      16              ; u32 (a count of 4: EXT_REQ or -1, then) the
-                                        ; expression of a position's bytes in a layer
+%define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression (-1: none)
+%define EXT_CACHE       16              ; u32 (a count of 4) the expression of a position's bytes in
+                                        ; a layer (-1: none)
+%define EXT_TT          20              ; u32 (a count of 5) u32 per tensor decl: the types under test
 
 ; field kinds
 %define K_U32           1
@@ -206,6 +207,10 @@ ops_entry:
     call eval_scalars
     test rax,rax
     jnz .bad_meta
+    call q35_untried
+    lea rdi,[rel s_q35_untried]
+    test eax,eax
+    jnz .file
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
@@ -289,6 +294,10 @@ ops_entry:
 .bad_graph:
     cmp qword [rel g_oom],0             ; (not for want of a kernel)
     jne .oom
+    xor ebx,ebx
+    lea rdi,[rel s_full]
+    cmp byte [rel ops_err],5            ; (nor for a kernel: enc_slot)
+    je .fail
     call no_row_why
     mov rbx,rax
     lea rdi,[rel s_bad_graph]
@@ -395,9 +404,14 @@ ops_probe:
     jz .no
     mov [rel g_prog],rax
     mov qword [rel g_miss],0
+    call q35_untried                    ; a kind that no card has run: ops_entry says so, and
+    cmp eax,1                           ; the host's other engine does not get it, whatever its
+    je .yes                             ; matrices' types are
+    ja .no                              ; F32 ssm_alpha in another kind: that engine, as before
     call plan_tensors
     test rax,rax
     jnz .no
+.yes:
     xor eax,eax
     jmp .r
 .no:
@@ -406,6 +420,86 @@ ops_probe:
 .bad:
     mov rax,-1
 .r: pop rbx
+    ret
+
+; q35_untried() -> eax: 1 a Qwen3.5 file of a kind that no card has run in the mode
+; asked for, and no test (TIE_FAST=t, TIE_EXACT=t): an MTP block (Ornith, Qwen3.8), or a
+; number of query heads a KV head that is no power of two (the 27B files); in exact mode
+; also more than four, a number of value heads that is no power of two, or ssm_alpha
+; not Q8_0. 2: F32 ssm_alpha alone, in fast mode. 0: none of these. When a card has run
+; them, this goes, and tie's q35_untried with it
+q35_untried:
+    push rbx
+    push r12
+    sub rsp,8
+    xor ebx,ebx
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz .r
+    mov rcx,[rel g_arch]
+    mov rax,'qwen35mo'
+    cmp [rcx],rax
+    je .q
+    cmp dword [rcx],'qwen'
+    jne .r
+    cmp word [rcx+4],'35'
+    jne .r
+    cmp byte [rcx+6],0
+    jne .r
+.q: lea rdi,[rel s_k_nextn]
+    call meta_value
+    jc .nomtp
+    test eax,eax
+    jnz .yes
+.nomtp:
+    lea rdi,[rel s_k_nkv]
+    call meta_value
+    jc .r
+    mov r12d,eax
+    test eax,eax
+    jz .r
+    lea rdi,[rel s_k_nh]
+    call meta_value
+    jc .r
+    xor edx,edx
+    div r12d
+    mov r12d,eax
+    lea ecx,[rax-1]
+    test ecx,eax
+    jnz .yes
+    lea rdi,[rel s_alpha]               ; (the first layer is a DeltaNet one)
+    mov esi,s_alpha_n
+    call t_find
+    mov ecx,WT_Q8_0
+    test rax,rax
+    jz .t
+    mov ecx,[rax+TR_TYPE]
+.t: test dword [rel ops_mode],PM_EXACT
+    jnz .exact
+    cmp ecx,WT_F32
+    jne .r
+    mov ebx,2
+    jmp .r
+.exact:
+    cmp ecx,WT_Q8_0
+    jne .yes
+    mov rax,[rel g_arch]                ; (a mixture's groups of 8 have run)
+    cmp byte [rax+6],0
+    jne .hv
+    cmp r12d,4
+    ja .yes
+.hv:
+    lea rdi,[rel s_k_hv]
+    call meta_value
+    jc .r
+    lea ecx,[rax-1]
+    test ecx,eax
+    jz .r
+.yes:
+    mov ebx,1
+.r: mov eax,ebx
+    add rsp,8
+    pop r12
+    pop rbx
     ret
 
 ; ops_gguf_arch() -> rax = the GGUF's general.architecture (NUL-terminated;
@@ -686,6 +780,7 @@ gguf_index:
     mov dword [r14+TR_ONLY2],0
     mov dword [r14+TR_FTYPE],0
     mov dword [r14+TR_PERM],0           ; the file's row order (plan_perm)
+    mov dword [r14+TR_SRCT],0
     ; file row stride
     mov edi,[r14+TR_TYPE]
     mov rsi,[r14+TR_NE0]
@@ -846,6 +941,8 @@ gguf_index_ple:
     xor eax,eax
     mov [r14+TR_VA2],rax
     mov [r14+TR_PERM],eax
+    mov [r14+TR_SRCT],eax
+    mov [r14+TR_FTYPE],eax
     mov [r14+TR_NEXT],eax
     mov dword [r14+TR_LAY],LAY_HOST
     mov edi,[r14+TR_TYPE]
@@ -1959,6 +2056,18 @@ type_ok:
 .bit:
     bt eax,ecx
     jnc .no
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz .ok
+    mov eax,[r8+PH_EXT]                 ; a type that only rows under test read
+    test eax,eax
+    jz .ok
+    cmp dword [r8+rax],5
+    jb .ok
+    mov eax,[r8+rax+EXT_TT]
+    add rax,r8
+    mov eax,[rax+rsi*4]
+    bt eax,ecx
+    jc .no
 .ok:
     mov eax,1
     ret
@@ -1994,6 +2103,10 @@ place:
     mov [rbx+TR_LAY],eax
     cmp eax,LAY_GGUF
     jne .pk
+    mov edi,[rbx+TR_TYPE]
+    call recode_of
+    test rax,rax
+    jnz .rc
     mov eax,[rbx+TR_SRCSTR]
     test eax,eax
     jz .bad
@@ -2025,6 +2138,12 @@ place:
     call layout_of
     test rax,rax
     jz .bad
+    jmp .rows
+.rc:                                    ; read as Q6_K from here on (recode.inc)
+    mov ecx,[rbx+TR_TYPE]
+    mov [rbx+TR_SRCT],ecx
+    mov dword [rbx+TR_TYPE],WT_Q6_K
+.rows:                                  ; rows of its own: rax = their layout
     mov r8,rax
     mov eax,[r8+PL_AS]                  ; rows of another type from here on
     test eax,eax
@@ -2582,6 +2701,8 @@ ctx_bytes:
     cmp dword [r12+rax],4
     jb .d
     mov r13d,[r12+rax+EXT_CACHE]
+    cmp r13d,-1
+    je .d
     mov dword [rel g_L],0
 .l: mov eax,[rel g_L]
     cmp eax,[rel g_nlayers]
@@ -2737,7 +2858,7 @@ upload_weights:
     mov r13,[rel g_wts_va]
     mov r14,[rel g_data_bytes]
 .g: test r14,r14
-    jz .ok
+    jz .rc
     mov r15d,STAGE_BYTES
     cmp r14,r15
     cmovb r15,r14
@@ -2756,6 +2877,21 @@ upload_weights:
     add r13,r15
     sub r14,r15
     jmp .g
+.rc:                                    ; then the tensors rewritten as Q6_K
+    xor ebp,ebp
+.rcl:
+    cmp rbp,[rel g_nt]
+    jae .ok
+    imul rbx,rbp,TR_SIZE
+    lea rdx,[rel t_rec]
+    add rbx,rdx
+    inc rbp
+    cmp dword [rbx+TR_SRCT],0
+    je .rcl
+    call up_one
+    test rax,rax
+    jnz .oom
+    jmp .rcl
 .pack:
     ; tensors in device order (their VAs ascending): each converted on the
     ; CPU, whole rows per staging chunk
@@ -2814,12 +2950,19 @@ up_one:
     push r13
     push r14
     push r15
+    mov edi,[rbx+TR_SRCT]
+    test edi,edi
+    jz .nrc
+    call recode_of
+    jmp .lay
+.nrc:
     mov edi,[rbx+TR_FTYPE]
     test edi,edi
     jnz .ft
     mov edi,[rbx+TR_TYPE]
 .ft:
     call layout_of
+.lay:
     mov r15,rax
     mov r12,[rbx+TR_OFF]
     add r12,[rel g_data]                ; source row
@@ -2890,6 +3033,7 @@ up_one:
     ret
 
 %include "finite.inc"
+%include "recode.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
 stream:
@@ -5227,11 +5371,20 @@ s_mib:          db " MiB", 0
 s_ctx_top:      db "ops: context ", 0
 s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
+s_full:         db "ops: more launches than the engine keeps descriptors for (encoders: MAX_SLOTS, DYN_SLOT0)", 10, 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
+s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on a card yet, so it does not start "
+                db "(for a test on one: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+s_k_nextn:      db "@nextn_predict_layers", 0
+s_k_nh:         db "@attention.head_count", 0
+s_k_nkv:        db "@attention.head_count_kv", 0
+s_k_hv:         db "@ssm.time_step_rank", 0
+s_alpha:        db "blk.0.ssm_alpha.weight"
+s_alpha_n:      equ $ - s_alpha
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
@@ -5260,7 +5413,7 @@ gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
 type_blocks:    dd 0, 1, 4,  1, 1, 2,  6, 32, 22,  7, 32, 24,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
+                dd 14, 256, 210,  30, 1, 2,  11, 256, 110,  21, 256, 110,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data
 align 8

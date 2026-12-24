@@ -217,7 +217,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -254,8 +254,14 @@ mounted.
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
   widths do not start, and `scripts/tie build --gpu` refuses them.
-- Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.  The 27B
-  files of Qwen3.5 and Qwen3.6 have 6, and are refused.
+- The 27B files of Qwen3.5, Qwen3.6 and Qwen3.8 (6 query heads a key and value
+  head) and files with an MTP block, such as Ornith 1.5's, have not run on a
+  card yet, so the engine does not start with them.  For a test on a card,
+  `TIE_FAST=t` starts it in fast mode.  Fast mode then needs 24 GB for a 27B
+  Q4_K_M file; exact mode makes its own rows of the weights beside the file's,
+  35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
+  UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
+  refuses them.
 - Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, with
   heads of 256 and 512.  No card has run them yet, so they are switched off: the
   GPU engine does not start with these models, in either mode, and `scripts/tie
@@ -278,13 +284,13 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S, the
-  GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 on
+  the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
   24 GB card has room for 8,192.
 - A mixture of experts' file may be larger than the machine's memory: a
   g5.xlarge (16 GB) serves both.
-- Qwen4 runs in fast mode only.
+- Qwen4 has a context of 2,048 tokens, in either mode.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
@@ -314,8 +320,8 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`).  Qwen4 has no
-exact rows yet.  Asked for exact mode where it has none, the engine does not
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the L4
+Qwen4 too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
@@ -376,11 +382,12 @@ toolkit, one GPU:
 
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+export API_KEY=$(openssl rand -hex 32)                         # the bearer token; Docker passes nothing if it isn't set
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-The same command runs on each NVIDIA card of the table.  `API_KEY`, set in your
-shell, is the bearer token.  For another model, build the image:
+The same command runs on each NVIDIA card of the table.  `API_KEY` is the bearer
+token, which every request needs.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;

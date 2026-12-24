@@ -35,7 +35,7 @@ jobs:
         include:
           - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 test-baremetal-cvm-x86 test-baremetal-measured-x86 }
           - { suite: mocks,   accel: kvm, targets: test-hyperv-x86 test-hyperv-cvm-x86 test-hyperv-tdx-x86 test-clock-x86 }
-          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-chat-x86 test-sha256-x86 test-receipt-text-x86 }
+          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-chat-x86 test-sha256-x86 test-receipt-text-x86 test-vec-attack-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
           - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
           - { suite: console, accel: kvm, targets: test-baremetal-console-x86 }
@@ -49,7 +49,7 @@ jobs:
           - { suite: chat,    accel: kvm, targets: test-baremetal-chat-x86 }
           - { suite: verify,  accel: kvm, targets: test-baremetal-verify-x86 test-baremetal-receipt-x86 test-baremetal-parts-x86 }
           - { suite: multi,   accel: tcg, targets: test-baremetal-multi-x86 }
-          - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-baremetal-tdx-x86 }
+          - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-nic-attack-x86 test-baremetal-tdx-x86 }
           - { suite: azure,   accel: kvm, targets: test-baremetal-azure-x86 test-baremetal-nitro-x86 }
     steps:
       - uses: actions/checkout@v7
@@ -134,7 +134,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 }
+          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 test-vec-attack-a64 }
           - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 }
           - { suite: tcp,     targets: test-baremetal-tcp-a64 }
           - { suite: sec,     targets: test-baremetal-sec-a64 }
@@ -147,6 +147,7 @@ jobs:
           - { suite: gguf,    targets: test-baremetal-gguf-a64 }
           - { suite: verify,  targets: test-baremetal-verify-a64 test-baremetal-receipt-a64 test-baremetal-parts-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
+          - { suite: big,     targets: test-baremetal-dual-a64 test-baremetal-big-a64 test-baremetal-big-q4k-a64 }
     steps:
       - uses: actions/checkout@v7
 

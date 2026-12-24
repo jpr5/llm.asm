@@ -117,7 +117,7 @@ check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 
       hv <= 64 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && eff > 0 && \
       eff <= 32768 && sff > 0 && sff <= 65536 && hc >= 2 && hc <= 8 && lr > 0 && lr <= 4096 && \
       pn >= 2 && pn <= 8 && pper > 0 && (pn - 1) * pper <= 32 && pkern == 4 && nih > 0 && nih <= 16 && \
-      ikd > 0 && ikd <= 256 && itop > 0 && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)
+      ikd > 0 && ikd <= 256 && itop > 0 && itop <= 65536 && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)
 
 u32 vocab   = rows(emb)
 

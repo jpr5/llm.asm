@@ -468,7 +468,9 @@ ops_probe:
 ; 27B files); in exact mode also more than four, a number of value heads that is no
 ; power of two, or ssm_alpha not Q8_0. 3: such a file that has run on this GPU
 ; (q35_ran), so ours or no engine's. 2: F32 ssm_alpha alone, in fast mode. 0: none of
-; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know
+; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know.
+; A mixture of experts with F32 ssm_alpha is Qwen3.6-35B-A3B's kind: 0 on the GPUs that have
+; run it (q36_sms), in either mode
 q35_untried:
     push rbx
     push r12
@@ -514,6 +516,9 @@ q35_untried:
     lea ecx,[r12-1]
     test ecx,r12d
     jnz .new
+    call q36_ran
+    test eax,eax
+    jnz .r
     test dword [rel ops_mode],PM_EXACT
     jnz .exact
     cmp r13d,WT_F32
@@ -546,6 +551,26 @@ q35_untried:
     pop r12
     pop rbx
     ret
+
+; q36_ran(r13d = ssm_alpha's type) -> eax 1: a mixture of experts with F32 ssm_alpha, on a GPU
+; that has run Qwen3.6-35B-A3B
+q36_ran:
+    xor eax,eax
+    cmp r13d,WT_F32
+    jne .r
+    mov rcx,[rel g_arch]
+    cmp byte [rcx+6],'m'
+    jne .r
+    mov edx,[rel gpu_sm_count]
+    lea rcx,[rel q36_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp edx,[rcx]
+    je .y
+    add rcx,4
+    jmp .l
+.y: inc eax
+.r: ret
 
 ; q35_ran(r12d = query heads a KV head, r13d = ssm_alpha's type) -> eax 1: this shape has
 ; run on this GPU in the mode asked for: Qwen3.8-27B's (6 query heads a KV head, 3 value
@@ -5988,6 +6013,8 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
+align 4
+q36_sms:        dd 0                    ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0

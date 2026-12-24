@@ -271,6 +271,11 @@ pack_table:
         .quad   a_x_mm, 0, p_x35_mm
         .word   0, 0x3, 0x2, 2, 0, 0
         .word   3, 0x8, 0x1, 0x1, 0x6, 0
+        .quad   KO_k_x_dot_q8f
+        .word   88, 0x400, 32, 1
+        .quad   a_x35_dot, 0, p_x35_dotf
+        .word   0, 0x1, 0x3, 2, 0, 0
+        .word   3, 0x8, 0x1, 0x1, 0x6, 0
         .quad   KO_k_x_dot_q8g
         .word   32, 0x400, 32, 1
         .quad   a_x35_dot, 0, p_x35_dot

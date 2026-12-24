@@ -8002,7 +8002,7 @@ gg_tpl_rules:
         .byte   13                              // gpt-oss: the harmony format
         NEEDLE  "<|start|>"
         NEEDLE  "<|channel|>"
-        .byte   TPL_MUSE                        // Muse Glimmer: messages to a recipient
+        .byte   21                              // (TPL_MUSE) Muse Glimmer: messages to a recipient
         NEEDLE  "<|start|>"
         NEEDLE  "assistant to=self<|message|>"
         .byte   0

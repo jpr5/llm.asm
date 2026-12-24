@@ -13,7 +13,7 @@
  {"family": "smollm2", "title": "SmolLM2", "cpu": "yes", "nvidia": "1.7B; not 135M, 360M", "amd": "no", "metal": "no"},
  {"family": "gemma4", "title": "Gemma 4 E2B, E4B, 12B, 31B", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"},
  {"family": "muse", "title": "Muse Glimmer 1.5 30B", "cpu": "yes", "nvidia": "on the L4, Meta's Q4_K file; others refuse to start", "amd": "no", "metal": "no"},
- {"family": "nemotron", "title": "Nemotron 3 Nano 4B", "cpu": "yes", "nvidia": "on the A10G and L4; others refuse to start", "amd": "no", "metal": "no"},
+ {"family": "nemotron", "title": "Nemotron 3 Nano 4B", "cpu": "yes", "nvidia": "on the A10G, L4 and L40S; others refuse to start", "amd": "no", "metal": "no"},
  {"family": "kev", "title": "Kev decision models", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"},
  {"family": "qwen3moe", "title": "Qwen3-30B-A3B", "cpu": "yes", "nvidia": "on the A10G, L4 and L40S; others refuse to start", "amd": "no", "metal": "no"},
  {"family": "qwen35moe", "title": "Qwen3.5 and Qwen3.6 MoE", "cpu": "yes", "nvidia": "on the A10G, L4 and L40S; others refuse to start", "amd": "no", "metal": "yes"},

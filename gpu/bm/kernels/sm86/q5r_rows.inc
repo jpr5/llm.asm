@@ -2,7 +2,7 @@
 ; kernels/sm86/q5r_rows.inc - Nemotron 3 Nano 4B's matrices: one token's on the
 ; kernels of exact_gemvr.inc, the Q5_0 ones on rows of five bits (exact_q5r.inc),
 ; which the first row makes at load; a prompt's in exact mode, and up to 32 rows in
-; fast mode, on those of exact_gemms.inc. An A10G and an L4 have run them. They
+; fast mode, on those of exact_gemms.inc. An A10G, an L4 and an L40S have run them. They
 ; stand ahead of the rows for every family. Writers: q5r_args.inc; predicates (this
 ; file's model, and in exact mode a GPU of x_ran's): mamba_args.inc
 ; ============================================================================

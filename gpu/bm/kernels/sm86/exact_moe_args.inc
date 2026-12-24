@@ -431,6 +431,7 @@ x_ran:
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
     dd 'tron', 0, 80
+    dd 'tron', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
     dd 'a4', 1, 58                      ; Gemma 4 26B-A4B (gemma_args.inc p_gm_ran)
     dd 0

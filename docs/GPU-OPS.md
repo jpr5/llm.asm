@@ -449,8 +449,8 @@ is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
 the pack's Q4_K rows, and `k_x_gt_q40` reads it.
 
-*Which files start.* An A10G and an L4 have run Nemotron 3 Nano 4B. So that file starts
-in fast mode on the cards of this pack, and in exact mode on those two (`x_ran`, by the
+*Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B. So that file
+starts in fast mode on the cards of this pack, and in exact mode on those three (`x_ran`, by the
 architecture `nemotron_h`). Its rows are in `mamba_rows.inc`, `nemotron_rows.inc` and
 `q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts and
 Granite's start in neither mode: the experts' rows and the attention with 16 heads a KV
@@ -458,7 +458,7 @@ head are `MROW`s, a `TROW` and an `XROW` in one ("Rows that no card has run"). `
 has no GPU form for any of these models; `scripts/gpu/container.sh` makes the container for
 the 4B ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
-On an A10G and an L4 (AWS g5.xlarge and g6.xlarge, driver 595.112.07, December 24, 2026),
+On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24, 2026),
 against the CPU engine with `--exact` on the same machine:
 
 - NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`: all logits after prompts of 1, 20, 106
@@ -473,7 +473,7 @@ against the CPU engine with `--exact` on the same machine:
   and 700 tokens, with the same top token.
 
 Speed with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on
-the same L4 and file:
+the same L4 and L40S and file:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
@@ -482,6 +482,9 @@ the same L4 and file:
 | L4, exact | 3,640 | 3,020 | 77.1 |
 | L4, fast | 4,900 | 4,670 | 79.2 |
 | L4, llama.cpp v1.2.0 | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
+| L40S, exact | 10,270 | 8,920 | 188.6 |
+| L40S, fast | 12,480 | 12,340 | 194.7 |
+| L40S, llama.cpp v1.2.0 | 16,030 ± 711 | 16,375 ± 160 | 221.8 |
 
 Of a written token on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
 Q4_K ones 17%, the LM head and the other Q8_0 one 14%.
@@ -2742,8 +2745,8 @@ read weights at these rates while a model wrote:
 | `k_x_gv_mx` | exact | gpt-oss-20b's experts | 217 |
 | `k_mv_q4k_c4` | fast | Muse Glimmer 30B Q4_K_S | about 260 |
 
-`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  An A10G and an L4
-have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_q50` with Nemotron 3 Nano 4B, whose rows
+`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  An A10G, an L4
+and an L40S have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_q50` with Nemotron 3 Nano 4B, whose rows
 (`q5r_rows.inc`) are official.  No card has run them with another model, nor the other two
 kernels: those rows (`newx_rows.inc`) are `XROW`s ahead of the others, which `TIE_EXACT=1`
 keeps.
@@ -2761,7 +2764,7 @@ pass over the headers alone.
 A model of one SM, fitted to the old kernels' times on an L4, gives for 64 rows by 64
 tokens, against two tiles of 32 tokens before: MXFP4 and Q8_0 rows at K = 2,880 31,000
 cycles against 98,000, Q4_K rows at K = 2,560 33,000 against about 70,000.
-An A10G and an L4 have run `k_x_gs_q80` and `k_x_gs_q4k` with Nemotron 3 Nano 4B
+An A10G, an L4 and an L40S have run `k_x_gs_q80` and `k_x_gs_q4k` with Nemotron 3 Nano 4B
 (`q5r_rows.inc`, official).  For the rest no card has: `newx_rows.inc` again, and
 `PM_NEW` in `tie_rows.inc` for the experts' (`x_gm_q80`, `x_gm_q4kg`).
 

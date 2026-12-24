@@ -2451,9 +2451,10 @@ other, so a weight is loaded and unpacked once for 64 tokens and no warp waits f
 global memory.  Q4_K's second chains, the ones with the block minimums, run in a second
 pass over the headers alone.
 
-In a model of one SM that gives the L4's measured times for the old kernels, 64 rows by
-64 tokens at K = 2,560 take 36,500 cycles on Q4_K rows, against 165,000 for the two
-tiles of 32 tokens of `k_x_mm_q4k`.  No card has run them: `newx_rows.inc` again, and
+A model of one SM, fitted to the old kernels' times on an L4, gives for 64 rows by 64
+tokens, against two tiles of 32 tokens before: MXFP4 and Q8_0 rows at K = 2,880 31,000
+cycles against 98,000, Q4_K rows at K = 2,560 33,000 against about 70,000.
+No card has run them: `newx_rows.inc` again, and
 `PM_NEW` in `tie_rows.inc` for the experts' (`x_gm_q80`, `x_gm_q4kg`).
 
 ### Exact attention for long prompts

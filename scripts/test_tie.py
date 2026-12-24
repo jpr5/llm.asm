@@ -265,7 +265,7 @@ def main():
 
         muse = dict(architecture="muse-glimmer", layers=1, heads=32, kv_heads=2, head_dim=128, dim=6656, bytes=1, tensor_types={"F32": 1, "Q4_K": 1},
                     tensor_type={"token_embd.weight": "Q4_K", "output.weight": "Q4_K"})
-        ok("muse.asm" in tie.gpu_check(muse, disk=False) and "L4 alone" in tie.gpu_only(muse) and not tie.gpu_only(dict(architecture="qwen3")),
+        ok("muse.asm" in tie.gpu_check(muse, disk=False) and "the cards that have run it" in tie.gpu_only(muse) and not tie.gpu_only(dict(architecture="qwen3")),
            "GPU container: Muse Glimmer, and the build says which card takes it")
         try:
             tie.gpu_check(muse)

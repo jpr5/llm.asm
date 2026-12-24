@@ -8,7 +8,7 @@
 ; gemma_args.inc
 ; ============================================================================
 ; (the rows that keep a window: ROWF .. BROWF, tie_rows.inc)
-; Muse Glimmer reads norm_add, norm_mul, softcap and the embedding too, and ran them on an L4:
+; Muse Glimmer reads norm_add, norm_mul, softcap and the embedding too, and ran them on an A10G, an L4 and an L40S:
 ; BROWs and an EROW. No card has run the others, so they are TROWs and XROWs: Gemma 4 does not
 ; start, but with TIE_FAST=t or TIE_EXACT=t
 ; ---- both modes: one kernel each

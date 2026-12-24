@@ -33,7 +33,7 @@ mu_ran:
 .r: ret
 
 section .data
-mu_not_ran:     db "Muse Glimmer has run on NVIDIA's L4 alone, so it does not start on this GPU (for a test on it: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+mu_not_ran:     db "Muse Glimmer has run on NVIDIA's A10G, L4 and L40S alone, so it does not start on this GPU (for a test on it: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 section .text
 
 ; attention, where no row before these takes it: a window, or a group of 16

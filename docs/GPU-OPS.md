@@ -354,8 +354,9 @@ ascending expert id.
 
 The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
 so that a kernel gets 8 weights of a block of 32 from one word: 32 bytes per 64
-weights, then the scale bytes. Two `PRMT`s look a word's nibbles up, four at a
-time, in two tables of eight (`exact_gptoss.inc` `XGO_NIB4`).
+weights, then the scale bytes. Bits 2 and 3 of a nibble change places on the way,
+so that two `PRMT`s, each with a table of eight, and one `LOP3` give four of them as
+int8 (`exact_gptoss.inc`, above `XGO_TABLES`).
 
 A row of 2,880 values has two blocks of 32 past the last whole four, which the
 contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do

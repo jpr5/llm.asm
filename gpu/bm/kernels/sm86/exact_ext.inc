@@ -27,6 +27,19 @@
 %endif
 %endmacro
 %endif
+%ifnmacro S_IMAX_S32_R
+; S_IMAX_S32_R Rd, Ra, Rb, ctrl [, pred]  (IMNMX Rd, Ra, Rb, !PT: S_IMAX_S32_I's fields, S_IMIN_U32_R's form)
+%macro S_IMAX_S32_R 4-5 PRED_PT
+%ifdef SASS_SM120
+    dq (0x0248 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000007fe0100 | (%4))
+%else
+    dq (0x0217 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000007800200 | (%4))
+%endif
+%endmacro
+%endif
+
 %ifnmacro S_PRMT_R
 ; S_PRMT_R Rd, Ra, Rsel, Rc, ctrl [, pred]  (PRMT Rd, Ra, Rsel, Rc: byte i of Rd is
 ; the byte of {Rc, Ra} that bits 0 .. 2 of Rsel's nibble i name, or, with the nibble's

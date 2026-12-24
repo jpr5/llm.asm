@@ -84,25 +84,22 @@
     S_LOP3_I            R42, R59, 0xff, LOP3_AND, CTRL_ALU(3)
     S_LOP3_I            R41, R41, 0xff, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I            R43, R43, 0xff, LOP3_AND, CTRL_ALU(5)
+    ; 2^(e - 128) (XGO_WS)
     %assign _k 0
     %rep 4
-    S_IMAD_I            (44 + _k), (40 + _k), 0x200000, R61, CTRL_ALU(1)       ; (e < 2: subnormal)
+    S_IMAD_I            (44 + _k), (40 + _k), 0x200000, R61, CTRL_ALU(1)
     %assign _k (_k + 1)
     %endrep
-    S_ISETP_U32_I       CMP_LT, P1, R40, 2, CTRL_ALU(1)
-    S_ISETP_U32_I       CMP_LT, P4, R41, 2, CTRL_ALU(1)
-    S_ISETP_U32_I       CMP_LT, P5, R42, 2, CTRL_ALU(1)
-    S_ISETP_U32_I       CMP_LT, P6, R43, 2, CTRL_ALU(1)
     %assign _k 0
     %rep 4
-    S_IMAD_I            (40 + _k), (40 + _k), 0x800000, R60, CTRL_ALU(1)       ; 2^(e - 128)
+    S_IMAD_I            (40 + _k), (40 + _k), 0x800000, R60, CTRL_ALU((1 + 2 * (_k / 3)))
     %assign _k (_k + 1)
     %endrep
-    S_NOP               CTRL_YLD(12)
-    S_SEL_R             R40, R44, R40, P1, CTRL_ALU(1)
-    S_SEL_R             R41, R45, R41, P4, CTRL_ALU(1)
-    S_SEL_R             R42, R46, R42, P5, CTRL_ALU(1)
-    S_SEL_R             R43, R47, R43, P6, CTRL_ALU(3)
+    %assign _k 0
+    %rep 4
+    S_IMAX_S32_R        (40 + _k), (40 + _k), (44 + _k), CTRL_ALU((1 + 2 * (_k / 3)))
+    %assign _k (_k + 1)
+    %endrep
     %else
     S_F16_TO_F32_H0     R40, R32, CTRL_ALU(1)
     S_F16_TO_F32_H1     R41, R32, CTRL_ALU(1)

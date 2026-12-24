@@ -6,7 +6,8 @@
 ; cv_mxfp4(rdi = dst row, rsi = src row, rdx = cols, a multiple of 64): the
 ; file's blocks of 32 weights {scale byte, 16 bytes: weight j low, 16 + j
 ; high} into 32 bytes per 64 weights {for l = 0 .. 3: weights 8 l .. 8 l + 7 of
-; the first block, of the second}, then the scale bytes (exact_gptoss.inc)
+; the first block, of the second}, then the scale bytes; each nibble with bits 2
+; and 3 changing places, -0 as 0 (exact_gptoss.inc)
 cv_mxfp4:
     movdqa xmm6,[rel go_low]
     pcmpeqw xmm7,xmm7
@@ -40,6 +41,19 @@ cv_mxfp4:
 ; .pack(xmm0 = 16 bytes: weight j low, 16 + j high) -> xmm0 = weight i in bits 4 i ..
 ; 4 i + 3 (xmm1, xmm3 used)
 .pack:
+    movdqa xmm1,xmm0                    ; the sign (bit 3) stays where bits 0 .. 2 are not 0
+    pand xmm0,[rel go_x77]
+    movdqa xmm3,xmm0
+    paddb xmm3,[rel go_x77]
+    pand xmm3,xmm1
+    pand xmm3,[rel go_x88]
+    movdqa xmm1,xmm0
+    pand xmm0,[rel go_x33]
+    pand xmm1,[rel go_x44]
+    psllw xmm1,1
+    psrlw xmm3,1
+    por xmm0,xmm1
+    por xmm0,xmm3
     movdqa xmm1,xmm0
     psrlw xmm1,4
     pand xmm0,xmm6                      ; weights 0 .. 15, a byte each
@@ -57,6 +71,10 @@ cv_mxfp4:
 section .rodata
 align 16
 go_low:         times 16 db 15
+go_x33:         times 16 db 0x33
+go_x44:         times 16 db 0x44
+go_x77:         times 16 db 0x77
+go_x88:         times 16 db 0x88
 section .text
 
 ; the fast attention kernels with a window and sinks (heads_fast.inc): the plain ones'

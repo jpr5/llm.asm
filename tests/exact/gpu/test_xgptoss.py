@@ -27,6 +27,7 @@ def mx_rows(rng, n, Kd):
     e[n // 2, 1::3] = rng.integers(0, 4, len(e[0, 1::3]))       # subnormal scales
     b = c.reshape(n, -1, 2, 16)
     ref = np.concatenate([(b[:, :, 0] | b[:, :, 1] << 4).reshape(n, -1), e], 1)
+    c = np.where(c == 8, 0, c & 3 | (c & 4) << 1 | (c & 8) >> 1)   # (-0 is 0; bits 2 and 3 change places)
     d = c.reshape(n, -1, 2, 4, 8).transpose(0, 1, 3, 2, 4).reshape(n, -1, 2)     # 8 weights of a block, 8 of the next
     dev = np.concatenate([d[:, :, 0] | d[:, :, 1] << 4, e], 1)
     return np.ascontiguousarray(ref), np.ascontiguousarray(np.pad(dev, ((0, 0), (0, -dev.shape[1] % 16))))

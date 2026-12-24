@@ -1814,7 +1814,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_CHECKS = "7"         # const checks in server/cmd/tie/main.go
+TIE_CHECKS = "8"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
@@ -2283,7 +2283,7 @@ def main(argv):
                         "without it the RTMRs can hold anything, and the check fails")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
-                        "certificate; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
+                        "certificate and the revocation list; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
                         "NVIDIA's reference values and revocation answers")
     v.add_argument("--nvidia-collateral", metavar="FILE",
                    help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "

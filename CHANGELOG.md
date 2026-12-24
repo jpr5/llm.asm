@@ -28,6 +28,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The CPU engines read Q4_0 matrices in GGUF files, for every model family.
 
 **Changed**
+- `tie verify` judges the firmware of AMD's chips by AMD's security bulletins.  It fails when the host could have forged the report, and otherwise a warning names the fixes that are missing.  Azure's chips in westus lack the four newest.  With `--fetch-certs` it also checks AMD's revocation list ([docs](docs/ATTESTATION.md#amds-firmware-levels)).
+- On Azure, `tie verify` fails for the no-OS image when the drivers loaded before it (PCR 2) aren't ones you pinned or ones TIE has seen there.  It used to warn ([docs](docs/ATTESTATION.md#the-boot-drivers-on-azure)).
 - The no-OS image for confidential VMs answers requests for evidence in the order they came.  On Azure a new report takes up to about two seconds, so requests that come faster wait for each other.  Chats go on meanwhile.
 - Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 reference answers, from 36 model files, came out the same as with 0.1.
 - In exact mode, `/v1/decide`, `/v1/rerank` and `/v1/embeddings` can give slightly different numbers for a file with Q6_K tensors, such as a Q4_K_M file.  They now read the same form of the weights for every token.
@@ -71,7 +73,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
   - Intel's collateral past the date Intel gave it.  For evidence saved longer ago, add `--at` with the day you saved it, or `--fetch-certs`.
 - `tie verify` stops with status 2 instead of leaving an option out: an empty value (often a shell variable that isn't set), one given twice, a stray word, options that don't go together (`--attest` or `--receipt` with `--url`, `--image` or `--model`), or nothing to check.  Also when `--save` can't write, and when the server redirects.
 - `tie verify --image --rerun` exits with status 3 when there's nothing to run again.  It used to exit with 0.
-- `tie verify` warns when it compared something with nothing: the server binary, the engine, the manifest, `LLM.CFG`, the boot drivers, or AMD's firmware level.
+- `tie verify` warns when it compared something with nothing: the server binary, the engine, the manifest, `LLM.CFG`, or, on AWS, the boot drivers.
 - `tie replay` compares the whole answer, not just its text.
 - `scripts/dist/verify.sh --raw` fails when the signature file isn't beside the download.  It used to pass on the checksum alone, which doesn't show who made the file ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 - The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.2 GiB, and Qwen3-8B in 7.8 GiB, so a 16 GiB machine is enough for it ([sizes](docs/DISTRIBUTION.md#instance-sizes)).

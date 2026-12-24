@@ -166,7 +166,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
-	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
+	fs.BoolVar(&c.fetch, "fetch-certs", false, "AMD SEV-SNP: fetch a missing VCEK and the revocation list from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
@@ -313,7 +313,7 @@ func fileSHA256(name string) (string, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie checks) and runs no tie with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 7
+const checks = 8
 
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
@@ -568,6 +568,9 @@ func cmdVerify(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
 		return false, err
 	}
+	if err := amdRevocation(&exp, &ev, "", c.fetch); err != nil {
+		return false, err
+	}
 	nv, err := nvidia(ev.GPU, c.nvidia, "", c.fetch, exp.Now)
 	if err != nil {
 		return false, err
@@ -585,10 +588,8 @@ func cmdVerify(args []string) (bool, error) {
 	} else {
 		res = verify.Verify(&ev, exp)
 	}
-	if !https && ev.Receipt != "" {
-		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: what you sent and got could be read on the way; this receipt is the server's all the same"})
-	} else if !https {
-		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: nothing ties this connection to the attested server (use https to check its TLS key)"})
+	if !https {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: plainHTTP})
 	}
 	show("attestation "+base, res)
 	if *save != "" {
@@ -600,6 +601,9 @@ func cmdVerify(args []string) (bool, error) {
 	verdict(ok)
 	return ok, nil
 }
+
+// plainHTTP is the same for evidence and for a receipt, so that tie start says it once.
+const plainHTTP = "plain HTTP: what goes over this connection can be read on the way, and only a receipt ties an answer to the attested server (use https where the server has it)"
 
 // receiptFiles reads the receipt and the request, nil for one not given.
 func receiptFiles(receipt, request string) (rec, req []byte, err error) {
@@ -628,6 +632,9 @@ func saveEvidence(dir string, raw, nonce []byte, exp verify.Expect) error {
 		return err
 	}
 	if err := saveCollateral(dir, exp.TDXCollateral); err != nil {
+		return err
+	}
+	if err := saveAMD(dir, exp.AMDRevocation); err != nil {
 		return err
 	}
 	key := filepath.Join(dir, "tls-key.hex")
@@ -686,6 +693,9 @@ func cmdOffline(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
 	}
+	if err := amdRevocation(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
+		return false, err
+	}
 	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(*evFile), c.fetch, exp.Now); err != nil {
 		return false, err
 	} else if nv != nil {
@@ -741,6 +751,9 @@ func verifySaved(c *common, recFile, reqFile, evFile, at string) (bool, error) {
 		return false, err
 	}
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(evFile), c.fetch); err != nil {
+		return false, err
+	}
+	if err := amdRevocation(&exp, &ev, filepath.Dir(evFile), c.fetch); err != nil {
 		return false, err
 	}
 	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(evFile), c.fetch, exp.Now); err != nil {

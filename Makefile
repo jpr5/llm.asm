@@ -3572,7 +3572,7 @@ $(BMX_BUILD)/tdxsim-tls/image.elf: $(BMX_TDXSIM_TLS_OBJS) $(TLS_BUILD)/tls.o $(B
 $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-small/BOOTX64.EFI: %/BOOTX64.EFI: %/image.elf
 	$(X86_OBJCOPY) -O binary $< $@
 	truncate -s %4096 $@
-.PHONY: baremetal-x86-tls test-baremetal-tls-x86 test-baremetal-tls-evidence-x86
+.PHONY: baremetal-x86-tls test-baremetal-tls-x86 test-baremetal-tls-wire-x86 test-baremetal-tls-server-x86 test-baremetal-tls-evidence-x86
 baremetal-x86-tls: $(BMX_BUILD)/tls-$(BMX_ENGINE)/BOOTX64.EFI
 # Its evidence, over HTTPS: test-baremetal-tdx-x86 and test-baremetal-azure-x86 with this image
 test-baremetal-tls-evidence-x86: tls-sources $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-echo/BOOTX64.EFI
@@ -3583,14 +3583,17 @@ test-baremetal-tls-evidence-x86: tls-sources $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI
 BMX_TLS_TEST = $(PYTHON) $(BMX_DIR)/tests/tls_test.py
 BMX_TLS_ARGS = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/tls-echo/BOOTX64.EFI
 BMX_TLS_ENG = $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI
-test-baremetal-tls-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI \
-		$(BMX_BUILD)/tls-small/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
+test-baremetal-tls-x86: test-baremetal-tls-wire-x86 test-baremetal-tls-server-x86
+test-baremetal-tls-wire-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI \
+		$(BMX_BUILD)/tls-small/BOOTX64.EFI $(WORKER_DEP)
 	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(TLS_BUILD)/client $(TLS_DIR)/tests/client.go
 	$(BMX_TLS_TEST) https $(BMX_TLS_ARGS) --go-client $(TLS_BUILD)/client \
 		--small-efi $(BMX_BUILD)/tls-small/BOOTX64.EFI --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 	$(BMX_TLS_TEST) echo $(BMX_TLS_ARGS) --smp $(BM_TEST_SMP)
 	$(BMX_TLS_TEST) tcp $(BMX_TLS_ARGS)
 	$(BMX_TLS_TEST) sec $(BMX_TLS_ARGS) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+test-baremetal-tls-server-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUILD)/tls-asmllm/BOOTX64.EFI \
+		$(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(BMX_TLS_TEST) server --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_TLS_ENG) --linux $(TARGET) \
 		--run "$(X86_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
 	$(BMX_TLS_TEST) multi $(BMX_TLS_ARGS) --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) \

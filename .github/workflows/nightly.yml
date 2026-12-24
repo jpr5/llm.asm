@@ -135,15 +135,20 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev clang-18 libclang-rt-18-dev libssl-dev
       - name: The no-OS images' embeddings and rerank routes
         run: make test-vec-attack-x86 VEC_ATTACK_N=20000000 VEC_ATTACK_SEED="$GITHUB_RUN_ID"
       - name: The Go server, and tie's readers of evidence
         run: sh scripts/ci/fuzz.sh 180
+      - name: The no-OS image's HTTPS
+        run: make fuzz-tls CLANG=clang-18 TLS_FUZZ_SECONDS=300
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-inputs
-          path: server/**/testdata/fuzz/
+          path: |
+            server/**/testdata/fuzz/
+            build/tls/crash-*
+            build/tls/timeout-*
           if-no-files-found: ignore
           retention-days: 30

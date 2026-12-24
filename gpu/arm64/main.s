@@ -1,26 +1,35 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf IDS N CONTEXT SECONDS [SCORES [SHADER-MODEL]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]
 //
-// IDS: a file of numbers, the prompt.  N tokens are written after it, each the
-// one with the highest score.  SCORES ("-": none): a file that gets the scores
-// after the prompt and after each step, f32, a row each.  SECONDS: how long it
-// may take; then the kernel ends it (0: no limit, on a graph neither).  Exact
-// mode.
+// PROMPTS: a text file, a line for each: how many tokens to write, then the
+// prompt's ids.  Every prompt is a new conversation; what is written is the token
+// with the highest score each time, also after an end of turn.  Exact mode.
+// SCORES: a file that gets the scores each token was chosen from, f32, a row each.
+// SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
+// neither).
+//
+// It says, for the log too ('#'): the memory it took, each prompt's time, the
+// tokens and their time, and each one's log-probability as docs/EXACT.md defines
+// it (binary64, its bits), over all scores.
 //
 // Status: 0 done, 1 refused (said where), 3 too little free memory.
 // ============================================================================
         .include "spark.inc"
         .equ    M_CTX, 64                       // (gpu/metal/metal.inc)
         .equ    M_FBYTES, 160
-        .equ    IDS_BYTES, 1 << 20
+        .equ    TEXT_BYTES, 1 << 20
         .equ    IDS_MAX, 65536
+        .equ    N_MAX, 4096
 
         .bss
         .balign 16
-g_text:         .skip   IDS_BYTES + 8
+g_text:         .skip   TEXT_BYTES + 8
 g_ids:          .skip   IDS_MAX * 4
+g_wrote:        .skip   N_MAX * 4
+g_lnp:          .skip   N_MAX * 8
+g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 
@@ -35,7 +44,7 @@ kernels_end:
         .globl  _start
 _start:
         ldr     x9, [sp]
-        cmp     x9, #6
+        cmp     x9, #5
         b.lo    usage
         add     x28, sp, #16                    // x28: the arguments
         ldr     x0, [x28]
@@ -47,30 +56,26 @@ _start:
         ldg     x10, g_need_kib
         add     x10, x10, x9
         stg     x10, g_need_kib
-        ldr     x0, [x28, #32]
+        ldr     x0, [x28, #8]
+        bl      read_text
+        ldr     x0, [x28, #24]
         bl      parse_u64
         mov     x19, x0
-        cbnz    x0, 0f
+        cbnz    x0, 1f
         mov32   x9, 1000000000
         stg     x9, g_run_ms
-0:      mov     x1, #0
-        ldr     x9, [sp]
-        cmp     x9, #8
-        b.lo    1f
-        ldr     x1, [x28, #48]
-1:      mov     x0, x19
-        bl      begin
-
-        ldr     x0, [x28, #8]                   // the prompt
-        bl      read_ids
-        mov     w20, w0                         // w20: its length
-        ldr     x0, [x28, #16]
-        bl      parse_u64
-        mov     w21, w0                         // w21: N
+1:      mov     x1, #0
         ldr     x9, [sp]
         cmp     x9, #7
-        b.lo    3f
+        b.lo    2f
         ldr     x1, [x28, #40]
+2:      mov     x0, x19
+        bl      begin
+
+        ldr     x9, [sp]
+        cmp     x9, #6
+        b.lo    3f
+        ldr     x1, [x28, #32]
         ldrh    w9, [x1]
         cmp     w9, #'-'
         b.eq    3f
@@ -78,12 +83,11 @@ _start:
         mov     x2, #0x241                      // O_WRONLY | O_CREAT | O_TRUNC
         mov     x3, #0644
         os      SYS_openat
-        tbz     x0, #63, 2f
-        la      x0, s_scores
-        bl      die
-2:      stg     x0, g_scores
+        tbnz    x0, #63, no_scores
+        stg     x0, g_scores
 
 3:      step    "the kernels and the model"
+        isb
         mrs     x22, cntvct_el0
         bl      enc_init
         cbnz    w0, stopped
@@ -92,160 +96,237 @@ _start:
         sub     x1, x1, x0
         bl      enc_code
         cbnz    w0, stopped
-        ldr     x0, [x28, #24]
+        ldr     x0, [x28, #16]
         bl      parse_u64
         mov     w1, w0
         la      x0, program
         bl      nv_setup
         puts    "model: ready in "
         mov     x0, x22
-        bl      ms_since
+        bl      us_since
+        mov     x9, #1000
+        udiv    x0, x0, x9
+        bl      out_dec
         puts    " ms, context "
         la      x9, g_m
         ldr     x0, [x9, #M_CTX]
         bl      out_dec
-        puts    "\n"
+        puts    "\nmemory: "
+        ldg     x0, g_taken
+        lsr     x0, x0, #20
+        bl      out_dec
+        puts    " MiB\n"
 
-        step    "the prompt"
+        mov     w27, #0                         // w27: the prompt's number
+        la      x26, g_text                     // x26: where its line starts
+4:      mov     x0, x26
+        bl      line                            // -> x26 the next, w20 how many ids, w21 how many to write
+        cbz     w20, 9f
+        add     w27, w27, #1
+        step    "a prompt"
+        bl      nv_reset
         isb
         mrs     x22, cntvct_el0
         la      x0, g_ids
         mov     w1, w20
         bl      nv_prefill
         mov     w23, w0
-        puts    "prompt: "
+        mov     x0, x22
+        bl      us_since
+        mov     x19, x0
+        puts    "prompt "
+        mov     w0, w27
+        bl      out_dec
+        puts    ": "
         mov     w0, w20
         bl      out_dec
         puts    " tokens in "
-        mov     x0, x22
-        bl      ms_since
-        puts    " ms\n"
-        bl      scores
-
-        step    "the answer"
-        la      x24, g_ids                      // what is written, where the prompt was
-        mov     w25, #0
-        isb
-        mrs     x22, cntvct_el0
-4:      cmp     w25, w21
-        b.hs    5f
-        str     w23, [x24, w25, uxtw #2]
+        mov     x0, x19
+        bl      out_dec
+        puts    " us\n"
+        step    "its answer"
+        mov     w25, #0                         // written
+        mov     x24, #0                         // the steps' time
+5:      la      x9, g_wrote
+        str     w23, [x9, w25, uxtw #2]
+        mov     w0, w23
+        mov     w1, w25
+        bl      note
         add     w25, w25, #1
         cmp     w25, w21
-        b.eq    5f
+        b.hs    6f
+        isb
+        mrs     x22, cntvct_el0
         mov     w0, w23
         bl      nv_step
         mov     w23, w0
-        bl      scores
-        b       4b
-5:      puts    "answer: "
-        mov     w0, w21
-        bl      out_dec
-        puts    " tokens in "
         mov     x0, x22
-        bl      ms_since
-        puts    " ms\ntokens:"
+        bl      us_since
+        add     x24, x24, x0
+        b       5b
+6:      puts    "answer "
+        mov     w0, w27
+        bl      out_dec
+        puts    ": "
+        sub     w0, w21, #1
+        bl      out_dec
+        puts    " steps in "
+        mov     x0, x24
+        bl      out_dec
+        puts    " us, tokens"
+        la      x19, g_wrote
         mov     w25, #0
-6:      cmp     w25, w21
-        b.hs    7f
-        puts    " "
-        ldr     w0, [x24, w25, uxtw #2]
+7:      puts    " "
+        ldr     w0, [x19, w25, uxtw #2]
         bl      out_dec
         add     w25, w25, #1
-        b       6b
-7:      puts    "\n"
+        cmp     w25, w21
+        b.lo    7b
+        puts    "\n# lnp"
+        la      x19, g_lnp
+        mov     w25, #0
+8:      puts    " "
+        ldr     x0, [x19, w25, uxtw #3]
+        bl      out_hex
+        add     w25, w25, #1
+        cmp     w25, w21
+        b.lo    8b
+        puts    "\n"
+        b       4b
+9:      cbz     w27, no_ids
         bl      gpu_state
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf IDS N CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]\n"
         mov     w0, #1
         b       quit
 
-// ms_since(x0 = a time of cntvct_el0): printed in ms
-ms_since:
-        stp     x29, x30, [sp, #-16]!
+// us_since(x0 = a time of cntvct_el0) -> x0 = microseconds
+us_since:
         isb
         mrs     x9, cntvct_el0
         sub     x0, x9, x0
-        mov     x10, #1000
+        mov32   x10, 1000000
         mul     x0, x0, x10
         mrs     x9, cntfrq_el0
         udiv    x0, x0, x9
-        bl      out_dec
-        ldp     x29, x30, [sp], #16
         ret
 
-// scores(): the last ones to their file
-scores:
+// note(w0 = the token chosen, w1 = its place): its log-probability, the CPU
+// engine's softmax and logarithm over all scores; the scores to their file
+note:
         enter
-        ldg     x19, g_scores
-        cbz     x19, 9f
+        mov     w19, w0
+        mov     w20, w1
         bl      nv_logits
-        mov     x20, x0
-        lsl     x21, x1, #2
-1:      mov     x0, x19
-        mov     x1, x20
-        mov     x2, x21
+        mov     x21, x0
+        mov     x22, x1
+        mov     w9, #(262144)
+        cmp     x22, x9
+        b.hi    2f
+        la      x0, g_p
+        lsl     x2, x22, #2
+        mov     x1, x21
+        bl      _memcpy
+        la      x0, g_p
+        mov     x1, x22
+        bl      softmax_avx2
+        la      x9, g_p
+        ldr     s0, [x9, w19, uxtw #2]
+        fcvt    d0, s0
+        bl      log_f64
+        la      x9, g_lnp
+        str     d0, [x9, w20, uxtw #3]
+2:      ldg     x23, g_scores
+        cbz     x23, 9f
+        lsl     x22, x22, #2
+1:      mov     x0, x23
+        mov     x1, x21
+        mov     x2, x22
         os      SYS_write
         cmp     x0, #0
-        b.le    8f
-        add     x20, x20, x0
-        subs    x21, x21, x0
+        b.le    no_scores
+        add     x21, x21, x0
+        subs    x22, x22, x0
         b.ne    1b
 9:      leave
-8:      la      x0, s_scores
-        bl      die
 
-// read_ids(x0 = path) -> w0 = how many are in g_ids
-read_ids:
+// line(x0 = its start) -> x26 = the next one's, w20 = ids (g_ids; 0: no line
+// is left), w21 = tokens to write
+line:
+        stp     x29, x30, [sp, #-32]!
+        stp     x22, x23, [sp, #16]
+        mov     x26, x0
+        mov     w20, #0
+        mov     w21, #0
+        la      x22, g_ids
+        mov     w23, #0                         // numbers read
+1:      ldrb    w9, [x26]
+        cbz     w9, 6f
+        cmp     w9, #'\n'
+        b.eq    5f
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.ls    2f
+        add     x26, x26, #1
+        b       1b
+2:      mov     x0, x26
+        bl      parse_u64
+        mov     x26, x1
+        cbnz    w23, 3f
+        mov     w21, w0
+        b       4f
+3:      mov     w9, #IDS_MAX
+        cmp     w20, w9
+        b.hs    no_ids
+        str     w0, [x22, w20, uxtw #2]
+        add     w20, w20, #1
+4:      add     w23, w23, #1
+        b       1b
+5:      add     x26, x26, #1
+        cbz     w23, 1b                         // an empty line
+6:      cbz     w23, 7f
+        cbz     w20, no_ids
+        sub     w9, w21, #1
+        cmp     w9, #N_MAX
+        b.hs    no_ids
+7:      ldp     x22, x23, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// read_text(x0 = path): the prompts, zeros behind them
+read_text:
         enter
         mov     x1, x0
         mov     x0, #-100
         mov     x2, #0
         mov     x3, #0
         os      SYS_openat
-        tbnz    x0, #63, 8f
+        tbnz    x0, #63, no_ids
         mov     x19, x0
         mov     x20, #0
 1:      mov     x0, x19
         la      x1, g_text
         add     x1, x1, x20
-        mov     x2, #IDS_BYTES
+        mov     x2, #TEXT_BYTES
         subs    x2, x2, x20
-        b.eq    2f
+        b.eq    no_ids
         os      SYS_read
         cmp     x0, #0
-        b.lt    8f
+        b.lt    no_ids
         add     x20, x20, x0
         cbnz    x0, 1b
-2:      mov     x0, x19
+        mov     x0, x19
         os      SYS_close
-        la      x21, g_text                     // (its end: zeros)
-        la      x22, g_ids
-        mov     w23, #0
-3:      ldrb    w9, [x21]
-        cbz     w9, 5f
-        sub     w9, w9, #'0'
-        cmp     w9, #9
-        b.ls    4f
-        add     x21, x21, #1
-        b       3b
-4:      cmp     w23, #IDS_MAX
-        b.hs    8f
-        mov     x0, x21
-        bl      parse_u64
-        mov     x21, x1
-        str     w0, [x22, w23, uxtw #2]
-        add     w23, w23, #1
-        b       3b
-5:      cbz     w23, 8f
-        mov     w0, w23
         leave
-8:      la      x0, s_ids
+no_ids: la      x0, s_ids
+        bl      die
+no_scores:
+        la      x0, s_scores
         bl      die
 
         .section .rodata
-s_ids:          .asciz  "no token ids in the file for the prompt"
+s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

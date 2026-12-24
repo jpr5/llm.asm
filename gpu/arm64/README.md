@@ -7,7 +7,7 @@ in exact mode, token ids in, token ids out.  **It has not run on a GPU yet**:
 what is known comes from the tests below.
 
     sh gpu/arm64/build.sh                   needs as, ld and python3 -> build/arm64/tie-nv
-    build/arm64/tie-nv MODEL.gguf IDS N CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]
+    build/arm64/tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]
 
 | Part | Where it is | Shared with |
 |---|---|---|

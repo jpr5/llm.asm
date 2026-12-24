@@ -74,8 +74,7 @@ mem_need:
         cbz     x0, 1f
         ldp     x29, x30, [sp], #16
         ret
-1:      LADR    x0, s_oom
-        bl      die
+1:      b       stopped                         // (gpu/spark/start.s: where, the driver's status, the queue)
 
 // ops_map(x0 = the RoPE tables) -> x0 = where the CPU writes them (Metal: an
 // offset in its arena)
@@ -853,8 +852,10 @@ run_graph:
         cbnz    w0, 1f
         ldp     x29, x30, [sp], #16
         ret
-1:      LADR    x0, s_late
-        bl      die
+1:      mov     w9, #110                        // ETIMEDOUT, as the client says it
+        orr     w9, w9, #0x80000000
+        SETG    w9, g_err
+        b       stopped
 
 // buffers(): activations, states, RoPE tables, the scratch forms
 buffers:
@@ -1269,8 +1270,6 @@ n_k1:   .ascii  "k"
 n_v1:   .ascii  "v"
 n_gate: .ascii  "ffn_gate.weight"
 n_up:   .ascii  "up.weight"
-s_oom:  .asciz  "not enough memory"
-s_late: .asciz  "the GPU did not end its work in time"
 s_full: .asciz  "the context is full"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
 

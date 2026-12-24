@@ -36,13 +36,14 @@
 
         .bss
         .balign 16
-        .globl  g_err, g_sass, g_sm, g_sms
+        .globl  g_err, g_sass, g_sm, g_sms, g_taken
 g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
 g_ring:         .skip   8
 g_put:          .skip   8               // submissions made, and those whose number came back
 g_ended:        .skip   8
+g_taken:        .skip   8               // bytes of memory that buffers have
 g_notifier:     .skip   8
 g_seq:          .skip   8               // the last number that a launch writes at its end
 g_local:        .skip   8
@@ -410,6 +411,9 @@ mem_at:
         mov     w4, #9260
         bl      uvm_ask
         cbnz    w0, 9f
+        ldg     x9, g_taken
+        add     x9, x9, x19
+        stg     x9, g_taken
         mov     x0, x20
         mov     w1, w21
         leave

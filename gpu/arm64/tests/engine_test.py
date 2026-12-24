@@ -28,7 +28,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-sys.path[:0] = [os.path.join(ROOT, *p.split("/")) for p in ("gpu/spark", "gpu/spark/tests", "gpu/arm64")]
+sys.path[:0] = [os.path.join(ROOT, *p.split("/")) for p in ("gpu/spark", "gpu/spark/tests", "gpu/arm64", "tests/exact")]
+import gen_steps    # noqa: E402
 import model    # noqa: E402
 import tape     # noqa: E402
 
@@ -83,15 +84,16 @@ class Gpu(model.Model):
 
     def __init__(self, image, work=None, **kw):
         super().__init__([], mem=16 << 30, free_kib=100 << 20, **kw)
-        self.image, self.work, self.list, self.base, self.runs_ = image, work, [], None, 0
+        self.image, self.work, self.list, self.base = image, work, [], None
 
     def launch(self, va):
-        self.runs_ += 1
         while True:
             q = int.from_bytes(self.rd(va, 384), "little")
             f = lambda bit, width: q >> bit & (1 << width) - 1
-            if (f(468, 4), f(464, 4), f(151, 3), f(448, 8)) != (5, 0, 2, self.code):
+            if (f(468, 4), f(464, 4), f(151, 3)) != (5, 0, 2):
                 raise Wrong("launch %d: no descriptor at 0x%x" % (len(self.list), va))
+            if f(448, 8) != self.code or self.runs is not None and self.launches >= self.runs:
+                return self.fault(13)
             code = f(1024, 53) << 4
             if self.base is None:                   # where the kernels are: the buffer that starts with the image
                 self.base = next(b for b, (n, _) in self.gpu_maps.items() if b <= code < b + n)
@@ -126,14 +128,14 @@ def build(folder):
         return os.path.join(folder, "tie-nv"), f.read()
 
 
-def engine(program, gpu, file, ids, n, context, folder, timeout=600):
+def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1):
     """-> status, what it said, the scores"""
     p, s = os.path.join(folder, "ids"), os.path.join(folder, "scores")
     with open(p, "w") as f:
-        f.write(" ".join(map(str, ids)))
+        f.write((" ".join(map(str, [n] + ids)) + "\n") * times)
     if os.path.exists(s):
         os.remove(s)
-    rc, out = model.run(RUN + [program, file, p, str(n), str(context), "0", s], gpu, timeout)
+    rc, out = model.run(RUN + [program, file, p, str(context), "0", s], gpu, timeout)
     scores = b""
     if os.path.exists(s):
         with open(s, "rb") as f:
@@ -270,6 +272,13 @@ def launches(a, work):
     for name, n, steps, context in RUNS if not a.only else [r for r in RUNS if r[0] == a.only]:
         file = os.path.join(work, name + ".gguf")
         one(name, program, image, trace, file, n, steps, context, work, tape.Trace)
+    # a second conversation in one run starts where the first did
+    gpu = Gpu(image)
+    rc, out, _ = engine(program, gpu, file, [5, 6, 7], 3, 4096, work, times=2)
+    first = next(i for i, l in enumerate(gpu.list) if kernel_names()[l["at"]].startswith("k_x_embed"))
+    talk = [(l["at"], l["const"], l["grid"]) for l in gpu.list[first:]]
+    check("two prompts in one run: the same launches twice", rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
+          out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
 
 
 def emulator():
@@ -332,10 +341,10 @@ def whole(a, work):
     """Small models from the file to the tokens"""
     program, image = build(os.path.join(work, "b"))
     # Exact mode reads a layer's Q6_K rows as they are for a written token and as Q8_0 rows for a prompt's (docs/EXACT.md), and
-    # the CPU engine shows the scores after a prompt: after a written token they can be compared where no layer has Q6_K rows
+    # the CPU engine shows all scores after a prompt only: after a written token they can be compared where no layer has Q6_K
     q4, q8 = tape.g.T_Q4_K, tape.g.T_Q8_0
     plain = {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q8}
-    for name, types, prompt, steps in (("Q4_K_M", (), 9, 1), ("no Q6_K in the layers", plain, 40, 3)):
+    for name, types, prompt, steps in (("Q4_K_M", (), 9, 3), ("no Q6_K in the layers", plain, 40, 2)):
         file = os.path.join(work, "model.gguf")
         tape.model("qwen3", file, types)
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
@@ -344,19 +353,24 @@ def whole(a, work):
         rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None)
         print(out)
         check("%s: %d launches in %.0f s, the program ends well" % (name, gpu.launches, time.time() - t0), rc == 0 and not gpu.wrong, (rc, gpu.wrong))
-        got = [int(x) for x in re.search(r"tokens:(.*)", out).group(1).split()] if "tokens:" in out else []
+        got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         n = len(scores) // steps
         for k in range(steps if a.cpu and n else 0):
-            f = os.path.join(work, "cpu.f32")
-            subprocess.run([a.cpu, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", "--exact",
-                            "--dump-logits", f], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with open(f, "rb") as g:
-                want = g.read()
-            x, y = scores[k * n:(k + 1) * n], want[:n]
-            best = max(range(n // 4), key=lambda i: struct.unpack_from("<f", y, 4 * i)[0])
-            diff = sum(x[i:i + 4] != y[i:i + 4] for i in range(0, n, 4))
-            check("%s, %d tokens read, %d written: %d scores and the next token, %d, are the CPU engine's" % (name, prompt, k, n // 4, best),
-                  not diff and len(x) == len(y) and got[k] == best, "%d differ, token %d" % (diff, got[k]))
+            if k == 0 or types:
+                f = os.path.join(work, "cpu.f32")
+                subprocess.run([a.cpu, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", "--exact",
+                                "--dump-logits", f], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with open(f, "rb") as g:
+                    want = g.read()
+                x, y = scores[k * n:(k + 1) * n], want[:n]
+                diff = sum(x[i:i + 4] != y[i:i + 4] for i in range(0, n, 4))
+                check("%s, %d tokens read, %d written: %d scores are the CPU engine's" % (name, prompt, k, n // 4), not diff and len(x) == len(y),
+                      "%d differ" % diff)
+        if a.cpu and n:                             # each token as the CPU engine writes it: its id and its log-probability over all scores
+            cpu = gen_steps.steps([a.cpu], file, ids, steps, ["--exact", "-c", "4096"])
+            lnp = [int(x, 16) for x in re.search(r"# lnp (.*)", out).group(1).split()]
+            want = [(struct.unpack_from("<Q", b)[0], struct.unpack_from("<I", b, 16)[0]) for b in cpu] if isinstance(cpu, list) else cpu
+            check("%s: %d tokens written, each one and its log-probability the CPU engine's" % (name, steps), want == list(zip(lnp, got)), (want, lnp, got))
 
 
 def main():

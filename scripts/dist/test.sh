@@ -782,6 +782,24 @@ CFG
 	check "raw-image amd64: manifest says amd64" grep -q '"arch":"amd64"' "$RX.json"
 	check "raw-image amd64: .gz checksum names it" grep -q "  tie-$ROW-v0.5.0-amd64.img.gz\$" "$RX.gz.sha256"
 	check "raw-image arm64: manifest says arm64" sh -c "! [ -f '$RI.json' ] || grep -q '\"arch\":\"arm64\"' '$RI.json'"
+	# the image for confidential VMs with HTTPS of its own (in no release yet)
+	echo '{}' > "$T/https.json"
+	reset; ri RAW_ARCH=amd64 ATTEST=1 NOOS_HTTPS=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=1: dry run" rc_is 0
+	check "raw-image NOOS_HTTPS=1: the sources first, then the image with HTTPS" sh -c "tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-x86-tls BMX_ENGINE=asmllm'"
+	check "raw-image NOOS_HTTPS=1: port 8443, where tie start looks" out_has "^ *port=8443$"
+	check "raw-image NOOS_HTTPS=1: a name of its own" out_has "v0.5.0-amd64-attest-https.img"
+	reset; ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image ATTEST=1: no HTTPS unless asked for" sh -c "[ $_rc -eq 0 ] && grep -q 'baremetal-x86-cvm' '$T/out' && grep -q '^ *port=8080$' '$T/out' && ! grep -q 'tls' '$T/out'"
+	reset; ri RAW_ARCH=amd64 NOOS_HTTPS=1 DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=1 without attestation: refused" rc_not0
+	reset; ri RAW_ARCH=amd64 ATTEST=1 NOOS_HTTPS=1 HTTP_PORT=8080 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=1 on another port: refused" rc_not0
+	reset; runs env NOOS_HTTPS=1 sh "$D/licenses.sh" "$ROW" raw "$T/lic-https"
+	check "licenses NOOS_HTTPS=1: names what the image links" sh -c "grep -q 'HACL' '$T/lic-https/NOTICE.TXT' && grep -q 'rustls-webpki' '$T/lic-https/NOTICE.TXT' && [ -s '$T/lic-https/GO-LICENSE.TXT' ]"
+	reset; runs sh "$D/licenses.sh" "$ROW" raw "$T/lic-http"
+	check "licenses: the other raw images don't" sh -c "! grep -q 'HACL\|rustls' '$T/lic-http/NOTICE.TXT' && [ ! -e '$T/lic-http/GO-LICENSE.TXT' ]"
+
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=riscv sh "$D/raw-image.sh" "$ROW"
 	check "raw-image: an unknown RAW_ARCH: refused" rc_not0
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 sh "$D/raw-image.sh" kev-4b-q8_0

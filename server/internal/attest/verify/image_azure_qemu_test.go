@@ -112,26 +112,34 @@ func commands(f *os.File, p transport.TPM, mu *sync.Mutex) {
 	}
 }
 
-func TestAzureTDXImage(t *testing.T) {
-	image := os.Getenv("TIE_CVM_IMAGE")
-	if image == "" {
-		t.Skip("make test-baremetal-azure-x86 runs it")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	p, _, exp := azureTDX(t)
-	exp.TLSKey, exp.Platforms = "", []string{"azure-tdx"}
-	exp.ImageDigests = must(ImageDigestsFile(image))
-	nonce := hex.EncodeToString(exp.Nonce)
+// azureHost is the machine's side of Azure: its vTPM, the user data and the quoting service.
+type azureHost struct {
+	*paravisor
+	exp     Expect
+	image   string
+	tpm, mu sync.Mutex
+	asked   int
+	does    func(http.ResponseWriter, []byte) // with a quote
+	service *httptest.Server
+}
 
-	// the host: the user data, and the quoting service
-	var mu, tpm sync.Mutex
-	asked, userData := 0, "TIE_TOKEN=secret\n"
-	quoted := func(w http.ResponseWriter, quote []byte) {
-		json.NewEncoder(w).Encode(map[string]string{"quote": base64.RawURLEncoding.EncodeToString(quote)})
-	}
-	host := quoted // what it does with a quote
-	service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func (z *azureHost) quoted(w http.ResponseWriter, quote []byte) {
+	json.NewEncoder(w).Encode(map[string]string{"quote": base64.RawURLEncoding.EncodeToString(quote)})
+}
+
+func (z *azureHost) host(does func(http.ResponseWriter, []byte)) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	z.does, z.asked = does, 0
+}
+
+func newAzureHost(t *testing.T, image, userData string) *azureHost {
+	p, _, exp := azureTDX(t)
+	z := &azureHost{paravisor: p, exp: exp, image: image}
+	z.exp.TLSKey, z.exp.Platforms = "", []string{"azure-tdx"}
+	z.exp.ImageDigests = must(ImageDigestsFile(image))
+	z.does = z.quoted
+	z.service = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Metadata") != "true" {
 			http.Error(w, "no Metadata header", 400)
 			return
@@ -149,47 +157,67 @@ func TestAzureTDXImage(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			mu.Lock()
-			asked++
-			h := host
-			mu.Unlock()
-			h(w, quote)
+			z.mu.Lock()
+			z.asked++
+			does := z.does
+			z.mu.Unlock()
+			does(w, quote)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	service.Start()
-	t.Cleanup(service.Close)
-	does := func(h func(http.ResponseWriter, []byte)) {
-		mu.Lock()
-		defer mu.Unlock()
-		host, asked = h, 0
-	}
+	t.Cleanup(z.service.Close)
+	return z
+}
 
-	start := func(t *testing.T, more string) (*qemuGuest, string) {
-		dir := t.TempDir()
-		sock := filepath.Join(dir, "tpm")
-		emulator(t, p, &tpm, sock)
-		writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), []byte(snpManifest()))
-		cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n" + more +
-			fmt.Sprintf("metadata_addr=10.0.2.2:%d\n", service.Listener.Addr().(*net.TCPAddr).Port)
-		m := boot(t, dir, image, cfg, 2, "-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0")
-		m.token = "secret"
-		m.says("http: listening on")
-		m.https(t)
-		return m, cfg
-	}
+// start boots the image, once: the vTPM isn't reset. The expectations then have its LLM.CFG,
+// and the PCR 2 of QEMU's firmware, which is refused until it is pinned.
+func (z *azureHost) start(ctx context.Context, t *testing.T, more string) *qemuGuest {
+	t.Helper()
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "tpm")
+	emulator(t, z.paravisor, &z.tpm, sock)
+	writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), []byte(snpManifest()))
+	cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n" + more +
+		fmt.Sprintf("metadata_addr=10.0.2.2:%d\n", z.service.Listener.Addr().(*net.TCPAddr).Port)
+	h := boot(t, dir, z.image, cfg, 2, "-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-crb,tpmdev=tpm0")
+	h.token = "secret"
+	h.says("http: listening on")
+	h.https(t)
+	z.exp.ConfigSHA256 = hexSHA(cfg)
+	return h
+}
 
-	h, cfg := start(t, "metadata=azure\n"+receiptCfg())
-	exp.ConfigSHA256 = hexSHA(cfg)
-	body := h.fetch(ctx, t, nonce, 200)
+func (z *azureHost) pinDrivers(t *testing.T, body []byte) {
+	t.Helper()
 	var ev attest.Evidence
 	if err := json.Unmarshal(body, &ev); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: %.300s", err, body)
 	}
-	// QEMU's firmware loads other drivers than Azure's: refused until they're pinned
-	onlyFail(t, verifyBody(t, body, exp), "--pcr 2="+ev.PCRs["2"])
-	exp.PCRs = map[int]string{2: ev.PCRs["2"]}
+	onlyFail(t, verifyBody(t, body, z.exp), "--pcr 2="+ev.PCRs["2"])
+	z.exp.PCRs = map[int]string{2: ev.PCRs["2"]}
+}
+
+func azureImage(t *testing.T) string {
+	image := os.Getenv("TIE_CVM_IMAGE")
+	if image == "" {
+		t.Skip("make test-baremetal-azure-x86 runs it")
+	}
+	return image
+}
+
+func TestAzureTDXImage(t *testing.T) {
+	image := azureImage(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	z := newAzureHost(t, image, "TIE_TOKEN=secret\n")
+	p, quoted, does := z.paravisor, z.quoted, z.host
+	nonce := hex.EncodeToString(z.exp.Nonce)
+
+	h := z.start(ctx, t, "metadata=azure\n"+receiptCfg())
+	body := h.fetch(ctx, t, nonce, 200)
+	z.pinDrivers(t, body)
+	exp := z.exp
 	r := verifyBody(t, body, exp)
 	if !r.OK() {
 		t.Fatalf("%q", failedChecks(r))
@@ -203,92 +231,11 @@ func TestAzureTDXImage(t *testing.T) {
 	}
 	h.between(ctx, t, exp)
 	h.fetch(ctx, t, "abcd", 400)
-	if h.key != "" { // TIE_ATTEST_OPEN opens the evidence, and nothing but the evidence
-		ask := func(h *qemuGuest, method, path, auth string) (int, http.Header, []byte) {
-			t.Helper()
-			var body io.Reader
-			if method == "POST" {
-				body = strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`)
-			}
-			req := must(http.NewRequestWithContext(ctx, method, h.url+path, body))
-			if auth != "" {
-				req.Header.Set("Authorization", auth)
-			}
-			resp, err := h.client.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			b, _ := io.ReadAll(resp.Body)
-			return resp.StatusCode, resp.Header, b
-		}
-		evidence := "/v1/attestation?nonce=" + nonce
-		closed := func(t *testing.T, h *qemuGuest, auths ...string) {
-			t.Helper()
-			for _, auth := range auths {
-				for _, r := range []string{"POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models", "GET /v1/internal/boot", "GET /v1/internal/power",
-					"POST /v1/internal/poweroff", "GET /v1/attestationx", "GET /v1/attestation/", "POST " + evidence} {
-					method, path, _ := strings.Cut(r, " ")
-					if code, _, b := ask(h, method, path, auth); code != 401 {
-						t.Errorf("%s with %q: %d %.200s", r, auth, code, b)
-					}
-				}
-			}
-		}
-		t.Run("evidence without a token, closed", func(t *testing.T) {
-			closed(t, h, "", "Bearer x")
-			if code, _, b := ask(h, "GET", evidence, ""); code != 401 {
-				t.Errorf("%d %.200s", code, b)
-			}
-		})
-		for _, token := range []string{"TIE_TOKEN=secret\n", ""} {
-			t.Run("evidence without a token, open, "+token, func(t *testing.T) {
-				userData = token + "TIE_ATTEST_OPEN=1\n"
-				defer func() { userData = "TIE_TOKEN=secret\n" }()
-				h, cfg := start(t, "metadata=azure\n"+receiptCfg())
-				e := exp
-				e.ConfigSHA256, e.TLSKey = hexSHA(cfg), h.key
-				closed(t, h, "", "Bearer x", "Bearer ")
-				for _, auth := range []string{"Bearer x", "Bearer "} {
-					if code, _, b := ask(h, "GET", evidence, auth); code != 401 {
-						t.Errorf("a wrong token: %d %.200s", code, b)
-					}
-				}
-				good := 0
-				for {
-					code, head, b := ask(h, "GET", evidence, "")
-					if code == 429 && head.Get("Retry-After") == "10" && strings.Contains(string(b), `"code":"rate_limited"`) {
-						break
-					} else if code != 200 {
-						t.Fatalf("%d %.200s", code, b)
-					}
-					if r := verifyBody(t, b, e); !r.OK() {
-						t.Errorf("%q", failedChecks(r))
-					}
-					if good++; good > 12 {
-						t.Fatal("no limit")
-					}
-				}
-				if good < 5 {
-					t.Errorf("only %d at once", good)
-				}
-				if token != "" { // the token isn't counted
-					h.fetch(ctx, t, nonce, 200)
-					h.chat(t)
-				}
-				time.Sleep(11 * time.Second)
-				if code, _, b := ask(h, "GET", evidence, ""); code != 200 {
-					t.Errorf("ten seconds later: %d %.200s", code, b)
-				}
-			})
-		}
-	}
-
 	t.Run("a receipt", func(t *testing.T) {
 		h.receipts(ctx, t, exp, "quote covers the hash of the nonce and the receipt", func() int {
-			mu.Lock()
-			defer mu.Unlock()
-			return asked
+			z.mu.Lock()
+			defer z.mu.Unlock()
+			return z.asked
 		})
 	})
 	t.Run("in turn", func(t *testing.T) {
@@ -296,9 +243,9 @@ func TestAzureTDXImage(t *testing.T) {
 		h.inTurn(ctx, t, exp)
 	})
 	stale := func(n int) {
-		tpm.Lock()
+		z.tpm.Lock()
 		p.stale = n
-		tpm.Unlock()
+		z.tpm.Unlock()
 	}
 	t.Run("a report from before, for a while", func(t *testing.T) {
 		does(quoted)
@@ -326,9 +273,9 @@ func TestAzureTDXImage(t *testing.T) {
 	})
 	t.Run("too many requests, once", func(t *testing.T) {
 		does(func(w http.ResponseWriter, q []byte) {
-			mu.Lock()
-			n := asked
-			mu.Unlock()
+			z.mu.Lock()
+			n := z.asked
+			z.mu.Unlock()
 			if n == 1 {
 				http.Error(w, "slow down", 429)
 				return
@@ -382,5 +329,88 @@ func TestAzureTDXImage(t *testing.T) {
 	does(quoted)
 	if r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp); !r.OK() {
 		t.Errorf("after that: %q", failedChecks(r))
+	}
+}
+
+// TIE_ATTEST_OPEN=1 in the user data opens the evidence of the image with HTTPS, and nothing
+// but the evidence.
+func TestAzureImageOpenEvidence(t *testing.T) {
+	image := azureImage(t)
+	if os.Getenv("TIE_IMAGE_TLS") == "" {
+		t.Skip("the image without HTTPS has no such line")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	ask := func(t *testing.T, h *qemuGuest, method, path, auth string) (int, http.Header, []byte) {
+		t.Helper()
+		var body io.Reader
+		if method == "POST" {
+			body = strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`)
+		}
+		req := must(http.NewRequestWithContext(ctx, method, h.url+path, body))
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, b
+	}
+	for name, userData := range map[string]string{"closed": "TIE_TOKEN=secret\n", "zero": "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=0\n",
+		"open": "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n", "no-token": "TIE_ATTEST_OPEN=1\n"} {
+		t.Run(name, func(t *testing.T) {
+			z := newAzureHost(t, image, userData)
+			nonce := hex.EncodeToString(z.exp.Nonce)
+			evidence := "/v1/attestation?nonce=" + nonce
+			h := z.start(ctx, t, "metadata=azure\n"+receiptCfg())
+			z.exp.TLSKey = h.key
+			for _, auth := range []string{"", "Bearer x", "Bearer "} {
+				for _, r := range []string{"POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models", "GET /v1/internal/boot", "GET /v1/internal/power",
+					"POST /v1/internal/poweroff", "GET /v1/attestationx", "GET /v1/attestation/", "POST " + evidence, "GET " + evidence} {
+					method, path, _ := strings.Cut(r, " ")
+					if auth == "" && r == "GET "+evidence && strings.Contains(userData, "OPEN=1") {
+						continue
+					}
+					if code, _, b := ask(t, h, method, path, auth); code != 401 {
+						t.Errorf("%s with %q: %d %.200s", r, auth, code, b)
+					}
+				}
+			}
+			if !strings.Contains(userData, "OPEN=1") {
+				return
+			}
+			good := 0
+			for {
+				code, head, b := ask(t, h, "GET", evidence, "")
+				if code == 429 && head.Get("Retry-After") == "10" && strings.Contains(string(b), `"code":"rate_limited"`) {
+					break
+				} else if code != 200 {
+					t.Fatalf("%d %.200s", code, b)
+				}
+				if good == 0 {
+					z.pinDrivers(t, b)
+				}
+				if r := verifyBody(t, b, z.exp); !r.OK() {
+					t.Errorf("%q", failedChecks(r))
+				}
+				if good++; good > 12 {
+					t.Fatal("no limit")
+				}
+			}
+			if good < 5 {
+				t.Errorf("only %d at once", good)
+			}
+			if name == "open" { // a request with the token isn't counted
+				h.fetch(ctx, t, nonce, 200)
+				h.chat(t)
+			}
+			time.Sleep(11 * time.Second)
+			if code, _, b := ask(t, h, "GET", evidence, ""); code != 200 {
+				t.Errorf("ten seconds later: %d %.200s", code, b)
+			}
+		})
 	}
 }

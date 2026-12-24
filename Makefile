@@ -3518,7 +3518,7 @@ baremetal-x86-tls: $(BMX_BUILD)/tls-$(BMX_ENGINE)/BOOTX64.EFI
 test-baremetal-tls-evidence-x86: tls-sources $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI $(BMX_BUILD)/tls-echo/BOOTX64.EFI
 	cd server && TIE_IMAGE_TLS=1 TIE_TDX_IMAGE=$(abspath $(BMX_BUILD)/tdxsim-tls/BOOTX64.EFI) TIE_CVM_IMAGE=$(abspath $(BMX_BUILD)/tls-echo/BOOTX64.EFI) \
 		TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m \
-		-tags tpmsim -run '^(TestTDXImage|TestAzureTDXImage)$$' ./internal/attest/verify
+		-tags tpmsim -run '^(TestTDXImage|TestAzureTDXImage|TestAzureImageOpenEvidence)$$' ./internal/attest/verify
 # That image in QEMU: the ordinary images' tests over HTTPS, and HTTPS itself
 BMX_TLS_TEST = $(PYTHON) $(BMX_DIR)/tests/tls_test.py
 BMX_TLS_ARGS = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/tls-echo/BOOTX64.EFI

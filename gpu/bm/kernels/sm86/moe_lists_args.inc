@@ -237,6 +237,11 @@ x_ml_glu:
     mov ecx,[rbx+OPA_M]
     add ecx,255
     shr ecx,8
+    cmp dword [rbx+MOA_ACT],MOA_ACT_RELU2
+    jne .ag
+    add ecx,7                           ; (k_x_nm_act: 2048 values a CTA)
+    shr ecx,3
+.ag:
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
 .down:                                  ; A4[n][0 .. K)

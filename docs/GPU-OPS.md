@@ -459,14 +459,19 @@ load (`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), whi
 program pads it with rows of zeros (`perm pad to=128`; Granite's to 64).
 
 *Attention with 16 query heads a KV head.* The 30B-A3Bs have 32 heads on 2. In
-exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`), in rows
-of its own under test.
+exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`).
 
 *Experts.* `moe_route flags=2` scores with a sigmoid; `bias=` counts for the
 choice alone and `scale=` multiplies the weights. `moe_glu act=3` without a gate
 is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
-the pack's Q4_K rows, and `k_x_gt_q40` reads it.
+the pack's Q4_K rows. A prompt's tokens go through `k_x_gs_q40`, with its operands in shared
+memory; up to 15 tokens through `k_x_ge_q40`, a product a route.
+
+*Rows shared out evenly.* A one-token product is as slow as its last warp, so the kernels
+`k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch
+(`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
+share, in as many waves as leave a warp 8 at most.
 
 *Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B. So that file
 starts in fast mode on the cards of this pack, and in exact mode on those three (`x_ran`, by the

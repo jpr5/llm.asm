@@ -375,13 +375,14 @@ The same file (sha256 checked on the machine), r7i.4xlarge (Sapphire Rapids, AVX
 
 ## Nemotron 3.5 Lightning 30B-A3B, Q4_0, real file
 
-ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (`ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` at 75d8aba, 18,898,091,616 B, sha256 `b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b`), exact mode, 8 threads, on December 24, 2026. Not compared with llama.cpp's logits yet.
+ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (`ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` at 75d8aba, 18,898,091,616 B, sha256 `b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b`), exact mode, 8 threads, on December 24, 2026.
 
 | Check | Where | Result |
 |---|---|---|
 | The five reference answers with every token's log-probabilities (`tests/exact/answers.py record`) | r8gd.2xlarge (Graviton4) and r6id.2xlarge (Ice Lake) | the same on both |
 | All logits after prompts of 1, 3, 20, 40, 106, 130, 600 and 2,000 tokens, and of 600 one token at a time | the same | the same bytes on both, and one at a time as in chunks |
 | Memory while it runs (peak resident) | the same | 33.7 GB on ARM64, 22.7 GB on x86-64 |
+| Logits against llama.cpp's over `scripts/eval_texts` and this repository's docs, 10 chunks of 512 tokens (`scripts/quality/quality.py` with `--engine-arg=--exact`) | r6id.2xlarge | same top token 95.3%, mean KL 0.0064, perplexity 12.080 against 12.095; llama.cpp's own `--kl-divergence` agrees |
 
 ## Nemotron 3.5 Lightning 30B-A3B (Q4_0 experts): generated files
 

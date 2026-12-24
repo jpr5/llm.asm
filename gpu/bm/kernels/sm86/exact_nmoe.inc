@@ -124,9 +124,9 @@ k_x_nm_route:
 
 ; ----------------------------------------------------------------------------
 ; k_x_nm_act: h = fl(m m), m = u > 0 ? u : +0, for each route's up rows (no
-; gate), quantized to FMT_Q8E for the down rows. A warp a 32-block, the bank
-; k_x_go_act's (exact_gptoss.inc).
-;   grid = (ceil(F / 256), used, B), block 256, regs 64
+; gate), quantized to FMT_Q8E for the down rows. Warp w takes the 32-blocks w + 8 j, all of
+; whose values it asks for at once. The bank k_x_go_act's (exact_gptoss.inc).
+;   grid = (ceil(F / 2048), used, B), block 256, regs 64
 ;   c0[0x160] rows [B used][F] f32  [0x168] codes  [0x170] xs  [0x178] xsum
 ;   [0x180] u32 F  [0x194] u32 ldb  [0x1b0] u32 used
 ; ----------------------------------------------------------------------------
@@ -143,36 +143,60 @@ k_x_nm_act:
     S_MOV_C0            R7, 0x164, CTRL_ALU(1)
     S_MOV_C0            R8, 0x168, CTRL_ALU(1)
     S_MOV_C0            R9, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R29, 0x194, CTRL_ALU(1)                ; ldb
+    S_MOV_C0            R48, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R49, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R50, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R51, 0x17c, CTRL_ALU(4)
     S_SHF_R_U32_I       R26, R24, 5, CTRL_WAIT(15, 6)          ; blocks
     S_SHF_R_U32_I       R5, R0, 5, CTRL_ALU(1)
     S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(5)      ; lane
-    S_IMAD_I            R5, R1, 8, R5, CTRL_ALU(6)             ; block
-    S_ISETP_U32_R       CMP_GE, P0, R5, R26, CTRL_YLD(13)
-    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IMAD_I            R5, R1, 64, R5, CTRL_ALU(6)            ; the first block
     S_IMAD_R            R27, R3, R25, R2, CTRL_ALU(1)          ; n = b used + j
-    S_IMAD_I            R28, R5, 32, R4, CTRL_ALU(6)           ; i
-    S_MOV_C0            R29, 0x194, CTRL_ALU(1)                ; ldb
-    S_IMAD_R            R30, R27, R24, R28, CTRL_ALU(6)        ; n F + i
-    S_IMAD_R            R29, R5, R29, R27, CTRL_ALU(1)         ; block ldb + n
-    S_IMAD_WIDE_U32_I   R8, R30, 1, R8, CTRL_ALU(1)            ; the code
-    S_IMAD_WIDE_U32_I   R6, R30, 4, R6, CTRL_ALU(6)
-    S_LDG_E             R10, R6, 0, CTRL_WR(0, 2)
-    S_NOP               CTRL_WAIT(1, 6)
-    S_FSETP_R           CMP_GT, P0, R10, RZ, XCP
-    S_FSEL_R            R10, R10, RZ, P0, XC
+    S_IMAD_I            R28, R5, 32, R4, CTRL_ALU(5)           ; i
+    S_ISUB_R            R26, R26, R5, CTRL_ALU(1)              ; block 8 j is one of mine: 8 j < this
+    S_IMAD_R            R30, R27, R24, R28, CTRL_ALU(1)        ; n F + i
+    S_IMAD_R            R31, R5, R29, R27, CTRL_ALU(4)         ; block ldb + n
+    S_MOV_I             R52, 1, CTRL_ALU(1)
+    S_IMAD_I            R53, R29, 32, RZ, CTRL_ALU(1)          ; eight blocks on, in bytes
+    S_IMAD_WIDE_U32_I   R8, R30, 1, R8, CTRL_ALU(1)            ; the codes
+    S_IMAD_WIDE_U32_I   R6, R30, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R48, R31, 4, R48, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R50, R31, 4, R50, CTRL_ALU(1)
+    %assign _h 0
+    %rep 2
+    %assign _j 0
+    %rep 4
+    S_ISETP_S32_I       CMP_GT, (P0 + _j), R26, (8 * (4 * _h + _j)), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_YLD(13)
+    %assign _j 0
+    %rep 4
+    S_LDG_E             (54 + 4 * _h + _j), R6, (1024 * (4 * _h + _j)), CTRL_WR(4, (1 + _j / 3)), (P0 + _j)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _h (_h + 1)
+    %endrep
+    %assign _j 0
+    %rep 8
+    S_ISETP_S32_I       CMP_LE, P0, R26, (8 * _j), CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_NOP               CTRL_WAIT(24, 1)                       ; (the values, and the last block's stores have read)
+    S_FSETP_R           CMP_GT, P0, (54 + _j), RZ, XCP
+    S_FSEL_R            R10, (54 + _j), RZ, P0, XC
     S_FMUL_R            R10, R10, R10, CTRL_ALU(6)
     XQ_BLOCK
-    S_STG_E_U8          R8, 0, R20, CTRL_RD(3, 1)              ; (reads R8 when the LSU serves it)
-    S_ISETP_U32_I       CMP_NE, P0, R4, 0, CTRL_YLD(13)
-    S_EXIT              PRED_P0, CTRL_ALU(5)
-    S_MOV_C0            R6, 0x170, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x178, CTRL_WAIT(8, 1)             ; the code's store has read R8
-    S_MOV_C0            R9, 0x17c, CTRL_ALU(4)
-    S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(2)
-    S_IMAD_WIDE_U32_I   R8, R29, 4, R8, CTRL_ALU(6)
-    S_STG_E             R6, 0, R13, CTRL_ALU(1)
-    S_STG_E             R8, 0, R21, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P6, R4, 0, CTRL_YLD(13)
+    S_STG_E_U8          R8, (256 * _j), R20, CTRL_RD(3, 1)
+    S_STG_E             R48, 0, R13, CTRL_RD(3, 1), PRED_P6
+    S_STG_E             R50, 0, R21, CTRL_RD(3, 2), PRED_P6
+    %if _j < 7
+    S_IMAD_WIDE_U32_R   R48, R53, R52, R48, CTRL_WAIT(8, 1)
+    S_IMAD_WIDE_U32_R   R50, R53, R52, R50, CTRL_ALU(1)
+    %endif
+    %assign _j (_j + 1)
+    %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 

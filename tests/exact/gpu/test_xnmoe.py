@@ -66,7 +66,7 @@ def t_route(K, L, rng):
 
 def t_act(K, L, rng):
     ok = True
-    for M, B, used in ((64, 3, 3), (1856, 1, 6), (320, 2, 4)):
+    for M, B, used in ((64, 3, 3), (1856, 1, 6), (320, 2, 4), (2368, 2, 2)):
         n = B * used
         u = (rng.standard_normal((n, M)) * np.exp2(rng.integers(-4, 6, (n, 1)))).astype(F)
         u[0, :5] = [0, -0.0, -1, 1e-30, 1e10]
@@ -77,7 +77,7 @@ def t_act(K, L, rng):
         mem = xemu.Memory()
         Q, S, X = mem.zeros(n * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
         p = (xemu.Params().q(0x160, mem.put(u)).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, M).d(0x194, ldb).d(0x1b0, used))
-        K.launch("k_x_nm_act", ((M + 255) // 256, used, B), 256, p.bytes(), mem)
+        K.launch("k_x_nm_act", ((M + 2047) // 2048, used, B), 256, p.bytes(), mem)
         tag = "act F=%d B=%d used=%d" % (M, B, used)
         ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, n * M).astype(F), q.ravel().astype(F))
         ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), s.ravel())

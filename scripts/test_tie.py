@@ -224,7 +224,9 @@ def main():
         moe = {"token_embd.weight": "Q5_K", "output.weight": "Q6_K", "blk.0.ffn_gate_exps.weight": "Q4_K",
                "blk.0.ffn_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q6_K"}
         xs = {"blk.0.ffn_gate_exps.weight": "IQ4_XS", "blk.0.ffn_up_exps.weight": "IQ4_XS", "blk.0.ffn_down_exps.weight": "Q5_K"}
+        oss = dict({k: "MXFP4" for k in moe if "exps" in k}, **{"token_embd.weight": "Q8_0", "output.weight": "Q8_0"})
         for arch, change, needle in (
+                ("gpt-oss", oss, None), ("gpt-oss", dict(oss, **{"output.weight": "Q6_K"}), "output.weight has type Q6_K"),
                 ("qwen4exp", {}, None), ("qwen4exp", xs, None), ("qwen3moe", {}, None),
                 ("qwen4exp", {"output.weight": "Q8_0"}, "output.weight has type Q8_0"),
                 ("qwen4exp", {"token_embd.weight": "IQ4_NL"}, "token_embd.weight has type IQ4_NL"),

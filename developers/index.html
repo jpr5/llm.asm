@@ -575,7 +575,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         <tr role="row">
           <th role="rowheader" scope="row">Qwen4-35B-A3B</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span><span class="bp-note">from source</span></span></td>
-          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span><span class="bp-note bp-note-progress"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg>exact in progress</span></span></td>
+          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span><span class="bp-note">exact on the L4 in the next release</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -646,7 +646,7 @@ docker run -d --name tie --gpus all -p 8080:8080 \
         </tr>
       </tbody>
     </table>
-    <p class="bp-after">NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU comes later.</p>
+    <p class="bp-after">NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B in our tests, and we're working on its speed.</p>
     <h3 id="bp-ways">Ways to Run It</h3>
     <p class="bp-caption" id="bp-ways-caption">A no-OS image boots straight into TIE, with no operating system under it.</p>
     <table class="bp-grid bp-cols-4" role="table" aria-labelledby="bp-ways" aria-describedby="bp-ways-caption">

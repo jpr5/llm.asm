@@ -4,7 +4,8 @@
 ; ============================================================================
 ; p_nh(rdi = OPA) -> eax 1: this file may run here: rows under test were asked
 ; for; or it is a nemotron_h (Nemotron 3 Nano 4B), in exact mode on a GPU that
-; x_ran names (exact_moe_args.inc). Else 0, and why in ops_why. Keeps rdi
+; x_ran names (exact_moe_args.inc). Else 0, and for a file with a Mamba-2 mixer why,
+; in ops_why. Keeps rdi
 extern s_untested
 p_nh:
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
@@ -22,9 +23,14 @@ p_nh:
 .y: mov eax,1
     ret
 .no:
+    cmp dword [rel g_arch_buf],'nemo'
+    je .why
+    cmp dword [rel g_arch_buf+4],'iteh' ; granitehybrid
+    jne .n
+.why:
     lea rax,[rel s_untested]
     mov [rel ops_why],rax
-    xor eax,eax
+.n: xor eax,eax
     ret
 
 ; nemotron_rows.inc's: another row's predicate for a file that p_nh takes

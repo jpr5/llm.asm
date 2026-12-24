@@ -414,7 +414,7 @@ x_ml_glu:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
 .q4:
-    test dword [rel ops_mode],PM_NEW    ; (else the one that a card has run)
+    call x_newe                         ; (else the older one)
     jz .q4o
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind

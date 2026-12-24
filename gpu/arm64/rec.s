@@ -914,6 +914,10 @@ out_slots:                                      // the slots each op writes: bit
         .byte   4 | 2 | 8, 4 | 64, 4, 4 | 8, 4          // conv_l2, delta, gated_norm, ffn_glu, moe_route
         .byte   4 | 8 | 16 | 32, 4, 4, 0, 0             // moe_glu, gate_add, scale, -, -
         .byte   4, 4, 4, 4, 4, 4 | 16 | 32, 4 | 8       // Qwen4's
+        .byte   0, 4                                    // -, add_bias
+        .if     (. - out_slots) - OP_COUNT
+        .error  "out_slots: one byte an op (OP_COUNT, gpu/bm/runtime/ops/graph.asm's table)"
+        .endif
 
         .bss
         .balign 64

@@ -3925,6 +3925,14 @@ test-gpu-attnkv:
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
+# The sm86 pack's own products with IQ4_XS and IQ4_NL matrices (gpu/bm/
+# kernels/sm86/iq4.inc: dense UD files) on the same emulator: the static pass,
+# then against the CPU engines' reference decoder (needs nasm, python3 with numpy)
+# and the types rewritten as Q6_K at the upload (runtime/ops/recode.inc; ld)
+.PHONY: test-gpu-iq4
+test-gpu-iq4:
+	$(PYTHON) tests/exact/gpu/test_recode.py
+	$(PYTHON) tests/exact/gpu/test_iq4.py
 # The IQ4_XS expert gates and ups of the sm86 pack (Qwen4's UD-IQ4_XS files):
 # upstream's few-row and grouped kernels on the SASS emulator, launched as the
 # pack launches them, against NumPy (needs nasm, make, python3 with numpy)

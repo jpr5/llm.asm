@@ -518,7 +518,9 @@ source declares:
 - `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
   [types T...]`: the GGUF types the program and its pack serve. A file with
   another type, a missing tensor or an unknown architecture is not served
-  (`ops_probe`), and the host may run another engine for it.
+  (`ops_probe`), and the host may run another engine for it. Types after the
+  word `test` have only rows that no card has run: without `TIE_FAST=t` or
+  `TIE_EXACT=t` they count as another type.
 - `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
   recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
@@ -2282,6 +2284,25 @@ the engine starts with neither (`q35_untried` in `runtime/ops/prog.asm`), and
 (tieops, tie-gpu) and `TIE_EXACT=t` exact mode (tieops).  F32 `ssm_alpha` and
 `ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
 them a file of another shape goes to upstream's Qwen3.5 engine, as before.
+
+Unsloth's UD files keep each matrix in a type of its own.  Fast mode reads those of
+Qwen3.8-27B's UD-Q4_K_M and UD-Q4_K_XL, all by `TROW`s (exact mode has no rows
+for them):
+
+- IQ4_XS and IQ4_NL matrices stay in the GGUF's blocks.  `kernels/sm86/iq4.inc`
+  has a GEMV for one token and upstream's prompt GEMM with loaders of its own; a
+  prompt's last chunk takes the GEMM too, however short it is.  The codes come out
+  of registers: a permutation with the nibbles as its selector.
+- Q3_K and IQ3_S matrices are rewritten as Q6_K blocks while they are uploaded
+  (`runtime/ops/recode.inc`).  Every weight stays the same; a row takes 210 bytes
+  for 256 weights in place of 110, beside the file's.
+- `ffn_gate` and `ffn_up` of two types, or in a type that has no launch for both,
+  take a launch each (`q_glu_two`).
+
+`make test-gpu-iq4` compares the kernels and the rewriting with the CPU engines'
+reference decoder.  Whole prompts of `synth-q35-ud.gguf`, a small file with these
+types and the 27B's shape, are on the emulator as close to the CPU engine's as the
+plain file's.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run

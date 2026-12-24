@@ -162,7 +162,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `settings.seed` | the seed used: yours, or the one the server picked when the request had none (1 to 2^53 - 1, so every JSON reader keeps it exactly) |
 | `settings.max_tokens`, `thinking`, `context` | as used, defaults filled in (`thinking` is true for a model that thinks by default); `context` is the server's context length |
 | `settings.kv` | the KV cache's number format (`--kv`): `f32` unless the server was started otherwise |
-| `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen3.8 when it thinks, Qwen4, Muse Glimmer) |
+| `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen3.8 when it thinks, Qwen4, Muse Glimmer, Inkling 2) |
 | `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `scripts/tie replay` gets the same prompt on another day |
 | `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop` or `length`) |
 | `output.text_sha256` | SHA-256 of the answer's text ([which bytes](#the-text)).  Receipts from v0.8.6 and earlier don't have it |

@@ -1032,6 +1032,8 @@ def cmd_chat(args):
             for what, body in CHAT_REQUESTS:
                 stream = body.get("stream", False)
                 a, b = (digest(*post(p, "/v1/chat/completions", body)[:3], stream) for p in (bport, gport))
+                if family == "inkling-2" and "reasoning_effort" in body:    # (none is a level there, and the image takes no levels)
+                    b = (400, "invalid_request_error", "unsupported_parameter", "reasoning_effort")
                 if a != b:
                     print("FAIL %s, %s\n  bare metal %s\n  go + linux %s" % (name, what, a, b))
                     bad += 1

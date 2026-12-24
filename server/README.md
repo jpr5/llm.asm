@@ -116,7 +116,10 @@ DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
 
 `"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
 `low`, `medium` and `high` (it always reasons, so not `none`), Qwen4 `low`,
-`high`, `xhigh` and `off`. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
+`high`, `xhigh` and `off`. Inkling 2 takes `none` (0), `minimal` (0.1),
+`low` (0.2), `medium` (0.7), `high` (0.9, its template's default), `xhigh` and
+`max` (0.99), with the switch on or off: there the switch only says whether the
+thoughts are shown. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
 its template's default; a level turns thinking on there, and `high` is another
 name for `xhigh`. The other models have no levels and answer any other value
 with a 400; use `think` there. `none` together with a switch that turns
@@ -163,6 +166,12 @@ special tokens as ids, role names and the template's other text as text.
 | Gemma 4 (gemma4) | `<bos>`, then every message as `<\|turn>role\n` content `<turn\|>\n` with the role `model` for an assistant, contents trimmed, an earlier answer without its thought channels (`<\|channel>...<channel\|>`), answers in a row as one turn; the prompt ends in `<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off; kind 12, a template without that channel, ends in `<\|turn>model\n`). One request at a time: READY grants one slot |
 | Granite 4.2, Nemotron 3 and 3.5 | (Nemotron 3: `<s>`, then) `<\|im_start\|>system\n` the first system message or nothing `<\|im_end\|>\n`, then every message as `<\|im_start\|>role\n` content `<\|im_end\|>\n`; an earlier answer after `<think></think>`, without its reasoning and without white space at its end; the prompt ends in `<\|im_start\|>assistant\n<think>\n`, with thinking off in `<\|im_start\|>assistant\n<think></think>` |
 | Muse Glimmer (muse-glimmer) | `<\|begin_of_text\|>`, one system message (model identity, knowledge cutoff, date, the first system message, `Reasoning strength: N.`, the recipients), then every message as `<\|start\|>role<\|message\|>` content `<\|eot\|>`, an earlier answer as `<\|start\|>assistant to=user<\|message\|>` without its reasoning; the prompt ends in `<\|start\|>assistant`. `<\|`, `<image>` and `<video>` in a content are written `< \|`, `< image>` and `< video>`, as the file's template does. Of the reply, the messages to `user` and `commentary` are the `content`; `think` adds the ones to `self` between `<think>` and `</think>`. `reasoning_effort` is `low`, `medium`, `high` or `xhigh` (the default). One request at a time |
+| Inkling 2 (inkling2_loop) | every message as its role's token (`<\|message_user\|>`, `<\|message_model\|>`, `<\|message_system\|>`), `<\|content_text\|>` content `<\|end_message\|>`, an earlier answer without its reasoning and with `<\|content_model_end_sampling\|>` after it; a system message `Thinking effort level: N` in front of the first message that is not one. No generation prompt: the model names its messages. Of the reply, the messages of text are the `content`; `think` adds the thoughts between `<think>` and `</think>`. One request at a time |
+
+With a `response_format`, the prompt of gpt-oss, Muse Glimmer and Inkling 2,
+whose replies are messages, also opens the answer's message
+(`<|channel|>final<|message|>`, ` to=user<|message|>`,
+`<|message_model|><|content_text|>`), and the whole reply is the JSON.
 
 A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and

@@ -23,7 +23,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Changed**
 - Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 reference answers, from 36 model files, came out the same as with 0.1.
 - In exact mode, `/v1/decide`, `/v1/rerank` and `/v1/embeddings` can give slightly different numbers for a file with Q6_K tensors, such as a Q4_K_M file.  They now read the same form of the weights for every token.
-- When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  A stream ends with the same error.  Before, you got an answer made from it.  A damaged model file is the likely reason.  Fast mode on a GPU can still miss one.
+- When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  A stream ends with the same error.  Before, you got an answer made from it.  A damaged model file is the likely reason.  On NVIDIA and AMD GPUs, fast mode looks for one when it loads the file.
 - `tie verify` on the no-OS image's evidence: when you don't give it the image to compare with, it fails if more than one program booted, on Azure too.  It used to warn.
 - The docs say what the no-OS image's evidence doesn't show: that your chats are answered by the machine that attests, because the image has no TLS.  For that, run the server in a container with TLS ([docs](docs/ATTESTATION.md#the-bare-metal-image)).
 - On NVIDIA's L4, fast mode reads the prompts of 7B and 8B Q4_K_M files faster ([speeds](docs/GPU-OPS.md#l4-prompts)).  The answers are the same.

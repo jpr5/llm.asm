@@ -173,10 +173,21 @@ def main():
                 ("qwen4exp", {"blk.0.ffn_gate_shexp.weight": "Q8_0", "blk.0.ffn_up_shexp.weight": "Q4_K"}, "layer 0's shared expert"),
                 ("qwen3moe", xs, "blk.0.ffn_gate_exps.weight has type IQ4_XS"),
                 ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
-                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
-            have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
+                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
+                ("gemma4", {}, None), ("gemma4", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
+                ("gemma4", {"per_layer_token_embd.weight": "Q8_0"}, "per-layer embeddings (E2B, E4B)"),
+                ("gemma4", {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q5_1"}, None),
+                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1")):
+            have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4") else moe, **change)
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
+
+        try:
+            tie.gpu_check(dict(architecture="gemma4", tensor_types={}))
+            why = ""
+        except tie.Refused as e:
+            why = str(e)
+        ok("fast mode is switched off for gemma4" in why, "GPU images: a family without fast mode is refused: %s" % why)
 
         for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
                                (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):

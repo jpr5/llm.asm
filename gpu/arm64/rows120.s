@@ -328,6 +328,10 @@ pack_layouts:
         .quad   cv_q5k
         .word   8, 32, 34, 34, 16, 0
         .quad   cv_q8
+        .word   6, 32, 22, 34, 16, 0
+        .quad   cv_q50
+        .word   7, 32, 24, 34, 16, 0
+        .quad   cv_q51
 pack_layouts_end:
-pack_hold_ops:  .word 0x2064
+pack_hold_ops:  .word 0x8002064
         .section .note.GNU-stack, "", %progbits

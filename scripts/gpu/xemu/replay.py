@@ -144,7 +144,7 @@ def main():
         return kern_cache[al[0]][0], pa - al[0], name
 
     # --head-ctas: the launch before each argmax to the stop's (the LM head; a
-    # logit scale between them, granite's, is passed over), found by a
+    # logit scale or soft cap between them, granite's and gemma4's, is passed over), found by a
     # first walk over the trace (allocations and launches only)
     heads = set()
     if head_ctas:
@@ -171,7 +171,7 @@ def main():
                     heads.add(last)
                     if n == stop_n:
                         break
-                elif not nm.startswith("k_x_scale"):
+                elif not nm.startswith(("k_x_scale", "k_x_softcap")):
                     last = li
                 li += 1
             else:

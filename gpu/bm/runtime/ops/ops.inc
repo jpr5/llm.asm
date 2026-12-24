@@ -33,6 +33,8 @@
 ; ---------------------------------------------------------------------------
 %define WT_F32          0
 %define WT_F16          1
+%define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
+%define WT_Q5_1         7               ; (the same)
 %define WT_Q8_0         8
 %define WT_Q3_K         11
 %define WT_Q4_K         12
@@ -43,6 +45,8 @@
 %define WT_IQ3_S        21
 %define WT_IQ4_XS       23
 %define WT_MXFP4        39
+%define WT_EXPERTS      0x80            ; pack_layouts only: | a type: its rows in a stack of experts
+                                        ;  (perm experts): Q4_K the file's blocks, others Q8_0 rows
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -121,7 +125,12 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
-%define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
+; Gemma 4
+%define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
+%define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
+%define OP_NORM_MUL     29      ; A2[B, K] = rmsnorm(A0) * NMA_C * NRA_W (0: no weights)
+%define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
+%define OP_COUNT        30      ; (graph.asm out_slots: ops 0 .. 29)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
@@ -190,6 +199,8 @@
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
 %define NRF_LAST        1               ; only the last of the B rows
+%define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
+%define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2
@@ -200,6 +211,8 @@
                                         ; rows as llama.cpp's llama files have them
                                         ; (a program that permutes them at upload,
                                         ; perm pairs, asks for halves instead)
+%define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
+%define ATF_VISK        128             ; ROPE_KV, Gemma 4's ATTENTION: no v rows: v is k before its norm and RoPE
 
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA
@@ -342,6 +355,7 @@
 %define PL_SRC_BYTES    8       ; u32 GGUF bytes per block
 %define PL_DST_BYTES    12      ; u32 device bytes per block
 %define PL_ROW_ALIGN    16      ; u32 device row stride alignment
+%define PL_AS           20      ; u32 the weight type its device rows are, when not PL_WT (0)
 %define PL_CONVERT      24      ; u64 fn(rdi = dst row, rsi = src row, rdx = cols)
 %define PL_SIZE         32
 
@@ -372,6 +386,8 @@
                                         ; (mark_groups), as if it were a Q8_0 tensor
 %define TR_USED         100             ; u32 1: a tensor the program reads
 %define TR_SRCT         104             ; u32 the file's type of a tensor rewritten as Q6_K (recode.inc), or 0
+%define TR_FTYPE        108             ; u32 the file's type, where the device rows are of
+                                        ;   another (PL_AS; 0: TR_TYPE)
 %define TR_SIZE         112
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)

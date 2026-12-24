@@ -1,0 +1,493 @@
+; ============================================================================
+; kernels/sm86/gemma_args.inc - argument writers and predicates of
+; gemma_rows.inc
+; ============================================================================
+%define GM_QKV  (ATF_QKNORM | ATF_VNORM)
+%define GM_NOT  (ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE)
+
+; norm_add: k_x_norm_add's sixteen warps a row for a few rows, four for a chunk
+p_gm_few:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja .r
+    jmp p_gm_k32
+.r: ret
+p_gm_k32:
+    xor eax,eax
+    test dword [rdi+OPA_K],31
+    setz al
+    ret
+
+; exact mode's: the file has to be one that ran (x_ran), and 26B-A4B is told from
+; its family by its width
+p_gm_few_x:
+    call p_gm_few
+    jmp p_gm_ran
+p_gm_k32_x:
+    call p_gm_k32
+p_gm_ran:
+    test eax,eax
+    jz .r
+    push rdx
+    call x_moe_ran
+    pop rdx
+    test eax,eax
+    jz .r
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    cmp dword [rdi+OPA_K],2816
+    je .r
+    lea rax,[rel x_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+.r: ret
+
+; a Q4_K embedding whose rows are the LM head's too stays Q4_K (the other
+; families' becomes Q8_0 rows: k_x_embed_q4k)
+p_gm_embed:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'gemm'
+    jne .r
+    jmp p_x_k256
+.r: ret
+
+; RoPE: q, k and v normed, every rotary dim, the head's width
+p_gm_rope_256:
+    mov ecx,256
+    jmp p_gm_rope
+p_gm_rope_512:
+    mov ecx,512
+p_gm_rope:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],ecx
+    jne .r
+    cmp dword [rdi+ATA_ROT],0
+    je .rot
+    cmp [rdi+ATA_ROT],ecx
+    jne .r
+.rot:
+    mov ecx,[rdi+ATA_FLAGS]
+    and ecx,GM_QKV | GM_NOT
+    cmp ecx,GM_QKV
+    sete al
+.r: ret
+
+; gm_group(rdi = OPA) -> ecx query heads a KV head when that is 1, 2, 4, 8 or
+; 16 and nothing else is asked of the attention, else 0. Keeps rdx
+gm_group:
+    test dword [rdi+ATA_FLAGS],GM_NOT
+    jnz .no
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .no
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    mov ecx,eax
+    test edx,edx
+    pop rdx
+    jnz .no
+    lea eax,[rcx-1]
+    test eax,ecx                        ; a power of two
+    jnz .no
+    cmp ecx,16
+    ja .no
+    ret
+.no:
+    xor ecx,ecx
+    ret
+
+; a chunk's rows: at most 64 chunks of 512 positions (the records in shared)
+p_gm_att_256:
+    mov r8d,256
+    jmp p_gm_att
+p_gm_att_512:
+    mov r8d,512
+p_gm_att:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],r8d
+    jne .r
+    imul r8d,r8d,4 * 32768
+    cmp [rdi+ATA_KVSTRIDE],r8d
+    ja .r
+    call gm_group
+    xor eax,eax
+    test ecx,ecx
+    setnz al
+.r: ret
+
+; the same by k_x_attn_gb*: a cache of 256 x head_dim positions (a record a chunk of 512 of
+; them in a query's output row)
+p_gm_attb_256:
+    mov r8d,256
+    jmp p_gm_attb
+p_gm_attb_512:
+    mov r8d,512
+p_gm_attb:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],r8d
+    jne .r
+    imul r8d,r8d
+    shl r8d,10
+    cmp [rdi+ATA_KVSTRIDE],r8d
+    ja .r
+    call gm_group
+    xor eax,eax
+    test ecx,ecx
+    setnz al
+.r: ret
+
+; one token: the group its kernel is made for, and room for the chunks'
+; outputs and records in FMT_Q8E's rows (nothing reads those between a norm's
+; readers and the output projection's quant)
+p_gm_att1_256:
+    mov r8d,256
+    mov r9d,2
+    jmp p_gm_att1
+p_gm_att1_512_8:
+    mov r8d,512
+    mov r9d,8
+    jmp p_gm_att1
+p_gm_att1_512_16:
+    mov r8d,512
+    mov r9d,16
+p_gm_att1:
+    call p_gm_att
+    test eax,eax
+    jz .r
+    cmp ecx,r9d
+    jne .no
+    call gm_chunks
+    imul eax,[rdi+ATA_NH]
+    mov ecx,[rdi+ATA_HDIM]
+    lea ecx,[rcx*4+8]
+    imul eax,ecx
+    cmp eax,[rel x_q8e_n]
+    ja .no
+    mov eax,1
+.r: ret
+.no:
+    xor eax,eax
+    ret
+
+; gm_chunks(rdi = OPA) -> eax: the chunks of 512 positions a token can see: its
+; cache's, and with a window W no more than (W + 510) / 512 + 1. Clobbers ecx
+gm_chunks:
+    push rdx
+    mov ecx,[rdi+ATA_HDIM]
+    shl ecx,2 + 9
+    mov eax,[rdi+ATA_KVSTRIDE]
+    lea eax,[rax+rcx-1]
+    xor edx,edx
+    div ecx
+    pop rdx
+    mov ecx,[rdi+ATA_WINDOW]
+    test ecx,ecx
+    jz .r
+    add ecx,510
+    shr ecx,9
+    inc ecx
+    cmp eax,ecx
+    cmova eax,ecx
+.r: ret
+
+; gm_mask(rsi = OPA, r8d = bytes a value) -> eax: what a position is and-ed
+; with to give its row of the cache: rows - 1 when the cache's rows are a power
+; of two (all ones otherwise: the cache then has a row for every position).
+; Clobbers r8, r9
+gm_mask:
+    push rcx
+    push rdx
+    imul r8d,[rsi+ATA_HDIM]
+    mov eax,[rsi+ATA_KVSTRIDE]
+    xor edx,edx
+    div r8d
+    lea ecx,[rax-1]
+    test eax,ecx
+    mov eax,-1
+    cmovz eax,ecx
+    pop rdx
+    pop rcx
+    ret
+
+a_gm_norm_add:
+    call a_x_norm                       ; (out, in, weights, K, eps, the strides)
+    mov rax,[rsi+NAA_SCALE]
+    mov [rdi+0x190],rax
+    ret
+
+; a router without a bias on rows of 256 k values: Qwen's kernel
+p_gm_route:
+    xor eax,eax
+    cmp qword [rdi+MOA_BIAS],0
+    jne .r
+    test dword [rdi+OPA_K],255
+    jz p_go_route
+.r: ret
+
+a_gm_norm_mul:
+    call a_x_norm
+    mov eax,[rsi+NMA_C]
+    mov ecx,__float32__(1.0)            ; no c: 1
+    test eax,eax
+    cmovz eax,ecx
+    mov [rdi+0x190],eax
+    ret
+
+a_gm_softcap:
+    call a_x_scale
+    mov eax,__float32__(1.0)
+    movd xmm0,eax
+    divss xmm0,[rsi+SCA_C]
+    movd [rdi+0x180],xmm0
+    ret
+
+a_gm_rope:
+    call a_x_rope
+    mov r8d,4
+gm_rope_tail:
+    call gm_mask
+    mov [rdi+0x1c4],eax
+    mov eax,[rsi+ATA_FLAGS]
+    and eax,ATF_VISK
+    mov [rdi+0x1c0],eax
+    ret
+
+; the attention kernels' bank; T tokens by Q query heads a CTA of 16 warps
+a_gm_attn:
+    call a_x_attn
+    push rbx
+    push r12
+    push rcx
+    push rdx
+    push rdi
+    mov rdi,rsi
+    call gm_group
+    pop rdi
+    mov ebx,ecx                         ; Q = the group
+    mov eax,16
+    xor edx,edx
+    div ebx
+    mov r12d,eax                        ; T
+    pop rdx
+    pop rcx
+    call gm_attn_tail
+    mov [rdi+0x1a0],r12d
+    mov dword [rcx+18*4],(512 << 16) | X_QMD_VERSION
+    mov eax,[rsi+OPA_ROWS]
+    lea eax,[rax+r12-1]
+    push rdx
+    xor edx,edx
+    div r12d
+    pop rdx
+    mov r8d,eax
+    mov eax,[rsi+ATA_NKV]
+    GRID eax,r8w,1
+    pop r12
+    pop rbx
+    ret
+
+a_gm_attnb:                             ; the same in warps of four queries
+    push rcx
+    call a_gm_attn
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    ret
+
+; gm_attn_tail(ebx = Q): what both forms take beside a_x_attn's
+gm_attn_tail:
+    mov [rdi+0x198],ebx
+    mov eax,16
+    push rdx
+    xor edx,edx
+    div ebx
+    pop rdx
+    mov [rdi+0x1c4],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    mov eax,[rsi+ATA_WINDOW]
+    test eax,eax
+    jnz .w
+    mov eax,0x7fffffff
+.w: mov [rdi+0x1a4],eax
+    mov r8d,4
+    call gm_mask
+    mov [rdi+0x1a8],eax
+    mov dword [rdi+0x1ac],16            ; one CTA a KV head and T tokens
+    ret
+
+; one token: a CTA a KV head and chunk, then k_x_attn_gm*
+a_gm_attn1:
+    call a_x_attn
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rdi
+    mov r13,rcx
+    mov r14,rsi
+    push rdi
+    mov rdi,rsi
+    call gm_group
+    pop rdi
+    mov ebx,ecx
+    mov rcx,r13
+    call gm_attn_tail
+    mov dword [rdi+0x1a0],1
+    push rdi
+    mov rdi,rsi
+    call gm_chunks
+    pop rdi
+    mov [rdi+0x1c0],eax
+    mov ebx,eax                         ; chunks
+    mov r8,[rdx+OC_Q8E]
+    mov [rdi+0x1b0],r8
+    imul eax,[rsi+ATA_NH]
+    mov ecx,[rsi+ATA_HDIM]
+    shl ecx,2
+    imul rax,rcx
+    add r8,rax
+    mov [rdi+0x1b8],r8
+    mov rcx,r13
+    mov eax,[rsi+ATA_NKV]
+    GRID eax,bx,1
+    cmp dword [rsi+ATA_HDIM],256
+    jne .w
+    QNEW k_x_attn_gm256, 104, 0x600, 32, 0, 0
+    jmp .m
+.w: QNEW k_x_attn_gm512, 104, 0x600, 32, 0, 0
+.m: test rax,rax
+    jz .r
+    xor r8d,r8d
+.cp:                                    ; the same bank
+    mov rdx,[r12+0x160+r8]
+    mov [rax+256+0x160+r8],rdx
+    add r8d,8
+    cmp r8d,0x68
+    jb .cp
+    mov rcx,rax
+    mov eax,[r14+ATA_NH]
+    QG rcx, eax, 1, 1
+.r: pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; Fast mode: the FP16 cache
+; ---------------------------------------------------------------------------
+; a layer without v (ATF_VISK): its rows are q | k
+gm_ldq:                                 ; -> eax the elements that v doesn't take
+    xor eax,eax
+    test dword [rsi+ATA_FLAGS],ATF_VISK
+    jz .r
+    mov eax,[rsi+ATA_NKV]
+    imul eax,[rsi+ATA_HDIM]
+.r: ret
+
+a_gm_ropef:
+    call a_x_rope
+    call gm_ldq
+    sub [rdi+0x1a0],eax
+    mov r8d,2
+    jmp gm_rope_tail
+
+p_gm_attf_256:
+    mov ecx,256
+    jmp p_gm_attf
+p_gm_attf_512:
+    mov ecx,512
+p_gm_attf:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],ecx
+    jne .r
+    call gm_group
+    xor eax,eax
+    test ecx,ecx
+    setnz al
+.r: ret
+
+; one token: a CTA a query head
+a_gm_attnf1:
+    call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
+    push rbx
+    push rcx
+    push rdi
+    mov rdi,rsi
+    call gm_group
+    pop rdi
+    mov ebx,ecx
+    pop rcx
+    call gm_attn_tail
+    mov r8d,2
+    call gm_mask
+    mov [rdi+0x1a8],eax
+    mov dword [rcx+18*4],(512 << 16) | X_QMD_VERSION
+    mov eax,[rsi+ATA_NH]
+    GRID eax,1,1
+    pop rbx
+    ret
+
+; a chunk's rows: two query heads of a KV head a CTA at 256 (one in a group of
+; one), one at 512; a warp a query head and 64 of its values; 32 tokens
+a_gm_attnf:
+    call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
+    push rbx
+    push r12
+    push rcx
+    push rdi
+    mov rdi,rsi
+    call gm_group
+    pop rdi
+    mov r12d,ecx                        ; the group
+    pop rcx
+    mov ebx,1
+    cmp dword [rsi+ATA_HDIM],256
+    jne .q
+    cmp r12d,1
+    je .q
+    mov ebx,2
+.q: call gm_attn_tail
+    mov r8d,2
+    call gm_mask
+    mov [rdi+0x1a8],eax
+    push rdx
+    mov eax,ebx                         ; 16 / CTAs a KV head = 16 Q / group
+    shl eax,4
+    xor edx,edx
+    div r12d
+    mov [rdi+0x1ac],eax
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div ebx
+    pop rdx
+    mov r8d,[rsi+OPA_ROWS]
+    add r8d,31
+    shr r8d,5
+    GRID eax,r8w,1
+    mov eax,[rsi+ATA_HDIM]              ; block = 32 Q head_dim / 64
+    shr eax,1
+    imul eax,ebx
+    shl eax,16
+    or eax,X_QMD_VERSION
+    mov [rcx+18*4],eax
+    pop r12
+    pop rbx
+    ret
+
+a_gm_geglu:
+    call a_swiglu
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .l
+    mov eax,[rsi+OPA_M]
+.l: mov [rdi+0x174],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rcx+13*4],ax
+    ret

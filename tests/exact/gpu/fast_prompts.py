@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""fast_prompts.py TIEOPS CPU MODEL.gguf IDS[:CHUNK][+N] ... [--rows R] [--tol T]
+
+Fast mode's logits of whole prompts and generated tokens against the CPU engine's exact ones, without a GPU: TIEOPS is
+tieops linked against the tracing NVRM with TRACE_DATA=1 (scripts/gpu/trace/link.sh ops), its launches run on the SASS
+emulator (scripts/gpu/xemu/replay.py). IDS: a file with the prompt's ids, read in chunks of CHUNK (default 512). N: so
+many generated tokens after it, each of id 0, the tracing NVRM's answer; their logits are the contract's model's
+(ref_steps.py), because a generated token reads other rows than a prompt's (docs/EXACT.md). The first R rows of the
+head (default 64) are run and compared.
+
+Fast mode keeps no contract. A prompt's logits have to be within T of the logits' spread (default 0.005), a generated
+token's within 6 T, or either within 8 times what the CPU engine's own --fast is off, whichever is more; and the GPU's
+first token has to be the exact one's, or one that is no further below it than that. A generated token gets more room
+because the dense kernels for one row read the activations' scales and sums as FP16: on these files, whose Q4_K blocks
+have large minima, that alone moves a matrix's output by 0.01.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+
+
+def cpu(a, d, ids, mode):
+    subprocess.run([a.cpu, "-m", a.model, "-c", "1024", "--tokens", ",".join(map(str, ids)), "-n", "1", mode, "--dump-logits", "cpu", "-t", "2"],
+                   cwd=d, check=True, capture_output=True)
+    return np.fromfile(os.path.join(d, "cpu"), np.float32)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("tieops", type=os.path.abspath)
+    ap.add_argument("cpu", type=os.path.abspath)
+    ap.add_argument("model", type=os.path.abspath)
+    ap.add_argument("cases", nargs="+")
+    ap.add_argument("--rows", type=int, default=64)
+    ap.add_argument("--tol", type=float, default=0.005)
+    a = ap.parse_args()
+    bad = 0
+    for case in a.cases:
+        path, _, steps = case.partition("+")
+        path, _, chunk = path.partition(":")
+        steps = int(steps or 0)
+        ids = [int(x) for x in open(path).read().split(",")]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "ids"), "w") as f:
+                f.write(",".join(map(str, ids)))
+            env = dict(os.environ, TIE_MAX_SEQ="1024", TIE_EXACT="0", TIE_FAST="t", TIE_CHUNK=chunk or "512")    # (t: rows under test too)
+            subprocess.run([a.tieops, a.model, "ids", "ids", str(steps + 1)], cwd=d, env=env, check=True, capture_output=True)
+            subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "xemu", "replay.py"), a.tieops, "trace.bin", "--ids", "ids",
+                            "--head-ctas", str(a.rows), "--stop-at-argmax", str(steps + 1), "--logits", "gpu"], cwd=d, check=True, stdout=subprocess.DEVNULL)
+            if steps:
+                subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ref_steps.py"), a.model, "ids", str(steps), "ref"],
+                               cwd=d, check=True)
+            for k in range(steps + 1):
+                g = np.fromfile(os.path.join(d, "gpu" if k == steps else "gpu.%d" % (k + 1)), np.float32)
+                c, f = (cpu(a, d, ids, m) for m in ("--exact", "--fast"))
+                own = c if k == 0 else np.fromfile(os.path.join(d, "ref" if k == steps else "ref.%d" % (k + 1)), np.float32)
+                x, y = g[:a.rows], own[:a.rows]
+                e, ef = (float(np.abs(u[:a.rows] - v[:a.rows]).max() / (c.max() - c.min())) for u, v in ((x, y), (f, c)))
+                lim = max(a.tol if k == 0 else 6 * a.tol, 8 * ef)
+                ok = bool(np.isfinite(x).all() and x.any() and e <= lim and y.max() - y[x.argmax()] <= lim * (c.max() - c.min()))
+                bad += not ok
+                print("%s  %s, fast, %d ids%s, %s: %.2e of the spread (the CPU's --fast %.2e), first token %d, the CPU's %d" % (
+                    "ok  " if ok else "FAIL", os.path.basename(a.model), len(ids) - k, " in chunks of " + chunk if chunk else "", "the prompt" if k == 0 else "generated token %d" % k,
+                    e, ef, x.argmax(), y.argmax()), flush=True)
+                ids.append(0)
+    print("fast_prompts: %s" % ("%d FAILED" % bad if bad else "ok"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

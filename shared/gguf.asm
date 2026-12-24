@@ -5927,6 +5927,11 @@ gg_walk_gm:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+    PAD64
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     .no_ple
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB                 ; the embedding / LM head: Q4_K stays Q4_K

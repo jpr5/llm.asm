@@ -37,8 +37,8 @@ def main():
                 assert struct.unpack_from("<I", b, at)[0] == 4          # a u32
                 f.seek(at + 4)
                 f.write(struct.pack("<I", 1 << 18))
-            # t: whatever GPU this is not. Fast mode's experts take the real files' shapes, not these,
-            # and the UD file's types have no exact kernels
+            # t: whatever GPU this is not, and rows that no card has run. Fast mode's experts take the real files' shapes, not these;
+            # the UD file's types have no exact rows
             for exact in ("t",) if "moe" in name else ("",) if "-ud" in name else ("", "t"):
                 wrong, less = [], set()
                 for c in CONTEXTS:

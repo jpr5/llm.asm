@@ -4,11 +4,13 @@
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
 ; tokens. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    W0's type picks the GEMM (.kind: MXFP4, Q8_0); all matrices alike
+;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q8_0, Q4_K in the file's
+;              blocks); gate and up alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
-;   the sum    ascending expert id by fma, with biases or not
+;   the sum    ascending expert id by fma, with biases or not; or rank order, with a
+;              scale an expert or not (gemma_moe.inc)
 ; A few tokens take a GEMV for each of their routes instead (x_ml_few)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
 ; exact_gemvr.inc, exact_gptoss.inc, exact_moe.inc
@@ -16,6 +18,12 @@
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
 ml_stride:
+    cmp r8d,WT_Q4_K
+    jne .mx
+    shr eax,8
+    imul eax,eax,144
+    ret
+.mx:
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
@@ -41,11 +49,19 @@ ml_slot:
 p_ml_glu:
     call ml_slot
     mov ecx,[rdi+OPA_M]
-    cmp dword [rdi+MOA_SUM],0           ; (no kernel for another sum yet)
-    jne .no
-    cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
+    cmp dword [rdi+MOA_SUM],1
     ja .no
-    cmp eax,ecx                         ; both take a gate, and gpt-oss's its biases
+    je .sum
+    cmp qword [rdi+MOA_DS],0            ; (rank order's alone takes scales)
+    jne .no
+    jmp .sum_ok
+.sum:
+    cmp qword [rdi+MOA_BD],0            ; and no biases
+    jne .no
+.sum_ok:
+    cmp dword [rdi+MOA_ACT],MOA_ACT_GELU
+    ja .no
+    cmp eax,ecx                         ; each takes a gate, and gpt-oss's its biases
     je .no
     cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
     jne .types
@@ -54,13 +70,17 @@ p_ml_glu:
     cmp qword [rdi+MOA_BU],0
     je .no
 .types:
+    mov eax,[rdi+OPA_WT2]
+    call .type
+    jne .no
     mov eax,[rdi+OPA_WT]
-    cmp eax,WT_MXFP4
+    call .type
     je .t
-    cmp eax,WT_Q8_0
+    cmp eax,WT_Q4_K                     ; (its rows: K / 256 blocks)
     jne .no
-.t: cmp [rdi+OPA_WT2],eax
-    jne .no
+    test dword [rdi+OPA_K],255
+    jnz .no
+.t:
     cmp qword [rdi+OPA_W1],0
     je .shape
     cmp [rdi+OPA_WT1],eax
@@ -96,6 +116,11 @@ p_ml_glu:
     cmp rdx,XM_CODES
     setbe al
     ret
+.type:                                  ; ZF: a type of 32 k values
+    cmp eax,WT_MXFP4
+    je .tr
+    cmp eax,WT_Q8_0
+.tr: ret
 .no:
     xor eax,eax
     ret
@@ -135,8 +160,14 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
+    ja .gelu
     mov eax,ebp
     call x_mg_glu                       ; silu(gate) up (its own bank: k_x_swiglu)
+    jmp .acted
+.gelu:
+    mov eax,ebp
+    call x_mg_gelu                      ; (k_x_swiglu's bank too)
+.acted:
     test rax,rax
     jz .r
     jmp .down
@@ -177,6 +208,7 @@ x_ml_glu:
     xor ecx,ecx
     mov esi,[rbx+OPA_K]                 ; rows
     mov r9d,[rbx+OPA_M]                 ; of
+    mov r8d,[rbx+OPA_WT2]
     call .gm
     test rax,rax
     jz .r
@@ -190,8 +222,10 @@ x_ml_glu:
     mov [rdi+0x198],eax                 ; slots K apart
     mov [rdi+0x1a0],ebp
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
-    ; the sum in ascending expert id
+    ; the sum: in ascending expert id, or by rank
 .sum:
+    cmp dword [rbx+MOA_SUM],0
+    jne .rank
     cmp qword [rbx+MOA_BD],0
     jne .bias
     call x_mg_sum
@@ -204,6 +238,16 @@ x_ml_glu:
     lea rdi,[rax+256]
     mov rcx,[rbx+MOA_BD]
     mov [rdi+0x190],rcx
+    call x_mg_sum_c0
+    jmp .r
+.rank:
+    QNEW k_x_moe_sum_r, 64, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rcx,[rbx+MOA_DS]
+    mov [rdi+0x198],rcx
     call x_mg_sum_c0
 .r: add rsp,8
     pop rbp
@@ -239,7 +283,7 @@ x_ml_glu:
     mov [rdi+0x19c],eax                 ; slots K apart
     mov eax,[rbx+OPA_M]
     mov [rdi+0x18c],eax                 ; of M
-    mov r8d,[rbx+OPA_WT]
+    mov r8d,[rbx+OPA_WT2]
     call ml_stride
     mov [rdi+0x190],eax
     imul eax,[rbx+OPA_K]
@@ -250,10 +294,10 @@ x_ml_glu:
     mov ecx,[rbx+OPA_K]
     call .gvgrid
     jmp .sum
-; .gv -> rax a launch of the weights' GEMV or 0 (r15 too), rdi its bank
+; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
-    cmp dword [rbx+OPA_WT],WT_MXFP4
+    cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
     jmp .gvt
@@ -291,6 +335,7 @@ x_ml_glu:
 ; rax the launch or 0: the tokens' FMT_Q8E rows in
 .gu:
     mov r9d,[rbx+OPA_K]
+    mov r8d,[rbx+OPA_WT]
     call .gm
     test rax,rax
     jz .gr
@@ -310,21 +355,42 @@ x_ml_glu:
 .gr:
     ret
 ; .gm(rax = the matrix, ecx = Y's first float in a slot, esi = an expert's rows, r9d
-; = their length) -> rax the launch or 0, rdi its bank: what gate, up and down share
+; = their length, r8d = their type) -> rax the launch or 0, rdi its bank: what gate,
+; up and down share
 .gm:
     push rax
     push rcx
     push rsi
     push r9
-    sub rsp,8
-    cmp dword [rbx+OPA_WT],WT_MXFP4
+    push r8
+    test dword [rel ops_mode],PM_NEW    ; (else those that a card has run)
+    jz .ran
+    cmp r8d,WT_MXFP4
     je .mx
+    cmp r8d,WT_Q4_K
+    je .q4
     QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.q4:
+    QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.ran:
+    cmp r8d,WT_MXFP4
+    je .rmx
+    cmp r8d,WT_Q4_K
+    je .rq4
+    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.rq4:
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    jmp .kind
+.rmx:
+    QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
-    add rsp,8
+    pop r8
     pop r9
     pop rsi
     pop rcx
@@ -340,7 +406,6 @@ x_ml_glu:
     mov [rdi+0x188],esi
     mov [rdi+0x18c],r9d
     mov eax,r9d
-    mov r8d,[rbx+OPA_WT]
     call ml_stride
     mov [rdi+0x190],eax
     imul eax,esi
@@ -351,9 +416,7 @@ x_ml_glu:
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,63                          ; tiles of 64 tokens
-    shr ecx,6
+    call x_gm_tiles
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d
@@ -393,6 +456,8 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     mov [rdi+0x170],rax
     mov rax,[r12+OC_Q8E_XS]
     mov [rdi+0x178],rax
+    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K's)
+    mov [rdi+0x180],rax
     mov [rdi+0x188],r13d                ; gate's rows and up's
     mov [rdi+0x19c],r13d                ; slots apart
     mov eax,[rbx+OPA_K]

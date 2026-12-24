@@ -56,7 +56,7 @@ def t_route(K, L, rng):
         O = mem.zeros(8 * B * used, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(l)).d(0x178, E).d(0x180, used).d(0x188, 2 * used)
              .q(0x190, mem.put(b)).d(0x198, int(np.array(scale, F).view(np.uint32))).d(0x19c, norm))
-        K.launch("k_x_nm_route", (B, 1, 1), 32, p.bytes(), mem)
+        K.launch("k_x_nm_route", (B, 1, 1), (E + 31) // 32 * 32, p.bytes(), mem, shmem=0x800)
         got = mem.get(O, np.uint32, 2 * B * used).reshape(B, 2, used)
         tag = "route E=%d used=%d B=%d" % (E, used, B)
         ok &= xtest.report(tag + " ids", got[:, 0].ravel().astype(F), want[:, 0].ravel().astype(F))

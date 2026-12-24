@@ -52,6 +52,15 @@ P_NH p_nh_x_mv, p_x_mv
 P_NH p_nh_x_mm, p_x_mm
 P_NH p_nh_few, p_go_few
 P_NH p_nh_norm_q, p_go_norm_q
+; a row of at most 96 32-blocks: k_x_norm_qf
+p_nh_norm_qs:
+    call p_nh
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_K],3072
+    jbe p_x_norm_q
+.r: ret
 
 ; a row of 97 to 102 32-blocks: k_x_norm_qf17
 p_nh_norm_qf:

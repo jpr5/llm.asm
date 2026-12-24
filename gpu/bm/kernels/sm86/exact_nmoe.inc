@@ -11,51 +11,60 @@
 ; among equals (NaN as -inf, -0 as +0); S = the sum of their p in rank order
 ; from +0, w_j = fl(p_j / max(S, 2^-14)) (flag 1), then fl(w_j scale). OUT[b] =
 ; the ids (u32), then the weights.
-;   grid = (B), block 32 (E <= 256), regs 136
+;   grid = (B), block 32 ceil(E / 32) (E <= 256), regs 136, shared 0x800: every lane works
+;   out an expert's p and score, the first warp ranks them
 ;   c0: k_x_route's [0x160] OUT  [0x168] logits f32 [B][E]  [0x178] u32 E
 ;   [0x180] u32 used (<= 32)  [0x188] u32 OUT row stride (u32s); and
 ;   [0x190] b f32 [E]  [0x198] f32 scale  [0x19c] u32 flags 1: normalized
+;   shared: p f32 [E], at 0x400 the scores f32 [E]
 ; ----------------------------------------------------------------------------
 align 256
 k_x_nm_route:
     X_ENTRY
-    S_S2R               R3, SR_TID_X, CTRL_WR(0, 1)            ; lane
+    S_S2R               R2, SR_TID_X, CTRL_WR(0, 1)            ; the expert
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R20, 0x178, CTRL_ALU(1)                ; E
     S_MOV_C0            R4, 0x168, CTRL_ALU(1)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
     S_MOV_C0            R6, 0x190, CTRL_ALU(1)
     S_MOV_C0            R7, 0x194, CTRL_ALU(1)
-    S_MOV_I             R103, 1, CTRL_ALU(6)
+    S_MOV_I             R103, 1, CTRL_ALU(1)
+    S_MOV_I             R104, 0, CTRL_ALU(1)
+    S_MOV_I             R112, 0, CTRL_ALU(4)
     S_NOP               CTRL_WAIT(3, 6)
-    S_IMAD_R            R10, R1, R20, RZ, CTRL_ALU(6)          ; b E
-    S_IMAD_WIDE_U32_I   R4, R10, 4, R4, CTRL_ALU(6)            ; the row's logits
-    S_IMAD_WIDE_U32_I   R12, R3, 4, R4, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R14, R3, 4, R6, CTRL_ALU(6)
-    ; the scores of the lane's experts, lane + 32 m
-    %assign _m 0
-    %rep 8
-    S_MOV_I             (104 + _m), 0, CTRL_ALU(1)
-    S_MOV_I             (112 + _m), 0, CTRL_ALU(1)
-    S_IADD3_I           R27, R3, (32 * _m), RZ, CTRL_ALU(6)
-    S_ISETP_U32_R       CMP_LT, P0, R27, R20, CTRL_YLD(13)
-    S_LDG_E             (104 + _m), R12, (128 * _m), CTRL_WR(0, 1), PRED_P0
-    S_LDG_E             (112 + _m), R14, (128 * _m), CTRL_WR(0, 2), PRED_P0
-    %assign _m (_m + 1)
-    %endrep
-    S_NOP               CTRL_WAIT(1, 6)
-    %assign _m 0
-    %rep 8
-    S_LOP3_I            R25, (104 + _m), 0x80000000, LOP3_XOR, CTRL_ALU(6)     ; -l
+    S_LOP3_I            R3, R2, 31, LOP3_AND, CTRL_ALU(1)      ; lane
+    S_ISETP_U32_R       CMP_LT, P0, R2, R20, CTRL_ALU(1)
+    S_IMAD_R            R10, R1, R20, R2, CTRL_ALU(6)          ; b E + e
+    S_IMAD_WIDE_U32_I   R12, R10, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R14, R2, 4, R6, CTRL_YLD(13)
+    S_LDG_E             R104, R12, 0, CTRL_WR(0, 1), PRED_P0
+    S_LDG_E             R112, R14, 0, CTRL_WR(0, 2), PRED_P0
+    S_IMAD_I            R11, R2, 4, RZ, CTRL_WAIT(1, 1)
+    S_LOP3_I            R25, R104, 0x80000000, LOP3_XOR, CTRL_ALU(6)           ; -l
     XD_SIGMOID          R30, R25
-    S_FADD_R            (120 + _m), R30, (112 + _m), CTRL_ALU(6)
-    %assign _m (_m + 1)
-    %endrep
+    S_FADD_R            R31, R30, R112, CTRL_ALU(6)
+    S_STS               R11, 0, R30, CTRL_RD(2, 1)
+    S_STS               R11, 0x400, R31, CTRL_RD(2, 2)
+    S_NOP               CTRL_WAIT(4, 2)
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_GE, P0, R2, 32, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    ; the scores of experts lane + 32 m
+    S_IMAD_I            R11, R3, 4, RZ, CTRL_ALU(1)
     %assign _m 0
     %rep 8
-    S_MOV_R             (40 + _m), (120 + _m), CTRL_ALU(1)
+    S_MOV_I             (40 + _m), 0, CTRL_ALU(1)
+    S_IADD3_I           (112 + _m), R3, (32 * _m), RZ, CTRL_ALU(1)
     %assign _m (_m + 1)
     %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _m 0
+    %rep 8
+    S_ISETP_U32_R       CMP_LT, P0, (112 + _m), R20, CTRL_YLD(13)
+    S_LDS               (40 + _m), R11, (0x400 + 128 * _m), CTRL_WR(0, 2), PRED_P0
+    %assign _m (_m + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(1, 1)
     S_MOV_C0            R22, 0x180, CTRL_ALU(1)                ; used
     S_MOV_I             R49, 0, CTRL_ALU(1)                    ; my rank's id
     S_MOV_I             R26, 0, CTRL_ALU(6)                    ; rank
@@ -74,20 +83,23 @@ k_x_nm_route:
     S_ISETP_U32_R       CMP_LT, P0, R26, R22, CTRL_YLD(13)
     S_BRA               .rank, PRED_P0, CTRL_ALU(5)
     S_NOP               CTRL_ALU(5)
-    ; a rank's p once more, from its logit (lanes past `used`: expert 0's)
-    S_IMAD_WIDE_U32_I   R12, R49, 4, R4, CTRL_ALU(6)
-    S_LDG_E             R25, R12, 0, CTRL_WR(0, 2)
-    S_LOP3_I            R25, R25, 0x80000000, LOP3_XOR, CTRL_WAIT(1, 6)
-    XD_SIGMOID          R105, R25
-    S_MOV_I             R51, 0, CTRL_ALU(6)
+    ; a rank's p (lanes past `used`: expert 0's)
+    S_IMAD_I            R12, R49, 4, RZ, CTRL_ALU(1)
+    S_MOV_I             R51, 0, CTRL_ALU(5)
+    S_LDS               R105, R12, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 1)
     %assign _q 0
     %rep 32
     S_SHFL_IDX          R52, R105, _q, CTRL_WR(1, 2)
-    S_ISETP_U32_I       CMP_GT, P1, R22, _q, CTRL_YLD(13)
-    S_NOP               CTRL_WAIT(2, 6)
-    S_FADD_R            R51, R51, R52, CTRL_ALU(6), PRED_P1
+    S_ISETP_U32_I       CMP_GT, P1, R22, (_q + 1), CTRL_ALU(1)     ; one more after this
+    S_NOP               CTRL_WAIT(2, 1)
+    S_FADD_R            R51, R51, R52, CTRL_YLD(13)
+    %if _q < 31
+    S_BRA               .summed, PRED_NP1, CTRL_ALU(5)
+    %endif
     %assign _q (_q + 1)
     %endrep
+.summed:
     S_MOV_I             R52, 0x38800000, CTRL_ALU(6)           ; 2^-14
     XMAX                R51, R51, R52, P1
     XDIV                R53, R105, R51, R80

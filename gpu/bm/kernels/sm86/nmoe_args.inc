@@ -50,11 +50,17 @@ a_nm_route:
     mov edx,[rbx+OPA_M]
     shr edx,3
     QG rcx, edx, eax, 1
-    QNEW k_x_nm_route, 136, 0x400, 32, 0, 0
+    QNEW k_x_nm_route, 136, 0x800, 32, 0, 0
     test rax,rax
     jz .r
     mov rcx,rax
     lea rdi,[rax+256]
+    mov eax,[rbx+OPA_M]
+    add eax,31
+    and eax,-32
+    shl eax,16
+    or eax,X_QMD_VERSION
+    mov [rcx+18*4],eax                  ; block = 32 ceil(E / 32)
     mov rax,[rbx+OPA_OUT_VA]
     mov [rdi+0x160],rax
     mov rax,[rel xm_logits]

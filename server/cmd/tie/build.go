@@ -43,25 +43,25 @@ func cmdBuild(args []string) (bool, error) {
 	fs.BoolVar(&b.EmuCheck, "emulated-check", false, "also load the file with the other platform's engine, under emulation (slow)")
 	oneVar(fs, &b.Parts, "parts", "take the engine and the server from this list instead of the release's own (scripts/dist/parts.py)")
 	source := fs.Bool("from-source", false, "compile the engine and the server: runs scripts/tie build in the checkout you are in")
-	// what scripts/tie build does and this program doesn't yet
-	form := fs.String("form", "server", "")
-	script := map[string]*string{}
-	for _, n := range []string{"row", "gpu", "ple"} {
-		script[n] = fs.String(n, "", "only with --from-source")
-	}
+	gpu := fs.String("gpu", "", "with --form container: also the container for NVIDIA GPUs, nvidia-linux (other GPUs, and disks: only with --from-source)")
+	form := fs.String("form", "server", "container: what --gpu makes")
+	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")
+	row := fs.String("row", "", "only with --from-source")
 	ami := fs.Bool("ami", false, "only with --from-source")
 	dry := fs.Bool("dry-run", false, "only with --from-source")
 	l := files(fs, args)
 	if *source {
 		return fromSource(args)
 	}
-	for _, n := range []string{"row", "gpu", "ple"} {
-		if *script[n] != "" {
-			return false, onlyScript("--" + n)
-		}
-	}
+	b.GPU = *gpu == imagebuild.GPULinux && *form == "container"
 	switch {
-	case *form != "server":
+	case *row != "":
+		return false, onlyScript("--row")
+	case *gpu != "" && !b.GPU:
+		return false, onlyScript("--gpu " + *gpu + " --form " + *form)
+	case *form == "container" && !b.GPU:
+		return false, errors.New("--form container is the GPU container form: give --gpu nvidia-linux")
+	case *form != "server" && !b.GPU:
 		return false, onlyScript("--form " + *form)
 	case *ami:
 		return false, onlyScript("--ami")

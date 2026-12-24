@@ -399,7 +399,9 @@ func TestBuildWithoutDocker(t *testing.T) {
 	if sum, _ := os.ReadFile(disk + ".sha256"); string(sum) != hexSum(img)+"  "+filepath.Base(disk)+"\n" || !json.Valid(about) || !bytes.Contains(about, []byte(hexSum(img))) {
 		t.Errorf("--raw: %s\n%s", sum, about)
 	}
-	b.run(model, "--skip-reference", "--raw", "amd64")
+	if code, out := b.run(model, "--skip-reference", "--raw", "amd64"); code != 0 {
+		t.Errorf("--raw again: exit %d\n%s", code, out)
+	}
 	if again, _ := os.ReadFile(disk); !bytes.Equal(img, again) {
 		t.Error("--raw: the same input gave another disk")
 	}
@@ -414,6 +416,56 @@ func TestBuildWithoutDocker(t *testing.T) {
 	_, files, c := archive(t, filepath.Join(o, "my-model-server.oci.tar"), "amd64")
 	if files["server"] != "attesting server" || c["Labels"].(map[string]any)["io.github.jpr5.tie.build.attest"] != "1" || !strings.Contains(files["licenses/NOTICE.TXT"], "go-sev-guest") {
 		t.Error("--attest: not the attesting server, its label or its notice")
+	}
+}
+
+// The GPU container, whose files scripts/dist/test_tie_build.py compares with the script's.
+func TestBuildGPU(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	small := smallModel("llama", "<|start_header_id|>", []string{"a", "b"}, []int32{1, 1})
+	model := write(t, b.dir, "model.gguf", string(small.set("llama.attention.key_length", 4, uint32(128)).bytes()))
+	args := []string{model, "--gpu", "nvidia-linux", "--form", "container", "--platforms", "", "--skip-reference"}
+	if code, out := b.run(args...); code != 2 || !strings.Contains(out, "no published GPU program for nvidia-linux for linux/amd64") {
+		t.Errorf("no program: exit %d\n%s", code, out)
+	}
+	b.parts = s.parts(t, b.dir, func(l []map[string]any) {
+		delete(l[4], "arch")
+		for k, v := range s.addLayer("tie-gpu", "gpu program") { // in place of the Qwen3.5 build for ARM64
+			l[4][k] = v
+		}
+		l[4]["name"], l[4]["platform"] = "gpu-nvidia-linux", "linux/amd64"
+	})
+	code, out := b.run(args...)
+	tag := "localhost/my-model:gpu-nvidia-linux-my-model-v9.8.7"
+	for _, want := range []string{"# on a V100 (NVIDIA's driver 580): fast mode only\n", "# on an RTX PRO 6000 Blackwell: not tried", "tag " + tag + ")", "BUILD-gpu-container-nvidia-linux.json\n"} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("exit %d, no %q\n%s", code, want, out)
+		}
+	}
+	_, files, c := archive(t, filepath.Join(b.dir, "out", "my-model-gpu-nvidia-linux.oci.tar"), "amd64")
+	raw, _ := os.ReadFile(model)
+	if files["tie-gpu"] != "gpu program" || files["server"] != "server linux/amd64" || files["model/model.gguf"] != string(raw) || files["model/model.gguf.crc"] == "" ||
+		!strings.HasPrefix(files["licenses/NOTICE.TXT"], "tie: gpu-container image") {
+		t.Error("a file is another")
+	}
+	if e := fmt.Sprint(c["Env"]); !strings.Contains(e, "ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast MODEL_PATH=/model/model.gguf") {
+		t.Errorf("%s", c)
+	}
+	for _, c := range []struct {
+		file *ggufFile
+		args []string
+		want string
+	}{
+		{small.set("llama.attention.key_length", 4, uint32(96)), nil, "read attention heads of 64 or 128 values"},
+		{small.set("llama.attention.key_length", 4, uint32(128)).tensor("blk.0.ffn_up.weight", 13, 256, 256), nil, "does not read tensors of type Q5_K"},
+		{smallModel("gemma4", "<|turn><turn|>", []string{"a", "b"}, []int32{1, 1}), nil, "gemma4 runs on the CPU images"},
+		{small.set("llama.attention.key_length", 4, uint32(128)), []string{"--ple", model}, "--ple is a Qwen4 model's second file"},
+	} {
+		f := write(t, b.dir, "bad.gguf", string(c.file.bytes()))
+		if code, out := b.run(append(append([]string{f}, args[1:]...), c.args...)...); code != 2 || !strings.Contains(out, c.want) {
+			t.Errorf("exit %d, want %q\n%s", code, c.want, out)
+		}
 	}
 }
 
@@ -571,7 +623,7 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 	}
 	// what only this program refuses, before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-ga10x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args

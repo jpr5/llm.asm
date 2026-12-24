@@ -45,11 +45,15 @@ type layerFile struct {
 	b    []byte
 	path string
 	size int64
+	mode int64 // 0: 0644
 }
 
 func writeLayer(w io.Writer, dir string, files []layerFile, when time.Time, also io.Writer) error {
 	t := tar.NewWriter(w)
 	head := tar.Header{ModTime: when, Typeflag: tar.TypeDir, Name: dir + "/", Mode: 0o755}
+	if m := files[0].mode; m != 0 { // as COPY --chmod makes the folder of its file
+		head.Mode = m
+	}
 	if err := t.WriteHeader(&head); err != nil {
 		return err
 	}
@@ -64,7 +68,11 @@ func writeLayer(w io.Writer, dir string, files []layerFile, when time.Time, also
 			defer o.Close()
 			r, size = io.LimitReader(o, f.size), f.size
 		}
-		if err := t.WriteHeader(&tar.Header{ModTime: when, Typeflag: tar.TypeReg, Name: dir + "/" + f.name, Mode: 0o644, Size: size}); err != nil {
+		mode := f.mode
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := t.WriteHeader(&tar.Header{ModTime: when, Typeflag: tar.TypeReg, Name: dir + "/" + f.name, Mode: mode, Size: size}); err != nil {
 			return err
 		}
 		to := io.Writer(t)

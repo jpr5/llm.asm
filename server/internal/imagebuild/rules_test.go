@@ -207,3 +207,96 @@ print(json.dumps(out))`, f), &there)
 		}
 	}
 }
+
+// The GPU checks against scripts/tie's, on made-up files of every family.
+func TestGPURules(t *testing.T) {
+	type file struct {
+		Arch                                      string
+		Layers, MTP, Heads, KVHeads, HeadDim, Dim int64
+		Tensor                                    map[string]string
+	}
+	var files []file
+	for arch := range archBuild {
+		base := map[string]string{"token_embd.weight": "Q4_K", "output.weight": "Q6_K", "output_norm.weight": "F32"}
+		for _, k := range []string{"attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down", "ffn_gate_exps", "ffn_up_exps", "ffn_down_exps", "ffn_gate_shexp", "ffn_up_shexp"} {
+			base["blk.0."+k+".weight"], base["blk.1."+k+".weight"] = "Q4_K", "Q4_K"
+		}
+		add := func(change func(*file)) {
+			f := file{arch, 2, 0, 16, 4, 128, 2048, map[string]string{}}
+			for k, v := range base {
+				f.Tensor[k] = v
+			}
+			change(&f)
+			files = append(files, f)
+		}
+		add(func(*file) {})
+		add(func(f *file) { f.MTP = 1 })
+		add(func(f *file) { f.Heads, f.KVHeads = 24, 4 })
+		add(func(f *file) { f.HeadDim, f.Heads, f.KVHeads = 64, 32, 2 })
+		add(func(f *file) { f.HeadDim, f.KVHeads = 64, 0 })
+		add(func(f *file) { f.HeadDim = 96 })
+		add(func(f *file) { f.Dim = 2080 })
+		add(func(f *file) { delete(f.Tensor, "output.weight") })
+		add(func(f *file) { delete(f.Tensor, "blk.1.ffn_up_exps.weight") })
+		for name := range base {
+			for _, ty := range []string{"F16", "Q8_0", "Q5_K", "Q6_K", "IQ4_XS", "IQ4_NL", "Q2_K"} {
+				add(func(f *file) { f.Tensor[name] = ty })
+			}
+		}
+		add(func(f *file) {
+			for _, k := range []string{"gate", "up"} {
+				f.Tensor["blk.0.ffn_"+k+"_exps.weight"], f.Tensor["blk.1.ffn_"+k+"_shexp.weight"] = "IQ4_XS", "Q8_0"
+			}
+		})
+	}
+	name := t.TempDir() + "/files"
+	b, _ := json.Marshal(files)
+	os.WriteFile(name, b, 0o644)
+	var there struct {
+		Engines map[string][]any
+		Heads   map[string][]int64
+		Files   [][3]string
+	}
+	script(t, fmt.Sprintf(`
+out = []
+for f in json.load(open(%q)):
+    types = {}
+    for x in f["Tensor"].values():
+        types[x] = types.get(x, 0) + 1
+    r = dict(architecture=f["Arch"], layers=f["Layers"], next_layers=f["MTP"], heads=f["Heads"], kv_heads=f["KVHeads"], head_dim=f["HeadDim"], dim=f["Dim"],
+             bytes=1, tensor_type=f["Tensor"], tensor_types=dict(sorted(types.items())))
+    try:
+        said = tie.gpu_check(r, disk=False)
+    except tie.Refused as e:
+        said = "refused: %%s" %% e
+    out.append((said, tie.gpu_volta(r), tie.gpu_blackwell(r)))
+print(json.dumps(dict(files=out, heads=tie.GPU_HEADS, engines={a: [p, sorted(t), [[n, " ".join(sorted(x))] for n, o, x in tie.program_types(p)]] for a, (p, t) in tie.GPU_ENGINES.items()})))`, name), &there)
+	for i, f := range files {
+		s := &shape{f.Arch, f.Layers, f.MTP, f.Heads, f.KVHeads, f.HeadDim, f.Dim, nil, f.Tensor}
+		for _, ty := range f.Tensor {
+			s.types = append(s.types, ty)
+		}
+		slices.Sort(s.types)
+		s.types = slices.Compact(s.types)
+		said, err := s.gpuCheck()
+		if err != nil {
+			said = "refused: " + err.Error()
+		}
+		if got := [3]string{said, s.volta(), s.blackwell()}; got != there.Files[i] {
+			t.Errorf("%+v\nthis program: %q\nscripts/tie:  %q", f, got, there.Files[i])
+		}
+	}
+	if !reflect.DeepEqual(gpuHeads, there.Heads) {
+		t.Errorf("the heads: %v, scripts/tie has %v", gpuHeads, there.Heads)
+	}
+	have, _ := json.Marshal(gpuEngines())
+	engines := map[string]map[string]any{}
+	for a, e := range there.Engines {
+		engines[a] = map[string]any{"Arch": a, "Programs": e[0], "Types": e[1], "Tensors": e[2]}
+	}
+	var here map[string]map[string]any
+	json.Unmarshal(have, &here)
+	if !reflect.DeepEqual(here, engines) {
+		t.Error("known/gpu.json is not what gpu/bm/runtime/ops/families/*.asm declare now (GPU_ENGINES and program_types in scripts/tie)")
+	}
+}

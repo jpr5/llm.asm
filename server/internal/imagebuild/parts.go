@@ -25,7 +25,7 @@ var partsJSON []byte
 
 // Part is one program for one platform.
 type Part struct {
-	Name     string `json:"name"`           // engine, server, server-attest, boot or boot-attest
+	Name     string `json:"name"`           // engine, server, server-attest, boot, boot-attest or gpu-FAMILY
 	Platform string `json:"platform"`       // linux/amd64 or linux/arm64
 	Arch     string `json:"arch,omitempty"` // of an engine or a boot file: the build (qwen3, qwen35)
 	Repo     string `json:"repository"`
@@ -39,6 +39,8 @@ func (p *Part) file() string {
 	switch {
 	case p.Name == "engine":
 		return "asm-llm"
+	case strings.HasPrefix(p.Name, "gpu-"):
+		return "tie-gpu"
 	case strings.HasPrefix(p.Name, "boot"):
 		return bootName[strings.TrimPrefix(p.Platform, "linux/")]
 	}
@@ -97,7 +99,7 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 		}
 	}
 	what := map[string]string{"engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
-		"boot": "boot file for " + arch}[name]
+		"boot": "boot file for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
 	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it: --from-source, in a checkout", p.Version, what, platform)
 }
 

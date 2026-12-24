@@ -12,6 +12,7 @@ compiled tie builds the same models from those. Compared for each image and plat
   - BUILD.JSON byte for byte, but for the command that it records;
   - what the two programs print of the check, the reference answer and the result.
 Then the image of the compiled tie serves, and scripts/tie verify passes on it.
+The same for a GPU container on NVIDIA's driver, but nothing here can run it.
 And of the disk images without an operating system (--raw): every file on the disk (needs
 mtools), and with QEMU and its firmware here the compiled tie's boots and answers a chat.
 Not compared, because the script's own images differ in them from one build to the next: the
@@ -60,6 +61,9 @@ class Archive:
         top = json.loads(files["index.json"])["manifests"][0]
         self.ref, self.index = top["annotations"]["io.containerd.image.name"], self.blobs[top["digest"]]
         self.images = {}
+        if "layers" in json.loads(self.index):      # docker save of an image for one platform
+            self.images["linux/amd64"] = json.loads(self.index)
+            return
         for m in json.loads(self.index)["manifests"]:
             if m["platform"]["os"] == "linux":
                 self.images["linux/" + m["platform"]["architecture"]] = json.loads(self.blobs[m["digest"]])
@@ -168,23 +172,57 @@ def build(cmd, model, name, out, options):
     r = subprocess.run(cmd + ["build"] + args, stdout=subprocess.PIPE, text=True, cwd=REPO)
     if r.returncode:
         sys.exit("%s\nexit %d" % (r.stdout[-4000:], r.returncode))
-    mine = r"# (checking|note|writing \S+ with|reference)|built |  (server|eval) image|  reference|  manifest"
+    mine = r"# (checking|note|writing \S+ with|reference|on an? )|built |  (server|eval) image|  reference|  manifest"
     return [l.replace(out, "OUT") for l in r.stdout.splitlines() if re.match(mine, l)]
 
 
-def equivalent(src, dst):
-    """The model with a template that is another text and renders the same."""
+def script_module():
     sys.dont_write_bytecode = True
     import importlib.machinery
     import importlib.util
     spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(REPO, "scripts", "tie")))
     tie = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tie)
-    g = tie.GGUFHeader(src)
+    return tie
+
+
+def equivalent(src, dst):
+    """The model with a template that is another text and renders the same."""
+    g = script_module().GGUFHeader(src)
     t = g.kv["tokenizer.chat_template"]
     new = t.replace(b"{%- for message in messages %}", b"{#- the same -#}\n{%- for message in messages %}", 1)
     assert new != t
     g.write_with(dst, "tokenizer.chat_template", new)
+
+
+def gpu_model(src, dst):
+    """A file whose header the GPU's checks take (heads of 128 values, rows of 256); nothing loads it."""
+    tie = script_module()
+    g = tie.GGUFHeader(src)
+    with open(src, "rb") as f:
+        b = bytearray(f.read())
+    for k, v in (("qwen3.embedding_length", 256), ("qwen3.attention.key_length", 128)):
+        at = g.kv_span[k][1] - 4
+        assert g.kv_type[k] == 4 and b[at:at + 4] == g.kv[k].to_bytes(4, "little")
+        b[at:at + 4] = v.to_bytes(4, "little")
+    with open(dst, "wb") as f:
+        f.write(b)
+
+
+def compare(what, x, y, p):
+    """One platform's image in two archives."""
+    fx, fy = x.files(p), y.files(p)
+    bx, by = x.read(p, "licenses/BUILD.JSON"), y.read(p, "licenses/BUILD.JSON")
+    differ = [f for f in sorted(set(fx) | set(fy)) if fx.get(f) != fy.get(f) and f != "/licenses/BUILD.JSON"]
+    ok(not differ, "%s: the same %d files%s" % (what, len(fy), "".join("\n     %s: %s, %s" % (f, fx.get(f), fy.get(f)) for f in differ)))
+    m = json.loads(by)
+    m["build"]["command"] = json.loads(bx)["build"]["command"]
+    ok((json.dumps(m, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode() == bx, "%s: the same BUILD.JSON but for the command" % what)
+    (cx, lx), (cy, ly) = x.config(p), y.config(p)
+    for l, b in ((lx, bx), (ly, by)):
+        ok(l.pop("io.github.jpr5.tie.build.manifest.sha256") == sha(b), "%s: the label with BUILD.JSON's sha256" % what)
+    ok(cx == cy, "%s: the same settings%s" % (what, "" if cx == cy else "\n     %s\n     %s" % (cx, cy)))
+    ok(lx == ly, "%s: the same labels%s" % (what, "" if lx == ly else "\n     %s\n     %s" % (lx, ly)))
 
 
 def main():
@@ -209,12 +247,16 @@ def main():
         printed[name] = build(script, model, name, out, options)
         for form in forms:
             theirs[name, form] = Archive(os.path.join(out, "%s-%s.oci.tar" % (name, form)))
+    gpu, gpu_options = os.path.join(a.work, "gpu.gguf"), ["--gpu", "nvidia-linux", "--form", "container", "--platforms", "", "--skip-reference"]
+    gpu_model(os.path.join(a.dir, "synth-g1.gguf"), gpu)
+    printed["gpu"] = build(script, gpu, "gpu", os.path.join(a.work, "script-gpu"), gpu_options)
     layout = os.path.join(a.work, "parts")
     shutil.rmtree(layout, ignore_errors=True)
     repo, tags = registry((theirs[name, "server"] for name, _, _, _ in models), layout)
     parts, bm = os.path.join(a.work, "parts.json"), os.path.join(REPO, "build")
     subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout, "--boot", "arm64=%s/a64/bm/asmllm-dual/BOOTAA64.EFI" % bm,
-                    "--boot", "amd64:qwen3=%s/x86/bm/asmllm/BOOTX64.EFI" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
+                    "--boot", "amd64:qwen3=%s/x86/bm/asmllm/BOOTX64.EFI" % bm,
+                    "--boot", "gpu-nvidia-linux=%s/gpu/vfio/nvidia-linux/tie-gpu" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
 
     for name, model, options, forms in models:
         out = os.path.join(a.work, "tie-" + name)
@@ -226,20 +268,19 @@ def main():
             x, y = theirs[name, form], ours.setdefault((name, form), Archive(os.path.join(out, "%s-%s.oci.tar" % (name, form))))
             ok(x.ref == y.ref and list(x.images) == list(y.images), "%s, %s: the tag and the platforms, %s %s" % (name, form, y.ref, list(y.images)))
             for p in x.images:
-                fx, fy = x.files(p), y.files(p)
-                bx, by = x.read(p, "licenses/BUILD.JSON"), y.read(p, "licenses/BUILD.JSON")
-                differ = [f for f in sorted(set(fx) | set(fy)) if fx.get(f) != fy.get(f) and f != "/licenses/BUILD.JSON"]
-                ok(not differ, "%s, %s, %s: the same %d files%s" % (name, form, p, len(fy), "".join("\n     %s: %s, %s" % (f, fx.get(f), fy.get(f)) for f in differ)))
-                m = json.loads(by)
-                m["build"]["command"] = json.loads(bx)["build"]["command"]
-                ok((json.dumps(m, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode() == bx,
-                   "%s, %s, %s: the same BUILD.JSON but for the command" % (name, form, p))
-                (cx, lx), (cy, ly) = x.config(p), y.config(p)
-                for l, b in ((lx, bx), (ly, by)):
-                    k = "io.github.jpr5.tie.build.manifest.sha256"
-                    ok(l.pop(k) == sha(b), "%s, %s, %s: the label with BUILD.JSON's sha256" % (name, form, p))
-                ok(cx == cy, "%s, %s, %s: the same settings%s" % (name, form, p, "" if cx == cy else "\n     %s\n     %s" % (cx, cy)))
-                ok(lx == ly, "%s, %s, %s: the same labels%s" % (name, form, p, "" if lx == ly else "\n     %s\n     %s" % (lx, ly)))
+                compare("%s, %s, %s" % (name, form, p), x, y, p)
+
+    # the GPU container: the image that the script leaves with Docker
+    out = os.path.join(a.work, "tie-gpu")
+    said = build([tie], gpu, "gpu", out, gpu_options + ["--parts", parts])
+    y = Archive(os.path.join(out, "gpu-gpu-nvidia-linux.oci.tar"))
+    ok(said == printed["gpu"], "gpu: both programs print the same")
+    if said != printed["gpu"]:
+        print("scripts/tie:\n  %s\nthe compiled tie:\n  %s" % ("\n  ".join(printed["gpu"]), "\n  ".join(said)))
+    saved = os.path.join(a.work, "script-gpu.tar")
+    subprocess.run(["docker", "save", "-o", saved, y.ref], check=True)
+    subprocess.run(["docker", "rmi", y.ref], capture_output=True)
+    compare("gpu, linux/amd64", Archive(saved), y, "linux/amd64")
 
     # the disks
     for arch in ("arm64", "amd64"):

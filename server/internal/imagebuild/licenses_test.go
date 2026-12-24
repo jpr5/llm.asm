@@ -27,7 +27,7 @@ func TestLicensesAsTheScript(t *testing.T) {
 	for _, c := range []struct {
 		form, quant, rev string
 		attest, notes    bool
-	}{{"server", "q4_k_m", "40c0698", false, true}, {"server", "q8_0", "", true, false}, {"eval", "bf16", "", false, false}} {
+	}{{"server", "q4_k_m", "40c0698", false, true}, {"server", "q8_0", "", true, false}, {"eval", "bf16", "", false, false}, {"raw", "q8_0", "40c0698", false, false}, {"gpu-container", "q4_k_m", "", false, true}} {
 		b := &Build{Name: "my-model", Attest: c.attest, base: "Qwen/Qwen3-14B", baseRev: c.rev, license: []byte("The weights' licence\n"),
 			report: &Report{Quant: c.quant}, names: names{project: "tie", source: engineSource}}
 		if c.notes {
@@ -37,7 +37,7 @@ func TestLicensesAsTheScript(t *testing.T) {
 		if rev == "" {
 			rev = "unpinned"
 		}
-		tsv := write("models.tsv", "row\n"+fmt.Sprintf("my-model\tmy-model\t%s\tuser\tqwen3\tQwen/Qwen3-14B\t%s\t-\tlinux/arm64\tserver,eval\tyes\n", c.quant, rev))
+		tsv := write("models.tsv", "row\n"+fmt.Sprintf("my-model\tmy-model\t%s\tuser\tqwen3\tQwen/Qwen3-14B\t%s\t-\tlinux/arm64\tserver,eval,raw\tyes\n", c.quant, rev))
 		out := filepath.Join(dir, "out")
 		x := exec.Command("sh", checkout+"scripts/dist/licenses.sh", "my-model", c.form, out)
 		x.Env = append(os.Environ(), "PROJECT=tie", "OWNER=local", "SOURCE_URL="+engineSource, "MODELS_TSV="+tsv, "USER_LICENSE="+license,

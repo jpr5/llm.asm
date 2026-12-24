@@ -23,6 +23,8 @@ type Build struct {
 	SHA256, Notice, TemplateAs string
 	Platforms, Raw             []string // Raw: arm64, amd64
 	Eval, Attest               bool
+	GPU                        bool   // also the container for NVIDIA GPUs, on NVIDIA's driver
+	PLE                        string // with GPU: a Qwen4 model's second file
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
 	Command                    string // for BUILD.JSON
@@ -103,8 +105,11 @@ func (b *Build) prepare() error {
 			return refuse("--platforms: linux/arm64 and/or linux/amd64")
 		}
 	}
-	if len(b.Platforms) == 0 {
-		return refuse("--platforms is empty: nothing to build")
+	if len(b.Platforms) == 0 && !b.GPU {
+		return refuse("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
+	}
+	if len(b.Platforms) == 0 && (b.Eval || b.Attest || b.Push != "") {
+		return refuse("--eval, --attest and --push are for the container images (--platforms)")
 	}
 	for _, r := range b.Raw {
 		if r != "arm64" && r != "amd64" {
@@ -272,6 +277,19 @@ func (b *Build) Run() error {
 	for _, n := range report.Notes {
 		b.Say("# note: %s", n)
 	}
+	gpuEngine, gpuShape := "", (*shape)(nil)
+	if b.GPU {
+		gpuShape = report.shape(g)
+		if gpuEngine, err = gpuShape.gpuCheck(); err != nil {
+			return err
+		}
+	}
+	if b.PLE != "" && !(b.GPU && report.Arch == "qwen4exp") {
+		return refuse("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
+	}
+	if st, err := os.Stat(b.PLE); b.GPU && report.Arch == "qwen4exp" && (err != nil || !st.Mode().IsRegular()) {
+		return refuse("a Qwen4 model needs its PLE table: --ple FILE")
+	}
 	weights := filepath.Join(out, b.Name+".gguf")
 	if report.Fixed != nil {
 		if inSHA == "" {
@@ -348,7 +366,12 @@ func (b *Build) Run() error {
 		programs["engine "+platform] = program{layer, part.SHA256, dir}
 		return dir, os.WriteFile(filepath.Join(dir, "asm-llm"), bin, 0o755)
 	}
-	for _, r := range b.Raw { // before the long part
+	if b.GPU { // before the long part
+		if _, err := parts.find("gpu-"+GPULinux, "linux/amd64", ""); err != nil {
+			return err
+		}
+	}
+	for _, r := range b.Raw {
 		if _, err := parts.find("boot", "linux/"+r, arch); err != nil {
 			return err
 		}
@@ -375,8 +398,11 @@ func (b *Build) Run() error {
 		if err != nil {
 			return err
 		}
-		if refArch = run.arch; !slices.Contains(b.Platforms, "linux/"+refArch) {
+		if refArch = run.arch; len(b.Platforms) > 0 && !slices.Contains(b.Platforms, "linux/"+refArch) {
 			refArch = strings.TrimPrefix(b.Platforms[0], "linux/")
+		}
+		if _, err := engineDir("linux/" + refArch); err != nil {
+			return err
 		}
 		if b.EmuCheck {
 			for _, p := range b.Platforms {
@@ -399,6 +425,9 @@ func (b *Build) Run() error {
 
 	m := b.manifest(parts, sha, st.Size(), inSHA, ref)
 	forms := []string{"server"}
+	if len(b.Platforms) == 0 {
+		forms = nil
+	}
 	if b.Eval {
 		forms = append(forms, "eval")
 	}
@@ -408,9 +437,8 @@ func (b *Build) Run() error {
 		if m.Drop("attest"); form == "server" {
 			m.Set("attest", b.Attest)
 		}
-		text := []byte(dumpJSON(m, jsonStyle{sorted: true}) + "\n")
-		path := filepath.Join(out, "BUILD-"+form+".json")
-		if err := writeFile(path, func(w io.Writer) error { _, err := w.Write(text); return err }); err != nil {
+		text, err := b.writeManifest(m, out, form)
+		if err != nil {
 			return err
 		}
 		lic, err := newLayer("licenses", b.licenses(form, text), when, nil)
@@ -471,8 +499,8 @@ func (b *Build) Run() error {
 	m.Drop("attest")
 	for _, r := range b.Raw {
 		m.Set("form", "raw-"+r)
-		text := []byte(dumpJSON(m, jsonStyle{sorted: true}) + "\n")
-		if err := writeFile(filepath.Join(out, "BUILD-raw-"+r+".json"), func(w io.Writer) error { _, err := w.Write(text); return err }); err != nil {
+		text, err := b.writeManifest(m, out, "raw-"+r)
+		if err != nil {
 			return err
 		}
 		img, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
@@ -480,6 +508,17 @@ func (b *Build) Run() error {
 			return err
 		}
 		results = append(results, fmt.Sprintf("  raw image (%s): %s", r, img))
+	}
+	first := "server"
+	if len(b.Platforms) == 0 {
+		first = "gpu-container-" + GPULinux
+	}
+	if b.GPU {
+		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts, when)
+		if err != nil {
+			return err
+		}
+		results = append(results, line)
 	}
 	b.Say("")
 	b.Say("built %s: model sha256 %s", b.Name, sha)
@@ -490,8 +529,14 @@ func (b *Build) Run() error {
 		text := []rune(chat.Get("text").(string))
 		b.Say("  reference (exact, linux/%s): %s", refArch, repr(string(text[:min(len(text), 120)])))
 	}
-	b.Say("  manifest: %s", filepath.Join(out, "BUILD-server.json"))
+	b.Say("  manifest: %s", filepath.Join(out, "BUILD-"+first+".json"))
 	return nil
+}
+
+// writeManifest writes BUILD-FORM.json into the output folder, and gives its bytes.
+func (b *Build) writeManifest(m *Object, out, form string) ([]byte, error) {
+	text := []byte(dumpJSON(m, jsonStyle{sorted: true}) + "\n")
+	return text, writeFile(filepath.Join(out, "BUILD-"+form+".json"), func(w io.Writer) error { _, err := w.Write(text); return err })
 }
 
 // manifest is BUILD.JSON but for its form.
@@ -507,6 +552,10 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 	if !httpURL.MatchString(b.Model) {
 		input = filepath.Base(b.Model)
 	}
+	gpu := []any{}
+	if b.GPU {
+		gpu = append(gpu, GPULinux)
+	}
 	return (&Object{}).Set("schema", Schema).Set("name", b.Name).Set("row", b.Name).
 		Set("engine", (&Object{}).Set("version", parts.Version).Set("revision", parts.Revision).Set("source", b.names.source)).
 		Set("model", (&Object{}).Set("upstream", b.base).Set("upstream_revision", b.baseRev).Set("extra_upstream", "").
@@ -515,7 +564,7 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 		Set("reference", ref).Set("verify", verifyText).Set("check", b.report.JSON.without("file", "bytes", "notes")).
 		Set("input", (&Object{}).Set("file", input).Set("sha256", inSHA)).
 		Set("build", (&Object{}).Set("command", b.Command).Set("platforms", str(b.Platforms)).
-			Set("raw", str(b.Raw)).Set("gpu", []any{}).Set("llama_cpp", b.LlamaCpp))
+			Set("raw", str(b.Raw)).Set("gpu", gpu).Set("llama_cpp", b.LlamaCpp))
 }
 
 // config is the image's configuration: the Dockerfile's targets server and eval, with

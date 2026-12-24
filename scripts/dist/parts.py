@@ -9,8 +9,8 @@ tie (docs/DISTRIBUTION.md):
   scripts/dist/parts.py ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v1.2.3 \\
       ghcr.io/jpr5/tie:server-qwen3.5-4b-q4_k_m-v1.2.3 ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m-v1.2.3-attest
 
-One image of the engine build qwen3, one of qwen35 (they differ on x86-64), and one with
-attestation, if there is any. All have to be of one release: the same version, commit and
+One image of the engine build qwen3, one of qwen35 (they differ on x86-64), one with
+attestation and one GPU container on NVIDIA's driver, if there are any. All have to be of one release: the same version, commit and
 date, and where two have the same program the same bytes. It reads them from the registry
 without a login, as tie will. The models are not downloaded.
 
@@ -22,9 +22,10 @@ model's image is deleted. Only there are the boot files of the images without an
   --boot arm64=build/a64/bm/asmllm-dual/BOOTAA64.EFI     both engine builds
   --boot amd64:qwen3=build/x86/bm/asmllm/BOOTX64.EFI
   --boot amd64:qwen35=build/x86/bm/asmllm-qwen35/BOOTX64.EFI
+  --boot gpu-nvidia-linux=build/gpu/vfio/nvidia-linux/tie-gpu     no boot file: the GPU container's program
   --boot amd64:qwen3:attest=build/x86/bm/cvm-asmllm/BOOTX64.EFI     for confidential VMs (and :qwen35:attest)
 
-parts.py --rows MATRIX REGISTRY/NAME VERSION prints the images to give it, for the release
+parts.py --rows MATRIX REGISTRY/NAME VERSION [GPU_ROWS] prints the images to give it, for the release
 workflow's matrix of images.
 """
 import argparse
@@ -52,7 +53,7 @@ def program(reg, layer):
     b = gzip.decompress(reg.blob(layer))
     with tarfile.open(fileobj=io.BytesIO(b)) as t:
         l = t.getmembers()
-        if len(l) != 1 or not l[0].isfile() or l[0].name not in ("asm-llm", "server"):
+        if len(l) != 1 or not l[0].isfile() or l[0].name not in ("asm-llm", "server", "tie-gpu"):
             return None
         return l[0].name, si.sha256(t.extractfile(l[0]).read()), si.sha256(b)
 
@@ -79,6 +80,7 @@ def image(ref):
         if release not in (None, this):
             raise Refused("%s: its platforms are of two releases" % ref)
         release = this
+        family = labels.get("io.github.jpr5.tie.gpu-family")
         attest = next((v for k, v in labels.items() if k.endswith(".build.attest")), "0") == "1"
         build, found = None, {}
         for layer in d["layers"]:
@@ -93,6 +95,10 @@ def image(ref):
                     for f in t:
                         if f.name.lstrip("./") == "licenses/BUILD.JSON":
                             build = json.load(t.extractfile(f))
+        if family and set(found) == {"tie-gpu", "server"}:      # a GPU container: the same server, and the GPU's program
+            parts.append(dict({"name": "gpu-" + family, "platform": platform}, **found["tie-gpu"]))
+            parts.append(dict({"name": "server", "platform": platform}, **found["server"]))
+            continue
         if set(found) != {"asm-llm", "server"} or not build:
             raise Refused("%s, %s: no engine, server and BUILD.JSON, each in its own layer" % (ref, platform))
         # the ARM64 engine is one program for both builds
@@ -104,24 +110,34 @@ def image(ref):
     return release, parts
 
 
+def made_here(name, data, magic, mode, repository, path):
+    """A layer with one file: what is known of the part, and the layer's bytes."""
+    if not data.startswith(magic):
+        raise Refused("%s is no boot file or program" % path)
+    flat = io.BytesIO()
+    with tarfile.open(fileobj=flat, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        i = tarfile.TarInfo(name)
+        i.size, i.mode = len(data), mode
+        t.addfile(i, io.BytesIO(data))
+    b = gzip.compress(flat.getvalue(), 9, mtime=0)
+    return {"repository": repository, "layer": "sha256:" + si.sha256(b), "diff_id": "sha256:" + si.sha256(flat.getvalue()), "size": len(b),
+            "sha256": si.sha256(data)}, b
+
+
 def boot(spec, repository):
     """The parts and the layer of a boot file: [part, ...], the layer's bytes."""
+    gpu = re.fullmatch(r"(gpu-nvidia-linux)=(.+)", spec)
+    if gpu:
+        with open(gpu[2], "rb") as f:
+            part, b = made_here("tie-gpu", f.read(), b"\x7fELF", 0o755, repository, gpu[2])
+        return [dict(part, name=gpu[1], platform="linux/amd64")], b
     m = re.fullmatch(r"(arm64|amd64:(qwen3|qwen35)(:attest)?)=(.+)", spec)
     if not m:
         raise Refused("--boot %s: want arm64=FILE, amd64:qwen3=FILE, amd64:qwen35=FILE or amd64:BUILD:attest=FILE" % spec)
     machine = m[1].split(":")[0]
     with open(m[4], "rb") as f:
-        efi = f.read()
-    if efi[:2] != b"MZ":
-        raise Refused("%s is no boot file" % m[4])
-    flat = io.BytesIO()
-    with tarfile.open(fileobj=flat, mode="w", format=tarfile.USTAR_FORMAT) as t:
-        i = tarfile.TarInfo({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine])
-        i.size, i.mode = len(efi), 0o644
-        t.addfile(i, io.BytesIO(efi))
-    b = gzip.compress(flat.getvalue(), 9, mtime=0)
-    part = {"name": "boot-attest" if m[3] else "boot", "platform": "linux/" + machine, "repository": repository, "layer": "sha256:" + si.sha256(b),
-            "diff_id": "sha256:" + si.sha256(flat.getvalue()), "size": len(b), "sha256": si.sha256(efi)}
+        part, b = made_here({"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}[machine], f.read(), b"MZ", 0o644, repository, m[4])
+    part.update(name="boot-attest" if m[3] else "boot", platform="linux/" + machine)
     return [dict(part, arch=a) for a in (("qwen3", "qwen35") if machine == "arm64" else (m[2],))], b
 
 
@@ -158,7 +174,7 @@ def layout(out, release, parts, made):
         f.write('{"imageLayoutVersion":"1.0.0"}')
 
 
-def rows(matrix, repo, version):
+def rows(matrix, repo, version, gpu_rows=""):
     """The images to read, from the release workflow's matrix: the first server row of each
     engine build that runs on both platforms, and the first of each with attestation."""
     with open(os.path.join(HERE, "models.tsv")) as f:
@@ -171,8 +187,9 @@ def rows(matrix, repo, version):
             out.setdefault((bool(x.get("attest")), r["arch"]), "%s:server-%s-v%s%s" % (repo, x["row"], version, x.get("attest", "")))
     if (False, "qwen3") not in out or (False, "qwen35") not in out:
         raise Refused("the release has no server image of each engine build")
-    attest = [out[k] for k in sorted(out) if k[0]][:1]          # its server is the same whatever the model
-    return [out[False, "qwen3"], out[False, "qwen35"]] + attest
+    # the server and the GPU program are the same whatever the model
+    attest = [out[k] for k in sorted(out) if k[0]][:1]
+    return [out[False, "qwen3"], out[False, "qwen35"]] + attest + ["%s:gpu-%s-v%s" % (repo, r, version) for r in gpu_rows.split()[:1]]
 
 
 def main():
@@ -205,7 +222,7 @@ def main():
             l, b = boot(spec, a.images[0].rsplit(":", 1)[0])
             for x in l:
                 made[x["layer"]] = b
-                parts[x["name"], x["platform"], x["arch"]] = x
+                parts[x["name"], x["platform"], x.get("arch", "")] = x
         if a.layout:
             layout(a.layout, release, [parts[k] for k in sorted(parts)], made)
     except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError) as e:

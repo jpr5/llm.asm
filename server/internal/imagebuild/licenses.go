@@ -47,9 +47,9 @@ func (b *Build) notice(form string) string {
 	text := func(n string) string { return fill.Replace(licenseText("notice-" + n)) }
 	s := fmt.Sprintf("%s: %s image, model %s (%s)\nSource: %s\n\nThis artifact contains the following works. The licence texts are the\n"+
 		"files beside this one.\n\n", b.names.project, form, b.Name, b.report.Quant, b.names.source) + text("engine")
-	if form == "server" {
+	if form == "server" || form == "gpu-container" {
 		s += "\n" + text("server")
-		if b.Attest {
+		if b.Attest && form == "server" {
 			s += text("server-attest") + "\n" + text("nvidia-open")
 		}
 	}
@@ -60,7 +60,7 @@ func (b *Build) notice(form string) string {
 func (b *Build) licenses(form string, manifest []byte) []layerFile {
 	l := []layerFile{{name: "NOTICE.TXT", b: []byte(b.notice(form))}, {name: "MIT-LLMASM.TXT", b: []byte(licenseText("MIT-llm.asm"))},
 		{name: "APACHE-2.0.TXT", b: []byte(licenseText("Apache-2.0"))}, {name: "WEIGHTS-LICENSE.TXT", b: b.license}, {name: "BUILD.JSON", b: manifest}}
-	if form == "server" {
+	if form == "server" || form == "gpu-container" {
 		l = append(l, layerFile{name: "GO-LICENSE.TXT", b: []byte(licenseText("BSD-3-Clause-Go"))})
 	}
 	if b.notes != nil {

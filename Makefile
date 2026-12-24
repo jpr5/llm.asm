@@ -2204,7 +2204,8 @@ $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/
 # go-sev-guest's test-only AMD signer.
 tie: $(BUILD)/tie
 
-$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json server/cmd/tie/*.go)
+$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json \
+		server/internal/imagebuild/*.go server/internal/imagebuild/known/* server/internal/imagebuild/known/*/* server/internal/modelcrc/*.go server/cmd/tie/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
 
 test-attest:
@@ -2923,8 +2924,8 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 # scripts/tie check on the generated files: what it refuses, the chat
 # template test and rewrite, and the engine on a rewritten file (same bytes).
 .PHONY: test-tie
-test-tie: $(TARGET) $(GGUF_DIR)/gguf.json
-	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET)
+test-tie: $(TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/tie
+	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET) --tie $(BUILD)/tie
 
 # The quality check (scripts/eval_quant.py) and the calibration tool
 # (scripts/make_imatrix.py) on tiny checkpoints: numpy only, no engine, a second.

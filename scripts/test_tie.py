@@ -18,6 +18,7 @@ Checks:
   - a template that renders differently is refused, and accepted with
     --template-as qwen3, the replacement recorded as approved;
   - the rewritten file's tensor data is the original's, byte for byte;
+  - with --tie, the compiled tie says the same of every generated file, byte for byte;
   - the bare-metal limit (4 GiB) is reported with --raw (a sparse file).
 A real grown vocabulary with an added token is the fine-tune test of
 docs/build-your-own.md.
@@ -85,6 +86,7 @@ def main():
     ap.add_argument("--dir", required=True)
     ap.add_argument("--bin", required=True)
     ap.add_argument("--run", default="")
+    ap.add_argument("--tie", help="the compiled tie (make tie)")
     a = ap.parse_args()
     eng = shlex.split(a.run) + [a.bin]
     d = a.dir
@@ -99,6 +101,19 @@ def main():
                       ("bad-nokey", "no qwen3.block_count")):
         good, msg = refused(os.path.join(d, f + ".gguf"), needle)
         ok(good, "%s refused: %s" % (f, msg.strip().splitlines()[0][:100]))
+
+    if a.tie:
+        env = dict(os.environ, TIE_SCRIPT_ONLY="1")
+        both = [[os.path.abspath(a.tie)], [sys.executable, os.path.join(HERE, "tie")]]
+        files, differ = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".gguf")], []
+        for f in files:
+            for args in (["check", "--raw", f], ["check", "--json", "--raw", f], ["raw-memory", f, "arm64"], ["raw-memory", f, "amd64"]):
+                one, two = (subprocess.run(c + args, capture_output=True, env=env) for c in both)
+                if (one.returncode, one.stdout, one.stderr) != (two.returncode, two.stdout, two.stderr):
+                    differ.append(" ".join(args))
+                    print("%s\nthe compiled tie: exit %d\n%s%s\nscripts/tie: exit %d\n%s%s"
+                          % ((args, one.returncode, one.stdout.decode(), one.stderr.decode(), two.returncode, two.stdout.decode(), two.stderr.decode())))
+        ok(files and not differ, "the compiled tie says the same of %d files" % len(files))
 
     # the other families: the template's kind, and that a bare-metal image has a program for it
     for f, kind, name in (("synth-sm1", 8, "smollm2"), ("synth-gr1", 9, "granite-3")):

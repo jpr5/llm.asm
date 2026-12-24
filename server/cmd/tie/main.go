@@ -7,6 +7,7 @@
 //	tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR]
 //	                  [--receipt FILE [--request FILE]] [expectations]
 //	tie replay RECEIPT REQUEST --url URL | --engine ASM-LLM --model FILE     (replay.go)
+//	tie check MODEL.gguf, tie raw-memory MODEL.gguf ARCH     (check.go)
 //	tie offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie verify --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
 //	tie gpu --report FILE [--nonce HEX] [--at TIME] [--json] [--fetch-certs [--save FILE] | --nvidia-collateral FILE]
@@ -62,6 +63,7 @@ import (
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
+	"llm-asm/server/internal/imagebuild"
 	"llm-asm/server/internal/start"
 )
 
@@ -323,7 +325,7 @@ func fileSHA256(name string) (string, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie checks) and runs no tie with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 9
+const checks = 10
 
 // A release sets both (scripts/dist/tie-program.sh).
 var version, commit = "", ""
@@ -359,6 +361,7 @@ func usage() {
   tie replay ANSWER REQUEST --url URL         ask again, and see that the same answer comes
   tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
+  tie check MODEL.gguf              whether the engine takes a model file, and what is wrong with it
   tie version                       this program's release, and the images it can start
 
 start and stop take --dry-run: they show the commands and change nothing in the cloud.
@@ -393,6 +396,10 @@ func main() {
 		}
 	case "replay":
 		ok, err = cmdReplay(os.Args[2:])
+	case "check":
+		ok, err = cmdCheck(os.Args[2:])
+	case "raw-memory":
+		ok, err = cmdRawMemory(os.Args[2:])
 	case "offline":
 		ok, err = cmdOffline(os.Args[2:])
 	case "expect":
@@ -401,6 +408,11 @@ func main() {
 		ok, err = cmdGPU(os.Args[2:])
 	default:
 		usage()
+	}
+	var refused *imagebuild.Refused // a line for each problem, each made printable already
+	if errors.As(err, &refused) {
+		fmt.Fprintln(os.Stderr, "tie:", err)
+		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))

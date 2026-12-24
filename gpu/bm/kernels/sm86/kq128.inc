@@ -371,10 +371,12 @@
     S_ISETP_U32_I       CMP_NE, P0, R8, 0, CTRL_YLD(13)     ; P0: the pair is not complete
     S_BRA               %%full, PRED_NP0, CTRL_ALU(5)
     S_BRA               %%skip, PRED_P4, CTRL_ALU(5)        ; first step of a pair: later
-    ; an unpaired last step: lanes t < 2 (the previous step, counted) give 0
+    ; an unpaired last step: lanes t < 2 (the previous step, counted) give 0, on both
+    ; sides: a range of one step has no previous one, and 0 times what an earlier
+    ; launch left in that stage would be NaN where it left one
     %assign _j 0
-    %rep 8
-    S_MOV_I             (4 + _j), 0, CTRL_ALU(1)
+    %rep 12
+    S_MOV_I             ((4 + _j) % 12), 0, CTRL_ALU(1)
     %assign _j _j + 1
     %endrep
     %assign _j 0
@@ -382,6 +384,10 @@
     S_LDS               (4 + _j), R171, (64*_j), CTRL_WR(3, 1), PRED_NP6
     %assign _j _j + 1
     %endrep
+    S_LDS               R0, R170, 0,   CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R1, R170, 128, CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R2, R170, 256, CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R3, R170, 384, CTRL_WR(3, 2), PRED_NP6
     S_BRA               %%go, PRED_PT, CTRL_ALU(5)
 %%full:
     %assign _j 0
@@ -389,11 +395,11 @@
     S_LDS               (4 + _j), R171, (64*_j), CTRL_WR(3, 1)
     %assign _j _j + 1
     %endrep
-%%go:
     S_LDS               R0, R170, 0,   CTRL_WR(3, 1)
     S_LDS               R1, R170, 128, CTRL_WR(3, 1)
     S_LDS               R2, R170, 256, CTRL_WR(3, 1)
     S_LDS               R3, R170, 384, CTRL_WR(3, 2)
+%%go:
     S_HMMA_1684_TF32    R64, R0, R4, R64, CTRL_WAIT(8, 2)
     %assign _j 1
     %rep 7

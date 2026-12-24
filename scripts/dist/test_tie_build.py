@@ -324,7 +324,7 @@ def main():
         out = os.path.join(a.work, "tie-" + name)
         r = subprocess.run(["docker", "load", "-i", os.path.join(out, name + "-server.oci.tar")], capture_output=True, text=True)
         ok(r.returncode == 0, "%s: docker load: %s" % (name, (r.stdout + r.stderr).strip()))
-        r = subprocess.run(["docker", "run", "-d", "--memory", "4g", "-p", "127.0.0.1::8080", "-e", "TIE_EXACT=1", tag], capture_output=True, text=True)
+        r = subprocess.run(["docker", "run", "-d", "--memory", "4g", "-p", "127.0.0.1::8080", "-e", "TIE_EXACT=1", "-e", "NO_API_KEY=1", tag], capture_output=True, text=True)
         cid = r.stdout.strip()
         try:
             port = subprocess.run(["docker", "port", cid, "8080"], capture_output=True, text=True).stdout.split(":")[-1].strip()

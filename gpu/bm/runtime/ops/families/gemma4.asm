@@ -121,15 +121,17 @@ graph forward
     if has(wv[L])
       matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=rows(wq[L])+2*rows(wk[L])
     else
-      matmul w=wq[L] w1=wk[L] in=xn out=qkv k=dim ldy=rows(wq[L])+2*rows(wk[L])
+      ; (no v: exact mode's rows leave its place empty; fast mode's are q | k alone,
+      ; because the Q8_0 GEMMs write rows of M)
+      matmul w=wq[L] w1=wk[L] in=xn out=qkv k=dim ldy=rows(wq[L])+(1+EXACT)*rows(wk[L])
     end
     ; flags: q, k and v normed (1 + 64), v is k (128), FP16 KV (2, fast)
     if rows(wq[L]) == nh * hds
       rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=ks vcache=vs cos=rs sin=rs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=ring(win)*hds*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L]) window=win
-      attention in=qkv out=att kcache=ks vcache=vs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=ring(win)*hds*kvb scale=1.0 eps=eps flags=2 k=nh*hds window=win
+      attention in=qkv out=att kcache=ks vcache=vs nh=nh nkv=rows(wk[L])/hds hdim=hds kvstride=ring(win)*hds*kvb scale=1.0 eps=eps flags=2+128*!has(wv[L]) k=nh*hds window=win
     else
       rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kg vcache=vg cos=rg sin=rg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=67+128*!has(wv[L])
-      attention in=qkv out=att kcache=kg vcache=vg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=2 k=nh*hdg
+      attention in=qkv out=att kcache=kg vcache=vg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=2+128*!has(wv[L]) k=nh*hdg
     end
     matmul w=wo[L] in=att out=y m=dim
     norm_add in=y out=x weight=pa_norm[L] eps=eps k=dim m=dim

@@ -326,8 +326,19 @@ a_gm_attn1:
 ; ---------------------------------------------------------------------------
 ; Fast mode: the FP16 cache
 ; ---------------------------------------------------------------------------
+; a layer without v (ATF_VISK): its rows are q | k
+gm_ldq:                                 ; -> eax the elements that v doesn't take
+    xor eax,eax
+    test dword [rsi+ATA_FLAGS],ATF_VISK
+    jz .r
+    mov eax,[rsi+ATA_NKV]
+    imul eax,[rsi+ATA_HDIM]
+.r: ret
+
 a_gm_ropef:
     call a_x_rope
+    call gm_ldq
+    sub [rdi+0x1a0],eax
     mov r8d,2
     jmp gm_rope_tail
 
@@ -349,6 +360,8 @@ p_gm_attf:
 ; one token: a CTA a query head
 a_gm_attnf1:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push rcx
     push rdi
@@ -371,6 +384,8 @@ a_gm_attnf1:
 ; one), one at 512; a warp a query head and 64 of its values; 32 tokens
 a_gm_attnf:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push r12
     push rcx

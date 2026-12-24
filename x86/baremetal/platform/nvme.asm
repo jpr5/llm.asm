@@ -23,6 +23,7 @@
 %define PCIIO_LOCATION  112             ; EFI_PCI_IO_PROTOCOL.GetLocation
 
 %define NR_CAP          0x00            ; controller registers
+%define NR_INTMS        0x0C
 %define NR_CC           0x14
 %define NR_CSTS         0x1C
 %define NR_AQA          0x24
@@ -31,8 +32,8 @@
 %define NR_DB           0x1000
 %define CC_ON           ((4 << 20) | (6 << 16) | 1) ; 16- and 64-byte entries, 4 KiB pages, enable
 %define ADMIN_N         32              ; entries of the admin queue
-%define QD              16              ; reads under way at once
-%define IO_N            64              ; entries of the I/O queue: always more than QD
+%define QD              16              ; reads under way at once, fewer than the queue has entries
+%define IO_N            64              ; entries of the I/O queue, or as many as the controller takes
 %define PIECE_MAX       0x20000         ; 128 KiB a read: 32 pages, 31 of them in its list
 ; a queue: its entries, their number, where the next goes, the next answer, its phase, its id
 %define Q_SQ            0
@@ -45,7 +46,7 @@
 %define Q_SIZE          40
 %define WAIT_MS         30000           ; a command not done after this never will be
 
-extern g_efi_systab, pci_at, pci_bar, pci_enable, plat_map_mmio, plat_alloc, plat_clock_ns, kputs
+extern g_efi_systab, pci_at, pci_bar, pci_enable, plat_map_mmio, plat_alloc, plat_clock_ns, kputs, kputu
 
 section .text
 global nvme_efi_note, nvme_open, nvme_read
@@ -183,10 +184,25 @@ nvme_open:
     mov     edx, 4
     shl     edx, cl
     mov     [rel g_nv_stride], edx      ; bytes between two doorbells
+    movzx   ecx, ax                     ; CAP.MQES: the entries a queue may have, less one
+    lea     rbx, [rel s_small]
+    test    ecx, ecx
+    jz      .bad
+    inc     ecx
+    mov     eax, IO_N
+    cmp     ecx, eax
+    cmova   ecx, eax
+    mov     [rel g_nv_q + Q_SIZE + Q_N], ecx
+    dec     ecx
+    mov     eax, QD
+    cmp     ecx, eax
+    cmova   ecx, eax
+    mov     [rel g_nv_qd], ecx
+    lea     rbx, [rel s_reset]
     ; off, whatever the firmware left it doing, then on with our own queues
-    mov     eax, [r13 + NR_CC]
-    and     eax, ~1
-    mov     [r13 + NR_CC], eax
+    ; (CC to 0 as a whole, then all of it in one write: when Linux 5.19 wrote the entries'
+    ; sizes first and the bit that turns it on after, AWS's controllers gave no I/O queue)
+    mov     dword [r13 + NR_CC], 0
     xor     edi, edi
     call    wait_ready
     jnz     .bad
@@ -213,7 +229,6 @@ nvme_open:
     mov     [rdi + Q_SQ], rax
     add     rax, 4096
     mov     [rdi + Q_CQ], rax
-    mov     dword [rdi + Q_N], IO_N
     mov     dword [rdi + Q_PHASE], 1
     mov     dword [rdi + Q_ID], 1
     lea     rbx, [rel s_identify]
@@ -257,25 +272,53 @@ nvme_open:
     cmp     ecx, 12
     ja      .bad
     mov     [rel g_nv_shift], ecx
+    ; Set Features, Number of Queues: one of each kind (some controllers want it asked).
+    ; One that has no such feature may still make the queue
+    mov     edi, 9
+    xor     esi, esi
+    mov     edx, 7
+    xor     ecx, ecx
+    call    admin
+    cmp     eax, -1
+    je      .refused
     ; the I/O queue: completion first
-    lea     rbx, [rel s_queue]
+    mov     r12d, [rel g_nv_q + Q_SIZE + Q_N]
+    dec     r12d
+    shl     r12d, 16
+    or      r12d, 1                     ; its entries less one, its number
     mov     rax, [rel g_nv_q + Q_SIZE + Q_CQ]
     mov     edi, 5
     xor     esi, esi
-    mov     edx, (IO_N - 1) << 16 | 1
+    mov     edx, r12d
     mov     ecx, 1                      ; one piece of memory, no interrupts
     call    admin_at
-    jnz     .bad
+    jz      .completion
+    call    refused
+    cmp     ebx, -1
+    je      .queue
+    mov     dword [r13 + NR_INTMS], -1  ; one that wants to interrupt: it may, but every vector is
+    mov     rax, [rel g_nv_q + Q_SIZE + Q_CQ]   ; masked, and it is polled all the same
+    mov     edi, 5
+    xor     esi, esi
+    mov     edx, r12d
+    mov     ecx, 3
+    call    admin_at
+    jnz     .refused
+.completion:
     mov     rax, [rel g_nv_q + Q_SIZE + Q_SQ]
     mov     edi, 1
     xor     esi, esi
-    mov     edx, (IO_N - 1) << 16 | 1
+    mov     edx, r12d
     mov     ecx, 1 << 16 | 1            ; answers to queue 1
     call    admin_at
-    jnz     .bad
+    jnz     .refused
     mov     qword [rel g_nv_open], 1
     xor     eax, eax
     jmp     .r
+.refused:
+    call    refused
+.queue:
+    lea     rbx, [rel s_queue]
 .bad:
     KPUTS   "nvme: "
     mov     rdi, rbx
@@ -284,6 +327,20 @@ nvme_open:
 .r: pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; refused(eax = a command's status), kept in ebx: says it
+refused:
+    mov     ebx, eax
+    sub     rsp, 8
+    KPUTS   "nvme: status "
+    mov     rdi, rbx
+    call    kputu
+    KPUTS   " for a queue of "
+    mov     edi, [rel g_nv_q + Q_SIZE + Q_N]
+    call    kputu
+    KPUTS   " entries", 10
+    add     rsp, 8
     ret
 
 ; wait_ready(edi = 0 or 1), r13 = registers -> ZF set when CSTS.RDY is that
@@ -464,7 +521,7 @@ nvme_read:
 .more:
     test    r12, r12
     jz      .drain
-    cmp     r14d, QD
+    cmp     r14d, [rel g_nv_qd]
     jae     .one
     mov     eax, [rel g_nv_piece]
     cmp     rax, r12
@@ -560,6 +617,7 @@ guid_pciio:     dd 0x4CF5B200
 s_none:         db "the disk's controller was not found", 10, 0
 s_mem:          db "no memory for its queues", 10, 0
 s_reset:        db "the controller does not start", 10, 0
+s_small:        db "the controller takes no queue", 10, 0
 s_identify:     db "the controller does not say what it is, or its blocks are of another kind", 10, 0
 s_queue:        db "the controller gives no queue", 10, 0
 
@@ -578,5 +636,6 @@ g_nv_mem:       resq 1                  ; admin queues, I/O queues, page lists, 
 g_nv_q:         resb 2 * Q_SIZE
 g_nv_ns:        resd 1
 g_nv_stride:    resd 1
+g_nv_qd:        resd 1                  ; reads under way at once
 g_nv_piece:     resd 1                  ; bytes of a read at most
 g_nv_shift:     resd 1                  ; log2 of a block's bytes

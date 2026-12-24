@@ -457,6 +457,17 @@ p_flash:
     jnz .r
     mov eax,1
 .r: ret
+%ifndef SASS_SM120
+p_flash4:                               ; k_flash256_half_4w: more than 32 rows, on Ada
+    call p_flash
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],32
+    jbe .r
+    jmp kh_sm89
+.r: ret
+%endif
 p_attn_pf:
     call p_gated
     test eax,eax
@@ -1577,6 +1588,15 @@ q_flash:
     shr edx,4
     QGRID eax, edx, 4
     ret
+%ifndef SASS_SM120
+q_flash4:                               ; its arguments, a CTA for 64 rows
+    call q_flash
+    mov eax,[rcx+13*4]
+    add eax,3
+    shr eax,2
+    mov [rcx+13*4],eax
+    ret
+%endif
 ; the striped decode attention (8 stripes, v rows as its scratch), merged
 q_stripes:
     push rbx

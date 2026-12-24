@@ -2522,20 +2522,49 @@ most likely token is the same everywhere.  KL divergence / largest difference:
 The five requests gave the CPU engine's text on the L4 and the L40S.  On the A10G
 the sampled one left it after 195 characters.
 
+Two more files on the L4 (g6.xlarge, session tie-q38-l4), fast mode, the same checks:
+
+| | Qwen3.5-27B | Qwen3.6-27B |
+|---|---|---|
+| file, Q4_K_M | Unsloth's, `84b5f7f1` | LM Studio's, `33625d8d` |
+| a prompt of 1,536 tokens | 1.7e-3 / 0.35 | 2.5e-4 / 0.30 |
+| a prompt of 1,520 tokens | 2.3e-6 / 0.31 | 2.3e-6 / 0.34 |
+| 8 tokens written after it | 2.8e-4 / 0.66 | 1.6e-5 / 0.33 |
+| 16 tokens written after it | 7.4e-4 / 0.22 | 2.9e-4 / 0.23 |
+| the CPU engine's text | 4 of 5 | 4 of 5 |
+
+The request with another text is the sampled one in both.  The most likely token is
+the same everywhere.
+
 tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention off / on
 (`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
 
 | | 512-token prompt | 4,096-token prompt | 128 tokens written |
 |---|---|---|---|
 | L40S, exact | 1,286 | 1,112 | 25.1 |
-| L40S, fast | 2,560 | 2,348 | 40.3 |
+| L40S, fast | 2,770 | 2,532 | 40.3 |
 | L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
 | A10G, fast | 1,202 | 1,110 | 28.1 |
-| L4, fast | 710 | 651 | 14.8 |
+| L4, fast (Qwen3.6-27B's file) | 793 | 737 | 14.7 |
 | L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
 
 Of a 512-token chunk of the long prompt, the matrix products take 75% in fast mode,
 the attention 9% and the delta rule 9%.
+
+On Ada, two rows run the Q4_K products of such a chunk on the dense families'
+128 x 128 tiles, whose loader reads the GGUF's blocks in place (`k_kq4g_imma_128`,
+`k_kq4g_glu_128` in `kq128.inc`).  The second one takes `ffn_gate` and `ffn_up`
+together and writes the down projection's int8 rows itself, into the scratch that
+gate and up have otherwise.  They serve what the 64 x 128 kernels would launch as
+whole tiles, so every value stays the same to the bit (`make test-gpu-kq128`), and
+the 27B's logits on the L4 and the L40S too.
+
+A chunk of more than 32 tokens has a third one there, for the gated attention with
+heads of 256: upstream's `k_flash256_half_4w`, which it builds for Blackwell alone
+(`scripts/gpu/flash_tiles.py` takes it into the pack).  Four tiles of 16 tokens share
+the keys and values through shared memory, and the next ones are fetched meanwhile.
+It gives the bytes of the kernel it replaces (`make test-gpu-gated`).  That one is a
+`TROW`: no card has run it.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run

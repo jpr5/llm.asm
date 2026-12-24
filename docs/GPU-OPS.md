@@ -106,6 +106,10 @@ runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
 it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
 (`k_x_attn_w_h64`, `k_x_attn_tw_h64`).
+| 17 | `scale` | OUT = IN * c |
+| 18 | `norm_add` | OUT += rmsnorm(IN) * weight (eps), then OUT *= the one value of `scale` where the call gives one: a norm on a sub-layer's output |
+| 19 | `softcap` | OUT = c tanh(IN / c), by the steps of docs/EXACT.md "Gemma 4" in both modes |
+| 27 | `geglu` | OUT = gelu(IN) * IN2 (M, LDY), the tanh form |
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -2573,6 +2577,72 @@ same on the two short prompts; on the two long ones (921 and 1,489 tokens)
 `tieq3`'s on the longest: a decode difference between the two engines that
 was there before this change. `tieq3` and the op layer's first commit
 give the same ids on every prompt.
+
+## Gemma 4 (12B, 31B)
+
+`families/gemma4.asm`, on the dense rows (family id 1).  No card has run it
+yet.  What differs from Qwen3:
+
+- Two kinds of layer.  Five of six slide over a window of 1,024 positions, with
+  heads of 256.  The sixth sees every position, with heads of 512, fewer KV
+  heads and RoPE frequencies of its own.  The program reads a layer's kind off
+  the rows of `attn_q`: heads times head width.
+- Each kind has its own KV cache.  A `state`'s size may use the layer (`L`), and
+  `context`'s key `per_layer=E` gives the bytes a position takes in layer `L`,
+  so that the context is sized from the layers' sum.
+- `v` goes through an RMSNorm without weights (`rope_kv` flag 64).  A global
+  layer has no `attn_v`: its `v` is `k` before the norm and RoPE (flag 128).
+- The outputs of attention and of the feed-forward are normed before they are
+  added (`norm_add`), the gate is GELU (`geglu`), and the logits have a soft cap
+  (`softcap`).
+- The embedding is the LM head.  A Q4_K one is read as the file's values, times
+  sqrt(dim), as the CPU engines do.
+
+Its rows are in `kernels/sm86/gemma_rows.inc`, before the dense ones, with their
+writers in `gemma_args.inc`.  The matrix products, norms and quantizers are the
+dense family's: every width of these two models is a multiple of 256.
+
+| kernels | file | what |
+|---|---|---|
+| `k_x_norm_add`, `_b`, `k_x_softcap` | `gemma_kernels.inc` | both modes |
+| `k_x_embed_q4f`, `k_x_geglu`, `k_x_rope_g256`, `_g512` | `gemma_kernels.inc` | exact mode, KV in 32 bits |
+| `k_g_rope_256`, `_512` | `gemma_kernels.inc` | fast mode, KV in FP16 |
+| `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
+| `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
+| `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
+| `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
+| `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
+
+Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
+KV layers) and 26B-A4B (experts).  The V100's pack and the Blackwell build have
+none of these kernels, so Gemma 4 does not start there either.
+
+Memory: a tieops without a GPU was given files with the two models' shapes and
+an assumed Q4_K_M mix of types.  It asked for this much:
+
+| | fast, 4,096 tokens | fast, 32,768 | exact, 4,096 | exact, 32,768 |
+|---|---|---|---|---|
+| 12B | 9.3 GiB | 18.6 GiB | 12.5 GiB | 31.0 GiB |
+| 31B | 23.9 GiB | 48.1 GiB | 33.1 GiB | 81.3 GiB |
+
+A sliding layer keeps every position in its cache, not only the window's.  So
+the 31B needs a card of 48 GB.
+
+Checked without a GPU:
+
+- `make test-gpu-gemma-kernels`: the exact kernels against the reference
+  (`tests/exact/ref`), byte for byte, the fast ones against binary64, with every
+  hazard collected.
+- `make test-exact-gpu-prompts-gemma`: exact mode's logits of whole prompts and of
+  generated tokens on the SASS emulator, on small files with the two models'
+  head groupings and a window of 6.  A prompt's are the CPU engine's bytes.  A
+  generated token's are the bytes of the contract's model (`ref_steps.py`).
+- `make test-gpu-gemma-fast`: fast mode's logits of such a prompt and of a
+  generated token, near the CPU engine's.
+- `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are
+  the CPU engine's and its launches are tieops'.  What it cannot serve is
+  refused.  Files with the real models' shapes have a kernel for every
+  operation, in both modes.
 
 ## The dense families after Qwen3 (roadmap item 9)
 

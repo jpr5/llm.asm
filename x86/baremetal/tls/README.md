@@ -2,7 +2,7 @@
 
 Being built, and in no release.  It is meant for the image with attestation only.  The other no-OS images stay on plain HTTP behind a load balancer.
 
-It works in the image under QEMU.  The key is not in the image's evidence yet.  Until it is, a client can't tell our image from somebody in between, so don't rely on it.
+It works in the image under QEMU, and the image's evidence names its key.  It has not run in a cloud, and nobody outside has audited it.
 
 | part | whose code | checked how |
 |---|---|---|
@@ -23,7 +23,8 @@ It works in the image under QEMU.  The key is not in the image's evidence yet.  
 [platform/tls.asm](../platform/tls.asm) stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others, whose bytes are the same as before.
 
 - Everything on the port is HTTPS.  Nothing goes out in the clear, and plain HTTP gets no answer.
-- The key and the certificate are made at every start, and stay in memory.  The certificate names the image's own address and `localhost`.
+- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is measured after the model ([ATTESTATION.md](../../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
+- **Trust the key, not the certificate's name.**  The certificate names the image's own address and `localhost`, and no address that a cloud gives it.
 - Random numbers come from the CPU (RDSEED, or RDRAND).  Without them, or without AES-NI, the image stops and says so.
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A handshake has 30 seconds, together with the request.
 
@@ -33,6 +34,7 @@ make tls            # build/tls/tls.o. No network
 make test-tls       # x86-64 Linux: the same bytes from another folder, published vectors, OpenSSL, curl, Python, Go
 make baremetal-x86-tls BMX_ENGINE=asmllm    # build/x86/bm/tls-asmllm/BOOTX64.EFI
 make test-baremetal-tls-x86                 # that image in QEMU: the ordinary images' tests over HTTPS, and more
+make test-baremetal-tls-evidence-x86        # its evidence, with stand-ins for Azure's and Google's hardware
 ```
 
 `sources.pins` and `Cargo.lock` name every file by its sha256.  To move to another version, change them, run `make test-tls`, and read what changed.

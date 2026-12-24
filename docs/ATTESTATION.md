@@ -1101,6 +1101,13 @@ too. On Azure:
   shows that this VM gave this answer to this request. Anybody on the way can still
   read both. For secrecy, run the server in a container with TLS: there the
   evidence names [the key of the connection](#the-tls-key).
+- **With HTTPS (being built, in no release yet).**  An image of
+  `make baremetal-x86-tls` makes a key at every start, before it leaves boot services.  It
+  measures the public half after the model: `tie:tls` in PCR 15, or the fourth digest in
+  RTMR3.  `tie verify` over https compares that with the key of its own connection.  Somebody in
+  between who passes everything on has another key, and fails.  The key says nothing about whose machine it
+  is: that is [`--machine-id`](#whose-machine-it-is).  So far it has only run in QEMU
+  ([x86/baremetal/tls](../x86/baremetal/tls/README.md)).
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,

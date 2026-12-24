@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,7 +74,7 @@ func TestNitroImage(t *testing.T) {
 }
 
 // bootNitro is boot on AWS, or on a machine of oem's, with dev as its TPM.
-func bootNitro(t *testing.T, dir, image, cfg, oem string, dev nitroDevice, mu *sync.Mutex) *qemuGuest {
+func bootNitro(t *testing.T, dir, image, cfg, oem string, dev nitroDevice, mu *sync.Mutex, args ...string) *qemuGuest {
 	t.Helper()
 	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
 	t.Cleanup(func() { os.RemoveAll(short) })
@@ -82,8 +83,8 @@ func bootNitro(t *testing.T, dir, image, cfg, oem string, dev nitroDevice, mu *s
 		tpm = "tpm-tis-device"
 	}
 	emulator(t, dev, mu, sock)
-	m := boot(t, dir, image, cfg, 2, "-machine", "x-oem-id="+oem,
-		"-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", tpm+",tpmdev=tpm0")
+	m := boot(t, dir, image, cfg, 2, append(args, "-machine", "x-oem-id="+oem,
+		"-chardev", "socket,id=tpm,path="+sock, "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", tpm+",tpmdev=tpm0")...)
 	if arm {
 		stop := make(chan struct{})
 		t.Cleanup(func() { close(stop) })
@@ -366,19 +367,42 @@ func TestNitroEngine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	signer := must(nitrotest.NewSigner(time.Now()))
-	weights := must(os.ReadFile(gguf))
 	nonce := bytes.Repeat([]byte{0x5A}, 32)
 	cfg := "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\nmetadata=off\ntoken=secret\n"
-	dir := t.TempDir()
-	dev := nitroDevice{sim: openSim(t), fake: &nitrotest.TPM{Signer: signer, Now: time.Now()}}
-	dev.fake.Real = dev.sim
-	build := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"}}`, hexSHA(string(weights))))
-	writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), build)
-	writeFile(t, filepath.Join(dir, "weights"), weights)
-	m := bootNitro(t, dir, path, cfg, "AMAZON", dev, new(sync.Mutex))
-	m.token = "secret"
-	m.says("http: listening on")
-	m.says("payload 0 bytes")
-	wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), Expect{Nonce: nonce, Platforms: []string{"nitrotpm"},
-		nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ConfigSHA256: hexSHA(cfg)}))
+	start := func(t *testing.T, gguf string, args ...string) (*qemuGuest, []byte) {
+		dir := t.TempDir()
+		dev := nitroDevice{sim: openSim(t), fake: &nitrotest.TPM{Signer: signer, Now: time.Now()}}
+		dev.fake.Real = dev.sim
+		weights := must(os.ReadFile(gguf))
+		build := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"}}`, hexSHA(string(weights))))
+		writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), build)
+		writeFile(t, filepath.Join(dir, "weights"), weights)
+		m := bootNitro(t, dir, path, cfg, "AMAZON", dev, new(sync.Mutex), args...)
+		m.token = "secret"
+		m.says("http: listening on")
+		return m, build
+	}
+	t.Run("measured", func(t *testing.T) {
+		m, build := start(t, gguf)
+		m.says("payload 0 bytes")
+		wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), Expect{Nonce: nonce, Platforms: []string{"nitrotpm"},
+			nitroRoots: signer.Roots(), Manifest: build, ImageDigests: must(ImageDigestsFile(path)), ConfigSHA256: hexSHA(cfg)}))
+	})
+	// the file and the engine's own copy don't both fit: it starts as without a TPM, and proves nothing
+	t.Run("no room", func(t *testing.T) {
+		large, mem, _ := strings.Cut(os.Getenv("TIE_NITRO_LARGE"), " ")
+		if mem == "" {
+			t.Skip("only on x86-64")
+		}
+		m, _ := start(t, large, "-m", mem)
+		m.says("attest: no room to measure the model")
+		m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
+		req := must(http.NewRequestWithContext(ctx, "POST", m.url+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"a"}],"max_tokens":1}`)))
+		req.Header.Set("Authorization", "Bearer secret")
+		resp := must(http.DefaultClient.Do(req))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Errorf("a chat: %s", resp.Status)
+		}
+	})
 }

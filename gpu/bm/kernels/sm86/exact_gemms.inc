@@ -77,6 +77,39 @@
     %endrep
 %endmacro
 
+; With the weights two chunks ahead (XGSM's `deep`; Q8_0 and Q4_0 rows): two sets of registers
+; that change places, set 0 as above and set 1 at R236 .. and R157, scoreboards 2 and 5; the
+; tokens' codes and xs one chunk ahead as above, scoreboard 4.
+; XGS_LOADW fm, left, set, chunk: the weights and scales of the chunk so many after the pointers
+%macro XGS_LOADW 4
+    %assign _dw (176 + 60 * (%3))
+    %assign _do ((%4) * (256 >> (%1 > 0)))
+    %define _dc CTRL_WR_RD_WAIT((2 + 3 * (%3)), 3, 0, 1)
+    S_ISETP_S32_R       CMP_LT, P0, 152, %2, CTRL_ALU(1)
+    S_ISETP_S32_R       CMP_LT, P1, 153, %2, CTRL_YLD(13)
+    S_LDG_E_128         _dw, R8, _do, _dc, PRED_P0
+    S_LDG_E_128         (_dw + 4), R10, _do, _dc, PRED_P0
+    %if %1 == 0
+    S_LDG_E_128         (_dw + 8), R8, (_do + 32), _dc, PRED_P0
+    S_LDG_E_128         (_dw + 12), R10, (_do + 32), _dc, PRED_P0
+    %endif
+    S_LDG_E             (156 + (%3)), R12, (16 * (%4)), CTRL_WR_RD_WAIT((2 + 3 * (%3)), 3, 0, 2), PRED_P1
+%endmacro
+; XGS_LOADC left: the codes and xs of the chunk at the pointers
+%macro XGS_LOADC 1
+    S_ISETP_S32_R       CMP_LT, P1, 153, %1, CTRL_ALU(1)
+    S_ISETP_S32_R       CMP_LT, P2, 154, %1, CTRL_ALU(1)
+    S_ISETP_S32_R       CMP_LT, P3, 155, %1, CTRL_YLD(13)
+    S_LDG_E             158, R18, 0, CTRL_WR(4, 1), PRED_P1
+    S_LDG_E             159, R20, 0, CTRL_WR(4, 1), PRED_P1
+    %assign _j 0
+    %rep 4
+    S_LDG_E_64          (192 + 4 * _j), R14, (32 * _j), CTRL_WR(4, 1), (P2 + (_j >> 1))
+    S_LDG_E_64          (194 + 4 * _j), R16, (32 * _j), CTRL_WR(4, (1 + _j / 3)), (P2 + (_j >> 1))
+    %assign _j (_j + 1)
+    %endrep
+%endmacro
+
 ; XGS_Q4SC header, m: R60, R61 = fl(float(sc) d) of blocks 2 q, 2 q + 1 from a Q4_K header at
 ; `header`, or (1) fl(float(m) dmin): get_scale_min_k4, as exact_gemmg.inc's. R170, R171
 ; PRMT's selectors of their bytes. P0; temps R40 .. R47 (R48 .. when m, by XGS_MM)
@@ -105,9 +138,18 @@
     S_FMUL_R            60, 40, 42, CTRL_ALU(1)
 %endmacro
 
-; XGS_PUT fm, half: what XGS_LOAD brought, into that half; the pointers to the next chunk
-%macro XGS_PUT 2
+; XGS_PUT fm, half, set: what XGS_LOAD brought (set -1), or XGS_LOADW into that set and XGS_LOADC,
+; into that half; the pointers to the next chunk
+%macro XGS_PUT 3
+    %if %3 < 0
+    %assign _pw 176
+    %assign _pc 156
     S_NOP               CTRL_WAIT(4, 6)
+    %else
+    %assign _pw (176 + 60 * (%3))
+    %assign _pc (156 + (%3))
+    S_NOP               CTRL_WAIT(((4 << (3 * (%3))) | 16 | 8), 6)
+    %endif
     ; (a chunk's weights and scales in a row)
     %assign _aw (256 >> (%1 > 0))
     %assign _as (16 >> (%1 & 1))        ; (Q4_0: 16)
@@ -126,13 +168,13 @@
     ; a byte is weight i of block 2 q, low, and of 2 q + 1, high; words 0, 1 are t's (rows r:
     ; R176 .., r + 8: R180 ..), 2, 3 t + 1's
     %if %1 == 4
-    S_F16_TO_F32_H0     60, 156, CTRL_ALU(1)
-    S_F16_TO_F32_H1     61, 156, CTRL_ALU(1)
+    S_F16_TO_F32_H0     60, _pc, CTRL_ALU(1)
+    S_F16_TO_F32_H1     61, _pc, CTRL_ALU(1)
     %else
     XGS_Q4SC            184, 0
     %endif
-    XGS_E8 S_SHF_R_U32_I (32 + _ew), (176 + _ew), 4, CTRL_ALU(1)
-    XGS_E8 S_LOP3_I     (208 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (176 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    XGS_E8 S_SHF_R_U32_I (32 + _ew), (_pw + _ew), 4, CTRL_ALU(1)
+    XGS_E8 S_LOP3_I     (208 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (_pw + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     XGS_E8 S_LOP3_I     (212 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (32 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     S_NOP               CTRL_ALU(3)
     %if %1 == 4                         ; less 8 (XG4_CODES)
@@ -145,10 +187,10 @@
     %elif %1 == 1
     ; a word is 8 weights of a row and block: of row r (R176 ..), of row r + 8 (R180 ..):
     ; (block, t), (block + 1, t), (block, t + 1), (block + 1, t + 1). XGO_CODES' steps
-    XGS_E8 S_LOP3_I     (32 + _ew), (176 + _ew), 0x88888888, LOP3_XOR, CTRL_ALU(1)
-    XGS_E8 S_SHF_R_U32_I (40 + _ew), (176 + _ew), 16, CTRL_ALU(1)
+    XGS_E8 S_LOP3_I     (32 + _ew), (_pw + _ew), 0x88888888, LOP3_XOR, CTRL_ALU(1)
+    XGS_E8 S_SHF_R_U32_I (40 + _ew), (_pw + _ew), 16, CTRL_ALU(1)
     XGS_E8 S_SHF_R_U32_I (48 + _ew), (32 + _ew), 16, CTRL_ALU(1)
-    XGS_E8 S_PRMT_R     (208 + 4 * (_ew & 3) + (_ew >> 2)), 228, (176 + _ew), 229, CTRL_ALU(1)
+    XGS_E8 S_PRMT_R     (208 + 4 * (_ew & 3) + (_ew >> 2)), 228, (_pw + _ew), 229, CTRL_ALU(1)
     XGS_E8 S_PRMT_R     (210 + 4 * (_ew & 3) + (_ew >> 2)), 228, (40 + _ew), 229, CTRL_ALU(1)
     XGS_E8 S_PRMT_R     (56 + _ew), 230, (32 + _ew), 231, CTRL_ALU(1)
     XGS_E8 S_PRMT_R     (128 + _ew), 230, (48 + _ew), 231, CTRL_ALU(1)
@@ -171,11 +213,11 @@
     %rep 16
     ; _j = 8 (next block) + 4 (row r + 8) + 2 (t + 1) + (the higher four)
     %assign _wu (((_j >> 3) & 1) + 2 * ((_j >> 1) & 1))
-    S_MOV_R             (208 + 4 * _wu + 2 * (_j & 1) + ((_j >> 2) & 1)), (176 + _j), CTRL_ALU(1)
+    S_MOV_R             (208 + 4 * _wu + 2 * (_j & 1) + ((_j >> 2) & 1)), (_pw + _j), CTRL_ALU(1)
     %assign _j (_j + 1)
     %endrep
-    S_F16_TO_F32_H0     60, 156, CTRL_ALU(1)
-    S_F16_TO_F32_H1     61, 156, CTRL_ALU(1)
+    S_F16_TO_F32_H0     60, _pc, CTRL_ALU(1)
+    S_F16_TO_F32_H1     61, _pc, CTRL_ALU(1)
     %endif
     S_STS_128           R22, ((%2) * XGS_HALF), 208, CTRL_RD(3, 1)
     S_STS_128           R22, ((%2) * XGS_HALF + 2048), 212, CTRL_RD(3, 1)
@@ -321,8 +363,9 @@
     %endrep
 %endmacro
 
-; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0)
-%macro XGSM 2
+; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0), deep:
+; the weights two chunks ahead
+%macro XGSM 3
 align 256
 %1:
     X_ENTRY
@@ -551,10 +594,20 @@ align 256
     %assign _r (_r + 1)
     %endrep
     %endif
-    XGS_LOAD            %2, R31
-    XGS_PUT             %2, 0
     S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(6)
+    %if %3
+    S_IADD3_I           161, R31, -8, RZ, CTRL_ALU(6)
+    XGS_LOADW           %2, R31, 0, 0
+    XGS_LOADC           R31
+    XGS_LOADW           %2, 160, 1, 1
+    XGS_PUT             %2, 0, 0
+    XGS_LOADW           %2, 161, 0, 1
+    XGS_LOADC           160
+    %else
+    XGS_LOAD            %2, R31
+    XGS_PUT             %2, 0, -1
     XGS_LOAD            %2, 160
+    %endif
     S_BAR_SYNC          CTRL_ALU(6)
     %assign _h 0
     %rep 2
@@ -564,8 +617,15 @@ align 256
     S_IADD3_I           160, R31, -8, RZ, CTRL_YLD(12)
     S_BRA               .part %+ _h, PRED_P4, CTRL_ALU(5)
     S_BRA               .last %+ _h, PRED_P5, CTRL_ALU(5)
-    XGS_PUT             %2, (1 - _h)
+    %if %3
+    S_IADD3_I           161, R31, -12, RZ, CTRL_ALU(1)
+    XGS_PUT             %2, (1 - _h), (1 - _h)
+    XGS_LOADW           %2, 161, (1 - _h), 1
+    XGS_LOADC           160
+    %else
+    XGS_PUT             %2, (1 - _h), -1
     XGS_LOAD            %2, 160
+    %endif
 .last %+ _h:
     S_BRA               .idle %+ _h, PRED_P6, CTRL_ALU(5)
     XGS_STEPS           0, 8, _h, R26, 0
@@ -743,9 +803,10 @@ align 256
 %endmacro
 
 %ifndef SASS_SM120                      ; (sm120_absent.inc)
-XGSM k_x_gs_mx, 1
-XGSM k_x_gs_q4kg, 3
-XGSM k_x_gs_q40, 4
+XGSM k_x_gs_mx, 1, 0
+XGSM k_x_gs_q4kg, 3, 0
+XGSM k_x_gd_q40, 4, 1
+XGSM k_x_gd_q80, 0, 1
 %endif
-XGSM k_x_gs_q80, 0
-XGSM k_x_gs_q4k, 2
+XGSM k_x_gs_q80, 0, 0
+XGSM k_x_gs_q4k, 2, 0

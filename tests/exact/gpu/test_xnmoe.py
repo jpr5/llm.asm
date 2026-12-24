@@ -100,8 +100,12 @@ def t_gemm(K, L, rng):
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gt_q40", "gemm q40", add)
     for M, Kd, B, E, used, xmode, add in ((64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 256, 66, 1, 1, 0, 0),
                                           (64, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 640, 40, 3, 2, 0, 1), (64, 1856, 2, 2, 1, 1, 0),
-                                          (64, 2688, 17, 2, 1, 0, 0)):
-        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gs_q40", "gemms q40", add, tile=64, block=256, shmem=0x12000)
+                                          (64, 2688, 17, 2, 1, 0, 0), (64, 768, 20, 1, 1, 0, 0), (64, 832, 5, 1, 1, 0, 0), (64, 1088, 5, 1, 1, 0, 0)):
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gd_q40", "gemms q40", add, tile=64, block=256, shmem=0x12000)
+    for M, Kd, B, E, used, xmode, add in ((64, 64, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 256, 66, 1, 1, 0, 0),
+                                          (64, 512, 20, 1, 1, 0, 1), (64, 640, 40, 1, 1, 0, 1), (64, 832, 5, 1, 1, 0, 0), (64, 1088, 5, 1, 1, 0, 0),
+                                          (64, 3136, 17, 1, 1, 0, 0)):
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gd_q80", "gemms q80", add, tile=64, block=256, shmem=0x12000)
     return ok
 
 

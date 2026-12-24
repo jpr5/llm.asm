@@ -457,7 +457,7 @@ x_ml_glu:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
-    QNEW k_x_gs_q40, 240, 0x12000, 256, 26, 0
+    QNEW k_x_gd_q40, 254, 0x12000, 256, 26, 0
     jmp .kind
 .old:
     mov dword [rel xm_tile],32

@@ -94,7 +94,7 @@ def main():
                 f.write(",".join(map(str, ids)))
             dump = os.path.join(td, "logits")
             r = subprocess.run(pre + [a.tieops, path, "ids", "ids", "1"], cwd=td, capture_output=True, text=True, errors="replace", timeout=900,
-                               env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
+                               env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, TIE_FAST="t", **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
             tok = next((x.split(":")[1].split(",")[0] for x in r.stdout.splitlines() if x.startswith("GEN_TOKENS:")), "nothing: " + r.stderr[-300:])
             if r.returncode:
                 tok += ", then exit status %d" % r.returncode

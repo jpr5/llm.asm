@@ -442,13 +442,12 @@ select {
 .else li::marker { color: var(--ember); }
 @media (min-width: 900px) { .else { margin-top: 4.6rem; } }
 
-/* roadmap: what ships and the queue in build order. The first
-   queued item is built and verified, so its dot is half filled. */
+/* roadmap: the Big Picture's button beside the queue in build order. The
+   first queued item is being built, so its dot is half filled. */
 .road { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(2.5rem, 1.5rem + 3vw, 4rem); }
 @media (min-width: 900px) { .road { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: clamp(3rem, 1rem + 4vw, 5rem); } }
 .road h3 { margin-bottom: 0.8rem; }
-.road-today strong { font-size: 1.1rem; font-weight: 560; letter-spacing: -0.01em; }
-@media (min-width: 640px) { .road-today li { grid-template-columns: 11rem minmax(0, 1fr); } }
+.road-open { margin-top: 1.6rem; }
 .road-queue { list-style: none; margin: 0; padding: 1.05rem 0 0; border-top: 1px solid var(--line-strong); }
 .road-queue li { position: relative; padding: 0 0 1.05rem 2rem; }
 .road-queue li::before {
@@ -462,7 +461,6 @@ select {
 .road-queue span { display: block; color: var(--graphite); font-size: 0.95rem; max-width: 50ch; }
 .road-queue .soon::before { border-color: var(--ember); background: linear-gradient(90deg, var(--ember) 50%, var(--bg) 50%); }
 .road-after { margin: 1.6rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line-strong); color: var(--graphite); }
-.road-after strong { color: var(--ink); font-weight: 580; }
 
 /* footer */
 .foot { border-top: 1px solid var(--line-strong); padding: 2.5rem 0 3rem; font-size: 0.95rem; }

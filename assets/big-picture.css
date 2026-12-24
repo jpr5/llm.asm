@@ -2,9 +2,6 @@
    The HTML comes from scripts/site/coverage.rb on main. With the script it is
    a modal <dialog>; without it, #big-picture shows it as a part of the page. */
 
-.road-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1.4rem; }
-.bp-open { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 580; }
-
 .bp {
   --bp-done: oklch(0.5 0.12 155); --bp-done-ink: #fff;
   --bp-next: oklch(0.91 0.065 155); --bp-next-ink: oklch(0.34 0.085 155);

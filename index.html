@@ -362,30 +362,19 @@
 
 <section id="roadmap" aria-labelledby="h-roadmap">
   <div class="wrap">
-    <div class="road-head">
-      <h2 id="h-roadmap">Roadmap</h2>
-      <a class="bp-open" href="#big-picture">Big Picture</a>
-    </div>
-    <p class="intro">What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
     <div class="road">
       <div>
-        <h3>Ships today</h3>
-        <ul class="ruled road-today">
-          <li><strong>Any CPU you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
-          <li><strong>NVIDIA GPUs on AWS and Google Cloud</strong> <span>Images with no operating system for Qwen3-4B and Qwen3.5-4B: the A10G, L4 and L40S on AWS (g5, g6 and g6e, in us-west-2) and the L4 on Google Cloud (G2).</span></li>
-          <li><strong>NVIDIA GPUs in a container</strong> <span>On your own Linux host with NVIDIA's driver, or on Kubernetes: pull one for Qwen3-4B or Qwen3.5-4B and start it with <code>docker run --gpus all</code>.  <code>tie build</code> makes the others: more sizes of Qwen3 and Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini, Granite 3.1, 4.1 and 4.2, SmolLM2-1.7B, Qwen3's embedding and reranking models, and the mixtures of experts Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B.  Made for the A10G, L4 and L40S, and the ready-made ones are tested on all three.  <a href="/developers/#gpu">How to run it</a></span></li>
-          <li><strong>Apple Silicon GPUs</strong> <span>A download for your Mac's own GPU, with exact mode included.  macOS 26 or newer; tested on an M5 Max so far.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#the-download">How to get it</a></span></li>
-          <li><strong>Exact mode</strong> <span>The same answer on every CPU, every time, and on NVIDIA GPUs with every family above but Qwen4, which runs in fast mode.</span></li>
-          <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#speed">The numbers</a></span></li>
-        </ul>
+        <h2 id="h-roadmap">Roadmap</h2>
+        <p class="intro">The Big Picture shows what runs where today, and what's on its way: every model, GPU, cloud and kind of proof.</p>
+        <p class="road-open"><a class="btn btn-primary bp-open" href="#big-picture">See the Big Picture</a></p>
       </div>
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>Attestation on GPUs</strong></li>
-          <li><strong>NVIDIA GPUs on Azure</strong></li>
+          <li class="soon"><strong>Attestation and signed receipts on NVIDIA GPUs</strong> <span>On the A10G, L4 and L40S machines you can rent on AWS.</span></li>
+          <li><strong>The newest open models on those GPUs</strong> <span>Qwen3.8-27B, Gemma 4, Muse Glimmer 1.5, gpt-oss-20b and Nemotron 3.5 Lightning, and exact mode for Qwen4.</span></li>
         </ol>
-        <p class="road-after"><strong>Help wanted:</strong> NVIDIA on Windows. <strong>In the next release:</strong> containers for NVIDIA Blackwell and AMD's Radeon PRO V710.</p>
+        <p class="road-after">Need something that isn't here?  <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
       </div>
     </div>
 <!-- big-picture: written by scripts/site/coverage.rb on main, from coverage.yml -->
@@ -430,7 +419,7 @@
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-next"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-next"/></svg><span>Next release</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
         </tr>
         <tr role="row">
@@ -465,7 +454,7 @@
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
         </tr>
@@ -474,7 +463,7 @@
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
-          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span><span class="bp-note bp-note-progress"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg>exact in progress</span></span></td>
+          <td role="cell" class="bp-is-fast"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-fast"/></svg><span>Fast<span class="sr"> mode only</span></span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
         </tr>
@@ -488,6 +477,24 @@
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
         </tr>
         <tr role="row">
+          <th role="rowheader" scope="row">Qwen3.8-27B</th>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Muse Glimmer 1.5 30B</th>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
           <th role="rowheader" scope="row">gpt-oss-20b</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
@@ -499,6 +506,15 @@
         <tr role="row">
           <th role="rowheader" scope="row">Gemma 4</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row">Nemotron 3.5 Lightning 30B</th>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">CPU, ARM and x86</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA A10G, L4, L40S</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA V100</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA Blackwell</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -606,7 +622,7 @@
         </tr>
         <tr role="row">
           <th role="rowheader" scope="row">System image, NVIDIA GPU</th>
-          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS, AMD</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">AWS, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AWS, Graviton</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Google, AMD</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">works, no download yet</span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Google, Intel</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
@@ -633,7 +649,7 @@
           <th role="rowheader" scope="row">Signed by the attested server</th>
           <td role="cell" class="bp-is-released"><span class="bp-col" aria-hidden="true">Container, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-released"/></svg><span>Released</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">No-OS image, CPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
-          <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
+          <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">NVIDIA GPU</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">AMD Radeon PRO V710</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-none"><span class="bp-col" aria-hidden="true">Apple GPU</span><span class="bp-cell"><span class="bp-word"><span aria-hidden="true">–</span><span class="sr">Not yet</span></span></span></td>
           <td role="cell" class="bp-is-progress"><span class="bp-col" aria-hidden="true">Attested GPU image</span><span class="bp-cell"><span class="bp-word"><svg aria-hidden="true" focusable="false"><use href="#bp-progress"/></svg><span>In progress</span></span><span class="bp-note">works, no download yet</span></span></td>
@@ -704,6 +720,11 @@ shasum -a 256 -c $F.tar.gz.sha256 &amp;&amp; tar xzf $F.tar.gz &amp;&amp; $F/bin
         <p class="console-note">The checksum shows that the download is whole.  To check who made it, <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#checking-who-made-it">verify the signature</a> before you run it.</p>
         <p class="console-note">Put <code>TIE_EXACT=1</code> before <code>$F/bin/tie-serve</code> for exact mode.  Nothing is installed: to remove it, delete the folder.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#the-download">Other models and your own files</a></p>
       </div>
+    </div>
+
+    <div class="cloud" id="nvidia">
+      <h3>Or run it on an NVIDIA GPU</h3>
+      <p class="cloud-intro">On an A10G, L4 or L40S: as a container on your own Linux host or Kubernetes, or as an image with no operating system on AWS (g5, g6 and g6e, in us-west-2) and Google Cloud (G2).  <a href="/developers/#gpu">How to run it</a></p>
     </div>
 
     <div class="cloud" id="cloud">

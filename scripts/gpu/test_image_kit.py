@@ -73,7 +73,7 @@ class Kit(unittest.TestCase):
             self.assertEqual(r.stdout, b"")
             self.assertIn(why, r.stderr)
         with open(self.p("other.gguf"), "wb") as f:
-            f.write(b"x" + self.model[1:])
+            f.write(bytes([self.model[0] ^ 1]) + self.model[1:])
         refuses(self.p("kit"), self.p("other.gguf"), b"is not the image's model")
         for name, why in (("layer-0.tar", b"layer-0.tar is not the image's"), ("config.json", b"the configuration is not"), ("layer-1.tar.head", b"the model's layer is not")):
             with tarfile.open(self.p("kit")) as t:

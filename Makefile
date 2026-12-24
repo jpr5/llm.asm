@@ -3883,6 +3883,9 @@ test-spark-ask:
 # How fast, and where the time goes (gpu/spark/pace.py): the job against the model
 test-spark-pace:
 	$(PYTHON) -B gpu/spark/pace_test.py
+# Beside llama.cpp and vLLM (gpu/spark/versus.py), with stand-ins for all three
+test-spark-versus:
+	$(PYTHON) -B gpu/spark/versus_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU

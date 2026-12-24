@@ -4,7 +4,7 @@ A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
 CUDA.  Steps 1 to 4 ran on one Spark on December 23, 2026 (driver 580.196.07):
-every number and every token right.  Step 5 has not run on one yet.
+every number and every token right.  Steps 5 and 6 have not run on one yet.
 
 Each step is a program for the owner of a Spark: no root, nothing installed,
 no setting changed, a summary without private data, the log in
@@ -17,6 +17,7 @@ no setting changed, a summary without private data, the log in
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B four questions, twice, and checks every token against the recorded answers |
 | 5 | `python3 gpu/spark/pace.py FILE` | the same model, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes |
+| 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
 
 | File | |
 |---|---|
@@ -50,7 +51,7 @@ step 5 has said what they bring.
 The engine that reads a model on this client is [gpu/arm64](../arm64/README.md).
 
 `make test-spark-look test-spark-hello test-spark-steps test-spark-ask
-test-spark-pace` runs the tests
+test-spark-pace test-spark-versus` runs the tests
 without a Spark.  They check every request to the driver byte for byte, the
 launch descriptor against the x86-64 engine's and every launch against its
 tape; whether the real GPU takes them, only a Spark says.

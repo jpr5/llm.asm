@@ -297,6 +297,7 @@ kind, the row and the engine version:
 | Tag | Example | Moves? |
 |---|---|---|
 | `KIND-ROW-vVERSION` | `server-qwen3-0.6b-q8_0-v0.1.0` | never. `build-push.sh` and `mirror.sh` refuse to write over one (`build-push.sh` takes up one that is this release's own, for a job run again: [below](#running-a-failed-release-job-again)) |
+| `server-ROW-vVERSION-attest`, `server-ROW-attest` | `server-qwen3-4b-q4_k_m-v1.2.3-attest` | as the two others: the server image [with attestation](#images-with-attestation-and-the-program-tie), for the rows of `DIST_ATTEST_ROWS` |
 | `KIND-ROW` | `server-qwen3-0.6b-q8_0` | follows the newest release of that row |
 | `KIND-MODEL` | `server-qwen3-0.6b` | follows the newest release of the model's Q8_0 row. These are today's tags (`server-qwen3-0.6b`, `eval-qwen3-1.7b`), so existing commands keep working |
 
@@ -1371,6 +1372,30 @@ Apple's approval can't be attached to a bare program or a `.tar.gz`, only to a
 network then. None of this was tried; `tie-metal` was not run with the hardened
 runtime.
 
+## Images with attestation, and the program tie
+
+**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it, and none of this has run in the release workflow yet.
+
+With it, a tag does two more things:
+
+1. The `image` job builds each row's server image a second time, with `scripts/tie build --attest`, as `server-ROW-vVERSION-attest`.  It is mirrored, signed and promoted like the ordinary one, which still has no attestation code.
+2. The `tie` job builds [the program `tie`](START.md) for five systems, signs the files and attaches them:
+
+```
+tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-amd64.exe
+*.sigstore.json  tie-SHA256SUMS  tie-NOTICE.txt
+```
+
+`start-images.py` reads the attesting images back from the registry, without a login, and writes what each has to prove into `server/internal/start/images.json`.  `tie-program.sh` builds that into the program.  So whoever trusts the signed program needs no other file.  The same source, Go version and images give the same bytes.
+
+The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
+
+`publish` waits for the `tie` job.  A dry run (`attest_rows`) builds the images, checks the list against the runner's own registry, and builds `tie` without images.
+
+Not in the workflow: the no-OS image for confidential VMs.  `RAW_ARCH=amd64 scripts/tie build --row ROW --form raw --attest` builds it with its `IMG.expect.json`, and `publish-azure.sh` and `publish-gcp.sh` take it with `ATTEST=1`.  `start-images.py --machine` puts it into the list.
+
+The Mac programs have no Apple signature, like [the Mac download](#without-an-apple-signature): fetched with `curl` they run, from a browser they are stopped.
+
 ## Licences of what is shipped
 
 Mechanism: [`licenses/`](../licenses/README.md) holds the licence texts and
@@ -1388,6 +1413,7 @@ line, none of which is fixed yet.
 | ARM64 engine, bare-metal platform, server | MIT | `COPYRIGHT_NOTICE`, to be decided | - |
 | Go runtime and standard library in `/server` | BSD-3-Clause | "Copyright 2009 The Go Authors." | `LICENSE` of the Go distribution |
 | go-tpm, go-sev-guest, go-configfs-tsm, google/logger (Apache-2.0); google/uuid, golang.org/x/sys, x/crypto, google.golang.org/protobuf (BSD-3-Clause); go.uber.org/multierr (MIT) in `/server`, images built with `--attest` only | Apache-2.0; BSD-3-Clause; MIT | "Copyright (c) 2018, Google LLC"; "Copyright 2022 Google LLC"; "Copyright 2023 Google LLC"; "Copyright 2016 Google Inc."; "Copyright (c) 2009,2014 Google Inc."; "Copyright 2009 The Go Authors."; "Copyright (c) 2017-2021 Uber Technologies, Inc." | `LICENSE` of each module |
+| goxmldsig, clockwork (Apache-2.0); etree (BSD-2-Clause) and the other modules in `tie`, a program of its own and in no image | Apache-2.0; BSD-2-Clause; others | [`licenses/notices/tie.txt`](../licenses/notices/tie.txt) | `LICENSE` of each module |
 | Qwen3-0.6B, 1.7B, 4B | Apache-2.0 | "Copyright 2024 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |
@@ -1566,6 +1592,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest, unless a newer release is out |
 | `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
+| `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
+| `tie-program.sh MODEL=REF ...` | [the program `tie`](#images-with-attestation-and-the-program-tie): `STEPS="build sign upload"` |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image, named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |

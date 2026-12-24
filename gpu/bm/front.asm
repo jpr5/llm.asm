@@ -116,6 +116,13 @@ fe_init:
     mov ecx,2
     test dword [rbx+HDR_FLAGS2],HDR_FLAG2_NO_THINK
     cmovnz eax,ecx
+    test dword [rbx+HDR_FLAGS2],HDR_FLAG2_KEEP_THINK
+    jz .tnl
+    mov eax,[rbx+HDR_FLAGS2]            ; 3, or 4 with HDR_FLAG2_EFFORT
+    shr eax,6
+    and eax,1
+    add eax,3
+.tnl:
     mov [r8+CTX_TPL_THINK_NL],rax
     xor ecx,ecx                         ; <|im_start|> .. "\n\n": the header's u32s from
 .ids:                                   ; HDR_TOK_IM_START, g_ctx's u64s from CTX_TOK_IM_START
@@ -128,9 +135,23 @@ fe_init:
     je .kind
     mov dword [r9+FI_KIND],18
 .kind:
+    mov eax,3                           ; on, off
+    mov rcx,[r8+CTX_TPL_THINK_NL]
+    cmp rcx,2                           ; a template without a think block: off
+    jne .levels
+    mov eax,2
+.levels:
+    cmp rcx,4                           ; Qwen3.8 has levels of effort
+    jne .can
+    mov eax,3 | 8
+.can:
+    mov [r9+FI_THINK],eax
 %else
     mov rax,[rel g_tok_tpl]
     mov [r9+FI_KIND],eax
+    lea rcx,[rel think_kinds]
+    movzx eax,byte [rcx+rax]
+    mov [r9+FI_THINK],eax
 %endif
     lea rdi,[rel ready]
     call fe_ready                       ; the template's ids, for fe_chat
@@ -463,6 +484,11 @@ space_at:
     je .yes3
     jmp .no
 
+; trim_end(rsi, rdx) -> rsi, rdx without white space at the end
+trim_end:
+    push rbx
+    push r12
+    jmp trim.tail
 ; trim(rsi, rdx) -> rsi, rdx without white space at either end
 trim:
     push rbx
@@ -639,6 +665,35 @@ fe_chat:
 %define Q_NL2   7
 %define Q_SYS   8
 .qwen:
+%ifdef QWEN35
+    cmp qword [rel g_ctx+CTX_TPL_THINK_NL],4 ; Qwen3.8, thinking: the effort first, a system
+    jne .qw_go                          ; message after it in the same turn
+    test ebp,ebp
+    jz .qw_go
+    QID Q_IMS
+    LIT t_effort
+    test r12,r12
+    jz .qw_eff
+    cmp qword [rbx+MSG_ROLE],ROLE_SYSTEM
+    jne .qw_eff
+    CONTENT
+    add rbx,MSG_SIZE
+    dec r12
+    test rdx,rdx
+    jz .qw_eff
+    push rsi
+    push rdx
+    LIT t_nl2
+    pop rdx
+    pop rsi
+    call trim
+    call b_add
+.qw_eff:
+    call b_end
+    QID Q_IME
+    QID Q_NL
+.qw_go:
+%endif
     test r12,r12
     jz .qw_gen
 .qw_msg:
@@ -665,6 +720,10 @@ fe_chat:
     jbe .qw_text
     mov r13,rsi                         ; an earlier answer without its reasoning
     call after_think
+%ifdef QWEN35
+    cmp qword [rel g_ctx+CTX_TPL_THINK_NL],3 ; or with a think block, empty or not
+    jae .qw_keep
+%endif
     cmp rsi,r13
     je .qw_text
 .qw_lf:
@@ -675,6 +734,46 @@ fe_chat:
     inc rsi
     dec rdx
     jmp .qw_lf
+    jmp .qw_text
+%ifdef QWEN35
+.qw_keep:
+    mov r14,rsi                         ; the answer, its length
+    push rdx
+    push rdx
+    xor edx,edx
+    cmp rsi,r13
+    je .qw_k_r
+    mov rdx,rsi                         ; the reasoning, as .q4_asst takes it
+    sub rdx,r13
+    sub rdx,8
+    mov rsi,r13
+    call trim
+    cmp rdx,7
+    jb .qw_k_r
+    cmp dword [rsi],'<thi'
+    jne .qw_k_r
+    cmp dword [rsi+3],'ink>'
+    jne .qw_k_r
+    add rsi,7
+    sub rdx,7
+    call trim
+.qw_k_r:
+    push rsi
+    push rdx
+    QID Q_TH
+    LIT t_nl
+    pop rdx
+    pop rsi
+    call b_add
+    LIT t_nl
+    call b_end
+    QID Q_ETH
+    LIT t_nl2
+    mov rsi,r14
+    pop rdx
+    pop rdx
+    call trim
+%endif
 .qw_text:
     call b_add
     call b_end
@@ -936,7 +1035,7 @@ fe_chat:
     ID 3
     CONTENT
     call after_think
-    call trim
+    call trim_end                       ; (white space in front stays)
 .c16_t:
     call b_add
     call b_end
@@ -947,6 +1046,11 @@ fe_chat:
     ID 0
     TXT t_asst_nl
     ID 2
+    test ebp,ebp
+    jz .c16_off
+    TXT t_nl
+    jmp .done
+.c16_off:
     ID 3
     jmp .done
 
@@ -1167,7 +1271,9 @@ STR t_asst_nl,  "assistant", 10
 STR t_nl,       10
 %ifdef QWEN35
 STR t_q4_off,   "system", 10, "Reasoning effort is set to off."
+STR t_effort,   "system", 10, "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
 STR t_q4_high,  "system", 10, "Reasoning effort is set to high."
+STR t_nl2,      10, 10
 %else
 STR t_nl2,      10, 10
 STR t_sp,       " "
@@ -1179,6 +1285,9 @@ STR t_model_nl, "model", 10
 STR t_thought_nl, "thought", 10
 STR t_granite3, "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
 STR t_granite4, "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
+; FI_THINK by the chat template's kind (server/archtmpl.go thinking, shared/chat.inc
+; chat_thinks): 1 on, 2 off, 4 on without the switch; 8 levels of effort, 16 it always reasons
+think_kinds:    db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 27, 2, 2, 7, 7, 3
 s_no_tpl:       db "this image does not render the model's chat template", 0
 s_mi_roles:     db "this model's chat template takes only user and assistant messages", 0
 s_mi_turns:     db "this model's chat template needs user and assistant messages in turn, from a user message", 0
@@ -1226,10 +1335,10 @@ global %1
 %rotate 1
 %endrep
 %endmacro
+    HOLD g_chat_pos
 %ifdef QWEN35
     HOLD g_q4_on, q35_lt, q35_moe_e, q35_moe_k, q35_moe_f, q35_moe_wt, q35_moe_nosh, q35_tiled
 %else
-    HOLD g_chat_pos
     HOLD g_gm_on, g_gm_lt, g_gm_hdg, g_gm_kvg, g_gm_win, g_gm_softcap, g_gm_thetag, g_gm_ropeff, g_gm_emb
     HOLD g_gm_embq4, g_gm_ready, g_gm_s, g_gm_kva, g_gm_ne, g_gm_nk, g_gm_nf, g_gm_ple, g_gm_plemb
     HOLD g_gm_plprj, g_gm_plnrm, g_go_lt, g_go_win, g_go_yarn, g_go_lm, g_go_ready, g_go_e, g_go_k

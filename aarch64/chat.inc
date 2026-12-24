@@ -11,6 +11,8 @@
 // token of the reply as the client gets it (server/archtmpl.go harmonyFilter,
 // TrimsReplySpace). Leaf; clobbers x9, x10
 // chat_name(x0 = kind) -> x0 = its family's name, 0: no such kind
+// chat_thinks(x0 = kind, x1 = CRF_* of the model) -> w0 = CTH_*: what a request's think
+// switch can do (server/archtmpl.go thinking). Leaf; clobbers x9
 // ============================================================================
         .equ    CR_KIND,        0               // READY's kind (0: Qwen3's layout)
         .equ    CR_IDS,         8               // -> u32 ids[]
@@ -26,6 +28,10 @@
         .equ    CRF_THINK,      1               // thinking is on
         .equ    CRF_OPENS,      2               // kind 0: the prompt then ends in <think> \n (Qwen3.5)
         .equ    CRF_NOBLOCK,    4               // kind 0: the template has no think block (Qwen3-Next)
+
+        .equ    CTH_ON,         1               // thinking can be turned on
+        .equ    CTH_OFF,        2               // and off
+        .equ    CTH_DEFAULT,    4               // and is on without the switch
 
         .equ    CF_KIND,        0               // u32; the rest zero when the reply starts
         .equ    CF_THINK,       4               // u32 thinking is on
@@ -93,10 +99,10 @@ ct_k_\n:
 .endm
         CT_ENUM CTO, ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE
         .set    ct_n, 0
-        CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS
+        CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, AFTEREND
         .set    ct_n, 0
         CT_ENUM CTC, USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND
+        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT
         .set    ct_n, 0
         .equ    CTR_PLAIN,      0
         .equ    CTR_GEMMA,      1
@@ -336,7 +342,14 @@ chat_render:
         .hword  .Lw_asstx - .Lct_conds, .Lw_sys - .Lct_conds, .Lw_nsys - .Lct_conds, .Lw_sysx - .Lct_conds
         .hword  .Lw_sysid - .Lct_conds, .Lw_systx - .Lct_conds, .Lw_think - .Lct_conds, .Lw_nothink - .Lct_conds
         .hword  .Lw_closed - .Lct_conds, .Lw_opened - .Lct_conds, .Lw_turn - .Lct_conds, .Lw_turnend - .Lct_conds
+        .hword  .Lw_thsys - .Lct_conds, .Lw_thsysx - .Lct_conds
         .balign 4
+.Lw_thsys:
+        tbz     w1, #0, .Lw_no                  // CRF_THINK
+        b       .Lw_sys
+.Lw_thsysx:
+        tbz     w1, #0, .Lw_no
+        b       .Lw_sysx
 .Lw_user:
         cmp     w0, #CM_USER
         b       .Lw_eq
@@ -425,7 +438,7 @@ chat_render:
         CT_JUMP 28, .Lct_bodies
 .Lct_bodies:
         .hword  .Lct_piece - .Lct_bodies, .Lb_trim - .Lct_bodies, .Lb_after - .Lct_bodies, .Lb_atrim - .Lct_bodies
-        .hword  .Lb_visible - .Lct_bodies, .Lb_reason - .Lct_bodies, .Lb_thoughts - .Lct_bodies
+        .hword  .Lb_visible - .Lct_bodies, .Lb_reason - .Lct_bodies, .Lb_thoughts - .Lct_bodies, .Lb_aend - .Lct_bodies
         .balign 4
 .Lb_after:
         bl      chat_after
@@ -434,6 +447,10 @@ chat_render:
         bl      chat_after
 .Lb_trim:
         bl      chat_trim
+        b       .Lct_piece
+.Lb_aend:
+        bl      chat_after
+        bl      chat_trimend
         b       .Lct_piece
 .Lb_visible:
         mov     x28, x0
@@ -651,7 +668,12 @@ chat_space:
 7:      mov     w9, #3
         ret
 
-// chat_trim(x0, x1) -> x0, x1 without white space at either end. Clobbers x9-x15
+// chat_trim(x0, x1) -> x0, x1 without white space at either end; chat_trimend: at the
+// end. Clobbers x9-x15
+chat_trimend:
+        mov     x15, x30
+        cbz     x1, 9f
+        b       2f
 chat_trim:
         mov     x15, x30
 1:      cbz     x1, 9f
@@ -770,6 +792,32 @@ chat_reply:
         mov     x2, #11
         ret
         .size chat_reply, . - chat_reply
+
+        .type chat_thinks, %function
+chat_thinks:
+        mov     x9, x0
+        mov     w0, #(CTH_ON | CTH_OFF)
+        cbz     x9, 2f
+        cmp     x9, #13                         // gpt-oss
+        b.eq    1f
+        cmp     x9, #18                         // Qwen4, Ornith 1.5, Qwen3.8
+        b.hs    1f
+        mov     w0, #(CTH_ON | CTH_DEFAULT)
+        cmp     x9, #3                          // DeepSeek-R1
+        b.eq    1f
+        cmp     x9, #4
+        b.eq    1f
+        mov     w0, #(CTH_ON | CTH_OFF | CTH_DEFAULT)
+        cmp     x9, #16                         // Granite 4.2, Nemotron
+        b.eq    1f
+        cmp     x9, #17
+        b.eq    1f
+        mov     w0, #CTH_OFF
+1:      ret
+2:      tbz     x1, #2, 1b                      // (CRF_NOBLOCK)
+        mov     w0, #CTH_OFF
+        ret
+        .size chat_thinks, . - chat_thinks
 
         .type chat_name, %function
 chat_name:

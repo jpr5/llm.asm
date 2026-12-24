@@ -131,6 +131,7 @@ CHATS = [
     [(S, "  Spaced system \n"), (U, "One"), (A, "Two "), (U, "Three")],
     [(U, "What is 2+2?"), (A, "<think>\nadd them\n</think>\n\n4."), (U, "And 3+3?"), (A, " 6 "), (U, MIX)],
     [(U, "a"), (A, ""), (U, "b")],
+    [(U, "a"), (A, "no opening tag \n</think>\n b \n"), (U, "c"), (A, "<think> </think>"), (U, "d")],
     [(U, "x"), (S, "late"), (U, "y")],
     [(S, "s1"), (S, "s2"), (U, "both")],
     [(U, "q"), (A, " one "), (A, "<|channel>thought\nhm<channel|> two\n"), (U, "r"), (A, "a<|channel>b<channel|>c<channel|><|channel>d"), (A, ""), (U, "s")],
@@ -208,6 +209,7 @@ def main():
                         st, fr, text = ask("/v1/chat/completions", {
                             "messages": [{"role": r, "content": t} for r, t in c], "max_tokens": 1, "temperature": 0, "think": think})
                         chats.append((c, think, st, fr, text))
+                fresh = ask("/v1/chat/completions", {"messages": [{"role": U, "content": "Hi"}], "max_tokens": 1, "temperature": 0})
                 others += [("rerank", ask("/v1/rerank", {"query": "what is a GPU?", "documents": ["a chip", MIX, "  "]})),
                            ("embeddings", ask("/v1/embeddings", {"input": ["Paris is the capital of France.", MIX]}))]
             finally:
@@ -232,6 +234,12 @@ def main():
                 last = x
             return last
         front = subprocess.Popen([a.front, model], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        # what the image's API lets a request's think switch do (EI_THINK), against what the server did
+        can = struct.unpack("<I", front.stdout.read(4))[0]
+        st = {t: next(st for c, think, st, _, _ in chats if think == t) for t in (True, False)}
+        if fresh[1]:
+            got = (st[True] == 200) | (st[False] == 200) << 1 | (segments(*fresh[1][0])[0] != 0) << 2
+            check("%s: the think switch: %d" % (name, can), can & 7 == got, "the server %d" % got)
         n_ids = refused = total = 0
         for c, think, st, fr, text in chats:
             what = "%s%s" % (json.dumps(c, ensure_ascii=False)[:60], " think" if think else "")
@@ -242,6 +250,8 @@ def main():
             front.stdin.flush()
             n = struct.unpack("<i", front.stdout.read(4))[0]
             api = list(struct.unpack("<%dI" % max(n, 0), front.stdout.read(4 * max(n, 0))))
+            if st == 400 and b"thinking cannot be turned o" in text:
+                continue                    # (the image's API refuses it as the server does: EI_THINK)
             if not fr:                      # the server refused it before the engine
                 check("%s: api %s" % (name, what), st == 400 and n == -2, "server %d %s, front %d" % (st, text[:80], n)) \
                     if not (st == 400 and n == -2) else None

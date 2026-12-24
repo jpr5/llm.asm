@@ -93,7 +93,7 @@ func TestChatAsm(t *testing.T) {
 		r := rand.New(rand.NewSource(1))
 		n, refused := 0, 0
 		for i := 0; i < 60000; i++ {
-			kind := uint32(i % 22) // 0 Qwen3, 1 .. 18 archtmpl.go's, 19 Qwen3.5, 20 Qwen3-Next, 21 Qwen3's think block with a file's ids
+			kind := uint32(i % 24) // 0 Qwen3, 1 .. 18 archtmpl.go's, 19 Qwen3.5, 20 Qwen3-Next, 21 Qwen3's think block with a file's ids, 22 Ornith, 23 Qwen3.8
 			think := r.Intn(2) == 1
 			msgs := make([]Message, 1+r.Intn(5))
 			for j := range msgs {
@@ -115,8 +115,11 @@ func TestChatAsm(t *testing.T) {
 			}
 			var want []Segment
 			why, drv := "", uint64(kind)
+			if kind > 18 {
+				drv = 0
+			}
 			if kind >= 1 && kind <= 18 {
-				a := &ArchTemplate{Kind: kind, Date: date}
+				a := &ArchTemplate{Kind: kind, Date: date, Think: think}
 				copy(a.IDs[:], ids[:6])
 				if kind == tplQwen4 && think {
 					a.Effort = "high"
@@ -135,8 +138,10 @@ func TestChatAsm(t *testing.T) {
 					id.ThinkNL, flags = true, flags|2
 				case 20:
 					id.NoThink, flags = true, flags|4
+				case 22, 23:
+					id.ThinkNL, id.KeepThink, id.SysEffort, drv = true, true, kind == 23, uint64(kind-3)
 				}
-				drv, want = 0, buildPrompt(&id, sys, msgs, think)
+				want = buildPrompt(&id, sys, msgs, think)
 			}
 			st, segs, got := d.run(t, drv, flags, ids, date, msgs)
 			if why != "" {
@@ -154,14 +159,35 @@ func TestChatAsm(t *testing.T) {
 			}
 		}
 		// a kind this table does not have, and a conversation over the room
-		if st, _, _ := d.run(t, 19, 0, [10]uint32{}, date, []Message{{"user", "a"}}); st != -1 {
-			t.Fatalf("%s: kind 19: %d, want a refusal", cmd, st)
+		if st, _, _ := d.run(t, 21, 0, [10]uint32{}, date, []Message{{"user", "a"}}); st != -1 {
+			t.Fatalf("%s: kind 21: %d, want a refusal", cmd, st)
 		}
 		for _, k := range []uint64{0, 1, 7, 11, 13} {
 			for _, size := range []int{1 << 20, 1<<20 - 30, 2 << 20} {
 				if st, _, _ := d.run(t, k, 0, [10]uint32{}, date, []Message{{"user", strings.Repeat("a", size)}}); st != 0 {
 					t.Fatalf("%s: kind %d, %d bytes: %d, want 0", cmd, k, size, st)
 				}
+			}
+		}
+		// what the think switch can do, 19: a template without a think block (Qwen3-Next)
+		for kind := uint32(0); kind <= 21; kind++ {
+			info, k, flags := ReadyInfo{Arch: &ArchTemplate{Kind: kind}}, uint64(kind), uint64(0)
+			if kind == 0 {
+				info.Arch = nil
+			} else if kind == 19 {
+				info, k, flags = ReadyInfo{Tmpl: &TemplateIDs{NoThink: true}}, 0, 4
+			} else if kind > 19 { // Ornith 1.5, Qwen3.8: the programs 19 and 20
+				info, k = ReadyInfo{Tmpl: &TemplateIDs{ThinkNL: true, KeepThink: true, SysEffort: kind == 21}}, uint64(kind-1)
+			}
+			want := int64(0)
+			on, off, def := info.thinking()
+			for i, b := range []bool{on, off, def} {
+				if b {
+					want |= 1 << i
+				}
+			}
+			if st, _, _ := d.run(t, k+512, flags, [10]uint32{}, date, []Message{{"user", "a"}}); st != want {
+				t.Fatalf("%s: kind %d: think switch %d, want %d", cmd, kind, st, want)
 			}
 		}
 		// a reply's tokens as the client gets them

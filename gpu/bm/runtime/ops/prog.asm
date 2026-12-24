@@ -1955,6 +1955,7 @@ place:
     mov rbx,rdi
     cmp dword [rbx+TR_STRIDE],0
     jne .ok                             ; placed already (a tensor read twice)
+    mov dword [rbx+TR_USED],1
     mov eax,[rel g_lay]
     mov [rbx+TR_LAY],eax
     cmp eax,LAY_GGUF
@@ -2590,6 +2591,7 @@ upload_weights:
     push r13
     push r14
     push r15
+    call fin_init
     mov rdi,[rel g_wts_bytes]
     test rdi,rdi
     jz .ok
@@ -2651,6 +2653,9 @@ upload_weights:
     mov rsi,r12
     mov rdx,r15
     call stream
+    mov rdi,r12
+    mov rsi,r15
+    call fin_range
     mov rdi,r13
     mov rsi,[rel g_stage]
     mov rdx,r15
@@ -2757,6 +2762,8 @@ up_one:
     mov rsi,rax
     mov rdi,[rsp]
 .cv:
+    mov rax,[rel g_urow]                ; (an embedding's rows are never reordered)
+    call fin_up
     mov rdx,[rbx+TR_NE0]
     call [r15+PL_CONVERT]
     inc qword [rel g_urow]
@@ -2789,6 +2796,8 @@ up_one:
     pop r13
     pop r12
     ret
+
+%include "finite.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
 stream:
@@ -4673,8 +4682,12 @@ set_state:
 run_decode:
     push rbx
     push r12
-    mov ebx,edi
     mov r12d,esi
+    push rdi
+    mov rsi,rsp
+    mov ecx,1
+    call fin_tokens
+    pop rbx                             ; the token
     mov edi,[rel g_pos]
     call pack_regime
     cmp eax,[rel g_regime]
@@ -4710,6 +4723,7 @@ run_decode:
 .done:
     inc dword [rel g_pos]
 .out:
+    call fin_out
     call out_token
     pop r12
     pop rbx
@@ -4742,6 +4756,7 @@ lo_reset:
     push rbx
     push r12
     mov dword [rel g_pos],0
+    call fin_reset
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
     xor ebx,ebx
@@ -4853,6 +4868,9 @@ lo_prefill:
     call run_decode
     jmp .next
 .batch:
+    mov rsi,r12
+    mov rcx,r14
+    call fin_tokens
     mov rdi,[rel ops_ctx+OC_IDS]
     mov rsi,r12
     mov rcx,r14
@@ -4923,6 +4941,7 @@ lo_prefill:
     call say_graph
     call gpu_timeout
 .done:
+    call fin_out
     pop r15
     pop r14
     pop r13

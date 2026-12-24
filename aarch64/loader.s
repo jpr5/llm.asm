@@ -414,6 +414,11 @@ model_load:
         tst     w10, #HDR_FLAG2_NO_THINK
         mov     x10, #2
         csel    x9, x10, x9, ne
+        ldr     w10, [x23, #HDR_FLAGS2]         // 3: earlier answers keep their think block,
+        tst     w10, #HDR_FLAG2_KEEP_THINK      // 4: and the system turn names the reasoning effort
+        ubfx    x10, x10, #6, #1
+        add     x10, x10, #3
+        csel    x9, x10, x9, ne
         str     x9, [x19, #CTX_TPL_THINK_NL]
         // layer types (model_check_v3 allowed only 0 and 1)
         mov     x9, x24

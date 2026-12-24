@@ -206,6 +206,7 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     v_cvt_f32_u32       v(15), v(13)
     v_cvt_f32_u32       v(16), v(14)
     v_rcp_f32           v(16), v(16)
+    s_waitcnt_depctr    DEPCTR_VA_VDST0
     v_mul_f32           v(15), v(15), v(16)
     v_cvt_u32_f32       v(15), v(15)            ; q, maybe one off
     v_mul_u32_u24       v(16), v(15), v(14)

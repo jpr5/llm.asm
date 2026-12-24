@@ -468,6 +468,7 @@ reset
 bp ATTEST=1
 check "build-push ATTEST=1: built" rc_is 0
 check "build-push ATTEST=1: passed to make" calls_have "ATTEST=1"
+check "build-push ATTEST=1: a tag of its own" grep -q "^label org.opencontainers.image.ref.name=server-.*-attest$" "$STUB/labels"
 check "build-push ATTEST=1: label build.attest=1" grep -qx "label io.github.jpr5.tie.build.attest=1" "$STUB/labels"
 check "build-push ATTEST=1: the notice names go-tpm" grep -q "go-tpm" "$WORK/licenses-server/NOTICE.TXT"
 check "build-push ATTEST=1: the notice has NVIDIA's terms" grep -q "from a description of NVIDIA.s open kernel" "$WORK/licenses-server/NOTICE.TXT"
@@ -561,6 +562,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
 	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
 	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
+	check "publish-aws: no TPM for the CPU image" sh -c "! grep -q 'register-image.*--tpm-support' '$STUB/calls'"
 	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
 	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
 	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"
@@ -928,6 +930,7 @@ CFG
 	check "publish-aws GPU: registered" rc_is 0
 	check "publish-aws GPU: AMI named ROW-vVERSION-amd64-FAMILY" calls_have "--name tie-$GR-v0.5.0-amd64-nvidia-ga10x "
 	check "publish-aws GPU: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
+	check "publish-aws GPU: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws GPU: description names the GPU, NVIDIA's licence and the sha256" calls_re "NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence, raw image sha256 [0-9a-f]\{64\}"
 	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
 	check "publish-aws GPU: left private" calls_lack "Group=all"
@@ -1396,6 +1399,10 @@ check "images: the regions of AMI_REGIONS" out_has "public AMIs in eu-west-1, us
 check "images: copied from the first of them" out_has "copy-image --source-region eu-west-1 "
 sort -r "$T/tags" > "$T/tags.r"; runs env TAGS_FILE="$T/tags.r" sh "$D/images.sh"
 check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/images.1"
+{ cat "$T/tags"; echo "server-$ROW-attest"; echo "server-$ROW-v9.9.9-attest"; echo "server-no-such-row-attest"; } > "$T/tags.a"; runs env TAGS_FILE="$T/tags.a" sh "$D/images.sh"
+check "images.sh: the image with attestation, under its row" out_has "for confidential VMs, with proof of what it runs (tie start): :server-$ROW-v9.9.9-attest, versions v9.9.9$"
+check "images.sh: it is no version of the ordinary image" sh -c "! grep -q 'v9.9.9-attest v\|v9.9.9-attest;\|versions .*-attest' '$T/out'"
+check "images.sh: one of no row is listed as it is" out_has "Other tags in .*server-no-such-row-attest"
 runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"
 check "images: no mirror line without mirrors" sh -c "! grep -q '^Mirrors' '$T/out'"
 sed 's/^public_amis:.*/public_amis: open/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
@@ -1664,6 +1671,23 @@ runs python3 "$SRC/scripts/gpu/test_image_kit.py"
 check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes (release_test.py)" rc_is 0
+runs python3 "$SRC/scripts/dist/start_images_test.py"
+check "start-images.py against a registry on this machine (start_images_test.py)" rc_is 0
+
+# --- tie-program.sh ---------------------------------------------------------
+TP="env PROJECT=tie OWNER=jpr5 REGISTRY=ghcr.io VERSION=0.5.0 SOURCE_URL=https://github.com/jpr5/llm.asm"
+runs $TP STEPS="build sign upload" MACHINES="m:gpu:aws:f:ami:111122223333=x.json" sh "$SRC/scripts/dist/tie-program.sh" --dry-run m=ghcr.io/jpr5/tie:v1-attest
+check "tie-program --dry-run: all steps" rc_is 0
+check "tie-program: the images are read before the build" out_has "start-images.py m=ghcr.io/jpr5/tie:v1-attest --machine m:gpu:aws:f:ami:111122223333=x.json"
+check "tie-program: a Mac program" out_has "GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build"
+check "tie-program: a Windows one" out_has "tie-windows-amd64.exe ./cmd/tie"
+check "tie-program: signed" out_has "tie-linux-arm64.sigstore.json"
+check "tie-program: attached to the release" out_has "gh release upload v0.5.0 --repo jpr5/llm.asm"
+check "tie-program --dry-run: the checkout's list is as it was" [ "$(cat "$SRC/server/internal/start/images.json")" = '{"images": []}' ]
+runs $TP sh "$SRC/scripts/dist/tie-program.sh" --dry-run
+check "tie-program without images: refused" rc_not0
+runs $TP NO_IMAGES=1 sh "$SRC/scripts/dist/tie-program.sh" --dry-run
+check "tie-program NO_IMAGES=1: builds" rc_is 0
 
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d

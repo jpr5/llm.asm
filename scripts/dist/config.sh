@@ -192,10 +192,14 @@ has_form() { case ",$R_FORMS," in *",$1,"*) return 0 ;; esac; return 1; }
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }
 
 # tags of one image: T_VERSION is never moved, T_MOVING follow the newest release
+# A row's server image with attestation (ATTEST=1) stands beside the ordinary one, so
+# its tags end in -attest.
 tags() {  # tags KIND
-	T_VERSION="$1-$ROW-v$VERSION"
-	T_MOVING="$1-$ROW"
-	[ "$R_QUANT" = q8_0 ] && T_MOVING="$T_MOVING $1-$R_MODEL"
+	_a=""
+	if [ "${ATTEST:-0}" = 1 ] && [ "$1" = server ] && [ "$R_KIND" != user ]; then _a=-attest; fi
+	T_VERSION="$1-$ROW-v$VERSION$_a"
+	T_MOVING="$1-$ROW$_a"
+	[ "$R_QUANT" = q8_0 ] && T_MOVING="$T_MOVING $1-$R_MODEL$_a"
 	return 0
 }
 
@@ -273,6 +277,15 @@ raw_arch() {
 	*) die "RAW_ARCH is arm64 or amd64" ;;
 	esac
 	case ",$R_PLATFORMS," in *",linux/$RAW_ARCH,"*) ;; *) die "row $ROW has no linux/$RAW_ARCH platform ($R_PLATFORMS)" ;; esac
+	# ATTEST=1: the image for confidential VMs, which proves what it runs (Azure, and Google
+	# Cloud's Intel TDX; docs/ATTESTATION.md "The bare metal image"). Its names end in
+	# -attest. A GPU image attests on AWS as it is
+	case ${ATTEST:=0} in
+	0) ;;
+	1) [ "$RAW_ARCH" = amd64 ] && [ -z "${GPU_FAMILY:-}" ] || die "ATTEST=1: the raw image for confidential VMs is amd64, without a GPU (RAW_ARCH=$RAW_ARCH)"
+	   GPU_SUFFIX="-attest" ;;
+	*) die "ATTEST is 0 or 1" ;;
+	esac
 }
 
 # gpu_family: GPU_FAMILY (unset: a CPU raw image), the GPU family of a no-OS

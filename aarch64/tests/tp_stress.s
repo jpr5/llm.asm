@@ -1260,6 +1260,8 @@ k_poison:       .asciz " poison="
         .balign 64
 x_buf:          .skip   MAX_KB_LARGE * 32 * 4
         .balign 8
+        .global g_chat_pos
+g_chat_pos:     .skip 8                         // main.s has it; tokenizer.o, linked with the engine's objects, asks for it
 o_threads:      .skip 8
 o_seconds:      .skip 8
 o_iters:        .skip 8

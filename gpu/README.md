@@ -91,7 +91,7 @@ family's stick (`gpu.yml`, `usb`). The layers, each behind one interface:
 
 | layer | what | interface |
 |---|---|---|
-| platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
+| platform | TIE's `x86/baremetal/platform`, as in `make baremetal-x86`, and what [attests on AWS](../docs/ATTESTATION.md#on-awss-gpu-instances) (`nitro.asm`, `make baremetal-gpu-objs`): UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
 | GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
@@ -238,7 +238,7 @@ over 24 (`tests/exact/gpu/gen_test.py`): the CPU engine's bytes.  Fast mode
 there: one or two questions to each of these files, to Qwen3.5-4B and, on the
 L40S, to the mixtures; sensible answers.
 
-`docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
+`docker run --gpus all` with the image `scripts/tie build` makes: Qwen2.5-3B,
 Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
 answers.  Both mixtures of experts ran there in fast mode with the file mounted,
 not copied into an image: the same answers as without Docker.
@@ -252,13 +252,16 @@ Qwen4-35B-A3B has no no-OS image; it ran in the container on December 23, both f
 mounted.
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
-  SmolLM2 files, 64, with up to eight query heads a key and value head.  Gemma 4
-  has kernels of its own for its heads of 256 and 512.  Other widths do not
-  start, and `tie build --gpu` refuses them.
-- Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, and `tie
-  build --gpu` takes them.  They have not run on a card yet
-  ([what was checked without one](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)),
-  so exact mode does not start with them.  E2B and E4B are refused.
+  SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
+  widths do not start, and `scripts/tie build --gpu` refuses them.
+- Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.  The 27B
+  files of Qwen3.5 and Qwen3.6 have 6, and are refused.
+- Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, with
+  heads of 256 and 512.  No card has run them yet, so they are switched off: the
+  GPU engine does not start with these models, in either mode, and `scripts/tie
+  build --gpu` refuses them ([what was checked without a
+  card](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).  gpt-oss's are switched off
+  in the same way.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
@@ -284,7 +287,7 @@ mounted.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
-- Qwen4 needs its PLE table, a second file: container only (`tie build ...
+- Qwen4 needs its PLE table, a second file: container only (`scripts/tie build ...
   --ple FILE`).  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
   The context is 2,048 tokens.
@@ -318,7 +321,7 @@ The model engines prefill it in chunks of up to 512 tokens themselves.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
 parts of 4000 MiB, `MODEL.GGUF`, `MODEL.GGUF.2` ... (`scripts/gpu/image.sh`,
-so `tie build --gpu`, and `bm.sh image`). The platform reads them as one
+so `scripts/tie build --gpu`, and `bm.sh image`). The platform reads them as one
 file and checks all of them against `MODEL.CRC`
 ([docs/BAREMETAL.md](../docs/BAREMETAL.md#models-of-4-gib-and-more)): a part
 that is missing, short or damaged stops the start with its name. Run under
@@ -344,7 +347,7 @@ Not yet: more than one request at a time on the GPU, structured output,
 Qwen4 (docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
-for as forms `gpu-FAMILY` (as `tie build` writes them for a model of your
+for as forms `gpu-FAMILY` (as `scripts/tie build` writes them for a model of your
 own); the release builds, signs and registers those images for the rows of
 `DIST_GPU_ROWS`, and `gpu-amis.yml` makes their AMIs public once each has
 booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU images").
@@ -438,7 +441,7 @@ V100 runs is less than what an A10G runs:
 | Llama 3.x, Mistral Q4_K_M | fast mode |
 | anything else (Qwen3.5, Qwen2.5, Granite, Phi-4-mini, Q8_0 files, mixtures of experts), or exact mode for Llama | the container stops and says why |
 
-`tie build` prints which of these your file is.
+`scripts/tie build` prints which of these your file is.
 
 Run on December 23, 2026 on a Tesla V100-SXM2-16GB (Google Cloud), NVIDIA's
 driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`,
@@ -515,11 +518,11 @@ every start), `/licenses` (with `BUILD.JSON`, whose `gpu` object names the
 family, the program's sha256, the firmware pin and the front end). Nothing
 GPU is built without `--gpu`.
 
-It takes the GGUFs the disk takes (`tie build` checks them the same
+It takes the GGUFs the disk takes (`scripts/tie build` checks them the same
 way). The model is one file in the image, mapped whole: no parts and no FAT32
 limit, and its check file covers all of it. A file larger than half the
 host's memory is read as it is uploaded instead of ahead. A Qwen4 model's
-second file (its PLE table) goes in with `tie build ... --ple FILE`:
+second file (its PLE table) goes in with `scripts/tie build ... --ple FILE`:
 `/model/ple.gguf`, `PLE_PATH`, the worker's `--ple`.
 
 **The worker** (`gpu/vfio/worker.asm`) sits on the engine interface

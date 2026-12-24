@@ -58,7 +58,7 @@ Records of what the golden suite did not cover before change no arithmetic and t
 
 ### Corrections to 0.1
 
-An error in an engine, where the old answer was wrong and not just another one, is corrected under the version it is in. The goldens and reference answers from before stay as they are, and the records that show the correction are added. What a release corrected is listed here. A receipt from before it that hit the error does not replay on a later release: the output tokens differ, and `tie replay` says that this can be the reason. Such a receipt is no less genuine: it replays on the release that made it. Every other receipt gives the same tokens as before.
+An error in an engine, where the old answer was wrong and not just another one, is corrected under the version it is in. The goldens and reference answers from before stay as they are, and the records that show the correction are added. What a release corrected is listed here. A receipt from before it that hit the error does not replay on a later release: the output tokens differ, and `scripts/tie replay` says that this can be the reason. Such a receipt is no less genuine: it replays on the release that made it. Every other receipt gives the same tokens as before.
 
 | Release | What was wrong | Which receipts from before give other tokens now |
 |---|---|---|
@@ -151,7 +151,7 @@ This is Q8_0's order with `ws_b = d` of the super-block. Prompts read the Q8_0 r
 
 ### Load-time conversions
 
-Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q5_1, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)). Q5_0 and MXFP4 rows run as they are, without a conversion.
+Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q5_1, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)). Q5_0 and MXFP4 rows run as they are, without a conversion, and so do a GGUF file's Q4_0 rows: the Q8_0 row with the codes `c - 8` and the block's own scale gives the bytes of the Q4_0 row above.
 
 Some matrices are one to the engine and have one row format for prompts: `ffn_gate` with `ffn_up`, and, except in the Qwen3.5 layouts (each its own type there), `attn_q`, `attn_k` and `attn_v` of a layer. Where all of such a group are Q4_K they run as Q4_K; otherwise each becomes Q8_0 rows, a Q4_K one among them by the float route. (While generating, the table at the top applies: a Q4_K `q` and `k` beside a Q6_K `v` are then read as Q4_K.)
 
@@ -399,7 +399,7 @@ Granite 4.0-H: a layer is a mixer or attention (Granite's scales, no RoPE), then
 3. Their weights `p_e`; with `expert_weights_norm`, `S` = their sum in rank order, at least 2^-14, and `w = fl(p_e / S)`; then `w = fl(w * expert_weights_scale)`.
 4. `y_e = W_down,e relu2(W_up,e h)`; `o = fma(w_e, y_e, o)` from +0 in ascending id, not in rank order; then `o = fma(1, s, o)`.
 
-Q5_0 rows (per 32 weights fp16 `d`, 32 high bits, 16 bytes of low nibbles; weight `d * (q - 16)`) give the bytes of the Q8_0 row with the codes `q - 16` and the same scale.
+Q5_0 rows (per 32 weights fp16 `d`, 32 high bits, 16 bytes of low nibbles; weight `d * (q - 16)`) give the bytes of the Q8_0 row with the codes `q - 16` and the same scale, and Q4_0 rows those of the codes `c - 8`.
 
 `exact_ref.c`: `ref_ssm_dt`, `ref_ssm_head`, `ref_conv4`; `model.py`: `Hybrid`.
 
@@ -479,7 +479,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
 | Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: amd, arm64, nvidia, x86-64 |
-| Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3.5 | yes | yes (not 27B) | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, x86-64 |
 | Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q4_k_m: arm64, x86-64; llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, x86-64 |

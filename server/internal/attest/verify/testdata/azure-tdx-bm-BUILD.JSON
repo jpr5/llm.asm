@@ -1,0 +1,1 @@
+{"schema":"tie.build/v1","model":{"name":"qwen3-0.6b","file":"qwen3-0.6b-q8_0.asmbin","sha256":"14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796"},"engine":{"version":"0.8.6","commit":"d2bac6f8e07f96c0bb647c98e1579f2a100d3278"}}

@@ -3,7 +3,7 @@
 ; the date (16 bytes), per message {u64 role, bytes}, the texts}; on stdout: {u64 chat_render's
 ; result (1: segments, 0: too long, -1: refused), segments, bytes that follow} and the segments, or
 ; the refusal's line.  Kind + 256: the messages are a reply's tokens {id, bytes}, and what follows
-; is {u32 bytes, bytes} of chat_reply per token.
+; is {u32 bytes, bytes} of chat_reply per token.  Kind + 512: the result is chat_thinks'.
 bits 64
 default rel
 %include "chat.inc"
@@ -56,6 +56,8 @@ _start:
     mov     [rbx + CR_END], rax
     test    dword [rbx + CR_KIND], 256
     jnz     .reply
+    test    dword [rbx + CR_KIND], 512
+    jnz     .thinks
     mov     rdi, rbx
     call    chat_render
     lea     r13, [out]                  ; what to write, its length
@@ -84,6 +86,13 @@ _start:
     mov     rdx, r14
     call    write_all
     jmp     .case
+.thinks:
+    mov     edi, [rbx + CR_KIND]
+    and     edi, 255
+    mov     esi, [rbx + CR_FLAGS]
+    call    chat_thinks
+    xor     r14d, r14d
+    jmp     .w
 .reply:
     lea     rdi, [filt]
     mov     eax, [rbx + CR_KIND]

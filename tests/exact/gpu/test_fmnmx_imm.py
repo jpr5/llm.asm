@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """test_fmnmx_imm.py -- no FMNMX (FMAX / FMIN) of the sm86 pack reads a
-register less than 5 cycles after the immediate MOV that wrote it.
+register less than 5 cycles after the immediate MOV that wrote it, and nothing
+reads an FMNMX's result less than 6 cycles after it.
 
 A GA102 needs 5 issue cycles between the two, the distance the SM120 build
 already keeps (00-engine/PORTING_SM120.md 3.2): at 4 the FMNMX sometimes read
 what the register held before. upstream's k_ple_gate_bcast clamped with
 max(|s|, 1e-6) 4 cycles after the MOV of the 1e-6, and Qwen4's logits with a
 PLE table differed from one fresh run to the next.
+
+An AD104 read registers' old values 4 to 5 cycles after the FMNMX that wrote
+them (kq128.inc). Upstream's prompt attention, norms and quantizers read some
+5 cycles after; scripts/gpu/fmnmx_stalls.py adds the cycle when they are built,
+and is held here to have left none, and to have changed stall counts alone.
 
 The images are the ones scripts/gpu/ops.sh links, in their sm86 build:
 upstream's dense, qwen35-moe (q35_*) and multi-arch (ma_*) kernels and the
@@ -30,7 +36,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "00-engine", "tools", "sass-toolchain"))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu"))
 import elfimg  # noqa: E402
+import fmnmx_stalls  # noqa: E402
 from codec import decode  # noqa: E402
 from hazards import operands  # noqa: E402
 
@@ -68,7 +76,11 @@ def build(tmp):
                                ("multi-arch", ["kernels_sm86.o", "kernels_moe.o"], "ma_")):
         d = os.path.join(sm86, sub)
         subprocess.run(["make", "-s", "-C", d] + ["build/" + n for n in names], check=True)
-        objs += [(os.path.join(d, "build", n), prefix) for n in names]
+        for n in names:
+            path = os.path.join(d, "build", n)
+            shutil.copy(path, path + ".up")
+            fmnmx_stalls.fix(path)
+            objs.append((path, prefix))
     pack = os.path.join(tmp, "ops_pack.o")
     inc = [os.path.join(ROOT, "gpu", "bm", "runtime", "ops"), os.path.join(ROOT, "gpu", "bm", "kernels", "sm86"),
            os.path.join(sm86, "dense"), os.path.join(sm86, "qwen35-moe"), os.path.join(ROOT, "gpu", "upstream", "shared")]
@@ -127,14 +139,46 @@ def scan(obj):
     return sorted(set(found)), {n for _, n in starts}
 
 
+def results(obj):
+    """-> one line for each result read early, and for each change fix() made
+    but to a stall count (bits 105..108)"""
+    data, syms = elfimg.load(obj)
+    code, starts = fmnmx_stalls.code_of(data, syms)
+
+    def where(pc):
+        a, n = max(x for x in starts if x[0] <= pc)
+        return "%s+%#x" % (n, pc - a)
+    out = ["%s reads an FMNMX's result (%s) %d cycles after it (needs %d)" % (where(at), where(pc), dist, fmnmx_stalls.NEED)
+           for pc, at, _, dist in fmnmx_stalls.early(code)]
+    raised = 0
+    if os.path.exists(obj + ".up"):
+        up = open(obj + ".up", "rb").read()
+        new = open(obj, "rb").read()
+        base = fmnmx_stalls.rodata_at(up)
+        if len(up) != len(new) or up[:base] != new[:base] or up[base + len(data):] != new[base + len(data):]:
+            out.append("%s: changed outside its kernels" % obj)
+        old = up[base:base + len(data)]
+        for pc in range(0, len(data) - 15, 16):
+            if old[pc:pc + 16] != data[pc:pc + 16]:
+                a, b = (int.from_bytes(x[pc:pc + 16], "little") for x in (old, data))
+                raised += 1
+                if (a ^ b) & ~(15 << 105) or not a >> 105 & 15 < b >> 105 & 15 <= fmnmx_stalls.MAX_STALL:
+                    out.append("%s: more than a stall count changed" % where(pc))
+    return out, raised
+
+
 def main():
     show_all = "--all" in sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
         objs, pack = build(tmp)
         named = undefined(pack)
         sites = []
-        total = 0
+        total = raised = 0
+        late = []
         for obj, prefix in objs + [(pack, None)]:
+            lines, n = results(obj)
+            late += lines
+            raised += n
             found, kernels = scan(obj)
             total += len(kernels)
             for name, mov, rd, reg, dist in found:
@@ -145,9 +189,12 @@ def main():
         if launched or show_all:
             print("%s %s: FMNMX at +%#x reads R%d %d cycles after its immediate MOV at +%#x (needs %d)"
                   % ("FAIL" if launched else "note (not launched by the pack)", name, rd, reg, dist, mov, NEED))
-    print("%s test_fmnmx_imm: %d kernels, %d sites in kernels the pack launches, %d in others"
-          % ("FAIL" if bad else "PASS", total, len(bad), len(sites) - len(bad)))
-    return 1 if bad else 0
+    for line in late:
+        print("FAIL " + line)
+    print("%s test_fmnmx_imm: %d kernels, %d sites in kernels the pack launches, %d in others; %d results read early, "
+          "%d stalls raised at the build" % ("FAIL" if bad or late else "PASS", total, len(bad), len(sites) - len(bad),
+                                             len(late), raised))
+    return 1 if bad or late else 0
 
 
 if __name__ == "__main__":

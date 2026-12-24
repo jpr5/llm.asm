@@ -342,7 +342,11 @@ engine_init:
         csel    x11, x11, xzr, eq
         cmp     w10, #2
         csel    x11, x12, x11, eq
-        STG     x11, g_crf
+        cmp     w10, #3                         // 3 and 4: the programs 19 and 20 (chat_rules.inc)
+        b.lo    61f
+        add     w9, w10, #16
+        STG     x9, g_kind
+61:     STG     x11, g_crf
 7:      mov     x0, #0
         b       9f
 8:      LDG     x0, g_la_exit_code
@@ -389,6 +393,21 @@ engine_info:
 1:      mov     x0, x12
         str     x9, [x0, #EI_NAME]
         str     x11, [x0, #EI_TMPL]
+        LDG     x0, g_kind
+        LDG     x1, g_crf
+        bl      chat_thinks
+        mov     x30, x13
+        mov     w9, w0
+        LDG     x0, g_kind
+        cmp     x0, #13                         // gpt-oss: levels of effort, and it always reasons
+        b.ne    1f
+        orr     w9, w9, #24
+1:      cmp     x0, #20                         // Qwen3.8: levels of effort
+        b.ne    1f
+        orr     w9, w9, #8
+1:
+        mov     x0, x12
+        str     x9, [x0, #EI_THINK]
         ADRL    x10, g_ready                    // READY payload
         ldr     w9, [x10, #8]
         str     x9, [x0, #EI_CTX]

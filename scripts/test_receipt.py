@@ -110,6 +110,7 @@ def main():
         req = json.dumps(body).encode()
         answer = json.loads(s.post(req)[1])
         rec = answer["receipt"]
+        ok(rec["output"]["text_sha256"] == hashlib.sha256(answer["choices"][0]["message"]["content"].encode()).hexdigest(), "the text's fingerprint")
         again = json.dumps(dict(body, seed=rec["settings"]["seed"], stream=True)).encode()
         ev = [e[6:] for e in s.post(again)[1].decode().split("\n\n") if e]
         st = json.loads(ev[-2])["receipt"]
@@ -123,6 +124,10 @@ def main():
         bad["choices"][0]["message"]["content"] += "."
         rc, out = tie(bad, req, s.url)
         ok(rc == 1 and out.startswith("NO MATCH: text"), "replay of an answer whose text was changed: " + out.splitlines()[0][:70])
+        old = json.loads(json.dumps(answer))
+        del old["receipt"]["output"]["text_sha256"]
+        rc, out = tie(old, req, s.url)
+        ok(rc == 0 and "and the same text" in out.splitlines()[0], "replay of a receipt from before text_sha256: " + out.splitlines()[0][:40])
         rc, out = tie(dict(rec, signature={"alg": "ed25519", "key": "", "value": ""}), req, s.url)
         ok(rc == 0 and out.startswith("MATCH") and "does not check the receipt's signature" in out, "replay of a signed receipt: the same, and says so")
         for path, val in (("arithmetic", "tie-exact/0.9"), ("engine.version", "0.0.1"), ("model.sha256", "0" * 64), ("settings.seed", 7)):
@@ -137,6 +142,7 @@ def main():
         for v, tok, note in (("0.8.5", "0" * 64, True), ("0.8.5", rec["output"]["sha256"], False), ("0.8.6", "0" * 64, False)):
             bad = json.loads(json.dumps(rec))
             bad["engine"]["version"], bad["output"]["sha256"] = v, tok
+            note = note and rec["arithmetic"] == "tie-exact/0.1"    # what was corrected
             rc, out = tie(bad, req, s.url)
             ok(rc == 1 and ("release 0.8.6 corrected errors of tie-exact/0.1" in out) == note and
                ("the output tokens are " + ("different" if tok[:9] == "0" * 9 else "the same")) in out,

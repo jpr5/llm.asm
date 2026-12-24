@@ -3326,8 +3326,10 @@ block's own fp16 scale), so the engine computes with the file's weights.
 expression without the contractions, `\p{N}` one digit at a time, and the
 whole-token rule (`GG_PRE` 8, `g_tok_gpt4o` 2). The file asks for a BOS:
 template 17 is template 16 after `<s>`, and a `--raw` prompt starts with it
-(`g_bpe_bos`). The template's thinking default is on; as for Granite 4.2 the
-engine opens the reply with `<think></think>` (thinking off).
+(`g_bpe_bos`); a file whose `add_bos_token` is false (Nemotron 3.5) has 16. The
+template thinks by default, as Granite 4.2's does, and so does the engine: the
+reply opens with `<think>\n`, with `--no-think` with `<think></think>`
+(`tok_tpl_chat`).
 
 ### exp at large negative arguments
 
@@ -3366,7 +3368,10 @@ more than 512 experts or 16 per token, an expert or shared width not a
 multiple of 32, dim over 8192. The Q4_K_M file keeps the experts as Q5_0 /
 Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
 with no arithmetic, the shared expert's up rows Q5_1 (through float32,
-`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory.
+`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory. Nemotron 3.5
+Lightning's file has them as Q4_0 (`gg_q40_rows`: Q8_0 rows of the codes
+c - 8, the block's own scale); the x86 loader writes Q4_0 as Q5_0 rows
+(`gg_q40_q50`: the codes c + 8), so its Q5_0 kernels read them.
 
 The x86 engine runs them in `shared/nemoe.inc`, in the default build beside
 `granite.inc` (its `moe.inc` belongs to the Qwen3.5 build, which has no
@@ -4321,7 +4326,7 @@ The Go server learns the template from the worker's READY frame (its kind
 and special-token ids, "Worker mode") and writes the conversation in it
 itself (`server/archtmpl.go`), as it does for Qwen3.
 
-Not done: `--think` changes nothing for these files; a DeepSeek-R1 distill's earlier reasoning stays in the
+Not done: `--think` changes nothing for these files but Granite 4.2's and Nemotron's; a DeepSeek-R1 distill's earlier reasoning stays in the
 KV cache across `--chat` turns (its template drops it from the history).
 
 ### SentencePiece and Mistral v0.3

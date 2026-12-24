@@ -2145,6 +2145,7 @@ def local_server(a):
         k.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % k.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH")}
+    env["NO_API_KEY"] = "1"                     # ours alone, on a loopback port, for one request
     p = subprocess.Popen([server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact",
                           "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     url = "http://" + addr

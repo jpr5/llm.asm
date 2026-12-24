@@ -265,8 +265,9 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	}
 	c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 		k, _, _ := strings.Cut(e, "=")
-		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH"}, k)
+		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH"}, k)
 	})
+	c.Env = append(c.Env, "NO_API_KEY=1") // ours alone, on a loopback port, for one request
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	if err := c.Start(); err != nil {

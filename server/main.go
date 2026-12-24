@@ -196,7 +196,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
-	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. An empty API_KEY or API_KEY_FILE stops the start without this (env NO_API_KEY=1)")
+	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
@@ -558,6 +558,10 @@ func main() {
 	if healthcheck {
 		os.Exit(probe(cfg))
 	}
+	if err := protected(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "server:", err)
+		os.Exit(2)
+	}
 	var handler slog.Handler = slog.NewTextHandler(os.Stderr, nil)
 	if cfg.LogFormat == "json" {
 		handler = slog.NewJSONHandler(os.Stderr, nil)
@@ -723,9 +727,6 @@ func main() {
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "engine", strings.Join(engineArgvThreads(cfg, plans[0].Threads), " "), "workers", len(plans), "pid1", pid1,
 		"tls", tlsConf != nil, "client_certs", cfg.TLSClientCA != "", "api_key", cfg.APIKey != "")
-	if openToAll(cfg) {
-		log.Warn("no bearer token: everyone who reaches this port can use the server (set API_KEY or API_KEY_FILE, or NO_API_KEY=1 if that is intended)")
-	}
 	if apiKeyInClear(cfg) {
 		log.Warn("the bearer token crosses the network in clear text: API_KEY is set, TLS is off and the listen address is not loopback")
 	}

@@ -671,7 +671,7 @@ jobs:
             [ "$N" -lt 6 ] || { echo "::error::could not pull $REF"; exit 1; }
             sleep $((N * 20))
           done
-          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
+          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e NO_API_KEY=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
           if sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080; then
             echo "### smoke $ROW ${{ matrix.arch }}: answered" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -684,7 +684,7 @@ jobs:
         run: |
           REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
           docker rm -f smoke-server > /dev/null
-          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e TIE_EXACT=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
+          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e NO_API_KEY=1 -e TIE_EXACT=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
           WAIT=600 sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080 > /dev/null
           if python3 scripts/tie verify --url http://127.0.0.1:8080 --manifest "build/dist/$ROW/BUILD-server.json"; then
             echo "### $ROW ${{ matrix.arch }}: served manifest and exact-mode answer match" >> "$GITHUB_STEP_SUMMARY"

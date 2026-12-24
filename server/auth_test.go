@@ -326,8 +326,30 @@ func TestEmptyProtectionRefused(t *testing.T) {
 		os.Unsetenv(name)
 	}
 	c, _, err := parseConfig(nil, io.Discard)
-	if err != nil || !openToAll(c) {
-		t.Fatal(err, "a server open to everyone must say so")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// nothing set: no start, on loopback neither, and both ways on are there to copy
+	for _, listen := range []string{c.Listen, "127.0.0.1:8080", "localhost:1"} {
+		c.Listen = listen
+		err := protected(c)
+		if err == nil {
+			t.Fatal("a server open to everyone starts on", listen)
+		}
+		for _, line := range []string{"export API_KEY=$(openssl rand -hex 32)", "export NO_API_KEY=1"} {
+			if !strings.Contains(err.Error(), line) {
+				t.Errorf("the message has no %q: %v", line, err)
+			}
+		}
+	}
+	for _, args := range [][]string{{"-api-key", testKey}, {"-no-api-key"}, {"-tls-cert", "a", "-tls-key", "b", "-tls-client-ca", "c"}} {
+		if c, _, err := parseConfig(args, io.Discard); err != nil || protected(c) != nil {
+			t.Error(args, err, protected(c))
+		}
+	}
+	// TLS alone keeps the token off the wire, not the strangers out
+	if c, _, err := parseConfig([]string{"-tls-cert", "a", "-tls-key", "b"}, io.Discard); err != nil || protected(c) == nil {
+		t.Error("TLS without a token or a client CA starts: ", err)
 	}
 	for name, flag := range names {
 		if _, _, err := parseConfig([]string{flag, ""}, io.Discard); err == nil || !strings.HasPrefix(err.Error(), flag+" is given but empty") {
@@ -351,7 +373,7 @@ func TestEmptyProtectionRefused(t *testing.T) {
 	// without a token on purpose, also where the variable is always there
 	os.Setenv("API_KEY", "")
 	os.Setenv("NO_API_KEY", "1")
-	if c, _, err := parseConfig(nil, io.Discard); err != nil || c.APIKey != "" || openToAll(c) {
+	if c, _, err := parseConfig(nil, io.Discard); err != nil || c.APIKey != "" || protected(c) != nil {
 		t.Error("NO_API_KEY=1: ", err)
 	}
 	if _, _, err := parseConfig([]string{"-api-key", testKey}, io.Discard); err == nil {
@@ -364,10 +386,5 @@ func TestEmptyProtectionRefused(t *testing.T) {
 	os.Unsetenv("NO_API_KEY")
 	if c, _, err := parseConfig([]string{"-api-key", testKey}, io.Discard); err != nil || c.APIKey != testKey {
 		t.Error("a flag with a value over an empty variable: ", err)
-	}
-	for listen, want := range map[string]bool{":8080": true, "10.0.0.5:80": true, "127.0.0.1:8080": false, "localhost:1": false} {
-		if openToAll(Config{Listen: listen}) != want {
-			t.Error(listen)
-		}
 	}
 }

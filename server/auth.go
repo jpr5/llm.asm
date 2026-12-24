@@ -130,10 +130,16 @@ func apiKeyInClear(c Config) bool {
 	return c.APIKey != "" && c.TLSCert == "" && !loopback(c.Listen)
 }
 
-// openToAll: neither a token nor a client certificate is asked for on an address that is not
-// loopback, and nobody has said that this is meant.
-func openToAll(c Config) bool {
-	return c.APIKey == "" && c.TLSClientCA == "" && !c.NoAPIKey && !loopback(c.Listen)
+// protected: a server that asks for neither a token nor a client certificate starts only when
+// somebody has said that this is meant, on every address: a container's port, a proxy or a tunnel
+// makes loopback everybody's.
+func protected(c Config) error {
+	if c.APIKey != "" || c.TLSClientCA != "" || c.NoAPIKey {
+		return nil
+	}
+	return errors.New(`no token is set, so everyone who reaches the port could use this server. It does not start. Choose one:
+  with a token:      export API_KEY=$(openssl rand -hex 32)    # docker run: add  -e API_KEY
+  open, on purpose:  export NO_API_KEY=1                       # docker run: add  -e NO_API_KEY=1`)
 }
 
 func loopback(listen string) bool {

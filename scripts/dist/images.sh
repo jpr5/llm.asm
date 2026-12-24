@@ -93,11 +93,11 @@ for kind in ("server", "eval", "gpu", "gpu-amd-v710"):
             out.append("  for confidential VMs, with proof of what it runs (tie start): %s, versions %s" % (
                 ":" + moving + "-v" + proof[-1] + "-attest", " ".join("v" + v for v in proof)))
         if kind == "server" and r["kind"] == "fetch":
-            out.append("  docker run --rm -p 8080:8080 -v " + project + "-models:/models " + ref)
+            out.append("  docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v " + project + "-models:/models " + ref)
         elif kind == "server":
-            out.append("  docker run --rm -p 8080:8080 " + ref)
+            out.append("  docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 " + ref)
         elif kind == "gpu":
-            out.append("  docker run --rm --gpus all -p 8080:8080 " + ref)
+            out.append("  docker run --rm --gpus all -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 " + ref)
         elif kind == "gpu-amd-v710":
             out.append("  how to run it: " + src + "/blob/main/docs/GPU-AMD.md#the-container")
         out.append("")

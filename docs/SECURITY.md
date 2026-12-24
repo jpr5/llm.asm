@@ -177,8 +177,9 @@ Container (`server/`):
   `GOMEMLIMIT` is set. Test: `TestPreAdmissionMemoryBounded`.
 - Settings: `API_KEY`, `API_KEY_FILE`, `TLS_CERT`, `TLS_KEY` or
   `TLS_CLIENT_CA` given but empty (a secret that did not arrive) stops the start; it
-  never means "without". `NO_API_KEY=1` says that no token is meant, and a
-  server without one logs a warning. Test: `TestEmptyProtectionRefused`.
+  never means "without". With no token and no client CA at all the server
+  does not start either, on any address, unless `NO_API_KEY=1` says that
+  this is meant. Test: `TestEmptyProtectionRefused`.
 - Token compared as SHA-256 digests in constant time, never logged; with
   `API_KEY` set everything but `GET /healthz` and `GET /readyz` needs it,
   `/metrics` included. Logs carry method, path, status, sizes and token
@@ -410,6 +411,7 @@ didn't cover:
 | finding | where | status |
 |---|---|---|
 | `API_KEY=` with an empty value (a secret that did not arrive) served everyone; an empty `TLS_CLIENT_CA` asked nobody for a certificate (releases up to v0.8.6) | `server/main.go` | fixed (the server does not start) |
+| a server given no token at all served everyone who reached the port, by default (releases up to v0.8.6) | `server/auth.go` | fixed (it starts only with a token, a client CA or `NO_API_KEY=1`) |
 | any number of connections, each with its memory, for a client that opens them and sends nothing | `server/connlimit.go` | fixed (`MAX_CONNECTIONS`, the longest waiting one goes) |
 | the first request for a receipt reads the whole model file; requests that waited for that held the admission places of everyone, with no time limit | `server/receipt.go` | fixed |
 | one client could queue any number of requests for evidence, up to seconds each on Azure, and they were worked off after it had gone | `server/attest.go`, `auth.go` | fixed (one at a time, four wait) |

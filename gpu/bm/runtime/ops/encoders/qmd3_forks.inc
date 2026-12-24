@@ -1,6 +1,6 @@
 ; ============================================================================
-; runtime/ops/encoders/qmd3_forks.inc -- a persistent graph with branches that
-; run side by side (qmd3.asm; OPS_DRAFT builds, as qmd3_lanes.inc).
+; runtime/ops/encoders/qmd3_forks.inc -- a graph with branches that run side by
+; side (qmd3.asm; OPS_DRAFT builds, as qmd3_lanes.inc).
 ;
 ; The recorder gives each launch a lane (enc_lane, graph.asm "Lanes"): 0 the
 ; graph itself, 1 and 2 two branches that need nothing of each other.  Each run
@@ -9,12 +9,17 @@
 ; waits for what it started.  So the small launches of one branch cost no time
 ; of their own while the other's matrix product reads memory.
 ; The parts are qmd3_lanes.inc's: the QMD's dependent launch and release, the
-; host class's semaphore acquire.  A graph has its own pushbuffer, written once.
+; host class's semaphore acquire.  A persistent graph has its own pushbuffer, written
+; once, and its places count from 1 in every run.  A dynamic one's segments take eight
+; in turn, and their places count on, because the segment before may still run.
 ; ============================================================================
 %define FK_PB           0x20000         ; in the control page: the graphs' pushbuffers
 %define FK_PB_MAX       0x40000
+%define FK_DYN_PB       0x60000         ; ... and eight for dynamic ones
+%define FK_DYN_MAX      0x8000
 %define FK_SEM_A        0x2100
 %define FK_SEM_B        0x2140
+%define FK_SEM_DYN      0x80            ; (a dynamic graph's two behind them)
 %define GRA_FK_OFF      48              ; u32 the graph's pushbuffer (from FK_PB)
 %define GRA_FK_N        52              ; u32 its dwords
 %define GRA_FK_PAY      56              ; u32 the dword of the end's payload
@@ -27,11 +32,29 @@ enc_end_forks:
     push r13
     push r14
     push r15
-    sub rsp,40                          ; [rsp] A's first and last host slot, +16 B's, +32 the place
+    sub rsp,56                          ; [rsp] A's first and last host slot, +16 B's, +32 the place,
+                                        ; +40 a dynamic graph's FK_SEM_DYN, +44 the pushbuffer's end
     mov r12d,[rbx+GRA_SLOT0]
     mov r13d,[rbx+GRA_N]
     add r13d,r12d                       ; the end
+    mov dword [rsp+32],0
+    mov dword [rsp+36],0
+    mov dword [rsp+40],0
+    mov dword [rsp+44],FK_PB_MAX
     mov eax,[rel g_fk_next]
+    cmp dword [rbx+GRA_DYN],0
+    je .off
+    mov rax,[rel g_fk_place]
+    mov [rsp+32],rax
+    mov dword [rsp+40],FK_SEM_DYN
+    mov eax,[rel g_fk_dyn]
+    inc dword [rel g_fk_dyn]
+    and eax,7
+    imul eax,eax,FK_DYN_MAX
+    add eax,FK_DYN_PB - FK_PB
+    lea ecx,[rax+FK_DYN_MAX]
+    mov [rsp+44],ecx
+.off:
     mov [rbx+GRA_FK_OFF],eax
     mov r14,[rel g_ctrl]
     lea r14,[r14+rax+FK_PB]
@@ -40,13 +63,22 @@ enc_end_forks:
     mov dword [r14+8],NVM_HDR(1, NVC7C0_INVALIDATE_SKED_CACHES, 1)
     mov dword [r14+12],0
     mov r15d,4
-    mov dword [rsp+32],0
+    cmp word [rbx+GRA_WFI],0            ; the segment before is over first
+    je .place
+    mov word [rbx+GRA_WFI],0
+    mov dword [r14],NVM_HDR(1, NVC7C0_WAIT_FOR_IDLE, 1)
+    mov dword [r14+4],0
+    mov dword [r14+8],NVM_HDR(1, NVC7C0_INV_SHADER_CACHES_NO_WFI, 1)
+    mov dword [r14+12],NVC7C0_INV_ALL_CACHES_VAL
+    mov dword [r14+16],NVM_HDR(1, NVC7C0_INVALIDATE_SKED_CACHES, 1)
+    mov dword [r14+20],0
+    mov r15d,6
 .place:
     mov eax,[rbx+GRA_FK_OFF]
     lea eax,[rax+r15*4+64*4]
-    cmp eax,FK_PB_MAX
+    cmp eax,[rsp+44]
     ja .full
-    inc dword [rsp+32]
+    inc qword [rsp+32]
     mov rdi,rsp
     call .chain                         ; -> eax its lane
     mov qword [rsp+16],0
@@ -62,15 +94,19 @@ enc_end_forks:
 .go:
     mov rsi,rsp
     mov edx,FK_SEM_A
+    add edx,[rsp+40]
     call .start
     lea rsi,[rsp+16]
     mov edx,FK_SEM_B
+    add edx,[rsp+40]
     call .start
     mov edx,FK_SEM_A
+    add edx,[rsp+40]
     call .wait
     cmp qword [rsp+16],0
     je .next
     mov edx,FK_SEM_B
+    add edx,[rsp+40]
     call .wait
 .next:
     cmp r12d,r13d
@@ -89,13 +125,19 @@ enc_end_forks:
     mov [rbx+GRA_FK_PAY],eax
     add r15d,6
     mov [rbx+GRA_FK_N],r15d
+    cmp dword [rbx+GRA_DYN],0
+    je .own
+    mov rax,[rsp+32]
+    mov [rel g_fk_place],rax
+    jmp .pool
+.own:
     mov eax,[rbx+GRA_FK_OFF]
     lea eax,[rax+r15*4+255]
     and eax,~255
     mov [rel g_fk_next],eax
-    ; ---- to the device pool, as enc_end
     mov eax,[rel g_cur_next]
     mov [rel g_next],eax
+.pool:                                  ; ---- to the device pool, as enc_end
     mov r10d,[rbx+GRA_SLOT0]
     imul r10,r10,SLOT_BYTES
     lea rax,[rel g_host]
@@ -120,7 +162,7 @@ enc_end_forks:
 .full:
     mov rax,-1
 .ret:
-    add rsp,40
+    add rsp,56
     pop r15
     pop r14
     pop r13
@@ -171,9 +213,8 @@ enc_end_forks:
     shr rdx,32
     or edx,QMD_REL0_FLAGS_64B
     mov [rdi+25*4],edx
-    mov eax,[rsp+8+32]
-    mov [rdi+26*4],eax
-    mov dword [rdi+27*4],0
+    mov rax,[rsp+8+32]
+    mov [rdi+26*4],rax
     mov r10,[rsi]
     call dev_of
     shr rax,8
@@ -194,24 +235,26 @@ enc_end_forks:
     mov [rdi+4],edx
     shr rdx,32
     mov [rdi+8],edx
-    mov eax,[rsp+8+32]
-    mov [rdi+12],eax
-    mov dword [rdi+16],0
+    mov rax,[rsp+8+32]
+    mov [rdi+12],rax
     mov dword [rdi+20],LN_SEM_ACQ64
     add r15d,6
     ret
 
-; fk_submit(rdi = the graph): both semaphores to 0 (nothing of it runs), the host's
-; payload, the caches; its pushbuffer again
+; fk_submit(rdi = the graph): the host's payload; and a persistent one's semaphores to 0
+; (nothing of it runs) and its caches: its pushbuffer again
 fk_submit:
     push rbx
     mov rbx,rdi
     inc qword [rel g_seq]
     mov rdi,[rel g_ctrl]
-    mov qword [rdi+FK_SEM_A],0
-    mov qword [rdi+FK_SEM_B],0
     mov eax,[rbx+GRA_FK_OFF]
     lea rdi,[rdi+rax+FK_PB]
+    cmp dword [rbx+GRA_DYN],0
+    jne .pay
+    mov rcx,[rel g_ctrl]
+    mov qword [rcx+FK_SEM_A],0
+    mov qword [rcx+FK_SEM_B],0
     mov eax,NVC7C0_INV_GLOBAL_DATA_VAL
     cmp dword [rbx+GRA_INVALL],0
     je .inv
@@ -219,6 +262,7 @@ fk_submit:
     mov eax,NVC7C0_INV_ALL_CACHES_VAL
 .inv:
     mov [rdi+4],eax
+.pay:
     mov eax,[rbx+GRA_FK_PAY]
     mov rcx,[rel g_seq]
     mov [rdi+rax*4],rcx
@@ -231,5 +275,8 @@ fk_submit:
 section .bss
 alignb 4
 g_fk_next:      resd 1                  ; the next graph's pushbuffer
+g_fk_dyn:       resd 1                  ; dynamic segments so far
+alignb 8
+g_fk_place:     resq 1                  ; ... and their places
 g_slot_lane:    resb MAX_SLOTS          ; each slot's lane
 section .text

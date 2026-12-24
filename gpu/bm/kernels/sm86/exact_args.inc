@@ -89,7 +89,14 @@ pack_forms_alloc:
     ret
 %endif
 .q8e:
-    ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
+    ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]; Gemma's twice
+    ; (its experts' branch has the second half: runtime/ops/graph.asm "Lanes")
+%ifdef OPS_DRAFT
+    cmp dword [rel g_arch_buf],'gemm'
+    jne .q8e1
+    add r12d,r12d
+.q8e1:
+%endif
     mov rdi,r12
     imul rdi,rdi,MAX_CHUNK
     mov [rel x_q8e_n],edi

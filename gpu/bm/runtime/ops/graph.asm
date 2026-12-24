@@ -42,10 +42,10 @@ global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_re
 
 ; Lanes (OPS_LANES: the sm86 pack's engines).  The calls between two OP_LANEs are in one
 ; lane: 0 the graph's, 1 and 2 two branches that need nothing of each other, which the
-; encoder lets run side by side (encoders/qmd3_forks.inc).  Lane 2 has a half of FMT_Q8E's
-; scratch for itself.  A call keeps the lane it was made in, also when its launch goes out
-; later.  Only for one token's graph, which is recorded once and has a few rows; a profile
-; times one launch after the other.
+; encoder lets run side by side (encoders/qmd3_forks.inc).  Lane 2 has the second half of
+; FMT_Q8E's scratch, which the pack makes twice as large for it.  A call keeps the lane it
+; was made in, also when its launch goes out later.  A profile times one launch after the
+; other: no lanes then.
 %ifdef OPS_LANES
 extern enc_lane, enc_forks, enc_prof_buf, x_q8e_n
 global ops_lanes_off
@@ -153,14 +153,12 @@ ops_begin:
     mov dword [rel g_call_lane],0
     mov dword [rel g_own_q8e2],-1
     xor eax,eax
-    test edx,edx
-    jnz .lanes
-    cmp dword [rel ops_ctx+OC_B],4
-    ja .lanes
     cmp qword [rel enc_prof_buf],0
     jne .lanes
-    cmp dword [rel ops_lanes_off],0
-    jne .lanes
+    mov ecx,[rel ops_lanes_off]         ; 1: a chunk's graph has none, 2: none has
+    add ecx,edx
+    cmp ecx,2
+    jae .lanes
     test dword [rel ops_mode],PM_FTEST | PM_XTEST       ; (no card has run them)
     setnz al
 .lanes:
@@ -1485,7 +1483,7 @@ ops_ctx:        resb OC_SIZE
 g_acts:         resb MAX_ACTS * AC_SIZE
 alignb 16
 %ifdef OPS_LANES
-ops_lanes_off:  resd 1                  ; 1: every launch after the one before it
+ops_lanes_off:  resd 1                  ; 1: in a prompt's chunk every launch after the one before it, 2: always
 g_lanes_ok:     resd 1                  ; the graph being recorded may have lanes
 g_lane:         resd 1                  ; the lane of the calls from here on
 g_call_lane:    resd 1                  ; ... of the call whose launches go out

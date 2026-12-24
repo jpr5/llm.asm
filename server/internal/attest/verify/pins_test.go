@@ -25,6 +25,7 @@ func TestPinsNeverIgnored(t *testing.T) {
 		{"pcr", func(e *Expect, v string) { e.PCRs = map[int]string{4: v} }},
 		{"engine-sha256", func(e *Expect, v string) { e.EngineSHA256 = v }},
 		{"server-sha256", func(e *Expect, v string) { e.ServerSHA256 = v }},
+		{"model-sha256", func(e *Expect, v string) { e.ModelSHA256 = v }},
 		{"tls-key", func(e *Expect, v string) { e.TLSKey = v }},
 	}
 	fake := newFakeTDX()
@@ -45,25 +46,25 @@ func TestPinsNeverIgnored(t *testing.T) {
 		right map[string]string
 	}{
 		{"aws sev-snp", recording("aws-snp"), Expect{Now: awsRecorded},
-			map[string]string{"snp-measurement": awsMeasurement, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+			map[string]string{"snp-measurement": awsMeasurement, "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"gcp sev-snp", recording("gcp-snp"), Expect{Now: gcpRecorded},
-			map[string]string{"snp-measurement": gcpMeasurement, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+			map[string]string{"snp-measurement": gcpMeasurement, "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"azure container", recording("azure-snp-tls"), Expect{Now: recordedTLS},
-			map[string]string{"snp-measurement": azureMeasurement, "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+			map[string]string{"snp-measurement": azureMeasurement, "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"azure bare metal", recording("azure-bm"), Expect{Now: bmRecorded},
 			map[string]string{"snp-measurement": azureMeasurement, "image-digest": bmImage, "config": bmConfig, "pcr": "-"}},
 		{"tdx (a test signer)", func(t *testing.T) (*attest.Evidence, []byte) {
 			nonce := []byte("0123456789abcdef")
 			return must(fake.open(t, "weights").Evidence(nonce, nil)), nonce
-		}, tdx, map[string]string{"tdx-measurement": tdxMRTD, "rtmr": tdxRTMR, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+		}, tdx, map[string]string{"tdx-measurement": tdxMRTD, "rtmr": tdxRTMR, "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"azure tdx", recording("azure-tdx"), Expect{Now: azureTDXRecorded},
-			map[string]string{"tdx-measurement": azureMRTD, "rtmr": strings.Repeat("00", 48), "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+			map[string]string{"tdx-measurement": azureMRTD, "rtmr": strings.Repeat("00", 48), "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"aws nitrotpm", recording("nitrotpm"), Expect{Now: nitroRecorded, Platforms: []string{"nitrotpm"}},
-			map[string]string{"pcr": nitroPCR4, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+			map[string]string{"pcr": nitroPCR4, "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"google-vtpm (a test signer)", func(t *testing.T) (*attest.Evidence, []byte) {
 			nonce := []byte("0123456789abcdef")
 			return google.evidence(t, nonce), nonce
-		}, googleExp, map[string]string{"pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+		}, googleExp, map[string]string{"pcr": "-", "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 		{"bare metal, no platform", recording("qemu-bm"), Expect{AllowNoPlatform: true},
 			map[string]string{"image-digest": qemuImage, "config": "-", "pcr": "-"}},
 		{"container, no platform", func(t *testing.T) (*attest.Evidence, []byte) {
@@ -71,7 +72,7 @@ func TestPinsNeverIgnored(t *testing.T) {
 			ev.Platform = nil
 			return ev, nonce
 		}, Expect{AllowNoPlatform: true, Now: recordedTLS},
-			map[string]string{"pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+			map[string]string{"pcr": "-", "engine-sha256": "-", "server-sha256": "-", "model-sha256": "-", "tls-key": "-"}},
 	} {
 		t.Run(p.name, func(t *testing.T) {
 			ev, nonce := p.load(t)

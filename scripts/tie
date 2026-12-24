@@ -65,6 +65,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
                      [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
                      [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
+                     [--model-sha256 HEX]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
@@ -78,7 +79,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
-                     [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--engine-sha256 HEX] [--server-sha256 HEX] [--model-sha256 HEX]
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
@@ -1847,6 +1848,8 @@ def verify_attest(a):
         args += ["--image-digest", d]
     if a.config:
         args += ["--config", os.path.abspath(a.config)]
+    if a.model_sha256:
+        args += ["--model-sha256", a.model_sha256]
     if a.fetch_certs:
         args += ["--fetch-certs"]
     for p in a.attest_platform or []:
@@ -1864,9 +1867,9 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
-                "engine_sha256", "server_sha256", "allow_no_platform", "evidence", "request", "at"),
+                "engine_sha256", "server_sha256", "model_sha256", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2239,6 +2242,8 @@ def main(argv):
     v.add_argument("--image-digest", action="append", metavar="HEX",
                    help="with --attest, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX SHA-384)")
     v.add_argument("--config", metavar="FILE", help="with --attest, the no-OS image: the LLM.CFG it has to run with")
+    v.add_argument("--model-sha256", metavar="HEX",
+                   help="with --attest or --receipt: the model file's sha256; needed when the manifest names no model")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",

@@ -237,7 +237,7 @@ against; it holds for one start of the server, so save it after each.
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -736,8 +736,9 @@ No CPU vendor signs, so it does not protect against Google. It has the rank of
 > evidence, and Google's signature covers it, so it cannot be cut out. Everyone who may ask the
 > server for evidence, or to whom you give a saved one, can read them. The server prints them at its start.
 
-**It does not say that the GPU computed the answers.** TIE's GPU engine does not run on a card in
-confidential mode yet ([GPU-CC.md](GPU-CC.md)); a server that attests this way today computes on the CPU.
+**It does not say that the GPU computed the answers.** The server has not run TIE's engine for such a card on a real one
+yet ([GPU-CC.md](GPU-CC.md)); the one that attested on the G4 computed on the CPU. What each check proves, and what it leaves
+open, is [there too](GPU-CC.md#checking-the-evidence-step-by-step).
 
 ```
 Google's EK/AK root ─► intermediate ─► certificate of the VM's attestation key

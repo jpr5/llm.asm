@@ -242,7 +242,7 @@ m = {"form": "gpu-cc-image", "platform": "linux/amd64", "revision": rev, "kernel
      "server_sha256": sha("server"), "engine_sha256": sha("engine"), "boot_sha256": sha("sbin/tie-boot"),
      "packages": [dict(zip(("name", "version", "sha256"), l.split())) for l in open(packages)]}
 if ext:
-    m["model_sha256"] = sha("model/model." + ext)
+    m["model"] = {"sha256": sha("model/model." + ext)}
 if gpu or selftest:
     m["test_image"] = True
 with open(out, "w") as f:

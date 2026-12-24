@@ -15,7 +15,7 @@
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
-// --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
+// --server-sha256 H, --model-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --attest-platform P (repeatable; default: the confidential
 // VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
@@ -129,19 +129,21 @@ func pins(name string, l list) (map[int]string, error) {
 }
 
 type common struct {
-	manifest, engine, server string
-	snp, pcrs, platforms     list
-	efis, images             list
-	config                   string
-	noPlatform, fetch        bool
-	jsonOut                  bool
-	tdx                      tdxFlags
+	manifest              string
+	engine, server, model string
+	snp, pcrs, platforms  list
+	efis, images          list
+	config                string
+	noPlatform, fetch     bool
+	jsonOut               bool
+	tdx                   tdxFlags
 }
 
 func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.manifest, "manifest", "expected build manifest (BUILD.JSON); default: the one the server serves")
 	oneVar(fs, &c.engine, "engine-sha256", "expected sha256 of the engine binary")
 	oneVar(fs, &c.server, "server-sha256", "expected sha256 of the server binary")
+	oneVar(fs, &c.model, "model-sha256", "expected sha256 of the model file; needed when the manifest names no model")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
@@ -155,7 +157,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
-	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, SNPMeasurements: c.snp, Platforms: c.platforms,
+	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)

@@ -54,6 +54,10 @@ type Expect struct {
 	// the same platform, otherwise reported only.
 	EngineSHA256 string
 	ServerSHA256 string
+	// ModelSHA256: the expected digest of the model file; empty: the
+	// manifest's. A manifest that names no model (an image that fetches the
+	// model at start) fails without it.
+	ModelSHA256 string
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
 	// bytes). Empty: not pinned; on Azure it must then be one of SeenOnAzure,
 	// elsewhere it is reported with a warning.
@@ -497,7 +501,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		}
 	}
 	if man == nil {
-		r.note("warn", "no build manifest: the model digest %s is not compared with one", events["model"].SHA256)
+		if exp.ModelSHA256 == "" {
+			r.note("warn", "no build manifest: the model digest %s is not compared with one", events["model"].SHA256)
+		}
 	} else {
 		ms := sha256.Sum256(man)
 		r.add(!events["manifest"].Absent && events["manifest"].SHA256 == hex.EncodeToString(ms[:]),
@@ -512,8 +518,12 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			} `json:"reference"`
 		}
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
-			r.add(m.Model.SHA256 != "" && events["model"].SHA256 == m.Model.SHA256,
-				"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
+			if m.Model.SHA256 != "" {
+				r.add(events["model"].SHA256 == m.Model.SHA256,
+					"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
+			} else if exp.ModelSHA256 == "" {
+				r.add(false, "the build manifest names no model: measured model %s is compared with nothing (--model-sha256)", events["model"].SHA256)
+			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
 					r.note("warn", "measured engine NOT compared: the manifest has no digest of one (--engine-sha256)")
@@ -529,6 +539,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 	if ev.Kind != attest.KindBareMetal && exp.ServerSHA256 == "" {
 		r.note("warn", "measured server %s NOT compared with anything: it is the program that answers, and what it measured is its word (--server-sha256)", short(events["server"].SHA256))
+	}
+	if exp.ModelSHA256 != "" {
+		r.add(strings.EqualFold(events["model"].SHA256, exp.ModelSHA256), "measured model is the expected one")
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")

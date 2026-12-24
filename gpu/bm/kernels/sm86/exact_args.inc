@@ -35,21 +35,26 @@ pack_forms_alloc:
     ret
 %else
     mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK
+    mov eax,[rbx+OC_MAX_CHUNK]
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8X],rax
     mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,3
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8X_SC],rax
     mov rdi,r12                         ; scales and block sums: K / 64 steps x
-    imul rdi,rdi,MAX_CHUNK / 4          ; 16 bytes per token (upstream's kq_ss)
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,2
+    imul rdi,rax                       ; 16 bytes per token (upstream's kq_ss)
     xor esi,esi
     call fam_alloc
     test rax,rax

@@ -463,6 +463,7 @@
 %define OC_SIZE         192
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
+%define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 
 ; graph kinds (ops_begin): carveout and prefetch defaults of their launches
 %define GK_DECODE       0

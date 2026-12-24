@@ -303,6 +303,7 @@
         .equ    OC_Q8E_XSUM, 184
         .equ    OC_SIZE, 192
         .equ    MAX_CHUNK, 512
+        .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0
         .equ    GK_BATCH, 1
         .equ    FAM_QWEN3, 1

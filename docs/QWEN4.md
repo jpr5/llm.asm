@@ -124,7 +124,7 @@ So this model turns small roundings into larger differences than others do, in e
 
 Qwen4's files have a small extra layer that guesses the token after the next one (`blk.40`, `nextn_predict_layers` 1; the MTP block, for multi-token prediction).  The NVIDIA engine can use it to run two tokens in one pass.  A right guess saves a step.  A wrong one costs some time and nothing else.
 
-**It is off** unless you ask for it, and has run on an L4 only.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container (there also `true`, `yes` or `on`; a value that is neither yes nor no stops the start).  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
+**It is off** unless you ask for it, and has run on an L4 and an L40S.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container (there also `true`, `yes` or `on`; a value that is neither yes nor no stops the start).  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
 
 **The answers don't change.**  The engine still takes one token and gives the scores for the next.  With drafting it computes the scores after the guess in the same pass.  When the server's next token is the one guessed, they are the answer.  When it isn't, they are thrown away, and the token runs as always.  So it makes no difference to a token or its probability whether the server takes the best token or draws one, and a receipt doesn't mention drafts.
 
@@ -177,15 +177,19 @@ On an L4 (AWS g6.xlarge, driver 595, December 24, 2026), Unsloth's UD-IQ4_XS and
 - In exact mode with drafts, the five recorded requests gave the recorded answers, and three answers of 192 tokens the CPU engine's tokens.
 - It took about 110 MiB more of the card's memory.
 
+An L40S (AWS g6e.xlarge) passed the same checks on the same day.
+
 `tieops`, 192 tokens after a short prompt, the middle of three runs, tokens/s:
 
-| text | guesses right (exact) | exact | with drafts | fast | with drafts |
+| card and text | guesses right (exact) | exact | with drafts | fast | with drafts |
 |---|---|---|---|---|---|
-| a Python function with tests | 89% | 51.1 | 66.5 | 67.2 | 85.7 |
+| L4: a Python function with tests | 89% | 51.1 | 66.5 | 67.2 | 85.7 |
 | an explanation | 75% | 51.0 | 61.4 | 67.0 | 75.2 |
 | a story | 57% | 51.0 | 55.0 | 67.0 | 70.2 |
+| L40S: the Python function | 89% | 96.1 | 147.0 | 156.6 | 211.3 |
+| the story | 57% | 96.0 | 121.8 | 156.7 | 184.5 |
 
-llama.cpp v1.2.0 wrote 66.4 tokens/s on the same card and file, without drafts: compare that with fast mode.
+llama.cpp v1.2.0 wrote 66.4 tokens/s on the L4 and 138.8 on the L40S with the same file, without drafts: compare that with fast mode.
 
 ## Checked
 

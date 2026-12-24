@@ -98,9 +98,9 @@ def go_outside():
 def downloads():
     """Hosts that scripts, workflows and image builds fetch from."""
     n = set()
-    for f in files(".github/**/*.yml", "scripts/**/*", "docker/**/*", "Dockerfile", skip=(".md", "scripts/site/", "/test", "test_", "scripts/calib/", "check_attack_surface")):
+    for f in files(".github/**/*.yml", "scripts/**/*", "docker/**/*", "Dockerfile", "x86/baremetal/tls/build.sh", skip=(".md", "scripts/site/", "/test", "test_", "scripts/calib/", "check_attack_surface")):
         for l in code(read(f), "#").split("\n"):
-            if not re.search(r"\bcurl\b|\bwget\b|urlopen|urlretrieve|git (-c \S+ )?clone|_URL=|url=|\bu=|Request\(", l):
+            if not re.search(r"\bcurl\b|\bwget\b|urlopen|urlretrieve|git (-c \S+ )?clone|_URL=|url=|\bu=|Request\(|\bget \"", l):
                 continue
             for h in re.findall(r"https?://([A-Za-z0-9.-]+\.[a-z]{2,})(?=[/\"'}): ?]|$)", l):
                 if not re.search(r"example\.|\.test$|\.tie$|\.invalid$|w3\.org|spdx|slsa", h):

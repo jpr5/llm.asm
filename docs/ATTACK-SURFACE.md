@@ -72,7 +72,7 @@ On a cloud every `/v1/` route needs the token, and without one they're all refus
 |---|---|---|---|
 | `/v1/chat/completions` | 1 2 4 5 | one buffer per connection; at most 256 messages; the queue | `make test-vec-attack-x86` `make test-vec-attack-a64` `aarch64/baremetal/tests/sec_test.py: http` `make test-baremetal-server-x86` `make test-baremetal-sec-a64` |
 | `/v1/embeddings` `/v1/rerank` | 1 2 4 | the list is read as far as it was counted; the answer's length is checked first | `make test-vec-attack-x86` `make test-vec-attack-a64` |
-| `/v1/attestation` | 1 6 10 | one at a time; one waiting place per connection | `make test-baremetal-azure-x86` `make test-baremetal-tdx-x86` |
+| `/v1/attestation` | 1 6 10 | one at a time; one waiting place per connection.  Without the token only over HTTPS and with `TIE_ATTEST_OPEN=1`: five at once, then one every ten seconds | `make test-baremetal-azure-x86` `make test-baremetal-tdx-x86` `TestAzureImageOpenEvidence` |
 | `/v1/models` `/v1/internal/boot` | 5 | the token | `make test-baremetal-echo-x86` |
 | `/v1/internal/poweroff` `/v1/internal/reboot` | 3 | the token, and closed on an image without one | `aarch64/baremetal/tests/sec_test.py: token_empty` `make test-baremetal-power-x86` |
 | `/v1/internal/power` `/v1/internal/power/event` | 1 | the token; two waiting places | `make test-baremetal-power-a64` |
@@ -88,6 +88,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `TIE_TOKEN=` `token=` | 3 | empty is no token; without one a cloud instance refuses `/v1/` | `aarch64/baremetal/tests/sec_test.py: token_empty` `make test-baremetal-md-a64` `make test-baremetal-cvm-x86` |
 | `TIE_ALLOW_UNPROTECTED_MEMORY=` `allow_unprotected_memory=` | 3 8 | only a clear `1`, and on a confidential VM not from the user data; said on the console | `make test-baremetal-wx-x86` `make test-baremetal-md-x86` `make test-nic-attack-x86` |
 | `TIE_TCP_PEER_CONNS=` `tcp_peer_conns=` `TIE_ALLOW_UNPROTECTED_TCP=` `allow_unprotected_tcp=` | 1 3 | a value not understood keeps the default limit | `make test-baremetal-net-a64` `make test-baremetal-net-x86` |
+| `TIE_ATTEST_OPEN=` | 1 3 | only a clear `1`, and only in the image with HTTPS; opens the evidence and nothing else | `TestAzureImageOpenEvidence` |
 | `metadata=` `metadata_addr=` `ip=` `gw=` | 3 6 | link-local by default | `make test-baremetal-md-x86` |
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
 | `engine=` `TIE_EXACT=` | 3 10 | an option the engine doesn't know stops the boot | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` |
@@ -104,6 +105,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 |---|---|---|---|
 | `net` `siphash` | 4 6 7 | Ethernet, ARP, IPv4, DHCP from anybody on the wire | `aarch64/baremetal/tests/sec_test.py: malformed` `aarch64/baremetal/tests/net_test.py: dhcp` `make test-baremetal-net-x86` |
 | `tcp` | 1 4 7 | segments from anybody | `aarch64/baremetal/tests/net_test.py: flood` `aarch64/baremetal/tests/net_test.py: isn` `make test-baremetal-tcp-x86` `make test-baremetal-sec-x86` |
+| `tls` | 1 3 4 7 8 | in the image with HTTPS (in no release yet): TLS records from anybody, for rustls and HACL\* ([x86/baremetal/tls](../x86/baremetal/tls/README.md)).  Four handshakes a round, 32 records without text for each connection, memory of its own for each | `make test-tls` `make fuzz-tls` `make test-baremetal-tls-x86` |
 | `http` | 1 3 4 5 | requests | `aarch64/baremetal/tests/sec_test.py: slowloris` `aarch64/baremetal/tests/sec_test.py: path_log` |
 | `api` `fmt` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `aarch64/baremetal/tests/sec_test.py: fuzz` `make test-baremetal-server-x86` `make test-fmt-x86` |
 | `vec` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `make test-vec-attack-a64` |
@@ -169,6 +171,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | host | kinds | what for, and how it's checked | tests |
 |---|---|---|---|
 | `github.com` `awscli.amazonaws.com` `dl.k8s.io` `get.helm.sh` | 6 | tools, by a sha256 in the script.  The benchmark scripts take llama.cpp by its tag | `scripts/dist/test.sh: cosign` |
+| `raw.githubusercontent.com` `static.rust-lang.org` | 6 | HACL\* and the Rust compiler for the image with HTTPS, each file by its sha256 (`x86/baremetal/tls/sources.pins`).  Its crates come from crates.io, by the sha256 in `Cargo.lock` | `make test-tls` |
 | `huggingface.co` | 6 9 | models, by commit and sha256 (`scripts/dist/pins`) | `scripts/dist/test.sh: sha256` |
 | `git.kernel.org` | 6 | GPU firmware, by commit and sha256 | `make test-gpu-firmware` |
 | `codeload.github.com` | 6 | TIE's own source of one commit, on a test machine | none: the commit's hash is in the address, and the machine is deleted after the test |

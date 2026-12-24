@@ -1478,9 +1478,8 @@ and 4 reserved bytes. Both engines read it through the same code as a version
 (x86 `CTX_LMHEAD_PTR`, ARM a Q8_0 matrix of its own at `CTX_LM_PTR`), with
 upstream's checks at upstream's place (after the file size). The
 exporter writes version 4 (`--q4-version 3` for the earlier header, which
-is read for a transition only); `make test-compat` holds it
-to upstream's bytes and runs each side's files in the other side's engine,
-`make test-q4-v4-a64` compares the two headers on the ARM engines.
+is read for a transition only); `make test-export` holds it
+to upstream's bytes, `make test-q4-v4-a64` compares the two headers on the ARM engines.
 
 The rule, for a file with magic `ASML` and version 3 (u32 at offset 4):
 

@@ -55,20 +55,23 @@ grids:
         cells: {cpu: released, nvidia: fast, v100: none, blackwell: none, v710: none, apple: released}
         notes: {cpu: from source, nvidia: "exact on the L4 in the next release"}
       - name: Qwen3.8-27B
-        cells: {cpu: next, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
+        notes: {nvidia: "exact on the L40S"}
       - name: Muse Glimmer 1.5 30B
-        cells: {cpu: next, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: gpt-oss-20b
-        cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: Gemma 4
-        cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
+        notes: {nvidia: "26B, and 31B on the L40S"}
       - name: Nemotron 3.5 Lightning 30B
         cells: {cpu: progress, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Nemotron 3, Granite 4.0-H
-        cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
+        notes: {nvidia: "Nemotron's 4B, exact on the L4"}
       - name: Qwen3-Next, Kev
         cells: {cpu: released, nvidia: none, v100: none, blackwell: none, v710: none, apple: none}
-    after: "NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B in our tests, and we're working on its speed."
+    after: "NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B and Qwen3.5-4B in our tests, and we're working on its speed."
 
   - id: ways
     title: Ways to Run It

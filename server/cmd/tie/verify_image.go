@@ -101,6 +101,9 @@ func orNone(v any) *object {
 }
 
 func readManifest(file string) (*object, error) {
+	if st, err := os.Stat(file); err == nil && st.Size() > 16<<20 { // it can be out of anybody's image
+		return nil, fmt.Errorf("%s is no build manifest: %d bytes", file, st.Size())
+	}
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err

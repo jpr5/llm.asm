@@ -712,11 +712,19 @@ source declares:
   `rows(t)`, `cols(t)`, `has(t)`, arithmetic, `min`/`max`/`sqrt`, `c ? a : b`.
 - `context cap=E per_pos=E reserve=E`: positions, from free VRAM.
 - `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
-  [types T...]`: the GGUF types the program and its pack serve. A file with
+  [types T...] shape k=E [m=E]`: the GGUF types the program and its pack serve. A file with
   another type, a missing tensor or an unknown architecture is not served
   (`ops_probe`), and the host may run another engine for it. Types after the
   word `test` have only rows that no card has run: without `TIE_FAST=t` or
-  `TIE_EXACT=t` they count as another type.
+  `TIE_EXACT=t` they count as another type. `shape` is the
+  length of a row and the number of rows (1 without `m`), worked out from the file's
+  keys. Every tensor has to have one: NASM stops without it. The kernels size their work by the keys, so
+  a file whose tensor has another shape is refused, by every engine.
+- `check E`: what else the keys must satisfy, before a tensor is placed: heads that divide,
+  sizes the kernels and the runtime's tables have room for, tables that end inside their tensor. A
+  file is somebody else's: anything a kernel or a loop takes from a key needs its limit here.
+  `count(@key)` is the number of entries of an array, `ends(@a, @b)` the largest
+  `a[i] + b[i]` of two arrays (2^63, past any limit, where a `b[i]` is 0 or the lengths differ).
 - `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
   recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
@@ -2485,10 +2493,12 @@ rewrites that in the build tree as a multiplication by the group's reciprocal,
 and `make test-gpu-gated` runs the five kernels on the emulator for groups of 1
 to 8.  A chunk's gates come from `k_x_gate35` when the value heads are no power
 of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
-shape, `synth-q35-27b.gguf`, with the CPU engine.  No 27B file has run on a card, nor one with an MTP block, so
-the engine starts with neither (`q35_untried` in `runtime/ops/prog.asm`), and
-`scripts/tie build --gpu` refuses them.  For a test, `TIE_FAST=t` starts fast mode
-(tieops, tie-gpu) and `TIE_EXACT=t` exact mode (tieops).  F32 `ssm_alpha` and
+shape, `synth-q35-27b.gguf`, with the CPU engine.  The engine starts with a 27B
+file where one has run, fast mode on the A10G, L4 and L40S and exact mode on the
+L40S, and only if its `ssm_alpha` is quantized (`q35_untried` and `q35_ran` in
+`runtime/ops/prog.asm`).  It refuses other files with an MTP block everywhere, and `scripts/tie build --gpu` refuses what no card starts with.  For a
+test, `TIE_FAST=t` starts fast mode (tieops, tie-gpu) and `TIE_EXACT=t` exact mode
+(tieops).  F32 `ssm_alpha` and
 `ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
 them a file of another shape goes to upstream's Qwen3.5 engine, as before.
 
@@ -2511,6 +2521,43 @@ reference decoder.  Whole prompts of `synth-q35-ud.gguf`, a small file with thes
 types and the 27B's shape, are on the emulator as close to the CPU engine's as the
 plain file's.
 
+<a id="qwen38-27b"></a>
+Qwen3.8-27B on the cards (Thu Dec 24, 2026; NVIDIA 595.112.07; sessions q38-card on
+an L4, g2-standard-4, and tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge),
+LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes.
+
+Exact mode, on the L40S: the CPU engine's bytes in the logits after prompts of 1,536
+and 1,520 tokens and after 8 and 16 tokens written, and its text for the five
+recorded requests, one of them sampled, one a conversation and one a long prompt.
+
+Fast mode against the CPU engine's exact logits, over the whole vocabulary; the
+most likely token is the same everywhere.  KL divergence / largest difference:
+
+| after | A10G | L4 | L40S |
+|---|---|---|---|
+| a prompt of 1,536 tokens | 1.2e-5 / 0.22 | 7.0e-6 / 0.22 | 6.4e-6 / 0.20 |
+| a prompt of 1,520 tokens | 1.4e-3 / 0.25 | 1.1e-3 / 0.28 | 1.6e-3 / 0.27 |
+| 8 tokens written after it | 1.5e-4 / 0.36 | 1.6e-4 / 0.38 | 8.2e-5 / 0.29 |
+| 16 tokens written after it | 1.8e-5 / 0.21 | 7.4e-6 / 0.20 | 6.9e-6 / 0.18 |
+
+The five requests gave the CPU engine's text on the L4 and the L40S.  On the A10G
+the sampled one left it after 195 characters.
+
+tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention off / on
+(`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
+
+| | 512-token prompt | 4,096-token prompt | 128 tokens written |
+|---|---|---|---|
+| L40S, exact | 1,286 | 1,112 | 25.1 |
+| L40S, fast | 2,560 | 2,348 | 40.3 |
+| L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
+| A10G, fast | 1,202 | 1,110 | 28.1 |
+| L4, fast | 710 | 651 | 14.8 |
+| L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
+
+Of a 512-token chunk of the long prompt, the matrix products take 75% in fast mode,
+the attention 9% and the delta rule 9%.
+
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run
 gave the bytes of the x86 CPU engine's `--exact`:
@@ -2531,8 +2578,7 @@ the same up to there.) Speed, `lbench 512 128`, ms, exact / fast:
 | L4 | 227 / 113 | 2,702 / 1,601 |
 | L40S | 83.5 / 36.6 | 1,220 / 618 |
 
-Other Qwen3.5 sizes and other files' types have not been run in exact mode on
-a GPU.
+Of the other sizes, [Qwen3.8-27B](#qwen38-27b) has run in exact mode on a GPU.
 
 ### tie-exact/0.2 on the cards
 
@@ -3107,7 +3153,7 @@ them), so these programs pass a vector of the layer there.
 Format additions (old programs keep their bytes; `opdump.py` reads them):
 
 - the header's dword at 148: the offset of an extension table (0: none),
-  `dd n, rx, tx[, req]`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
+  `dd n, rx, tx[, req[, tt[, cache, check, shapes]]]`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
   `freqs` (a tensor whose values divide the inverse frequencies, in double,
   as `arch_rope_freqs`) and `factor` (cos and sin times it); per tensor a
   row order at upload (`perm pad to=E`: rows of zeros up to a multiple of E;
@@ -3116,6 +3162,9 @@ Format additions (old programs keep their bytes; `opdump.py` reads them):
   the halves of the head turn, the rest where cos is 1); with n = 3 the
   `requires E` expression: the program serves its arch only where E is not
   0, and is picked before a program of the same arch listed after it.
+  Every program TIE has is written with n = 7: the offset of the masks of the types after `test` (0: none),
+  the `context` line's `cache` expression, the `check` expression and the offset of two expressions a
+  tensor, k and m; `req`, `cache` and `check` are -1 where the program has none.
 - the expression function `fdiv64(a, b, c)`: a / (b c) in double, rounded
   once; the op `scale` (op 17): each value times `c`; the attention keys
   `bq bk bv` (bias VAs) and `rot`.
@@ -3242,6 +3291,12 @@ TIE 202 million cycles and 11.9 J, llama.cpp 205 million and 11.6 J.  Fetching
 from memory is about 3 J of a prompt, writing to shared memory about 1.5 J.
 Marking the fetches not to fill the L1 cache, or to leave it first, costs 5%
 and 2%.
+
+On the L4 and L40S, a chunk of more than 32 tokens runs attention kernels that
+fetch the next keys and values while they compute (`attn_kv.inc`).  On an L4 they
+gave the logits of the kernels the A10G runs, bit for bit: Qwen3-8B Q4_K_M after
+700 tokens, and a small made-up file with the attention of Qwen3-30B-A3B.  That
+model itself has not been timed with them, and neither has the L40S.
 
 Phi-4-mini-instruct Q4_K_M (session gpu2; llama.cpp's numbers from session
 gpu3, the same release): exact, the standard chat prompt's logits `89ad9012`

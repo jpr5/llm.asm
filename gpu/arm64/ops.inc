@@ -386,5 +386,5 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
-        .fill   OP_COUNT - 37, 1, 0
+        .skip   OP_COUNT - (. - out_slots)      // (graph.asm's times: the numbers no op has yet)
 .endm

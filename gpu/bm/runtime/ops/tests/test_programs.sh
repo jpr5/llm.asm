@@ -30,7 +30,7 @@ else echo "test_programs: sample's dump differs:"; diff "$top/tests/sample.dump"
 # 3. errors: a declaration and a forward graph line in a program that is
 # otherwise right
 bad() {
-	printf '%%include "opg.inc"\nfamily bad 1\ncontext cap=1 per_pos=1 reserve=1\ntensor t "t"\nact a 1\n%s\ngraph forward\n%s\nend\ngraph head\nend\nendfamily\n' "$1" "$2" > "$tmp/bad.asm"
+	printf '%%include "opg.inc"\nfamily bad 1\ncontext cap=1 per_pos=1 reserve=1\ntensor t "t" shape k=1\nact a 1\n%s\ngraph forward\n%s\nend\ngraph head\nend\nendfamily\n' "$1" "$2" > "$tmp/bad.asm"
 	if asm "$tmp/bad.asm" "$tmp/bad.opb" > "$tmp/bad.log" 2>&1; then
 		echo "test_programs: accepted: $1 $2"; rc=1
 	elif ! grep -q 'opg: ' "$tmp/bad.log"; then
@@ -50,7 +50,17 @@ bad 'u32 x = 1.0 << 2' ''
 bad 'u32 x = meta(@k' ''
 bad 'u32 x = 1 ? 2' ''
 bad 'u32 x = rows(nosuch)' ''
-bad 'tensor u "u" types q9' ''
+bad 'tensor u "u" types q9 shape k=1' ''
+bad 'tensor u "u"' ''
+bad 'tensor u "u" types f32' ''
+bad 'tensor u "u" shape m=1' ''
+bad 'tensor u "u" shape k=L' ''
+bad 'tensor u "u" shape k=1 2' ''
+bad 'tensor u "u" shape' ''
+bad 'check nosuch > 1' ''
+bad 'check 1' 'check 1'
+bad 'u32 x = count(3)' ''
+bad 'u32 x = ends(@a)' ''
 bad 'state s 1 when' ''
 bad 'rope r static theta=1.0' ''
 bad '' 'norm in=a out=a weight=nosuch'

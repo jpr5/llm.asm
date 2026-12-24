@@ -87,7 +87,7 @@ def main():
         ud = os.path.join(td, "q35-ud.gguf")            # and with a UD file's types
         with open(ud, "wb") as f:
             f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True, True))
-        cases += [("Qwen3.8-27B's shape%s, %s" % (w, m[2:]), p, m, "has not run on a card yet")
+        cases += [("Qwen3.8-27B's shape%s, %s" % (w, m[2:]), p, m, "has not run on this GPU yet")
                   for w, p in (("", new), (" in Q3_K", q3k), (" and a UD file's types", ud)) for m in ("--fast", "--exact")]
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))

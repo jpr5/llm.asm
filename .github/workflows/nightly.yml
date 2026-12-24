@@ -147,3 +147,37 @@ jobs:
           path: server/**/testdata/fuzz/
           if-no-files-found: ignore
           retention-days: 30
+
+  # The same for model files: changed at random, on both CPU engines and the GPU engines without a GPU
+  fuzz-files:
+    name: hostile model files, ${{ matrix.on }}
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy python3-jinja2 \
+            ${{ matrix.on == 'ubuntu-latest' && 'nasm binutils-aarch64-linux-gnu qemu-user' || '' }}
+      - name: The CPU engines
+        run: make -j"$(nproc)" fuzz-files FUZZ_FILES_SECONDS=1200 FUZZ_FILES_SEED="$GITHUB_RUN_ID"
+      - name: The GPU containers' and no-OS images' engine
+        if: matrix.on == 'ubuntu-latest'
+        run: make test-gpu-hostile-files HOSTILE_SECONDS=120 FUZZ_FILES_SEED="$GITHUB_RUN_ID"
+      - name: The ARM64 engine for NVIDIA's driver
+        if: matrix.on != 'ubuntu-latest'
+        run: make test-gpu-hostile-nv HOSTILE_SECONDS=600 FUZZ_FILES_SEED="$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: hostile-files-${{ matrix.on }}
+          path: build/fuzz-files/
+          if-no-files-found: ignore
+          retention-days: 30

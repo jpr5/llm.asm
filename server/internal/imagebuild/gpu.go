@@ -157,15 +157,23 @@ func (s *shape) gpuCheck() (string, error) {
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"
+	b27 := false // the 27B's shape: not on every card, nor in both modes on each
 	if q35 {
-		about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
 		why := ""
 		if s.mtp != 0 {
 			why = "it has an MTP block"
 		} else if s.kvHeads > 0 && s.heads > 0 && bits.OnesCount64(uint64(s.heads/s.kvHeads)) > 1 {
 			why = fmt.Sprintf("it has %d query heads to %d KV heads", s.heads, s.kvHeads)
 		}
-		if why != "" {
+		b27 = why != "" && s.arch == "qwen35" && s.heads == 6*s.kvHeads
+		if b27 && s.tensor["blk.0.ssm_alpha.weight"] == "F32" {
+			b27, why = false, "a 27B file with F32 ssm_alpha"
+		}
+		if b27 {
+			about += "; this file starts in fast mode on an NVIDIA A10G, L4 or L40S, in exact mode on an L40S only"
+		} else if why == "" {
+			about += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
+		} else {
 			return "", refuse("a Qwen3.5 file of this kind (%s) has not run on a GPU yet, so the engine does not start with it "+
 				"(but with TIE_FAST=t, for a test): the CPU images run it", why)
 		}
@@ -179,7 +187,7 @@ func (s *shape) gpuCheck() (string, error) {
 	if len(bad) > 0 {
 		return "", refuse("the GPU engine for %s does not read tensors of type %s (it reads %s)", s.arch, strings.Join(bad, ", "), strings.Join(e.Types, ", "))
 	}
-	if !q35 { // those have the other engine
+	if b27 || !q35 { // those have the other engine
 		if why := s.tensors(e); why != "" {
 			return "", refuse("%s: the CPU images run it", why)
 		}

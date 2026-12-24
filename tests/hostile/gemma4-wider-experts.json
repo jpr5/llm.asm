@@ -1,0 +1,1 @@
+{"file":"synth-gm-moe.gguf","ops":[["num","gemma4.expert_feed_forward_length",8192],["fit"],["again"]],"options":["-t","2","-n","1","-c","512","--no-think","--fast-native","--temp","1","--topp","0.9","-p","a"]}

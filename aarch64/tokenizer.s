@@ -397,7 +397,8 @@ tok_build_chat_prompt:
         ldr     w9, [x12, #CTX_TOK_IM_START]
         str     w9, [x20]
         ADDR    x0, tok_eff_sys
-        mov     x1, #(tok_eff_sys_e - tok_eff_sys)
+        ADDR    x1, tok_eff_sys_e               // (its length: Mach-O's assembler takes no
+        sub     x1, x1, x0                      // difference of labels as a number, tie-metal)
         add     x2, x20, #4
         sub     x3, x21, #24                    // room for the rest of the template
         bl      tok_encode_bpe

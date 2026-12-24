@@ -31,9 +31,15 @@ what isn't encrypted. Tests: `make test-hyperv-cvm-x86`, `test-hyperv-tdx-x86`,
 
 Trusted everywhere else: the cloud host and hypervisor (and so the values the
 network card's device side supplies), the cloud's instance metadata service (the
-image takes its token from the user data it serves), the boot volume with
-`LLM.CFG`, and the model file's integrity. A model file that is truncated or damaged must be refused
-with an error line; it is not treated as an attacker's input beyond that.
+image takes its token from the user data it serves), and the boot volume with
+`LLM.CFG`.
+
+A model file is an attacker's input too, because people run files that strangers
+publish. Whatever a GGUF or `.asmbin` file says about itself, an engine
+refuses it with an error line or runs it. It must not read or write outside its
+memory, hang, or let the file's text control a terminal. What the model then
+answers is up to whoever made the file: nothing here tells a good model from a
+bad one.
 
 Attestation (container, optional: an image built with `scripts/tie build
 --attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM,
@@ -226,7 +232,14 @@ offset table and the token ids inside its byte and merge tables are checked
 against the file and the vocabulary before anything is read through them,
 in `.asmbin` and GGUF files alike; a file that fails is refused with one
 line and exit status 2 (`scripts/test_model_check.py`,
-`make test-gguf-a64`). The file's contents are compared with a check file
+`make test-gguf-a64`). The GPU engines, tie-metal and the ARM64 engine for
+NVIDIA's driver work out every tensor's size from the file's keys, and refuse a
+file whose tensors have another one, or whose keys are past what the kernels and
+tables have room for ([GPU-OPS.md](GPU-OPS.md#graph-programs)). The tests
+change small files of every family in several places at once and run them with
+an unmapped page behind every block of memory: `make test-hostile-files` and
+`make test-gpu-hostile-files` on every change, `make fuzz-files` every night
+with another seed. The file's contents are compared with a check file
 that ships beside it (one CRC32C per 64 KiB) before the model is served,
 in the container and in the bare-metal image, and a file that does not
 match stops the start ([server/README.md](../server/README.md#model-check-at-start),
@@ -237,7 +250,8 @@ renders its own built-in templates and refuses a Qwen file whose template
 is not on its list of hashes. `scripts/tie build` may put a known
 template's text into a user's file in place of an unknown one that renders
 the same; that rendering runs once, at build time, on the builder's own
-machine and file, in jinja2's sandbox, never in an image
+machine, in jinja2's sandbox (a version with a known hole is refused) and in a process
+of its own with a limit on time and, on Linux, memory, never in an image
 ([build-your-own.md](build-your-own.md#chat-templates)).
 
 ## What is not defended
@@ -281,7 +295,8 @@ machine and file, in jinja2's sandbox, never in an image
   tokenizer does not look for the template's special tokens in it, so a
   user message does not forge a system turn at the token level. What the model does with instructions
   inside the text is not something either server controls.
-- **A model file changed on purpose.** The model check finds accidental
+- **What a model says.** A file made to harm can't take over the engine (above),
+  but its weights can be trained to answer anything. The model check finds accidental
   damage. A CRC is not a signature: whoever can change the file can change
   its check file too. Against that stand the sha256 and the signature of
   the release, to be checked when the file is copied; `GET /v1/build` and
@@ -428,6 +443,7 @@ didn't cover:
 | one client could queue any number of requests for evidence, up to seconds each on Azure, and they were worked off after it had gone | `server/attest.go`, `auth.go` | fixed (one at a time, four wait) |
 | bodies sent a byte at a time held all admission places for 60 s | `server/admit.go` | fixed (10 s, then 64 kB a second); a client with the token can still take every place, as every slot |
 | `/v1/embeddings` and `/v1/rerank` encoded a request's whole frame again for each input before it had a place in the queue (0.4 s for 1 MB) | `server/embeddings.go`, `rerank.go` | fixed |
+| with `ATTEST_OPEN=1`, a request for evidence with a bad nonce, which is refused at once, counted against the limit for requests without a token, so anybody could use that up for the others (not in a release).  Test: `TestAttestOpen` | `server/auth.go` | fixed (only a request that gets evidence counts) |
 | a signed `MODEL_URL` was logged with its signature | `server/fetch.go` | fixed |
 | `/v1/rerank` of the images: a document that isn't valid JSON inside (`{"text":"a"x,"b","b",...}`) was counted as one and read as many, up to 270,000 where 2,048 have room, over other connections' memory and beyond (v0.7.2 to v0.8.6; needs the token where one is set). Test: `make test-vec-attack-x86`, `-a64` | `platform/vec.asm`, `vec.s` | fixed (such a body is refused, and the list has a limit of its own) |
 | the same route with `"return_documents": true`: 1 MB of `<` becomes 6 MB in the answer, written into 4 MB (the same versions). Test: the same | `platform/vec.asm`, `vec.s` | fixed (413 `answer_too_large`) |
@@ -439,3 +455,27 @@ didn't cover:
 | `scripts/tie replay` and `verify --url` printed a server's or a file's text as it came, so it could rewrite the lines above it on a terminal | `scripts/tie` | fixed (as in `tie`) |
 | three release jobs that sign what they build took Go's build cache from other workflow runs, whose actions are named by tag, not by hash | `.github/workflows/release.yml` | fixed (no cache there, and no checkout but the site's keeps its token) |
 | an ENA card that made a completion queue longer than asked for, or a virtio card that counted more sent frames than there are buffers, had the driver read or write past its memory | `platform/ena.*`, `virtio_net.*` | fixed; these hosts are trusted |
+| a GGUF file whose tensors have other sizes than its keys say: the kernels would have read and written past the buffers on the card, whose memory is the machine's own in the no-OS images. Test: `make test-gpu-hostile-files` | `gpu/bm/runtime/ops/prog.asm`, `opg.inc` | fixed (every tensor's size is worked out from the keys and compared) |
+| a tensor row longer than 16 MiB was copied past the end of the buffer it goes through on its way to the card, in the host's memory (GPU containers and no-OS GPU images). Test: the same, `a row of 2^25 floats` | `gpu/bm/runtime/ops/prog.asm` | fixed |
+| a large `rope.dimension_count` had the GPU engines write their rotation tables past the end, from one number in the file. Test: the same | `gpu/bm/runtime/ops/prog.asm`, `gpu/metal/prog.s` | fixed (no more than the tables hold) |
+| tensors without dimensions, an alignment of another type, more layers than the tables hold, a context of 0, and heads of Qwen4's second file that lie outside it or have no rows. Test: the same | `gpu/bm/runtime/ops/prog.asm`, `families/*.asm` | fixed |
+| the model's name from the file went to the console, the log and the API with its control characters (GPU engines). Test: the same, `a name of control characters` | `gpu/bm/runtime/ops/prog.asm` | fixed |
+| a file with a damaged header, refused by TIE's own GPU engine, was given to upstream's Qwen3.5 one, which checks less. Test: the same | `gpu/bm/engine.asm` | fixed |
+| tie-metal and the ARM64 engine for NVIDIA's driver read a GGUF file's lengths, counts and offsets without comparing them with its end. Test: `make test-gpu-hostile-nv`, and `scripts/gpu/test_hostile_files.py --metal` on a Mac | `gpu/metal/gguf.s`, `prog.s` | fixed |
+| the same two printed the name of an architecture they don't have as it stands in the file, with the bytes after it. Test: the same, `the architecture` | `gpu/metal/gguf.s`, `prog.s`, `gpu/arm64/prog_nv.inc` | fixed |
+| a Gemma 4 file whose experts are more than about four times as wide as the model had the x86-64 CPU engine write past a buffer, and crash or hang. ARM64's buffer was right. Test: `make test-hostile-files` | `shared/gemma.inc` | fixed |
+| `scripts/tie check` and `build` ran a file's chat template with no limit on time or memory, and in whatever jinja2 was installed, also one whose sandbox has a known way out. The compiled `tie build` had a time limit only. Test: `make test-tie`, `TestHostileTemplates` | `scripts/tie`, `server/internal/imagebuild` | fixed (a process of its own, with limits; such a jinja2 is refused) |
+| `scripts/tie check` ended in a Python error for keys of another type, arrays inside arrays or an alignment of 0, and printed names out of the file as they came. Test: the same | `scripts/tie` | fixed |
+| the ARM64 CPU engine printed a tensor's unknown type number with one wrong character, which could be a control character. Test: `make test-hostile-files` | `aarch64/gguf.s` | fixed |
+| `tie build` and `scripts/tie build` wrote the command with the model's address into `BUILD.JSON`, with the login or the signature that an address can have.  The file is in the image, and the server gives it out (`scripts/tie`: releases up to v0.8.6).  Test: `TestBuildKeepsTheAddressSecret` | `server/internal/imagebuild/build.go`, `scripts/tie` | fixed (the address goes in without them) |
+| the engine in an image that `verify --image --rerun` tries out could leave a link where its scores belong, and the program read the file it led to on your computer, for a checksum, or without end (`scripts/tie`: releases up to v0.8.6).  Test: `TestHostileEngine` | `server/internal/imagebuild/reference.go`, `scripts/tie` | fixed (a link is refused) |
+| the same engine could write without end into the memory of `tie`, and its container ran on when `tie` gave up (not in a release).  Test: the same | `server/internal/imagebuild/reference.go` | fixed (16 MiB, and the container is stopped) |
+| `tie build --push`: a registry could lead the login or the model on to plain HTTP, or to a server on your own computer (not in a release).  Test: `TestRegistryLeadsNowhereElse` | `server/internal/imagebuild/registry.go` | fixed |
+| `tie build` rendered an unknown chat template with any `jinja2`; before 3.1.6 a template could leave its sandbox (not in a release).  Test: `TestRenderWithBrokenSandbox` | `server/internal/imagebuild/known/render.py` | fixed (such a `jinja2` is refused) |
+| the release's program `tie` took the digests that `tie start` and `tie build` rely on from the registry by tag, and was signed with them: whoever can write to the registry could have moved a tag in between (not in a release).  Test: `make test-dist` | `.github/workflows/release.yml` | fixed (only from images that the release signed) |
+| the jobs that push and sign ran whatever `crane` was newest on GitHub, unchecked, and built the images on base images named by tag (releases up to v0.8.6; we know of no misuse) | `.github/workflows/release.yml`, `Dockerfile` | fixed (one version, held against Go's checksum database; base images by digest); BuildKit itself is still taken by tag |
+
+Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines
+for every family but Gemma 4 above, Inkling 2's and Qwen4's among them, with its tokenizers, merges and list of templates
+(`make fuzz-files`), the `.asmbin` loader of both, versions 1 to 4 (`make fuzz-files`, `scripts/test_model_check.py`), and the
+server's reading of a GGUF file's architecture (`FuzzGGUFArch`).

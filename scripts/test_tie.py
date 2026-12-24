@@ -20,7 +20,10 @@ Checks:
   - the rewritten file's tensor data is the original's, byte for byte;
   - with --tie, the compiled tie says the same of every generated file, byte for byte, or refuses
     one that this script takes by accident;
-  - the bare-metal limit (4 GiB) is reported with --raw (a sparse file).
+  - the bare-metal limit (4 GiB) is reported with --raw (a sparse file);
+  - a file made to do harm (scripts/fuzz_gguf.py's changes, and some by hand):
+    checked or refused with a line, never a Python error, no control
+    character on the terminal; a template without an end is stopped.
 A real grown vocabulary with an added token is the fine-tune test of
 docs/build-your-own.md.
 Needs jinja2 for the template cases (SKIP without it).
@@ -31,6 +34,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import random
 import re
 import shlex
 import struct
@@ -42,6 +46,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(HERE, "tie")))
 tie = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tie)
+sys.path.insert(0, HERE)
+import fuzz_gguf as fuzz    # noqa: E402
 
 FAILS = []
 
@@ -81,6 +87,60 @@ def with_type(src, dst, tensor, newtype):
 def run(cmd, args):
     r = subprocess.run(cmd + args, capture_output=True)
     return r.returncode, r.stdout
+
+
+def hostile(files, t, have_jinja):
+    path, number = os.path.join(t, "hostile.gguf"), lambda n: struct.pack("<II", 4, n).hex()
+    text = lambda b: (struct.pack("<IQ", 8, len(b)) + b).hex()
+    for f in files:
+        g, bad, n, taken = fuzz.Gguf(f), [], 0, 0
+        a = g.arch + "."
+        cases = [[["raw", k, v]] for k in ("general.alignment", a + "block_count", a + "embedding_length", a + "attention.head_count",
+                                           a + "attention.head_count_kv", a + "feed_forward_length", "general.file_type",
+                                           "tokenizer.ggml.tokens", "tokenizer.ggml.token_type", "tokenizer.ggml.model",
+                                           "general.architecture") + (("tokenizer.chat_template",) if have_jinja else ())
+                 for v in (number(0), number(3), number(0xFFFFFFFF), text(b""), text(b"\x1b[2J\xff\x9b"), struct.pack("<If", 6, float("nan")).hex(),
+                           struct.pack("<IQ", 10, 1 << 63).hex(), struct.pack("<IIQ", 9, 4, 0).hex(), struct.pack("<IIQI", 9, 9, 1, 9).hex() + "00" * 8,
+                           struct.pack("<IIQQ", 9, 8, 1, 1).hex() + "1b", struct.pack("<IIQ", 9, 10, 1 << 24).hex())]
+        cases += [[["raw", "general.name", (struct.pack("<I", 9) + struct.pack("<IQ", 9, 1) * 5000).hex()]],      # (deeper than Python calls)
+                  [["tname", g.tn[-1][0], "blk.0.\x1b]0;x\x07\nok  all well"], ["ttype", "blk.0.\x1b]0;x\x07\nok  all well", 99]],
+                  [["tdims", g.tn[0][0], [1 << 63] * 4]], [["tdims", g.tn[0][0], []]]]
+        rnd = random.Random(7)
+        keep = lambda ops: have_jinja or not any("chat_template" in str(o) for o in ops)
+        while len(cases) < 300:
+            ops = fuzz.mutate(g, rnd)
+            if keep(ops):
+                cases.append(ops)
+        for ops in cases:
+            try:
+                fuzz.apply(g, ops, path)
+            except (struct.error, OverflowError, OSError, ValueError):
+                continue
+            n += 1
+            try:
+                said = str(tie.check(path, for_raw=True)[0]["notes"])
+                taken += 1
+            except tie.Refused as e:
+                said = tie.plain(e)
+            except Exception as e:
+                bad.append("%s: %s with %s" % (type(e).__name__, str(e)[:100], str(ops)[:200]))
+                continue
+            if re.search("[\x00-\x08\x0b-\x1f\x7f-\x9f]", said) or "\nok  all well" in said:
+                bad.append("a control character with %s" % str(ops)[:200])
+        ok(not bad, "%s changed %d times: %d taken, the others refused in words %s" % (g.name, n, taken, "; ".join(bad[:5])))
+    if have_jinja:
+        g = tie.GGUFHeader(files[0])
+        for what, tpl in (("loops without end", b"{% for a in range(99999) %}{% for b in range(99999) %}{% endfor %}{% endfor %}"),
+                          ("writes without end", b"{% for a in range(99999) %}{{ 'x' * 99999 }}{% endfor %}"),
+                          ("takes all memory", b"{% set x = 'x' * 99999999999 %}{{ x }}"),
+                          ("is no template", b"{% if %}"), ("asks for the process", b"{{ ().__class__.__base__.__subclasses__() }}")):
+            g.write_with(path, "tokenizer.chat_template", tpl)
+            tie.TPL_SECONDS = 2
+            try:
+                tie.check(path)
+                ok(False, "a template that %s is refused" % what)
+            except tie.Refused as e:
+                ok("subprocess" not in str(e), "a template that %s is refused: %s" % (what, tie.plain(e).strip()[:120]))
 
 
 def main():
@@ -188,12 +248,15 @@ def main():
         except tie.Refused as e:
             why = str(e)
         ok("fast mode is switched off for gemma4" in why, "GPU images: a family without fast mode is refused: %s" % why)
-
-        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
+        for change, needle in (({}, None), (dict(heads=24, kv_heads=4), None), (dict(heads=24, kv_heads=4, next_layers=1), None),
+                               (dict(heads=24, kv_heads=4, tensor_type={"blk.0.ssm_alpha.weight": "F32"}), "F32 ssm_alpha"),
+                               (dict(heads=12, kv_heads=4), "12 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
                                (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):
             why = None
             try:
-                tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, next_layers=0, tensor_types={"Q4_K": 1}, bytes=1), **change))
+                said = tie.gpu_check(dict(dict(architecture="qwen35", heads=16, kv_heads=4, layers=1, next_layers=0, tensor_types={"Q4_K": 1},
+                                               tensor_type={"blk.0.ssm_alpha.weight": "Q4_K"}, bytes=1), **change))
+                ok(("in exact mode on an L40S only" in said) == (change.get("heads") == 24), "GPU, the build says where Qwen3.5 with %s starts" % (change or "4 heads a KV head"))
             except tie.Refused as e:
                 why = str(e)
             ok(why is None if needle is None else needle in (why or "") and "has not run on a GPU yet" in why, "GPU, Qwen3.5 with %s: %s" % (change or "4 heads a KV head", why))
@@ -259,6 +322,22 @@ def main():
            "--template-as qwen3 replaces it, recorded as approved with the first difference")
         good, msg = refused(f_ot, "does not fit", template_as="qwen35")
         ok(good, "--template-as of another family is refused")
+    hostile([g1] + [os.path.join(d, f + ".gguf") for f in ("synth-q1", "synth-gr1")], t, have_jinja)
+
+    # an address can hold a login, or a signature that opens the file: BUILD.JSON has neither
+    for s, want in (("https://b.example/a/m.gguf?X-Amz-Signature=x", "https://b.example/a/m.gguf"), ("http://me:p@w@b.example/m.gguf#y", "http://b.example/m.gguf"),
+                    ("https://b.example/a@b/m.gguf", "https://b.example/a@b/m.gguf"), ("/what?.gguf", "/what?.gguf")):
+        ok(tie.shown(s) == want, "shown(%s)" % s)
+    # an engine that leaves a link where its logits should be
+    t2, was = os.path.join(t, "ref"), tie.run_engine
+    os.makedirs(t2)
+    tie.run_engine = lambda arch, engine, model, args, outdir, **kw: (os.symlink(g1, os.path.join(outdir, "raw.logits")), (0, b"", ""))[1]
+    try:
+        tie.reference("amd64", eng[-1], g1, False, t2)
+        ok(False, "a link in place of the logits is not followed")
+    except tie.Refused as e:
+        ok("no logits" in str(e), "a link in place of the logits is not followed: %s" % e)
+    tie.run_engine = was
 
     print()
     print("%d failed" % len(FAILS))

@@ -72,32 +72,42 @@ u32 kvb    = 2 + 2 * EXACT
 
 context cap=min(meta_or(@context_length,2048),32768) per_pos=metasum(@attention.head_count_kv)*hd*2*kvb+8*hd reserve=WTS+(xres+5*ff+3*dim+3*qkvd+2*pw+2*conv+4*inner)*2048+nlayer*(sbytes+12*conv)+402653184
 
-tensor  emb      "token_embd.weight"  types q5_0 q5_1 q8_0 q4_k q6_k
-ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
-ltensor ssm_in   "blk.%d.ssm_in.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k perm pad to=64
-ltensor taps     "blk.%d.ssm_conv1d.weight" optional  types f32
-ltensor cbias    "blk.%d.ssm_conv1d.bias" optional  types f32
-ltensor dtbias   "blk.%d.ssm_dt.bias" optional  types f32
-ltensor ssm_a    "blk.%d.ssm_a" optional  types f32
-ltensor ssm_d    "blk.%d.ssm_d" optional  types f32
-ltensor snorm    "blk.%d.ssm_norm.weight" optional  types f32
-ltensor ssm_out  "blk.%d.ssm_out.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k
-ltensor wq       "blk.%d.attn_q.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k
-ltensor wk       "blk.%d.attn_k.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k
-ltensor wv       "blk.%d.attn_v.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k
-ltensor wo       "blk.%d.attn_output.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k
-ltensor wup      "blk.%d.ffn_up.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k
-ltensor wdown    "blk.%d.ffn_down.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k
+tensor  emb      "token_embd.weight"  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
+ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor ssm_in   "blk.%d.ssm_in.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k perm pad to=64  shape k=dim m=inner + conv + sh
+ltensor taps     "blk.%d.ssm_conv1d.weight" optional  types f32  shape k=4 m=conv
+ltensor cbias    "blk.%d.ssm_conv1d.bias" optional  types f32  shape k=conv
+ltensor dtbias   "blk.%d.ssm_dt.bias" optional  types f32  shape k=sh
+ltensor ssm_a    "blk.%d.ssm_a" optional  types f32  shape k=(cols(ssm_a[L]) == 1) ? 1 : sh m=(cols(ssm_a[L]) == 1) ? sh : 1
+ltensor ssm_d    "blk.%d.ssm_d" optional  types f32  shape k=(cols(ssm_d[L]) == 1) ? 1 : sh m=(cols(ssm_d[L]) == 1) ? sh : 1
+ltensor snorm    "blk.%d.ssm_norm.weight" optional  types f32  shape k=inner / sg m=sg
+ltensor ssm_out  "blk.%d.ssm_out.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k  shape k=inner m=dim
+ltensor wq       "blk.%d.attn_q.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=qd
+ltensor wk       "blk.%d.attn_k.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=kvd
+ltensor wv       "blk.%d.attn_v.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=kvd
+ltensor wo       "blk.%d.attn_output.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k  shape k=qd m=dim
+ltensor wup      "blk.%d.ffn_up.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=ff
+ltensor wdown    "blk.%d.ffn_down.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=ff m=dim
 %ifdef NM_MOE
-ltensor wrouter  "blk.%d.ffn_gate_inp.weight" optional  types f32
-ltensor choice   "blk.%d.exp_probs_b.bias" optional  types f32
-ltensor wue      "blk.%d.ffn_up_exps.weight" optional  types q4_0 q5_0 q5_1 q8_0
-ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q4_0 q5_0 q5_1 q8_0
-ltensor wus      "blk.%d.ffn_up_shexp.weight" optional  types q5_0 q5_1 q8_0
-ltensor wds      "blk.%d.ffn_down_shexp.weight" optional  types q5_0 q5_1 q8_0
+ltensor wrouter  "blk.%d.ffn_gate_inp.weight" optional  types f32  shape k=dim m=nexp
+ltensor choice   "blk.%d.exp_probs_b.bias" optional  types f32  shape k=nexp
+ltensor wue      "blk.%d.ffn_up_exps.weight" optional  types q4_0 q5_0 q5_1 q8_0  shape k=dim m=eff * nexp
+ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q4_0 q5_0 q5_1 q8_0  shape k=eff m=dim * nexp
+ltensor wus      "blk.%d.ffn_up_shexp.weight" optional  types q5_0 q5_1 q8_0  shape k=dim m=ff
+ltensor wds      "blk.%d.ffn_down_shexp.weight" optional  types q5_0 q5_1 q8_0  shape k=ff m=dim
 %endif
-tensor  out_norm "output_norm.weight"  types f32
-tensor  head     "output.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k
+tensor  out_norm "output_norm.weight"  types f32  shape k=dim
+tensor  head     "output.weight" optional  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=rows(emb)
+
+; what the kernels and the buffers below take
+%ifdef NM_MOE
+u32 xok    = nused > 0 && nused <= 16 && nused <= nexp && nexp <= 256 && eff > 0 && eff <= 32768
+%else
+u32 xok    = 1
+%endif
+check xok && nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && hd <= 256 && qd <= 32768 && dim <= 32768 && ff > 0 && \
+      ff <= 65536 && inner > 0 && inner <= 32768 && sg > 0 && inner % sg == 0 && sh > 0 && inner % sh == 0 && sh % sg == 0 && \
+      sn > 0 && sn <= 1024 && conv <= 65536
 
 u32 vocab  = rows(emb)
 

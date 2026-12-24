@@ -40,29 +40,34 @@ u32 kvb    = 2 + 2 * EXACT
 
 context cap=min(meta_or(@context_length,4096),65536) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(nused*slot+3*dim+qd+qkvd)*2048+536870912
 
-tensor  emb      "token_embd.weight"  types q8_0
-ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
-ltensor ffn_norm "blk.%d.ffn_norm.weight" optional  types f32
-ltensor pa_norm  "blk.%d.post_attention_norm.weight" optional  types f32    ; its name in some files
-ltensor bq       "blk.%d.attn_q.bias"  types f32
-ltensor bk       "blk.%d.attn_k.bias"  types f32
-ltensor bv       "blk.%d.attn_v.bias"  types f32
-ltensor bo       "blk.%d.attn_output.bias"  types f32
-ltensor snk      "blk.%d.attn_sinks.weight"  types f32
-ltensor wq       "blk.%d.attn_q.weight"  types q8_0
-ltensor wk       "blk.%d.attn_k.weight"  types q8_0
-ltensor wv       "blk.%d.attn_v.weight"  types q8_0
-ltensor wo       "blk.%d.attn_output.weight"  types q8_0
-ltensor wrouter  "blk.%d.ffn_gate_inp.weight"  types f32
-ltensor brouter  "blk.%d.ffn_gate_inp.bias"  types f32
-ltensor wge      "blk.%d.ffn_gate_exps.weight"  types mxfp4 q8_0
-ltensor wue      "blk.%d.ffn_up_exps.weight"  types mxfp4 q8_0
-ltensor wde      "blk.%d.ffn_down_exps.weight"  types mxfp4 q8_0
-ltensor bge      "blk.%d.ffn_gate_exps.bias"  types f32
-ltensor bue      "blk.%d.ffn_up_exps.bias"  types f32
-ltensor bde      "blk.%d.ffn_down_exps.bias"  types f32
-tensor  out_norm "output_norm.weight"  types f32
-tensor  head     "output.weight" optional  types q8_0
+tensor  emb      "token_embd.weight"  types q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
+ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor ffn_norm "blk.%d.ffn_norm.weight" optional  types f32  shape k=dim
+ltensor pa_norm  "blk.%d.post_attention_norm.weight" optional  types f32  shape k=dim    ; its name in some files
+ltensor bq       "blk.%d.attn_q.bias"  types f32  shape k=qd
+ltensor bk       "blk.%d.attn_k.bias"  types f32  shape k=kvd
+ltensor bv       "blk.%d.attn_v.bias"  types f32  shape k=kvd
+ltensor bo       "blk.%d.attn_output.bias"  types f32  shape k=dim
+ltensor snk      "blk.%d.attn_sinks.weight"  types f32  shape k=nh
+ltensor wq       "blk.%d.attn_q.weight"  types q8_0  shape k=dim m=qd
+ltensor wk       "blk.%d.attn_k.weight"  types q8_0  shape k=dim m=kvd
+ltensor wv       "blk.%d.attn_v.weight"  types q8_0  shape k=dim m=kvd
+ltensor wo       "blk.%d.attn_output.weight"  types q8_0  shape k=qd m=dim
+ltensor wrouter  "blk.%d.ffn_gate_inp.weight"  types f32  shape k=dim m=nexp
+ltensor brouter  "blk.%d.ffn_gate_inp.bias"  types f32  shape k=nexp
+ltensor wge      "blk.%d.ffn_gate_exps.weight"  types mxfp4 q8_0  shape k=dim m=nexp * eff
+ltensor wue      "blk.%d.ffn_up_exps.weight"  types mxfp4 q8_0  shape k=dim m=nexp * eff
+ltensor wde      "blk.%d.ffn_down_exps.weight"  types mxfp4 q8_0  shape k=eff m=nexp * dim
+ltensor bge      "blk.%d.ffn_gate_exps.bias"  types f32  shape k=eff m=nexp
+ltensor bue      "blk.%d.ffn_up_exps.bias"  types f32  shape k=eff m=nexp
+ltensor bde      "blk.%d.ffn_down_exps.bias"  types f32  shape k=dim m=nexp
+tensor  out_norm "output_norm.weight"  types f32  shape k=dim
+tensor  head     "output.weight" optional  types q8_0  shape k=dim m=rows(emb)
+
+; what the kernels and the buffers below take
+check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
+      qd <= 32768 && win > 0 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && eff > 0 && \
+      eff <= 32768
 
 u32 vocab  = rows(emb)
 

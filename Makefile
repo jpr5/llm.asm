@@ -2998,6 +2998,40 @@ test-gguf-faults-a64: gguf-faults-files
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --jobs $(FAULT_JOBS) \
 		--with $(FAULT_JSON) $(FAULT_ALL)
 
+# A model file is hostile.  test-hostile-files: the changes to small generated files that once made an engine crash
+# or hang (tests/hostile), on this machine's engines, with a guard behind every block of memory (scripts/guard_run.c).
+# fuzz-files: those, then changes at random to GGUF and .asmbin files of every family, for FUZZ_FILES_SECONDS; what
+# fails is kept in $(FUZZ_FILES_KEEP), and belongs in tests/hostile with the fix.  Native: x86-64 or ARM64 Linux.
+.PHONY: test-hostile-files fuzz-files hostile-asmbin
+GUARD_RUN := $(BUILD)/guard_run
+FUZZ_FILES_SECONDS ?= 600
+FUZZ_FILES_SEED ?= 1
+FUZZ_FILES_JOBS ?= $(FAULT_JOBS)
+FUZZ_FILES_KEEP ?= $(BUILD)/fuzz-files
+HOSTILE_BINS = $(if $(filter x86_64,$(HOST_ARCH)),--x86 $(TARGET) --x86-35 $(Q35_TARGET),--a64 $(A64_DUAL_TARGET))
+HOSTILE_DEPS := $(GUARD_RUN) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+$(GUARD_RUN): scripts/guard_run.c
+	mkdir -p $(BUILD)
+	$(CC) -O2 -o $@ $<
+hostile-asmbin:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
+
+test-hostile-files: $(HOSTILE_DEPS)
+	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+
+fuzz-files: $(HOSTILE_DEPS) gguf-faults-files hostile-asmbin
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
+		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL)
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
+		$(BUILD)/asmbin/synth-*.asmbin
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
+		$(BUILD)/asmbin35/synth-*.asmbin
+
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(P1_OBJS) -o $@
@@ -3899,6 +3933,16 @@ test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	$(PYTHON) tests/exact/gpu/test_kqwhole.py
+# A model file is hostile, the GPU engines' part (scripts/gpu/test_hostile_files.py), without a GPU: files whose
+# tensors, keys and tables contradict each other.  -files: the GPU containers' engine (and so the no-OS images'), its
+# null family under scripts/guard_run.c, with HOSTILE_SECONDS more of changes at random for each file; x86-64 Linux
+# with nasm.  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
+.PHONY: test-gpu-hostile-files test-gpu-hostile-nv
+HOSTILE_SECONDS ?= 0
+test-gpu-hostile-files:
+	sh scripts/gpu/hostile.sh files $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
+test-gpu-hostile-nv:
+	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
 # exact, or the engine takes a smaller one and says so; and the headers of real
 # files fit their graph programs (no GPU)

@@ -7,7 +7,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Family | CPU | NVIDIA GPU images |
 |---|---|---|
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build` |
-| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; not 27B |
+| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
 | Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the L4 only |

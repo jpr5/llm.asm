@@ -3,9 +3,11 @@ package imagebuild
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,6 +161,19 @@ func (b *Build) prepare() error {
 	return nil
 }
 
+var urlParts = regexp.MustCompile(`^(https?://)([^/?#]*)([^?#]*)`)
+
+// Shown is an address as it may be printed, and written into an image that others get:
+// without a login and without what follows a question mark, which can be a signature
+// that opens the file. Any other text is as it was.
+func Shown(s string) string {
+	m := urlParts.FindStringSubmatch(s)
+	if m == nil {
+		return s
+	}
+	return m[1] + m[2][strings.LastIndex(m[2], "@")+1:] + m[3]
+}
+
 // Download gets a file, which has to have this sha256.
 func Download(address, sum, to string) error {
 	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute}}
@@ -168,12 +183,15 @@ func Download(address, sum, to string) error {
 	}
 	req.Header.Set("User-Agent", "tie-build")
 	resp, err := c.Do(req)
+	if x := new(url.Error); errors.As(err, &x) { // it has the whole address, or the one that was led to
+		err = fmt.Errorf("%s: %v", Shown(address), x.Err)
+	}
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", address, resp.Status)
+		return fmt.Errorf("%s: %s", Shown(address), resp.Status)
 	}
 	return writeFile(to, func(w io.Writer) error {
 		h := sha256.New()
@@ -181,7 +199,7 @@ func Download(address, sum, to string) error {
 			return err
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != sum {
-			return refuse("%s: sha256 %s, expected %s", address, got, sum)
+			return refuse("%s: sha256 %s, expected %s", Shown(address), got, sum)
 		}
 		return nil
 	})
@@ -252,7 +270,7 @@ func (b *Build) Run() error {
 			return refuse("a model given by URL needs --sha256")
 		}
 		src = filepath.Join(out, "input.gguf")
-		b.Say("# downloading %s", b.Model)
+		b.Say("# downloading %s", Shown(b.Model))
 		if err := Download(b.Model, b.SHA256, src); err != nil {
 			return err
 		}
@@ -548,8 +566,8 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 		}
 		return a
 	}
-	input := b.Model[strings.LastIndex(b.Model, "/")+1:]
-	if !httpURL.MatchString(b.Model) {
+	input := Shown(b.Model)
+	if input = input[strings.LastIndex(input, "/")+1:]; !httpURL.MatchString(b.Model) {
 		input = filepath.Base(b.Model)
 	}
 	gpu := []any{}

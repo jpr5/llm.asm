@@ -1,22 +1,33 @@
 name: GPU containers
 
-# The GPU container on NVIDIA's kernel driver (gpu/README.md, "The GPU
-# container") for rows of scripts/dist/models.tsv, one image per row for the
-# A10G, L4 and L40S. With family amd-v710, by hand only: the Radeon PRO V710's
-# (docs/GPU-AMD.md, "The container"), tags gpu-amd-v710-ROW-vVERSION. release.yml calls it for the rows of DIST_GPU_ROWS: on a
-# version tag with `push`, and the release is published only once it passed;
-# on a branch (a dry run) without. It can be started by hand too. Without
-# `push` it builds and checks what can be checked without a GPU, and pushes
-# nothing.
+# The GPU containers of a release: one image per row of scripts/dist/models.tsv
+# and family,
+#   nvidia-linux  on NVIDIA's kernel driver (gpu/README.md, "The GPU container"):
+#                 KIND gpu, rows with a form gpu-nvidia-*
+#   amd-v710      for AMD's Radeon PRO V710 on TIE's own driver (docs/GPU-AMD.md,
+#                 "The container"): KIND gpu-amd-v710, rows with the form
+#                 container-amd-v710
+# release.yml calls it once per family for the rows of DIST_GPU_ROWS: on a
+# version tag with `push`, without on a branch (a dry run). It can be started by
+# hand too.
 #
-# With `push`, on a version tag only, it pushes ghcr.io/OWNER/IMAGE:
-# gpu-ROW-vVERSION, signs the digest and verifies the signature. The
-# signature is keyless, and its certificate names this file at the tag
+# Each image is built into a registry on the runner, with its SBOM and
+# provenance, and checked there: scripts/gpu/check_container.py reads the
+# finished image back (its files, licences, notices and labels), and the
+# container has to start and say that it finds no GPU. For amd-v710 the same
+# program also has to give the CPU engine's answers on an emulator of the card.
+# Without `push` it ends there and nothing leaves the runner.
+#
+# With `push`, on a version tag only, that image is copied to
+# ghcr.io/OWNER/IMAGE:KIND-ROW-vVERSION by digest, mirrored to DIST_MIRRORS,
+# and signed and attested in every repository like the other images
+# (scripts/dist: mirror.sh, sign.sh, verify.sh). The signature is keyless, and
+# its certificate names this file at the tag
 # (gpu-container.yml@refs/tags/vVERSION), also when release.yml calls it. A
 # version tag is never moved: one that is there is taken up, without a build,
 # when this workflow signed it at this tag and commit, or when an earlier attempt of the
-# same run pushed it and did not get to sign it (then it is signed now). Any
-# other stops the job.
+# same run pushed it and did not get to sign it. Then it is checked, mirrored
+# and signed again. Any other stops the job.
 #
 # GitHub's runners have no GPU: run the container on one before the tag
 # (docs/DISTRIBUTION.md, "GPU containers").
@@ -28,7 +39,7 @@ on:
         type: string
         required: true
       push:
-        description: "Push and sign gpu-ROW-vVERSION (on a version tag only)"
+        description: "Push, mirror and sign KIND-ROW-vVERSION (on a version tag only)"
         type: boolean
         default: false
       family:
@@ -38,6 +49,10 @@ on:
     secrets:
       HF_TOKEN:
         required: false
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       rows:
@@ -45,7 +60,7 @@ on:
         type: string
         default: "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m"
       push:
-        description: "Push and sign gpu-ROW-vVERSION (on a version tag only)"
+        description: "Push, mirror and sign KIND-ROW-vVERSION (on a version tag only)"
         type: boolean
         default: false
       family:
@@ -67,7 +82,8 @@ env:
   COPYRIGHT_NOTICE: ${{ vars.DIST_COPYRIGHT_NOTICE }}
   SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
   FAMILY: ${{ inputs.family }}
-  PREFIX: ${{ inputs.family == 'amd-v710' && 'gpu-amd-v710' || 'gpu' }}      # of the tag
+  KIND: ${{ inputs.family == 'amd-v710' && 'gpu-amd-v710' || 'gpu' }}      # of the tag
+  MIRRORS: ${{ vars.DIST_MIRRORS }}
 
 jobs:
   plan:
@@ -96,12 +112,12 @@ jobs:
           esac
           ROWS=$(python3 - "$IN_ROWS" <<'PY'
           import csv, json, os, sys
-          v710 = os.environ["FAMILY"] == "amd-v710"       # (tie build knows which files it takes)
+          form = "container-amd-v710" if os.environ["FAMILY"] == "amd-v710" else "gpu-nvidia-"
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           out = sys.argv[1].split()
           for r in out:
-              if r not in rows or not (v710 or "gpu-nvidia-" in rows[r]["forms"]):
-                  sys.exit("::error::row %s: not in scripts/dist/models.tsv, or it lists no GPU form" % r)
+              if r not in rows or not any(f.startswith(form) for f in rows[r]["forms"].split(",")):
+                  sys.exit("::error::row %s: not in scripts/dist/models.tsv, or it lists no form %s" % (r, form))
           if not out:
               sys.exit("::error::no rows")
           print(json.dumps(out))
@@ -118,7 +134,7 @@ jobs:
     permissions:
       contents: read
       packages: write      # used by the push step alone
-      id-token: write      # keyless signing, after a push alone
+      id-token: write      # keyless signing and the role for ECR Public, after a push alone
     strategy:
       fail-fast: false
       matrix:
@@ -136,6 +152,13 @@ jobs:
       - name: cosign (pinned by its sha256)
         if: inputs.push && github.ref_type == 'tag'
         run: sh scripts/ci/cosign.sh
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."127.0.0.1"]
+              http = true
 
       - name: Log in to ghcr.io
         if: inputs.push && github.ref_type == 'tag'
@@ -147,7 +170,7 @@ jobs:
         id: have
         if: inputs.push && github.ref_type == 'tag'
         run: |
-          REPO="ghcr.io/$OWNER/$IMAGE_NAME" REF="ghcr.io/$OWNER/$IMAGE_NAME:$PREFIX-$ROW-v$VERSION"
+          REPO="ghcr.io/$OWNER/$IMAGE_NAME" REF="ghcr.io/$OWNER/$IMAGE_NAME:$KIND-$ROW-v$VERSION"
           if ! D=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}' 2>err.txt); then
             # only a plain "not found" means that the tag is free
             grep -q "$REF: not found" err.txt || { cat err.txt; echo "::error::cannot tell whether $REF exists"; exit 1; }
@@ -157,7 +180,6 @@ jobs:
                --certificate-identity "$SOURCE_URL/.github/workflows/gpu-container.yml@$GITHUB_REF" \
                --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null; then
             echo "$REF is there, signed by this workflow at this tag: $D"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             RUN=$(docker buildx imagetools inspect "$REPO@$D" --format '{{json .Image}}' | python3 -c '
           import json, sys
@@ -168,14 +190,23 @@ jobs:
           echo "digest=$D" >> "$GITHUB_OUTPUT"
 
       - name: Free disk space for the weights
-        if: steps.have.outputs.digest == ''
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 
-      - name: Tools
+      - name: Tools, and a registry on this runner
         if: steps.have.outputs.digest == ''
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm python3-numpy
+          docker run -d --name registry -p 127.0.0.1:80:5000 \
+            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+
+      # AMD's kernels have a whole-program test without the card; the image has
+      # to carry that program
+      - name: The engine on an emulator of the V710, against the CPU engine
+        if: steps.have.outputs.digest == '' && inputs.family == 'amd-v710'
+        run: |
+          make test-gpu-v710 V710_OPTS=--emulate
+          sha256sum build/gpu/v710/tie-gpu | cut -d ' ' -f 1 > "$RUNNER_TEMP/tested"
 
       - name: Model file (pinned sources)
         if: steps.have.outputs.digest == ''
@@ -183,39 +214,96 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
-      # tie build names it localhost/IMAGE_NAME:gpu-FAMILY-ROW-vVERSION
+      # into the runner's registry, as 127.0.0.1/OWNER/IMAGE_NAME:KIND-ROW-vVERSION;
+      # the digest in build/dist/ROW/KIND.digest
       - name: Build (scripts/tie build)
         if: steps.have.outputs.digest == ''
+        env:
+          LOCAL_REGISTRY: 127.0.0.1
+        run: python3 scripts/tie build --row "$ROW" --form container --gpu "$FAMILY"
+
+      - name: The finished image has the files, licences, notices and labels it should
+        env:
+          HAVE: ${{ steps.have.outputs.digest }}
         run: |
-          python3 scripts/tie build --row "$ROW" --form container --gpu "$FAMILY"
-          echo "BUILT=localhost/$IMAGE_NAME:gpu-$FAMILY-$ROW-v$VERSION" >> "$GITHUB_ENV"
+          mkdir -p "build/dist/$ROW"
+          if [ -n "$HAVE" ]; then
+            echo "$HAVE" > "build/dist/$ROW/$KIND.digest"
+            REF="ghcr.io/$OWNER/$IMAGE_NAME@$HAVE"
+          else
+            REF="127.0.0.1/$OWNER/$IMAGE_NAME@$(cat "build/dist/$ROW/$KIND.digest")"
+          fi
+          echo "REF=$REF" >> "$GITHUB_ENV"
+          python3 scripts/gpu/check_container.py "$REF" --row "$ROW" --family "$FAMILY" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --model-json "build/dist/$ROW/$KIND.model.json"
+          cat "build/dist/$ROW/$KIND.model.json"
+          [ ! -f "$RUNNER_TEMP/tested" ] || grep -q "$(cat "$RUNNER_TEMP/tested")" "build/dist/$ROW/$KIND.model.json" ||
+            { echo "::error::the image's engine is not the program tested above"; exit 1; }
 
       - name: Without a GPU it says so
-        if: steps.have.outputs.digest == ''
         run: |
           SAYS='cannot open /dev/nvidiactl'
           [ "$FAMILY" != amd-v710 ] || SAYS='cannot open /dev/vfio/vfio'
-          docker run -d --name tie-gpu-check --read-only --cap-drop ALL "$BUILT" > /dev/null
+          # crane: the docker daemon does not pull from the runner's plain-HTTP registry
+          crane pull --platform linux/amd64 "$REF" img.tar
+          IMG=$(docker load -i img.tar | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
+          rm -f img.tar
+          docker run -d --name tie-gpu-check --read-only --cap-drop ALL "$IMG" > /dev/null
           for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q "$SAYS" && break; sleep 2; done
           docker logs tie-gpu-check 2>&1 | tail -20
           docker logs tie-gpu-check 2>&1 | grep -q "$SAYS"
           docker rm -f tie-gpu-check > /dev/null
 
-      - name: Push, sign and verify
+      - name: What a version tag would do with it
+        if: ${{ !(inputs.push && github.ref_type == 'tag') }}
+        run: |
+          echo "+ crane copy $REF ghcr.io/$OWNER/$IMAGE_NAME:$KIND-$ROW-v$VERSION"
+          RELEASE_WORKFLOW=.github/workflows/gpu-container.yml
+          export REGISTRY=ghcr.io RELEASE_WORKFLOW
+          sh scripts/dist/mirror.sh --dry-run "$ROW" "$KIND"
+          sh scripts/dist/sign.sh --dry-run "$ROW" "$KIND"
+          for repo in "ghcr.io/$OWNER/$IMAGE_NAME" $MIRRORS; do
+            sh scripts/dist/verify.sh --dry-run "$repo@${REF#*@}"
+          done
+          echo "### $KIND-$ROW: built and checked, nothing pushed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push the image that was checked
+        if: inputs.push && github.ref_type == 'tag' && steps.have.outputs.digest == ''
+        run: |
+          TAG="ghcr.io/$OWNER/$IMAGE_NAME:$KIND-$ROW-v$VERSION"
+          sh scripts/ci/retry.sh crane copy "$REF" "$TAG"
+          [ "$(sh scripts/ci/tag-digest.sh "$TAG")" = "${REF#*@}" ] || { echo "::error::$TAG is not ${REF#*@} after the push"; exit 1; }
+
+      - name: AWS credentials for ECR Public
+        if: inputs.push && github.ref_type == 'tag' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Log in to ECR Public
+        if: inputs.push && github.ref_type == 'tag' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
+
+      - name: Log in to Docker Hub
+        if: inputs.push && github.ref_type == 'tag' && contains(vars.DIST_MIRRORS, 'docker.io/')
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Mirror, sign, attest and verify
         if: inputs.push && github.ref_type == 'tag'
         env:
-          HAVE: ${{ steps.have.outputs.digest }}
-          SIGNED: ${{ steps.have.outputs.signed }}
+          REGISTRY: ghcr.io
+          VERIFY_WAIT: "300"   # a registry may answer "not there" for minutes after the push (ECR Public did)
         run: |
-          REF="ghcr.io/$OWNER/$IMAGE_NAME:$PREFIX-$ROW-v$VERSION"
-          if [ -n "$HAVE" ]; then
-            DIGEST="ghcr.io/$OWNER/$IMAGE_NAME@$HAVE"
-          else
-            docker tag "$BUILT" "$REF"
-            docker push "$REF"
-            DIGEST=$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$REF" | grep "^ghcr.io/$OWNER/$IMAGE_NAME@" | head -1)
-          fi
-          [ "$SIGNED" = true ] || sh scripts/ci/retry.sh cosign sign --yes "$DIGEST"
-          cosign verify "$DIGEST" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity "$SOURCE_URL/.github/workflows/gpu-container.yml@$GITHUB_REF" > /dev/null
-          echo "### $REF"$'\n'"$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          # exactly this workflow at exactly this tag
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/gpu-container.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          sh scripts/dist/mirror.sh "$ROW" "$KIND"
+          sh scripts/dist/sign.sh "$ROW" "$KIND"
+          for repo in "ghcr.io/$OWNER/$IMAGE_NAME" $MIRRORS; do
+            sh scripts/dist/verify.sh "$repo@${REF#*@}"
+          done
+          echo "### ghcr.io/$OWNER/$IMAGE_NAME:$KIND-$ROW-v$VERSION"$'\n'"${REF#*@}" >> "$GITHUB_STEP_SUMMARY"

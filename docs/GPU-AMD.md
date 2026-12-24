@@ -57,8 +57,10 @@ directory (default `/firmware`).
 ## The container
 
 TIE's server with this driver behind it, for Azure's V710 machines.  It serves
-the same API as every other TIE container.  The image isn't published yet: you
-build it.
+the same API as every other TIE container.  Releases later than v0.8.6 have it
+ready-made with Qwen3-4B Q4_K_M, signed, as
+`ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION`.  v0.8.6 itself doesn't:
+until a newer release is out, and for the other two models, build it.
 
 **Which machine.**  Standard_NV24ads_V710_v5, which has a whole V710.  The smaller
 sizes share one card between machines, and long prompts can be cut off there
@@ -72,7 +74,7 @@ With any other file the container stops and says so.
 the CPU engines' byte for byte, and the receipts replay on a CPU and the other way
 round ([what was compared](GPU-OPS.md#tie-exact02-on-the-cards)).
 
-Build the image, on x86-64 Linux with nasm, binutils, make, python3, git, curl and Docker:
+Build the image if you need to, on x86-64 Linux with nasm, binutils, make, python3, git, curl and Docker:
 
 ```sh
 WEIGHTS=Qwen3-4B-Q4_K_M.gguf MODEL_NAME=qwen3-4b sh scripts/gpu/container.sh amd-v710 IMAGE
@@ -94,6 +96,15 @@ Run it:
 docker run -d --name tie -p 8080:8080 -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
   --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
   --mount type=bind,source=/sys/bus/pci/devices/0002:00:00.0/resource0_wc,target=/bar0 IMAGE
+```
+
+`IMAGE` is the one you built, or a release's.  With the newest release, from a
+machine without this repository:
+
+```sh
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # has to be later than v0.8.6
+curl -fsSLO https://raw.githubusercontent.com/jpr5/llm.asm/$V/scripts/gpu/v710-host.sh && sudo sh v710-host.sh
+IMAGE=ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-$V
 ```
 
 It runs as root inside the container, because Linux gives a device in this VFIO

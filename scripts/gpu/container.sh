@@ -36,6 +36,11 @@
 #   GPU_PROGRAM=FILE    a tie-gpu built already by vfio.sh FAMILY
 #   HTTP_PORT (8080)    the port the server listens on (LISTEN)
 #   OCI_OUT=FILE        also docker save the image there
+#   LABELS_FILE=FILE    more labels, one KEY=VALUE a line (scripts/tie build)
+#   ATTESTED=FILE       push it to TAG with buildx's SBOM and provenance beside it,
+#                       and write buildx's metadata (the digest) to FILE: for a
+#                       release (gpu-container.yml), whose TAG is in a registry
+#                       of the runner's own. Needs a buildx builder that can
 # Needs docker with BuildKit; what vfio.sh needs when GPU_PROGRAM is not
 # given.
 set -eu
@@ -145,7 +150,17 @@ $runlabel
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
 ENTRYPOINT ["/server"]
 EOF
-DOCKER_BUILDKIT=1 docker build -q --platform linux/amd64 -t "$tag" "$ctx" > /dev/null
+set --
+if [ -n "${LABELS_FILE:-}" ]; then
+	while IFS= read -r l; do set -- "$@" --label "$l"; done < "$LABELS_FILE"
+fi
+if [ -n "${ATTESTED:-}" ]; then
+	docker buildx build --progress plain --platform linux/amd64 --provenance=mode=max --sbom=true "$@" \
+		--metadata-file "$ATTESTED" --push -t "$tag" "$ctx"
+	echo "container: $tag ($fam, $name)"
+	exit 0
+fi
+DOCKER_BUILDKIT=1 docker build -q --platform linux/amd64 "$@" -t "$tag" "$ctx" > /dev/null
 if [ -n "${OCI_OUT:-}" ]; then docker save -o "$OCI_OUT" "$tag"; fi
 echo "container: $tag ($fam, $name, image $(docker image inspect -f '{{.Id}}' "$tag"))"
 if [ "$fam" = nvidia-linux ]; then

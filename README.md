@@ -142,6 +142,7 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
 | **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Build it yourself, or, with a release later than v0.8.6, take Qwen3-4B's ready-made: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |
 | **Your own fine-tuned model** | `scripts/tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |

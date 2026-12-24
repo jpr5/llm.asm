@@ -337,17 +337,32 @@ booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU image
 
 ## The GPU container
 
-On a Linux host with NVIDIA's kernel driver and NVIDIA's container toolkit,
-one GPU:
+**Which image for which card.**  The names are of `ghcr.io/jpr5/tie`, linux/amd64,
+one model each:
+
+| Card | Image tag | In releases | Modes |
+|---|---|---|---|
+| NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
+| NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
+| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast |
+| AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
+
+"Later than v0.8.6" means that v0.8.6 itself doesn't have it: until a newer
+release is out, build the image from this repository.  For another model,
+build it too (below).  Releases later than v0.8.6 also have every GPU container at
+`public.ecr.aws/jpr5/tie`, under the same tags.  How to check a signature:
+[docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md#gpu-containers).
+
+An NVIDIA card, on a Linux host with NVIDIA's kernel driver and NVIDIA's container
+toolkit, one GPU:
 
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-`gpu-qwen3-4b-q4_k_m-vVERSION` and `gpu-qwen3.5-4b-q4_k_m-vVERSION` are
-ready-made, signed, from v0.8.4 on.  `API_KEY`, set in your shell, is the
-bearer token.  For another model, build the image:
+The same command runs on each NVIDIA card of the table.  `API_KEY`, set in your
+shell, is the bearer token.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
@@ -395,7 +410,9 @@ structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100, H100 or T4
 is not supported: the engine says so and does not start.
 
-**Tesla V100.** The same image has a second set of kernels, for NVIDIA's Volta
+### Tesla V100
+
+The same image has a second set of kernels, for NVIDIA's Volta
 GPUs, and takes them when the driver says that the card is one.  Nothing is set
 by hand.  The host needs NVIDIA's 580 driver, the last with Volta, in its
 proprietary form (`nvidia-driver-580-server` on Ubuntu, not `-open`).  What a
@@ -419,7 +436,9 @@ Qwen3-4B, Qwen3-8B and Llama-3.2-3B ran in fast mode.  The context is 32,768
 tokens, for Qwen3-8B in exact mode 16,384.  Not run: Mistral, a 32 GB card, a
 V100 on PCIe.
 
-**RTX PRO 6000 Blackwell.** The image has a third set of kernels, for NVIDIA's
+### RTX PRO 6000 Blackwell
+
+The image has a third set of kernels, for NVIDIA's
 Blackwell GPUs, and takes them when the driver says that the card is one.  They
 run in fast mode only: with `TIE_EXACT=1` the container stops and says so.
 Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
@@ -433,13 +452,17 @@ fast mode, and with `TIE_EXACT=1` it stopped with the reason.  Not run: an RTX P
 6000, Qwen3.5 in the container, `--gpus all`, another driver.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 
-Without a card, `make test-gpu-volta` starts the container's own program as on
+### Tests without a card
+
+`make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the
 CPU engine.  `make test-gpu-sm70` checks the exact kernels' values.
 
-**AMD's Radeon PRO V710** (Azure's NV24ads V710 v5) has a container of its own,
-`scripts/gpu/container.sh amd-v710`, on TIE's own driver: Qwen3-4B and Qwen3-8B, in
-fast and exact mode ([docs/GPU-AMD.md](../docs/GPU-AMD.md#the-container)).
+### AMD Radeon PRO V710
+
+It has a container of its own, `scripts/gpu/container.sh amd-v710`, on TIE's own
+driver: Qwen3-4B and Qwen3-8B, in fast and exact mode
+([docs/GPU-AMD.md](../docs/GPU-AMD.md#the-container)).
 
 ## The GPU container without NVIDIA's driver (platform linux-vfio)
 

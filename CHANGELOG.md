@@ -9,7 +9,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Added**
 - Attestation on Google Cloud's g4-standard-48, a Confidential VM with an NVIDIA RTX PRO 6000 ([docs](docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).  `tie verify --attest-platform google-vtpm` checks that Google vouches for the VM and NVIDIA for the GPU.  TIE still computes the answers there on the CPU.
 - The GPU container has kernels for NVIDIA's Blackwell cards, such as the RTX PRO 6000, in fast mode: for Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B.  It's the same image as for the A10G, L4, L40S and V100, and it picks the kernels by the card.  Exact mode isn't available there: the container stops and says so.  The container ran on an RTX PRO 4500, not yet on an RTX PRO 6000 ([docs](gpu/README.md#the-gpu-container)).
-- A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine, and exact mode gave the CPU's answers there.  No image is published yet: you build it yourself ([docs](docs/GPU-AMD.md#the-container)).
+- A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine, and exact mode gave the CPU's answers there.  Qwen3-4B's image comes with the release, signed; Qwen3-8B's you build yourself ([docs](docs/GPU-AMD.md#the-container)).
+- The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do, and are at `public.ecr.aws/jpr5/tie` too ([which image for which card](gpu/README.md#the-gpu-container)).
 - The Helm chart takes a `strategy` for updates, and has example values for the V710.  They haven't run on a cluster yet.
 
 **Changed**
@@ -23,6 +24,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Fixed**
 - On NVIDIA and AMD GPUs, a Qwen3 file with YaRN scaling, such as Unsloth's Qwen3-8B-128K, ran without that scaling, in fast and exact mode.  Its answers were wrong, and an exact mode receipt from one doesn't replay on a CPU.  The scaling is applied now.  Files without YaRN aren't affected, and CPUs always applied it.
 - On NVIDIA and AMD GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  An `attn_v` in Q6_K beside Q4_K is the usual mix and was right.  So were the usual Q4_K_M, Q6_K and Q8_0 files, and fast mode.
+- The GPU containers carry the licence of the Go code in their server, in `/licenses`.  It was missing from v0.8.4 to v0.8.6.
 
 ## v0.8.6 (December 23, 2026)
 

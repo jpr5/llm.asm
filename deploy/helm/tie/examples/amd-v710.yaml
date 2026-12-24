@@ -2,7 +2,9 @@
 # container (docs/GPU-AMD.md, "The container"), the whole card, one pod a node,
 # one request at a time. Not run on a cluster yet.
 #   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/amd-v710.yaml \
-#     --set image.repository=REPOSITORY,image.tag=TAG
+#     --set image.tag=gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION
+# VERSION is a release later than v0.8.6. An image of your own:
+# --set image.repository=REPOSITORY,image.tag=TAG.
 # Each node first needs scripts/gpu/v710-host.sh, at every boot, and the label
 # below: kubectl label node NODE tie.v710=ready
 # docs/kubernetes.md, "AMD Radeon PRO V710".

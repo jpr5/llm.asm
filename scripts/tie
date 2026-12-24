@@ -146,6 +146,7 @@ GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x")
 GPU_BLACKWELL = "nvidia-gb20x"  # the disk image alone: no VFIO program
 GPU_LINUX = "nvidia-linux"      # --form container only: NVIDIA's kernel driver on the host
 GPU_AMD = "amd-v710"            # --form container only: Azure's Radeon PRO V710, TIE's own driver
+GPU_CONTAINERS = {GPU_LINUX: "gpu", GPU_AMD: "gpu-amd-v710"}   # published as KIND-ROW-vVERSION
 GPU_DENSE = {"F32", "Q4_K", "Q6_K", "Q8_0"}
 GPU_MOE = {"F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"}
 Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
@@ -1081,12 +1082,35 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
     return made
 
 
+def container_labels(m, fam, tag, manifest_sha):
+    """The labels scripts/dist/build-push.sh gives a CPU image, for a GPU container."""
+    md, ns, oci = m["model"], "io.github.jpr5.tie.", "org.opencontainers.image."
+    weights = "LicenseRef-Weights" if md["kind"] == "user" else "Apache-2.0"     # (every row with a GPU form is Qwen's)
+    pin = read_pin(m["row"]) or {}
+    return {
+        oci + "title": "tie-gpu", oci + "source": m["engine"]["source"], oci + "revision": m["engine"]["revision"],
+        oci + "version": m["engine"]["version"], oci + "created": git("show", "-s", "--format=%cI", "HEAD"),
+        oci + "licenses": " AND ".join(["MIT", weights, "BSD-3-Clause"] + (["LicenseRef-LICENSE.amdgpu"] if fam == GPU_AMD else [])),
+        oci + "ref.name": tag.rsplit(":", 1)[-1],
+        ns + "model.name": m["name"], ns + "model.quant": md["quant"], ns + "model.format": md["format"],
+        ns + "model.bytes": md["bytes"], ns + "model.sha256": md["sha256"],
+        ns + "model.upstream": "@".join(filter(None, [md["upstream"], md["upstream_revision"]])),
+        ns + "model.upstream.extra": "@".join(filter(None, [md["extra_upstream"], pin.get("commit")])),
+        ns + "build.manifest.sha256": manifest_sha}
+
+
 def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine, ple=None):
     """The GPU container image of each family (--form container): the
     program first (its sha256 goes into the manifest), then the licences
     with that manifest, then the image (scripts/gpu/container.sh). It holds
-    no NVIDIA firmware: the host mounts it (gpu/README.md)."""
+    no NVIDIA firmware: the host mounts it (gpu/README.md).
+    LOCAL_REGISTRY=127.0.0.1[:PORT] (gpu-container.yml): the image goes to that
+    registry under the name it will have when it is published, with its SBOM and
+    provenance, and its digest into build/dist/ROW/KIND.digest."""
     made = []
+    local = env.get("LOCAL_REGISTRY")
+    if local and not re.match(r"(127\.0\.0\.1|localhost)(:\d+)?$", local):
+        raise Refused("LOCAL_REGISTRY is a registry on this machine: 127.0.0.1 or localhost, not %s" % local)
     for fam in fams:
         say("+ sh scripts/gpu/vfio.sh %s" % fam)
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "vfio.sh"), fam]).returncode:
@@ -1112,13 +1136,25 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         if os.path.isdir(lic):
             shutil.rmtree(lic)
         os.makedirs(lic)
-        run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
+        run_dist("licenses.sh", [rowname, "gpu-container", lic], dict(env, BUILD_MANIFEST=path))
         tag = "%s/%s:gpu-%s-%s-v%s" % (env.get("REGISTRY", "localhost"), env.get("IMAGE_NAME") or env.get("PROJECT", "tie"),
                                       fam, rowname, env["VERSION"])
         e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog, PLE_WEIGHTS=ple or "")
+        if local:
+            if fam not in GPU_CONTAINERS:
+                raise Refused("the %s container is not published (LOCAL_REGISTRY)" % fam)
+            kind = GPU_CONTAINERS[fam]
+            tag = "%s/%s/%s:%s-%s-v%s" % (local, env["OWNER"], env.get("IMAGE_NAME") or env["PROJECT"], kind, rowname, env["VERSION"])
+            e["ATTESTED"] = os.path.join(out, kind + ".metadata.json")
+        e["LABELS_FILE"] = os.path.join(out, "gpu", "labels-container-" + fam)
+        with open(e["LABELS_FILE"], "w") as f:
+            f.writelines("%s=%s\n" % kv for kv in container_labels(m, fam, tag, sha256_of(path)).items() if kv[1] != "")
         say("+ sh scripts/gpu/container.sh %s %s" % (fam, tag))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "container.sh"), fam, tag], env=e).returncode:
             raise Refused("scripts/gpu/container.sh %s failed" % fam)
+        if local:
+            with open(e["ATTESTED"]) as f, open(os.path.join(out, kind + ".digest"), "w") as d:
+                d.write(json.load(f)["containerimage.digest"] + "\n")
         if fam == GPU_LINUX and m.get("check"):
             say("# on a V100 (NVIDIA's driver 580): " + gpu_volta(m["check"]))
             say("# on an RTX PRO 6000 Blackwell: " + gpu_blackwell(m["check"]))

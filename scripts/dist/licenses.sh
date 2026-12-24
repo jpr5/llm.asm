@@ -4,7 +4,7 @@
 #   NOTICE.TXT        what the artifact contains, whose it is, what was changed
 #   MIT-LLMASM.TXT    engine, platform, server (licenses/MIT-llm.asm.txt)
 #   APACHE-2.0.TXT    the model weights (licenses/Apache-2.0.txt)
-#   GO-LICENSE.TXT    Go runtime inside /server (server images only)
+#   GO-LICENSE.TXT    Go runtime inside /server (server images, GPU containers)
 #   WEIGHTS-LICENSE.TXT  the weights' own licence, where it is not Apache 2.0
 #                     (licenses/weights-MODEL.txt; Nemotron 3 Nano: the NVIDIA
 #                     Nemotron Open Model License; for a row of kind user, the
@@ -12,7 +12,8 @@
 #   MODEL-NOTICE.TXT  kind user: the owner's own notice (USER_NOTICE), if any
 #   BUILD.JSON        the build manifest of scripts/tie build (BUILD_MANIFEST),
 #                     if set: model sha256, sources, recipe, reference answer
-# FORM is server, eval or raw. The container build copies OUTDIR to /licenses
+# FORM is server, eval, raw or gpu-container (scripts/tie build --form container:
+# the server's texts; scripts/gpu/container.sh adds AMD's for a V710). The container build copies OUTDIR to /licenses
 # (Dockerfile, build context "licenses"); the raw image gets it as \LICENSES
 # on its FAT partition (aarch64/baremetal/mkimage.sh, LICENSES_DIR).
 # The names are upper case and 8.3-safe apart from their length, so they read
@@ -31,8 +32,10 @@
 . "$(dirname "$0")/config.sh"
 [ $# -eq 3 ] || die "usage: licenses.sh [--dry-run] ROW FORM OUTDIR"
 row "$1"; FORM=$2; OUT=$3
-case $FORM in server|eval|raw) ;; *) die "FORM is server, eval or raw" ;; esac
-has_form "$FORM" || die "row $ROW has no $FORM form (forms: $R_FORMS)"
+case $FORM in server|eval|raw|gpu-container) ;; *) die "FORM is server, eval, raw or gpu-container" ;; esac
+SERVER=
+case $FORM in server|gpu-container) SERVER=1 ;; esac         # Go's server is in it
+[ "$FORM" = gpu-container ] || has_form "$FORM" || die "row $ROW has no $FORM form (forms: $R_FORMS)"
 dist_names
 need_var COPYRIGHT_NOTICE "the copyright line of this project's own code, e.g. 'Copyright (c) 2026 NAME'"
 L="$REPO/licenses"
@@ -82,7 +85,7 @@ notice() {
 	say "files beside this one."
 	say ""
 	fill engine
-	if [ "$FORM" = server ]; then
+	if [ -n "$SERVER" ]; then
 		say ""; fill server
 		if [ "${ATTEST:-0}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
@@ -107,7 +110,7 @@ notice() {
 }
 
 if [ -n "$DRY_RUN" ]; then
-	say "# would write into $OUT: NOTICE.TXT MIT-LLMASM.TXT APACHE-2.0.TXT$([ "$FORM" = server ] && echo ' GO-LICENSE.TXT')$([ -n "${BUILD_MANIFEST:-}" ] && echo ' BUILD.JSON')"
+	say "# would write into $OUT: NOTICE.TXT MIT-LLMASM.TXT APACHE-2.0.TXT$([ -n "$SERVER" ] && echo ' GO-LICENSE.TXT')$([ -n "${BUILD_MANIFEST:-}" ] && echo ' BUILD.JSON')"
 	say "# NOTICE.TXT would read:"
 	notice | sed 's/^/    /'
 	exit 0
@@ -122,7 +125,7 @@ fi
 mv "$OUT/NOTICE.TXT.tmp" "$OUT/NOTICE.TXT"
 cp "$L/MIT-llm.asm.txt" "$OUT/MIT-LLMASM.TXT"
 cp "$L/Apache-2.0.txt" "$OUT/APACHE-2.0.TXT"
-[ "$FORM" = server ] && cp "$L/BSD-3-Clause-Go.txt" "$OUT/GO-LICENSE.TXT"
+[ -z "$SERVER" ] || cp "$L/BSD-3-Clause-Go.txt" "$OUT/GO-LICENSE.TXT"
 if [ "$R_KIND" = user ]; then
 	cp "$USER_LICENSE" "$OUT/WEIGHTS-LICENSE.TXT"
 	[ -z "${USER_NOTICE:-}" ] || cp "$USER_NOTICE" "$OUT/MODEL-NOTICE.TXT"

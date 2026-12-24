@@ -10,7 +10,8 @@
 # the reference (the moving tag KIND-ROW, else the newest version tag, else
 # KIND-MODEL), a line
 # saying what it is, the versions, and for a server image its docker run
-# line. Tags that match no row are listed at the end as they are. MIRRORS
+# line. The GPU containers (gpu-ROW-vVERSION, gpu-amd-v710-ROW-vVERSION) have
+# version tags alone and follow the CPU images. Tags that match no row are listed at the end as they are. MIRRORS
 # are named, and the footer links the package page. The import image
 # (import-vVERSION: an AMI of a bare-metal image in your own AWS account) is
 # listed with its newest version tag; while public_amis is limited
@@ -47,9 +48,10 @@ def vkey(v):
     m = re.match(r"(\d+)\.(\d+)\.(\d+)(.*)", v)
     return (int(m[1]), int(m[2]), int(m[3]), m[4] == "", m[4]) if m else (0, 0, 0, False, v)
 used, out = set(), []
-for kind in ("server", "eval"):
+GPU = {"gpu": "gpu-nvidia-", "gpu-amd-v710": "container-amd-v710"}     # kind: the form its rows list
+for kind in ("server", "eval", "gpu", "gpu-amd-v710"):
     for r in rows:
-        if kind not in r["forms"].split(","):
+        if not any(f.startswith(GPU[kind]) if kind in GPU else f == kind for f in r["forms"].split(",")):
             continue
         row, moving = r["row"], kind + "-" + r["row"]
         alias = kind + "-" + r["model"] if r["quant"] == "q8_0" else None
@@ -59,7 +61,8 @@ for kind in ("server", "eval"):
             continue
         used.update(mine)
         ref = repo + ":" + (moving if moving in tags else moving + "-v" + vers[-1] if vers else alias)
-        what = "%s image, %s, %s" % (kind, r["model"], r["quant"].upper())
+        what = "%s, %s, %s" % ({"gpu": "NVIDIA GPU container", "gpu-amd-v710": "container for AMD\x27s Radeon PRO V710 (Azure)"}.get(kind, kind + " image"),
+                               r["model"], r["quant"].upper())
         if r["kind"] == "kev":
             what += ", Kev decisions at /v1/systemone"
         elif r["kind"] == "fetch":
@@ -68,7 +71,7 @@ for kind in ("server", "eval"):
             what += ", embeddings at /v1/embeddings on :8080"
         elif kind == "server" and "reranker" in r["model"]:
             what += ", reranking at /v1/rerank on :8080"
-        elif kind == "server":
+        elif kind == "server" or kind in GPU:
             what += ", OpenAI-compatible API on :8080"
         else:
             what += ", engine only (chat REPL, -p for one answer)"
@@ -85,6 +88,10 @@ for kind in ("server", "eval"):
             out.append("  docker run --rm -p 8080:8080 -v " + project + "-models:/models " + ref)
         elif kind == "server":
             out.append("  docker run --rm -p 8080:8080 " + ref)
+        elif kind == "gpu":
+            out.append("  docker run --rm --gpus all -p 8080:8080 " + ref)
+        elif kind == "gpu-amd-v710":
+            out.append("  how to run it: " + src + "/blob/main/docs/GPU-AMD.md#the-container")
         out.append("")
 imports = sorted((t[len("import-v"):] for t in tags if t.startswith("import-v")), key=vkey)
 if imports:
@@ -96,7 +103,7 @@ if imports:
     out.append("  docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE " + ref + " qwen3-0.6b-q8_0 --region us-west-2")
     out.append("")
 other = [t for t in tags if t not in used]
-print("%s container images (linux/amd64, linux/arm64), cosign-signed: %s/blob/main/docs/DISTRIBUTION.md" % (project.upper(), src))
+print("%s container images (linux/amd64, linux/arm64; GPU: linux/amd64), cosign-signed: %s/blob/main/docs/DISTRIBUTION.md" % (project.upper(), src))
 print()
 print("\n".join(out).rstrip("\n"))
 if other:

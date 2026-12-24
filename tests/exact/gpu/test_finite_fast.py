@@ -89,6 +89,8 @@ def main():
             r = subprocess.run(pre + [a.tieops, path, "ids", "ids", "1"], cwd=td, capture_output=True, text=True, errors="replace", timeout=900,
                                env=dict(os.environ, TIE_MAX_SEQ="64", TIE_CHUNK=str(chunk), TIE_EXACT=exact, **({"TIE_DUMP_LOGITS": dump} if a.cosim else {})))
             tok = next((x.split(":")[1].split(",")[0] for x in r.stdout.splitlines() if x.startswith("GEN_TOKENS:")), "nothing: " + r.stderr[-300:])
+            if r.returncode:
+                tok += ", then exit status %d" % r.returncode
             if a.cosim and tok == NONE and np.isfinite(np.fromfile(dump, "<f4")).all():
                 tok = "no token, but finite logits"
             return tok, "damaged" in r.stderr

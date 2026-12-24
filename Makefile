@@ -3225,6 +3225,17 @@ $(BM_BUILD)/sha256_drv: $(BM_BUILD)/sha256_drv.o $(BM_BUILD)/platform/sha256.o
 test-sha256-a64: $(BM_BUILD)/sha256_drv
 	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(A64_RUN)"
 
+# an answer's text as a client gets it and its hash in the receipt: platform/http.s and receipt.s in a
+# Linux program that calls nothing else of theirs, on the cases of tests/receipt/text.json
+.PHONY: test-receipt-text-a64
+$(BM_BUILD)/text_drv.o: $(BM_DIR)/tests/text_drv.s $(BM_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+$(BM_BUILD)/text_drv: $(BM_BUILD)/text_drv.o $(addprefix $(BM_BUILD)/platform/,http.o receipt.o sha256.o util.o)
+	$(A64_LD) --unresolved-symbols=ignore-all $^ -o $@
+test-receipt-text-a64: $(BM_BUILD)/text_drv
+	$(PYTHON) $(BM_DIR)/tests/text_test.py --bin $< --run "$(A64_RUN)"
+
 # power.s's scan of the ACPI tables on tables built by the test (QEMU's and an
 # AWS Graviton's layout), as a Linux program
 $(BM_BUILD)/power_scan.o: $(BM_DIR)/tests/power_scan.s $(BM_DIR)/platform/bm.inc
@@ -3415,7 +3426,7 @@ baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 # built without it.
 #   [LICENSES_DIR=dir] make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
 #     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img (LICENSES_DIR/BUILD.JSON: the measured manifest)
-BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
 $(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM $< -o $@
@@ -3438,7 +3449,7 @@ baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # tdx_sim.asm in the place of the TDX module, the host and the firmware, and a Go
 # test plays the quoting service and checks the evidence (server/internal/attest/
 # verify/image_qemu_test.go). Never shipped, and not TDX.
-BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
 $(BMX_BUILD)/platform-tdxsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM $< -o $@
@@ -3456,6 +3467,14 @@ $(BMX_BUILD)/tdxsim/BOOTX64.EFI: $(BMX_BUILD)/tdxsim/image.elf
 test-baremetal-tdx-x86: $(BMX_BUILD)/tdxsim/BOOTX64.EFI
 	cd server && TIE_TDX_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		$(GO) test -count=1 -v -timeout 20m -run '^TestTDXImage$$' ./internal/attest/verify
+
+# That image itself, with stand-ins for what it finds on Azure's Intel TDX but
+# VMBus (test-hyperv-tdx-x86): the vTPM and its paravisor, and the host's quoting
+# service (image_azure_qemu_test.go; cgo and libcrypto headers, as test-attest).
+.PHONY: test-baremetal-azure-x86
+test-baremetal-azure-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+	cd server && TIE_CVM_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestAzureTDXImage$$' ./internal/attest/verify
 
 # No locked instruction of the x86 engine or images may straddle a cache line
 # (scripts/check_split_locks.py says why). x86-64 host.
@@ -3488,11 +3507,12 @@ test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 # The confidential VM image under QEMU (no SEV-SNP, no TPM: its CVM code stays
 # dormant): token= in LLM.CFG stops the boot, without it the echo answer
 # (test-baremetal-measured-x86: with swtpm as the TPM, what goes into PCR 15 for a
-# model in parts)
+# model in parts and for a GGUF file)
 .PHONY: test-baremetal-measured-x86
-test-baremetal-measured-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+test-baremetal-measured-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(BMX_BUILD)/cvm-asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI --fw $(BMX_FW) \
-		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" measured
+		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" \
+		--gguf-efi $(BMX_BUILD)/cvm-asmllm/BOOTX64.EFI --gguf $(firstword $(BMX_LOAD_MODELS)) measured
 
 test-baremetal-cvm-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI --fw $(BMX_FW) \
@@ -3547,6 +3567,16 @@ $(BMX_BUILD)/sha256_drv: $(BMX_BUILD)/sha256_drv.o $(BMX_BUILD)/platform/sha256.
 	$(X86_LD) $^ -o $@
 test-sha256-x86: $(BMX_BUILD)/sha256_drv
 	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(BMX_MOCK_RUN)"
+
+# test-receipt-text-a64's x86 twin
+.PHONY: test-receipt-text-x86
+$(BMX_BUILD)/text_drv.o: $(BMX_DIR)/tests/text_drv.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/text_drv: $(BMX_BUILD)/text_drv.o $(addprefix $(BMX_BUILD)/platform/,http.o receipt.o sha256.o util.o)
+	$(X86_LD) --unresolved-symbols=ignore-all $^ -o $@
+test-receipt-text-x86: $(BMX_BUILD)/text_drv
+	$(PYTHON) $(BM_DIR)/tests/text_test.py --bin $< --run "$(BMX_MOCK_RUN)"
 
 # platform/clock_pick.asm: which figure for the TSC's frequency is used, on real machines' figures
 .PHONY: test-clock-x86
@@ -3646,6 +3676,7 @@ test-baremetal-chat-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/asmllm-qwe
 # test-hyperv-cvm-x86: the same with the confidential VM image's objects
 # (BM_CVM; outside an isolated guest its CVM paths stay dormant) and the
 # cases only that image handles (several shutdown channels, a late offer).
+# test-hyperv-tdx-x86: those objects as an Azure guest on Intel TDX (MOCK_TDX).
 HV_FUZZ_ITERS ?= 20000
 HV_SEED ?= 1
 HV_TEST_ARGS = --arch x86 --run "$(BMX_MOCK_RUN)" --fuzz-iters $(HV_FUZZ_ITERS) --seed $(HV_SEED)
@@ -3657,10 +3688,18 @@ $(BMX_BUILD)/hv_mock: $(BMX_BUILD)/hv_mock.o $(foreach o,$(BMX_HV_DRV),$(BMX_BUI
 	$(X86_LD) -static $^ -o $@
 $(BMX_BUILD)/hv_mock_cvm: $(BMX_BUILD)/hv_mock.o $(foreach o,$(BMX_HV_DRV) cvm,$(BMX_BUILD)/platform-cvm/$(o).o)
 	$(X86_LD) -static $^ -o $@
+$(BMX_BUILD)/hv_mock_tdx.o: $(BMX_DIR)/tests/hv_mock.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DMOCK_TDX $< -o $@
+$(BMX_BUILD)/hv_mock_tdx: $(BMX_BUILD)/hv_mock_tdx.o $(foreach o,$(BMX_HV_DRV) cvm,$(BMX_BUILD)/platform-cvm/$(o).o)
+	$(X86_LD) -static $^ -o $@
 test-hyperv-x86: $(BMX_BUILD)/hv_mock
 	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock $(HV_TEST_ARGS)
 test-hyperv-cvm-x86: $(BMX_BUILD)/hv_mock_cvm
 	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_cvm --cvm $(HV_TEST_ARGS)
+.PHONY: test-hyperv-tdx-x86
+test-hyperv-tdx-x86: $(BMX_BUILD)/hv_mock_tdx
+	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_tdx --tdx $(HV_TEST_ARGS)
 
 # Q4_K and Q4_0 weights (.asmbin v3 with a layer table), console bytes against the
 # Linux binary (Qwen3.5 needs the engine's QWEN35 build: test-baremetal-q35-x86). The Q4

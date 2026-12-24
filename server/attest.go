@@ -176,8 +176,12 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
-	if err != nil || len(nonce) < 16 || len(nonce) > 64 {
+	if err != nil || len(nonce) < attest.MinNonce || len(nonce) > attest.MaxNonce {
 		s.fail(w, r, badRequest("nonce", "invalid_nonce", "nonce must be 16 to 64 bytes in hex"))
+		return
+	}
+	if r.URL.Query().Has("receipt") { // what the no-OS image takes, which has no key to sign with
+		s.fail(w, r, badRequest("receipt", "unsupported_parameter", "this server signs its receipts: ask for evidence with a nonce alone"))
 		return
 	}
 	ev, err := s.att.Evidence(nonce, s.build)

@@ -42,7 +42,7 @@ global cpu_discover, cpu_init, plat_ncpus, plat_cpu_start, plat_cpu_park, plat_c
 global plat_event_seq, plat_event_wait, plat_event_wake, plat_parallel_for
 global g_cpus, g_ncpus, g_tramp_page, g_x2apic, g_gs_ok
 %ifdef BM_CVM
-extern g_tdx, tdx_wake_cores
+extern g_tdx, tdx_wake_cores, g_cvm_tdx
 global ap_entry64.mine, ap_entry64.lost, g_cpus_up
 %ifdef BM_TDXSIM
 extern tdx_sim_park
@@ -201,12 +201,19 @@ cpu_init:
     rdmsr
     mov     r13d, eax
     mov     r14d, edx
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_tdx], 0    ; Azure's TDX guests: x2APIC only
+    jne     .x2_want                    ; ([linux] mshyperv.c)
+%endif
     lea     rax, [rel g_cfg]
     mov     rax, [rax + CFG_X2APIC]
     test    rax, rax
     jz      .mode
     cmp     byte [rax], '1'
     jne     .mode
+%ifdef BM_CVM
+.x2_want:
+%endif
     test    r13d, 1 << 10
     jnz     .mode
     mov     eax, 1

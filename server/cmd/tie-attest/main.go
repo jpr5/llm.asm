@@ -2,7 +2,8 @@
 // and the replay receipts an attesting server signs (docs/RECEIPTS.md).
 // scripts/tie verify --attest and --receipt run it.
 //
-//	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
+//	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR]
+//	                  [--receipt FILE [--request FILE]] [expectations]
 //	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie-attest receipt --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
 //	tie-attest gpu --report FILE [--nonce HEX] [--at TIME] [--json] [--fetch-certs [--save FILE] | --nvidia-collateral FILE]
@@ -10,6 +11,10 @@
 // receipt checks a signed receipt, or the whole answer that carried it,
 // against evidence saved from the server start that made it (verify --save
 // DIR, or the evidence file itself), offline.
+//
+// verify --receipt checks a receipt against evidence that it asks the server for
+// now. For one without a signature, of the no-OS image, it asks for evidence
+// for this receipt; with --save, receipt then checks it offline too.
 //
 // gpu checks a report signed by an NVIDIA GPU, on its own (gpu.go).
 //
@@ -213,7 +218,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie-attest checks) and runs no tie-attest with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 5
+const checks = 6
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+
@@ -345,6 +350,8 @@ func cmdVerify(args []string) (bool, error) {
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
 	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation, but the token is sent before that check")
 	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
+	recFile := oneOf(fs, "receipt", "check this receipt too, or the whole answer that carried it: the server has to be the one that made it, not started again since")
+	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent")
 	if err := parse(fs, args); err != nil {
 		return false, err
 	}
@@ -357,8 +364,22 @@ func cmdVerify(args []string) (bool, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return false, err
 	}
+	rec, request, err := receiptFiles(*recFile, *reqFile)
+	if err != nil {
+		return false, err
+	}
+	ask := base + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)
+	if rec != nil {
+		if _, _, err := attest.SplitReceipt(rec); errors.Is(err, attest.ErrUnsigned) {
+			b, _ := attest.ReceiptBytes(rec) // as SplitReceipt has read it
+			h := sha256.Sum256(b)
+			ask += "&receipt=" + hex.EncodeToString(h[:])
+		} else if err != nil {
+			return false, err
+		}
+	}
 	cl := newClient(*insecure)
-	raw, err := cl.request("GET", base+"/v1/attestation?nonce="+hex.EncodeToString(nonce), *token, nil)
+	raw, err := cl.request("GET", ask, *token, nil)
 	if err != nil {
 		return false, err
 	}
@@ -393,8 +414,15 @@ func cmdVerify(args []string) (bool, error) {
 	if https {
 		exp.TLSKey = hex.EncodeToString(cl.peer)
 	}
-	res := verify.Verify(&ev, exp)
-	if !https {
+	var res *verify.Result
+	if rec != nil {
+		res = verify.VerifyReceipt(rec, request, &ev, exp)
+	} else {
+		res = verify.Verify(&ev, exp)
+	}
+	if !https && ev.Receipt != "" {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: what you sent and got could be read on the way; this receipt is the server's all the same"})
+	} else if !https {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: nothing ties this connection to the attested server (use https to check its TLS key)"})
 	}
 	show("attestation "+base, res)
@@ -406,6 +434,20 @@ func cmdVerify(args []string) (bool, error) {
 	ok := res.OK()
 	verdict(ok)
 	return ok, nil
+}
+
+// receiptFiles reads the receipt and the request, nil for one not given.
+func receiptFiles(receipt, request string) (rec, req []byte, err error) {
+	if receipt == "" {
+		if request != "" {
+			err = errors.New("--request goes with --receipt")
+		}
+		return nil, nil, err
+	}
+	if rec, err = os.ReadFile(receipt); err == nil && request != "" {
+		req, err = os.ReadFile(request)
+	}
+	return rec, req, err
 }
 
 // saveEvidence writes what the offline checks need. A TLS key of an earlier run
@@ -457,7 +499,7 @@ func cmdOffline(args []string) (bool, error) {
 	}
 	jsonOut = c.jsonOut
 	nonce, err := hex.DecodeString(strings.TrimSpace(*nonceHex))
-	if err != nil || len(nonce) < 16 || len(nonce) > 64 || *evFile == "" { // what a server takes
+	if err != nil || len(nonce) < attest.MinNonce || len(nonce) > attest.MaxNonce || *evFile == "" { // what a server takes
 		return false, fmt.Errorf("--evidence and --nonce (16 to 64 bytes of hex) are required")
 	}
 	raw, err := os.ReadFile(*evFile)
@@ -524,15 +566,9 @@ func cmdReceipt(args []string) (bool, error) {
 	if *recFile == "" || *evFile == "" {
 		return false, fmt.Errorf("--receipt and --evidence are required")
 	}
-	rec, err := os.ReadFile(*recFile)
+	rec, request, err := receiptFiles(*recFile, *reqFile)
 	if err != nil {
 		return false, err
-	}
-	var request []byte
-	if *reqFile != "" {
-		if request, err = os.ReadFile(*reqFile); err != nil {
-			return false, err
-		}
 	}
 	if st, err := os.Stat(*evFile); err == nil && st.IsDir() {
 		*evFile = filepath.Join(*evFile, "evidence.json")

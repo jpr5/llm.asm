@@ -169,7 +169,8 @@ func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 		return
 	}
 	rd := td.GetReportData()
-	r.add(bytes.HasPrefix(rd, attest.QualifyingData(exp.Nonce)), "quote is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
+	qd, what := exp.signed()
+	r.add(bytes.HasPrefix(rd, qd), "quote is %s: REPORT_DATA starts with %s", exp.fresh(), what)
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
 
 	if bare {

@@ -280,7 +280,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define RC_INPUT        24              ; sha256 of the request body
 %define RC_PROMPT       56              ; hash states: the prompt's and the output's ids
 %define RC_OUTPUT       (RC_PROMPT + SHA_SIZE)
-%define RC_SIZE         (RC_OUTPUT + SHA_SIZE)
+%define RC_TEXT         (RC_OUTPUT + SHA_SIZE) ; and the answer's text
+%define RC_SIZE         (RC_TEXT + SHA_SIZE)
 %define VF_ON           3               ; g_vf_state: checking; after vf_end: verified (verify.asm)
 
 ; --- local APIC (smp.asm) ---

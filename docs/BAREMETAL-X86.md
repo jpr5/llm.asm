@@ -637,8 +637,8 @@ on D2as_v7.
 ### The confidential VM image
 
 `make baremetal-image-x86-cvm` assembles the platform with `BM_CVM` for an
-Azure confidential VM (AMD SEV-SNP with the paravisor): VMBus through the
-GHCB page and host-visible memory (`cvm.asm`), and measured boot with
+Azure confidential VM (AMD SEV-SNP or [Intel TDX](#intel-tdx-on-azure), with the
+paravisor): VMBus past the paravisor and host-visible memory (`cvm.asm`), and measured boot with
 `GET /v1/attestation` ([ATTESTATION.md](ATTESTATION.md#the-bare-metal-image)).
 The default images are built without it, byte for byte the same. Outside an
 isolated guest its CVM paths stay dormant and it boots as the default image.
@@ -662,9 +662,51 @@ What else it does differently:
   and `az vm restart` did the same and came back running. The token came
   from the user data (`metadata: token from the Azure user data`), `/v1/`
   refused requests without it, and a chat and a streamed chat answered.
+- **A GGUF model** is read whole into memory, measured, and given to the engine
+  from there; the copy is freed before the image leaves the firmware. The default
+  image reads the file piece by piece.
 - The rig runs it with `CVM=1` (`scripts/baremetal/azure/`, [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)):
-  an SEV-SNP size (Standard_DC2as_v5), a Compute Gallery image definition of
+  an SEV-SNP size (Standard_DC2as_v5, or `VM_SIZE=Standard_DC2es_v6` for Intel TDX), a Compute Gallery image definition of
   security type `ConfidentialVMSupported`, the token in the user data.
+
+#### Intel TDX on Azure
+
+Azure runs its paravisor inside the TD, and the image as a guest of it (TD
+partitioning). The paravisor takes every `#VE`, plays the TPM, the local APIC and
+the serial port, and serves ordinary hypercalls, so nothing of
+[Google Cloud's paths](#intel-tdx-on-google-cloud) applies. VMBus is the host's:
+
+| part | what the image does |
+|---|---|
+| finding out | `CPUID` leaf 0x4000000C: isolation type 3 with a paravisor |
+| shared memory | made visible to the host through the paravisor, as on SEV-SNP. The bit that says shared (vTOM) is address bit 47, which a 4-level page table can't map in the lower half, so the image maps shared memory at 2^46 + address |
+| SynIC registers, posted messages, signals | asked of the host with `TDCALL` (`hv_tdcall.asm`), the only TDCALL that passes the paravisor by. A message goes through a page the host can read, a signal in a register |
+| local APIC | x2APIC mode only |
+| the TD quote | the TD report from the vTPM's HCL report, posted to `http://169.254.169.254/acc/tdquote` by the metadata client while the server runs: three attempts of 5 s, then a 500 |
+
+What ran in westus on December 23, 2026, with Qwen3-0.6B Q8_0 (`.asmbin`, 643 MB) in
+exact mode unless another file is named, the token in the user data, asked from a Mac
+over the internet:
+
+| what | seen |
+|---|---|
+| start, Standard_DC4es_v6 | up at the first try: listening 81 s after the image's entry, 74 s of it the first read of the model from a new disk, 5.3 s the TPM measuring it.  After a reboot over HTTP it answered again within 26 s |
+| the guest | isolation type 3, vTOM bit 47, x2APIC, the 4 cores started in 12 ms, the clock from `CPUID` 2300000 kHz (the hypervisor's MSR gave 2299999), 15,538 MiB free |
+| evidence | every check passes with `--efi`, `--config`, `--manifest` and `--fetch-certs`, Intel's word on the platform included.  After a reboot PCR 6 had another value and no other quoted PCR |
+| a GGUF model (Qwen3-0.6B Q4_K_M, 397 MB), Standard_DC2es_v6 | measured, and every check passes; the copy it was measured from is freed |
+| one bit of the model changed, Standard_DC2es_v6 | it starts and answers, and that check fails and no other |
+| a request for evidence | 0.12 to 0.24 s; 2.1 s when it follows another at once, now and then up to 3.8 s |
+| six clients asking without a pause | answered in the order they asked, 12.4 to 13.1 s each |
+| chats | 50 to 56 tokens/s alone, 53 to 55 with two clients asking for evidence without a pause (41 and 49 for the first of four), the same text; a prompt of 1,414 tokens 409 tokens/s |
+| 400 requests, 6 at a time, every fifth for evidence | all answered, 165 s, evidence after 11.5 s at most.  In a run of 300 with an earlier build one took 22.5 s; why is not known |
+| receipts | replayed on the machine, and on another one of the same size: the same tokens and text |
+| stop | `az vm stop` reached the image 1.1 s after `az` started; `az vm restart`, reboot and power-off over HTTP work |
+| the same image on AMD SEV-SNP, Standard_DC2as_v5 | listening after 28 s; every check passes; evidence takes 1.4 to 1.7 s as a rule and up to 4.7 s; six clients in order; 28 to 34 tokens/s |
+
+The image that ran gave the quoting service 10 s for an answer; it is 5 s since, shown
+under QEMU only.  Not run: a comparison with a machine without TDX, a changed
+`LLM.CFG` or `BOOTX64.EFI` on Azure's Intel TDX (the recorded evidence fails against another boot file),
+other sizes and regions, ECesv6, and a model of 4 GiB or more.
 
 ### Intel TDX on Google Cloud
 
@@ -723,8 +765,9 @@ no external address, the token in the user data, requests through an IAP tunnel:
 | a bit of the model changed (`MODEL.CRC` made to match), a line of `LLM.CFG`, a letter of `BOOTX64.EFI` | all three start and answer, and each fails on its own check and no other |
 | stop | `instances stop` took 18 s; power-off and reboot over HTTP work |
 
-Quotes are asked for one at a time, and nothing orders the requests that wait: with
-six clients asking without a pause, one waited 6.7 s.
+Quotes are asked for one at a time.  The image that ran had no order for the requests
+that wait: with six clients asking without a pause, one waited 6.7 s.  They now wait in
+the order they came, shown under QEMU and [on Azure](#intel-tdx-on-azure).
 
 Not run: other sizes and zones, C4, a model of 4 GiB or more, five-level paging on a
 real machine, and a firmware that leaves memory unaccepted.

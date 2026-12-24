@@ -88,6 +88,7 @@
 extern tdx_sim
 %endif
 extern plat_alloc, k_memset, k_memcpy, kputs, kputx, kputu, acpi_find, pt_set, isr_common
+extern g_cvm_tdx
 extern g_pml4, g_pml5, g_map_top, g_nx, g_mmu_fw, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 extern g_cpus, g_ncpus, g_cpus_up, g_tramp_page, g_gdt_ptr, g_idt_ptr, ap_entry64.mine, ap_entry64.lost, plat_clock_ns
 
@@ -101,10 +102,13 @@ global identity_pde, mmio_rd32_at, mmio_wr32_at, mmio_wr16_at
 %endif
 global g_tdx, g_dma_low, g_tdx_quote, g_tdx_quote_len, g_tdx_log, g_tdx_log_len, g_tdx_log_events
 
-; tdx_detect(): g_tdx = 1 in a TD that talks to the TDX module itself. The
-; module answers this CPUID leaf, not the host. Called first of all.
+; tdx_detect(): g_tdx = 1 in a TD that talks to the TDX module itself, which an
+; Azure guest does not (cvm.asm). The module answers this CPUID leaf, not the
+; host. Called right after cvm_detect.
 tdx_detect:
     push    rbx
+    cmp     qword [rel g_cvm_tdx], 0
+    jne     .r
     xor     eax, eax
     cpuid
     cmp     eax, 0x21

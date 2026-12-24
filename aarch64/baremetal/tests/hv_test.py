@@ -16,7 +16,10 @@ channel messages and ring indexes where the host writes them, checking after
 each batch that the guest still receives and that the shutdown channel still
 works (--seed, --fuzz-iters). --cvm adds the cases only the confidential VM
 image's objects handle (several shutdown channels, a channel rescinded and
-offered again after start).
+offered again after start). --tdx is the same image as an Azure guest on Intel
+TDX under a paravisor: the host reaches only the pages the guest made visible,
+and the SynIC, HvPostMessage and HvSignalEvent are the hypervisor's, asked for by
+TDCALL (hv_mock.asm; [linux] v6.12 arch/x86/hyperv/ivm.c, drivers/hv).
 
 Layouts are transcribed from Linux v6.6: include/asm-generic/hyperv-tlfs.h
 (hv_message, hv_input_post_message, synthetic registers in
@@ -48,6 +51,9 @@ SCRATCH = MEM_BASE + 0x1000
 PAGE = 4096
 CALL_NEXT = 0xFFFF0001
 CALL_RDMSR, CALL_WRMSR = 0xFFFF0002, 0xFFFF0003      # x86: a synthetic register
+CALL_TDCALL = 0xFFFF0004
+VTOM = 1 << 47                      # --tdx: the bit that says shared
+SIMP_PAGE, SIEFP_PAGE = MEM_BASE + 0x4000, MEM_BASE + 0x5000    # --tdx: the hypervisor's own
 U64 = (1 << 64) - 1
 
 REG_VERSION, REG_GUEST_OSID, REG_VP_INDEX = 0x100, 0x00090002, 0x00090003
@@ -85,10 +91,19 @@ class Mem:
     def __init__(self, path):
         self.f = open(path, "r+b")
         self.m = mmap.mmap(self.f.fileno(), MEM_SIZE)
+        self.visible = None             # --tdx: the frames the host can reach
 
     def off(self, gpa, n):
         check(MEM_BASE <= gpa and gpa + n <= MEM_BASE + MEM_SIZE, "guest address %#x+%d outside its memory" % (gpa, n))
+        if self.visible is not None:
+            for p in range(gpa // PAGE, (gpa + max(n, 1) - 1) // PAGE + 1):
+                check(p in self.visible, "the host is given %#x, a private page" % (p * PAGE))
         return gpa - MEM_BASE
+
+    def guest(self, gpa, n):
+        """the guest's own memory, which the test looks into"""
+        check(MEM_BASE <= gpa and gpa + n <= MEM_BASE + MEM_SIZE, "guest address %#x+%d outside its memory" % (gpa, n))
+        return bytes(self.m[gpa - MEM_BASE:gpa - MEM_BASE + n])
 
     def rd(self, gpa, n):
         o = self.off(gpa, n)
@@ -196,6 +211,12 @@ class Host:
         self.mem, self.opt = mem, opt
         self.regs = {REG_VP_INDEX: 0, REG_VERSION: (10 << 48) | (0 << 32) | 26100}
         self.hypercall_msr = 0
+        self.tdx = opt.get("tdx")
+        if self.tdx:
+            mem.visible = {SIMP_PAGE // PAGE, SIEFP_PAGE // PAGE}
+            self.regs[REG_SIMP], self.regs[REG_SIEFP] = SIMP_PAGE | VTOM, SIEFP_PAGE | VTOM
+            self.proxied = set()        # SINTs the paravisor was told of
+            self.told = False           # the hypervisor has the guest OS id
         self.msgs = []                  # channel messages waiting for the message slot
         self.connected = None           # negotiated version
         self.conn_id = None
@@ -224,6 +245,17 @@ class Host:
     def hypercall(self, x):
         control, code = x[0], x[0] & 0xFFFF
         fast = (control >> 16) & 1
+        if self.tdx:                    # through the hypercall page, so to the paravisor
+            check(code == 0xDB and self.hypercall_msr & 1, "hypercall %#x to the paravisor" % control)
+            n, start = control >> 32 & 0xFFF, control >> 48 & 0xFFF
+            check(not fast and 0 < n <= 510 and start < n, "visibility call %#x" % control)
+            part, vis, zero = struct.unpack("<QII", self.mem.guest(x[1], 16))
+            check((part, vis, zero) == (U64, 3, 0), "visibility call: partition %#x, visibility %d, %d" % (part, vis, zero))
+            done = min(n, start + 100)  # a part at a time, as the hypervisor may
+            for p in struct.unpack("<%dQ" % done, self.mem.guest(x[1] + 16, 8 * done))[start:]:
+                check(MEM_BASE <= p * PAGE < MEM_BASE + MEM_SIZE and p not in self.mem.visible, "page %#x made visible, again or outside" % p)
+                self.mem.visible.add(p)
+            return (done << 32, 0, 0)
         if code in (0x50, 0x51):
             check(fast and (control >> 32) & 0xFFF == 1, "register hypercall control %#x: fast with one element expected" % control)
             check(x[1] == U64 and x[2] == 0xFFFFFFFE, "register hypercall for partition %#x vp %#x" % (x[1], x[2]))
@@ -239,8 +271,33 @@ class Host:
             return (self.signal(x[1] & 0xFFFFFFFF), 0, 0)
         raise Failure("unknown hypercall %#x" % control)
 
-    def msr(self, write, msr, value):
+    def tdcall(self, r10, r11, rdx, r8, r12, r13):
+        """TDG.VP.VMCALL, which passes the paravisor by (-> r10, r11)"""
+        if r10 == 0:
+            check(r11 in (31, 32) and rdx == 0 and r8 == 0, "TDVMCALL %d" % r11)
+            check(REG_SINT0 <= MSR_REGS.get(r12, 0) <= REG_EOM or r12 == 0x40000000, "MSR %#x asked of the hypervisor" % r12)
+            if r12 == 0x40000000:
+                check(r11 == 32 and r13 >> 63, "guest OS id")
+                self.told = True
+                return (0, 0)
+            check(r11 == 32 or r13 == 0, "a value with a read")
+            v = self.msr(r11 == 32, r12, r13, hypervisor=True)
+            return (v, 0) if r11 == 32 else (0, v & U64)
+        check(self.told and (r11, r8, r12, r13) == (0, 0, 0, 0), "hypercall %#x by TDCALL: r11 %#x r8 %#x r12 %#x r13 %#x" % (r10, r11, r8, r12, r13))
+        if r10 == 0x5C:
+            check(rdx & VTOM == 0, "HvPostMessage input with the vTOM bit")
+            return (0, self.post(rdx))
+        check(r10 == 0x1005D, "hypercall %#x by TDCALL" % r10)
+        check(rdx >> 32 == 0, "HvSignalEvent flags")
+        return (0, self.signal(rdx))
+
+    def msr(self, write, msr, value, hypervisor=False):
         """x86: rdmsr (-> the value) or wrmsr (-> 0, or nonzero for a value refused)"""
+        if self.tdx and not hypervisor and REG_SINT0 <= MSR_REGS.get(msr, 0) <= REG_EOM:
+            sint = MSR_REGS[msr] - REG_SINT0
+            check(write and sint < 16 and value == self.regs.get(MSR_REGS[msr], 0) | 1 << 20, "the paravisor's SynIC MSR %#x: %#x" % (msr, value))
+            self.proxied.add(sint)
+            return 0
         if msr == MSR_HYPERCALL:
             if write:
                 check(value & 1 and value & ~0xFFF, "hypercall MSR %#x: page and enable bit" % value)
@@ -273,7 +330,11 @@ class Host:
             return
         if self.opt.get("deaf") and sint & (1 << 18):
             return                      # a hypervisor that takes the polling bit and delivers nothing
-        slot = (simp & ~0xFFF) + 2 * 256
+        if self.tdx:
+            check(simp & ~0xFFF & ~VTOM == SIMP_PAGE, "SIMP %#x: not the page the hypervisor named" % simp)
+            if 2 not in self.proxied:
+                return
+        slot = (simp & ~0xFFF & ~VTOM) + 2 * 256
         if self.mem.u32(slot) != 0:
             return                      # the guest has not taken the last one
         m = self.msgs.pop(0)
@@ -349,6 +410,10 @@ class Host:
             check(len(m) == 40, "INITIATE_CONTACT of %d bytes" % len(m))
             _, _, version, vcpu, word, mon1, mon2 = struct.unpack("<IIIIQQQ", m)
             check(vcpu == self.regs[REG_VP_INDEX], "target_vcpu %d" % vcpu)
+            if self.tdx:
+                check(mon1 & VTOM and mon2 & VTOM, "monitor pages %#x %#x without the vTOM bit" % (mon1, mon2))
+                mon1, mon2 = mon1 & ~VTOM, mon2 & ~VTOM
+                self.mem.off(mon1, PAGE), self.mem.off(mon2, PAGE)
             check(mon1 and mon2 and mon1 != mon2 and mon1 % PAGE == 0 and mon2 % PAGE == 0, "monitor pages %#x %#x" % (mon1, mon2))
             ok = version <= self.opt.get("maxver", 0x50003) and version not in self.opt.get("refuse", ())
             if ok:
@@ -691,6 +756,8 @@ class Guest:
                 if x[0] in (CALL_RDMSR, CALL_WRMSR):
                     check(self.x86, "a register call from the ARM mock")
                     r = (self.host.msr(x[0] == CALL_WRMSR, x[1], x[2]) & U64, 0, 0)
+                elif x[0] == CALL_TDCALL:
+                    r = self.host.tdcall(*x[1:]) + (0,)
                 else:
                     r = self.host.hypercall(x)
             except Failure:
@@ -724,10 +791,10 @@ class Guest:
 
     def rx(self):
         n, buf = self.cmd(2)
-        return self.mem.rd(buf, n) if n else None
+        return self.mem.guest(buf, n) if n else None
 
     def tx(self, frame):
-        self.mem.wr(SCRATCH, frame)
+        self.mem.m[SCRATCH - MEM_BASE:SCRATCH - MEM_BASE + len(frame)] = frame
         return self.cmd(3, SCRATCH, len(frame))[0]
 
 
@@ -782,7 +849,7 @@ def run_mode(args, name, opt):
 
         def power_json():
             n_, at = g.cmd(9)
-            return __import__("json").loads(g.mem.rd(at, n_))
+            return __import__("json").loads(g.mem.guest(at, n_))
 
         if power:
             j = power_json()
@@ -1168,13 +1235,17 @@ def main():
     ap.add_argument("--trace", action="store_true", help="trace=1 in the guest, its console on stderr")
     ap.add_argument("--arch", choices=("a64", "x86"), default="a64")
     ap.add_argument("--cvm", action="store_true", help="the confidential VM image's objects: its own cases too")
+    ap.add_argument("--tdx", action="store_true", help="the same objects as an Azure guest on Intel TDX (hv_mock_tdx)")
     ap.add_argument("--seed", type=int, default=1, help="fuzz mode: the random seed")
     ap.add_argument("--fuzz-iters", type=int, default=4000, help="fuzz mode: inputs written")
     args = ap.parse_args()
     modes = dict(X86_MODES if args.arch == "x86" else MODES)
     modes["fuzz"] = {"power": 1}
-    if args.cvm:
+    if args.cvm or args.tdx:
         modes.update(CVM_MODES)
+    if args.tdx:                        # no interrupt page the host can read, so no version before 5.0
+        del modes["v40"]
+        modes = {k: dict(v, tdx=1) for k, v in modes.items()}
     ok = True
     for name in args.mode or list(modes):
         run = run_fuzz if name == "fuzz" else run_cvm if name in CVM_MODES else run_mode

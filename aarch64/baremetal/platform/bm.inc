@@ -239,7 +239,8 @@
 .equ    RC_INPUT,       24              // sha256 of the request body
 .equ    RC_PROMPT,      56              // hash states: the prompt's and the output's ids
 .equ    RC_OUTPUT,      RC_PROMPT + SHA_SIZE
-.equ    RC_SIZE,        RC_OUTPUT + SHA_SIZE
+.equ    RC_TEXT,        RC_OUTPUT + SHA_SIZE    // and the answer's text
+.equ    RC_SIZE,        RC_TEXT + SHA_SIZE
 .equ    VF_ON,          3               // g_vf_state: checking; after vf_end: verified (verify.s)
 .equ    MSG_ROLE,       0               // ROLE_*
 .equ    MSG_TEXT,       8

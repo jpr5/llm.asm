@@ -349,7 +349,7 @@ func TestGoogle(t *testing.T) {
 		}
 		mustFail(t, Verify(change(func(e *attest.Evidence) { e.Quote.Signature[20] ^= 1 }), exp), "quote is signed by the attestation key")
 		mustFail(t, Verify(change(func(e *attest.Evidence) { e.Events[3].SHA256 = strings.Repeat("00", 32) }), exp), "events replay to the quoted PCR 15")
-		mustFail(t, Verify(ev, with(func(e *Expect) { e.Nonce = []byte("another nonce") })), "quote covers SHA-256(nonce)")
+		mustFail(t, Verify(ev, with(func(e *Expect) { e.Nonce = []byte("quite another nonce") })), "quote covers SHA-256(nonce)")
 	})
 	t.Run("pins", func(t *testing.T) {
 		pin := func(n int, v string) Expect { return with(func(e *Expect) { e.PCRs = map[int]string{n: v} }) }

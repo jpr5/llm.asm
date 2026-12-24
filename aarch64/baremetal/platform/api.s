@@ -1666,6 +1666,8 @@ job_finalize:
         str     xzr, [x28, #J_RC + RC_ON]       // cut short: it cannot be replayed
 2:      mov     w0, #1
         bl      utf8_push
+        mov     x0, x28
+        bl      receipt_text
         bl      ob_reset
         ADRL    x0, s_r_a
         bl      ob_s
@@ -1751,6 +1753,8 @@ job_finalize:
         str     xzr, [x28, #J_RC + RC_ON]
 11:     mov     w0, #1                          // what is left of a cut-off sequence
         bl      utf8_push
+        mov     x0, x28
+        bl      receipt_text
         LDG     x9, g_utf_len
         cbz     x9, 2f
         bl      sse_content
@@ -2086,18 +2090,32 @@ emit_collect:
         ldp     x29, x30, [sp], #32
         ret
 emit_stream:
-        stp     x29, x30, [sp, #-16]!
+        stp     x29, x30, [sp, #-32]!
         mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
         bl      emit_collect
         cbnz    x0, 1f
         mov     w0, #0
         bl      utf8_push
+        mov     x0, x19
+        bl      receipt_text
         LDG     x9, g_utf_len
         mov     x0, #0
         cbz     x9, 1f
         bl      sse_content
-1:      ldp     x29, x30, [sp], #16
+1:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
         ret
+
+// receipt_text(x0 = job): the text in g_utf, which goes to the client, into the job's receipt
+receipt_text:
+        ldr     x9, [x0, #J_RC + RC_ON]
+        cbz     x9, 1f
+        mov     x9, #J_RC
+        add     x0, x0, x9
+        b       rc_text
+1:      ret
 
 // rf_check() -> x0 = 0, or which response_format refusal (1 .. 5, api_chat);
 // x1 = GR_GKIND. A schema is compacted in place (as json.Compact).

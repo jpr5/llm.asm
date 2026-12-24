@@ -41,6 +41,10 @@ type Expect struct {
 	// not read). It then shows what was measured, not that it is fresh:
 	// enough for a receipt (VerifyReceipt), not for a live server.
 	AnyNonce bool
+	// Receipt: SHA-256 of the receipt that the evidence has to be for
+	// (attest.ReceiptBinding); empty: it has to be for the nonce alone. Set by
+	// VerifyReceipt.
+	Receipt []byte
 	// Saved: the evidence was kept from an earlier check. One thing that fails
 	// on a live server is then a warning: a platform report that was not made
 	// for the nonce.
@@ -243,11 +247,18 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	} else {
 		r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
 	}
+	if n := len(exp.Nonce); n < attest.MinNonce || n > attest.MaxNonce {
+		r.add(false, "nonce of %d to %d bytes: it has %d", attest.MinNonce, attest.MaxNonce, n)
+		return r
+	}
 	accepted := checkPlatform(r, ev, exp)
 	// nobody signs the kind, and it decides what is compared (nitrotpm: verifyNitroTPM)
 	bare := ev.Kind == attest.KindBareMetal && (ev.Platform == nil || ev.Platform.Type != "sev-snp")
 	if ev.Kind != "" && !bare {
 		r.add(false, "evidence of kind %q, which there is not on this platform", ev.Kind)
+	}
+	if !forReceipt(r, ev, bare, exp) {
+		return r
 	}
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformTDX {
 		verifyTDX(r, ev, bare, exp)
@@ -264,8 +275,6 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		verifySNP(r, ev, exp)
 		return r
 	}
-	qd := attest.QualifyingData(exp.Nonce)
-
 	if !r.add(ev.AK != nil && ev.Quote != nil, "TPM quote and attestation key present") {
 		return r
 	}
@@ -282,7 +291,8 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		return r
 	}
 	r.add(VerifySignature(akPub, ev.Quote.Attest, ev.Quote.Signature) == nil, "quote is signed by the attestation key")
-	r.add(bytes.Equal(qa.ExtraData.Buffer, qd), "quote covers SHA-256(nonce)")
+	qd, what := exp.signed()
+	r.add(bytes.Equal(qa.ExtraData.Buffer, qd), "quote covers %s", what)
 	qi, err := qa.Attested.Quote()
 	var sel []int
 	if err == nil {
@@ -353,6 +363,31 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	// 4. What was measured against what the client expects.
 	verifyExpectations(r, ev, exp)
 	return r
+}
+
+// forReceipt: evidence for a receipt is taken for that receipt and nothing
+// else, and evidence for a nonce alone never for a receipt. What the evidence says of
+// itself only makes the message; the hardware's signature is over signed().
+func forReceipt(r *Result, ev *attest.Evidence, bare bool, exp Expect) bool {
+	switch {
+	case ev.Receipt == "" && len(exp.Receipt) == 0:
+		return true
+	case !bare:
+		return r.add(false, "evidence for a receipt: only the no-OS image gives that")
+	case len(exp.Receipt) == 0:
+		return r.add(false, "evidence for the nonce alone: this was made for a receipt too, %s (check it with the receipt)", short(ev.Receipt))
+	case ev.Receipt == "":
+		return r.add(false, "evidence for the receipt: this was made for a nonce alone, so nothing ties the receipt to the server")
+	}
+	return r.add(ev.Receipt == hex.EncodeToString(exp.Receipt), "evidence for this receipt, %s: it says %s", short(hex.EncodeToString(exp.Receipt)), short(ev.Receipt))
+}
+
+// signed is what the hardware has signed for the nonce, and for the receipt when there is one.
+func (e *Expect) signed() ([]byte, string) {
+	if len(e.Receipt) == sha256.Size {
+		return attest.ReceiptBinding(e.Nonce, [sha256.Size]byte(e.Receipt)), "the hash of the nonce and the receipt"
+	}
+	return attest.QualifyingData(e.Nonce), "SHA-256(nonce)"
 }
 
 func eventNames(ev []attest.Event) string {

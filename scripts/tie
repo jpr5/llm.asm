@@ -67,6 +67,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
                      [--model FILE | --model-sha256 HEX] [--ple FILE | --ple-sha256 HEX]
                      [--draft-sha256 HEX] [--kev-sha256 HEX] [--nvidia-collateral FILE]
+                     [--receipt RECEIPT [--request REQUEST]]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
@@ -77,6 +78,9 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       on Intel TDX --tdx-measurement) nor one TIE has seen there fails; the
       line gives the value and the option to pin it. --efi (or --image-digest)
       and --config are for the no-OS image: the boot file and settings expected
+      With --receipt also that a receipt is this server's: a signed one, or one
+      of the no-OS image, which has to be running since it made it; --save
+      keeps what the check below needs.
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
@@ -1810,7 +1814,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "5"         # const checks in server/cmd/tie-attest/main.go
+TIE_ATTEST_CHECKS = "6"         # const checks in server/cmd/tie-attest/main.go
 
 
 def tie_attest():
@@ -1829,7 +1833,7 @@ def tie_attest():
 
 def verify_attest(a):
     cmd, cwd = tie_attest()
-    if a.receipt:
+    if a.receipt and not a.attest:
         args = ["receipt", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
         if a.request:
             args += ["--request", os.path.abspath(a.request)]
@@ -1841,6 +1845,10 @@ def verify_attest(a):
             args += ["--insecure-tls"]
         if a.save:
             args += ["--save", os.path.abspath(a.save)]
+        if a.receipt:
+            args += ["--receipt", os.path.abspath(a.receipt)]
+        if a.request:
+            args += ["--request", os.path.abspath(a.request)]
     if a.manifest:
         args += ["--manifest", os.path.abspath(a.manifest)]
     for m in a.snp_measurement or []:
@@ -1908,14 +1916,17 @@ def verify_options(a):
     what = [k for k in VERIFY_USES if k in given]
     if "model" in what and ("attest" in what or "receipt" in what):
         what.remove("model")            # there it is the file to expect, not another thing to check
-    if "attest" in what and "receipt" in what:
-        raise Refused("give --attest or --receipt, not both")
+    live = "attest" in what and "receipt" in what
+    if live:                            # the receipt against evidence asked for now
+        what.remove("receipt")
     for k in ("attest", "receipt"):
         if k in what and len(what) > 1:
             raise Refused("give %s alone: it does not check %s" % (name(k), " or ".join(name(x) for x in what if x != k)))
     if not what:
         raise Refused("nothing to check: give --attest, --receipt, --url, --image or --model")
     for k in given:
+        if live and k in ("receipt", "request"):
+            continue
         if k != "model" and k not in what and not any(k in VERIFY_USES[w] for w in what):
             needs = [name(w) + {"attest": " URL", "receipt": " FILE"}.get(w, "") for w in VERIFY_USES if k in VERIFY_USES[w]]
             raise Refused("%s needs %s: nothing here checks it" % (name(k), " or ".join(needs)))
@@ -1923,8 +1934,8 @@ def verify_options(a):
 
 def verify(a):
     verify_options(a)
-    if a.receipt and not a.evidence:
-        raise Refused("--receipt needs --evidence DIR: what tie verify --attest URL --save DIR wrote")
+    if a.receipt and not a.evidence and not a.attest:
+        raise Refused("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
     if a.attest or a.receipt:
         return verify_attest(a)
     ok, reran = True, None
@@ -2018,7 +2029,9 @@ RECEIPT_FIELDS = ["spec", "arithmetic", "mode", "engine.name", "engine.version",
                   "model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
                   "settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
                   "settings.kv", "prompt.tokens", "prompt.sha256",
-                  "output.tokens", "output.sha256", "output.finish_reason"]
+                  "output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256"]
+RECEIPT_MAY_LACK = ("model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
+                    "output.text_sha256")   # up to v0.8.6
 RECEIPT_WHY = {
     "arithmetic": "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
     "engine": "replay on the release that made the receipt",
@@ -2079,7 +2092,7 @@ def load_receipt(path):
     if d["spec"] != RECEIPT_SPEC:
         raise Refused("%s: receipt format %r; this tool reads %r" % (path, d["spec"], RECEIPT_SPEC))
     for f in RECEIPT_FIELDS:
-        if f not in ("model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date") and field(d, f) is None:
+        if f not in RECEIPT_MAY_LACK and field(d, f) is None:
             raise Refused("%s: the receipt has no %s" % (path, f))
     return d, parts
 
@@ -2166,6 +2179,8 @@ def replay(a):
             json.dump(new, f, separators=(",", ":"))
     for f in RECEIPT_FIELDS:
         want, have = field(rec, f), field(new, f)
+        if f == "output.text_sha256" and None in (want, have):
+            continue                        # one of the two releases does not write it
         if want != have:
             say("NO MATCH: %s: the receipt has %s, the replay %s" % (f, json.dumps(want), json.dumps(have)))
             why = RECEIPT_WHY.get(f) or RECEIPT_WHY.get(f.split(".")[0])
@@ -2175,8 +2190,8 @@ def replay(a):
             if why:
                 say("  " + why)
             if not f.startswith("output."):
-                say("  the output tokens are " + ("the same" if rec["output"] == new["output"] else "different"))
-            if rec["output"] != new["output"] and corrected(rec, new):
+                say("  the output tokens are " + ("the same" if rec["output"]["sha256"] == new["output"]["sha256"] else "different"))
+            if rec["output"]["sha256"] != new["output"]["sha256"] and corrected(rec, new):
                 say(corrected(rec, new))
             return 1
     if parts and parts != answer_parts(ans):

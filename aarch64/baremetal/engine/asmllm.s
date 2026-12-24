@@ -469,7 +469,8 @@ build_generate:
         LDG     x9, g_kind
         LDG     x10, g_ids
         stp     x9, x10, [x0, #CR_KIND]         // and CR_IDS
-        cmp     x9, #13                         // (gpt-oss: its prompt has the date)
+        cmp     x9, #13                         // (gpt-oss, Muse Glimmer: their prompt has the date)
+        ccmp    x9, #19, #4, ne
         csel    w25, w25, wzr, eq
         str     w25, [x19, #GR_DAY]
         ldr     x10, [x19, #GR_FLAGS]

@@ -199,6 +199,22 @@ func TestReceiptPromptDate(t *testing.T) {
 			t.Errorf("%s: %d %s\n%s", date, code, got, text)
 		}
 	}
+	eng.arch = &ArchTemplate{Kind: tplMuse}
+	for extra, want := range map[string]string{``: "xhigh 512", `,"reasoning_effort":"low"`: "low 8"} {
+		code, got := postRaw(t, ts.URL, msg+extra+`}`)
+		var text []byte
+		for _, s := range eng.last.Segments {
+			text = append(text, s.Text...)
+		}
+		effort, n, _ := strings.Cut(want, " ")
+		if code != 200 || !strings.Contains(got, `"reasoning_effort":"`+effort+`","prompt_date":"2026-03-04"`) ||
+			!strings.Contains(string(text), "Reasoning strength: "+n+".") {
+			t.Errorf("Muse Glimmer %s: %d %s\n%s", extra, code, got, text)
+		}
+	}
+	if code, _ := postRaw(t, ts.URL, msg+`,"reasoning_effort":"none"}`); code != 400 {
+		t.Errorf("Muse Glimmer, an effort it does not have: %d", code)
+	}
 	if code, _ := postRaw(t, ts.URL, msg+`,"prompt_date":"soon"}`); code != 400 {
 		t.Errorf("a bad date: %d", code)
 	}

@@ -224,11 +224,18 @@ rc_write:
         tst     x9, #GRF_THINK
         csel    x0, x0, x10, ne
         bl      ob_s
-        ldr     w0, [x21, #GR_DAY]              // gpt-oss: what its system message says
+        ldr     w0, [x21, #GR_DAY]              // gpt-oss, Muse Glimmer: what the system message says
         cbz     w0, 2f
         add     x1, sp, #96
         bl      plat_date
         strb    wzr, [sp, #106]
+        S       s_effort
+        ldr     x9, [x22, #EI_TMPL]
+        ADRL    x0, s_medium
+        ADRL    x10, s_xhigh
+        cmp     x9, #19
+        csel    x0, x10, x0, eq
+        bl      ob_s
         S       s_day
         add     x0, sp, #96
         bl      ob_s
@@ -319,7 +326,10 @@ s_top_p:        .asciz ",\"top_p\":"
 s_seed:         .asciz ",\"seed\":"
 s_max:          .asciz ",\"max_tokens\":"
 s_think:        .asciz ",\"thinking\":"
-s_day:          .asciz ",\"reasoning_effort\":\"medium\",\"prompt_date\":\""
+s_effort:       .asciz ",\"reasoning_effort\":\""
+s_medium:       .asciz "medium"
+s_xhigh:        .asciz "xhigh"
+s_day:          .asciz "\",\"prompt_date\":\""
 s_context:      .asciz ",\"context\":"
 s_kv:           .asciz ",\"kv\":"
 s_output:       .asciz "},\"output\":{\"sha256\":\""

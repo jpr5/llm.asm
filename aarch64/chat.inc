@@ -9,7 +9,7 @@
 // -1: the template refuses the messages, CR_WHY says why
 // chat_reply(x0 = CF_*, x1 = bytes, x2 = n, w3 = token id, x4 = READY's ids) -> x1, x2: a
 // token of the reply as the client gets it (server/archtmpl.go harmonyFilter,
-// TrimsReplySpace). Leaf; clobbers x9, x10
+// museFilter, TrimsReplySpace). Leaf; clobbers x9-x12
 // chat_name(x0 = kind) -> x0 = its family's name, 0: no such kind
 // ============================================================================
         .equ    CR_KIND,        0               // READY's kind (0: Qwen3's layout)
@@ -31,7 +31,8 @@
         .equ    CF_THINK,       4               // u32 thinking is on
         .equ    CF_STATE,       8               // u8 gpt-oss: 0 outside a message, 1 after <|channel|>, 2 writing, 3 not
         .equ    CF_CHAN,        9               // u8 the channel: 2 no name yet, 1 final, 0 another
-        .equ    CF_BEGUN,       10              // u8 Mistral: the reply has begun
+        .equ    CF_BEGUN,       10              // u8 Mistral: the reply has begun; Muse Glimmer: a message to the user has
+        .equ    CF_HDR,         11              // u8 Muse Glimmer: how much of "to=self" the header ends with
         .equ    CF_SIZE,        16
 
         .equ    CM_ROLE,        0
@@ -93,10 +94,10 @@ ct_k_\n:
 .endm
         CT_ENUM CTO, ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE
         .set    ct_n, 0
-        CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS
+        CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, ESC, ESCVIS, INSTR
         .set    ct_n, 0
         CT_ENUM CTC, USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND
+        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, NOSTRENGTH
         .set    ct_n, 0
         .equ    CTR_PLAIN,      0
         .equ    CTR_GEMMA,      1
@@ -336,6 +337,7 @@ chat_render:
         .hword  .Lw_asstx - .Lct_conds, .Lw_sys - .Lct_conds, .Lw_nsys - .Lct_conds, .Lw_sysx - .Lct_conds
         .hword  .Lw_sysid - .Lct_conds, .Lw_systx - .Lct_conds, .Lw_think - .Lct_conds, .Lw_nothink - .Lct_conds
         .hword  .Lw_closed - .Lct_conds, .Lw_opened - .Lct_conds, .Lw_turn - .Lct_conds, .Lw_turnend - .Lct_conds
+        .hword  .Lw_nostr - .Lct_conds
         .balign 4
 .Lw_user:
         cmp     w0, #CM_USER
@@ -419,6 +421,29 @@ chat_render:
         b.ne    .Lct_op
         b       .Lw_no
 
+.Lw_nostr:                                      // "reasoning strength:", any case, in the open piece
+        add     x0, x26, #8
+        ldr     w1, [x26, #4]
+        CT_ADDR x2, ct_strength
+1:      cmp     x1, #19
+        b.lo    .Lct_op
+        mov     x3, #0
+2:      ldrb    w9, [x0, x3]
+        sub     w10, w9, #'A'
+        cmp     w10, #26
+        add     w10, w9, #32
+        csel    w9, w10, w9, lo
+        ldrb    w10, [x2, x3]
+        cmp     w9, w10
+        b.ne    3f
+        add     x3, x3, #1
+        cmp     x3, #19
+        b.lo    2b
+        b       .Lw_no
+3:      add     x0, x0, #1
+        sub     x1, x1, #1
+        b       1b
+
 // ---- CT_BODY: x0, x1 = the message's text ----
 .Lo_body:
         ldp     x0, x1, [x23, #CM_TEXT]
@@ -426,7 +451,28 @@ chat_render:
 .Lct_bodies:
         .hword  .Lct_piece - .Lct_bodies, .Lb_trim - .Lct_bodies, .Lb_after - .Lct_bodies, .Lb_atrim - .Lct_bodies
         .hword  .Lb_visible - .Lct_bodies, .Lb_reason - .Lct_bodies, .Lb_thoughts - .Lct_bodies
+        .hword  .Lb_esc - .Lct_bodies, .Lb_escvis - .Lct_bodies, .Lb_instr - .Lct_bodies
         .balign 4
+.Lb_instr:
+        mov     x2, #(ct_esc_e - ct_esc)
+        b       2f
+.Lb_escvis:
+        mov     x28, x0
+        bl      chat_after
+        cmp     x0, x28
+        b.eq    .Lb_esc
+1:      cbz     x1, .Lct_op
+        ldrb    w9, [x0]
+        cmp     w9, #10
+        b.ne    .Lb_esc
+        add     x0, x0, #1
+        sub     x1, x1, #1
+        b       1b
+.Lb_esc:
+        mov     x2, #(ct_esc_i - ct_esc)
+2:      bl      chat_esc
+        cbz     x0, .Lct_op
+        b       .Lct_long
 .Lb_after:
         bl      chat_after
         b       .Lct_piece
@@ -517,7 +563,7 @@ chat_render:
         .ltorg
 
 // chat_text(x0, x1): onto the open piece of text, or a new one -> x0 = 0, 1: no
-// room. Keeps x3; clobbers x9-x12
+// room. Keeps x2-x8; clobbers x9-x12
 chat_text:
         cbz     x1, 8f
         cbz     x26, 1f
@@ -553,6 +599,60 @@ chat_text:
 8:      mov     x0, #0
         ret
 9:      mov     x0, #1
+        ret
+
+// chat_esc(x0, x1, x2 = bytes of ct_esc's rules): the text by those rules, onto the open
+// piece -> x0 = 0, 1: no room. Clobbers what chat_text does, x1-x7
+chat_esc:
+        str     x30, [sp, #-16]!
+        mov     x3, x0                          // what is not written yet, the end
+        add     x4, x0, x1
+        mov     x5, x0                          // where a rule is looked for
+        CT_ADDR x9, ct_esc
+        add     x6, x9, x2                      // the rules' end
+1:      cmp     x5, x4
+        b.hs    8f
+        CT_ADDR x7, ct_esc                      // a rule: its text, how much of that stays, how
+2:      ldrb    w9, [x7]                        // much goes, what comes in: {n, text}, n, n, {n, text}
+        add     x10, x5, x9
+        cmp     x10, x4
+        b.hi    4f
+        mov     x10, #0
+3:      add     x11, x7, x10
+        ldrb    w11, [x11, #1]
+        ldrb    w12, [x5, x10]
+        cmp     w11, w12
+        b.ne    4f
+        add     x10, x10, #1
+        cmp     x10, x9
+        b.lo    3b
+        add     x7, x7, x9                      // found
+        ldrb    w9, [x7, #1]
+        add     x5, x5, x9
+        mov     x0, x3
+        sub     x1, x5, x3
+        ldrb    w9, [x7, #2]
+        add     x5, x5, x9
+        mov     x3, x5
+        bl      chat_text                       // (keeps x3-x7)
+        cbnz    x0, 9f
+        ldrb    w1, [x7, #3]
+        add     x0, x7, #4
+        bl      chat_text
+        cbnz    x0, 9f
+        b       1b
+4:      add     x7, x7, x9
+        ldrb    w9, [x7, #3]
+        add     x7, x7, x9
+        add     x7, x7, #4
+        cmp     x7, x6
+        b.lo    2b
+        add     x5, x5, #1
+        b       1b
+8:      mov     x0, x3
+        sub     x1, x4, x3
+        bl      chat_text
+9:      ldr     x30, [sp], #16
         ret
 
 // chat_cut(): the open piece of text is complete. Clobbers x9
@@ -689,6 +789,8 @@ chat_reply:
         ldr     w9, [x0, #CF_KIND]
         cmp     w9, #13
         b.eq    .Lcf_harmony
+        cmp     w9, #19
+        b.eq    .Lcf_muse
         cmp     w9, #7                          // Mistral: SentencePiece's space in front of a reply
         b.ne    1f
         cbz     x2, 1f
@@ -769,6 +871,64 @@ chat_reply:
         CT_ADDR x1, ct_think_close
         mov     x2, #11
         ret
+.Lcf_muse:                                      // <|start|> 1, <|message|> 2, <|eot|> 3, <|eom|> 4; CF_CHAN
+        ldp     w9, w10, [x4, #4]               // 1: the message is not to "self"
+        cmp     w3, w10
+        b.eq    .Lcf_mu_message
+        cmp     w3, w9
+        b.eq    .Lcf_mu_end
+        ldp     w9, w10, [x4, #12]
+        cmp     w3, w10
+        b.eq    .Lcf_mu_end
+        cmp     w3, w9
+        b.eq    .Lcf_mu_end
+        ldrb    w9, [x0, #CF_STATE]
+        cmp     w9, #2
+        b.eq    1b
+        cbnz    w9, .Lcf_none
+        ldrb    w9, [x0, #CF_HDR]               // the header: how much of "to=self" it ends with
+        CT_ADDR x12, ct_to_self
+2:      cbz     x2, 4f
+        ldrb    w10, [x1], #1
+        sub     x2, x2, #1
+        ldrb    w11, [x12, x9]                  // (its byte 7 is 0)
+        cmp     w10, w11
+        b.ne    3f
+        add     w9, w9, #1
+        cmp     w9, #7
+        b.ls    2b
+3:      cmp     w10, #'t'
+        cset    w9, eq
+        b       2b
+4:      strb    w9, [x0, #CF_HDR]
+        ret
+.Lcf_mu_message:
+        ldrb    w9, [x0, #CF_STATE]
+        cbnz    w9, .Lcf_none
+        mov     w9, #2
+        strb    w9, [x0, #CF_STATE]
+        ldrb    w9, [x0, #CF_HDR]
+        cmp     w9, #7
+        cset    w9, ne
+        strb    w9, [x0, #CF_CHAN]
+        b.ne    5f
+        CT_ADDR x1, ct_think_open
+        mov     x2, #8
+        ldr     w9, [x0, #CF_THINK]
+        cbnz    w9, 1b
+        mov     w9, #3
+        strb    w9, [x0, #CF_STATE]
+        b       .Lcf_none
+5:      ldrb    w10, [x0, #CF_BEGUN]            // a blank line between two of them
+        mov     w9, #1
+        strb    w9, [x0, #CF_BEGUN]
+        cbz     w10, .Lcf_none
+        CT_ADDR x1, ct_think_close + 9
+        mov     x2, #2
+        ret
+.Lcf_mu_end:
+        strb    wzr, [x0, #CF_HDR]
+        b       .Lcf_end
         .size chat_reply, . - chat_reply
 
         .type chat_name, %function
@@ -798,6 +958,25 @@ ct_progs:
         CT_READ CT_PROGS
 ct_chan_end:    .ascii  "<channel|>"
 ct_chan_start:  .ascii  "<|channel>"
+ct_esc:                                         // chat_esc's rules: "<|" and the media placeholders,
+        .byte   2
+        .ascii  "<|\001\000\001 "
+        .byte   7
+        .ascii  "<image>\001\000\001 "
+        .byte   7
+        .ascii  "<video>\001\000\001 "
+ct_esc_i:                                       // then an instruction's reasoning effort
+        .byte   16
+        .ascii  "Reasoning effort\012\006\010strength"
+        .byte   16
+        .ascii  "Reasoning Effort\012\006\010Strength"
+        .byte   16
+        .ascii  "reasoning effort\012\006\010strength"
+        .byte   16
+        .ascii  "REASONING EFFORT\012\006\010STRENGTH"
+ct_esc_e:
+ct_strength:    .ascii  "reasoning strength:"
+ct_to_self:     .asciz  "to=self"
 ct_think_open:  .ascii  "<think>\n"
 ct_think_close: .ascii  "\n</think>\n\n"
 ct_why_kind:    .asciz  "this image does not have the model's chat template"

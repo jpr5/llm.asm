@@ -79,7 +79,7 @@ func TestChatAsm(t *testing.T) {
 	}
 	const date = "2026-12-23"
 	pieces := []string{"", " ", "\n", "\t", "\u00a0", "\u0085", "\u2003", "\u3000", "\u1680", "\u202f", "\u205f", "\u2028", "é", "日本", "a", "Hello", "world",
-		"<think>", "</think>", "</think>\n\n", "<|channel>", "<channel|>", "<|channel>thought\n", "<|im_end|>", "{\"a\": [1]}", "x < y", "</thin", "<channel", strings.Repeat("long text ", 300)}
+		"<think>", "</think>", "</think>\n\n", "<|channel>", "<channel|>", "<|channel>thought\n", "<|im_end|>", "{\"a\": [1]}", "x < y", "<|", "<<|start|>", "<image>", "<video>", "<imag", "Reasoning effort: 3", "Reasoning Effort", "reasoning effort", "REASONING EFFORT:", "Reasoning STRENGTH: 1", "reasoning ", "</thin", "<channel", strings.Repeat("long text ", 300)}
 	for _, cmd := range strings.Split(cmds, ";") {
 		f := strings.Fields(cmd)
 		c := exec.Command(f[0], f[1:]...)
@@ -93,7 +93,7 @@ func TestChatAsm(t *testing.T) {
 		r := rand.New(rand.NewSource(1))
 		n, refused := 0, 0
 		for i := 0; i < 60000; i++ {
-			kind := uint32(i % 22) // 0 Qwen3, 1 .. 18 archtmpl.go's, 19 Qwen3.5, 20 Qwen3-Next, 21 Qwen3's think block with a file's ids
+			kind := uint32(i % 23) // 0 Qwen3, 1 .. 19 archtmpl.go's, 20 Qwen3.5, 21 Qwen3-Next, 22 Qwen3's think block with a file's ids
 			think := r.Intn(2) == 1
 			msgs := make([]Message, 1+r.Intn(5))
 			for j := range msgs {
@@ -115,7 +115,7 @@ func TestChatAsm(t *testing.T) {
 			}
 			var want []Segment
 			why, drv := "", uint64(kind)
-			if kind >= 1 && kind <= 18 {
+			if kind >= 1 && kind <= 19 {
 				a := &ArchTemplate{Kind: kind, Date: date}
 				copy(a.IDs[:], ids[:6])
 				if kind == tplQwen4 && think {
@@ -131,9 +131,9 @@ func TestChatAsm(t *testing.T) {
 					ids[8], sys = 0, 0
 				}
 				switch kind {
-				case 19:
-					id.ThinkNL, flags = true, flags|2
 				case 20:
+					id.ThinkNL, flags = true, flags|2
+				case 21:
 					id.NoThink, flags = true, flags|4
 				}
 				drv, want = 0, buildPrompt(&id, sys, msgs, think)
@@ -154,10 +154,10 @@ func TestChatAsm(t *testing.T) {
 			}
 		}
 		// a kind this table does not have, and a conversation over the room
-		if st, _, _ := d.run(t, 19, 0, [10]uint32{}, date, []Message{{"user", "a"}}); st != -1 {
-			t.Fatalf("%s: kind 19: %d, want a refusal", cmd, st)
+		if st, _, _ := d.run(t, 20, 0, [10]uint32{}, date, []Message{{"user", "a"}}); st != -1 {
+			t.Fatalf("%s: kind 20: %d, want a refusal", cmd, st)
 		}
-		for _, k := range []uint64{0, 1, 7, 11, 13} {
+		for _, k := range []uint64{0, 1, 7, 11, 13, 19} {
 			for _, size := range []int{1 << 20, 1<<20 - 30, 2 << 20} {
 				if st, _, _ := d.run(t, k, 0, [10]uint32{}, date, []Message{{"user", strings.Repeat("a", size)}}); st != 0 {
 					t.Fatalf("%s: kind %d, %d bytes: %d, want 0", cmd, k, size, st)
@@ -166,13 +166,13 @@ func TestChatAsm(t *testing.T) {
 		}
 		// a reply's tokens as the client gets them
 		for i := 0; i < 5000; i++ {
-			kind, think := []uint32{tplGptOss, tplMistral, tplGemma4, 0}[i%4], r.Intn(2) == 1
-			ids := [10]uint32{1, 2, 3, 4}
+			kind, think := []uint32{tplGptOss, tplMistral, tplGemma4, tplMuse, 0}[i%5], r.Intn(2) == 1
+			ids := [10]uint32{1, 2, 3, 4, 5}
 			var toks []uint32
 			var texts [][]byte
 			for k := 1 + r.Intn(30); k > 0; k-- {
 				toks = append(toks, uint32(1+r.Intn(8)))
-				texts = append(texts, []byte([]string{"", " ", " final", "final", "analysis", "a", " b", "\n", "é"}[r.Intn(9)]))
+				texts = append(texts, []byte([]string{"", " ", " final", "final", "analysis", "a", " b", "\n", "é", " to", "=self", " to=self", "=user"}[r.Intn(13)]))
 			}
 			p := parsedChat{}
 			trim := spaceTrim{}

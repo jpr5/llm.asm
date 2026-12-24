@@ -34,7 +34,8 @@
 # pack     gzip -9n of the image: .img.gz and .img.gz.sha256.
 # sign     cosign sign-blob of the .img and of the .img.gz -> .sigstore.json
 #          bundles beside them (keyless in the release workflow, or
-#          COSIGN_KEY as in sign.sh); with ATTEST=1 of IMG.expect.json too
+#          COSIGN_KEY as in sign.sh); with ATTEST=1, and of a GPU image, of
+#          IMG.expect.json too: what it has to prove (tie verify --expect)
 # upload   gh release upload to the release vVERSION of $GH_REPO (default:
 #          the repository of SOURCE_URL): the .img.gz with its .sha256 and
 #          bundle, and the .img's .sha256, bundle and .json (to check the
@@ -71,6 +72,8 @@ NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img"
 IMG="$OUT/$NAME"
 GZ="$IMG.gz"
 LIMIT=2147483648                                # GitHub: each release asset under 2 GiB
+PROOF=""                                        # what it has to prove, for an image that can
+[ "$ATTEST" = 0 ] && [ -z "${GPU_FAMILY:-}" ] || PROOF="$IMG.expect.json"
 
 for S in $STEPS; do
 	case $S in build|pack|sign|upload) ;; *) die "STEPS: build, pack, sign, upload" ;; esac
@@ -209,7 +212,8 @@ step_sign() {
 	[ -n "$DRY_RUN" ] || [ -f "$IMG" ] || die "no $IMG: run the build step first"
 	_files=$IMG
 	if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi
-	[ "$ATTEST" = 0 ] || _files="$_files $IMG.expect.json"
+	_files="$_files${PROOF:+ $PROOF}"
+	[ -n "$DRY_RUN" ] || [ -z "$PROOF" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
 	if [ -n "${COSIGN_KEY:-}" ]; then
 		for _f in $_files; do retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
@@ -244,11 +248,11 @@ step_upload() {
 		say "+ check LLM.CFG of $IMG (no token=, no metadata=off, no metadata_addr=), $IMG and $GZ against their .sha256 and bundles, and that $GZ unpacks to $IMG"
 	fi
 	FILES="$GZ.sha256 $IMG.sha256 $IMG.json"
-	if [ "$ATTEST" = 1 ]; then
-		[ -n "$DRY_RUN" ] || [ -f "$IMG.expect.json" ] || die "no $IMG.expect.json: run the build step first"
-		FILES="$FILES $IMG.expect.json"
+	if [ -n "$PROOF" ]; then
+		[ -n "$DRY_RUN" ] || [ -f "$PROOF" ] || die "no $PROOF: run the build step first"
+		FILES="$FILES $PROOF"
 	fi
-	for _b in "$GZ.sigstore.json" "$IMG.sigstore.json" $([ "$ATTEST" = 0 ] || echo "$IMG.expect.json.sigstore.json"); do
+	for _b in "$GZ.sigstore.json" "$IMG.sigstore.json" ${PROOF:+"$PROOF.sigstore.json"}; do
 		if [ -f "$_b" ] || [ -n "$DRY_RUN" ]; then FILES="$FILES $_b"; fi
 	done
 	if [ "$ZBYTES" -ge "$LIMIT" ]; then

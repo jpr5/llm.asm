@@ -894,6 +894,7 @@ class Cta:
         y = y.astype(np.float32)
         k = self.rng.integers(-2, 3, WARP).astype(np.int32)
         fin = np.isfinite(y) & (y != 0)
+        k = np.maximum(k, -(y.view(np.int32) & 0x7fffffff))     # (the smallest results: not past zero)
         yb = y.view(np.int32) + np.where(fin, k, 0)
         self.setr(w, a[2], yb.view(U32), g)
 

@@ -24,12 +24,14 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do.  They're also at `public.ecr.aws/jpr5/tie`, under the same tags ([which image for which card](gpu/README.md#the-gpu-container)).
 - The Helm chart takes a `strategy` for updates, and has example values for the V710, which haven't run on a cluster yet.
 - The no-OS image for confidential VMs measures a GGUF model too.  It used to measure `.asmbin` files only, so with a GGUF file `tie verify` failed.  Build the image again for this ([docs](docs/ATTESTATION.md#the-bare-metal-image)).
+- NVIDIA's Nemotron 3.5 Lightning 30B-A3B on CPUs, ARM and x86, from ggml-org's Q4_0 GGUF file (18.9 GB).  The experts take about 31 GB of memory on ARM and 20 GB on x86.  It was tested on small generated files of the same layout, and the real file hasn't run yet.  Thinking is off, and tools aren't supported ([docs](docs/MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf)).
+- The CPU engines read Q4_0 matrices in GGUF files, for every model family.
 
 **Changed**
 - The no-OS image for confidential VMs answers requests for evidence in the order they came.  On Azure a new report takes up to about two seconds, so requests that come faster wait for each other.  Chats go on meanwhile.
 - Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 reference answers, from 36 model files, came out the same as with 0.1.
 - In exact mode, `/v1/decide`, `/v1/rerank` and `/v1/embeddings` can give slightly different numbers for a file with Q6_K tensors, such as a Q4_K_M file.  They now read the same form of the weights for every token.
-- When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  A stream ends with the same error.  Before, you got an answer made from it.  A damaged model file is the likely reason.  Fast mode on a GPU can still miss one.
+- When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  A stream ends with the same error.  Before, you got an answer made from it.  A damaged model file is the likely reason.  On NVIDIA and AMD GPUs, fast mode looks for one when it loads the file.
 - `tie verify` on the no-OS image's evidence: when you don't give it the image to compare with, it fails if more than one program booted, on Azure too.  It used to warn.
 - The docs say what the no-OS image's evidence for a nonce doesn't show: that your chats are answered by the machine that attests, because the image has no TLS.  For that, check a receipt, or run the server in a container with TLS ([docs](docs/ATTESTATION.md#the-bare-metal-image)).
 - On NVIDIA's L4, fast mode reads the prompts of 7B and 8B Q4_K_M files faster ([speeds](docs/GPU-OPS.md#l4-prompts)).  The answers are the same.
@@ -37,6 +39,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Fixed**
 - `tie verify` compares a Qwen4 model's PLE table with the build manifest's.  Before, it only compared the receipt's table with the measured one.
+- On NVIDIA GPUs, fast mode gave wrong answers for Qwen3.5-27B, Qwen3.6-27B and other files of that size, without a warning, from v0.8.0 to v0.8.6.  Unsloth's Q4_K_M file of Qwen3.5-27B is one, LM Studio's of Qwen3.6-27B another.  Don't use what it wrote.  It was so on every card, the A10G, L4 and L40S.  The engine now refuses such a file when it starts, and `tie build` refuses it too.  Exact mode always refused it.  Smaller Qwen3.5 files and Qwen3.5-35B-A3B aren't affected, and neither are CPUs and Apple GPUs.
 - On NVIDIA GPUs, a Qwen3 file with YaRN scaling ran without that scaling, in fast and exact mode, up to v0.8.6.  Its answers were wrong, and its receipts don't replay on a CPU.  Files without YaRN aren't affected, and CPUs always applied it.
 - On NVIDIA GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  The usual Q4_K_M, Q6_K and Q8_0 files were right, and so was fast mode.
 - The GPU containers carry the license of the Go code in their server, in `/licenses`.  It was missing from v0.8.4 to v0.8.6.

@@ -214,7 +214,7 @@ tie verify --attest https://HOST:8443 --token "$TOKEN" \
     --snp-measurement 6587d41e46995d71808f7d92d859e0ed093bea3c55a342c866a20cd1a213ae4e20241bdbc44d5255222da65cce1c7f48
 ```
 
-`tie` is one compiled program (`server/cmd/tie`).  `scripts/tie verify --attest` runs it too, and refuses
+`tie` is one compiled program (`server/cmd/tie`).  `tie verify --attest` runs it too, and refuses
 one of another release.  `tie verify --attest` makes
 a fresh 32-byte nonce, `GET /v1/attestation`, then every check below, one
 line each, exit status 0 only if none failed. Over https it also holds
@@ -1075,7 +1075,7 @@ It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` ta
 - **The document names your instance** (`module_id`), and AWS's signature covers that.  Whoever gets the evidence can read it.
 
 ```bash
-scripts/tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm \
+tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm \
     --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--receipt answer.json --request request.json]
 ```
 

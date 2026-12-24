@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""nemotron_test.py -- Nemotron 3 Nano (GGUF nemotron_h: Mamba-2, attention and ReLU^2 FFN blocks,
-each layer one of them; nemotron_h_moe: experts in place of the FFN) on small generated files, on
-either engine.
+"""nemotron_test.py -- Nemotron 3 Nano and Nemotron 3.5 Lightning (GGUF nemotron_h: Mamba-2, attention
+and ReLU^2 FFN blocks, each layer one of them; nemotron_h_moe: experts in place of the FFN) on small
+generated files, on either engine.
 
   nemotron_test.py --out DIR --bin NAME=PATH [--bin ...] [--native NAME=PATH ...]
                    [--run "qemu-aarch64 -cpu max"] [--only CHECK,...]
@@ -24,13 +24,21 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
   synth-nm51.gguf   synth-nm.gguf's layers with ffn_up Q5_1 (a Q5_1 matrix in a model both engines run)
   synth-nme5.gguf   synth-nme.gguf at dim 288, experts of width 160, up and down rows Q5_0 (whole
                     four-block groups and a tail in both)
+  synth-nm35.gguf   nemotron_h_moe as Nemotron 3.5 Lightning's Q4_0 file: dim 288, 16 heads on one KV
+                    head, experts of width 160 with up and down rows Q4_0, every other matrix Q8_0;
+                    add_bos_token false and the 3.5 template
+  synth-nm35q8.gguf the same file with the Q4_0 blocks as Q8_0 ones of the same weights (codes c - 8)
+  synth-nm40.gguf   synth-nm.gguf's layers with every matrix Q4_0
 
   logits  the last position's logits after prompts of 5, 17 and 40 tokens against the reference
           with matmul inputs rounded to Q8_0 blocks (as granite_test.py)
   same    every exact binary: all-position logits and 8 generated tokens at 1 and 3 threads, one
-          token at a time and in chunks, the same bytes; fast binaries: their own bytes at 1 and 3
-  tok     --raw texts on the pixtral / tekken files: the reference tokenizer's ids (BOS first)
-  chat    -p TEXT: the ids of the file's template rendered with jinja2 (thinking off), BOS first
+          token at a time and in chunks, the same bytes; fast binaries: their own bytes at 1 and 3;
+          nm35 and nm35q8: one set of bytes for both
+  tok     --raw texts on the pixtral / tekken files: the reference tokenizer's ids (BOS first;
+          none in the 3.5 file)
+  chat    -p TEXT: the ids of the file's template rendered with jinja2 (thinking off), BOS first in
+          the 3 file and none in the 3.5 one (add_bos_token)
   refuse  an FFN block after an FFN block, FFN widths that differ, conv kernel 3, a gated FFN,
           a nemotron_h_moe file with more experts than the engine takes: exit 2 and the line of each
 """
@@ -46,8 +54,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
-from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
-                      arch_vocabulary, kv, q4k_tensor, q6k_tensor, q8_tensor, s)
+from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_0, T_Q4_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
+                      arch_vocabulary, kv, q4_0_tensor, q4k_tensor, q6k_tensor, q8_tensor, s)
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
 
@@ -60,6 +68,17 @@ TPL = (b"{%- set enable_thinking = enable_thinking if enable_thinking is defined
        b"{%- endfor %}{%- if add_generation_prompt %}{%- if enable_thinking %}"
        b"{{- '<|im_start|>assistant\\n<think>\\n' }}{%- else %}{{- '<|im_start|>assistant\\n<think></think>' }}"
        b"{%- endif %}{%- endif %}")
+# Nemotron 3.5 Lightning's, the same path: an empty system turn, <think></think> in front of earlier replies
+TPL35 = (b"{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}"
+         b"{{- '<|im_start|>system\\n' }}{{- '<|im_end|>\\n' }}{%- for message in messages %}"
+         b"{%- if message.role == 'assistant' %}{%- set content = message.content | default('', true) %}"
+         b"{%- if '<think>' not in content and '</think>' not in content -%}"
+         b"{%- set content = '<think></think>' ~ content -%}{%- endif -%}"
+         b"{{- '<|im_start|>assistant\\n' ~ (content | trim) ~ '<|im_end|>\\n' }}{%- else %}"
+         b"{{- '<|im_start|>' + message.role + '\\n' }}{{- message.content | string }}{{- '<|im_end|>\\n' }}"
+         b"{%- endif %}{%- endfor %}{%- if add_generation_prompt %}{%- if enable_thinking %}"
+         b"{{- '<|im_start|>assistant\\n<think>\\n' }}{%- else %}{{- '<|im_start|>assistant\\n<think></think>' }}"
+         b"{%- endif %}{%- endif %}")
 # Texts where tekken (no contractions, one digit at a time, upper / lower case runs) cuts otherwise
 # than the other pre-tokenizers; every substring of each is a token
 PIECES = ["a 1234567", "x  12 y", "it's 99", "'Re 3.14", "HelloWorld ok", " !!8x", "q 1 2  3", "they'LL 42"]
@@ -74,6 +93,13 @@ def q5_0_tensor(rng, M, K):
     return np.concatenate([d.view(np.uint8).reshape(M, n, 2), body], axis=2).tobytes()
 
 
+def q4_0_as_q8(rng, M, K):
+    """q4_0_tensor's blocks as Q8_0 ones of the same weights: the codes c - 8, the same d."""
+    b = np.frombuffer(q4_0_tensor(rng, M, K), np.uint8).reshape(M, K // 32, 18)
+    v = (np.concatenate([b[:, :, 2:] & 15, b[:, :, 2:] >> 4], axis=2).astype(np.int16) - 8).astype(np.int8)
+    return np.concatenate([b[:, :, :2], v.view(np.uint8)], axis=2).tobytes()
+
+
 def q5_1_tensor(rng, M, K):
     """Random Q5_1 blocks: w = q * d + m, q five bits (fp16 d, fp16 m, the 32 high bits, 16 low nibbles)."""
     n = K // 32
@@ -84,7 +110,9 @@ def q5_1_tensor(rng, M, K):
                           axis=2).tobytes()
 
 
-MAKE = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_0: q5_0_tensor, T_Q5_1: q5_1_tensor}
+T_Q4_AS_Q8 = 256 + T_Q8_0                   # type Q8_0 in the file
+MAKE = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q4_0: q4_0_tensor, T_Q5_0: q5_0_tensor,
+        T_Q5_1: q5_1_tensor, T_Q4_AS_Q8: q4_0_as_q8}
 
 
 def arr(key, et, items):
@@ -202,7 +230,7 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
     info = b""
     for name, dims, t, data in tens:
         info += s(name.encode()) + struct.pack("<I", len(dims)) + struct.pack("<%dQ" % len(dims), *dims)
-        info += struct.pack("<IQ", t, off)
+        info += struct.pack("<IQ", t & 255, off)
         off += (len(data) + 31) // 32 * 32
     out = head + info
     out += b"\0" * (-len(out) % 32)
@@ -243,7 +271,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--native", action="append", default=[], help="NAME=PATH, run without --run")
     ap.add_argument("--only", default="")
-    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5")
+    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5,nm35,nm35q8,nm40")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     only = set(a.only.split(",")) if a.only else None
@@ -270,6 +298,14 @@ def main():
         put("nm51", build(rng, vocab, types={"up": T_Q5_1}))
     if "nme5" in tags:
         put("nme5", build(rng, vocab, moe=True, dim=288, F=160, types={"up_sh": T_Q5_1, "down_exps": T_Q5_0}))
+    mats = ("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up", "down", "up_sh", "down_sh")
+    for tag, t in (("nm35", T_Q4_0), ("nm35q8", T_Q4_AS_Q8)):
+        if tag in tags:                             # the same draws in both
+            put(tag, build(np.random.default_rng(35), vocab, moe=True, dim=288, heads=16, kvh=1, F=160,
+                           template=TPL35, extra=[("tokenizer.ggml.add_bos_token", BOOL, False)],
+                           types=dict(dict.fromkeys(mats, T_Q8_0), up_exps=t, down_exps=t)))
+    if "nm40" in tags:
+        put("nm40", build(rng, vocab, types=dict.fromkeys(mats, T_Q4_0)))
     fails = 0
     ga_files = {k: ga.GGUF(p) for k, p in files.items()}
 
@@ -304,6 +340,7 @@ def main():
                              "" if sep else " (near tie)"))
                     fails += not ok
     if want("same"):
+        exact_bytes = {}
         for tag in logit_tags:
             g = ga_files[tag]
             ids = arch_ref.tokenizer(g).raw(prompt)[:40]
@@ -326,14 +363,21 @@ def main():
                         alll = open(outa, "rb").read() if rc2 == 0 and os.path.exists(outa) else b"rc%d" % rc2
                         seen["%s %s" % (name, vname)] = (last, so, alll if kind == "exact" else b"")
                 vals = set(seen.values())
+                if kind == "exact":
+                    exact_bytes[tag] = vals
                 ok = len(vals) == 1 and len(seen) > 0
                 print("%s same %s %s: %s" % ("ok  " if ok else "FAIL", tag, kind, ", ".join(sorted(seen))
                                              if ok else "; ".join("%s %s" % (k, hash(v)) for k, v in seen.items())))
                 fails += not ok and len(seen) > 0
+        if exact and "nm35" in exact_bytes and "nm35q8" in exact_bytes:
+            ok = len(exact_bytes["nm35"]) == 1 and exact_bytes["nm35"] == exact_bytes["nm35q8"]
+            print("%s same nm35 and nm35q8 exact: Q4_0 experts give the bytes of the same weights as Q8_0"
+                  % ("ok  " if ok else "FAIL"))
+            fails += not ok
     if want("tok"):
         texts = PIECES + ["the 2024 model, 3 cats", "  123 4567 89", "a\n\n12\tb", "it's 1,234.5!",
                           "HelloWorld ABCdef xyZ"]
-        for tag in ("nm", "nm-k"):
+        for tag in [t for t in ("nm", "nm-k", "nm35") if t in files]:
             tok = arch_ref.tokenizer(ga_files[tag])
             for name, eng in bins:
                 bad = 0
@@ -345,7 +389,7 @@ def main():
                 print("%s tok %s %s: %d texts" % ("ok  " if not bad else "FAIL", tag, name, len(texts)))
                 fails += bad
     if want("chat"):
-        for tag in ("nm",):
+        for tag in [t for t in ("nm", "nm35") if t in files]:
             g = ga_files[tag]
             tok = arch_ref.tokenizer(g)
             for t in ("hello world", "12 cats"):

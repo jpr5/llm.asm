@@ -1,0 +1,39 @@
+<!-- big-picture: written by scripts/site/coverage.rb on main, from coverage.yml -->
+<dialog class="bp" id="big-picture" aria-labelledby="bp-title">
+  <svg class="bp-defs" aria-hidden="true" focusable="false">
+    <symbol id="bp-released" viewBox="0 0 16 16"><path d="M3 8.6 6.4 12 13 4.6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="bp-next" viewBox="0 0 16 16"><path d="M2.5 8h10M8.6 3.8 12.8 8l-4.2 4.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="bp-fast" viewBox="0 0 16 16"><path d="M9.3 1.2 3.2 9h4L6.4 14.8 12.8 6.8H8.6z" fill="currentColor"/></symbol>
+    <symbol id="bp-progress" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor"/></symbol>
+  </svg>
+  <div class="bp-head">
+    <h2 id="bp-title"><%= h data['title'] %></h2>
+    <button class="bp-close" type="button">Close</button>
+  </div>
+  <div class="bp-body">
+    <p class="bp-line"><%= h data['line'] %></p>
+    <ul class="bp-legend" aria-label="What the cells mean">
+<% data['legend'].each do |state, text| -%>
+      <li><span class="bp-key <%= css(state) %>" aria-hidden="true"><%= mark(state) %></span><%= h text %></li>
+<% end -%>
+    </ul>
+<% data['grids'].each do |g| -%>
+    <h3 id="bp-<%= g['id'] %>"><%= h g['title'] %></h3>
+    <p class="bp-caption" id="bp-<%= g['id'] %>-caption"><%= h g['caption'] %></p>
+    <table class="bp-grid bp-cols-<%= g['columns'].size %>" role="table" aria-labelledby="bp-<%= g['id'] %>" aria-describedby="bp-<%= g['id'] %>-caption">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><%= h g['corner'] %></th><% g['columns'].each_value do |c| %><th role="columnheader" scope="col"><%= h c %></th><% end %></tr></thead>
+      <tbody role="rowgroup">
+<% g['rows'].each do |row| -%>
+        <tr role="row">
+          <th role="rowheader" scope="row"><%= h row['name'] %></th>
+<% g['columns'].each do |key, col| -%>
+          <%= cell(row['cells'][key], col, (row['notes'] || {})[key]) %>
+<% end -%>
+        </tr>
+<% end -%>
+      </tbody>
+    </table>
+<% end -%>
+  </div>
+</dialog>
+<!-- /big-picture -->

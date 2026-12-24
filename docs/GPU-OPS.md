@@ -85,7 +85,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 2 | `norm` | OUT = rmsnorm(IN) * weight (eps); flag 1: only the last of the B rows |
 | 3 | `matmul` | OUT[b, 0..M) (+)= IN[b] W0^T (ADD), row stride LDY. Stacked: W1, W2 (rows M1, ..) continue W0's output columns (q|k|v) |
 | 4 | `rope_kv` | per-head q/k RMS norm (flag 1), RoPE on `rot` dims (static cos/sin tables or per-run angles), K and V stored to the layer's cache (flag 2: FP16), q written out (flag 8: q and its gate interleaved per head) |
-| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate) |
+| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate); `window` (0: none): a sliding window, below; `sink`: gpt-oss's attention sinks, below |
 | 6 | `swiglu` | OUT = silu(IN) * IN2 (M, LDY) |
 | 7 | `argmax` | state.out_token = argmax of IN[0..M) |
 | 8 | `last_row` | OUT = IN[B-1] (in a head: the forward's rows) |
@@ -94,6 +94,20 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+| 28 | `add_bias` | OUT[b, 0..K) (+)= IN[b] + W0 (F32 [K]); with `add=1` the sum in brackets is rounded first |
+
+*Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
+of positions a row sees, its own among them: the row at position p attends to
+`max(p + 1 - window, 0) .. p`, and 0 means all of them. It is an expression of
+the layer, so any layers can have one, each its own (`window=(L % 2) ? 0 :
+win`). The KV cache keeps every position either way. In exact mode the chunks
+of 512 end where they do without a window, so a row's first one may be short
+(docs/EXACT.md). Only rows with `PM_WINDOW` in `PE_MODE` take such a call: the
+runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
+it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
+sm86 pack has them for heads of 64 in exact mode, under test
+(`k_x_attn_w_h64`, `k_x_attn_tw_h64`). They take sinks too (`sink=`,
+`ATA_SINK`, `PM_SINK`): one f32 a query head, a score without a value.
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -321,6 +335,34 @@ and `qwen4.opb`;
 stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
 `2 + 2 * EXACT` bytes, and gives `moe_glu` A4 (the experts' outputs, by
 slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
+
+### gpt-oss on sm86 (exact mode, under test)
+
+`gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:
+`attention`'s window and sinks; `moe_route bias=`, a bias on the router's
+logits; `moe_glu bg= bu= bd=`, biases on the experts' gate, up and down rows and
+the model's own activation in SwiGLU's place (rows with `PM_OAI`); and
+`add_bias`, for the bias on the attention's output. `prog.asm` `rope_yarn.go` is
+its YaRN, as `shared/gptoss.inc` `go_setup` has it.
+
+The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
+as the pack's Q4_K rows: 32 bytes per 64 weights, then the scale bytes. It
+renames the magnitudes so that a kernel gets a value with a shift and a
+subtraction (`exact_gptoss.inc`). An expert's rows are read once for all of its
+tokens, at every number of tokens, one included.
+
+A row of 2,880 values has two blocks of 32 past the last whole four, which the
+contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
+(`exact_gemmt.inc`); `k_x_mv_q80` did already.
+
+No card has run it. The rows are `XROW`s, so `TIE_EXACT=1` refuses the model,
+and there are no fast rows: `requires EXACT` keeps the program from a fast host.
+`make test-exact-gpu-prompts-gptoss` checks the kernels one by one
+(`test_xgptoss.py`), then whole prompts and generated tokens of two small files
+against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
+crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
+`synth-gptoss-e.gguf`) and gave the CPU's logits too; the test for that edge is
+the kernels' (`test_xattn.py attnw_h64`).
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 
@@ -693,8 +735,9 @@ differs from sm86:
 |---|---|---|
 | Qwen3-4B | runs | runs |
 | Qwen3.5-4B | runs | runs |
-| other dense Qwen3, Qwen3.5 | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
+| other dense Qwen3, Qwen3.5 but 27B | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
+| Qwen3.5-27B, Qwen3.6-27B | does not start: 6 query heads a KV head | does not start |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
 
@@ -890,10 +933,13 @@ How the kernels keep the contract (docs/EXACT.md), wave32:
     make test-gfx11-kernels    # each kernel on the emulator against tests/exact/ref
     make test-gfx11-programs   # tieops + blob build, cases through the runner and PM4, replayed
     make test-gfx11-prompts    # exact prompts (1, 3, 5 in chunks of 4, 9 tokens) through tieops on cosim.py against the CPU engine
+    make test-gfx-hazards      # every gfx11 and gfx10 kernel through LLVM's hazard recognizer (LLVM 20 or newer)
 
 `tests/emu.py` is a wave32 emulator of the forms the kernels use, with
 audits (a VMEM / LGKM result read before its `s_waitcnt`, LDS read before
-the barrier, out-of-bounds addresses). `tests/test_kernels.py` runs each
+the barrier, out-of-bounds addresses, and on gfx11 a transcendental's result
+read by a VALU too soon after it without `s_waitcnt_depctr`: LLVM's
+VALUTransUseHazard). `tests/test_kernels.py` runs each
 kernel's cases (tails, ADD forms, several tokens) in both wave orders and
 again with `v_rcp_f32` / `v_sqrt_f32` perturbed by an ulp (the division and
 square root must not depend on them), and compares byte for byte with the
@@ -1949,6 +1995,11 @@ Checks (`make test-gfx10-isa test-gfx10-kernels test-gfx10-prompts`, and the
 | gfx11's kernel cases on the image, both wave orders, perturbed rcp / sqrt | 84 cases, 168 runs, all the reference's bytes | 84 cases, 168 runs, the same |
 | exact prompts through tieops on the emulated GPU against the x86 CPU engine (`synth-g4-mix`, the LM head's first 2,048 logits) | 1, 3, 5 in chunks of 4, 9 tokens: `d4f8ab84`, `ec111ae0`, `f3fdbef0`, `0034c918`, the CPU's bytes (the 9-token prompt through the dot4 GEMMs) | the same four prompts, the same four md5s: the CPU's bytes |
 
+LLVM 20's hazard recognizer (`tests/hazards.py`) adds nothing to gfx10's
+kernels. It adds waits to every gfx12 kernel: `s_wait_alu` where an SGPR that a
+VALU has read is written by a SALU and read again. The gfx12 pack lacks them,
+so don't run it on a card yet.
+
 What only a GPU can settle is gfx11's list ("On the GPU" above) for these
 ISAs, the gfx10 hazard rules as written here, and speed: the GEMMs are a
 first port of the design, not tuned against llama.cpp's RDNA2 MMQ (dp4a)
@@ -1993,6 +2044,8 @@ The rows' kernels are checked byte for byte against the contract's reference
 SASS emulator, without a GPU: `tests/exact/gpu/test_xmath.py` (division,
 square root, exp), `test_xrows.py` (quantization, RMSNorm, the GEMVs and
 GEMMs), `test_xmoe.py` (the same on GGUF blocks, and the experts'),
+`test_xk64.py` (Q8_0 rows of 128 k + 64 values, such as gpt-oss's 2,880: `XROW`s,
+no card has run them yet),
 `test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
 of 512 and the merge, the Q6_K embedding, SwiGLU, the load-time Q8_0 rows),
 each instruction under a scoreboard and latency audit
@@ -2271,11 +2324,26 @@ Of the 30 small files of the dense families it refuses 20: Llama, Granite, Qwen2
 Phi files, F32, BF16, F16, Q2_K, Q3_K and Q5_K matrices, and Qwen3 rows that are no
 multiple of 256.
 
-**Fast mode can miss a number that is not finite.**  With a token whose
-embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4,
-the V100 and the V710 gave an answer and no error: the infinity was gone before the
-logits, most likely where a row becomes 8-bit.  Exact mode ends in the error.
-Such a file is damaged.
+**A damaged file in fast mode.**  Exact mode's kernels carry an infinity or a NaN
+from the file to the logits, where the argmax finds it.  Fast mode's make activation rows
+8-bit, and there it is gone: with a token whose embedding is infinite, in a file
+of Q4_K and Q6_K tensors, the L4, the V100 and the V710 gave an answer and no error.
+So fast mode looks at the file's values while it uploads them
+(`gpu/bm/runtime/ops/finite.inc`): the scales of each Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL
+and IQ4_XS block, and every F32, F16 and BF16 value, of the tensors the model reads.
+
+- A damaged row of the token embedding: a request that reads that token ends with
+  `output_not_finite`, and the others are answered.
+- Any other damaged weight, or an embedding that is the LM head too: every request
+  ends with it.  In a mixture of experts that holds for a damaged expert too, though a
+  request might not have reached it.
+- The console names the first damaged tensor.
+
+No kernel changes, a whole file's launches are the same ones, and the look costs
+2 ms a GiB of Q4_K and 17 ms a GiB of Q8_0 (one CPU core, the rows in its cache).
+Not looked at: the numbers in the file's metadata, Qwen4's second file, and Qwen3.5 files
+that the no-OS image runs on upstream's engine.  `make test-gpu-finite`
+(`FINITE_OPTS=--amd`: AMD's packs, on the emulator) is the test; no card has run it.
 
 ### Exact speed (December 17, 2026)
 
@@ -2441,7 +2509,8 @@ Fast mode and the container were not run in pairs on the L4 or the L40S.
   harness sets that bit in `ops_mode`). A row whose kernel already keeps the
   contract (copies, integer-only steps) carries `PM_FAST | PM_EXACT`. Fast
   and exact rows of one op sit in one table; the row order within a mode is
-  the preference, as in fast.
+  the preference, as in fast. The bits from 0x100 up say what a row can do
+  that only some calls ask for (`PM_WINDOW`).
 - Forms: exact rows read and write `FMT_Q8E` (and f32); fast forms
   (`FMT_Q8_1`, `FMT_Q8XS`, ...) are never read in exact mode, so format
   settling cannot mix them: an exact `OP_QUANT` row is the only producer of

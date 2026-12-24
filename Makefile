@@ -3888,6 +3888,12 @@ test-exact-gpu-audit:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+# The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
+# emulator: the static pass, then bit for bit against upstream's kernel, with
+# whole and odd groups of heads (needs nasm, python3 with numpy)
+.PHONY: test-gpu-attnkv
+test-gpu-attnkv:
+	$(PYTHON) tests/exact/gpu/test_attnkv.py
 # The sm86 images the pack links (upstream's dense, qwen35-moe and multi-arch
 # kernels, the pack's own), without a GPU: no FMAX / FMIN reads a register
 # less than 5 cycles after the immediate MOV that wrote it, on any path. At 4
@@ -3913,6 +3919,11 @@ test-gpu-iq4xs:
 # kernel cases through the runner and the PM4 encoder on fakeamd.o (whose
 # GPU runs nothing: the runner's own verdicts fail), replayed on the
 # emulator against the expected bytes (needs GNU ld for x86-64 as well).
+# test-gfx-hazards: the gfx11 and gfx10 kernels through LLVM's hazard
+# recognizer, which must add no wait (LLVM 20 or newer; LLVM_BIN= its folder).
+.PHONY: test-gfx-hazards
+test-gfx-hazards:
+	$(PYTHON) gpu/bm/kernels/gfx11/tests/hazards.py gfx11 gfx10
 .PHONY: test-gfx11-isa test-gfx11-kernels test-gfx11-programs
 test-gfx11-isa:
 	$(PYTHON) gpu/bm/kernels/gfx11/tests/isa_check.py
@@ -4010,6 +4021,13 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
+# experts, attention with biases, sinks and a window on every second layer),
+# and its kernels one by one
+.PHONY: test-exact-gpu-prompts-gptoss
+test-exact-gpu-prompts-gptoss: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xgptoss.py
+	sh scripts/gpu/test_exact_prompts.sh gptoss
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8
@@ -4019,6 +4037,12 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-gpu-tails
 test-gpu-tails: $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_tails.sh
+# Fast mode and a model file with an infinity or a NaN in it: the requests that
+# read it get no token, the others the whole file's (no GPU; FINITE_OPTS=--amd:
+# AMD's packs, on the emulator)
+.PHONY: test-gpu-finite
+test-gpu-finite: $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/test_finite.sh $(FINITE_OPTS)
 # A prompt chunk's matrix products end inside their activation's buffer, on
 # files whose attention rows are wider than their DeltaNet rows (Qwen3.5-27B's
 # shape): the launch streams, no GPU (needs what test-gpu-tails does)

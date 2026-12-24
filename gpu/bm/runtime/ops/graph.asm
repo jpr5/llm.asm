@@ -796,6 +796,12 @@ select:
     call row_base_match
     test eax,eax
     jz .n
+    mov rdi,r12
+    call feat_ok
+    jnz .n
+    mov rdi,r15
+    call feat_ok
+    jnz .n
     mov rax,[rbx+PE_PRED]
     test rax,rax
     jz .r
@@ -816,6 +822,37 @@ select:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; feat_ok(rdi = OPA or 0, rbx = row) -> ZF: the row can do what the call asks
+; for beyond its op (PM_WINDOW ..)
+feat_ok:
+    xor ecx,ecx
+    test rdi,rdi
+    jz .t
+    mov eax,[rdi+OPA_OP]
+    cmp eax,OP_ATTENTION
+    je .att
+    cmp eax,OP_MOE_ROUTE
+    je .moe
+    cmp eax,OP_MOE_GLU
+    jne .t
+.moe:
+    cmp qword [rdi+MOA_BIAS],0          ; (MOA_BG)
+    je .t
+    or ecx,PM_OAI
+    jmp .t
+.att:
+    cmp dword [rdi+ATA_WINDOW],0
+    je .sink
+    or ecx,PM_WINDOW
+.sink:
+    cmp qword [rdi+ATA_SINK],0
+    je .t
+    or ecx,PM_SINK
+.t: mov eax,[rbx+PE_MODE]
+    not eax
+    test eax,ecx
     ret
 
 ; row_base_match(rdi = OPA, rsi = row) -> eax 1 when mode, weight type,
@@ -1254,6 +1291,8 @@ out_slots:
     db 1 << 2           ; PLE_ROWS
     db (1 << 2) | (1 << 4) | (1 << 5)   ; PLE_MIX: the streams; A4, A5 its scratch
     db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
+    db 0                ; -
+    db 1 << 2           ; ADD_BIAS
 
 section .data
 align 4

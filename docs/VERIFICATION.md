@@ -373,6 +373,18 @@ The same file (sha256 checked on the machine), r7i.4xlarge (Sapphire Rapids, AVX
 | The generated `nemotron_h_moe` files with Q5_0 experts at 1 and 3 threads and one token at a time, in exact mode, `--fast` and `--kernel avx2`, against the build that widened them to Q8_0 at load | the same | the same bytes on every run |
 | `make AVX1=1 isa-check`, `make FAST_Q8=0 AVX1=1 isa-check` | the same | no instruction past AVX1 in either binary |
 
+## Nemotron 3.5 Lightning 30B-A3B (Q4_0 experts): generated files
+
+ggml-org's Q4_0 file (18.9 GB) hasn't been loaded: these are small random files with its layout (`synth-nm35.gguf`: Q4_0 experts, 16 heads on a KV head, `add_bos_token` false).
+
+| Check | Where | Result |
+|---|---|---|
+| `make test-nemotron-cross`: logits against `scripts/arch_ref.py`, 1 and 3 threads, chunks and one token at a time, token and chat ids, a file with every matrix Q4_0 | x86-64 (2 vCPU cloud host) with ARM64 under qemu | pass; every exact binary gives the same bytes |
+| The same file with the Q4_0 experts written as Q8_0 blocks of the codes `c - 8` | the same | the same bytes as the Q4_0 file |
+| The first token: `<s>` for the Nemotron 3 file, none for the 3.5 one, chat and `--raw`; also with 3.5's own chat template from the model's file, one user message, thinking off | the same | the ids of the template rendered by jinja2 |
+| `models_test.py`'s `load-q40`, `nemotron-35`, `ask-nemotron-35` against the reference | the same, both engines | the contract's bytes |
+| Q4_0 blocks decoded by `scripts/gguf_to_asmbin.py` against the `gguf` package | the same | bit for bit |
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |

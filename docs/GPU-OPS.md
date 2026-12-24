@@ -691,10 +691,11 @@ differs from sm86:
 
 | model (Q4_K_M) | fast mode | exact mode |
 |---|---|---|
-| Qwen3-4B | runs | does not start |
-| Qwen3.5-35B-A3B | runs | does not start (as on sm86) |
-| Qwen3.5-4B | runs | does not start |
-| other dense Qwen3.5 | starts (the 4B's rows; not run on a card) | does not start |
+| Qwen3-4B | runs | runs |
+| Qwen3.5-4B | runs | runs |
+| other dense Qwen3, Qwen3.5 | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
+| Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
+| Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
@@ -712,9 +713,19 @@ Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
 correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832
 tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 
-Exact mode is built but refuses; `SM120_EXACT=1` builds its rows in. What
-follows ran with tie-exact/0.1's kernels; 0.2's have not run on a Blackwell card.
-With the GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
+**Exact mode** starts for the architectures that have run in it on such a card,
+`qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses
+every other file (`p_x_k256` in `kernels/sm86/exact_args.inc`; `TIE_EXACT=t`
+takes them all).  tie-exact/0.2 ran on one card, an RTX PRO 6000 Blackwell Server
+Edition in an ordinary Google Cloud g4-standard-48, driver 610.43.02 (the open
+kernel module), on December 23, 2026 ([what was compared](#tie-exact02-on-the-cards)).
+Beside that table: the logits of both 4B files after prompts of 1, 9, 513 and 832
+tokens, and of 600 read one at a time, were the CPU engine's bytes.  Two exact
+programs side by side, Qwen3-4B and Qwen3.5-4B, 600 tokens each, made 201 runs,
+none of them bad.
+
+What follows ran with tie-exact/0.1's kernels on an RTX PRO 4500 Blackwell; 0.2's
+have not run on that card.  With the GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
 engine's bytes for prompts of 1, 9, 513 and 832 tokens and for 600 read one at a
 time, and 64 greedy tokens gave the same text. With a second process on the
 GPU, runs hang and some give wrong logits, with no Xid in the kernel log:
@@ -752,8 +763,16 @@ before the pointer or was lost. The queue entries, the pointer and the launch
 descriptors reach the GPU through BAR1; from Hopper on NVIDIA's driver and its
 clients ring through BAR1 too, or flush it first.
 
-Not run: two programs in fast mode or two containers with the BAR1 doorbell,
-other prompt lengths, another card or driver. Give the card to one program.
+On the RTX PRO 6000, the same day, upstream's own engine (bd20cdf, fast mode) ran in
+pairs, `asm-llm-gpu` with Qwen3-4B beside `qwen35` with Qwen3.5-4B, 600 tokens each:
+
+| its doorbell | runs | runs that hung | runs with other text |
+|---|---|---|---|
+| through BAR0, as it is | 198 | 10 | 0 |
+| through BAR1 | 163 | 0 | 0 |
+
+Not run: two of our programs in fast mode or two containers with the BAR1 doorbell, and
+two programs with other prompt lengths. Give the card to one program.
 
 `tests/exact/gpu/share_test.py --keep-going` is the test. On an SM120 build
 `tieops` says where its compute queue stood when nothing came for 30 s, and
@@ -2229,12 +2248,16 @@ against the CPU engine's.  "Not finite": `tests/exact/finite_test.py --gpu`.
 | L40S (g6e.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B: 15 of 15 | 15 of 15 | both 4B files: the same | exact, fast: error |
 | Tesla V100 (Google n1) | 5c6728e7 | Qwen3-4B: 5 of 5 | 4 of 4 | Qwen3-4B: the same | exact: error, on a Q4_K_M file |
 | Radeon PRO V710 (Azure NV24ads V710 v5) | f59a20db | Qwen3-4B: 5 of 5 | 10 of 10 | Qwen3-4B Q4_K_M and Q8_0, Qwen3-8B Q4_K_M: the same | exact: error, on a Q4_K_M file |
+| RTX PRO 6000 Blackwell (Google g4-standard-48) | see below | Qwen3-4B, Qwen3.5-4B: 10 of 10; five smaller files: 20 of 20 | 15 of 15 | both 4B files: the same | exact, fast: error |
 
 The A10G ran before two faults were fixed that it showed: YaRN scaling left out,
 and layers of mixed types read by the wrong rows (its three files).  The L4 ran
 those files after the fix.  The A10G's answers (Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B,
 15 of 15) were compared with 0.1's recordings, before 0.2's existed; 0.2's turned
-out to be the same bytes.  The V100's program was built with exact mode allowed
+out to be the same bytes.  The Blackwell card ran 51c13662 with exact mode allowed
+for `qwen3` and `qwen35` files, driver 610.43.02; its smaller files are
+Qwen3-0.6B (Q4_K_M and Q8_0), Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B and
+Qwen3.5-0.8B.  The V100's program was built with exact mode allowed
 (it was refused there until this run); the kernels are the shipped ones.
 
 The V710's program was built with exact mode allowed too, on TIE's own driver and in

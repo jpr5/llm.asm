@@ -144,10 +144,10 @@ takes about 70 us, and up to 200 on that busy machine.
 ### The engine on a card
 
 On December 23, 2026, on a Google Cloud G4 (g4-standard-48: 48 CPUs, RTX PRO 6000 Blackwell, driver 595.112.07) in confidential
-mode, with Unsloth's Qwen3-4B Q4_K_M, as an ordinary user, alone on the card. "Exact" is the build with
-`SM120_EXACT=1`; the ordinary Blackwell build refuses exact mode ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+mode, with Unsloth's Qwen3-4B Q4_K_M, as an ordinary user, alone on the card. "Exact" is a
+build with the pack's exact rows switched on; the ordinary Blackwell build refused exact mode then ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 
-All of this ran with tie-exact/0.1. The kernels have changed since for 0.2 ([EXACT.md](EXACT.md#version)), and 0.2 has not run on a Blackwell card. Nothing
+All of this ran with tie-exact/0.1. The kernels have changed since for 0.2 ([EXACT.md](EXACT.md#version)), and 0.2 has not run in confidential mode. Nothing
 should differ: the recorded answers of this very file are the same bytes in both versions, on CPUs and on four other NVIDIA cards.
 
 **Exact mode, against the CPU engine's exact mode on the same machine** (two machines, one after the other):
@@ -188,8 +188,8 @@ Qwen3.5-4B runs in fast mode (12,300 and 191 tok/s), but its answers have not be
 
 `scripts/gpu/cc.sh` builds `build/gpu/cc/tie-gpu-cc`, the server's engine for such a card (`ENGINE_PATH`): one static program, the Go
 program that owns the card (`server/cmd/tie-gpu-cc`, `card.Host`) with the GPU container's worker inside, built with Blackwell's kernels
-(`scripts/gpu/vfio.sh nvidia-cc`). It is one file so that the digest of the engine that the server measures covers both. Exact mode is
-allowed in it, because no second process gets onto its card.
+(`scripts/gpu/vfio.sh nvidia-cc`). It is one file so that the digest of the engine that the server measures covers both. Exact mode
+starts for the files it starts for on any Blackwell card ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 
 It runs as two processes and the worker. The outer one is what the server sees. It only watches the inner one, which has the
 card, because NVIDIA's driver can hold a process for good when the card has stopped.

@@ -19,8 +19,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
 
       --gpu FAMILY[,FAMILY]: also the no-OS GPU disk image for each GPU family
       (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
-      GCP G2; nvidia-gb20x: RTX PRO 6000 Blackwell, GCP G4, fast mode only,
-      not run on a card yet): TIE's x86 bare-metal platform with the GPU engine, the model
+      GCP G2; nvidia-gb20x: RTX PRO 6000 Blackwell, GCP G4): TIE's x86 bare-metal platform with the GPU engine, the model
       and NVIDIA's GSP firmware (scripts/gpu/image.sh). The GGUFs of the
       families with a graph program (gpu/README.md): Qwen3 with its embedding
       and reranker models, Qwen2.5, Llama 3.x, Mistral v0.3, Granite, Phi-4-mini,

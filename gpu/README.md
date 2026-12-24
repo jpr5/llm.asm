@@ -125,8 +125,10 @@ until the prompt's projections became the kernel pack's GEMMs; since then
 it is the whole prompt.
 
 NVIDIA Blackwell (`nvidia-gb20x`): Q4_K_M files of Qwen3, Qwen3.5 and
-Qwen3.5-35B-A3B, in fast mode only; `TIE_EXACT=1` stops the image with the
-reason. **It hasn't run on a card yet**, and no release has it. Upstream's
+Qwen3.5-35B-A3B; exact mode for the first two, and with the third `TIE_EXACT=1`
+stops the image with the reason. **It has not answered on a card yet**, and
+no release has it: on an RTX PRO 6000 the image brought the GPU up and ran a kernel
+and a copy on it, then stopped before the model loaded. Upstream's
 Blackwell driver (`00-engine/baremetal/drivers/nvidia_gb20x`) is a UEFI program
 that needs the firmware's services, and TIE's platform has left them when the
 GPU starts. So `gpu/bm/gb20x/family.asm` plays that firmware for it: the few
@@ -439,17 +441,19 @@ V100 on PCIe.
 ### RTX PRO 6000 Blackwell
 
 The image has a third set of kernels, for NVIDIA's
-Blackwell GPUs, and takes them when the driver says that the card is one.  They
-run in fast mode only: with `TIE_EXACT=1` the container stops and says so.
-Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
-can't run stops with the reason.  Give the card to one container
+Blackwell GPUs, and takes them when the driver says that the card is one.  Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
+can't run stops with the reason.  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
+its arithmetic ran on an RTX PRO 6000, driver 610.43.02, and gave the CPU engines'
+bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  For every
+other file `TIE_EXACT=1` stops the container with the reason.  Give the card to one container
 ([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
 
 Run on December 23, 2026 on an RTX PRO 4500 Blackwell (AWS g7.2xlarge), NVIDIA's
 driver 610.43.02, with the three device nodes by name, read-only and without
 capabilities: Qwen3-4B, ready 4 s after the start, answered three requests in
-fast mode, and with `TIE_EXACT=1` it stopped with the reason.  Not run: an RTX PRO
-6000, Qwen3.5 in the container, `--gpus all`, another driver.  `make
+fast mode.  On an RTX PRO 6000 the engine and the Go server ran without the
+container.  Not run: the container on an RTX PRO 6000, Qwen3.5 in the container,
+`--gpus all`, exact mode on an RTX PRO 4500 with 0.2.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 
 ### Tests without a card

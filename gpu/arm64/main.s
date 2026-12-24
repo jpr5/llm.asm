@@ -37,6 +37,7 @@ g_lnp:          .skip   N_MAX * 8
 g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
+g_pick:         .skip   8                       // how many ids can be written (0: all)
 
         .section .rodata
         .balign 16
@@ -140,6 +141,11 @@ _start:
         mov     w1, w0
         mov     x0, x24
         bl      nv_setup
+        la      x9, program35
+        cmp     x24, x9
+        b.ne    33f
+        bl      pickable
+33:
         puts    "model: ready in "
         mov     x0, x22
         bl      us_since
@@ -289,6 +295,31 @@ proven:
 5:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
 
+// pickable(): a Qwen3.5 file's ids from the first trailing UNUSED entry on are
+// never written, so its log-probabilities leave them out (docs/EXACT.md)
+pickable:
+        enter
+        la      x0, s_types
+        mov     x1, #(s_types_end - s_types)
+        bl      gguf_kv
+        cbz     x0, 9f
+        cmp     w1, #9                          // an array of i32
+        b.ne    9f
+        ldr     w9, [x0]
+        cmp     w9, #5
+        b.ne    9f
+        ldur    x10, [x0, #4]
+        add     x11, x0, #12
+1:      cbz     x10, 9f
+        sub     x12, x10, #1
+        ldr     w9, [x11, x12, lsl #2]
+        cmp     w9, #5
+        b.ne    2f
+        mov     x10, x12
+        b       1b
+2:      stg     x10, g_pick
+9:      leave
+
 // us_since(x0 = a time of cntvct_el0) -> x0 = microseconds
 us_since:
         isb
@@ -301,7 +332,7 @@ us_since:
         ret
 
 // note(w0 = the token chosen, w1 = its place): its log-probability, the CPU
-// engine's softmax and logarithm over all scores; the scores to their file
+// engine's softmax and logarithm over the scores of all ids that can be written; the scores to their file
 note:
         enter
         mov     w19, w0
@@ -312,12 +343,18 @@ note:
         mov     w9, #(262144)
         cmp     x22, x9
         b.hi    2f
+        ldg     x24, g_pick
+        cmp     x24, #0
+        ccmp    x24, x22, #2, ne                // (none said, or more than there are: all)
+        csel    x24, x24, x22, ls
+        cmp     x24, #0
+        csel    x24, x22, x24, eq
         la      x0, g_p
-        lsl     x2, x22, #2
+        lsl     x2, x24, #2
         mov     x1, x21
         bl      _memcpy
         la      x0, g_p
-        mov     x1, x22
+        mov     x1, x24
         bl      softmax_avx2
         la      x9, g_p
         ldr     s0, [x9, w19, uxtw #2]
@@ -414,6 +451,8 @@ no_scores:
         bl      die
 
         .section .rodata
+s_types:        .ascii  "tokenizer.ggml.token_type"
+s_types_end:
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

@@ -87,8 +87,10 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
                      [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
                      [--model FILE | --model-sha256 HEX] [--ple FILE | --ple-sha256 HEX]
                      [--draft-sha256 HEX] [--kev-sha256 HEX] [--nvidia-collateral FILE]
+                     [--attest-platform P]... [--pcr N=HEX]...
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). --model and --ple are the
@@ -1899,7 +1901,7 @@ VERIFY_USES = {
                "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256",
-                "allow_no_platform", "evidence", "request", "at"),
+                "efi", "image_digest", "config", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2296,10 +2298,10 @@ def main(argv):
     v.add_argument("--server-sha256", metavar="HEX",
                    help="with --attest or --receipt: the server binary's sha256; without it a warning says that nothing was compared with it")
     v.add_argument("--efi", action="append", metavar="FILE",
-                   help="with --attest, the no-OS image: the BOOTX64.EFI that has to be all that booted (repeatable: any of them)")
+                   help="with --attest or --receipt, the no-OS image: the BOOTX64.EFI that has to be all that booted (repeatable: any of them)")
     v.add_argument("--image-digest", action="append", metavar="HEX",
-                   help="with --attest, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX SHA-384)")
-    v.add_argument("--config", metavar="FILE", help="with --attest, the no-OS image: the LLM.CFG it has to run with")
+                   help="with --attest or --receipt, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX and on AWS SHA-384)")
+    v.add_argument("--config", metavar="FILE", help="with --attest or --receipt, the no-OS image: the LLM.CFG it has to run with")
     v.add_argument("--model-sha256", metavar="HEX",
                    help="with --attest or --receipt: the model file's sha256; needed when the manifest names no model")
     v.add_argument("--ple", metavar="FILE", help="with --attest or --receipt: the PLE table you expect, a Qwen4 model's second file")

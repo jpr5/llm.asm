@@ -28,12 +28,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/go-tpm/tpm2/transport"
 )
 
 // emulator serves p as QEMU's external TPM (docs/specs/tpm.rst; the control
 // commands of backends/tpm/tpm_ioctl.h) at a unix socket: a control channel, over
 // which QEMU hands over the socket for the TPM's commands.
-func emulator(t *testing.T, p *paravisor, mu *sync.Mutex, sock string) {
+func emulator(t *testing.T, p transport.TPM, mu *sync.Mutex, sock string) {
 	l := must(net.Listen("unix", sock))
 	t.Cleanup(func() { l.Close() })
 	go func() {
@@ -81,7 +83,7 @@ func emulator(t *testing.T, p *paravisor, mu *sync.Mutex, sock string) {
 	}()
 }
 
-func commands(f *os.File, p *paravisor, mu *sync.Mutex) {
+func commands(f *os.File, p transport.TPM, mu *sync.Mutex) {
 	defer f.Close()
 	for {
 		b := make([]byte, 10)

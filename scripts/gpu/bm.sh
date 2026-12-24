@@ -8,8 +8,9 @@
 # licence (firmware.sh install).
 #
 # Layers (gpu/README.md):
-#   platform, NIC drivers, HTTP API   TIE's x86/baremetal/platform, unchanged
-#                                     (the same objects as make baremetal-x86)
+#   platform, NIC drivers, HTTP API   TIE's x86/baremetal/platform, as in make
+#                                     baremetal-x86, with what attests on AWS
+#                                     (make baremetal-gpu-objs)
 #   GPU engine                        gpu/bm/engine.asm (TIE's engine interface)
 #   model engine + kernel pack        upstream's bare-metal Qwen3.5 engine and
 #                                     kernels/<isa>/qwen35-moe, as a blob
@@ -236,18 +237,20 @@ for v in base q35; do
 done
 case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0 ;; esac
 
-# 4. TIE's platform objects, as make baremetal-x86 builds them, and the image.
+# 4. TIE's platform objects (make baremetal-gpu-objs: those of baremetal-x86, with
+#    what attests on AWS), and the image.
 #    main and metadata are built again with ENGINE_LATE: a server asks the
 #    cloud for the user data first, so TIE_EXACT there reaches engine_init.
-make -s -C "$top" baremetal-x86 > /dev/null
+make -s -C "$top" baremetal-gpu-objs > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
+plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile")"
 objs=
 for o in $plat; do
 	case $o in
 	main | metadata)
-		nasm -f elf64 -DENGINE_LATE -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
+		nasm -f elf64 -DENGINE_LATE -DBM_NITRO -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
 		objs="$objs $out/$o.o" ;;
-	*) objs="$objs $top/build/x86/bm/platform/$o.o" ;;
+	*) objs="$objs $top/build/x86/bm/platform-gpu/$o.o" ;;
 	esac
 done
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \

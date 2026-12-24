@@ -218,7 +218,8 @@ func fakeTool() {
 		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
 	case is("ec2 describe-images"):
 		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
-		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm)}}})
+		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm), "RootDeviceName": "/dev/xvda",
+			"BlockDeviceMappings": []m{{"DeviceName": "/dev/sdb", "Ebs": m{"VolumeSize": 500}}, {"DeviceName": "/dev/xvda", "Ebs": m{"VolumeSize": 13}}}}}})
 	case is("service-quotas get-service-quota"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		say(m{"Quota": m{"Value": len(b) * 8}})
@@ -647,8 +648,8 @@ func TestStartNoOS(t *testing.T) {
 		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
 			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
 		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
-		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "$0.81"},
-			[]string{"--image-id ami-77", "--instance-type g6.xlarge", "HttpTokens=required"}},
+		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "$0.81", "once about $0.05, for AWS to fetch the image's disk quickly (13 GB)"},
+			[]string{"--image-id ami-77", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
 		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.xlarge"}},
 		{"four GPUs", "aws", fast, []string{"--gpu", "g6.12xlarge", "--dry-run"}, false, []string{"with one GPU"}, nil},
 		{"on azure", "azure", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"--gpu is for aws"}, nil},
@@ -684,6 +685,13 @@ func TestStartNoOS(t *testing.T) {
 	w.write("quota", "")
 	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "may have 0 vCPUs of G machines") {
 		t.Errorf("no quota: %v\n%s", ok, errs)
+	}
+	w = newWorld(t, healthy)
+	w.write("tpm", "v2.0")
+	w.write("fail", "ec2 run-instances|Parameter validation failed:\nUnknown parameter in BlockDeviceMappings[0].Ebs: \"VolumeInitializationRate\", must be one of: DeleteOnTermination, Iops")
+	real := append(slices.DeleteFunc(args(w), func(s string) bool { return s == "--dry-run" }), "--yes", "--account", "111122223333")
+	if ok, _, errs := w.run(cmdStart, "", real...); ok || w.things() != "" || !strings.Contains(errs, "this aws command-line tool is too old") {
+		t.Errorf("an old tool: %v, left %q\n%s", ok, w.things(), errs)
 	}
 	w = newWorld(t, healthy)
 	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--plain-http", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {

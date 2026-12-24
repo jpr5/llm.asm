@@ -220,7 +220,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 1 of 5 different |
 | Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
-| gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 | sensible answers |
+| gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file) | does not start; on an L4 the same answers, 5 of 5 | does not start; on an L4 sensible answers, 3 of 3 ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), on an L4 | the same answers, 5 of 5 | sensible answers |
 
@@ -275,10 +275,9 @@ mounted.
   Q8_0 experts are refused.  Use an L40S for the 31B.
   No card has run the 12B yet, so the engine and `scripts/tie build --gpu` refuse it
   ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
-- gpt-oss-20b runs on the A10G and the L4, from ggml-org's MXFP4 file, in both modes.
-  No L40S has run it, so any other GPU refuses it.  It's for the container:
-  `scripts/tie build` makes no no-OS image of it
-  ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
+- gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
+  modes.  Any other GPU refuses it.  It's for the container: `scripts/tie build` makes no
+  no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
 - Muse Glimmer 1.5 30B runs on the L4, from Meta's Q4_K file, in both modes.  No
   A10G or L40S has run it, so any other GPU refuses it, and so does an L4 with a
   file whose matrices are of other types.  The longest prompt that ran there had
@@ -339,8 +338,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, Gemma 4
-26B-A4B), on the A10G and the L4 gpt-oss, on the L4
-Qwen4, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
+26B-A4B, gpt-oss), on the L4 Qwen4, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

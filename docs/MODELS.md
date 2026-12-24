@@ -16,7 +16,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the L4 only ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
 | Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B and 31B: container with `scripts/tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S.  The 12B doesn't start yet ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
 | Muse Glimmer 1.5 30B | ARM64, x86-64 | on the L4 only, Meta's Q4_K file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#muse-glimmer)) |
-| gpt-oss-20b | ARM64, x86-64 | on the A10G and the L4, ggml-org's MXFP4 file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
+| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
 | Qwen3-Next, Gemma 4 E2B and E4B, Inkling 2 Mini, Nemotron 3 Nano 30B-A3B, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 

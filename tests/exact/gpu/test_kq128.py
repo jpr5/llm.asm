@@ -8,6 +8,8 @@ audit: they are the reference here) on the same rows:
   static           every fixed-latency result and predicate against its first
                    reader on every path of the image (audit_exact.py's pass, integer
                    results 6 cycles), stalls, alignment, scoreboard waits
+  Q8_0             k_kq8_imma_128 = float32 sums of fma(fl(int32 sum * sx), sw, y), a 32-block after another,
+                   bit for bit; stream-K as below
   whole tiles      k_kq4_imma_128 / k_kq6_imma_128 = the 64 x 128 kernel, bit for bit; the
                    kq4g and kq6g ones, on the GGUF's blocks, = the same on the same weights' rows
   operand reuse    every mark is on an operand the very next instruction reads again
@@ -183,6 +185,33 @@ def report(name, got, want, exact=True):
     return ok
 
 
+def q80(k, M, K, B, n, how, seed=7):
+    """k_kq8_imma_128 (and the fixup) on random rows -> its result, what it must be"""
+    rng, mem, T, nb = np.random.default_rng(seed), xemu.Memory(), (B + 127) // 128 * 128, K // 32
+    W, X = rng.integers(-128, 128, (M, K)).astype(np.int8), rng.integers(-127, 128, (T, K)).astype(np.int8)
+    X[0], W[0, :64] = 127, -128
+    sw, sx = (rng.random((M, nb)) * 0.01 + 1e-4).astype(np.float16), (rng.random((T, nb)) * 0.01).astype(np.float32)
+    stride = (K + 2 * nb + 15) // 16 * 16
+    rows = np.zeros((M, stride), np.uint8)
+    rows[:, :K], rows[:, K:K + 2 * nb] = W.view(np.uint8), sw.view(np.uint8).reshape(M, -1)
+    st = np.zeros(16, np.uint32)
+    st[4] = B
+    Y, FX, S = mem.zeros(B * M * 4 + 64), mem.zeros(max(n, 1) * 128 * 128 * 4), mem.put(st)
+    p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(rows)).q(0x170, mem.put(X)).q(0x178, mem.put(sx)).q(0x180, S).d(0x188, M).d(0x18c, K)
+         .d(0x190, stride).d(0x194, 0).q(0x198, 0).d(0x1a0, n).d(0x1a4, M // 128).q(0x1a8, FX).d(0x1b0, 128).d(0x1b4, 0))
+    grid = (n, 1, 1) if n else (T // 128, M // 128, 1)
+    k.launch("k_kq8_imma_128", grid, 256, p.bytes(), mem, shmem=0xD000, ctas=order(grid, how))
+    if n:
+        q = xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, S).d(0x178, M).d(0x17c, K // 64).d(0x180, M // 128).d(0x184, n)
+        k.launch("k_kq_fixup_128", (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
+    want = np.zeros((B, M), np.float32)
+    for b in range(nb):
+        t = X[:B, 32 * b:32 * b + 32].astype(np.int32) @ W[:, 32 * b:32 * b + 32].astype(np.int32).T
+        want = (((t.astype(np.float32) * sx[:B, b, None]).astype(np.float64) * sw[:, b].astype(np.float64)) + want).astype(np.float32)
+    ok = not mem.get(Y + 4 * B * M, np.uint8, 64).any()
+    return mem.get(Y, np.float32, B * M) if ok else np.zeros(B * M, np.float32), want.ravel()
+
+
 def static():
     """audit_exact.py's static pass over the kq128 image -> 0 or the faults found"""
     sys.path.insert(0, HERE)
@@ -233,7 +262,14 @@ def main():
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
     new = kernels('%include "kq128.inc"\n')
     try:
-        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k q6kg").split():
+        if "KQ128_TYPES" not in os.environ or "q80" in os.environ["KQ128_TYPES"]:
+            for M, K, B in ((256, 512, 100), (128, 2688, 200), (128, 3136, 129), (384, 64, 65), (128, 128, 300)):
+                ok &= report("q80 M=%d K=%d B=%d whole tiles" % (M, K, B), *q80(new, M, K, B, 0, "fwd"))
+            for M, K, B, n in ((256, 512, 300, 5), (128, 512, 128, 3), (128, 512, 128, 8), (128, 448, 256, 5)):
+                f = q80(new, M, K, B, n, "fwd")
+                ok &= report("q80 M=%d K=%d B=%d stream-K %d CTAs" % (M, K, B, n), *f, exact=False)
+                ok &= report("q80 stream-K: CTA order", q80(new, M, K, B, n, "rev")[0], f[0])
+        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k q6kg").replace("q80", "").split():
             # whole tiles, against the 64 x 128 kernel
             for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt[:3] == "q4k") + [(256, 2560, 60)] * (wt == "q6kg"):
                 mem = xemu.Memory()

@@ -28,6 +28,7 @@
 %define SM86ONLY_k_kq4_glu_128
 %define SM86ONLY_k_kq6_glu_128
 %define SM86ONLY_k_kq4_imma_128
+%define SM86ONLY_k_kq8_imma_128
 %define SM86ONLY_k_kq6_imma_128
 ; the multi-arch engine (ma_*): SM86 code, not ported to SM120 upstream
 ; (00-engine/PORTING_SM120.md); q_new refuses its further launches too

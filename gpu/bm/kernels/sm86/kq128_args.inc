@@ -77,6 +77,19 @@ p_kh:
     jmp kh_sm89
 .r: ret
 
+; p_kh8: a Q8_0 product of the 64 x 128 kernel (p_g80_128) with M a multiple of 128
+p_kh8:
+    call p_g80_128
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_M],127
+    jnz .r
+    test dword [rdi+OPA_K],63
+    jnz .r
+    jmp kh_sm89
+.r: ret
+
 ; p_kh_whole: any other dense product whose 64 x 128 launch (q_kq) is a grid
 ; of whole tiles: a whole tile's values are the same to the bit on 64 and on
 ; 128 rows, and there are as many waves (q_kq puts two of its tiles on an SM).

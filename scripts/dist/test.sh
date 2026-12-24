@@ -1684,10 +1684,19 @@ check "tie-program: a Windows one" out_has "tie-windows-amd64.exe ./cmd/tie"
 check "tie-program: signed" out_has "tie-linux-arm64.sigstore.json"
 check "tie-program: attached to the release" out_has "gh release upload v0.5.0 --repo jpr5/llm.asm"
 check "tie-program --dry-run: the checkout's list is as it was" [ "$(cat "$SRC/server/internal/start/images.json")" = '{"images": []}' ]
+check "tie-program: without PARTS the list of parts is not read" sh -c "! grep -q parts.py '$T/out'"
+runs $TP PARTS="ghcr.io/o/n:a ghcr.io/o/n:b" sh "$SRC/scripts/dist/tie-program.sh" --dry-run m=ghcr.io/jpr5/tie:v1-attest
+check "tie-program PARTS: read from the images" out_has "parts.py ghcr.io/o/n:a ghcr.io/o/n:b"
+runs $TP PARTS="$SRC/scripts/dist/repository.json" sh "$SRC/scripts/dist/tie-program.sh" --dry-run m=ghcr.io/jpr5/tie:v1-attest
+check "tie-program PARTS: or a file" out_has "repository.json .*server/internal/imagebuild/parts.json"
+check "tie-program --dry-run: the checkout's parts are as they were" [ "$(cat "$SRC/server/internal/imagebuild/parts.json")" = '{"parts": []}' ]
 runs $TP sh "$SRC/scripts/dist/tie-program.sh" --dry-run
 check "tie-program without images: refused" rc_not0
 runs $TP NO_IMAGES=1 sh "$SRC/scripts/dist/tie-program.sh" --dry-run
 check "tie-program NO_IMAGES=1: builds" rc_is 0
+
+# --- parts.py ---------------------------------------------------------------
+if python3 "$SRC/scripts/dist/parts_test.py" > "$T/out" 2>&1; then check "parts.py: parts_test.py" true; else cat "$T/out"; check "parts.py: parts_test.py" false; fi
 
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d

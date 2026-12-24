@@ -1,0 +1,105 @@
+package imagebuild
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"llm-asm/server/internal/modelcrc"
+)
+
+// The image without an operating system, as scripts/dist/raw-image.sh builds it: the
+// release's boot file, LLM.CFG, the model with its check file, the licences.
+
+var bootName = map[string]string{"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}
+
+// rawFiles are the files of the disk, but for the licences.
+func rawFiles(boot string, efi, cfg []byte, model string, side *modelcrc.Sidecar) []diskFile {
+	l := []diskFile{diskBytes("EFI/BOOT", boot, efi), diskBytes("", "LLM.CFG", cfg)}
+	part := side.Part
+	if part == 0 {
+		part = side.Size
+	}
+	for n, at := 1, int64(0); at < side.Size; n, at = n+1, at+part {
+		name := "MODEL.BIN" // MODEL.BIN.2, .3 ..: the rest of a model that FAT32 holds in parts only
+		if n > 1 {
+			name = fmt.Sprintf("MODEL.BIN.%d", n)
+		}
+		l = append(l, diskPiece(name, model, at, min(part, side.Size-at)))
+	}
+	return append(l, diskBytes("", "MODEL.CRC", side.Marshal()))
+}
+
+// rawConfig is LLM.CFG. It has no token: on a cloud the image takes one from the
+// instance's user data, and without one it refuses every request.
+func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, parts *Parts) []byte {
+	engine := "--exact" // runs on every CPU with AVX2; --fast needs AVX-512 VNNI
+	if machine == "arm64" {
+		engine = "--fast"
+	}
+	s := side.Marshal()
+	return []byte(fmt.Sprintf("mode=server\nmodel=MODEL.BIN\nport=%s\nname=%s\nengine=%s\n"+
+		// what a replay receipt says of the image (docs/RECEIPTS.md, "The model's fingerprint")
+		"model_sha256=%s\nmodel_crc=%02x%02x%02x%02x\nengine_version=%s\nengine_commit=%s\n",
+		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, s[31], s[30], s[29], s[28], parts.Version, parts.Revision))
+}
+
+// raw writes the image, IMAGE.sha256 and IMAGE.json, and gives the image's path.
+func (b *Build) raw(machine, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time) (string, error) {
+	part, err := parts.find("boot", "linux/"+machine, archBuild[b.report.Arch])
+	if err != nil {
+		return "", err
+	}
+	_, efi, err := part.fetch(b.Say)
+	if err != nil {
+		return "", err
+	}
+	if side.Size >= fat32Max {
+		if err := side.Split(partSize); err != nil {
+			return "", err
+		}
+	}
+	files := rawFiles(bootName[machine], efi, b.rawConfig(machine, modelSHA, &side, parts), model, &side)
+	bytes := int64(len(efi)) + side.Size + int64(len(side.Marshal()))
+	id := sha256.New()
+	fmt.Fprintf(id, "%s %s ", part.SHA256, modelSHA)
+	id.Write(manifest)
+	for _, f := range b.licenses("raw", manifest) {
+		files = append(files, diskBytes("LICENSES", f.name, f.b))
+	}
+	d := newFatDisk(bytes, [16]byte(id.Sum(nil)), when)
+	if err := d.lay(files); err != nil {
+		return "", err
+	}
+	name := fmt.Sprintf("%s-%s-v%s-%s.img", b.names.project, b.Name, parts.Version, machine)
+	path := filepath.Join(out, name)
+	b.Say("# writing %s", path)
+	h := sha256.New()
+	if err := writeFile(path, func(w io.Writer) error { return d.write(io.MultiWriter(w, h)) }); err != nil {
+		return "", err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	about := (&Object{}).Set("file", name).Set("bytes", st.Size()).Set("sha256", sum).Set("arch", machine).Set("boot", "uefi").
+		Set("row", b.Name).Set("model", b.Name).Set("quant", b.report.Quant).Set("model_file", "MODEL.BIN").Set("model_check_file", "MODEL.CRC").
+		Set("model_format", "gguf").Set("model_bytes", side.Size).Set("model_sha256", modelSHA).Set("upstream", b.base).
+		Set("upstream_revision", b.baseRev).Set("extra_upstream", "").Set("version", parts.Version).Set("revision", parts.Revision).
+		Set("licenses", "MIT AND LicenseRef-Weights").Set("token_baked", false).Set("build_manifest_sha256", strings.TrimPrefix(digestOf(manifest), "sha256:"))
+	if side.Part != 0 {
+		about.Set("model_parts", side.Parts()).Set("model_part_bytes", side.Part)
+	}
+	for ext, text := range map[string]string{".sha256": sum + "  " + name + "\n", ".json": lineJSON(about) + "\n"} {
+		if err := writeFile(path+ext, func(w io.Writer) error { _, err := io.WriteString(w, text); return err }); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
+}

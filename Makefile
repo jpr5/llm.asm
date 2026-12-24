@@ -1622,7 +1622,7 @@ test-rt-a64: test-rt-sel-a64 test-rt-kernels-a64 test-rt-e2e-a64
 # grammar (scripts/tie parse_cpu_line): ARM64 chips through --midr (and
 # RT_RUN_NOI8MM), x86-64 natively on an x86_64 host (and X86_RUN_NOVNNI: a
 # runner for a CPU without AVX-512 VNNI). test-tie-chip: tie chip and tie chip
-# --bench on a small GGUF file, with the x86 engine natively (x86_64 host) and
+# --bench, scripts/tie and the compiled one, on a small GGUF file, with the x86 engine natively (x86_64 host) and
 # the ARM64 one (A64_RUN: under qemu-user), and on a CPU without i8mm
 # (RT_RUN_NOI8MM: il8mmla refused).
 CPU_LINE_PY    := $(A64_DIR)/tests/cpu_line_test.py
@@ -1637,13 +1637,15 @@ test-cpu-line: $(A64_DUAL_TARGET) $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(CPU_
 			$(if $(strip $(X86_RUN_NOVNNI)),--x86-run-novnni "$(X86_RUN_NOVNNI)")) \
 		--model $(GOLDEN_E2E)/models/synth-s3-v2.asmbin --q4-model $(GOLDEN_E2E)/models/synth-q0-q40e.asmbin
 
-test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) $(GGUF_DIR)/gguf.json
-	$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --engine $(TARGET) \
-		--model $(GGUF_DIR)/synth-g4-mix.gguf)
-	$(PYTHON) $(CPU_LINE_PY) bench --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
-		--model $(GGUF_DIR)/synth-g4-mix.gguf
-	$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --engine $(A64_DUAL_TARGET) \
-		--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf)
+test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) $(GGUF_DIR)/gguf.json $(BUILD)/tie
+	for t in scripts/tie $(BUILD)/tie; do \
+		$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(TARGET) \
+			--model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1;) \
+		$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+			--model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1; \
+		$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --tie $$t --engine $(A64_DUAL_TARGET) \
+			--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf || exit 1;) \
+	done
 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
@@ -2204,7 +2206,8 @@ $(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/
 # go-sev-guest's test-only AMD signer.
 tie: $(BUILD)/tie
 
-$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json server/cmd/tie/*.go)
+$(BUILD)/tie: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/internal/attest/verify/*.pem server/internal/nvrim/*.go server/internal/nvrim/*.pem server/internal/start/*.go server/internal/start/*.json \
+		server/internal/imagebuild/*.go server/internal/imagebuild/known/* server/internal/imagebuild/known/*/* server/internal/modelcrc/*.go server/cmd/tie/*.go)
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie
 
 test-attest:
@@ -2330,9 +2333,13 @@ image-server-multi: image-multi-check
 # The release scripts (scripts/dist/) against stand-ins for cosign, docker,
 # make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up
 # its own version tag, publish-aws.sh's checks. No registry, no cloud.
-.PHONY: test-dist
+.PHONY: test-dist test-tie-build
 test-dist:
 	sh scripts/dist/test.sh
+
+# tie build and scripts/tie build make the same images of two small models (Docker with buildx, a clean checkout)
+test-tie-build: $(BUILD)/tie $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/dist/test_tie_build.py --tie $(BUILD)/tie --dir $(GGUF_DIR)
 
 # Runs the worker and server tests (make test-worker-x86 test-server-x86 or
 # test-worker-a64 test-server) inside a PLATFORM build, on that platform.
@@ -2923,8 +2930,8 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 # scripts/tie check on the generated files: what it refuses, the chat
 # template test and rewrite, and the engine on a rewritten file (same bytes).
 .PHONY: test-tie
-test-tie: $(TARGET) $(GGUF_DIR)/gguf.json
-	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET)
+test-tie: $(TARGET) $(GGUF_DIR)/gguf.json $(BUILD)/tie
+	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET) --tie $(BUILD)/tie
 
 # The quality check (scripts/eval_quant.py) and the calibration tool
 # (scripts/make_imatrix.py) on tiny checkpoints: numpy only, no engine, a second.

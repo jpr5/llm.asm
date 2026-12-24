@@ -592,13 +592,18 @@ def check(path, template_as=None, for_raw=False, quiet=False):
         elif fnv1a64(tpl) in accepted:
             tinfo["known_as"] = known_t.get(fnv1a64(tpl), ("(listed by hash)",))[0]
         else:
-            mine = render_all(tpl)
+            try:
+                mine = render_all(tpl)
+            except Refused:
+                if not template_as:
+                    raise
+                mine = None         # no jinja2: the user vouches for the format, and the comparison is left out
             match = None
             for h, (fname, text) in known_t.items():
-                if render_all(text) == mine:
+                if mine is not None and render_all(text) == mine:
                     match = (fname, text)
                     break
-            ncases = len(mine)
+            ncases = len(mine or ())
             if match:
                 tinfo.update(action="replaced-equivalent", known_as=match[0], renderings=ncases)
                 fixed = match[1]
@@ -611,7 +616,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
                 else:
                     text = open(os.path.join(REPO, "aarch64", "tests", want), "rb").read()
                     tinfo.update(action="replaced-approved", known_as=want, renderings=ncases,
-                                 first_difference=first_difference(mine, render_all(text)))
+                                 first_difference=first_difference(mine, render_all(text)) if mine else "not compared (no jinja2)")
                     fixed = text
                     notes.append("chat template replaced by %s on your word (--template-as %s); first difference: %s"
                                  % (want, template_as, tinfo["first_difference"]))
@@ -622,7 +627,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
                     "from each known %s template (closest: %s). The engine does not run templates: it renders its "
                     "own built-in %s template. If your model was trained on that format, pass --template-as %s; "
                     "if not, it needs a template the engine has (docs/build-your-own.md, Chat templates)"
-                    % (len(tpl), tinfo["sha256"][:12], fam, min(diffs, key=lambda d: len(d or "")), fam, fam))
+                    % (len(tpl), hashlib.sha256(tpl).hexdigest()[:12], fam, min(diffs, key=lambda d: len(d or "")), fam, fam))
         tinfo["kind"] = 0
     elif tpl is None:
         problems.append("no tokenizer.chat_template: the engine refuses a file without one")
@@ -631,7 +636,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
         if kind is None:
             problems.append("the chat template (%d bytes, sha256 %s...) is none the engine knows for %s: it refuses "
                             "the file, with or without an OS (docs/build-your-own.md, Chat templates)"
-                            % (len(tpl), tinfo["sha256"][:12], arch))
+                            % (len(tpl), hashlib.sha256(tpl).hexdigest()[:12], arch))
         else:
             name = "qwen3-next" if arch == "qwen3next" else template_programs().get(kind)
             tinfo.update(kind=kind, action="kept (the engine recognises this family's template itself)")
@@ -1844,7 +1849,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_CHECKS = "9"         # const checks in server/cmd/tie/main.go
+TIE_CHECKS = "10"        # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
@@ -1859,6 +1864,20 @@ def tie_attest():
     if shutil.which("go"):
         return ["go", "run", "./cmd/tie"], os.path.join(REPO, "server")
     raise Refused("the compiled tie, which has the verifier, is not here: make tie, or set TIE_BIN")
+
+
+def handed_over(argv, token=None):
+    """The exit status of the compiled tie, for what it does as this file does it, or None: it is
+    not here, or is of another release. (TIE_SCRIPT_ONLY=1: never, for the tests that compare the two.)"""
+    if os.environ.get("TIE_SCRIPT_ONLY"):
+        return None
+    for c in (os.environ.get("TIE_BIN"), shutil.which("tie"), os.path.join(REPO, "build", "tie")):
+        if c and os.access(c, os.X_OK) and not os.path.samefile(c, __file__):
+            p = subprocess.run([c, "checks"], capture_output=True, text=True)
+            if p.returncode == 0 and p.stdout.strip() == TIE_CHECKS:
+                # the token goes in the environment, not on a command line every user can read
+                return subprocess.run([c] + argv, env=dict(os.environ, TIE_TOKEN=token) if token else None).returncode
+    return None
 
 
 def verify_attest(a):
@@ -1974,6 +1993,10 @@ def verify(a):
         raise Refused("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
     if a.attest or a.receipt:
         return verify_attest(a)
+    rc = handed_over(["verify"] + ["--rerun"] * a.rerun + [x for k in ("url", "image", "platform", "model", "manifest") if getattr(a, k)
+                                                           for x in ("--" + k, getattr(a, k))], a.token)
+    if rc is not None:
+        return rc
     ok, reran = True, None
     man = json.load(open(a.manifest)) if a.manifest else None
 
@@ -2408,6 +2431,12 @@ def main(argv):
                 raise Refused(str(e))
         if a.cmd == "chip":
             return chip(a)
+        if a.cmd in ("check", "raw-memory"):
+            rc = handed_over([a.cmd, a.model] + ([a.arch] if a.cmd == "raw-memory" else
+                             (["--template-as", a.template_as] if a.template_as else []) + (["--write", a.write] if a.write else [])
+                             + ["--raw"] * a.raw + ["--json"] * a.json))
+            if rc is not None:
+                return rc
         if a.cmd == "check":
             report, (g, fixed) = check(a.model, template_as=a.template_as, for_raw=a.raw)
             if a.json:

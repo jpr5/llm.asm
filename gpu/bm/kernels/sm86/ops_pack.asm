@@ -1470,6 +1470,7 @@ pack_derive:
 %include "dense_args.inc"
 %ifndef SASS_SM120
 %include "heads_args.inc"
+%include "moe_lists_args.inc"
 %include "gptoss_args.inc"
 %endif
 %include "kq128_args.inc"

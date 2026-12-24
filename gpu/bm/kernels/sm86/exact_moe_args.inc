@@ -185,6 +185,42 @@ a_xwv:
     GRID eax,1,r8w
     ret
 
+; a_xwv for a kernel whose warps take c0[0x1bc] rows (exact_gemvr.inc): as many as spread M rows
+; over the warps that all SMs hold at once, 20 each, in as many waves as leave a warp 8 at most
+XGE_WARPS           equ 20
+XGE_ROWS            equ 8
+a_xwv_even:
+    call a_xwv
+    push rdx
+    mov r9d,[rel ops_ctx+OC_SMS]
+    test r9d,r9d
+    jnz .sms
+    mov r9d,80
+.sms:
+    imul r9d,r9d,XGE_WARPS
+    imul r8d,r9d,XGE_ROWS               ; rows of a full wave
+    mov r10d,[rsi+OPA_M]
+    dec r10d
+    mov eax,r10d
+    xor edx,edx
+    div r8d
+    inc eax
+    imul r9d,eax                        ; warps in all the waves
+    mov eax,r10d
+    xor edx,edx
+    div r9d
+    inc eax
+    mov [rdi+0x1bc],eax
+    lea r9d,[rax*4]
+    mov eax,r10d
+    xor edx,edx
+    div r9d
+    inc eax
+    pop rdx
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,1,r8w
+    ret
+
 ; ---- a chunk's GEMMs on the file's rows (k_x_gm_q4kg), one matrix, no list
 p_xgm:
     call p_xwv

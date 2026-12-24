@@ -650,16 +650,23 @@
     S_EXIT              PRED_P5, CTRL_ALU(5)
 %endmacro
 
-; XGVR name, fm, sets
-%macro XGVR 3
+; XGVR name, fm, sets, 1: the rows a warp takes are c0[0x1bc], and grid = (ceil(M / (4 c0[0x1bc])),
+; used, B): as many as give each warp the card has room for the same (a_xwv_even)
+%macro XGVR 3-4 0
 align 256
 %1:
     X_ENTRY
-    XGVG_PROLOGUE       5, 2
+    XGVG_PROLOGUE       5, 2, %4
     S_ISETP_U32_R       CMP_GE, P0, R1, R24, CTRL_ALU(1)
     S_ISUB_R            R11, R24, R1, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
+    %if %4
+    S_MOV_C0            R10, 0x1bc, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P2, R11, R10, CTRL_YLD(13)
+    S_SEL_R             R11, R11, R10, P2, CTRL_ALU(1)         ; its rows
+    %else
     S_IMIN_S32_I        R11, R11, 4, CTRL_ALU(1)               ; its rows
+    %endif
     S_IMAD_WIDE_U32_R   R38, R34, R28, R40, CTRL_ALU(1)
     S_SHF_R_U32_I       R5, R25, 5, CTRL_ALU(1)
     S_LOP3_I            R30, R3, 1, LOP3_AND, CTRL_ALU(1)
@@ -784,7 +791,10 @@ XGVR k_x_gr_q80, 0, 2
 XGVR k_x_gr_q4k, 2, 2
 XGVR k_x_gr_q6k, 4, 2
 %ifndef SASS_SM120                      ; (sm120_absent.inc)
-XGVR k_x_gr_q50, 6, 2
+XGVR k_x_gr_q50, 6, 2, 1
+XGVR k_x_ge_q80, 0, 2, 1
+XGVR k_x_ge_q4k, 2, 2, 1
+XGVR k_x_ge_q6k, 4, 2, 1
 XGVR k_x_gr_q80s, 0, 3
 XGVR k_x_gr_q4kg, 3, 2
 XGVR k_x_gr_iq4xs, 5, 2

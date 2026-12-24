@@ -76,8 +76,8 @@ GEMV_CASES = [  # M, K, B, experts, routes a token, an input row a slot, add: K 
     (7, 448, 2, 4, 2, 1, 0), (3, 3136, 1, 2, 2, 1, 0), (6, 4096, 1, 1, 1, 0, 0)]
 
 
-def run_gemv(K, c, kname, tag, add):
-    """a GEMV of 16 rows a CTA on Case c; with experts, M counts a gate's rows and an up's"""
+def run_gemv(K, c, kname, tag, add, rows=0):
+    """a GEMV of 16 rows a CTA, or of `rows` a warp, on Case c; with experts, M counts a gate's rows and an up's"""
     mem, pair = xemu.Memory(), c.E > 1 and not c.xmode
     M, rs = c.M // 2 if pair else c.M, c.dev.shape[1]
     Y = mem.put(c.y0)
@@ -86,8 +86,11 @@ def run_gemv(K, c, kname, tag, add):
     if pair:                                                    # each expert's rows cut in two matrices
         w = c.dev.reshape(c.E, c.M, rs)
         p.q(0x168, mem.put(np.ascontiguousarray(w[:, :M]))).q(0x1c0, mem.put(np.ascontiguousarray(w[:, M:]))).d(0x1b8, M).d(0x1ac, M * rs)
-    K.launch(kname, ((c.M + 15) // 16, c.used, c.B), 128, p.bytes(), mem)
-    return xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
+    if rows:
+        p.d(0x1bc, rows)
+    n = 4 * (rows or 4)
+    K.launch(kname, ((c.M + n - 1) // n, c.used, c.B), 128, p.bytes(), mem)
+    return xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d a warp" % rows if rows else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
                         mem.get(Y, np.float32, c.B * c.used * c.M), (c.y0 + c.want if add else c.want).ravel())
 
 
@@ -135,8 +138,9 @@ def t_gemv(K, L, rng):
         ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gv_q80", "eight lanes, q80", add)
         for kn in ("k_x_gr_q80", "k_x_gr_q80s"):
             ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), kn, "rows in turn, " + kn[7:], add)
-        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q5r_rows), "k_x_gr_q50", "rows in turn, q50", add)
-    ok &= run_gemv(K, Case(L, rng, 5, 2016, 1, rows=q5r_rows), "k_x_gr_q50", "rows in turn, q50", 0)
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q5r_rows), "k_x_gr_q50", "rows in turn, q50", add, 1 + M % 7)
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_ge_q80", "rows in turn, q80", add, 1 + M % 7)
+    ok &= run_gemv(K, Case(L, rng, 5, 2016, 1, rows=q5r_rows), "k_x_gr_q50", "rows in turn, q50", 0, 3)
     for M, Kd in ((3, 3136), (2, 8224)):
         q80, q5r = q5r_rows(rng, M, Kd)
         src = np.ascontiguousarray(np.pad(q80, ((0, 0), (0, -q80.shape[1] % 16))))

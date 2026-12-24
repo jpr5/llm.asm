@@ -21,7 +21,7 @@ import (
 type Build struct {
 	Model, Name, Base, License string // as given
 	SHA256, Notice, TemplateAs string
-	Platforms                  []string
+	Platforms, Raw             []string // Raw: arm64, amd64
 	Eval, Attest               bool
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
@@ -45,12 +45,13 @@ const (
 )
 
 var (
-	modelName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	baseName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$`)
-	commitID  = regexp.MustCompile(`^[0-9a-f]+$`)
-	plainName = regexp.MustCompile(`^[a-z0-9._/-]+$`)
-	httpURL   = regexp.MustCompile(`^https?://`)
-	lineText  = regexp.MustCompile("^[^\\pC$\"'\\\\|]*$")
+	modelName  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	baseName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*$`)
+	commitID   = regexp.MustCompile(`^[0-9a-f]+$`)
+	portNumber = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+	plainName  = regexp.MustCompile(`^[a-z0-9._/-]+$`)
+	httpURL    = regexp.MustCompile(`^https?://`)
+	lineText   = regexp.MustCompile("^[^\\pC$\"'\\\\|]*$")
 )
 
 func env(key, otherwise string) string {
@@ -104,6 +105,20 @@ func (b *Build) prepare() error {
 	}
 	if len(b.Platforms) == 0 {
 		return refuse("--platforms is empty: nothing to build")
+	}
+	for _, r := range b.Raw {
+		if r != "arm64" && r != "amd64" {
+			return refuse("--raw takes arm64 and/or amd64")
+		}
+		if !slices.Contains(b.Platforms, "linux/"+r) {
+			return refuse("--raw %s needs linux/%s in --platforms", r, r)
+		}
+	}
+	if s := os.Getenv("HTTP_PORT"); s != "" && !portNumber.MatchString(s) {
+		return refuse("HTTP_PORT='%s' is no port", s)
+	}
+	if s := slices.Clone(b.Raw); len(slices.Compact(slices.Sorted(slices.Values(s)))) != len(b.Raw) {
+		return refuse("--raw names one twice")
 	}
 	if s := slices.Clone(b.Platforms); len(slices.Compact(slices.Sorted(slices.Values(s)))) != len(b.Platforms) {
 		return refuse("--platforms names one twice")
@@ -249,7 +264,7 @@ func (b *Build) Run() error {
 		}
 	}
 	b.Say("# checking %s", src)
-	report, g, err := Check(src, CheckOptions{TemplateAs: b.TemplateAs})
+	report, g, err := Check(src, CheckOptions{TemplateAs: b.TemplateAs, Raw: len(b.Raw) > 0})
 	if err != nil {
 		return err
 	}
@@ -268,7 +283,7 @@ func (b *Build) Run() error {
 		if err := g.WriteWith(weights, "tokenizer.chat_template", report.Fixed); err != nil {
 			return err
 		}
-		after, _, err := Check(weights, CheckOptions{})
+		after, _, err := Check(weights, CheckOptions{Raw: len(b.Raw) > 0})
 		if err != nil {
 			return err
 		}
@@ -332,6 +347,11 @@ func (b *Build) Run() error {
 		}
 		programs["engine "+platform] = program{layer, part.SHA256, dir}
 		return dir, os.WriteFile(filepath.Join(dir, "asm-llm"), bin, 0o755)
+	}
+	for _, r := range b.Raw { // before the long part
+		if _, err := parts.find("boot", "linux/"+r, arch); err != nil {
+			return err
+		}
 	}
 	for _, p := range b.Platforms {
 		if _, err := engineDir(p); err != nil {
@@ -448,6 +468,19 @@ func (b *Build) Run() error {
 			results[len(results)-1] += " (attestation: TIE_ATTEST=1)"
 		}
 	}
+	m.Drop("attest")
+	for _, r := range b.Raw {
+		m.Set("form", "raw-"+r)
+		text := []byte(dumpJSON(m, jsonStyle{sorted: true}) + "\n")
+		if err := writeFile(filepath.Join(out, "BUILD-raw-"+r+".json"), func(w io.Writer) error { _, err := w.Write(text); return err }); err != nil {
+			return err
+		}
+		img, err := b.raw(r, out, weights, sha, *crc.Sidecar(), text, parts, when)
+		if err != nil {
+			return err
+		}
+		results = append(results, fmt.Sprintf("  raw image (%s): %s", r, img))
+	}
 	b.Say("")
 	b.Say("built %s: model sha256 %s", b.Name, sha)
 	for _, l := range results {
@@ -482,7 +515,7 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 		Set("reference", ref).Set("verify", verifyText).Set("check", b.report.JSON.without("file", "bytes", "notes")).
 		Set("input", (&Object{}).Set("file", input).Set("sha256", inSHA)).
 		Set("build", (&Object{}).Set("command", b.Command).Set("platforms", str(b.Platforms)).
-			Set("raw", []any{}).Set("gpu", []any{}).Set("llama_cpp", b.LlamaCpp))
+			Set("raw", str(b.Raw)).Set("gpu", []any{}).Set("llama_cpp", b.LlamaCpp))
 }
 
 // config is the image's configuration: the Dockerfile's targets server and eval, with

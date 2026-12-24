@@ -366,7 +366,45 @@ func TestBuildWithoutDocker(t *testing.T) {
 			t.Errorf("a file the engine refuses: exit %d\n%q", code, out)
 		}
 	}
+	// without an operating system, where the release has published boot files
+	if code, out := b.run(model, "--skip-reference", "--raw", "amd64"); code != 2 || !strings.Contains(out, "release 9.8.7 has no published boot file for qwen3 for linux/amd64") {
+		t.Errorf("--raw: exit %d\n%s", code, out)
+	}
+	b.parts = s.parts(t, b.dir, func(l []map[string]any) {
+		boot := s.addLayer("BOOTX64.EFI", "MZ boot")
+		boot["name"], boot["platform"], boot["arch"] = "boot", "linux/amd64", "qwen3"
+		for k := range l[0] {
+			delete(l[0], k)
+		}
+		for k, v := range s.addLayer("asm-llm", fakeEngine+"# linux/amd64qwen3") {
+			l[1][k] = v // in place of the Qwen3.5 build, which this test doesn't need
+		}
+		l[1]["arch"] = "qwen3"
+		for k, v := range boot {
+			l[0][k] = v
+		}
+	})
+	code, out = b.run(model, "--skip-reference", "--raw", "amd64")
+	disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64.img")
+	img, err := os.ReadFile(disk)
+	if code != 0 || err != nil || !strings.Contains(out, "  raw image (amd64): "+disk+"\n") {
+		t.Errorf("--raw: exit %d, %v\n%s", code, err, out)
+	}
+	for _, want := range []string{"EFI PART", "MZ boot", "model_sha256=" + hexSum(raw) + "\n", "engine=--exact\n", "engine_version=9.8.7\n", string(raw)} {
+		if !bytes.Contains(img, []byte(want)) {
+			t.Errorf("--raw: no %.40q on the disk", want)
+		}
+	}
+	about, _ := os.ReadFile(disk + ".json")
+	if sum, _ := os.ReadFile(disk + ".sha256"); string(sum) != hexSum(img)+"  "+filepath.Base(disk)+"\n" || !json.Valid(about) || !bytes.Contains(about, []byte(hexSum(img))) {
+		t.Errorf("--raw: %s\n%s", sum, about)
+	}
+	b.run(model, "--skip-reference", "--raw", "amd64")
+	if again, _ := os.ReadFile(disk); !bytes.Equal(img, again) {
+		t.Error("--raw: the same input gave another disk")
+	}
 	// attestation: the other server, and only where there is one
+	b.parts = s.parts(t, b.dir, nil)
 	if code, out := b.run(model, "--skip-reference", "--attest"); code != 2 || !strings.Contains(out, "release 9.8.7 has no published server with attestation for linux/arm64") {
 		t.Errorf("--attest: exit %d\n%s", code, out)
 	}
@@ -533,7 +571,7 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 	}
 	// what only this program refuses, before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "arm64"}, {"--gpu", "nvidia-linux"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args

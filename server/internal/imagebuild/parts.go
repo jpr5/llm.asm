@@ -25,9 +25,9 @@ var partsJSON []byte
 
 // Part is one program for one platform.
 type Part struct {
-	Name     string `json:"name"`           // engine, server or server-attest
+	Name     string `json:"name"`           // engine, server, server-attest, boot or boot-attest
 	Platform string `json:"platform"`       // linux/amd64 or linux/arm64
-	Arch     string `json:"arch,omitempty"` // of an engine: the build (qwen3, qwen35)
+	Arch     string `json:"arch,omitempty"` // of an engine or a boot file: the build (qwen3, qwen35)
 	Repo     string `json:"repository"`
 	Layer    string `json:"layer"`   // the digest of the layer, gzip
 	DiffID   string `json:"diff_id"` // the same unpacked
@@ -36,8 +36,11 @@ type Part struct {
 }
 
 func (p *Part) file() string {
-	if p.Name == "engine" {
+	switch {
+	case p.Name == "engine":
 		return "asm-llm"
+	case strings.HasPrefix(p.Name, "boot"):
+		return bootName[strings.TrimPrefix(p.Platform, "linux/")]
 	}
 	return "server"
 }
@@ -89,16 +92,12 @@ func ReleaseParts(file string) (*Parts, error) {
 
 func (p *Parts) find(name, platform, arch string) (*Part, error) {
 	for i := range p.List {
-		if x := &p.List[i]; x.Name == name && x.Platform == platform && (x.Name != "engine" || x.Arch == arch) {
+		if x := &p.List[i]; x.Name == name && x.Platform == platform && (x.Arch == "" || x.Arch == arch) {
 			return x, nil
 		}
 	}
-	what := name
-	if name == "engine" {
-		what = "engine for " + arch
-	} else if name == "server-attest" {
-		what = "server with attestation"
-	}
+	what := map[string]string{"engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
+		"boot": "boot file for " + arch}[name]
 	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it: --from-source, in a checkout", p.Version, what, platform)
 }
 

@@ -12,6 +12,8 @@ compiled tie builds the same models from those. Compared for each image and plat
   - BUILD.JSON byte for byte, but for the command that it records;
   - what the two programs print of the check, the reference answer and the result.
 Then the image of the compiled tie serves, and scripts/tie verify passes on it.
+And of the disk images without an operating system (--raw): every file on the disk (needs
+mtools), and with QEMU and its firmware here the compiled tie's boots and answers a chat.
 Not compared, because the script's own images differ in them from one build to the next: the
 times, the build records (SBOM and provenance, which only the script's have), the packing.
 """
@@ -23,11 +25,15 @@ import io
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -81,8 +87,55 @@ class Archive:
         return c, c.pop("Labels")
 
 
-def registry(archives):
-    """The archives as a registry on 127.0.0.1 -> HOST:PORT/o/tie, their tags."""
+def disk_files(img):
+    """The files on a disk's partition: name -> bytes."""
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(["mcopy", "-s", "-n", "-i", img + "@@1M", "::/", d], check=True, env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
+        out = {}
+        for at, _, fs in os.walk(d):
+            for f in fs:
+                with open(os.path.join(at, f), "rb") as h:
+                    out[os.path.relpath(os.path.join(at, f), d)] = h.read()
+        return out
+
+
+def boots(img, arch):
+    """The disk under QEMU: the answer to a chat, or what the console said; None: no QEMU here."""
+    qemu = {"amd64": "qemu-system-x86_64", "arm64": "qemu-system-aarch64"}[arch]
+    code = {"amd64": "/usr/share/OVMF/OVMF_CODE_4M.fd", "arm64": "/usr/share/AAVMF/AAVMF_CODE.fd"}[arch]
+    if not shutil.which(qemu) or not os.path.exists(code):
+        return None
+    with tempfile.TemporaryDirectory() as d, socket.socket() as k:
+        k.bind(("127.0.0.1", 0))
+        port = k.getsockname()[1]
+        k.close()
+        shutil.copy(code.replace("CODE", "VARS"), d + "/vars")
+        cmd = [qemu, "-M", {"amd64": "q35", "arm64": "virt"}[arch], "-cpu", {"amd64": "max", "arm64": "neoverse-n2"}[arch], "-smp", "2", "-m", "2G",
+               "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "file:" + d + "/log",
+               "-drive", "if=pflash,format=raw,readonly=on,file=" + code, "-drive", "if=pflash,format=raw,file=" + d + "/vars",
+               "-drive", "if=none,file=%s,format=raw,id=d0,readonly=on" % img, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+               "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8080" % port, "-device", "virtio-net-pci,netdev=n0"]
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+        try:
+            ask = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, headers={"Content-Type": "application/json"},
+                                         data=b'{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8,"temperature":0}')
+            for _ in range(150):
+                time.sleep(2)
+                try:
+                    with urllib.request.urlopen(ask, timeout=120) as r:
+                        return json.load(r)["choices"][0]
+                except (OSError, ValueError):
+                    if p.poll() is not None:
+                        break
+            with open(d + "/log", errors="replace") as f:
+                return "no answer: " + f.read()[-3000:]
+        finally:
+            p.kill()
+            p.wait()
+
+
+def registry(archives, more):
+    """The archives, and the blobs of an OCI layout, as a registry on 127.0.0.1 -> HOST:PORT/o/tie, their tags."""
     blobs, tags = {}, {}
     for a in archives:
         blobs.update(a.blobs)
@@ -92,6 +145,10 @@ def registry(archives):
         def do_GET(self):
             at = self.path.rsplit("/", 1)[1]
             b = tags.get(at) or blobs.get(at)
+            f = os.path.join(more, "blobs", *at.split(":"))
+            if not b and os.path.isfile(f):
+                with open(f, "rb") as h:
+                    b = h.read()
             self.send_response(200 if b else 404)
             self.send_header("Content-Length", str(len(b or b"")))
             self.end_headers()
@@ -144,7 +201,7 @@ def main():
     with open(notice, "w") as f:
         f.write("A notice of the owner's.\n")
     equivalent(os.path.join(a.dir, "synth-g1.gguf"), fine)
-    models = (("plain", fine, ["--eval", "--notice", notice, "--llama-cpp", "b12855"], ("server", "eval")),
+    models = (("plain", fine, ["--eval", "--notice", notice, "--llama-cpp", "b12855", "--raw", "arm64,amd64"], ("server", "eval")),
               ("proof", os.path.join(a.dir, "synth-q1.gguf"), ["--attest"], ("server",)))
     printed, theirs, ours = {}, {}, {}
     for name, model, options, forms in models:
@@ -152,9 +209,12 @@ def main():
         printed[name] = build(script, model, name, out, options)
         for form in forms:
             theirs[name, form] = Archive(os.path.join(out, "%s-%s.oci.tar" % (name, form)))
-    repo, tags = registry(theirs[name, "server"] for name, _, _, _ in models)
-    parts = os.path.join(a.work, "parts.json")
-    subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts] + ["%s:%s" % (repo, t) for t in tags], check=True)
+    layout = os.path.join(a.work, "parts")
+    shutil.rmtree(layout, ignore_errors=True)
+    repo, tags = registry((theirs[name, "server"] for name, _, _, _ in models), layout)
+    parts, bm = os.path.join(a.work, "parts.json"), os.path.join(REPO, "build")
+    subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts, "--layout", layout, "--boot", "arm64=%s/a64/bm/asmllm-dual/BOOTAA64.EFI" % bm,
+                    "--boot", "amd64:qwen3=%s/x86/bm/asmllm/BOOTX64.EFI" % bm] + ["%s:%s" % (repo, t) for t in tags], check=True)
 
     for name, model, options, forms in models:
         out = os.path.join(a.work, "tie-" + name)
@@ -180,6 +240,41 @@ def main():
                     ok(l.pop(k) == sha(b), "%s, %s, %s: the label with BUILD.JSON's sha256" % (name, form, p))
                 ok(cx == cy, "%s, %s, %s: the same settings%s" % (name, form, p, "" if cx == cy else "\n     %s\n     %s" % (cx, cy)))
                 ok(lx == ly, "%s, %s, %s: the same labels%s" % (name, form, p, "" if lx == ly else "\n     %s\n     %s" % (lx, ly)))
+
+    # the disks
+    for arch in ("arm64", "amd64"):
+        name = "tie-plain-v%s-%s.img" % (os.environ["VERSION"], arch)
+        x, y = os.path.join(REPO, "build", "dist", "plain", "raw", name), os.path.join(a.work, "tie-plain", name)
+        ok(os.path.getsize(x) == os.path.getsize(y), "raw, %s: a disk of the same size" % arch)
+        about = []
+        for f in (x, y):
+            with open(f + ".json") as h:
+                about.append(json.load(h))
+            with open(f, "rb") as h, open(f + ".sha256") as g:
+                sum = hashlib.file_digest(h, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else sha(h.read())
+                ok(about[-1].pop("sha256") == sum and g.read() == "%s  %s\n" % (sum, name), "raw, %s: its sha256" % arch)
+        manifests = [m.pop("build_manifest_sha256") for m in about]
+        ok(about[0] == about[1] and list(about[0]) == list(about[1]), "raw, %s: the same .json %s" % (arch, "" if about[0] == about[1] else about))
+        if shutil.which("mcopy"):
+            fx, fy = disk_files(x), disk_files(y)
+            bx, by = fx.pop("LICENSES/BUILD.JSON"), fy.pop("LICENSES/BUILD.JSON")
+            ok(manifests == [sha(bx), sha(by)], "raw, %s: the .json names BUILD.JSON" % arch)
+            differ = [f for f in sorted(set(fx) | set(fy)) if fx.get(f) != fy.get(f)]
+            ok(not differ and "MODEL.BIN" in fy, "raw, %s: the same %d files on the disk %s" % (arch, len(fy), " ".join(differ)))
+            if "LLM.CFG" in differ:
+                print(fx["LLM.CFG"].decode(), fy["LLM.CFG"].decode())
+            m = json.loads(by)
+            m["build"]["command"] = json.loads(bx)["build"]["command"]
+            ok((json.dumps(m, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode() == bx, "raw, %s: the same BUILD.JSON but for the command" % arch)
+        else:
+            print("SKIP raw, %s: no mtools" % arch)
+        for who, img in (("compiled tie", y), ("scripts/tie", x)):
+            said = boots(img, arch)
+            if said is None:
+                print("SKIP raw, %s: no QEMU with firmware here" % arch)
+                break
+            first = said if who == "compiled tie" else first
+            ok(isinstance(said, dict) and said == first, "raw, %s: the %s's disk boots and answers: %s" % (arch, who, said))
 
     # it serves, and gives the reference answer
     arch = {"aarch64": "arm64", "x86_64": "amd64"}[subprocess.run(["docker", "info", "--format", "{{.Architecture}}"], capture_output=True, text=True).stdout.strip()]

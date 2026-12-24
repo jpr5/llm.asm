@@ -33,6 +33,7 @@ func cmdBuild(args []string) (bool, error) {
 	oneVar(fs, &b.SHA256, "sha256", "the model file has to have this sha256; needed for a URL")
 	as := templateAs(fs)
 	platforms := fs.String("platforms", "linux/arm64,linux/amd64", "what the image runs on")
+	raw := fs.String("raw", "", "also the image without an operating system, a disk: arm64, amd64 or arm64,amd64")
 	fs.BoolVar(&b.Eval, "eval", false, "also the image without the server, for the command line")
 	fs.BoolVar(&b.Attest, "attest", false, "the server can prove what it runs (docs/ATTESTATION.md); without this the image has no code for it")
 	oneVar(fs, &b.Push, "push", "push to REGISTRY/OWNER/NAME, with the login of docker or podman; without this the image is a file")
@@ -45,7 +46,7 @@ func cmdBuild(args []string) (bool, error) {
 	// what scripts/tie build does and this program doesn't yet
 	form := fs.String("form", "server", "")
 	script := map[string]*string{}
-	for _, n := range []string{"row", "gpu", "raw", "ple"} {
+	for _, n := range []string{"row", "gpu", "ple"} {
 		script[n] = fs.String(n, "", "only with --from-source")
 	}
 	ami := fs.Bool("ami", false, "only with --from-source")
@@ -54,7 +55,7 @@ func cmdBuild(args []string) (bool, error) {
 	if *source {
 		return fromSource(args)
 	}
-	for _, n := range []string{"row", "gpu", "raw", "ple"} {
+	for _, n := range []string{"row", "gpu", "ple"} {
 		if *script[n] != "" {
 			return false, onlyScript("--" + n)
 		}
@@ -73,11 +74,10 @@ func cmdBuild(args []string) (bool, error) {
 		return false, err
 	}
 	b.Model, b.TemplateAs = l[0], *as
-	for _, p := range strings.Split(*platforms, ",") {
-		if p != "" {
-			b.Platforms = append(b.Platforms, p)
-		}
+	list := func(s string) []string {
+		return slices.DeleteFunc(strings.Split(s, ","), func(x string) bool { return x == "" })
 	}
+	b.Platforms, b.Raw = list(*platforms), list(*raw)
 	err := b.Run()
 	return err == nil, err
 }

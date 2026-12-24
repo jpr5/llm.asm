@@ -256,6 +256,18 @@ func (st jsonStyle) dump(b *strings.Builder, v any, nl string) {
 	}
 }
 
+// lineJSON writes an object of plain values on one line, without spaces.
+func lineJSON(o *Object) string {
+	var b strings.Builder
+	for i, k := range o.keys {
+		b.WriteString(map[bool]string{true: "{", false: ","}[i == 0])
+		jsonStyle{}.quote(&b, k)
+		b.WriteByte(':')
+		jsonStyle{}.dump(&b, o.at[k], "")
+	}
+	return b.String() + "}"
+}
+
 func (st jsonStyle) quote(b *strings.Builder, s string) {
 	b.WriteByte('"')
 	for _, r := range s {

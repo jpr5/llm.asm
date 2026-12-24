@@ -29,6 +29,7 @@ pack_code_start:
 %ifndef SASS_SM120                      ; heads of 64 (heads_rows.inc)
 %include "exact_heads.inc"
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
+%include "exact_gemvt.inc"             ; ... and the GEMV on them
 %include "heads_fast.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)

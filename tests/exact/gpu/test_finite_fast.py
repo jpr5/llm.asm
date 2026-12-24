@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_finite_fast.py [--cosim COSIM_PY] [--q35] [--gemma] [--nemotron] TIEOPS -- fast mode and a model file with values that are not
+"""test_finite_fast.py [--cosim COSIM_PY] [--q35] [--gemma] [--nemotron] [--gptoss] TIEOPS -- fast mode and a model file with values that are not
 finite (gpu/bm/runtime/ops/finite.inc), for one kernel pack, without a GPU
 
 TIEOPS is a pack's tieops linked against the tracing NVRM (scripts/gpu/trace/link.sh, link120.sh), which runs no
@@ -16,7 +16,8 @@ Small files with random weights, one value of each damaged:
   exact mode            does not look: its kernels carry the value to the logits (finite_test.py --gpu)
 
 --q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. --nemotron: also two Nemotron files,
-with Q5_0 and Q4_0 rows, which the pack stores as others. With --cosim, where a run takes a minute,
+with Q5_0 and Q4_0 rows, which the pack stores as others. --gptoss: also a gpt-oss one, whose
+experts are MXFP4 (a scale is a byte, and 0xff is the NaN; 0xfe is the largest scale). With --cosim, where a run takes a minute,
 only four runs: the whole file, the damaged token in a prompt and not in it, and a damaged matrix.
 --gemma: also a file of Gemma 4 26B-A4B's shapes, with Q5_0, Q5_1 and stacks of experts; its embedding is the LM head.
 --show: prints the tokens of the whole file and of the damaged one, and judges nothing (another build's).
@@ -38,8 +39,10 @@ import steps_test as S  # noqa: E402
 
 NONE = "4294967295"
 # type: bytes and values a block, the FP16 scales' offsets
-BLOCK = {2: (18, 32, (0,)), 6: (22, 32, (0,)), 7: (24, 32, (0, 2)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,))}
-BAD = 1234                      # the damaged token
+BLOCK = {2: (18, 32, (0,)), 6: (22, 32, (0,)), 7: (24, 32, (0, 2)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,)),
+         39: (17, 32, (0,))}
+MXFP4 = 39
+BAD = 700                       # the damaged token
 bad = 0
 
 
@@ -66,7 +69,10 @@ def damage(blob, name, row=0, block=0, scale=0, value=0x7c00):
         size, n, at = BLOCK[typ]
         blocks = cols // n
         off = (row * blocks + block % blocks) * size + at[scale % len(at)]
-        b[off:off + 2] = struct.pack("<H", value)
+        if typ == MXFP4:
+            b[off] = 0xfe if value & 0x7c00 != 0x7c00 else 0xff
+        else:
+            b[off:off + 2] = struct.pack("<H", value)
     else:
         w = {0: 4, 1: 2, 30: 2}[typ]
         off = (row * cols + (cols - 1 if block else 0)) * w
@@ -82,6 +88,7 @@ def main():
     ap.add_argument("--q35", action="store_true")
     ap.add_argument("--gemma", action="store_true")
     ap.add_argument("--nemotron", action="store_true")
+    ap.add_argument("--gptoss", action="store_true")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
     pre = [sys.executable, a.cosim, "--max-groups", "64", "--"] if a.cosim else []
@@ -113,6 +120,8 @@ def main():
         if a.nemotron:
             files.append(("Nemotron 3 Nano 4B", untie(gen_fam_gguf.build_nemotron(np.random.default_rng(7)))))
             files.append(("Nemotron 3.5 Lightning", untie(gen_fam_gguf.build_nemotron_moe(np.random.default_rng(7), True))))
+        if a.gptoss:
+            files.append(("gpt-oss", gen_fam_gguf.build_gptoss(np.random.default_rng(7))))
         few = [[5, 6, 7], [9]] if not a.cosim else [[5, 6, 7]]
         if a.show:
             for what, b in (("whole", files[0][1]), ("damaged", damage(files[0][1], "token_embd.weight", BAD))):
@@ -141,6 +150,9 @@ def main():
                 p = save(damage(blob, t[0], row=(int(np.prod(t[1])) // t[1][0]) - 1, block=-1, value=0x7e00))
                 got = [run(p, x) for x in few]
                 check("%s: %s (type %d): no token for any prompt" % (fam, t[0], t[2]), all(g == (NONE, True) for g in got), repr(got))
+                if t[2] == MXFP4:
+                    got = run(save(damage(blob, t[0], value=0x7bff)), few[0])
+                    check("%s: %s, the largest finite scale: a token" % (fam, t[0]), got[0] != NONE and got[0].isdigit() and not got[1], repr(got))
             if a.cosim:
                 continue
             head, tens = S.parse(damage(blob, "token_embd.weight", token))

@@ -175,6 +175,25 @@ p_h_k64:
     sete al
 .r: ret
 
+; ... of up to 7 tokens: the eight-lane GEMV (a prompt's GEMMs work 32 tokens at a time)
+; (p_h_gv: of 64 k values, any k from 2 on)
+p_h_gv64:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],8
+    jb p_h_k64
+    ret
+p_h_gv:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],8
+    jae .r
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rdi+OPA_K],128
+    jb .r
+    test dword [rdi+OPA_K],63
+    setz al
+.r: ret
+
 ; k_h_embed_q80: a_x_embed's bank, a CTA more for the values past the last 256
 a_h_embed:
     call a_x_embed

@@ -413,14 +413,14 @@ class Cta:
         if n in ("S_SEL_R", "S_FSEL_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, a[4]
         if n in ("S_IADD3_R", "S_IMAD_R", "S_IDP4A_S8", "S_FFMA_R", "S_FFMA_NEGA_R", "S_FFMA_NEGC_R",
-                 "S_LOP3_3R", "S_I2IP_S8_S32_SAT"):
+                 "S_LOP3_3R", "S_I2IP_S8_S32_SAT", "S_PRMT_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1), (a[4], 1)], None, None
         if n == "S_SHF_L_U32_R":
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, None
         if n in ("S_IADD3_I", "S_IMAD_I", "S_FFMA_I", "S_LOP3_3I", "S_PRMT_I", "S_SHF_R_U32_2R"):
             return [(a[1], 1)], [(a[2], 1), (a[4], 1)], None, None
         if n in ("S_ISUB_R", "S_LOP3_R", "S_FADD_R", "S_FSUB_R", "S_FMUL_R", "S_FMAX_R", "S_FMIN_R",
-                 "S_FMAX_ABS_R", "S_F32_TO_F16_PACK", "S_HADD2_R", "S_HMUL2_R", "S_IMIN_U32_R",
+                 "S_FMAX_ABS_R", "S_F32_TO_F16_PACK", "S_HADD2_R", "S_HMUL2_R", "S_IMIN_U32_R", "S_IMAX_S32_R",
                  "S_SHF_R_U32_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, None
         if n in ("S_SHF_R_U32_I", "S_LOP3_I", "S_FADD_I", "S_FMUL_I", "S_IMIN_S32_I", "S_IMAX_S32_I",
@@ -728,6 +728,9 @@ class Cta:
     def xS_IMIN_U32_R(self, w, a, g):
         self.setr(w, a[1], np.minimum(self.R(w, a[2]), self.R(w, a[3])), g)
 
+    def xS_IMAX_S32_R(self, w, a, g):
+        self.setr(w, a[1], np.maximum(self.R(w, a[2]).view(np.int32), self.R(w, a[3]).view(np.int32)).view(U32), g)
+
     def xS_SHF_R_U32_2R(self, w, a, g):
         x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
         self.setr(w, a[1], ((x >> np.uint64(a[3] & 31)) & np.uint64(MASK32)).astype(U32), g)
@@ -762,6 +765,16 @@ class Cta:
             if s & 8:
                 byte = np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0))
             res |= byte << np.uint64(8 * i)
+        self.setr(w, a[1], res.astype(U32), g)
+
+    def xS_PRMT_R(self, w, a, g):
+        x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
+        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros(WARP, np.uint64)
+        for i in range(4):
+            s = (sel >> np.uint64(4 * i)) & np.uint64(15)
+            byte = (x >> ((s & np.uint64(7)) * np.uint64(8))) & np.uint64(0xFF)
+            fill = np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0))
+            res |= np.where(s & np.uint64(8), fill, byte) << np.uint64(8 * i)
         self.setr(w, a[1], res.astype(U32), g)
 
     def xS_IDP4A_S8(self, w, a, g):

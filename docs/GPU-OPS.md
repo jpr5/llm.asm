@@ -359,16 +359,27 @@ MXFP4, Q4_0 and Q8_0 experts, SwiGLU, gpt-oss's activation and Nemotron's
 squared ReLU, and the sum in ascending expert id.
 
 The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
-as the pack's Q4_K rows: 32 bytes per 64 weights, then the scale bytes. It
-renames the magnitudes so that a kernel gets a value with a shift and a
-subtraction (`exact_gptoss.inc`). An expert's rows are read once for all of its
-tokens, at every number of tokens, one included.
+so that a kernel gets 8 weights of a block of 32 from one word: 32 bytes per 64
+weights, then the scale bytes. Bits 2 and 3 of a nibble change places on the way,
+so that two `PRMT`s, each with a table of eight, and one `LOP3` give four of them as
+int8 (`exact_gptoss.inc`, above `XGO_TABLES`).
 
 A row of 2,880 values has two blocks of 32 past the last whole four, which the
 contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
-(`exact_gemmt.inc`); `k_x_mv_q80` did already.
+(`exact_gemmt.inc`). They work 32 tokens at a time, so a few tokens, and the one
+of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
+`k_x_gv_mx`, `k_x_gv_q80`): each of a token's experts by itself, without the lists,
+gate and up in one launch (`x_ml_few`).
 
-In fast mode the experts and one token's Q8_0 matrices run on the exact rows'
+The norms write the matrices' int8 form too, in one launch: `k_x_norm_qf` gives the
+bytes of `k_x_norm_q` for rows of up to 3,072 values.  Its sixteen warps hold the
+whole row in registers and shared memory, one of them adds up the squares, and the
+divisions and the square root are Newton steps with one fused correction.  A row
+whose values leave the range those are exact in takes the steps of `k_x_norm_q`.
+The router's dots of up to 16 tokens are `k_x_go_rdots2`: two experts a warp, and 36
+steps of a row's chain loaded ahead.
+
+In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 
@@ -2503,7 +2514,8 @@ from the file to the logits, where the argmax finds it.  Fast mode's make activa
 of Q4_K and Q6_K tensors, the L4, the V100 and the V710 gave an answer and no error.
 So fast mode looks at the file's values while it uploads them
 (`gpu/bm/runtime/ops/finite.inc`): the scales of each Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL
-and IQ4_XS block, and every F32, F16 and BF16 value, of the tensors the model reads.
+and IQ4_XS block, an MXFP4 block's scale byte (0xff is that format's NaN), and every F32,
+F16 and BF16 value, of the tensors the model reads.
 
 - A damaged row of the token embedding: a request that reads that token ends with
   `output_not_finite`, and the others are answered.

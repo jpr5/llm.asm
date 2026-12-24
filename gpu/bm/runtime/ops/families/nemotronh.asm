@@ -27,7 +27,8 @@ flags 0
 shortname "Nemotron"
 requires meta(@ssm.conv_kernel) == 4 && meta_or(@rope.scaling.finetuned, 0) == 0
 %ifdef NM_MOE
-requires meta_or(@expert_gating_func, 0) == 2 && meta(@expert_count) <= 256
+; (files name no gating function: it is the sigmoid)
+requires meta_or(@expert_gating_func, 2) == 2 && meta(@expert_count) <= 256
 %endif
 
 u32 dim    = meta(@embedding_length)

@@ -279,11 +279,12 @@ def build_nemotron(rng):
 
 def build_nemotron_moe(rng, q40):
     """The same in the shapes of the 30B-A3Bs: q40: Nemotron 3.5 Lightning's Q4_0 file (Q4_0 experts, every other
-    matrix Q8_0), else 3 Nano's Q4_K_M (Q5_0 rows of dim values, Q8_0 the others)."""
+    matrix Q8_0), else 3 Nano's Q4_K_M (Q5_0 rows of dim values, Q8_0 the others). The real files have no
+    expert_gating_func."""
     import nemotron_test as nm
     t = dict.fromkeys(("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh"), g.T_Q8_0) if q40 else {}
     return nm.build(rng, nm.vocabulary(rng), moe=True, dim=384, pattern="MFAF", heads=16, kvh=1, hd=128, H=8, P=64, N=128, G=8, E=16, K=6,
-                    F=192, Fsh=384, types=dict(t, up_exps=g.T_Q4_0, down_exps=g.T_Q4_0) if q40 else t)
+                    F=192, Fsh=384, drop=("nemotron_h_moe.expert_gating_func",), types=dict(t, up_exps=g.T_Q4_0, down_exps=g.T_Q4_0) if q40 else t)
 
 
 def build_graniteh(rng, heads, **types):

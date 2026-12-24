@@ -255,15 +255,21 @@ resolve:
     jmp     .l
 .r: ret
 
-; node_cls(edi = node) -> eax
+; node_cls(edi = node) -> eax.  At most 65 references are followed: a definition
+; that only refers to itself has no first byte (the cycle check in jg_compile
+; comes after this one, and refuses it).
 node_cls:
     mov     eax, edi
+    xor     ecx, ecx
 .l: cmp     byte [rbx + rax + N_KIND], K_REF
     jne     .c
     mov     eax, [rbx + rax + R_TGT]
     test    eax, eax
-    jnz     .l
-    mov     eax, C_ALL
+    jz      .a
+    inc     ecx
+    cmp     ecx, 65
+    jbe     .l
+.a: mov     eax, C_ALL
     ret
 .c: movzx   eax, byte [rbx + rax + N_CLS]
     ret

@@ -273,6 +273,11 @@ INVALID = [
     b'{"$ref": 5}',
     b'{"$ref": "#/$defs/a", "type": "object", "$defs": {"a": {}}}',
     b'{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}',
+    # the same as a branch of anyOf, whose first byte is asked for while it compiles
+    b'{"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], "$defs": {"a": {"$ref": "#/$defs/a"}}}',
+    b'{"oneOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], '
+    b'"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}}',
+    b'{"anyOf": [{"$ref": "#/$defs/a"}], "$defs": {"a": {"$ref": "#/$defs/a"}}}',
     b'{"$defs": 3}',
     b'{"properties": {"a": {"properties": {"b": {"type": "frob"}}}}}',
     b'{"properties": {"a": {"items": {"anyOf": [{"type": "string"}, {"type": "wat"}]}}}}',

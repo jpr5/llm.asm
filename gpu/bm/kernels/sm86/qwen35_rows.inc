@@ -133,7 +133,7 @@ ROW OP_GATE_ADD, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_ga, 0, k_gat
 ; Gated DeltaNet
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q_conv, 0, 9, 4096
 ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pf, 0, q35_k_delta_gates_precompute, 32, 0x400, 128, 2, q_delta_pf, 0, 9, 4096
-TROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pfh, 0, k_x_gate35, 104, 0x400, 32, 2, q_delta_pfh, 0, 0, 0
+ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pfh, 0, k_x_gate35, 104, 0x400, 32, 2, q_delta_pfh, 0, 0, 0
 ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_hk, 0, q35_k_delta128_fast, 48, 0x400, 128, 1, q_delta, 0, 9, 4096
 ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
 ; Qwen3 attention (qwen3moe, moe_args.inc): the multi-arch engine's kernels on

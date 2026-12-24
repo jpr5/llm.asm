@@ -499,7 +499,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
 	}
-	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && info.Arch.Kind == tplGptOss)
+	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && (info.Arch.Kind == tplGptOss || info.Arch.Kind == tplMuse))
 	sysEffort := info.Tmpl != nil && info.Tmpl.SysEffort // Qwen3.8
 	if effortNone && asked == nil {                      // "none" is thinking off
 		asked, switchName = new(bool), "reasoning_effort"
@@ -633,7 +633,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplMuse {
-		if effortNone {
+		if *req.ReasoningEffort == "none" {
 			return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model always reasons: reasoning_effort must be low, medium, high or xhigh")
 		}
 		if e := *req.ReasoningEffort; e == "" || museEfforts[e] == "" {

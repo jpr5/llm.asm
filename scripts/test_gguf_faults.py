@@ -39,12 +39,13 @@ def rows(t, n, seed):
         return struct.pack("<%de" % n, *(rnd.gauss(0, 0.05) for _ in range(n)))
     if t == 30:
         return b"".join(struct.pack("<f", rnd.gauss(0, 0.05))[2:] for _ in range(n))
-    one = {8: lambda: half(0.0008) + rnd.randbytes(32),                                                  # d, q
+    one = {2: lambda: half(0.01) + rnd.randbytes(16),                                                    # d, q
+           8: lambda: half(0.0008) + rnd.randbytes(32),                                                  # d, q
            12: lambda: half(0.0002) + half(0.0015) + rnd.randbytes(140),                                 # d, dmin, scales, q
            13: lambda: half(0.0001) + half(0.0015) + rnd.randbytes(172),
            14: lambda: rnd.randbytes(192) + bytes(rnd.randrange(1, 100) for _ in range(16)) + half(0.00005),     # q, scales, d
            23: lambda: half(0.00002) + rnd.randbytes(134)}.get(t)
-    return one and b"".join(one() for _ in range(n // (32 if t == 8 else 256)))
+    return one and b"".join(one() for _ in range(n // (32 if t in (2, 8) else 256)))
 
 
 class Gguf:

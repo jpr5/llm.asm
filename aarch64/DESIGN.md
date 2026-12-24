@@ -3366,7 +3366,10 @@ more than 512 experts or 16 per token, an expert or shared width not a
 multiple of 32, dim over 8192. The Q4_K_M file keeps the experts as Q5_0 /
 Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
 with no arithmetic, the shared expert's up rows Q5_1 (through float32,
-`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory.
+`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory. Nemotron 3.5
+Lightning's file has them as Q4_0 (`gg_q40_rows`: Q8_0 rows of the codes
+c - 8, the block's own scale); the x86 loader writes Q4_0 as Q5_0 rows
+(`gg_q40_q50`: the codes c + 8), so its Q5_0 kernels read them.
 
 The x86 engine runs them in `shared/nemoe.inc`, in the default build beside
 `granite.inc` (its `moe.inc` belongs to the Qwen3.5 build, which has no

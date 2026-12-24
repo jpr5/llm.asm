@@ -2913,12 +2913,25 @@ test-muse-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 # the effort template and a BPE vocabulary) against a NumPy forward pass of llama.cpp's graph
 # (aarch64/tests/inkling_test.py): token ids, chat ids, logits, the same bytes at 1 and 3 threads
 # and from every binary given, prompts read in chunks against one token at a time, refusals.
+#   make test-inkling-a64          exact and fast builds (under qemu on x86 hosts)
 #   make test-inkling-x86          the x86 engine (also with --kernel avx2)
-.PHONY: test-inkling-x86
+#   make test-inkling-cross        x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-inkling-a64 test-inkling-x86 test-inkling-cross
+test-inkling-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+
 test-inkling-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
 		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
+
+test-inkling-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(BUILD)/inkling-cross --run "$(A64_RUN)" --only tok,chat,logits,same,refuse \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
+		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2"
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \

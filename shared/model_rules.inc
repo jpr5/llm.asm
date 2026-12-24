@@ -550,11 +550,11 @@ MR_TRN LFF, RANK, DIM, 30
 MR_TRN LFG, RANK, DIM, 31
 MR_PROG ik_attn
 MR_ROWS IWM, DIM, Q8, Q, QDIM, REL, RDIM, AGATE, QDIM, K, KVDIM, V, KVDIM
-MR_ROWS O, QDIM, Q8, O, DIM
+MR_ROWS IWO, QDIM, Q8, O, DIM
 MR_NOTE the experts. Rules XNV: NVFP4 rows as they are, Q4_K ones too, any other type as Q8_0. XNV8: NVFP4 as they are, else Q8_0
 MR_PROG ik_exps
-MR_ROWS XGU, DIM, XNV, GU_EXPS, E2F
-MR_ROWS XDOWN, F, XNV8, DOWN_EXPS, EDIM
+MR_ROWS IXGU, DIM, XNV, GU_EXPS, E2F
+MR_ROWS IXDN, F, XNV8, DOWN_EXPS, EDIM
 MR_NOTE each where the file has it (beside NVFP4 rows)
 MR_PROG ik_gscale
 MR_VEC GSCALE_X, E, 36

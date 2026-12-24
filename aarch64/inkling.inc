@@ -1689,40 +1689,34 @@ ik_visit:
         ldr     x28, [x28, #(8 * IB_M)]
         ADDR    x26, ik_st
         ldr     x26, [x26, #(8 * IB_M)]
-        ldr     x0, [x27, #IK_WM]
-        mov     x1, #IB_IQ
-        add     x2, x23, x24, lsl #1            // all five
-        cmp     x25, #0
-        csel    x2, x2, x23, eq
+        ldr     x0, [x27, #IK_WM]               // q | rel | gate, then k and v: matrices of
+        mov     x1, #IB_IQ                      // their own (a repacked one has no address of
+        mov     x2, x23                         // a row inside)
         mov     x3, x20
         mov     x4, x28
         mov     x5, x26
         bl      ik_mm
-        cbz     x25, 1f
-        mov     w1, #0
-        mov     x2, x20
-        bl      ik_rs
-        mov     x22, x0
-        mul     x25, x23, x22                   // to k's rows
-        ldr     x0, [x27, #IK_WM]
-        add     x0, x0, x25
-        mov     x1, #IB_IK
+        mov     x9, #IB_IQ                      // k's and v's inputs: q's, or their own
+        mov     x10, #IB_IK
+        cmp     x25, #0
+        csel    x1, x9, x10, eq
+        ldr     x0, [x27, #IK_WK]
         mov     x2, x24
         mov     x3, x20
         add     x4, x28, x23, lsl #2
         mov     x5, x26
         bl      ik_mm
-        ldr     x0, [x27, #IK_WM]
-        madd    x25, x24, x22, x25
-        add     x0, x0, x25
-        mov     x1, #IB_IV
+        mov     x9, #IB_IQ
+        mov     x10, #IB_IV
+        cmp     x25, #0
+        csel    x1, x9, x10, eq
+        ldr     x0, [x27, #IK_WV]
         mov     x2, x24
         mov     x3, x20
         add     x4, x28, x23, lsl #2
         add     x4, x4, x24, lsl #2
         mov     x5, x26
         bl      ik_mm
-1:
         ADDR    x0, ik_j_kv
         bl      ik_rows
         add     x0, x28, x23, lsl #2
@@ -1971,6 +1965,17 @@ ik_need:
 1:
         IKENTER 0
         ADDR    x19, g_ctx
+        IKH     x9, IKH_L                       // a sliding-window layer: one norm for q, k and v
+        LDG     x10, g_ik_lt
+11:
+        ldr     x11, [x10, #IK_AK]
+        cbnz    x11, 12f
+        ldr     x11, [x10, #IK_AN]
+        stp     x11, x11, [x10, #IK_AK]
+12:
+        add     x10, x10, #IK_LT_SZ
+        subs    x9, x9, #1
+        b.ne    11b
         ADDR    x21, ik_st
         ldr     x20, [x19, #CTX_DIM]
         lsl     x22, x20, #2                    // bytes of a row of dim

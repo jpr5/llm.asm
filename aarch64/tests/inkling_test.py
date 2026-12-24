@@ -370,7 +370,8 @@ def main():
     bins += [(b.split("=", 1)[0], shlex.split(b.split("=", 1)[1])) for b in a.native]
     rng = np.random.default_rng(5)
     vocab, files, fails = vocabulary(rng), {}, 0
-    for key, kw in (("ink", {}), ("ink-z", dict(edge=True, floor=8, passes=2)), ("ink-v", None)):
+    for key, kw in (("ink", {}), ("ink-z", dict(edge=True, floor=8, passes=2)),
+                    ("ink-s", dict(layers=2, core=(0, 2), passes=2, experts=4, used=4, q8_from=1)), ("ink-v", None)):
         if kw is None:
             if not a.vocab_from:
                 continue
@@ -405,7 +406,13 @@ def main():
                         break
                     got = print_tokens(eng, files[key], text, raw=False)
                     check(got == exp, "chat %s %s %r: %d ids%s" % (key, name, text, len(got), "" if got == exp else " %s, want %s" % (got, exp)))
-    if want("logits"):
+    if want("logits"):                          # (ink-s: few visits, no choice of experts: rounding stays small)
+        g, ids = G(files["ink-s"]), list(np.random.default_rng(11).integers(256, 900, 30))
+        ref = forward(g, ids)
+        for name, eng in bins:
+            lg = engine_logits(eng, files["ink-s"], ids, os.path.join(a.out, "lg-ink-s-%s.f32" % name))[0]
+            d, most = float(np.abs(lg.reshape(ref.shape) - ref).max()), 0.3 if name.startswith("fast") else 1e-3
+            check(d < most, "logits %s ink-s n=30: %.1e from the reference at most (bound %g)" % (name, d, most))
         for key, n in (("ink", 30), ("ink", 90), ("ink-z", 30), ("ink-z", 90)):
             g, ids = G(files[key]), list(np.random.default_rng(11).integers(256, 900, n))
             ref = forward(g, ids)

@@ -2525,6 +2525,9 @@ read_stdin_line:
 // is written, and with --think the other channels' text too, each between
 // "<think>\n" and "\n</think>\n\n" (the shape a Qwen3 reply with thinking
 // has). Control tokens are never written. Every other reply: tok_write_stdout.
+// An Inkling 2 reply (template 22) is messages too: <|message_model|>
+// <|content_text|> TEXT <|end_message|>, thoughts with <|content_thinking|>,
+// other contents never written.
 // go_state: 0 outside a message, 1 after <|channel|> (its first token names
 // the channel), 2 writing a message, 3 a message not written; go_fin: the
 // channel is final. Ids from g_tpl_seq (arch.s template 13).
@@ -2541,14 +2544,38 @@ go_emit:
         cmp     x9, #TPL_MUSE
         b.eq    .Lge_muse
         cmp     x9, #13
+        ccmp    x9, #TPL_INK, #4, ne
         b.ne    tok_write_stdout
-        LDQ     w9, opt_raw
-        cbnz    w9, tok_write_stdout
+        LDQ     w10, opt_raw
+        cbnz    w10, tok_write_stdout
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         mov     x19, x0
         ADDR    x20, g_tpl_seq
+        cmp     x9, #13
+        b.eq    .Lge_harmony
+        mov     x10, #1
+        ldr     x9, [x20, #(1 * GO_SEQ + 24)]   // <|content_text|>
+        cmp     x19, x9
+        b.eq    1f
+        mov     x10, #0
+        ldr     x9, [x20, #(4 * GO_SEQ + 8)]    // <|content_thinking|>
+        cmp     x19, x9
+        b.eq    1f
+        ldr     x9, [x20, #(2 * GO_SEQ + 8)]    // <|end_message|>
+        cmp     x19, x9
+        b.eq    .Lge_end
+        LDQ     x9, go_state
+        cmp     x9, #2
+        b.ne    .Lge_ret
+        mov     x0, x19
+        bl      tok_write_stdout
+        b       .Lge_ret
+1:
+        STQ     x10, go_fin
+        b       .Lge_open
+.Lge_harmony:
         ldr     x9, [x20, #(4 * GO_SEQ + 8)]    // <|channel|>
         cmp     x19, x9
         b.eq    .Lge_chan
@@ -2604,6 +2631,7 @@ go_emit:
         LDQ     x9, go_state
         cmp     x9, #1
         b.ne    .Lge_ret
+.Lge_open:
         LDQ     x10, go_fin
         cmp     x10, #1
         mov     x12, #2

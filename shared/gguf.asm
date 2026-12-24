@@ -467,9 +467,9 @@ mr_f_%1_e:
 %define MRF_IK_ARQ      IK_AQ
 %define MRF_IK_LMQ      IK_MQ
 %define MRF_IK_IWM      IK_WM
-%define MRF_IK_O        IK_WO
-%define MRF_IK_XGU      IK_GU
-%define MRF_IK_XDOWN    IK_DN
+%define MRF_IK_IWO      IK_WO
+%define MRF_IK_IXGU     IK_GU
+%define MRF_IK_IXDN     IK_DN
 %define MRF_IK_GSCALE_X IK_GS
 %define MRF_IK_DSCALE   IK_DS
 %define MRF_IK_LQD      IK_CT + 0
@@ -484,8 +484,8 @@ mr_f_%1_e:
 %define MRF_IK_LFD      IK_CT + 72
 %define MRF_IK_LFF      IK_CT + 80
 %define MRF_IK_LFG      IK_CT + 88
-%define MRB_IK_XGU      IK_WT
-%define MRB_IK_XDOWN    IK_WT + 1
+%define MRB_IK_IXGU     IK_WT
+%define MRB_IK_IXDN     IK_WT + 1
 %define LT_ROUTER_SLOT  12
 %define LT_SHG_SLOT     13
 %define MRF_Q35_O       3

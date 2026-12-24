@@ -256,6 +256,7 @@
 .equ MF_GG_IQ4_XS,          16          //   IQ4_XS -> float32 -> Q8_0 rows
 .equ MF_GG_Q4_0,            17          //   Q4_0 -> Q8_0 rows: c - 8 and the block's scale (no arithmetic)
 .equ MF_GG_IQ3_S,           18          //   IQ3_S -> float32 -> Q8_0 rows
+.equ MF_GG_NVFP4,           19          //   NVFP4 blocks -> NVFP4 rows (Inkling 2's experts, engine type 7; nv.inc)
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
@@ -611,7 +612,7 @@
 .equ IK_FN,                 24          // ffn_norm [dim]
 .equ IK_AQ,                 32          // attn_res_query [dim], or [3][dim] for q, k, v (none in layer 0)
 .equ IK_FQ,                 40          // ffn_res_query [dim]
-.equ IK_WM,                 48          // q | rel | gate | k | v rows (Q8_0)
+.equ IK_WM,                 48          // q | rel | gate rows (Q8_0); k's: IK_WK, v's: IK_WV
 .equ IK_WO,                 56          // attn_output rows (Q8_0)
 .equ IK_CK,                 64          // attn_k_conv, attn_v_conv [4][KV rows], attn_post_conv, ffn_post_conv [4][dim], by tap
 .equ IK_CV,                 72
@@ -634,7 +635,9 @@
 .equ IK_DS,                 296
 .equ IK_WT,                 304         // engine weight types: bytes gate | up (0 Q8_0, 2 Q4_K, 7 NVFP4), down (0, 7)
 .equ IK_FL,                 312         // IKF_*
-.equ IK_LT_SZ,              320
+.equ IK_WK,                 320
+.equ IK_WV,                 328
+.equ IK_LT_SZ,              336
 .equ IKF_SWA,               1           // a sliding-window layer
 .equ IK_MAXST,              64          // attention residual states, experts, at most (model_rules.inc
 .equ IK_MAXE,               512         // IK_MAX_*)

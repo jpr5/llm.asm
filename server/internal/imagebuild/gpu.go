@@ -51,9 +51,14 @@ func gpuEngines() map[string]*gpuEngine {
 var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128},
 	"gpt-oss": {64}}
 
-// gpuUntested: families whose fast mode no card has run right yet. The engine doesn't start in
-// it, so there is no GPU image either.
-var gpuUntested = []string{"gemma4"}
+// gpuRan: a family of which GPUs have run some models only, by their width. The engine starts
+// with those alone.
+var gpuRan = map[string][]ranModel{"gemma4": {{2816, "26B-A4B"}, {5376, "31B"}}}
+
+type ranModel struct {
+	dim  int64
+	name string
+}
 
 // shape is what the GPU checks read of a report.
 type shape struct {
@@ -105,8 +110,15 @@ func (s *shape) tensors(e *gpuEngine) string {
 			}
 		}
 	}
-	if s.arch == "gemma4" && s.tensor["per_layer_token_embd.weight"] != "" {
-		return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without (12B, 31B, 26B-A4B)"
+	if s.arch == "gemma4" {
+		if s.tensor["per_layer_token_embd.weight"] != "" {
+			return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without (12B, 31B, 26B-A4B)"
+		}
+		for l := range s.layers {
+			if t := s.tensor[fmt.Sprintf("blk.%d.ffn_gate_up_exps.weight", l)]; t != "" && t != "Q4_K" {
+				return fmt.Sprintf("layer %d's experts have type %s, GPUs have run Gemma 4's with Q4_K ones only", l, t)
+			}
+		}
 	}
 	if s.arch != "qwen3moe" && s.arch != "qwen4exp" {
 		return ""
@@ -146,15 +158,17 @@ func (s *shape) gpuCheck() (string, error) {
 	if e == nil {
 		var l []string
 		for a := range engines {
-			if !slices.Contains(gpuUntested, a) {
-				l = append(l, a)
-			}
+			l = append(l, a)
 		}
 		slices.Sort(l)
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
 	}
-	if slices.Contains(gpuUntested, s.arch) {
-		return "", refuse("the GPU engine's fast mode is switched off for %s, because no card has run it right yet: the CPU images run it", s.arch)
+	if ran := gpuRan[s.arch]; ran != nil && !slices.ContainsFunc(ran, func(m ranModel) bool { return m.dim == s.dim }) {
+		var l []string
+		for _, m := range ran {
+			l = append(l, m.name)
+		}
+		return "", refuse("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it", s.arch, strings.Join(l, " and "))
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"

@@ -104,6 +104,13 @@ p_ml_glu:
     test dword [rdi+OPA_K],255
     jnz .no
 .t:
+    cmp eax,WT_Q8_0                     ; (Gemma's: no card has run it on such rows)
+    jne .w1
+    cmp dword [rel g_arch_buf+4],'a4'
+    jne .w1
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jz .no
+.w1:
     cmp qword [rdi+OPA_W1],0
     je .shape
     cmp [rdi+OPA_WT1],eax

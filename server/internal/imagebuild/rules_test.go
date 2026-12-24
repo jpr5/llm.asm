@@ -261,6 +261,14 @@ func TestGPURules(t *testing.T) {
 				}
 			}
 		})
+		for _, dim := range []int64{2816, 5376, 3840} { // Gemma 4's: 26B-A4B, 31B, 12B
+			for _, ty := range []string{"Q4_K", "Q6_K"} {
+				add(func(f *file) {
+					f.HeadDim, f.KVHeads, f.Dim = 512, 2, dim
+					f.Tensor["blk.1.ffn_gate_up_exps.weight"] = ty
+				})
+			}
+		}
 		add(func(f *file) { delete(f.Tensor, "output.weight") })
 		add(func(f *file) { delete(f.Tensor, "blk.1.ffn_up_exps.weight") })
 		for name := range base {

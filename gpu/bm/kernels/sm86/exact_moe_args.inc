@@ -58,6 +58,17 @@ x_experts:
 x_exps:     db ".ffn_down_exps.weight"
 x_exps_n    equ $ - x_exps
 
+; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
+; too, for which the exact rows' form and scratch are made: any but Qwen's Q4_K ones
+x_lists:
+    call x_experts
+    test rax,rax
+    jz .r
+    cmp dword [rax+TR_TYPE],WT_Q4_K
+    setne al
+    movzx eax,al
+.r: ret
+
 ; x_moe_alloc() -> rax 0 | -1: the scratch, for a file with experts
 x_moe_alloc:
     sub rsp,8

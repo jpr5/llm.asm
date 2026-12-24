@@ -1,0 +1,57 @@
+#!/bin/sh
+# test_fast_prompts.sh -- fast mode's logits for gpt-oss's shapes, from the op
+# runtime's kernels on the SASS emulator, against the CPU engine's exact ones.
+# Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them
+# with the same top token. (Half-precision rounding of the attention alone gives
+# about 1e-4 on these files, at random.) No GPU.
+#   synth-gptoss.gguf      3 tokens and a generated one; 20, past the window of 5;
+#                          40, more than the few-token rows take
+#   synth-gptoss-q8.gguf   3 tokens and a generated one (Q8_0 experts)
+# synth-gptoss-e.gguf is no measure of fast mode: its experts' scales span the
+# whole range of the format, so a last-bit change of an input picks other tokens.
+# Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+out=$top/build/gpu/fprompts-gptoss
+cpu=${CPU_ENGINE:-$top/build/asm-llm}
+[ -x "$cpu" ] || { echo "test_fast_prompts: no CPU engine at $cpu (make inference)"; exit 1; }
+mkdir -p "$out"
+for m in synth-gptoss.gguf synth-gptoss-q8.gguf; do
+	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only $m
+done > "$out/gguf.log"
+sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+
+# one MODEL TOKENS DECODE_STEPS
+one() {
+	d=$out/$1-$2; rm -rf "$d"; mkdir "$d"
+	s=$(seq -s , 30 37 $((30 + 37 * ($2 - 1)))); echo "$s" > "$d/ids"
+	(cd "$d" && TIE_EXACT=0 TIE_MAX_SEQ=1024 "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
+	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
+		--head-ctas 64 --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
+	k=0
+	while [ $k -le "$3" ]; do
+		g=$d/gpu; [ $k -eq "$3" ] || g=$d/gpu.$((k + 1))
+		"$cpu" -m "$out/$1.gguf" -c 2048 --tokens "$s" -n 1 --exact --dump-logits "$d/cpu" > "$d/cpu.log" 2>&1 || { tail -5 "$d/cpu.log"; return 1; }
+		python3 - "$d/cpu" "$g" "$1, $2 tokens, generated $k" <<'P' || return 1
+import sys
+import numpy as np
+c, g = (np.fromfile(f, np.float32)[:256].astype(float) for f in sys.argv[1:3])    # (the head's first CTAs)
+lp = lambda z: z - z.max() - np.log(np.exp(z - z.max()).sum())
+kl = float((np.exp(lp(c)) * (lp(c) - lp(g))).sum())
+ok = kl < 1e-3 and c.argmax() == g.argmax()
+print("%s: KL %.1e, furthest logit %.2g off, %s top token: %s" % (
+    sys.argv[3], kl, abs(c - g).max(), "the same" if c.argmax() == g.argmax() else "another", "ok" if ok else "TOO FAR"))
+sys.exit(not ok)
+P
+		s=$s,0; k=$((k + 1))                # (the tracing NVRM reads token 0 back)
+	done
+	rm -r "$d"
+}
+rc=0
+one synth-gptoss 3 1 || rc=1
+one synth-gptoss 20 0 || rc=1
+one synth-gptoss 40 0 || rc=1
+one synth-gptoss-q8 3 1 || rc=1
+[ $rc = 0 ] && echo "test_fast_prompts: fast mode's logits close to the CPU's"
+exit $rc

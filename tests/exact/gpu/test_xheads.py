@@ -40,11 +40,13 @@ def close(name, got, want, tol):
     return good
 
 
-def attend(q, k, v, scale):
-    """softmax(q k^T scale) v in binary64, q one head's row"""
+def attend(q, k, v, scale, win=0, sink=None):
+    """softmax(q k^T scale) v in binary64, q one head's row, over the last win positions (0: all); sink:
+    a score more in the sum, without a value"""
+    k, v = k[-win:], v[-win:]
     s = k.astype(np.float64) @ q.astype(np.float64) * scale
     p = np.exp(s - s.max())
-    return (p / p.sum()) @ v.astype(np.float64)
+    return (p / (p.sum() + (0 if sink is None else np.exp(float(sink) - s.max())))) @ v.astype(np.float64)
 
 
 def turn(x, c, s):
@@ -54,25 +56,32 @@ def turn(x, c, s):
 
 def t_attn(rng):
     """k_h_attn: groups of 1 to 8, chunks that end inside a tile, a cache whose
-    rows past the chunk's last are NaN"""
+    rows past the chunk's last are NaN; k_h_attn_w: windows (0: none) and attention sinks, the rows before
+    the first window NaN too"""
     k, ok = kern(), True
-    for nkv, group, B, start, maxseq in [(1, 4, 40, 0, 64), (2, 1, 3, 0, 40), (1, 2, 33, 30, 70), (1, 7, 5, 95, 104),
-                                         (1, 5, 32, 64, 96), (2, 3, 17, 47, 64), (1, 8, 2, 126, 131), (1, 4, 1, 32, 33)]:
+    for nkv, group, B, start, maxseq, win, sk in [c + (None, 0) for c in [(1, 4, 40, 0, 64), (2, 1, 3, 0, 40), (1, 2, 33, 30, 70), (1, 7, 5, 95, 104),
+                                         (1, 5, 32, 64, 96), (2, 3, 17, 47, 64), (1, 8, 2, 126, 131), (1, 4, 1, 32, 33)]] + [
+            (1, 8, 40, 0, 64, 5, 1), (2, 4, 33, 100, 160, 0, 1), (1, 8, 3, 200, 210, 128, 0), (1, 5, 32, 95, 130, 32, 1),
+            (1, 8, 2, 77, 80, 1, 1)]:
         nh, scale = nkv * group, np.float32(1 / 8.0)
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
         kc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
         vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
         kc[:, start + B:], vc[:, start + B:] = np.nan, np.nan
+        if win:
+            kc[:, :max(start + 1 - win, 0)], vc[:, :max(start + 1 - win, 0)] = np.nan, np.nan
+        sinks = rng.standard_normal(nh).astype(np.float32) * 2 if sk else [None] * nh
         mem = xemu.Memory()
         O = mem.zeros((B + 1) * nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 2)
-             .f(0x194, float(scale)).d(0x198, group).d(0x19c, B))
-        k.launch("k_h_attn", (nkv, (B + 31) // 32, 1), 32 * group, p.bytes(), mem, shmem=0x2000 + 0x1000 * group)
+             .f(0x194, float(scale)).d(0x198, group).d(0x19c, B)
+             .d(0x1a0, win or 0x7fffffff).q(0x1a8, mem.put(sinks) if sk else 0))
+        k.launch("k_h_attn" if win is None else "k_h_attn_w", (nkv, (B + 31) // 32, 1), 32 * group, p.bytes(), mem, shmem=0x2000 + 0x1000 * group)
         want = np.array([[attend(x[b, h * HD:(h + 1) * HD], kc[h // group, :start + b + 1], vc[h // group, :start + b + 1],
-                                 scale) for h in range(nh)] for b in range(B)])
-        tag = "attn nkv=%d group=%d B=%d start=%d" % (nkv, group, B, start)
+                                 scale, win or 0, sinks[h]) for h in range(nh)] for b in range(B)])
+        tag = "attn nkv=%d group=%d B=%d start=%d%s" % (nkv, group, B, start, "" if win is None else " window=%d sinks=%d" % (win, sk))
         ok &= close(tag, mem.get(O, np.float32, B * nh * HD), want, 8e-3)
         if (mem.get(O + B * nh * HD * 4, np.uint8, nh * HD * 4) != 0xA5).any():
             print("FAIL %s: a row past the chunk written" % tag)
@@ -83,14 +92,18 @@ def t_attn(rng):
 def t_attn1(rng):
     """k_h_attn_1 and _1b: RoPE, the KV store and the attention of one token"""
     k, ok = kern(), True
-    for bias, nkv, group, pos, maxseq in [(0, 2, 4, 0, 64), (0, 1, 1, 5, 16), (1, 2, 7, 63, 64), (0, 1, 8, 130, 160),
-                                          (1, 1, 3, 40, 64), (0, 3, 5, 17, 32)]:
+    for bias, nkv, group, pos, maxseq, win, sk in [c + (None, 0) for c in [(0, 2, 4, 0, 64), (0, 1, 1, 5, 16), (1, 2, 7, 63, 64), (0, 1, 8, 130, 160),
+                                          (1, 1, 3, 40, 64), (0, 3, 5, 17, 32)]] + [
+            (1, 1, 8, 200, 256, 128, 1), (1, 2, 4, 3, 16, 128, 1), (1, 1, 8, 90, 100, 0, 1), (1, 1, 2, 50, 64, 1, 0)]:
         nh, scale = nkv * group, np.float32(1 / 8.0)
         x = rng.standard_normal((1, (nh + 2 * nkv) * HD)).astype(np.float32)
         b = rng.standard_normal((nh + 2 * nkv) * HD).astype(np.float32) * bias
         kc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
         vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
         kc[:, pos:], vc[:, pos:] = np.nan, np.nan
+        if win:
+            kc[:, :max(pos + 1 - win, 0)], vc[:, :max(pos + 1 - win, 0)] = np.nan, np.nan
+        sinks = rng.standard_normal(nh).astype(np.float32) * 2 if sk else [None] * nh
         ang = rng.uniform(-3, 3, (maxseq, HD // 2))
         cos, sin = np.cos(ang).astype(np.float32), np.sin(ang).astype(np.float32)
         mem = xemu.Memory()
@@ -100,16 +113,17 @@ def t_attn1(rng):
         p = (xemu.Params().q(0x160, O).q(0x168, X).q(0x170, X + nh * HD * 4).q(0x178, X + (nh + nkv) * HD * 4)
              .q(0x190, KC).q(0x198, VC).q(0x1a0, mem.put(cos)).q(0x1a8, mem.put(sin)).q(0x1b0, state(mem, pos, 1))
              .d(0x1b8, stride).d(0x1bc, (65536 + group - 1) // group).f(0x1c0, float(scale)).d(0x1cc, group)
-             .q(0x1d8, bv[0]).q(0x1e0, bv[1]).q(0x1e8, bv[2]))
-        k.launch("k_h_attn_1b" if bias else "k_h_attn_1", (nh, 1, 1), 512, p.bytes(), mem, shmem=0x1400)
+             .q(0x1d8, bv[0]).q(0x1e0, bv[1]).q(0x1e8, bv[2])
+             .d(0x1f0, win or 0x7fffffff).q(0x1f8, mem.put(sinks) if sk else 0))
+        k.launch("k_h_attn_1bw" if win is not None else "k_h_attn_1b" if bias else "k_h_attn_1", (nh, 1, 1), 512, p.bytes(), mem, shmem=0x1400)
         y = (x[0].astype(np.float64) + b).reshape(-1, HD)
         q, kn, vn = turn(y[:nh], cos[pos], sin[pos]), turn(y[nh:nh + nkv], cos[pos], sin[pos]), y[nh + nkv:]
         want = []
         for h in range(nh):
             kv = h // group
             want.append(attend(q[h], np.concatenate([kc[kv, :pos], kn[kv:kv + 1]]),
-                               np.concatenate([vc[kv, :pos], vn[kv:kv + 1]]), scale))
-        tag = "attn_1%s nkv=%d group=%d pos=%d" % ("b" if bias else "", nkv, group, pos)
+                               np.concatenate([vc[kv, :pos], vn[kv:kv + 1]]), scale, win or 0, sinks[h]))
+        tag = "attn_1%s nkv=%d group=%d pos=%d%s" % ("b" if bias else "", nkv, group, pos, "" if win is None else " window=%d sinks=%d" % (win, sk))
         ok &= close(tag, mem.get(O, np.float32, nh * HD), want, 2e-3)
         gk = mem.get(KC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
         gv = mem.get(VC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)

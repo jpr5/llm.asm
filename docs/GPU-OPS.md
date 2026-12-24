@@ -362,14 +362,19 @@ A row of 2,880 values has two blocks of 32 past the last whole four, which the
 contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
 (`exact_gemmt.inc`); `k_x_mv_q80` did already.
 
-No card has run it. The rows are `XROW`s, so `TIE_EXACT=1` refuses the model,
-and there are no fast rows: `requires EXACT` keeps the program from a fast host.
+In fast mode the experts and one token's Q8_0 matrices run on the exact rows'
+kernels. Attention has kernels of its own for the window and the sinks
+(`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
+
+No card has run any of it, and its speed is unknown. The exact rows are `XROW`s,
+so `TIE_EXACT=1` refuses the model, and `tie build` has no GPU form for it.
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
 (`test_xgptoss.py`), then whole prompts and generated tokens of three small files
 against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
 crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
 `synth-gptoss-e.gguf`) and gave the CPU's logits too; the test for that edge is
-the kernels' (`test_xattn.py attnw_h64`).
+the kernels' (`test_xattn.py attnw_h64`). `make test-gpu-prompts-gptoss` holds fast
+mode's logits close to the CPU's.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 

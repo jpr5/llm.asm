@@ -66,7 +66,12 @@ pack_forms_alloc:
     call moe_alloc                      ; a file with experts: their scratch
     test rax,rax
     jnz .oom
+    jmp .fok
 .fast:
+    call x_lists
+    test eax,eax
+    jnz .q8e
+.fok:
     xor eax,eax
     pop r12
     pop rbx

@@ -1716,12 +1716,28 @@ XATTNB k_x_attn_o, 0, 1, 1
 ;   chunk), out_i = fma(a_c, o_c,i, out_i) in chunk order; one chunk: out = o.
 ;   grid = (nkv), block 128, shared 0x1000, regs 72; the same bank
 ; ----------------------------------------------------------------------------
-; XATTNC name, win: k_x_attn_c at heads of 32 xb_nv
+; XB_HEAD0 h, g: the CTA's first query head (any): the KV head's CTAs, c0[0x1b4] + 1 of them (1 or 2), have
+; 4 places for queries each, the second one the group's last 4. A group of fewer than 4 fills
+; its places with its last head again (XB_HEADS), which writes the same bytes again. temps %1 + 1 .. %1 + 3
+%macro XB_HEAD0 2
+    S_MOV_C0            (%1 + 1), 0x1b4, CTRL_ALU(1)
+    S_MOV_C0            %2, 0x198, CTRL_ALU(6)
+    S_LOP3_R            (%1 + 2), R2, (%1 + 1), LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       (%1 + 3), R2, 1, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P0, (%1 + 1), 0, CTRL_YLD(13)
+    S_SEL_R             (%1 + 3), (%1 + 3), R2, P0, CTRL_ALU(6)        ; the KV head
+    S_IMAD_R            %1, (%1 + 3), %2, RZ, CTRL_ALU(6)
+    S_IADD3_I           (%1 + 3), %2, -4, RZ, CTRL_ALU(6)
+    S_IMAD_R            %1, (%1 + 2), (%1 + 3), %1, CTRL_ALU(6)
+%endmacro
+
+; XATTNC name, win, any: k_x_attn_c at heads of 32 xb_nv
+; any (k_x_attn_ca*): groups of any size (XB_HEAD0)
 ; win (k_x_attn_cw_h64, xb_nv 2 alone, as XATTNB's; groups of 8 too): the chunk's
 ; positions from lo on. The tiles stay on whole ones of the cache, which has no
 ; rows past its last: R90 is the first position's place in its tile. c0[0x1b8] u32
 ; the window, [0x1c0] the sinks, which XATTNM's win takes in
-%macro XATTNC 1-2 0
+%macro XATTNC 1-3 0, 0
 align 256
 %1:
     X_ENTRY
@@ -1770,8 +1786,36 @@ align 256
     S_MOV_C0            R13, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R46, 0x168, CTRL_ALU(1)
     S_MOV_C0            R47, 0x16c, CTRL_ALU(1)
+    %if %3
+    XB_HEAD0            R42, R33
+    S_IADD3_I           R33, R33, -1, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R46, R31, 4, R46, CTRL_ALU(1)
+    %assign _q 0
+    %rep 4
+    S_MOV_I             (52 + _q), _q, CTRL_ALU(1)
+    %assign _q (_q + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _q 0
+    %rep 4
+    S_IMIN_U32_R        (52 + _q), (52 + _q), R33, CTRL_ALU(1)
+    %assign _q (_q + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _q 0
+    %rep 4
+    S_IADD3_R           (52 + _q), (52 + _q), R42, RZ, CTRL_ALU(1)     ; the places' heads
+    %assign _q (_q + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _q 0
+    %rep 4
+    S_IMAD_WIDE_U32_I   (56 + 2 * _q), (52 + _q), (128 * xb_nv), R46, CTRL_ALU(2)
+    %assign _q (_q + 1)
+    %endrep
+    %endif
     S_IMAD_I            R44, R2, (128 * xb_nv), R31, CTRL_ALU(6)
-    XB_KVHEAD %2
+    XB_KVHEAD (%2 | %3)
     S_IMAD_WIDE_U32_I   R46, R44, 4, R46, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R10, R41, 1, R10, CTRL_ALU(2)          ; K head
     S_IMAD_WIDE_U32_I   R12, R41, 1, R12, CTRL_ALU(4)          ; V head
@@ -1781,7 +1825,11 @@ align 256
     %rep 4
     %assign _s 0
     %rep xb_nv
+    %if %3
+    S_LDG_E             (64 + 16 * _q + 4 * _m + _s), (56 + 2 * _q), (32 * _m + 128 * _s), CTRL_WR(0, 1)
+    %else
     S_LDG_E             (64 + 16 * _q + 4 * _m + _s), R46, (128 * xb_nv * _q + 32 * _m + 128 * _s), CTRL_WR(0, 1)
+    %endif
     %assign _s (_s + 1)
     %endrep
     %assign _m (_m + 1)
@@ -1942,11 +1990,14 @@ align 256
 %endmacro
 
 XATTNC k_x_attn_c
+%ifndef X_NO_KEEP
+XATTNC k_x_attn_ca, 0, 1
+%endif
 
-; XATTNM name, win: k_x_attn_m at heads of 32 xb_nv; win: the chunks from lo's on,
+; XATTNM name, win, any: k_x_attn_m at heads of 32 xb_nv; win: the chunks from lo's on,
 ; and the sinks (XATTNC's win): one chunk: out = fl(c o), c from its record as
 ; XATTNB's; several: L ends with + exp(fl(a - M))
-%macro XATTNM 1-2 0
+%macro XATTNM 1-3 0, 0
 align 256
 %1:
     X_ENTRY
@@ -1993,8 +2044,16 @@ align 256
     S_IADD3_R           R43, R41, R0, RZ, CTRL_ALU(6)
     S_IMAD_I            R43, R43, 8, R1, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R43, 4, R10, CTRL_ALU(1)          ; record of chunk lane
+    %if %3
+    XB_HEAD0            R44, R48
+    S_IADD3_I           R48, R48, -1, RZ, CTRL_ALU(6)
+    S_IMIN_U32_R        R48, R48, R1, CTRL_ALU(6)
+    S_IADD3_R           R44, R44, R48, RZ, CTRL_ALU(6)         ; the place's head
+    S_IMAD_I            R44, R44, (32 * xb_nv), R0, CTRL_ALU(6)
+    %else
     S_IMAD_I            R44, R2, (128 * xb_nv), R0, CTRL_ALU(6)
     S_IMAD_I            R44, R1, (32 * xb_nv), R44, CTRL_ALU(6)
+    %endif
     S_IMAD_WIDE_U32_I   R28, R44, 4, R28, CTRL_ALU(1)          ; out
     S_MOV_I             R9, 1, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P3, R8, 1, CTRL_YLD(13)
@@ -2134,3 +2193,6 @@ align 256
 %endmacro
 
 XATTNM k_x_attn_m
+%ifndef X_NO_KEEP
+XATTNM k_x_attn_ma, 0, 1
+%endif

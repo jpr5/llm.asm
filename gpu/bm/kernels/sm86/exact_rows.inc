@@ -38,6 +38,10 @@ XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_a
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
 ; one token, groups of 4: a CTA a chunk of 512 positions, then the merge
 EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_c, 0, k_x_attn_c, 248, 0x2400, 128, 1, a_x_attn_c, 0, 0, 0
+; ... with any other group; under test
+%ifndef X_NO_KEEP
+XROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_ca, 0, k_x_attn_ca, 248, 0x2400, 128, 1, a_x_attn_ca, 0, 0, 0
+%endif
 EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
 ; groups of 16, as four CTAs of 4 on a KV head; under test, no card has run them
 XROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att16, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0

@@ -42,6 +42,10 @@
 ;                               qsa_index;
 ;                               the keys below)
 ;
+;   attention's window=E: a sliding window, the positions a row sees, its
+;   own among them (0: all). An expression, so any layers may have one:
+;   window=(L % 2) ? 0 : win
+;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
@@ -165,6 +169,8 @@
  %define OPG_KK_%1_bv           6
  %define OPG_KO_%1_kpool        156
  %define OPG_KK_%1_kpool        1
+ %define OPG_KO_%1_window       160
+ %define OPG_KK_%1_window       1
 %endmacro
 OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
@@ -795,6 +801,7 @@ OPG_HCKEYS hc_add
   OPG_VPUSH 0
  %elifidn OPG_W, EXACT
   OPG_EB 13
+  OPG_VPUSH 0
  %elifidn OPG_W, CHUNK
   OPG_EB 14
   OPG_VPUSH 0

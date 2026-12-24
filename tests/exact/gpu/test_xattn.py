@@ -224,6 +224,41 @@ def t_attn(rng):
     return ok
 
 
+def t_attnw(rng):
+    """the windowed kernels (k_x_attn_w, _tw): no window, one the context has not reached, one position,
+    the edges of the tile and of a chunk of 512, a window over three chunks"""
+    k, L = kern(), xtest.ref()
+    ok = True
+    scale = np.float32(L.ref_att_scale(HD))
+    for nh, nkv, B, start, maxseq, win in [(8, 1, 3, 30, 64, 0), (4, 2, 3, 6, 64, 8), (8, 1, 2, 40, 64, 1),
+                                           (4, 2, 3, 100, 128, 32), (8, 1, 2, 300, 320, 128), (4, 1, 3, 510, 1024, 128),
+                                           (2, 1, 4, 637, 1024, 128), (4, 1, 2, 1600, 1664, 1024), (3, 1, 2, 1023, 1100, 512),
+                                           (2, 1, 1, 700, 768, 0)]:
+        group, qkvd, stride = nh // nkv, (nh + 2 * nkv) * HD, maxseq * HD * 4
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
+        want = np.zeros((B, nh, HD), np.float32)
+        for b in range(B):
+            n = start + b + 1
+            lo = max(n - win, 0) if win else 0
+            for h in range(nh):
+                q, o = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD]), np.zeros(HD, np.float32)
+                L.ref_attend_cached(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // group, lo:n])),
+                                    xtest.ptr(np.ascontiguousarray(vc[h // group, lo:n])), lo, n - lo, HD, scale, 512, 0, None, xtest.ptr(o))
+                want[b, h] = o
+        for kname, sh in (("k_x_attn_w", 4096 * group), ("k_x_attn_tw", 0xC200))[:2 if group >= 4 else 1]:
+            mem = xemu.Memory()
+            O = mem.zeros(B * nh * HD * 4, 0xA5)
+            p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+                 .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, stride)
+                 .f(0x194, float(scale)).d(0x198, group).d(0x1a0, win))
+            k.launch(kname + SFX, (nkv, B, 1), 32 * group, p.bytes(), mem, shmem=sh)
+            ok &= xtest.report("%s nh=%d nkv=%d B=%d start=%d window=%d" % (kname[2:] + SFX, nh, nkv, B, start, win),
+                               mem.get(O, np.float32, B * nh * HD), want.ravel())
+    return ok
+
+
 def t_attnb(rng):
     """the 8-token kernel (exact_attnb.inc): chunk edges inside a CTA, a CTA of fewer tokens, the
     records past the shared ones (built with one chunk there)"""
@@ -485,6 +520,7 @@ def at_width(hd, f):
 GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnc": t_attnc, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
 for _n in ("rope_v", "attn", "attnb", "attnc"):      # the same kernels at heads of 64 (exact_heads.inc)
     GROUPS[_n + "_h64"] = at_width(64, GROUPS[_n])
+GROUPS["attnw_h64"] = at_width(64, t_attnw)
 
 
 def main():

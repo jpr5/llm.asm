@@ -174,6 +174,12 @@ a_h_attn:
     mov [rcx+13*4],ax
     ret
 
+; the windowed kernels: a_x_attn's bank and the window
+a_x_attn_w:
+    mov eax,[rsi+ATA_WINDOW]
+    mov [rdi+0x1a0],eax
+    jmp a_x_attn
+
 ; k_h_attn, then k_h_quant_q8 on its rows
 a_h_attn_q:
     call a_h_attn

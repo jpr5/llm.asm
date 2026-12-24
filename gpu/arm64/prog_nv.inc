@@ -13,8 +13,7 @@
 // What can't be done ends the program with a message (die, die2).
 // ============================================================================
         .equ    PH_FID, 12
-        .equ    PH_CAP, 120
-        .equ    PH_SCRATCH, 140
+                .equ    PH_SCRATCH, 140
 
 // a tensor on the GPU, beside the file's record (TR_*)
         .equ    NT_VA, 0
@@ -1094,7 +1093,8 @@ nv_setup:
         str     x0, [x9, x21, lsl #3]
         add     x21, x21, #1
         b       8b
-81:     bl      place_all
+81:     bl      check_file
+        bl      place_all
         bl      groups
         bl      load
         bl      derive

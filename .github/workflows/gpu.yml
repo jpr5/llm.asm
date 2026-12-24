@@ -146,6 +146,10 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
+      # Model files that contradict themselves, on the GPU engines without a GPU
+      - run: |
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev
+          make test-gpu-hostile-files test-gpu-hostile-nv
       # Fast mode's gated attention, for 1 to 8 query heads a KV head
       - run: make test-gpu-gated
 

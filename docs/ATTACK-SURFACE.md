@@ -93,6 +93,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `engine=` `TIE_EXACT=` | 3 10 | an option the engine doesn't know stops the boot | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` |
 | `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
 | `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
+| `TIE_FAST=` | 3 | the GPU container only, for a test on a card: anything but `t` means no | `gpu/vfio/refuse_test.py: TIE_FAST` |
 | `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |
 
 ### Source files
@@ -131,7 +132,14 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 <!-- checked: formats -->
 | format | kinds | read by | tests |
 |---|---|---|---|
-| `GGUF` | 4 9 | both CPU engines, for every family | `make test-gguf-faults` `make test-gguf-faults-a64` |
+| `GGUF` | 4 9 | both CPU engines, for every family; its tokenizer, merges and template with it | `make test-hostile-files` `make fuzz-files` `make test-gguf-faults` `make test-gguf-faults-a64` |
+| `GGUF, the GPU engines` | 4 5 9 | the GPU containers and the no-OS GPU images, NVIDIA's and AMD's: one loader for all, and Qwen4's second file | `make test-gpu-hostile-files` |
+| `GGUF, tie-nv` | 4 5 9 | the ARM64 engine for NVIDIA's driver | `make test-gpu-hostile-nv` |
+| `GGUF, tie-metal` | 4 5 9 | the Mac's GPU engine; by hand, no CI machine has the GPU | `scripts/gpu/test_hostile_files.py: --metal` |
+| `GGUF, its architecture` | 4 5 9 | the server, for the model's default name | `FuzzGGUFArch` |
+| `GGUF, before a build` | 2 4 5 9 | `scripts/tie check` and `build` | `make test-tie` |
+| `chat template` | 2 9 | `scripts/tie check` and `build` render one that no engine knows; the engines and the server never do | `scripts/test_tie.py: loops without end` |
+| `.asmbin` | 4 9 | both CPU engines, versions 1 to 4 | `make fuzz-files` `scripts/test_model_check.py` |
 | `MODEL.CRC` | 4 9 | the server and the images | `TestParseRefusesDamage` `make test-baremetal-verify-a64` |
 | `Kev head` | 4 9 | the server | `FuzzKevHeadFile` |
 | `BUILD.JSON` | 5 10 | the server, which serves it as it is; `tie` | `TestBuildManifest` |

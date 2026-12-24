@@ -4,7 +4,10 @@
 // (name, type, where its value lies) and every tensor (name, dims, type,
 // file offset). The graph program (prog.s) reads both by name. The file is
 // mapped once (read-only) and later wrapped in one MTLBuffer; kernels read
-// the tensors' blocks where they lie in the file.
+// the tensors' blocks where they lie in the file.  Nothing is read through a
+// length, count or offset of the file's before gguf_whole has held every one
+// of them against its end; whether a tensor's shape is the model's, prog.s
+// asks (check_file).
 // ============================================================================
         .include "metal.inc"
 
@@ -29,8 +32,6 @@ gguf_load:
         stp     x27, x28, [sp, #80]
         mov     x19, x0
         LADR    x22, g_m
-        mov     x0, #32
-        str     x0, [x22, #M_ALIGN]
         mov     x0, #-1
         str     x0, [x22, #M_EOS]
 
@@ -77,6 +78,10 @@ gguf_load:
         str     x0, [x22, #M_FILE]
         mov     w0, w23
         bl      _close
+        mov     x0, x20
+        mov     x1, x24
+        bl      gguf_whole
+        str     x1, [x22, #M_ALIGN]
         add     x25, x20, x24                   // end of file
         ldr     w0, [x20]
         movz    w1, #0x4747                     // "GGUF"
@@ -151,13 +156,7 @@ gguf_load:
         b       21b
 
         // ---- data start, absolute offsets -----------------------------------
-40:     LADR    x0, k_align
-        mov     x1, #17
-        bl      gguf_kv
-        cbz     x0, 41f
-        bl      gguf_val
-        str     x0, [x22, #M_ALIGN]
-41:     sub     x0, x19, x20
+40:     sub     x0, x19, x20                    // (M_ALIGN: gguf_whole's)
         ldr     x1, [x22, #M_ALIGN]
         sub     x2, x1, #1
         add     x0, x0, x2
@@ -234,6 +233,164 @@ gguf_load:
         bl      die
 91:     LADR    x0, s_trunc
         bl      die
+
+// gguf_whole(x0 = a file in memory, x1 = its bytes) -> x1 the alignment of its
+// data.  Every key, value, name and tensor lies inside the file, or this dies
+// (gpu/bm/gguf_whole.inc, the no-OS engine's, takes the same files): 24 bytes
+// and "GGUF"; no array of arrays; an alignment that is a UINT32 a power of two;
+// tensors of 1 to 4 dimensions, whose bytes end before the file does (one of a
+// type no kernel reads counts from its offset alone).  Leaf.
+//   x9 file, x10 its end, x11 cursor, x12 alignment, x13 left to read
+.macro W_SKIP n                                 // n bytes (a register but x8)
+        sub     x8, x10, x11
+        cmp     x8, \n
+        b.lo    .Lwbad
+        add     x11, x11, \n
+.endm
+.macro W_INT r, n                               // a number of n bytes
+        sub     x8, x10, x11
+        cmp     x8, #\n
+        b.lo    .Lwbad
+        ldr     \r, [x11], #\n
+.endm
+gguf_whole:
+        cmp     x1, #24
+        b.lo    .Lwbad
+        mov     x9, x0
+        add     x10, x0, x1
+        ldr     w2, [x9]
+        movz    w3, #0x4747                     // "GGUF"
+        movk    w3, #0x4655, lsl #16
+        cmp     w2, w3
+        b.ne    .Lwmagic
+        add     x11, x9, #24
+        mov     x12, #32
+        LADR    x7, type_size
+        ldr     x13, [x9, #16]                  // keys
+.Lwkv:  cbz     x13, .Lwkvd
+        sub     x13, x13, #1
+        W_INT   x3, 8                           // its name
+        mov     x2, x11
+        W_SKIP  x3
+        W_INT   w14, 4                          // its value's type
+        cmp     w14, #4                         // general.alignment, a UINT32
+        ccmp    x3, #17, #0, eq
+        b.ne    .Lwval
+        LADR    x4, k_align
+        ldp     x5, x6, [x4]
+        ldp     x3, x15, [x2]
+        cmp     x3, x5
+        ccmp    x15, x6, #0, eq
+        ldrb    w5, [x4, #16]
+        ldrb    w6, [x2, #16]
+        ccmp    w5, w6, #0, eq
+        b.ne    .Lwval
+        W_INT   w12, 4
+        cbz     w12, .Lwbad
+        sub     w3, w12, #1
+        tst     w3, w12
+        b.ne    .Lwbad
+        b       .Lwkv
+.Lwval: cmp     w14, #8
+        b.eq    .Lwstr
+        cmp     w14, #9
+        b.eq    .Lwarr
+        cmp     w14, #12
+        b.hi    .Lwbad
+        ldrb    w3, [x7, w14, uxtw]
+        W_SKIP  x3
+        b       .Lwkv
+.Lwstr: W_INT   x3, 8
+        W_SKIP  x3
+        b       .Lwkv
+.Lwarr: W_INT   w14, 4                          // its elements' type, how many
+        W_INT   x15, 8
+        cmp     w14, #8
+        b.eq    .Lwstrs
+        cmp     w14, #12
+        b.hi    .Lwbad
+        ldrb    w3, [x7, w14, uxtw]
+        cbz     w3, .Lwbad                      // arrays of arrays
+        umulh   x4, x3, x15
+        cbnz    x4, .Lwbad
+        mul     x3, x3, x15
+        W_SKIP  x3
+        b       .Lwkv
+.Lwstrs:
+        cbz     x15, .Lwkv
+        sub     x15, x15, #1
+        W_INT   x3, 8
+        W_SKIP  x3
+        b       .Lwstrs
+        // the tensors, twice: to their end, where the data begins after the
+        // alignment, then each against the file's end
+.Lwkvd: mov     x16, x11
+        mov     x17, #0                         // the data's bytes + 1 (0: the first time)
+.Lwpass:
+        mov     x11, x16
+        ldr     x13, [x9, #8]
+.Lwt:   cbz     x13, .Lwtd
+        sub     x13, x13, #1
+        W_INT   x3, 8                           // its name
+        W_SKIP  x3
+        W_INT   w14, 4                          // dimensions
+        sub     w3, w14, #1
+        cmp     w3, #3
+        b.hi    .Lwbad
+        W_INT   x4, 8                           // the first, the others' product
+        mov     x5, #1
+.Lwd:   subs    w14, w14, #1
+        b.eq    .Lwdd
+        W_INT   x3, 8
+        umulh   x6, x5, x3
+        cbnz    x6, .Lwbad
+        mul     x5, x5, x3
+        b       .Lwd
+.Lwdd:  W_INT   w14, 4                          // type, offset in the data
+        W_INT   x15, 8
+        cbz     x17, .Lwt
+        sub     x2, x17, #1
+        cmp     x15, x2
+        b.hi    .Lwbad
+        sub     x2, x2, x15                     // what is left after it
+        LADR    x3, whole_types
+.Lwty:  ldr     w6, [x3]
+        cmn     w6, #1
+        b.eq    .Lwt
+        cmp     w6, w14
+        b.eq    .Lwsz
+        add     x3, x3, #12
+        b       .Lwty
+.Lwsz:  ldp     w6, w3, [x3, #4]                // values, bytes of a block
+        udiv    x8, x4, x6
+        msub    x6, x8, x6, x4
+        cbnz    x6, .Lwt                        // (not whole blocks: refused by its shape)
+        umulh   x6, x8, x3
+        cbnz    x6, .Lwbad
+        mul     x8, x8, x3
+        umulh   x6, x8, x5
+        cbnz    x6, .Lwbad
+        mul     x8, x8, x5
+        cmp     x8, x2
+        b.hi    .Lwbad
+        b       .Lwt
+.Lwtd:  cbnz    x17, .Lwok
+        sub     x2, x11, x9                     // the data's offset
+        sub     x3, x12, #1
+        add     x2, x2, x3
+        bic     x2, x2, x3
+        sub     x3, x10, x9
+        subs    x3, x3, x2
+        b.lo    .Lwbad
+        add     x17, x3, #1
+        b       .Lwpass
+.Lwok:  mov     x1, x12
+        ret
+.Lwmagic:
+        LADR    x0, s_magic
+        b       die
+.Lwbad: LADR    x0, s_trunc
+        b       die
 
 // gguf_kv(x0 = key, x1 = its length) -> x0 the value (0: absent), w1 its type
         .globl gguf_kv
@@ -441,8 +598,9 @@ ple_reserve:
 // gguf_ple(): the second file's tensors into the index after the model's,
 // their offsets in the range (its own keys are not kept)
 gguf_ple:
-        stp     x29, x30, [sp, #-64]!
+        stp     x29, x30, [sp, #-80]!
         mov     x29, sp
+        str     x25, [sp, #64]
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
@@ -451,6 +609,10 @@ gguf_ple:
         LDRG    x23, g_pleoff
         add     x20, x20, x23                   // its first byte
         LDRG    x24, g_plebytes
+        mov     x0, x20
+        mov     x1, x24
+        bl      gguf_whole
+        sub     x25, x1, #1                     // its alignment - 1
         add     x24, x20, x24                   // its end
         ldr     w0, [x20]
         movz    w1, #0x4747                     // "GGUF"
@@ -505,9 +667,9 @@ gguf_ple:
         b.hi    9f
         sub     x11, x11, #1
         b       3b
-5:      sub     x0, x19, x20                    // its data: 32-aligned, as written
-        add     x0, x0, #31
-        and     x0, x0, #~31
+5:      sub     x0, x19, x20                    // its data
+        add     x0, x0, x25
+        bic     x0, x0, x25
         add     x0, x0, x23
 6:      cbz     x21, 7f
         ldr     x1, [x9, #40]
@@ -519,7 +681,8 @@ gguf_ple:
 7:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
-        ldp     x29, x30, [sp], #64
+        ldr     x25, [sp, #64]
+        ldp     x29, x30, [sp], #80
         ret
 9:      LADR    x0, s_pletr
         bl      die
@@ -607,6 +770,11 @@ skip_val:
         .section __TEXT,__const
 type_size:
         .byte   1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
+        .p2align 2
+whole_types:                                    // ggml types: the values and the bytes of a block
+        .word   0, 1, 4,  1, 1, 2,  2, 32, 18,  3, 32, 20,  6, 32, 22,  7, 32, 24,  8, 32, 34
+        .word   10, 256, 84,  11, 256, 110,  12, 256, 144,  13, 256, 176,  14, 256, 210
+        .word   20, 32, 18,  21, 256, 110,  23, 256, 136,  30, 1, 2,  39, 32, 17,  -1, 0, 0
 
         .section __TEXT,__cstring
 k_arch:   .asciz "general.architecture"
@@ -624,7 +792,7 @@ s_short:  .asciz "model file too short"
 s_mmap:   .asciz "cannot map the model file"
 s_magic:  .asciz "not a GGUF file"
 s_arch:   .asciz "GGUF without general.architecture"
-s_trunc:  .asciz "GGUF metadata unreadable"
+s_trunc:  .asciz "the GGUF file is cut short, or its header is damaged"
 s_pleopen: .asciz "cannot open the --ple file"
 s_plemap: .asciz "cannot map the --ple file beside the model file"
 s_pletr:  .asciz "the --ple file is not a GGUF file we can read"

@@ -53,16 +53,20 @@ u32 kvb    = 2 + 2 * EXACT
 
 context cap=min(min(meta_or(@context_length,2048),meta_or(@rope.scaling.original_context_length,32768)),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
-tensor  emb      "token_embd.weight"  types q4_k q6_k
-tensor  rfs      "rope_factors_short.weight" optional  types f32
-ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
-ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32
-ltensor wqkv     "blk.%d.attn_qkv.weight"  types q4_k q5_k q6_k perm partial hd=phd rot=rot rows=qd+kvd
-ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k
-ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k
-ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k
-tensor  out_norm "output_norm.weight"  types f32
-tensor  head     "output.weight" optional  types q4_k q6_k
+tensor  emb      "token_embd.weight"  types q4_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  rfs      "rope_factors_short.weight" optional  types f32  shape k=rot / 2
+ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32  shape k=dim
+ltensor wqkv     "blk.%d.attn_qkv.weight"  types q4_k q5_k q6_k perm partial hd=phd rot=rot rows=qd+kvd  shape k=dim m=qkvd
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k  shape k=qd m=dim
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k  shape k=dim m=2 * ff
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k  shape k=ff m=dim
+tensor  out_norm "output_norm.weight"  types f32  shape k=dim
+tensor  head     "output.weight" optional  types q4_k q6_k  shape k=dim m=rows(emb)
+
+; what the kernels and the buffers below take
+check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
+      qd <= 32768 && ff > 0 && ff <= 65536 && rot > 0 && rot <= hd && rot % 2 == 0
 
 u32 vocab  = rows(emb)
 

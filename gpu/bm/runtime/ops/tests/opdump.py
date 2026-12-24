@@ -87,18 +87,21 @@ class Prog:
         self.tmask = self.table('tmask', h['ntensor'], '<I')
         # the extensions: a count of offsets, then the RoPE tables' extras (rot,
         # freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a
-        # count of 3: then the requirement's expression
+        # count of 3: then the requirement's expression; of 5: then the check's and
+        # the tensors' shapes (weights per row, rows)
         self.rx = [(NONE, NONE, NONE)] * h['nrope']
         self.tx = [(0, NONE, NONE, NONE)] * h['ntensor']
+        self.sh = [(NONE, NONE)] * h['ntensor']
         self.extsecs = []
         if self.ext:
             h['ext'] = self.ext
             (n,) = self.table('ext', 1, '<I')[0:1][0]
-            need(n in (2, 3), 'extension count %d' % n)
+            need(n in (2, 3, 5), 'extension count %d' % n)
             h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
-            h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n == 3 else NONE
+            h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n >= 3 else NONE
+            h['check'], h['sh'] = struct.unpack_from('<II', b, self.ext + 16) if n == 5 else (NONE, 0)
             self.secs[-1] = ('ext', self.ext, self.ext + 4 + 4 * n)
-            need(h['rx'] or h['tx'] or h['req'] != NONE, 'an empty extension table')
+            need(h['rx'] or h['tx'] or h['req'] != NONE or n == 5 and (h['check'] != NONE or h['sh']), 'an empty extension table')
             self.extsecs.append('ext')
             if h['rx']:
                 self.rx = self.table('rx', h['nrope'], '<III')
@@ -106,6 +109,9 @@ class Prog:
             if h['tx']:
                 self.tx = self.table('tx', h['ntensor'], '<IIII')
                 self.extsecs.append('tx')
+            if h['sh']:
+                self.sh = self.table('sh', h['ntensor'], '<II')
+                self.extsecs.append('sh')
         sd = h['str_dat']
         self.strings = []
         end = sd
@@ -163,6 +169,13 @@ class Prog:
             for e in (a, r, n):
                 if e != NONE:
                     self.eref(e)
+        need(h['ntensor'] == 0 or self.ext and h['sh'], 'tensors without shapes')
+        for k, m in self.sh:
+            self.eref(k)
+            if m != NONE:
+                self.eref(m)
+        if h.get('check', NONE) != NONE:
+            self.eref(h['check'])
         for (a,) in self.arch:
             self.sref(a)
         for e in ('cap', 'per_pos', 'reserve'):
@@ -244,6 +257,11 @@ class Prog:
                 st.append('%s(%s)' % ({7: 'rows', 8: 'cols', 9: 'has'}[c], self.tref(imm())))
             elif c in (6, 10, 11, 12, 13, 14):
                 st.append({6: 'L', 10: 'B', 11: 'WTS', 12: 'MAXSEQ', 13: 'EXACT', 14: 'CHUNK'}[c])
+            elif c == 15:
+                st.append('count(%s)' % self.sref(imm()))
+            elif c == 0x23:
+                x = self.sref(imm())
+                st.append('ends(%s, %s)' % (x, self.sref(imm())))
             elif c in BIN:
                 x, y = pop(2)
                 st.append('(%s %s %s)' % (x, BIN[c], y))
@@ -340,18 +358,21 @@ class Prog:
         o.append('scratch ' + ('-' if h['scratch'] == NONE else self.eref(h['scratch'])))
         if h.get('req', NONE) != NONE:
             o.append('requires ' + self.eref(h['req']))
+        if h.get('check', NONE) != NONE:
+            o.append('check ' + self.eref(h['check']))
         o.append('strings ' + ' '.join('%d:"%s"' % x for x in enumerate(self.strings)))
         for i, (e, f) in enumerate(self.scalars):
             o.append('%s s%d = %s' % ('f32' if f else 'u32', i, self.eref(e)))
-        for i, ((n, l, opt), (m,), (pk, pa, pr, pn)) in enumerate(zip(self.tensors, self.tmask, self.tx)):
+        for i, ((n, l, opt), (m,), (pk, pa, pr, pn), (sk, sm)) in enumerate(zip(self.tensors, self.tmask, self.tx, self.sh)):
             ty = [GTYPES.get(t, str(t)) for t in range(32) if m >> t & 1]
             perm = ''
             if pk == 1:
                 perm = ' perm pairs hd=%s' % self.eref(pa)
             elif pk == 2:
                 perm = ' perm partial hd=%s rot=%s rows=%s' % (self.eref(pa), self.eref(pr), self.eref(pn))
-            o.append('%s t%d %s%s%s%s' % ('ltensor' if l else 'tensor', i, self.sref(n),
-                                           ' optional' if opt else '', (' types ' + ' '.join(ty)) if ty else '', perm))
+            shape = ' shape k=%s%s' % (self.eref(sk), '' if sm == NONE else ' m=' + self.eref(sm))
+            o.append('%s t%d %s%s%s%s%s' % ('ltensor' if l else 'tensor', i, self.sref(n),
+                                             ' optional' if opt else '', (' types ' + ' '.join(ty)) if ty else '', perm, shape))
         for i, (e, r, base) in enumerate(self.acts):
             if r == 2:
                 o.append('view a%d = a%d + %s' % (i, base, self.eref(e)))

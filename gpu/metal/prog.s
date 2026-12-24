@@ -52,7 +52,11 @@
 .equ PH_GFLEN,   108
 .equ PH_GH,      112
 .equ PH_GHLEN,   116
+.equ PH_CAP,     120
 .equ PH_TMASK,   144
+.equ PH_EXT,     148                    // the extensions' offset: a count (5), then
+.equ EXT_CHK,    16                     // the check's expression (-1: none)
+.equ EXT_SHP,    20                     // u32 x 2 per tensor: weights per row, rows (-1: 1)
 
 .equ CTX_SAMPLE_N, 496                  // (aarch64/constants.inc)
 
@@ -126,6 +130,166 @@ meta:
 3:      mov     x1, #0
         ldp     x29, x30, [sp], #16
         ret
+
+// meta_at(w0 = key string id) -> x0 where its value is (0: absent), w1 its type
+meta_at:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      prog_str
+        ldrb    w1, [x0]
+        cmp     w1, #'@'
+        b.ne    1f
+        add     x0, x0, #1
+        bl      gguf_archkey
+        b       2f
+1:      bl      cstrlen
+2:      bl      gguf_kv
+        ldp     x29, x30, [sp], #16
+        ret
+
+// array_ends(x0, x1 = two arrays of whole numbers, at their elements' types) -> x0
+// the largest a[i] + b[i]; 2^63 when a sum has more than 32 bits, a b[i] is 0, or the
+// arrays are not of one length (gpu/bm/runtime/ops/prog.asm array_ends).  Leaf
+array_ends:
+        ldr     x2, [x0, #4]
+        ldr     x3, [x1, #4]
+        cmp     x2, x3
+        b.ne    9f
+        mov     x3, #0                          // i
+        mov     x4, #0                          // the largest
+1:      cmp     x3, x2
+        b.hs    8f
+        ldr     w5, [x0]
+        add     x6, x0, #12
+        and     w5, w5, #~1
+        cmp     w5, #4                          // UINT32, INT32
+        b.ne    2f
+        ldr     w7, [x6, x3, lsl #2]
+        b       3f
+2:      cmp     w5, #10                         // UINT64, INT64
+        b.ne    9f
+        ldr     x7, [x6, x3, lsl #3]
+        lsr     x5, x7, #32
+        cbnz    x5, 9f
+3:      ldr     w5, [x1]
+        add     x6, x1, #12
+        and     w5, w5, #~1
+        cmp     w5, #4
+        b.ne    4f
+        ldr     w8, [x6, x3, lsl #2]
+        b       5f
+4:      cmp     w5, #10
+        b.ne    9f
+        ldr     x8, [x6, x3, lsl #3]
+        lsr     x5, x8, #32
+        cbnz    x5, 9f
+5:      cbz     x8, 9f
+        add     x7, x7, x8
+        lsr     x5, x7, #32
+        cbnz    x5, 9f
+        cmp     x7, x4
+        csel    x4, x7, x4, hi
+        add     x3, x3, #1
+        b       1b
+8:      mov     x0, x4
+        ret
+9:      mov     x0, #1
+        lsl     x0, x0, #63
+        ret
+
+// check_file(): do the file's keys and shapes fit together?  The program's check over
+// its scalars, then every tensor of its that the file has (g_tres), in every layer,
+// against the shape its declaration gives (opg.inc: check, shape), or this dies.
+// Everything after it takes the sizes of buffers from the scalars and what a kernel
+// reads and writes from the tensors as well: gpu/bm/runtime/ops/prog.asm check_file
+check_file:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
+        LDRG    x19, g_prog
+        ldr     w20, [x19, #PH_EXT]
+        cbz     w20, 9f
+        add     x20, x19, x20
+        ldr     w0, [x20]
+        cmp     w0, #5                          // (opg.inc gives every program one)
+        b.lo    9f
+        ldr     w0, [x19, #PH_CAP]              // a context of 0 positions
+        bl      eval
+        cbz     x0, 8f
+        ldr     w0, [x20, #EXT_CHK]
+        cmn     w0, #1
+        b.eq    1f
+        bl      eval
+        cbz     x0, 8f
+1:      ldr     w20, [x20, #EXT_SHP]
+        cbz     w20, 9f
+        add     x20, x19, x20
+        mov     x21, #0                         // tensor id
+2:      ldr     w0, [x19, #PH_NTE]
+        cmp     x21, x0
+        b.hs    6f
+        ldr     w0, [x19, #PH_TE]
+        add     x22, x19, x0
+        mov     x0, #12
+        madd    x22, x21, x0, x22               // {name, per layer, optional}
+        mov     x23, #1
+        ldr     w0, [x22, #4]
+        cbz     w0, 3f
+        LADR    x0, g_m
+        ldr     x23, [x0, #M_NL]
+3:      mov     x24, #0                         // layer
+4:      adrp    x0, g_L@PAGE
+        str     x24, [x0, g_L@PAGEOFF]
+        LADR    x0, g_tres
+        lsl     x1, x21, #7
+        add     x1, x1, x24
+        ldr     x25, [x0, x1, lsl #3]
+        cbz     x25, 5f
+        add     x1, x20, x21, lsl #3
+        ldr     w0, [x1]
+        bl      eval
+        cbz     x0, 7f
+        ldr     x1, [x25, #TR_NE0]
+        cmp     x0, x1
+        b.ne    7f
+        add     x1, x20, x21, lsl #3
+        ldr     w1, [x1, #4]
+        mov     x0, #1
+        cmn     w1, #1
+        b.eq    41f
+        mov     w0, w1
+        bl      eval
+        cbz     x0, 7f
+41:     ldr     x1, [x25, #TR_NE1]
+        cmp     x0, x1
+        b.ne    7f
+5:      add     x24, x24, #1
+        cmp     x24, x23
+        b.lo    4b
+        add     x21, x21, #1
+        b       2b
+6:      adrp    x0, g_L@PAGE
+        str     xzr, [x0, g_L@PAGEOFF]
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldr     x25, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+7:      ldr     w0, [x22]
+        bl      prog_str
+        mov     w1, w24
+        bl      fmt_name
+        mov     x1, x0
+        LADR    x0, s_shape
+        bl      die2
+8:      LADR    x0, s_check
+        bl      die
+9:      LADR    x0, s_noshape
+        bl      die
 
 // tensor_rec(w0 = tensor id) -> x0 its GGUF record at layer g_L (0: absent); leaf
 tensor_rec:
@@ -227,6 +391,10 @@ eval:
         b.eq    .Lexact
         cmp     w0, #14
         b.eq    .Lchunk
+        cmp     w0, #15
+        b.eq    .Lcount
+        cmp     w0, #0x23
+        b.eq    .Lends
         cmp     w0, #0x1d
         b.eq    .Lnot
         cmp     w0, #0x1e
@@ -366,16 +534,48 @@ eval:
         ldr     w0, [x19], #4
         str     w0, [sp, #304]
         bl      meta
-        cbnz    x1, .Lpush
+        cbz     x1, .Lnokey
+        lsr     x1, x0, #32                     // (no number a model has)
+        cbz     x1, .Lpush
+.Lnokey:
         ldr     w0, [sp, #304]
         bl      prog_str
         mov     x1, x0
         LADR    x0, s_nokey
         bl      die2
+.Lcount:                                        // count(key): an array's entries
+        ldr     w0, [x19], #4
+        str     w0, [sp, #304]
+        bl      meta_at
+        cbz     x0, .Lnokey
+        cmp     w1, #9
+        b.ne    .Lnokey
+        ldr     x0, [x0, #4]
+        b       .Lpush
+.Lends:                                         // ends(key, key): the largest a[i] + b[i]
+        ldr     w0, [x19], #4
+        str     w0, [sp, #304]
+        bl      meta_at
+        cbz     x0, .Lnokey
+        cmp     w1, #9
+        b.ne    .Lnokey
+        str     x0, [sp, #312]
+        ldr     w0, [x19], #4
+        str     w0, [sp, #304]
+        bl      meta_at
+        cbz     x0, .Lnokey
+        cmp     w1, #9
+        b.ne    .Lnokey
+        mov     x1, x0
+        ldr     x0, [sp, #312]
+        bl      array_ends
+        b       .Lpush
 .Lmetaor:                                       // the default is on the stack
         ldr     w0, [x19], #4
         bl      meta
         cbz     x1, .Lnext
+        lsr     x1, x0, #32
+        cbnz    x1, .Lnext
         sub     x3, x21, #1
         str     x0, [x20, x3, lsl #3]
         b       .Lnext
@@ -504,6 +704,9 @@ run_code:
         b.eq    .Lrcif
         LADR    x0, s_badcode
         bl      die
+.Lrcbad:
+        LADR    x0, s_limits
+        bl      die
 .Lrcop:
         mov     x0, x19
         bl      do_op
@@ -515,6 +718,8 @@ run_code:
         ldr     w0, [x19, #4]
         bl      eval
         mov     x21, x0                         // count
+        cmp     x21, #PMAXL                     // (what g_tres and g_stslot hold)
+        b.hi    .Lrcbad
         ldr     w22, [x19, #8]                  // body bytes
         add     x23, x19, #12                   // body
         LDRG    x24, g_L
@@ -1316,7 +1521,8 @@ prog_setup:
         b       21b
 
         // ---- activations: {E, kind (0 one row, 1 MAXB rows, 2 view), base} -------
-30:     mov     x21, #0
+30:     bl      check_file
+        mov     x21, #0
 31:     ldr     w0, [x19, #PH_NAC]
         cmp     x21, x0
         b.hs    40f
@@ -1928,6 +2134,9 @@ s_yarn:     .asciz "RoPE scaling not supported (YaRN with a factor above 1 and a
 s_yfast:    .asciz "the file's RoPE scaling (YaRN) is not supported in fast mode: use --exact"
 s_nokey:    .asciz "the GGUF lacks a key the program reads: "
 s_notensor: .asciz "a tensor the program reads is missing: "
+s_shape:    .asciz "the file's keys give another shape for tensor "
+s_check:    .asciz "the file's keys give a model that no kernel runs, or contradict each other"
+s_noshape:  .asciz "the graph program names no shapes for its tensors"
 s_badtype:  .asciz "no kernels for the type of tensor "
 s_unlisted: .asciz "the graph program does not list the type of tensor "
 s_nostate:  .asciz "a state the program reads has no slot in this layer"

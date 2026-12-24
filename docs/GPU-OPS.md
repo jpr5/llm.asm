@@ -516,9 +516,17 @@ source declares:
   `rows(t)`, `cols(t)`, `has(t)`, arithmetic, `min`/`max`/`sqrt`, `c ? a : b`.
 - `context cap=E per_pos=E reserve=E`: positions, from free VRAM.
 - `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
-  [types T...]`: the GGUF types the program and its pack serve. A file with
+  [types T...] shape k=E [m=E]`: the GGUF types the program and its pack serve. A file with
   another type, a missing tensor or an unknown architecture is not served
-  (`ops_probe`), and the host may run another engine for it.
+  (`ops_probe`), and the host may run another engine for it. `shape` is the
+  length of a row and the number of rows (1 without `m`), worked out from the file's
+  keys. Every tensor has to have one: NASM stops without it. The kernels size their work by the keys, so
+  a file whose tensor has another shape is refused, by every engine.
+- `check E`: what else the keys must satisfy, before a tensor is placed: heads that divide,
+  sizes the kernels and the runtime's tables have room for, tables that end inside their tensor. A
+  file is somebody else's: anything a kernel or a loop takes from a key needs its limit here.
+  `count(@key)` is the number of entries of an array, `ends(@a, @b)` the largest
+  `a[i] + b[i]` of two arrays (2^63, past any limit, where a `b[i]` is 0 or the lengths differ).
 - `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
   recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
@@ -2679,7 +2687,7 @@ them), so these programs pass a vector of the layer there.
 Format additions (old programs keep their bytes; `opdump.py` reads them):
 
 - the header's dword at 148: the offset of an extension table (0: none),
-  `dd n, rx, tx[, req]`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
+  `dd n, rx, tx[, req[, check, shapes]]`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
   `freqs` (a tensor whose values divide the inverse frequencies, in double,
   as `arch_rope_freqs`) and `factor` (cos and sin times it); per tensor a
   row order at upload (`perm pairs hd=E`: a head's adjacent pairs as
@@ -2687,6 +2695,8 @@ Format additions (old programs keep their bytes; `opdump.py` reads them):
   the halves of the head turn, the rest where cos is 1); with n = 3 the
   `requires E` expression: the program serves its arch only where E is not
   0, and is picked before a program of the same arch listed after it.
+  With n = 5 (every program TIE has) the `check` expression and the offset of two expressions a
+  tensor, k and m; `req` is then -1 where there is no `requires`.
 - the expression function `fdiv64(a, b, c)`: a / (b c) in double, rounded
   once; the op `scale` (op 17): each value times `c`; the attention keys
   `bq bk bv` (bias VAs) and `rot`.

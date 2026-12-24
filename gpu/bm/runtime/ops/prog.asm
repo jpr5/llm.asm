@@ -104,7 +104,9 @@ default rel
                                         ; then the RoPE extras' and row orders' offsets
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
-%define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression
+%define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression (-1: none)
+%define EXT_CHK         16              ; u32 (a count of 5) the check's expression (-1: none)
+%define EXT_SHP         20              ; ... and u32 x 2 per tensor decl: weights per row, rows (-1: 1)
 
 ; field kinds
 %define K_U32           1
@@ -134,6 +136,7 @@ default rel
 %define STAGE_BYTES     (16 << 20)
 %define ROPE_CACHE_N    1024
 %define TEXT_CAP        65536
+%define MAX_ROPE        256             ; a RoPE table's dims
 
 
 extern ops_watch
@@ -204,6 +207,9 @@ ops_entry:
     call eval_scalars
     test rax,rax
     jnz .bad_meta
+    call check_file
+    test rax,rax
+    jnz .bad_shape
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
@@ -272,6 +278,17 @@ ops_entry:
     lea rdi,[rel s_bad_meta]
 .file:
     lea rbx,[rdi+5]                     ; (after "ops: ")
+    jmp .fail
+.bad_shape:
+    lea rdi,[rel s_bad_shape]
+    call say
+    mov rdi,[rel g_miss]
+    test rdi,rdi
+    lea rax,[rel s_keys]
+    cmovz rdi,rax
+    call say
+    lea rdi,[rel s_nl]
+    lea rbx,[rel s_no_shape]
     jmp .fail
 .bad_tensor:
     lea rdi,[rel s_bad_tensor]
@@ -375,12 +392,19 @@ ops_probe:
     jz .no
     mov [rel g_prog],rax
     mov qword [rel g_miss],0
+    call eval_scalars                   ; a file whose keys and shapes contradict each other is for no
+    test rax,rax                        ; engine: ops_entry refuses it with its line
+    jnz .yes
+    call check_file
+    test rax,rax
+    jnz .yes
     call plan_tensors
     test rax,rax
     jnz .no
     call q35_untried                    ; F32 ssm_alpha in a file of a kind that has run: as
     cmp eax,2                           ; before, the host's other engine
     je .no
+.yes:
     xor eax,eax
     jmp .r
 .no:
@@ -683,6 +707,8 @@ gguf_index:
     mov rcx,[rdx+rbx*8]
     cmp qword [rcx],17
     jne .skip
+    cmp eax,4                           ; (a UINT32, as gguf_whole reads it)
+    jne .skip
     mov rdx,'general.'
     cmp [rcx+8],rdx
     jne .skip
@@ -690,6 +716,11 @@ gguf_index:
     cmp [rcx+16],rdx
     jne .skip
     mov eax,[r13]
+    test eax,eax
+    jz .bad
+    lea edx,[rax-1]
+    test edx,eax
+    jnz .bad                            ; a power of two
     mov [rel g_align],rax
 .skip:
     lea rcx,[rel kv_type]
@@ -721,7 +752,8 @@ gguf_index:
     lea r13,[r13+rcx+8]
     mov ecx,[r13]                       ; dims
     add r13,4
-    cmp ecx,4
+    lea eax,[rcx-1]
+    cmp eax,3                           ; 1 .. 4
     ja .bad
     mov rax,[r13]
     mov [r14+TR_NE0],rax
@@ -853,7 +885,14 @@ gguf_index_ple:
     mov rdx,'alignmen'
     cmp [r13+16],rdx
     jne .ks
+    cmp dword [r13+8+17],4
+    jne .ks
     mov eax,[r13+8+17+4]
+    test eax,eax
+    jz .bad
+    lea edx,[rax-1]
+    test edx,eax
+    jnz .bad
     mov [rel g_ple_align],rax
 .ks:
     lea r13,[r13+rcx+8]
@@ -882,7 +921,8 @@ gguf_index_ple:
     lea r13,[r13+rcx+8]
     mov ecx,[r13]                       ; dims
     add r13,4
-    cmp ecx,4
+    lea eax,[rcx-1]
+    cmp eax,3                           ; 1 .. 4
     ja .bad
     mov rax,[r13]
     mov [r14+TR_NE0],rax
@@ -1266,6 +1306,8 @@ pick_program:
     cmp dword [r12+rax],3
     jb .take
     mov edi,[r12+rax+EXT_REQ]
+    cmp edi,-1
+    je .take
     mov r13,[rel g_prog]                ; (r13: the next program starts it again)
     mov [rel g_prog],r12
     call eval
@@ -1310,6 +1352,8 @@ prog_str:
 %define E_MAXSEQ 12
 %define E_EXACT  13
 %define E_CHUNK  14
+%define E_COUNT  15
+%define E_ENDS   0x23
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -1369,6 +1413,10 @@ eval:
     je .exact
     cmp eax,E_CHUNK
     je .chunk
+    cmp eax,E_COUNT
+    je .count
+    cmp eax,E_ENDS
+    je .ends
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1534,6 +1582,45 @@ eval:
     call prog_str
     call meta_value
     jc .absent
+    mov rcx,rax
+    shr rcx,32
+    jnz .absent                         ; no number a model has
+    PUSHV rax
+    jmp .l
+.count:                                 ; the entries of an array
+    mov eax,[rbx]
+    add rbx,4
+    mov rdi,r12
+    call prog_str
+    call kv_find
+    test rax,rax
+    jz .absent
+    cmp edx,9
+    jne .absent
+    mov rax,[rax+4]
+    PUSHV rax
+    jmp .l
+.ends:                                  ; the largest a[i] + b[i] of two arrays
+    mov eax,[rbx]
+    mov rdi,r12
+    call prog_str
+    call kv_find
+    test rax,rax
+    jz .absent
+    cmp edx,9
+    jne .absent
+    mov r14,rax
+    mov eax,[rbx+4]
+    add rbx,8
+    mov rdi,r12
+    call prog_str
+    call kv_find
+    test rax,rax
+    jz .absent
+    cmp edx,9
+    jne .absent
+    mov r15,rax
+    call array_ends
     PUSHV rax
     jmp .l
 .meta_or:
@@ -1544,6 +1631,9 @@ eval:
     call prog_str
     call meta_value
     jc .l
+    mov rcx,rax
+    shr rcx,32
+    jnz .l
     mov [rsp+r13*8-8],rax
     jmp .l
 .scalar:
@@ -1676,6 +1766,158 @@ eval:
     mov rax,[rsp+r13*8]
 .r: add rsp,8*34
     pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; array_ends(r14, r15 = two arrays of whole numbers, at their element types) -> rax the largest
+; a[i] + b[i]; 2^63 when a sum has more than 32 bits, a b[i] is 0, or the arrays are not of one
+; length. Clobbers rcx, rdx, rsi, rdi, r8, r9
+array_ends:
+    mov rcx,[r14+4]
+    cmp rcx,[r15+4]
+    jne .bad
+    xor r8d,r8d                         ; the largest
+    xor r9d,r9d                         ; i
+.l: cmp r9,rcx
+    jae .d
+    mov rdi,r14
+    call .at
+    jc .bad
+    mov rsi,rax
+    mov rdi,r15
+    call .at
+    jc .bad
+    test rax,rax
+    jz .bad
+    add rsi,rax
+    mov rax,rsi
+    shr rax,32
+    jnz .bad
+    cmp rsi,r8
+    cmova r8,rsi
+    inc r9
+    jmp .l
+.d: mov rax,r8
+    ret
+.bad:
+    mov eax,1
+    shl rax,63
+    ret
+.at:                                    ; rdi[r9] -> rax, CF: not 32 bits, or not a whole number
+    mov edx,[rdi]
+    and edx,~1
+    cmp edx,4                           ; UINT32, INT32
+    je .w
+    cmp edx,10                          ; UINT64, INT64
+    jne .cf
+    mov rax,[rdi+12+r9*8]
+    mov rdx,rax
+    shr rdx,32
+    jnz .cf
+    clc
+    ret
+.w: mov eax,[rdi+12+r9*4]
+    clc
+    ret
+.cf:
+    stc
+    ret
+
+; check_file() -> rax 0 | -1: do the file's keys and shapes fit together? The program's check over
+; its scalars, then every tensor it names, in every layer, against the shape its declaration
+; gives (opg.inc: check, shape). Everything after this takes the sizes of buffers from the
+; scalars and those of copies and launches from the tensors: a file that fails here would write
+; past the one with the other. g_miss: the tensor's name, or 0 (the check)
+check_file:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov qword [rel g_miss],0
+    mov r12,[rel g_prog]
+    mov eax,[r12+PH_EXT]
+    test eax,eax
+    jz .bad
+    lea r13,[r12+rax]
+    cmp dword [r13],5
+    jb .bad                             ; (opg.inc gives every program one)
+    mov edi,[r12+PH_CAP]                ; a context of 0 positions
+    call eval
+    test rax,rax
+    jz .bad
+    mov edi,[r13+EXT_CHK]
+    cmp edi,-1
+    je .shapes
+    call eval
+    test rax,rax
+    jz .bad
+    cmp dword [rel ops_err],0
+    jne .bad
+.shapes:
+    mov eax,[r13+EXT_SHP]
+    test eax,eax
+    jz .bad
+    lea r13,[r12+rax]
+    xor ebx,ebx                         ; tensor decl
+.d: cmp ebx,[r12+PH_NTE]
+    jae .ok
+    mov eax,[r12+PH_TE]
+    imul ecx,ebx,12
+    add rax,rcx
+    xor r14d,r14d                       ; layer
+    mov r15d,1                          ; layers
+    cmp dword [r12+rax+4],0
+    je .lay
+    mov r15d,MAX_LAYERS
+.lay:
+    mov [rel g_L],r14d
+    mov edi,ebx
+    call tensor_rec
+    test rax,rax
+    jz .n
+    push rax
+    mov edi,[r13+rbx*8]
+    call eval
+    pop rcx
+    test rax,rax
+    jz .miss
+    cmp rax,[rcx+TR_NE0]
+    jne .miss
+    mov eax,1
+    mov edi,[r13+rbx*8+4]
+    cmp edi,-1
+    je .rows
+    push rcx
+    call eval
+    pop rcx
+.rows:
+    test rax,rax
+    jz .miss
+    cmp rax,[rcx+TR_NE1]
+    jne .miss
+    cmp dword [rel ops_err],0
+    jne .miss
+.n: inc r14d
+    cmp r14d,r15d
+    jb .lay
+    inc ebx
+    jmp .d
+.miss:
+    mov edi,ebx                         ; its name, with the layer: g_name_buf
+    call tensor_find
+    lea rdi,[rel g_name_buf]
+    mov [rel g_miss],rdi
+.bad:
+    mov rax,-1
+    jmp .r
+.ok:
+    mov dword [rel g_L],0
+    xor eax,eax
+.r: pop r15
     pop r14
     pop r13
     pop r12
@@ -1816,6 +2058,7 @@ tensor_find:
     inc rdi
     jmp .c
 .cd:
+    mov byte [rsi],0                    ; (check_file says it)
     lea rdi,[rel g_name_buf]
     sub rsi,rdi
     call t_find
@@ -2011,6 +2254,8 @@ place:
     mov eax,[rbx+TR_SRCSTR]
     test eax,eax
     jz .bad
+    cmp eax,STAGE_BYTES
+    ja .bad
     mov [rbx+TR_STRIDE],eax
     mov rax,[rbx+TR_OFF]
     mov [rbx+TR_VA],rax                 ; an offset until the upload
@@ -2034,6 +2279,8 @@ place:
     add rax,rcx
     not rcx
     and rax,rcx
+    cmp rax,STAGE_BYTES                 ; up_one's staging buffer takes whole rows
+    ja .bad
     mov [rbx+TR_STRIDE],eax
     imul rax,[rbx+TR_NE1]
     mov rcx,[rel g_wts_bytes]
@@ -3239,6 +3486,11 @@ alloc_ropes:
     mov edi,[r13+8]
     call eval
     mov [rel g_rope_dims],rax
+    lea rcx,[rax-2]                     ; 2 .. MAX_ROPE, even: what inv_freq, rope_freq, rope_cache
+    cmp rcx,MAX_ROPE-2                  ; and rope_host hold
+    ja .bad
+    test eax,1
+    jnz .bad
     cmp dword [r13],1
     jne .angles
     mov [rel g_ro_idx],ebx
@@ -3889,6 +4141,8 @@ run_code:
 .for:
     mov edi,[rbx+4]
     call eval
+    cmp rax,MAX_LAYERS
+    ja .bad                             ; (no more than the states' slots and the tensors' memory have)
     mov r13d,eax                        ; count
     mov r14d,[rbx+8]                    ; body bytes
     lea r15,[rbx+12]                    ; body
@@ -4864,7 +5118,23 @@ lo_info:
 .cp:
     lea rsi,[rax+8]
     lea rdi,[rel g_name]
-    rep movsb
+.ch:
+    sub ecx,1
+    jc .ce
+    lodsb                               ; the console and the API's JSON show it: what is no
+    cmp al,' '                          ; printable ASCII, '"' and '\' as '?'
+    jb .q
+    cmp al,'~'
+    ja .q
+    cmp al,'"'
+    je .q
+    cmp al,'\'
+    jne .put
+.q: mov al,'?'
+.put:
+    stosb
+    jmp .ch
+.ce:
     mov byte [rdi],0
     lea rcx,[rel g_name]
 .nm:
@@ -5008,6 +5278,9 @@ s_ctx_top:      db "ops: context ", 0
 s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
+s_bad_shape:    db "ops: the file contradicts itself: ", 0
+s_keys:         db "its keys", 0
+s_no_shape:     db "a tensor does not have the shape the model's keys give, or they give a model no kernel runs (named above)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
@@ -5090,10 +5363,10 @@ g_ro_sin:       resq MAX_RO
 g_stk:          resq 3
 g_views:        resq 64
 g_view_h:       resd 64
-inv_freq:       resb 1024
-rope_freq:      resd 256
-rope_cache:     resd ROPE_CACHE_N * 256
-rope_host:      resd MAX_CHUNK * 256
+inv_freq:       resb MAX_ROPE * 4       ; binary64, dims / 2
+rope_freq:      resd MAX_ROPE           ; (binary64, dims / 2, in exact mode)
+rope_cache:     resd ROPE_CACHE_N * MAX_ROPE
+rope_host:      resd MAX_CHUNK * MAX_ROPE
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64

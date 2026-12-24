@@ -43,7 +43,7 @@
 ; keys, checks and lines of aarch64/gguf.s.
 ;
 ; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
-; Q2_K, IQ4_NL, IQ4_XS, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
+; Q2_K, IQ4_NL, IQ4_XS, IQ3_S, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
 ; projection group (q|k|v, o, gate|up, down) that is Q4_K in some layers
 ; only (a Q4_K_M file's attn_v and ffn_down) gets the Q8_0 slot in every
 ; layer: Q4_K rows from its start in the layers where all the group's
@@ -194,6 +194,8 @@ global g_q4cr
 %define MR_TPL_qwen3    6               ; the hashes of a template set
 %define MR_TPL_qwen35   7
 %define MR_TPL_qwen4    8
+%define MR_TPL_qwen35k  14
+%define MR_TPL_qwen35e  15
 %define MR_FAMTEXT      12              ; the names of the families, and gg_families (FAM_*)
 %define MR_FAMTAB       13
 %define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
@@ -1674,6 +1676,8 @@ gg_parse:
     jae     .kv_yarn
 %endif
 %ifdef QWEN35
+    cmp     ebp, KEY_Q35_NEXTN
+    je      .kv_nextn
     cmp     ebp, KEY_Q4X                ; qwen4exp's own keys (under the qwen35moe prefix)
     jae     .kv_q4
     cmp     ebp, KEY_MOE                ; qwen35moe.*: keys 1..9 and 16..22 under its
@@ -1686,6 +1690,14 @@ gg_parse:
     jb      .pfx
     sub     ebp, KEY_Q35_FIRST + 7 - 1
     jmp     .pfx
+.kv_nextn:                              ; qwen35.nextn_predict_layers: the place of qwen35moe's
+    or      qword [rel gg_pfx], 2
+    call    gg_u32                      ; value type
+    cmp     eax, 4
+    jne     .kv_type
+    call    gg_u32
+    mov     [rel g_q4k + Q4K_NEXTN*8], rax
+    jmp     .kv
 .kv_moe:                                ; expert_count, expert_used_count, expert_feed_forward_length,
     or      [rel gg_pfx], rcx           ; expert_shared_feed_forward_length (UINT32)
     call    gg_u32                      ; value type
@@ -2544,7 +2556,19 @@ gg_parse:
     cmp     qword [rel gg_q4x], 0       ; qwen4exp: its own keys, the shape qwen4.inc runs
     je      .q4_ok
     call    gg_q4_check
+    jmp     .next_ok
 .q4_ok:
+    mov     rcx, [rel g_q4k + Q4K_NEXTN*8] ; the MTP blocks of a qwen35 or qwen35moe file: not
+    test    rcx, rcx                    ; run, block_count becomes the trunk's
+    jz      .next_ok
+    sub     [rel gg_val + 1*8], rcx
+    ja      .next_ok
+    mov     eax, KEY_Q35_NEXTN
+    mov     ecx, KEY_Q4X_10
+    cmp     qword [rel gg_moe], 0
+    cmovne  eax, ecx
+    jmp     gg_fail_key
+.next_ok:
     cmp     qword [rel gg_next], 0      ; qwen3next without full_attention_interval
     je      .interval_ok                ; (Unsloth's Instruct files): 4, as llama.cpp takes it
     bt      qword [rel gg_have], KEY_Q35_FIRST + 5
@@ -2737,6 +2761,31 @@ gg_parse:
     jne     .tpl
     jmp     .tensors
 .tpl_bad:
+%ifdef QWEN35
+    cmp     ebx, 2                      ; Qwen3.5's again, for templates that write more:
+    jne     .tpl_none                   ; {hash, HDR_FLAG2_*}
+    mov     rcx, [rel gg_next]
+    or      rcx, [rel gg_q3m]
+    or      rcx, [rel gg_q4x]
+    jnz     .tpl_none
+    lea     rcx, [rel gg_templates35k]
+    mov     edx, HDR_FLAG2_KEEP_THINK
+.tpl_k:
+    mov     r8, [rcx]
+    add     rcx, 8
+    test    r8, r8
+    jz      .tpl_k_end
+    cmp     r8, [rel gg_tplh]
+    jne     .tpl_k
+    mov     [rel gg_tplf2], edx
+    jmp     .tensors
+.tpl_k_end:
+    test    edx, HDR_FLAG2_EFFORT
+    jnz     .tpl_none
+    or      edx, HDR_FLAG2_EFFORT       ; (the second list is right after the first)
+    jmp     .tpl_k
+.tpl_none:
+%endif
     FAIL    gg_e_template
 
     ; ---- tensor table ----
@@ -3532,8 +3581,7 @@ gg_fail_key:
 
 ; ----------------------------------------------------------------------------
 ; gg_classify(rdi = name, rsi = length) -> rax = index of the tensor's record,
-; or -1 for a tensor the engine does not read. "output.weight" fails in a
-; Qwen3.5 file.
+; or -1 for a tensor the engine does not read.
 ; ----------------------------------------------------------------------------
 gg_classify:
     push    rbx
@@ -3564,14 +3612,8 @@ gg_classify:
     call    gg_eq
     test    eax, eax
     jz      .ropef
-    mov     r12d, TN_OUT                ; an untied LM head: not in a Qwen3.5 file
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; (qwen35moe files have one)
-    jne     .ret
-%endif
-    cmp     qword [rel gg_arch], 2
-    jne     .ret
-    FAIL    gg_e_untied
+    mov     r12d, TN_OUT                ; an untied LM head
+    jmp     .ret
 .ropef:
     mov     rdi, rbx
     mov     rsi, rbp
@@ -4161,6 +4203,8 @@ gg_header:
     je      .flags2
     or      dword [rbx + GH_FLAGS2], HDR_FLAG2_NO_THINK
 .flags2:
+    mov     eax, [rel gg_tplf2]         ; a template that writes more
+    or      [rbx + GH_FLAGS2], eax
     cmp     qword [rel gg_q3m], 0       ; qwen3moe: no output gate; Qwen3's template
     je      .flags2_q3m                 ; (--think appends nothing)
     mov     dword [rbx + GH_FLAGS2], HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_THINK_Q3
@@ -5956,7 +6000,7 @@ gg_walk35:
     mov     esi, r14d
     call    gg_e_vec
 .onorm_done:
-    lea     rax, [rel gg_tens]          ; qwen35moe: its untied output.weight as Q8_0 rows
+    lea     rax, [rel gg_tens]          ; an untied output.weight as Q8_0 rows
     cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0 ; after the final norm, at off_lm_head
     je      .no_lm                      ; with the tied flag clear (the v3 untied head)
     PAD64
@@ -7577,7 +7621,7 @@ gg_k4_scale:
     ret
 
 ; gg_fdec(rsi = file row, rdi = float32 out, edx = K, ecx = type): F32, F16,
-; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS -> weights, by the operations of gguf_to_asmbin.py
+; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS, IQ3_S -> weights, by the operations of gguf_to_asmbin.py
 ; float_rows in their order: (d * sc) * q - (dmin * m), no FMA.
 gg_fdec:
     push    rbx
@@ -7602,6 +7646,8 @@ gg_fdec:
     je      .iq4nl
     cmp     ecx, GT_IQ4_XS
     je      .iq4xs
+    cmp     ecx, GT_IQ3_S
+    je      .iq3s
     mov     r12, rsi
     mov     r13, rdi
     shr     ebx, 8                      ; super-blocks
@@ -7828,6 +7874,67 @@ gg_fdec:
     add     r12, 136
     dec     ebx
     jnz     .iqx_b
+    jmp     .ret
+.iq3s:                                  ; IQ3_S: d at 0, 64 row numbers at 2, their ninth bits
+    mov     r12, rsi                    ; at 66, 256 signs at 74, eight scales at 106:
+    mov     r13, rdi                    ; (d * (2 sc + 1)) * (2 k + 1), or minus that
+    shr     ebx, 8
+.i3_b:
+    movzx   edi, word [r12]
+    call    gg_h2f
+    movss   [rsp], xmm0
+    xor     ebp, ebp                    ; row of four weights
+.i3_g:
+    test    ebp, 7
+    jnz     .i3_s
+    mov     ecx, ebp                    ; a scale per 32 weights
+    shr     ecx, 3
+    mov     eax, [r12 + 106]
+    lea     ecx, [rcx * 4]
+    shr     eax, cl
+    and     eax, 15
+    lea     eax, [rax * 2 + 1]
+    cvtsi2ss xmm4, eax
+    mulss   xmm4, [rsp]
+.i3_s:
+    xor     eax, eax
+    bt      [r12 + 66], ebp             ; (64 bits: the ninth of each number)
+    adc     eax, eax
+    shl     eax, 8
+    mov     al, [r12 + rbp + 2]
+    lea     rdx, [rel gg_iq3s]
+    movzx   r14d, word [rdx + rax * 2]
+    mov     ecx, ebp
+    shr     ecx, 1
+    movzx   r15d, byte [r12 + rcx + 74] ; its four signs
+    test    ebp, 1
+    jz      .i3_lo
+    shr     r15d, 4
+.i3_lo:
+    xor     ecx, ecx
+.i3_w:
+    mov     eax, r14d
+    and     eax, 15
+    lea     eax, [rax * 2 + 1]
+    mov     edx, eax
+    neg     edx
+    test    r15d, 1
+    cmovnz  eax, edx
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm4
+    movss   [r13], xmm0
+    add     r13, 4
+    shr     r14d, 4
+    shr     r15d, 1
+    inc     ecx
+    cmp     ecx, 4
+    jb      .i3_w
+    inc     ebp
+    cmp     ebp, 64
+    jb      .i3_g
+    add     r12, 110
+    dec     ebx
+    jnz     .i3_b
     jmp     .ret
 .iq16:                                  ; 32 weights xmm4 * k[q] of the 16 bytes at rsi -> r13:
                                         ; the low nibbles' 16, then the high ones'
@@ -10029,6 +10136,17 @@ MR_READ MR_GROUPS
 gg_fmt:
 MR_READ MR_FMT
     db 0xFF, 0, 0, 0
+%macro IQ3_NOTE 0+
+%endmacro
+%macro IQ3_ROWS 1-*
+%rep %0
+    dw      %1
+%rotate 1
+%endrep
+%endmacro
+align 2
+gg_iq3s:
+%include "iq3s_grid.inc"
 gg_iq4_kv:      db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 ; IQ4 codes' values
 gg_s_gpt2:      db "gpt2"
 gg_hexdig:      db "0123456789ABCDEF"
@@ -10103,6 +10221,11 @@ gg_templates35:
 MR_READ MR_TPL_qwen35
     dq 0
 %ifdef QWEN35
+gg_templates35k:                        ; HDR_FLAG2_KEEP_THINK, then with HDR_FLAG2_EFFORT
+MR_READ MR_TPL_qwen35k
+    dq 0
+MR_READ MR_TPL_qwen35e
+    dq 0
 ; qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
 gg_q4names:
     dq gg_n_ohcn, gg_n_ohcn_e - gg_n_ohcn, TN_OHCN
@@ -10229,7 +10352,6 @@ gg_e_meta:      db "error: GGUF metadata is malformed, or the file ends inside i
 gg_e_mem:       db "error: not enough memory for the model", 10, 0
 gg_e_read:      db "error: cannot read the model file", 10, 0
 gg_e_range:     db "error: a tensor in the model header lies outside the file", 10, 0
-gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
 gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
 gg_e_tokmodel:  db "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)", 10, 0
 gg_e_gmple:     db "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)", 10, 0
@@ -10327,6 +10449,7 @@ gg_g_logit:     resd 1
                 resd 1
 gg_p3:          resq 3                  ; phi3: rope.dimension_count, attn_factor (f32 bits), original_context_length; 0: absent
 gg_yarn:        resq 3                  ; qwen3: 1 rope.scaling.type yarn, factor (f32 bits), original_context_length
+gg_tplf2:       resd 2                  ; HDR_FLAG2_* of the chat template
 gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
 gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
 gg_x_ropeff:    resq 1

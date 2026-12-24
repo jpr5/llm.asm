@@ -415,15 +415,12 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(ims)
 			switch role {
 			case "assistant":
-				c, r := m.Content, ""
-				if j := strings.LastIndex(c, "</think>"); j >= 0 {
-					r, c = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(c[:j]), "<think>")), c[j+len("</think>"):]
-				}
+				r, c := splitThink(m.Content)
 				b.text("assistant\n")
 				b.tok(th)
 				b.text(r)
 				b.tok(eth)
-				b.text(strings.TrimSpace(c))
+				b.text(c)
 			case "tool":
 				b.text("tool\n" + m.Content + "\n")
 			default:

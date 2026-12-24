@@ -342,7 +342,11 @@ engine_init:
         csel    x11, x11, xzr, eq
         cmp     w10, #2
         csel    x11, x12, x11, eq
-        STG     x11, g_crf
+        cmp     w10, #3                         // 3 and 4: the programs 19 and 20 (chat_rules.inc)
+        b.lo    61f
+        add     w9, w10, #16
+        STG     x9, g_kind
+61:     STG     x11, g_crf
 7:      mov     x0, #0
         b       9f
 8:      LDG     x0, g_la_exit_code

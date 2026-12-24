@@ -44,7 +44,7 @@ All integers are little endian. Every tensor and section start is 64-byte aligne
 | 156 | u32 | lin_v_dim | 128 |
 | 160 | u32 | conv_k | 4 |
 | 164 | u32 | rot_dim | 64 (= int(256 * partial_rotary_factor 0.25); Qwen3: head_dim) |
-| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2); EXT_QUANT(4) when a descriptor has Q4_0 slots |
+| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2); EXT_QUANT(4) when a descriptor has Q4_0 slots; from a GGUF file also what its chat template does: KEEP_THINK(32), earlier answers keep their think block, and with it EFFORT(64), the system turn names the reasoning effort |
 | 172 | u32 | reserved | 0 |
 | **176** | u32 | **tok_endoftext** | 248044  |
 | 180 | u32 | tok_im_start | 248045 |

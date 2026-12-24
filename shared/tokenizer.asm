@@ -48,6 +48,7 @@ extern g_spm
 %ifdef QWEN35
 %ifndef BARE_METAL
 extern g_q4_on                          ; transformer.asm (qwen4.inc): a Qwen4 model
+extern g_chat_pos
 %endif
 %endif
 
@@ -413,6 +414,37 @@ tok_build_chat_prompt_sys:
     sub     r14, rax
     mov     rax, [rsp + 16]
 .q4_sys_done:
+    ; Qwen3.8 with --think, at the start of a conversation: <|im_start|> "system\n", the
+    ; reasoning effort (its template's default), <|im_end|> "\n"
+    cmp     qword [r15 + CTX_TPL_THINK_NL], 4
+    jne     .eff_done
+    cmp     qword [rsp + 8], 0          ; think_mode
+    je      .eff_done
+    cmp     qword [rel g_chat_pos], 0
+    je      .eff
+    cmp     dword [rel g_tpl_new], 0    ; (a request that starts a new one)
+    je      .eff_done
+.eff:
+    mov     [rsp + 16], rax             ; the user prompt's byte length
+    mov     edx, [r15 + CTX_TOK_IM_START]
+    mov     [r13], edx
+    lea     rdi, [rel tok_eff_sys]
+    mov     esi, tok_eff_sys_e - tok_eff_sys
+    lea     rdx, [r13 + 4]
+    lea     rcx, [r14 - 24]             ; room for the rest of the template
+    call    tok_encode_bpe
+    test    rax, rax
+    js      .done                       ; TOK_TOO_LONG
+    mov     edx, [r15 + CTX_TOK_IM_END]
+    mov     [r13 + rax*4 + 4], edx
+    mov     edx, [r15 + CTX_TOK_NL]
+    mov     [r13 + rax*4 + 8], edx
+    add     rax, 3
+    mov     [rsp + 24], rax
+    lea     r13, [r13 + rax*4]          ; the user turn after it
+    sub     r14, rax
+    mov     rax, [rsp + 16]
+.eff_done:
 %endif
 %else
     ; Optional system turn: <|im_start|> system \n {system} <|im_end|> \n
@@ -1542,6 +1574,13 @@ tok_u8len:                              ; UTF-8 length by the lead byte's top 4 
 section .rodata
 tok_q4_sys:     db "system", 10, "Reasoning effort is set to off." ; Qwen4's system turn
 tok_q4_sys_e:
+tok_eff_sys:    db "system", 10, "Reasoning effort is set to xhigh. Please think carefully through the task, " ; Qwen3.8's
+                db "validate key assumptions, consider plausible alternatives, and prioritize correctness, "
+                db "consistency, and clarity in the final answer."
+tok_eff_sys_e:
+section .bss
+global g_tpl_new
+g_tpl_new:      resd 1                  ; 1: the request that tok_build_chat_prompt is for starts a conversation
 %endif
 
 section .bss

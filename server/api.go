@@ -350,7 +350,7 @@ type chatRequest struct {
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
 	Think               *bool               `json:"think"`            // extension: enable Qwen3 thinking
-	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high
+	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high; Qwen3.8 xhigh too
 	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	ChatTemplateKwargs  *struct {
@@ -588,6 +588,18 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 		info.Arch = &a
 	}
+	effort := ""
+	if info.Tmpl != nil && info.Tmpl.SysEffort && think { // Qwen3.8: the effort is in the system turn
+		t := *info.Tmpl
+		t.Effort = "xhigh"
+		if req.ReasoningEffort != nil {
+			t.Effort = *req.ReasoningEffort
+			if _, ok := effortText[t.Effort]; !ok || t.Effort == "" {
+				return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be xhigh, high, medium or low")
+			}
+		}
+		effort, info.Tmpl = t.Effort, &t
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
@@ -615,7 +627,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		return nil, badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
 	}
 	p := &parsedChat{
-		date: date,
+		date: date, effort: effort,
 		gen: GenRequest{
 			Segments: BuildPromptFor(info, msgs, think), MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,

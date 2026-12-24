@@ -36,6 +36,9 @@
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
+; TIE_SMS=N the kernels' work divided among N of the GPU's SMs (a test knob:
+; fast mode's sums of split tiles round differently, scripts/quality/
+; gpu_accuracy.py);
 ; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32),
 ; TIE_DUMP_STEPS=PATH those and, after them, each generated token's;
 ; TIE_EMBED=PATH (ids, an embedding program: qwen3e) the head's output there,
@@ -330,6 +333,20 @@ _start:
     mov byte [rel embed_on],1
     jmp .env
 .maxseq10:
+    mov rax,'TIE_SMS='                  ; TIE_SMS=N: the kernels divide their
+    cmp [rsi],rax                       ; work among N of the GPU's SMs
+    jne .maxseq13
+    push rcx
+    lea rdi,[rsi+8]
+    call parse_u64
+    pop rcx
+    extern gpu_sm_count
+    lea rdx,[rax-1]
+    cmp edx,[rel gpu_sm_count]          ; (no more than there are)
+    jae .env
+    mov [rel gpu_sm_count],eax
+    jmp .env
+.maxseq13:
     mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped
     jne .maxseq11

@@ -2710,6 +2710,12 @@ test-portable-a64: portable-a64 test-portable-guard-a64 $(PORTABLE_REF) $(WORKER
 		$(if $(PORTABLE_REF),--ref-exact $(PORTABLE_REF) --ref-run "$(A64_RUN)") \
 		--run "$(PORTABLE_RUN)" --objdump $(A64_PREFIX)objdump
 
+# The accuracy test of the GPU's fast kernels (scripts/quality/gpu_accuracy.py), without a GPU: its limits
+# on made-up runs, its files and calls with stand-ins for tieops and llama-perplexity.
+.PHONY: test-gpu-accuracy
+test-gpu-accuracy:
+	$(PYTHON) scripts/quality/test_gpu_accuracy.py
+
 # quality.py (perplexity and per-token agreement with llama.cpp, scripts/quality/) on the generated
 # files against the numpy reference; LLAMA_PERPLEXITY=<built llama-perplexity> adds a run with the real one.
 .PHONY: test-quality

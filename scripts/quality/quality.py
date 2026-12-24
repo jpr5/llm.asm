@@ -21,9 +21,9 @@ What `run` does for one model file:
    llama.cpp's for both sides): one process per chunk,
    `asm-llm -m M --raw --tokens <ids> -n 1 -c CTX+8 --dump-all-logits FILE`,
    fast build over all chunks, exact build over the first --exact-chunks.
-   If the file says tokenizer.ggml.add_bos_token, the first token of every
-   chunk is replaced by the BOS id, as llama-perplexity does (Qwen files say
-   false, so nothing is replaced).
+   Where llama.cpp adds a BOS token (bos_of), the first token of every chunk
+   is replaced by the BOS id, as llama-perplexity does (Qwen files say false,
+   so nothing is replaced).
 3. Per pair of engines, over the positions both have: perplexity of each,
    top-1 agreement, |difference| of ln p of the reference token (mean, 99th
    percentile, largest), KL divergence over the whole vocabulary (mean,
@@ -175,11 +175,27 @@ def score(binp, run, gguf, ids, ctx=512, threads=None, add_bos=False, bos=0, tmp
     return pos, out
 
 
+# llama.cpp's BPE pre-tokenizers that put a BOS token first without being told (llama-vocab.cpp)
+BPE_BOS = {"llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0", "jina-v5-nano", "lfm2",
+           "tekken", "tekken-num3", "pixtral"}
+
+
+def bos_of(kv):
+    """(add_bos, bos id) of a file's metadata as llama.cpp reads them: the file's own answer, else yes for a
+    SentencePiece vocabulary and for the pre-tokenizers above (Llama 3's files often have no key)"""
+    def text(k):
+        v = kv.get(k, "")
+        return v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
+    add = kv.get("tokenizer.ggml.add_bos_token")
+    if add is None:
+        add = text("tokenizer.ggml.model") == "llama" or text("tokenizer.ggml.pre") in BPE_BOS
+    return bool(add), int(kv.get("tokenizer.ggml.bos_token_id", 1 if text("tokenizer.ggml.model") == "llama" else 0))
+
+
 def bos_rule(gguf):
-    """(add_bos, bos id) as llama.cpp reads them from the file; a BPE vocabulary without the key adds none."""
+    """bos_of a GGUF file"""
     import gguf_to_asmbin as ga
-    kv = ga.GGUF(gguf).kv
-    return bool(kv.get("tokenizer.ggml.add_bos_token", False)), int(kv.get("tokenizer.ggml.bos_token_id", 0))
+    return bos_of(ga.GGUF(gguf).kv)
 
 
 # ------------------------------------------------------------ statistics

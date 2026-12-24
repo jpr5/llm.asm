@@ -1801,10 +1801,14 @@ run_spec:
         sub     x10, x10, #1
         cmp     x25, x10
         csel    x25, x10, x25, hi
-        ADDR    x10, g_q4_on                    // Qwen4: none
+        ADDR    x10, g_q4_on                    // Qwen4, Inkling 2: none
         ldr     x10, [x10]
         cmp     x10, #0
         csel    x25, xzr, x25, ne
+        ADDR    x10, g_gm_on
+        ldr     x10, [x10]
+        cmp     x10, #3
+        csel    x25, xzr, x25, eq
         ADDR    x26, spec_tok
         str     w22, [x26]
         ldr     x11, [x23, #CTX_BUF_PROMPT]
@@ -2229,9 +2233,13 @@ spec_save:
 // state after position keep - 1: that state back (leaf).
         .type spec_restore, %function
 spec_restore:
-        ADDR    x10, g_q4_on                    // Qwen4 keeps more than the ring does (state.inc)
-        ldr     x10, [x10]
+        ADDR    x10, g_q4_on                    // Qwen4 keeps more than the ring does (state.inc),
+        ldr     x10, [x10]                      // Inkling 2 too
         cbnz    x10, 3f
+        ADDR    x10, g_gm_on
+        ldr     x10, [x10]
+        cmp     x10, #3
+        b.eq    3f
         ADDR    x10, g_ctx
         ldr     x12, [x10, #CTX_DN_ZERO_BYTES]
         cbz     x12, 2f

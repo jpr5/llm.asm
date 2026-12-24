@@ -10,12 +10,12 @@
 %define XM_MAXF         2048
 %define XM_CODES        (MOE_SLOTS * XM_MAXF)
 %define XM_SCALES       (MOE_SLOTS * (XM_MAXF / 32) * 4)
-; the lists by expert (k_x_bucket): counts, {slot, token} [E][MAX_CHUNK]; the
+; the lists by expert (k_x_bucket): counts, {slot, token} [E][OC_MAX_CHUNK]; the
 ; Q8_0 rows of a Q6_K matrix, or of as many of its experts at a time as fit
-%define XM_LISTS        (MOE_MAX_E * 4 + MOE_MAX_E * MAX_CHUNK * 8)
+%define XM_LISTS        (MOE_MAX_E * 8)         ; a token's
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
-%define XM_LOGITS       (MAX_CHUNK * MOE_MAX_E * 4)
+%define XM_LOGITS       (MOE_MAX_E * 4)         ; a token's
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
@@ -105,7 +105,9 @@ x_moe_alloc:
     call x_experts
     test rax,rax
     jz .ok
-    mov edi,XM_CODES + 2 * XM_SCALES + XM_LISTS + XM_LOGITS + XM_CV
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edi,edi,XM_LISTS + XM_LOGITS
+    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_CV
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -119,9 +121,12 @@ x_moe_alloc:
     mov [rel xm_cnt],rax
     add rax,MOE_MAX_E * 4
     mov [rel xm_list],rax
-    add rax,MOE_MAX_E * MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edx,ecx,XM_LISTS
+    add rax,rdx
     mov [rel xm_logits],rax
-    add rax,XM_LOGITS
+    imul ecx,ecx,XM_LOGITS
+    add rax,rcx
     mov [rel xm_cv],rax
 .ok:
     xor eax,eax
@@ -929,7 +934,8 @@ x_mg_lists:
     mov [rdi+0x17c],eax
     mov eax,[rbx+MOA_NEXP]
     mov [rdi+0x180],eax
-    mov dword [rdi+0x184],MAX_CHUNK
+    mov r8d,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x184],r8d
     add eax,3
     shr eax,2
     QG rcx, eax, 1, 1
@@ -1058,10 +1064,12 @@ x_mg_grp:
     shl rcx,2
     add rcx,[rel xm_cnt]
     mov [rdi+0x1b0],rcx
-    imul rax,rax,MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],ecx
+    shl ecx,3
+    imul rax,rcx
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
     call x_gm_tiles
     mov edx,[rbx+OPA_K]
@@ -1126,7 +1134,8 @@ x_mg_grp:
     mov [rdi+0x1a8],rax
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],eax
     mov dword [rdi+0x1bc],1             ; the input row is the token's
     call x_gm_tiles
     mov edx,[rbx+OPA_M]

@@ -3257,14 +3257,12 @@ rows_bytes:
 %endif
 
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
-; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 in fast mode on the sm86
+; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too
 rows_max:
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .set
     mov rcx,[rel g_arch]
     mov rdx,'qwen4exp'
     cmp [rcx],rdx

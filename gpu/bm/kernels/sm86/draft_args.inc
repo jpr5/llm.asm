@@ -126,7 +126,8 @@ lane_tab:
     dq moe_sprob2, MOE_SLOTS / 2 * 4, 0
     dq xm_q8, XM_CODES / 2, 0,                   xm_xs, XM_SCALES / 2, 0
     dq xm_xsum, XM_SCALES / 2, 0,                xm_cnt, MOE_MAX_E / 2 * 4, 0
-    dq xm_list, MOE_MAX_E / 2 * MAX_CHUNK * 8, 0, xm_logits, XM_LOGITS / 2, 0
+    ; (a step's lists: one a route, OC_MAX_CHUNK entries apart)
+    dq xm_list, MOE_MAX_E / 2 * MAX_CHUNK * 8, 0, xm_logits, XM_LOGITS * MAX_CHUNK / 2, 0
     dq xm_cv, XM_CV / 2, 0
 LANE_TAB_N equ ($ - lane_tab) / 24
     dq 0

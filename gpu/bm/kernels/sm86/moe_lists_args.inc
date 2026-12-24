@@ -467,7 +467,8 @@ x_ml_glu:
     mov [rdi+0x1a8],rax
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],eax
     mov eax,[rbx+OPA_ROWS]
     mov ecx,[rel xm_tile]
     lea eax,[rax+rcx-1]

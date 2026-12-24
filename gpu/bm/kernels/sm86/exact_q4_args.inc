@@ -485,10 +485,12 @@ x4_gu:
     jmp .src
 .named:
     mov edx,r13d
-    imul rdx,rdx,MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    shl ecx,3
+    mov [rdi+0x184],ecx
+    imul rdx,rcx
     add r9,rdx
     mov [rdi+0x188],r9
-    mov dword [rdi+0x184],MAX_CHUNK * 8
     mov ecx,[rbx+OPA_M]
     mov edx,ebp
 .src:
@@ -536,15 +538,17 @@ x4_gu:
     mov eax,[rbx+OPA_ROWS]
     XLDB
     mov [rdi+0x1a0],eax
+    mov edx,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],edx
+    shl edx,3
     mov ecx,r13d
-    imul rcx,rcx,MAX_CHUNK * 8
+    imul rcx,rdx
     add rcx,[rel xm_list]
     mov [rdi+0x1a8],rcx
     mov ecx,r13d
     shl rcx,2
     add rcx,[rel xm_cnt]
     mov [rdi+0x1b0],rcx
-    mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],1             ; the input row is the token's
     mov ecx,1                           ; (a list of its own: one token)
     cmp qword [rsp+16],0
@@ -618,7 +622,9 @@ a_x4_mg:
     mov [rdi+0x170],rax
     mov eax,[rbx+MOA_USED]
     mov [rdi+0x178],eax
-    mov dword [rdi+0x17c],MAX_CHUNK * 8
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    shl eax,3
+    mov [rdi+0x17c],eax
     mov eax,[rbx+OPA_ROWS]
     QG rcx, eax, 1, 1
     mov rax,[rbx+OPA_W]

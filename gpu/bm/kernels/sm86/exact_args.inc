@@ -66,7 +66,12 @@ pack_forms_alloc:
     call moe_alloc                      ; a file with experts: their scratch
     test rax,rax
     jnz .oom
+    jmp .fok
 .fast:
+    call x_lists
+    test eax,eax
+    jnz .q8e
+.fok:
     xor eax,eax
     pop r12
     pop rbx
@@ -326,10 +331,19 @@ a_x_attn:
 
 ; the kernels of groups of 4: x_att_groups(rdi = their bank, rsi = OPA) -> eax
 ; CTAs in x: a group of 8 (k_x_attn35_*: of 6 and 7 too) as two on one KV head,
-; which take 8 less the group's heads twice (keeps rcx, rdx)
+; which take 8 less the group's heads twice; of 16 as four (keeps rcx, rdx)
 x_att_groups:
     push rcx
     mov ecx,[rsi+ATA_NKV]
+    mov eax,ecx
+    shl eax,4
+    cmp eax,[rsi+ATA_NH]
+    jne .g8
+    shr dword [rdi+0x190],2
+    mov dword [rdi+0x1b4],3
+    shl ecx,2
+    jmp .g
+.g8:
     lea eax,[rcx*4]
     sub eax,[rsi+ATA_NH]
     jz .g
@@ -603,6 +617,8 @@ p_x_att_c:                              ; p_x_att, a group of 4 or 8, a cache of
     call x_group48                      ; tiles of 32 positions, at most 128 chunks,
     test eax,eax                        ; whose outputs fit FMT_Q8E's rows
     jz .no
+    mov r8d,8
+.fit:
     mov eax,[rdi+ATA_KVSTRIDE]
     test eax,32 * 512 - 1
     jnz .no
@@ -613,12 +629,35 @@ p_x_att_c:                              ; p_x_att, a group of 4 or 8, a cache of
     imul eax,[rdi+ATA_NH]
     imul eax,eax,(2048 + 32) / 4
     cmp eax,[rel x_q8e_n]
-    jbe p_x_att
+    jbe p_x_att.n
 .no:
     xor eax,eax
     ret
 
+; a group of 16 (exact_rows.inc's rows under test): p_x_att, p_x_att_b, p_x_att_c
+x_group16:                              ; (rdi = OPA) -> ZF: one
+    mov eax,[rdi+ATA_NKV]
+    shl eax,4
+    cmp eax,[rdi+ATA_NH]
+    mov r8d,16
+    ret
+p_x_att16_b:
+    cmp dword [rdi+ATA_KVSTRIDE],65536 * 512
+    ja p_x_att_c.no
+p_x_att16:
+    call x_group16
+    je p_x_att.n
+    xor eax,eax
+    ret
+p_x_att16_c:
+    call x_group16
+    je p_x_att_c.fit
+    xor eax,eax
+    ret
+
 p_x_att:
+    mov r8d,8                           ; the largest group
+.n:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],128
     jne .r
@@ -641,7 +680,7 @@ p_x_att:
     pop rdx
     test ecx,ecx
     jnz .no
-    cmp eax,8
+    cmp eax,r8d
     ja .no
     test eax,eax
     jz .no

@@ -173,9 +173,15 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "llama": ("llama.asm", GPU_DENSE), "granite": ("granite.asm", GPU_DENSE),
                "phi3": ("phi3.asm", {"F32", "Q4_K", "Q5_K", "Q6_K"}), "qwen35": ("qwen35.asm", Q35_TYPES),
                "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
-               "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"})}
-# the widths of attention head the dense families' kernels read (gpu/README.md)
-GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,)}
+               "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"}),
+               "gemma4": ("gemma4.asm", GPU_MOE | {"Q5_0", "Q5_1"})}
+# the widths of attention head the dense families' kernels read (gpu/README.md);
+# Gemma 4's: its global layers' (the sliding-window ones have 256)
+GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,),
+             "gemma4": (512,)}
+# families whose GPU kernels no card has run yet: the engine does not start with them
+# (kernels/sm86/tie_rows.inc, TROW), so no GPU image either
+GPU_UNTESTED = ("gemma4",)
 FAT32_MAX = 1 << 32
 # a model over that goes on a bare-metal disk in parts of 4000 MiB (MODEL.BIN,
 # MODEL.BIN.2 ..; aarch64/baremetal/mkimage.sh, platform/parts), 99 at most
@@ -975,6 +981,9 @@ def gpu_tensors(report, prog):
         for name in ([pat % l for l in layers] if "%d" in pat else [pat]):
             if name in have and have[name] not in types:
                 return "tensor %s has type %s, the GPU engine for %s reads %s there" % (name, have[name], arch, ", ".join(sorted(types)))
+    if arch == "gemma4":
+        if "per_layer_token_embd.weight" in have:
+            return "this Gemma 4 has per-layer embeddings (E2B, E4B), the GPU engine runs those without (12B, 31B, 26B-A4B)"
     if arch in ("qwen3moe", "qwen4exp"):
         head = "output.weight" if "output.weight" in have else "token_embd.weight"
         if have.get(head) == "Q8_0":
@@ -1000,7 +1009,9 @@ def gpu_check(report, disk=True, fams=()):
     arch = report["architecture"]
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
-                      % (", ".join(sorted(GPU_ENGINES)), arch))
+                      % (", ".join(sorted(set(GPU_ENGINES) - set(GPU_UNTESTED))), arch))
+    if arch in GPU_UNTESTED:
+        raise Refused("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it" % arch)
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]

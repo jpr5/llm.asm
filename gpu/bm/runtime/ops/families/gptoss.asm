@@ -15,8 +15,6 @@ tokenizer dense
 weights pack
 flags 0
 shortname "gpt-oss"
-; no pack has fast rows for it yet: a fast host gets what it did without this program
-requires EXACT
 
 u32 dim    = meta(@embedding_length)
 u32 nlayer = meta(@block_count)

@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
 """test_xgptoss.py -- exact mode's kernels for gpt-oss (gpu/bm/kernels/sm86/
 exact_gptoss.inc) on the SASS emulator against the contract's reference, byte
-for byte: the GEMM on MXFP4 rows of 64 k values, with and without a list, the
+for byte: the GEMM and the GEMV on MXFP4 rows of 64 k values, with and without a list, the
 experts' activation, the sum with the experts' biases, the router's
 dots with a bias, a row plus a bias.
 
-  test_xgptoss.py [gemm] [act] [sum] [rdots] [bias]"""
+  test_xgptoss.py [gemm] [gemv] [act] [sum] [rdots] [bias]"""
 import sys
 
 import numpy as np
 
 import xtest
 import xemu
-from test_xk64 import Case, run_gemm
+from test_xk64 import Case, run_gemm, run_gemv, GEMV_CASES
 from test_xmoe import quant_rows
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gptoss.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n')
 REF_MXFP4 = 5
-# a nibble of the device's rows: the sign, then r (exact_gptoss.inc): the file's magnitudes 8 and 12 (halves) are r 5 and 7
-NIB = np.array([0, 1, 2, 3, 4, 6, 5, 7], np.uint8)
-
 
 def mx_rows(rng, n, Kd):
     """n rows of random MXFP4 blocks as the engines keep them, {codes, scale bytes}, and as cv_mxfp4 lays them out"""
@@ -30,8 +27,9 @@ def mx_rows(rng, n, Kd):
     e[n // 2, 1::3] = rng.integers(0, 4, len(e[0, 1::3]))       # subnormal scales
     b = c.reshape(n, -1, 2, 16)
     ref = np.concatenate([(b[:, :, 0] | b[:, :, 1] << 4).reshape(n, -1), e], 1)
-    d = (NIB[c & 7] | c & 8).reshape(n, -1, 2, 32)
-    dev = np.concatenate([(d[:, :, 0] | d[:, :, 1] << 4).reshape(n, -1), e], 1)
+    c = np.where(c == 8, 0, c & 3 | (c & 4) << 1 | (c & 8) >> 1)   # (-0 is 0; bits 2 and 3 change places)
+    d = c.reshape(n, -1, 2, 4, 8).transpose(0, 1, 3, 2, 4).reshape(n, -1, 2)     # 8 weights of a block, 8 of the next
+    dev = np.concatenate([d[:, :, 0] | d[:, :, 1] << 4, e], 1)
     return np.ascontiguousarray(ref), np.ascontiguousarray(np.pad(dev, ((0, 0), (0, -dev.shape[1] % 16))))
 
 
@@ -41,6 +39,13 @@ def t_gemm(K, L, rng):
             (64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 576, 9, 5, 4, 0, 0),
             (64, 320, 11, 3, 2, 1, 0), (64, 2880, 1, 2, 1, 0, 0)]:
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, mx_rows, REF_MXFP4), "k_x_gt_mx", "gemm mx", add)
+    return ok
+
+
+def t_gemv(K, L, rng):
+    ok = True
+    for M, Kd, B, E, used, xmode, add in GEMV_CASES:
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, mx_rows, REF_MXFP4), "k_x_gv_mx", "gemv mx", add)
     return ok
 
 
@@ -98,16 +103,64 @@ def t_sum(K, L, rng):
 
 def t_rdots(K, L, rng):
     ok = True
-    for E, Kd, B in [(8, 32, 1), (32, 2880, 2), (16, 256, 5), (8, 416, 3)]:
+    for E, Kd, B in [(8, 32, 1), (32, 2880, 2), (16, 256, 5), (8, 416, 3), (8, 3072, 1), (8, 192, 1), (8, 224, 2)]:
         x, w = rng.standard_normal((B, Kd)).astype(np.float32), rng.standard_normal((E, Kd)).astype(np.float32)
         bias = rng.standard_normal(E).astype(np.float32)
         want = np.array([[L.ref_dot_f32(xtest.ptr(w[e].copy()), xtest.ptr(x[b].copy()), Kd) for e in range(E)] for b in range(B)], np.float32) + bias
-        mem = xemu.Memory()
-        O = mem.zeros(4 * B * E, 0xA5)
-        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(w)).q(0x170, mem.put(x)).d(0x178, E).d(0x17c, Kd).d(0x180, B).d(0x184, Kd)
-             .q(0x188, mem.put(bias)))
-        K.launch("k_x_go_rdots", (E // 8, (B + 3) // 4, 1), 128, p.bytes(), mem)
-        ok &= xtest.report("rdots E=%d K=%d B=%d" % (E, Kd, B), mem.get(O, np.float32, B * E), want.ravel())
+        for name, grid, block in (("k_x_go_rdots", (E // 8, (B + 3) // 4, 1), 128), ("k_x_go_rdots2", (E // 4, B, 1), 64)):
+            mem = xemu.Memory()
+            O = mem.zeros(4 * B * E, 0xA5)
+            p = (xemu.Params().q(0x160, O).q(0x168, mem.put(w)).q(0x170, mem.put(x)).d(0x178, E).d(0x17c, Kd).d(0x180, B).d(0x184, Kd)
+                 .q(0x188, mem.put(bias)))
+            K.launch(name, grid, block, p.bytes(), mem)
+            ok &= xtest.report("%s E=%d K=%d B=%d" % (name[4:], E, Kd, B), mem.get(O, np.float32, B * E), want.ravel())
+    return ok
+
+
+def norm_rows(rng, n):
+    """Rows of n for the norm: usual ones, and those whose blocks or sums leave the range of its fast steps."""
+    x = (rng.standard_normal((9, n)) * np.exp2(rng.integers(-8, 8, (9, 1)))).astype(np.float32)
+    x[1, :32] = 0                                               # a block of zeros, one of subnormals
+    x[1, n - 32:] = (rng.standard_normal(32) * 1e-39).astype(np.float32)
+    x[2] = 0
+    x[3] *= np.float32(2.0 ** 60)                               # a sum past 2^100, past the largest float, below 2^-60
+    x[4] *= np.float32(2.0 ** 90)
+    x[5] *= np.float32(2.0 ** -50)
+    x[6] = np.float32(2 - 2.0 ** -23)                           # a root whose bits are all ones (eps 0)
+    x[7, n // 2] = np.inf
+    x[8, n - 1] = np.nan
+    return x
+
+
+def t_norm(K, L, rng):
+    """k_x_norm_qf: the bytes of k_x_norm_q, and the reference's"""
+    ok = True
+    for n, ldb, eps in [(32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0)]:
+        x = norm_rows(rng, n)
+        g = (rng.standard_normal(n) * 0.5 + 1).astype(np.float32)
+        g[-1] = np.float32(2.0 ** -70)                          # (and the last block small by its weights)
+        g[-32:-1] *= np.float32(2.0 ** -66)
+        B, nb, out = len(x), n // 32, {}
+        for name in ("k_x_norm_q", "k_x_norm_qf"):
+            mem = xemu.Memory()
+            sizes = (4 * B * n, B * n, 4 * ldb * nb, 4 * ldb * nb)
+            Y, Q, S, U = (mem.zeros(z + 256, 0xA5) for z in sizes)
+            p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(x)).q(0x170, mem.put(g)).d(0x178, n).f(0x17c, eps).d(0x180, n)
+                 .d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb).d(0x1ac, 16)
+                 .f(0x1b0, np.float32(1) / np.float32(n)))
+            K.launch(name, (B, 1, 1), 512, p.bytes(), mem, shmem=0x3400, regs=80)
+            out[name] = [mem.read(a, z + 256) for a, z in zip((Y, Q, S, U), sizes)]
+        same = [a == b for a, b in zip(out["k_x_norm_q"], out["k_x_norm_qf"])]
+        print("%s norm n=%d: y, codes, xs, xsum as k_x_norm_q's %s" % ("PASS" if all(same) else "FAIL", n, same))
+        ok &= all(same)
+        for b in (0, 1, 5, 6) if eps else (0, 5, 6):         # (a row of zeros has no root with eps 0)
+            y, q, s, u = np.zeros(n, np.float32), np.zeros(n, np.int8), np.zeros(nb, np.float32), np.zeros(nb, np.float32)
+            row = x[b].copy()
+            L.ref_rmsnorm(xtest.ptr(y), xtest.ptr(row), xtest.ptr(g), n, np.float32(eps))
+            L.ref_quant_q8(xtest.ptr(y), n, xtest.ptr(q), xtest.ptr(s), xtest.ptr(u))
+            gy, gq, gs, gu = (np.frombuffer(o[:z], d) for o, z, d in zip(out["k_x_norm_qf"], sizes, (np.float32, np.int8, np.float32, np.float32)))
+            got = np.concatenate([gy[b * n:(b + 1) * n], gq[b * n:(b + 1) * n].astype(np.float32), gs[b::ldb], gu[b::ldb]])
+            ok &= xtest.report("norm n=%d row %d" % (n, b), got, np.concatenate([y, q.astype(np.float32), s, u]))
     return ok
 
 
@@ -123,7 +176,7 @@ def t_bias(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "act": t_act, "sum": t_sum, "rdots": t_rdots, "bias": t_bias}
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "bias": t_bias}
 
 
 def main():

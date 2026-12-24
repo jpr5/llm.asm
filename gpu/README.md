@@ -353,7 +353,7 @@ one model each:
 |---|---|---|---|
 | NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
 | NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
-| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast |
+| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
 | AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
 
 "Later than v0.8.6" means that v0.8.6 itself doesn't have it: until a newer

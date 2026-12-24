@@ -23,6 +23,17 @@ p_x4_hc:                                ; four streams, their norms' widths 32 k
     setz al
 .r: ret
 
+p_x4_hcf:                               ; ... 2,048, a few tokens' (a chunk's fill the memory's time
+    call x_newn                         ; with either kernel), where x_newn says so
+    jz .no
+    cmp dword [rdi+OPA_K],2048
+    jne .no
+    cmp dword [rdi+OPA_ROWS],16
+    jbe p_x4_hc
+.no:
+    xor eax,eax
+    ret
+
 ; the norm a stream: hc_pre (HCA_FLAGS 1: the chunk's last row)
 a_x4_hcpre:
     mov rax,[rsi+OPA_IN_VA]

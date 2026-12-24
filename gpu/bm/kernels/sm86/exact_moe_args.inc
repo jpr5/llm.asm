@@ -399,9 +399,10 @@ x_moe_ran:
 x_ran_here:
     push rdi
     push rbx
+    lea rbx,[rel x_ran]
+.in:
     call kh_sm89
     mov edx,eax                         ; 1: Ada
-    lea rbx,[rel x_ran]
 .l: cmp dword [rbx],0
     je .no
     mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "gpt-oss",
@@ -422,6 +423,32 @@ x_ran_here:
 .r: pop rbx
     pop rdi
     ret
+
+; x_newn() -> ZF clear: this GPU has run k_x_norm4f and k_x_dot_q8f with this file's
+; architecture (x_newn_ran), or rows under test were asked for. Keeps the registers but eax
+x_newn:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call .ran
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    test eax,eax
+.r: ret
+.ran:
+    push rdi
+    push rbx
+    lea rbx,[rel x_newn_ran]
+    jmp x_ran_here.in
 
 ; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
 ; them (k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), with this kind of model
@@ -535,6 +562,9 @@ x_ran:
     dd '-gli', 0, 80
     dd '-gli', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
+    dd 0
+; as x_ran: k_x_norm4f, k_x_dot_q8f (x_newn)
+x_newn_ran:
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text

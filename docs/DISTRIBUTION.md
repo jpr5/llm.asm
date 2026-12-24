@@ -1308,8 +1308,21 @@ attempt of the same run pushed it and did not get to sign it; the job then
 checks, mirrors and signs it again.  Any other stops the job, and so the release.
 
 The runners have no GPU: run the containers of the release's commit on one (13
-exact requests, docs/GPU-OPS.md) before the tag, the V710's on an Azure
-Standard_NV24ads_V710_v5.
+exact requests, docs/GPU-OPS.md) before the tag.  For the V710 there is a script.
+Every run of the workflow keeps its images for 14 days, without the model (the
+artifact `image-kit-KIND-ROW`); `scripts/gpu/v710-check.sh` puts that image
+together again on an Azure Standard_NV24ads_V710_v5, bit for bit, and runs it there:
+
+```bash
+SUBSCRIPTION=... GH_REPO=OWNER/NAME sh scripts/gpu/v710-check.sh RUN_ID COMMIT           # checks and prints the plan
+GO=yes SUBSCRIPTION=... GH_REPO=OWNER/NAME sh scripts/gpu/v710-check.sh RUN_ID COMMIT    # does it
+```
+
+`RUN_ID` is a run of `gpu-container.yml` or a dry run of `release.yml` on the
+release's commit.  Three chats, a stop and start, the recorded answers in exact mode,
+and a receipt replayed on the CPU; about 20 minutes and at most $1.20, then the machine
+and everything around it is deleted.  A host may refuse AMD's firmware: the first
+minute shows that, and the script takes another machine, four at most.
 
 **Checking a signature.**  The certificate names `gpu-container.yml` at the
 tag, whether the release called it or it was started by hand: for a called
@@ -1633,8 +1646,8 @@ checks the others.
 5. **Website and model pages.**  The hand-written pages on `gh-pages`, and the
    model pages, which come from `scripts/site/`.  Push them once the release is
    published: their commands use the newest release's number.
-6. **GPU containers.**  Run the ones of this commit on a GPU
-   ([GPU containers](#gpu-containers)).
+6. **GPU containers.**  Run the ones of this commit on a GPU, the V710's with
+   `scripts/gpu/v710-check.sh` ([GPU containers](#gpu-containers)).
 7. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.

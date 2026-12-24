@@ -31,7 +31,8 @@
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
 #   release_test.py    when the release workflow publishes
 #   GPU containers     their notices, their KIND in mirror.sh and sign.sh, and
-#                  scripts/gpu/check_container.py on made-up images
+#                  scripts/gpu/check_container.py and image_kit.py on
+#                  made-up images
 #   mirror.sh, quota-gcp.sh, scripts/ci/retry.sh, and publish-*.sh and
 #                  raw-image.sh run again after a failure
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
@@ -1659,6 +1660,8 @@ for _k in gpu gpu-amd-v710; do
 done
 runs python3 "$SRC/scripts/gpu/test_check_container.py"
 check "GPU containers: check_container.py passes good images and finds each fault" rc_is 0
+runs python3 "$SRC/scripts/gpu/test_image_kit.py"
+check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes (release_test.py)" rc_is 0
 

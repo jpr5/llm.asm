@@ -246,13 +246,30 @@ jobs:
           [ "$FAMILY" != amd-v710 ] || SAYS='cannot open /dev/vfio/vfio'
           # crane: the docker daemon does not pull from the runner's plain-HTTP registry
           crane pull --platform linux/amd64 "$REF" img.tar
-          IMG=$(docker load -i img.tar | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
-          rm -f img.tar
+          # without its model, for a run on a card (scripts/gpu/v710-check.sh): what is
+          # put together from that again is what starts here
+          python3 scripts/gpu/image_kit.py pack img.tar kit.tgz
+          if [ -n "${WEIGHTS:-}" ]; then
+            rm -f img.tar
+            IMG=$(python3 scripts/gpu/image_kit.py load kit.tgz "$WEIGHTS" | docker load | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
+          else
+            IMG=$(docker load -i img.tar | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
+            rm -f img.tar
+          fi
+          ls -l kit.tgz
           docker run -d --name tie-gpu-check --read-only --cap-drop ALL "$IMG" > /dev/null
           for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q "$SAYS" && break; sleep 2; done
           docker logs tie-gpu-check 2>&1 | tail -20
           docker logs tie-gpu-check 2>&1 | grep -q "$SAYS"
           docker rm -f tie-gpu-check > /dev/null
+
+      - name: Keep the image without its model
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-kit-${{ env.KIND }}-${{ matrix.row }}
+          path: kit.tgz
+          retention-days: 14
+          overwrite: true      # an earlier attempt's
 
       - name: What a version tag would do with it
         if: ${{ !(inputs.push && github.ref_type == 'tag') }}

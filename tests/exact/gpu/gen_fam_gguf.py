@@ -48,6 +48,18 @@ CPU engine:
                       key and 2 value heads) in 0, gated attention (8 heads of 256 on 1 KV head) in 1;
                       16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
                       expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
+  synth-nm-g4.gguf    nemotron_h (the types of NVIDIA's Nemotron 3 Nano 4B Q4_K_M): dim 192 (3136's kind: a multiple of
+                      128 and 64 more), blocks M F A M F; a mixer has 16 heads of 80, state 128, 8 groups (ssm_in's
+                      4,624 rows no multiple of 64); attention 10 heads of 128 on 2 KV heads (5 each); FFN 512; the
+                      matrices with rows of 192 Q5_0, the others Q4_K, an untied Q8_0 output.weight
+  synth-nl-g4.gguf    nemotron_h_moe (Nemotron 3.5 Lightning 30B-A3B's Q4_0 file): dim 384, a mixer and an attention
+                      layer (16 heads of 128 on 1 KV head), each with 16 experts of 192 (6 used) and a shared one of 384;
+                      Q4_0 experts, the rest Q8_0
+  synth-nl-g5.gguf    the same with Nemotron 3 Nano 30B-A3B's Q4_K_M types (Q5_0, Q5_1, Q8_0, Q4_K)
+  synth-gh-g4.gguf    granitehybrid (IBM's Granite 4.0-H micro Q4_K_M): dim 256, 4 layers, Mamba-2 (8 heads of 64, state
+                      128, one group) but for layer 2, attention (4 heads of 64 on 1 KV head); FFN 512; ssm_out and
+                      the tied embedding Q6_K, the rest Q4_K
+  synth-gh-g6.gguf    the same with heads of 128 (h-1b: 2 on 1 KV head), Q6_K attn_v and ffn_down, Q8_0 ssm_in
 
   synth-gm-g16.gguf   gemma4 (unsloth's gemma-4-12b Q4_K_M types): dim 256, FFN 512, 3 layers: two sliding-window ones
                       (window 6; 16 heads of 256 on 8 KV heads), one global (16 heads of 512 on 1 KV head, no
@@ -297,6 +309,32 @@ def build_moe(rng, q3m):
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
 
 
+def build_nemotron(rng):
+    """aarch64/tests/nemotron_test.py's file in the shapes of the 4B (and its types)."""
+    import nemotron_test as nm
+    q4, q5 = g.T_Q4_K, nm.T_Q5_0
+    return nm.build(rng, nm.vocabulary(rng), dim=192, hidden=512, pattern="MFAMF", heads=10, kvh=2, hd=128, H=16, P=80, N=128, G=8,
+                    types=dict({k: q5 for k in ("emb", "q", "k", "v", "in", "up")}, o=q4, out_proj=q4, down=q4, out=g.T_Q8_0))
+
+
+def build_nemotron_moe(rng, q40):
+    """The same in the shapes of the 30B-A3Bs: q40: Nemotron 3.5 Lightning's Q4_0 file (Q4_0 experts, every other
+    matrix Q8_0), else Unsloth's 3 Nano Q4_K_M (Q5_0 rows of dim values but for the shared expert's Q5_1,
+    Q4_K and Q8_0 the others). The real files have no expert_gating_func."""
+    import nemotron_test as nm
+    t = dict.fromkeys(("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh"), g.T_Q8_0) if q40 else dict(up_sh=nm.T_Q5_1, o=g.T_Q4_K, out_proj=g.T_Q4_K)
+    return nm.build(rng, nm.vocabulary(rng), moe=True, dim=384, pattern="MFAF", heads=16, kvh=1, hd=128, H=8, P=64, N=128, G=8, E=16, K=6,
+                    F=192, Fsh=384, drop=("nemotron_h_moe.expert_gating_func",), types=dict(t, up_exps=g.T_Q4_0, down_exps=g.T_Q4_0) if q40 else t)
+
+
+def build_graniteh(rng, heads, **types):
+    """aarch64/tests/granite_test.py's file in the shapes of Granite 4.0-H."""
+    import granite_test as gt
+    t = dict({k: g.T_Q4_K for k in ("in", "q", "k", "v", "o", "gate", "up", "down")}, out_proj=g.T_Q6_K, emb=g.T_Q6_K)
+    return gt.build(rng, dim=256, hidden=512, layers=4, attn=(2,), heads=heads, kvh=1, H=8, N=128,
+                    vocab=g.arch_vocabulary(rng, "granite", 4099), types=dict(t, **types))
+
+
 def build_gemma(rng, heads, types):
     import gemma_test as gt
     vocab, merges = gt.vocabulary()
@@ -378,7 +416,10 @@ def main():
                        ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
                        ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True)),
                        ("synth-mu-g16.gguf", lambda r: build_muse(r, 16, 1, {})),
-                       ("synth-mu-mix.gguf", lambda r: build_muse(r, 4, 2, dict(v=g.T_Q6_K, down=g.T_Q6_K, lm=g.T_Q6_K, emb=g.T_Q8_0)))):
+                       ("synth-mu-mix.gguf", lambda r: build_muse(r, 4, 2, dict(v=g.T_Q6_K, down=g.T_Q6_K, lm=g.T_Q6_K, emb=g.T_Q8_0))),
+                       ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
+                       ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
+                       ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
         if a.only not in (None, name):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))

@@ -46,9 +46,10 @@ fast)
 	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops "$out/tieops-trace"
 	m=synth-gm-${GEMMA:-g16}.gguf
 	python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
+	seq -s , 300 71 442 > "$out/ids3"
 	seq -s , 300 71 868 > "$out/ids9"
 	seq -s , 300 29 793 > "$out/ids18"
-	exec python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$out/$m" "$out/ids9+1" "$out/ids18:8+1" ;;
+	exec python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$out/$m" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
 *)
 	echo "test_gemma.sh: kernels, server or fast" >&2; exit 2 ;;
 esac

@@ -242,6 +242,8 @@ jobs:
         run: |
           python3 scripts/test_model_check.py build/asm-llm
           python3 scripts/test_model_check.py build/avx1/asm-llm
+      - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
+        run: make test-hostile-files
       - name: Quality check and calibration tools (make test-eval)
         run: make test-eval
       - name: scripts/tie check and the template rewrite (make test-tie)

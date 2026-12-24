@@ -45,21 +45,25 @@ u32 kvb     = 2 + 2 * EXACT
 ; FP16 KV, as many positions as fit beside the weights and 512 MiB
 context cap=min(meta_or(@context_length,4096),65536) per_pos=nlayer*kvd*2*kvb reserve=WTS+536870912
 
-tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k q8_0
-tensor  out_norm  "output_norm.weight"  types f32
-tensor  head      "output.weight" optional  types q4_k q5_k q6_k q8_0
-ltensor attn_norm "blk.%d.attn_norm.weight"  types f32
-ltensor ffn_norm  "blk.%d.ffn_norm.weight"  types f32
-ltensor wq        "blk.%d.attn_q.weight"  types q4_k q5_k q6_k q8_0
-ltensor wk        "blk.%d.attn_k.weight"  types q4_k q5_k q6_k q8_0
-ltensor wv        "blk.%d.attn_v.weight"  types q4_k q5_k q6_k q8_0
-ltensor q_norm    "blk.%d.attn_q_norm.weight"  types f32
-ltensor k_norm    "blk.%d.attn_k_norm.weight"  types f32
-ltensor wo        "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0
-ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32
-ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q4_k q5_k q6_k q8_0
-ltensor wue       "blk.%d.ffn_up_exps.weight"  types q4_k q5_k q6_k q8_0
-ltensor wde       "blk.%d.ffn_down_exps.weight"  types q4_k q5_k q6_k q8_0
+tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  out_norm  "output_norm.weight"  types f32  shape k=dim
+tensor  head      "output.weight" optional  types q4_k q5_k q6_k q8_0  shape k=dim m=rows(emb)
+ltensor attn_norm "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor ffn_norm  "blk.%d.ffn_norm.weight"  types f32  shape k=dim
+ltensor wq        "blk.%d.attn_q.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=qd
+ltensor wk        "blk.%d.attn_k.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=kvd
+ltensor wv        "blk.%d.attn_v.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=kvd
+ltensor q_norm    "blk.%d.attn_q_norm.weight"  types f32  shape k=hd
+ltensor k_norm    "blk.%d.attn_k_norm.weight"  types f32  shape k=hd
+ltensor wo        "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0  shape k=qd m=dim
+ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32  shape k=dim m=nexp
+ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=nexp * eff
+ltensor wue       "blk.%d.ffn_up_exps.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=nexp * eff
+ltensor wde       "blk.%d.ffn_down_exps.weight"  types q4_k q5_k q6_k q8_0  shape k=eff m=nexp * dim
+
+; what the kernels and the buffers below take
+check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd % 2 == 0 && dim <= 32768 && hd <= 256 && \
+      qd <= 32768 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && eff > 0 && eff <= 32768
 
 u32 vocab   = rows(emb)
 

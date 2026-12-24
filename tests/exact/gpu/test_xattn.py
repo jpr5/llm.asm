@@ -271,11 +271,11 @@ def t_attnb(rng):
         inc += '%%assign xb_nv %d\nXATTNB k_x_attn_b%s\n' % (HD // 32, SFX)
     for shc, nkv, B, start, maxseq, g in [(64, 1, 8, 0, 64, 4), (64, 2, 3, 28, 64, 4), (64, 1, 10, 57, 80, 4),
                                           (64, 1, 8, 508, 516, 4), (64, 1, 8, 1020, 1100, 4),
-                                          (1, 1, 2, 1700, 1800, 4), (64, 1, 9, 27, 64, 8), (64, 2, 2, 511, 520, 8)]:
-        if g != 4 and HD != 128:                         # (groups of 8: heads of 128 alone)
+                                          (1, 1, 2, 1700, 1800, 4), (64, 1, 9, 27, 64, 8), (64, 2, 2, 511, 520, 8), (64, 2, 3, 30, 64, 16)]:
+        if g != 4 and HD != 128:                         # (groups of 8 and 16: heads of 128 alone)
             continue
         k = xtest.kernels(("%%define XB_SHC %d\n" % shc) + inc)
-        nh = g * nkv                                     # (8: two CTAs of 4 a KV head)
+        nh = g * nkv                                     # (8, 16: two, four CTAs of 4 a KV head)
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
         kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
@@ -345,10 +345,10 @@ def t_attnc(rng):
     k, L, ok = kern(), xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
     for nkv, start, maxseq, g in [(2, 0, 1024, 4), (1, 40, 512, 4), (1, 99, 512, 4), (1, 511, 1024, 4),
-                                  (1, 1236, 2048, 4), (2, 40, 512, 8), (1, 1100, 1536, 8)]:
+                                  (1, 1236, 2048, 4), (2, 40, 512, 8), (1, 1100, 1536, 8), (2, 530, 1024, 16)]:
         if g != 4 and HD != 128:
             continue
-        nh = g * nkv                                     # (8: two CTAs of 4 a KV head)
+        nh = g * nkv                                     # (8, 16: two, four CTAs of 4 a KV head)
         qkvd, CH, n = (nh + 2 * nkv) * HD, maxseq // 512, start + 1
         x = rng.standard_normal((1, qkvd)).astype(np.float32)
         kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)

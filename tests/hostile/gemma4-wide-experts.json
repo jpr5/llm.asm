@@ -1,0 +1,1 @@
+{"file":"synth-gm-moe.gguf","ops":[["num","gemma4.expert_feed_forward_length",2048],["fit"],["again"]],"options":["-t","1","-n","8","-c","2048","--fast","-p"," "]}

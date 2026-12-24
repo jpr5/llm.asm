@@ -210,12 +210,14 @@ record_one:
     push r12
     push r13
     mov r12,rdi
-    mov eax,[r12+OPA_OP]
-    mov ecx,eax
+    mov ecx,[r12+OPA_OP]
+    cmp ecx,32                          ; (the mask is 32 bits: ops from 32 on are
+    jae .now                            ; never held)
     mov eax,1
     shl eax,cl
     test [rel pack_hold_ops],eax
     jnz .hold
+.now:
     mov rdi,r12
     xor esi,esi
     xor edx,edx
@@ -459,6 +461,15 @@ ready_side_inputs:
     push rbx
     push r12
     mov r12,rdi
+    cmp dword [r12+OPA_OP],OP_NORM_ADD  ; (reads its OUT too: f32, or an error)
+    jne .in
+    mov edi,[r12+OPA_OUT]
+    mov esi,FMT_F32
+    mov edx,[r12+OPA_K]
+    call ensure_fmt
+    test rax,rax
+    jnz .r
+.in:
     mov ebx,1
 .l: cmp ebx,OPA_NACT
     jae .ok
@@ -1323,6 +1334,13 @@ out_slots:
     db 1 << 2           ; ADD_BIAS
     db 1 << 2           ; NORM_MUL
     db 1 << 2           ; SGATE
+    db 0                ; -
+    db 1 << 2           ; CONV_SSM
+    db (1 << 2) | (1 << 3)  ; SSM_SCAN: out; A3 the steps and decays
+    db 1 << 2           ; SSM_NORM
+    db 1 << 2           ; RELU2
+    db 1 << 2           ; ADDTO
+    times OP_COUNT - ($ - out_slots) db 0
 
 section .data
 align 4

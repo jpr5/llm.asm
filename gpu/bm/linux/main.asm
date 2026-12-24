@@ -118,6 +118,12 @@ _start:
     js no_model
     mov [rel env+QE_GGUF_BASE],rax
     mov [rel env+QE_GGUF_SIZE],r13
+    mov rdi,rax                         ; (the runtime reads no further than a whole file's header says)
+    mov rsi,r13
+    call gguf_whole
+    lea rsi,[rel s_cut]
+    test rax,rax
+    jnz die
     ; the GPU, or (a command starting "null") no GPU: host memory, copies,
     ; launches that do nothing -- every host path, off a GPU
     mov rax,[rel argv]
@@ -379,6 +385,11 @@ _start:
     extern ops_ple_base, ops_ple_size
     mov [rel ops_ple_base],rax
     mov [rel ops_ple_size],r13
+    mov rdi,rax
+    mov rsi,r13
+    call gguf_whole
+    test rax,rax
+    jnz .ple_bad
     pop rcx
     jmp .env
 .ple_bad:
@@ -763,6 +774,8 @@ dump_logits:
     pop r12
     pop rbx
     ret
+
+%include "../../gguf_whole.inc"      ; (from gpu/bm/runtime/ops)
 
 ; read_ids(rdi = path, r9 = out, u32 x MAX_IDS) -> rbx = count: a file's decimal
 ; numbers, any separators
@@ -1437,6 +1450,7 @@ s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context (TIE_MAX_SEQ=N sets it)", 10, 0
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R]", 10, 0
 s_no_model:  db "tieops: cannot map the model", 10, 0
+s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
 s_load_fail: db "tieops: the model engine did not start", 10, 0
 s_load:      db "tieops: loaded in ", 0

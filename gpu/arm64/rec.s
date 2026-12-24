@@ -174,7 +174,7 @@ record_one:
         mov     x19, x0
         ldr     w9, [x19, #OPA_OP]
         LDRG    w10, pack_hold_ops
-        lsr     w10, w10, w9
+        lsr     x10, x10, x9                    // (32 bits: ops from 32 on are never held)
         tbnz    w10, #0, 2f
         mov     w1, #0
         mov     w2, #0
@@ -914,8 +914,8 @@ out_slots:                                      // the slots each op writes, the
         .if     (. - out_slots) - OP_COUNT
         .error  "out_slots: one byte an op (gpu/bm/runtime/ops/graph.asm)"
         .endif
-        .if     OP_COUNT > 32
-        .error  "pack_hold_ops has 32 bits"
+        .if     OP_COUNT > 64
+        .error  "record_one shifts pack_hold_ops by an op's number"
         .endif
         .if     (FMT_Q8E - 64) | (OPA_SIZE & 15) | (OPA_NACT - 8)
         .error  "g_own has six forms, a call is copied 16 bytes at a time, act_slot knows 8 slots"

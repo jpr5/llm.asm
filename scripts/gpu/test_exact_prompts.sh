@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | gemma | q3moe | q35moe] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | phi3 | h64 | gemma | q3moe | q35moe | gptoss] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -33,6 +33,11 @@
 # 31B's): one token, generated tokens, a tail, and nine tokens, past the window.
 # A generated token reads Q6_K rows there: the contract's own model gives its
 # logits (tests/exact/gpu/ref_steps.py). GEMMA: one of the two files alone.
+# gptoss: synth-gptoss.gguf (gpt-oss's shapes: MXFP4 experts, rows of 320 and
+# 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
+# prompts and a chunk past the window with two generated tokens; and
+# synth-gptoss-e.gguf (32 experts, subnormal scales, blocks of zeros, a window
+# of 3, groups of 4 query heads).
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
@@ -55,6 +60,9 @@ q3moe)
 q35moe)
 	out=$out-q35moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
+gptoss)
+	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;
@@ -97,6 +105,12 @@ elif [ "${1:-}" = gemma ]; then
 	rc=0
 	export STEPS_REF=1
 	for m in $model; do prompts "$m" "$out/ids1" "$out/ids3+2" "$out/ids5:4" "$out/ids9" || rc=1; done
+	[ $rc = 0 ]
+elif [ "${1:-}" = gptoss ]; then
+	rc=0                                # (1,100 tokens)
+	for n in 1 3 5 9 20; do seq -s , 30 37 $((30 + 37 * (n - 1))) > "$out/ids$n"; done
+	prompts "$out/synth-gptoss.gguf" "$out/ids1" "$out/ids5:4" "$out/ids9+2" "$out/ids20" || rc=1
+	prompts "$out/synth-gptoss-e.gguf" "$out/ids3+1" "$out/ids20" || rc=1
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

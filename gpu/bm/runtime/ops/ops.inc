@@ -40,6 +40,7 @@
 %define WT_BF16         30
 %define WT_IQ4_NL       20
 %define WT_IQ4_XS       23
+%define WT_MXFP4        39
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -122,7 +123,8 @@
 %define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
 %define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
 %define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
-%define OP_COUNT        28      ; (graph.asm out_slots: ops 0 .. 27)
+%define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
+%define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top
@@ -184,6 +186,8 @@
 %define ATA_WINDOW      (OPA_AUX + 112) ; u32 ATTENTION: a sliding window, the positions a row sees,
                                         ;  its own among them (position p: max(p + 1 - window, 0)
                                         ;  .. p); 0: all. Rows with PM_WINDOW alone take it
+%define ATA_SINK        (OPA_AUX + 120) ; u64 ATTENTION: a sink a query head (f32 [heads]), a score
+                                        ;  without a value; 0: none. Rows with PM_SINK alone take it
 %define NRA_W           (OPA_AUX + 0)   ; OP_NORM: weights VA
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
@@ -229,6 +233,13 @@
 %define MOA_NEXP        (OPA_AUX + 8)   ; u32 OP_MOE_GLU: experts; with A4 (a scratch
                                         ;  [B, MOA_USED * K]) and A5 (the expert map) a
                                         ;  backend may group a prompt's rows by expert
+%define MOA_BIAS        (OPA_AUX + 16)  ; u64 OP_MOE_ROUTE: the router's bias (f32 [M]), 0: none
+; OP_MOE_GLU as gpt-oss's, when MOA_BG is not 0 (then all three are; f32, expert-major):
+;  h_j = act(gate . A0 + bg_e, up . A0 + bu_e), act(g, u) = X sigmoid(1.702 X) (Y + 1),
+;  X = min(g, 7), Y = u held to -7 .. 7; y_j = down . h_j + bd_e. Rows with PM_OAI alone
+%define MOA_BG          (OPA_AUX + 16)
+%define MOA_BU          (OPA_AUX + 24)
+%define MOA_BD          (OPA_AUX + 32)
 %define GNA_FLAGS       (OPA_AUX + 16)  ; u32 OP_GATED_NORM 1: sigmoid(A1), not silu (Qwen4)
 %define GNA_LDZ         (OPA_AUX + 20)  ; u32 A1's row stride in floats (0: M)
 ; OP_HC_PRE .. OP_HC_ADD
@@ -301,6 +312,8 @@
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode
 %define PM_WINDOW       0x100           ; ATTENTION with ATA_WINDOW
+%define PM_SINK         0x200           ; ATTENTION with ATA_SINK
+%define PM_OAI          0x400           ; MOE_ROUTE with MOA_BIAS, MOE_GLU with MOA_BG
 
 %define PB_ANY          3
 %define PB_ONE          1       ; B == 1 (decode)

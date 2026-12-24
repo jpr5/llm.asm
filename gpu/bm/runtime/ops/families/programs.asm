@@ -22,6 +22,7 @@ prog_table:
     dq prog_phi3
     dq prog_qwen4
     dq prog_gemma4
+    dq prog_gptoss
 prog_table_end:
 
 section .rodata
@@ -58,3 +59,6 @@ prog_qwen4:
 align 8
 prog_gemma4:
 %include "gemma4.asm"
+align 8
+prog_gptoss:
+%include "gptoss.asm"

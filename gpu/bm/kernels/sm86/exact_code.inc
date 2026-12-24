@@ -27,10 +27,12 @@ pack_code_start:
 %endif
 %ifndef SASS_SM120                      ; heads of 64 (heads_rows.inc)
 %include "exact_heads.inc"
+%include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "heads_fast.inc"
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"
 %include "gemma_fast.inc"
+%include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

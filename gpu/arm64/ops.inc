@@ -1,14 +1,19 @@
 // ops.inc -- written by gen.py from gpu/bm/runtime/ops/ops.inc; do not edit.
         .equ    WT_F32, 0
         .equ    WT_F16, 1
+        .equ    WT_Q5_0, 6
+        .equ    WT_Q5_1, 7
         .equ    WT_Q8_0, 8
+        .equ    WT_Q3_K, 11
         .equ    WT_Q4_K, 12
         .equ    WT_Q5_K, 13
         .equ    WT_Q6_K, 14
         .equ    WT_BF16, 30
         .equ    WT_IQ4_NL, 20
+        .equ    WT_IQ3_S, 21
         .equ    WT_IQ4_XS, 23
         .equ    WT_MXFP4, 39
+        .equ    WT_EXPERTS, 0x80
         .equ    WT_NONE, 0xffffffff
         .equ    WT_ANY, 0xfffffffe
         .equ    LAY_PACK, 0
@@ -49,7 +54,11 @@
         .equ    OP_PLE_ROWS, 24
         .equ    OP_PLE_MIX, 25
         .equ    OP_SCALE, 17
-        .equ    OP_COUNT, 29
+        .equ    OP_NORM_ADD, 18
+        .equ    OP_SOFTCAP, 19
+        .equ    OP_NORM_MUL, 29
+        .equ    OP_GEGLU, 27
+        .equ    OP_COUNT, 30
         .equ    OP_ADD_BIAS, 28
         .equ    OP_QSA_INDEX, 26
         .equ    OPA_OP, 0
@@ -103,12 +112,16 @@
         .equ    NRA_EPS, (OPA_AUX + 8)
         .equ    NRA_FLAGS, (OPA_AUX + 12)
         .equ    NRF_LAST, 1
+        .equ    NAA_SCALE, (OPA_AUX + 16)
+        .equ    NMA_C, (OPA_AUX + 16)
         .equ    ATF_QKNORM, 1
         .equ    ATF_F16KV, 2
         .equ    ATF_BIAS, 4
         .equ    ATF_QGATE, 8
         .equ    ATF_GATE, 16
         .equ    ATF_PAIRS, 32
+        .equ    ATF_VNORM, 64
+        .equ    ATF_VISK, 128
         .equ    CVA_STATE, (OPA_AUX + 0)
         .equ    CVA_NQK, (OPA_AUX + 8)
         .equ    CVA_NV, (OPA_AUX + 12)
@@ -191,6 +204,7 @@
         .equ    PM_FAST, 1
         .equ    PM_EXACT, 2
         .equ    PM_XTEST, 4
+        .equ    PM_FTEST, 8
         .equ    PM_WINDOW, 0x100
         .equ    PM_SINK, 0x200
         .equ    PM_MOEX, 0x400
@@ -207,6 +221,7 @@
         .equ    PL_SRC_BYTES, 8
         .equ    PL_DST_BYTES, 12
         .equ    PL_ROW_ALIGN, 16
+        .equ    PL_AS, 20
         .equ    PL_CONVERT, 24
         .equ    PL_SIZE, 32
         .equ    TR_NAME, 0
@@ -229,7 +244,9 @@
         .equ    TR_PROWS, 92
         .equ    TR_ONLY2, 96
         .equ    TR_USED, 100
-        .equ    TR_SIZE, 104
+        .equ    TR_SRCT, 104
+        .equ    TR_FTYPE, 108
+        .equ    TR_SIZE, 112
         .equ    KQ_FX_BYTES, (256 * 128 * 64 * 4)
         .equ    OC_STATE, 0
         .equ    OC_IDS, 8
@@ -267,3 +284,79 @@
         .equ    GK_BATCH, 1
         .equ    FAM_QWEN3, 1
         .equ    FAM_QWEN35, 2
+        .equ    X_PH_FID, 12
+        .equ    X_PH_TOK, 16
+        .equ    X_PH_LAY, 20
+        .equ    X_PH_NSTR, 24
+        .equ    X_PH_STRTAB, 28
+        .equ    X_PH_STRDAT, 32
+        .equ    X_PH_NEXPR, 36
+        .equ    X_PH_EXTAB, 40
+        .equ    X_PH_EXDAT, 44
+        .equ    X_PH_NSC, 48
+        .equ    X_PH_SC, 52
+        .equ    X_PH_NTE, 56
+        .equ    X_PH_TE, 60
+        .equ    X_PH_NTR, 64
+        .equ    X_PH_TR, 68
+        .equ    X_PH_NACT, 72
+        .equ    X_PH_AC, 76
+        .equ    X_PH_NST, 80
+        .equ    X_PH_ST, 84
+        .equ    X_PH_NRO, 88
+        .equ    X_PH_RO, 92
+        .equ    X_PH_NARCH, 96
+        .equ    X_PH_ARCH, 100
+        .equ    X_PH_GF, 104
+        .equ    X_PH_GFLEN, 108
+        .equ    X_PH_GH, 112
+        .equ    X_PH_GHLEN, 116
+        .equ    X_PH_CAP, 120
+        .equ    X_PH_PERPOS, 124
+        .equ    X_PH_RESERVE, 128
+        .equ    X_PH_FLAGS, 132
+        .equ    X_PH_SHORT, 136
+        .equ    X_PH_SCRATCH, 140
+        .equ    X_PH_TMASK, 144
+        .equ    X_PH_EXT, 148
+        .equ    X_K_U32, 1
+        .equ    X_K_F32, 2
+        .equ    X_K_W0, 3
+        .equ    X_K_W1, 4
+        .equ    X_K_W2, 5
+        .equ    X_K_TVA, 6
+        .equ    X_K_ACT, 7
+        .equ    X_K_STATE, 8
+        .equ    X_K_ROPE, 9
+.macro  OUT_SLOTS                               // bit n: the op writes slot n (0 IN, 1 IN2, 2 OUT, 3 .. A3 ..)
+        .byte   0
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   0
+        .byte   1 << 2
+        .byte   0
+        .byte   (1 << 2) | (1 << 1) | (1 << 3)
+        .byte   (1 << 2) | (1 << 6)
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 4) | (1 << 5)
+        .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+.endm

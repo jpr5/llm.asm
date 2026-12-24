@@ -303,9 +303,14 @@ vmbus_wait:
 // at 8, instance GUID at 24, sub_channel_index u16 at 180, child_relid u32
 // at 184, monitor_allocated bit 0 of byte 189, is_dedicated_interrupt bit 0
 // of the u16 at 190, connection_id u32 at 192.
+// A relid is a bit number in half of the interrupt page (vmbus_signal), so an
+// offer with one beyond it is dropped: the bit would be in other memory.
 vmbus_offer:
         ENTER
         mov     x19, x0
+        ldr     w9, [x19, #184]
+        cmp     w9, #(2048 * 8)
+        b.hs    9f
         ADRL    x20, g_hv
         ldr     x21, [x20, #HV_NOFFER]
         cmp     x21, #MAX_OFFERS

@@ -27,7 +27,8 @@ section .rodata
 ; type, bytes per block, where its FP16 scales are, how many (1 or 2)
 fin_blocks:     dd WT_Q4_K, 144, 0, 2,  WT_Q5_K, 176, 0, 2,  WT_Q6_K, 210, 208, 1
                 dd WT_Q5_0, 22, 0, 1,  WT_Q5_1, 24, 0, 2
-                dd WT_Q8_0, 34, 0, 1,  WT_IQ4_NL, 18, 0, 1,  WT_IQ4_XS, 136, 0, 1,  -1, 0, 0, 0
+                dd WT_Q8_0, 34, 0, 1,  WT_IQ4_NL, 18, 0, 1,  WT_IQ4_XS, 136, 0, 1
+                dd WT_Q3_K, 110, 108, 1,  WT_IQ3_S, 110, 0, 1,  -1, 0, 0, 0
 align 16
 fin_x32:        times 4 dd 0x7f800000   ; exponent bits
 fin_x16:        times 8 dw 0x7c00
@@ -195,12 +196,14 @@ fin_up:
     push rdi
     push rsi
     push rax
-    mov edi,[rbx+TR_FTYPE]              ; the file's type
+    mov edi,[rbx+TR_SRCT]               ; the row's type in the file
+    test edi,edi
+    jnz .t
+    mov edi,[rbx+TR_FTYPE]
     and edi,~WT_EXPERTS
-    jnz .ty
+    jnz .t
     mov edi,[rbx+TR_TYPE]
-.ty:
-    mov rdx,[rbx+TR_NE0]
+.t: mov rdx,[rbx+TR_NE0]
     call fin_row
     test eax,eax
     pop rax

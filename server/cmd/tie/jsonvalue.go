@@ -40,7 +40,13 @@ func (o *object) drop(k string) {
 }
 
 // readJSON reads one value: nil, bool, string, json.Number, []any or *object.
-func readJSON(b []byte) (any, error) {
+func readJSON(b []byte) (any, error) { return read(b, false) }
+
+// readOnce is readJSON for an answer: a name that is there twice in an object is an
+// error, since programs differ on which of the two they show.
+func readOnce(b []byte) (any, error) { return read(b, true) }
+
+func read(b []byte, once bool) (any, error) {
 	// encoding/json would read both as U+FFFD, and two different texts would be equal
 	if !utf8.Valid(b) {
 		return nil, errors.New("it is not UTF-8")
@@ -53,34 +59,40 @@ func readJSON(b []byte) (any, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
-	return readValue(d)
+	return readValue(d, once)
 }
 
-func readValue(d *json.Decoder) (any, error) {
+func readValue(d *json.Decoder, once bool) (any, error) {
 	t, err := d.Token()
 	if err != nil {
 		return nil, err
 	}
 	switch t {
 	case json.Delim('{'):
-		o := &object{at: map[string]any{}}
+		o, twice := &object{at: map[string]any{}}, ""
 		for d.More() {
 			k, err := d.Token()
 			if err != nil {
 				return nil, err
 			}
-			v, err := readValue(d)
+			v, err := readValue(d, once)
 			if err != nil {
 				return nil, err
 			}
+			if _, ok := o.at[k.(string)]; ok && twice == "" {
+				twice = dump(k, ", ", ": ")
+			}
 			o.set(k.(string), v)
+		}
+		if once && twice != "" {
+			return nil, errors.New(twice + " is there twice")
 		}
 		_, err := d.Token()
 		return o, err
 	case json.Delim('['):
 		l := []any{}
 		for d.More() {
-			v, err := readValue(d)
+			v, err := readValue(d, once)
 			if err != nil {
 				return nil, err
 			}

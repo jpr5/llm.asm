@@ -248,6 +248,9 @@ func verifyTDQuote(r *Result, p *attest.Platform, boot bool, exp Expect) tdBody 
 	}
 
 	if o := td.GetMrOwner(); len(o) > 0 && !zero(o) {
+		if p.Type == attest.PlatformTDX { // Azure's names the VM in the runtime data
+			r.machine = hex.EncodeToString(o)
+		}
 		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone)", o)
 	}
 	return td

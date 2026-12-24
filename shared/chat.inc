@@ -9,7 +9,7 @@
 ; fit; -1: the template refuses the messages, CR_WHY says why
 ; chat_reply(rdi = CF_*, rsi = bytes, rdx = n, ecx = token id, r8 = READY's ids)
 ; -> rsi, rdx: a token of the reply as the client gets it (server/archtmpl.go
-; harmonyFilter, museFilter, TrimsReplySpace)
+; harmonyFilter, museFilter, inklingFilter, TrimsReplySpace)
 ; chat_name(rdi = kind) -> rax = its family's name, 0: no such kind
 ; chat_thinks(rdi = kind, esi = CRF_* of the model) -> eax = CTH_*: what a request's
 ; think switch can do (server/archtmpl.go thinking)
@@ -25,11 +25,13 @@
 %define CR_SEGS         64              ; out: segments
 %define CR_WHY          72              ; out: the refusal
 %define CR_OPEN         80              ; the segment being written, 0: none
-%define CR_SEPD         88              ; CT_SEP was here
+%define CR_SEPD         88              ; CT_SEP or NOTSYS1 was here
 %define CR_SIZE         96
 %define CRF_THINK       1               ; thinking is on
 %define CRF_OPENS       2               ; kind 0: the prompt then ends in <think> \n (Qwen3.5)
 %define CRF_NOBLOCK     4               ; kind 0: the template has no think block (Qwen3-Next)
+
+%define CRF_ANSWER      8               ; the reply is JSON: the prompt opens the answer's message
 
 %define CTH_ON          1               ; thinking can be turned on
 %define CTH_OFF         2               ; and off
@@ -100,7 +102,7 @@ ct_k_%1:
 %rotate 1
 %endrep
 %endmacro
-CT_OPS ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE
+CT_OPS ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, TURNS, DONE, IDN
 %macro CT_OP 2
 %if CT_PASS == CT_PROGS
     db      CTO_%1, %2
@@ -108,6 +110,9 @@ CT_OPS ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, 
 %endmacro
 %macro CT_ID 1
     CT_OP   ID, %1
+%endmacro
+%macro CT_IDN 1
+    CT_OP   IDN, %1
 %endmacro
 %macro CT_LIT 1
     CT_OP   LIT, CTT_%1
@@ -159,7 +164,7 @@ CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, AFTEREND, ESC,
 %endrep
 %endmacro
 CT_CONDS USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT, NOSTRENGTH
+CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT, NOSTRENGTH, NOTSYS1, ANSWER
 %macro CT_WHEN 1
     CT_OP   WHEN, CTC_%1
 %endmacro
@@ -219,11 +224,17 @@ align 4
 .ops:
     dd      .o_id - .ops, .o_lit - .ops, .o_sep - .ops, .o_cut - .ops, .o_role - .ops, .o_body - .ops
     dd      .o_date - .ops, .o_each - .ops, .o_next - .ops, .o_take - .ops, .o_again - .ops
-    dd      .o_when - .ops, .op - .ops, .o_turns - .ops, .o_done - .ops
+    dd      .o_when - .ops, .op - .ops, .o_turns - .ops, .o_done - .ops, .o_idn - .ops
 
+.o_idn:
+    mov     rax, [rbx + CR_IDS]
+    mov     eax, [rax + rcx*4]
+    inc     eax
+    jmp     .o_tok
 .o_id:
     mov     rax, [rbx + CR_IDS]
     mov     eax, [rax + rcx*4]
+.o_tok:
     call    chat_tok
     jnc     .op
 .long:
@@ -340,7 +351,19 @@ align 4
     dd      .w_user - .conds, .w_asst - .conds, .w_sys - .conds, .w_nasst - .conds, .w_asstx - .conds
     dd      .w_sys - .conds, .w_nsys - .conds, .w_sysx - .conds, .w_sysid - .conds, .w_systx - .conds
     dd      .w_think - .conds, .w_nothink - .conds, .w_closed - .conds, .w_opened - .conds
-    dd      .w_turn - .conds, .w_turnend - .conds, .w_thsys - .conds, .w_thsysx - .conds, .w_nostr - .conds
+    dd      .w_turn - .conds, .w_turnend - .conds, .w_thsys - .conds, .w_thsysx - .conds, .w_nostr - .conds, .w_nsys1 - .conds
+    dd      .w_answer - .conds
+.w_answer:
+    test    esi, CRF_ANSWER
+    jnz     .op
+    jmp     .no
+.w_nsys1:
+    cmp     edx, CM_SYSTEM
+    je      .no
+    cmp     qword [rbx + CR_SEPD], 0
+    mov     qword [rbx + CR_SEPD], 1
+    je      .op
+    jmp     .no
 .w_thsys:
     test    esi, CRF_THINK
     jz      .no
@@ -886,6 +909,8 @@ chat_reply:
     je      .harmony
     cmp     eax, 21
     je      .muse
+    cmp     eax, 22
+    je      .inkling
     cmp     eax, 7                      ; Mistral: SentencePiece's space in front of a reply
     jne     .r
     test    rdx, rdx
@@ -951,6 +976,24 @@ chat_reply:
     lea     rsi, [rel ct_think_close]
     mov     edx, 11
     ret
+.inkling:                               ; <|content_text|> 1, <|end_message|> 2, <|content_thinking|> 5
+    cmp     ecx, [r8 + 8]
+    je      .end
+    cmp     ecx, [r8 + 4]
+    je      .ik_text
+    cmp     ecx, [r8 + 20]
+    je      .ik_thoughts
+    cmp     byte [rdi + CF_STATE], 2
+    je      .r
+    jmp     .none
+.ik_text:
+    mov     byte [rdi + CF_STATE], 2
+    mov     byte [rdi + CF_CHAN], 1
+    jmp     .none
+.ik_thoughts:
+    mov     byte [rdi + CF_STATE], 1
+    mov     byte [rdi + CF_CHAN], 0
+    jmp     .message
 .muse:                                  ; <|start|> 1, <|message|> 2, <|eot|> 3, <|eom|> 4; CF_CHAN
     cmp     ecx, [r8 + 8]               ; 1: the message is not to "self"
     je      .mu_message
@@ -1016,7 +1059,7 @@ chat_thinks:
     mov     eax, CTH_ON | CTH_OFF
     cmp     edi, 13                     ; gpt-oss
     je      .r
-    cmp     edi, 18                     ; Qwen4, Ornith 1.5, Qwen3.8, Muse Glimmer
+    cmp     edi, 18                     ; Qwen4, Ornith 1.5, Qwen3.8, Muse Glimmer, Inkling 2
     jae     .r
     test    edi, edi
     jz      .qwen

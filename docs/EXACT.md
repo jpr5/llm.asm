@@ -19,7 +19,7 @@ Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast
 | Phi-4-mini | the LM head | every other |
 | Muse Glimmer | ffn_down, the LM head | the rest |
 | Gemma 4 | v beside Q4_K q and k in sliding-window layers with their own KV rows, ffn_down, a tied embedding as the LM head | the rest |
-| Qwen3.5, the Qwen mixtures of experts, Qwen4, gpt-oss | none | all |
+| Qwen3.5, the Qwen mixtures of experts, Qwen4, gpt-oss, Inkling 2 | none | all |
 
 Every token of a prompt reads the prompt's rows, the last one too, whether the prompt is read in chunks or a token at a time (`--no-batch`). So does every token of a request that generates nothing (`/v1/decide`, `/v1/embeddings`, `/v1/rerank`, `/v1/systemone`; the engine's SCORE and POINT): the shared beginning, each question and each option. Only a token that was generated and is fed back reads the other rows.
 
@@ -159,6 +159,17 @@ Some matrices are one to the engine and have one row format for prompts: `ffn_ga
 ### MXFP4 (gpt-oss's experts)
 
 Row: `K/2` bytes of codes, then `K/32` scale bytes `e`. Byte `j` of a block of 32 holds weight `j` in its low nibble and weight `16 + j` in its high one. The code's three low bits stand for `V = 0, 1, 2, 3, 4, 6, 8, 12`, the high bit for the sign, and the block's scale is `ws = 2^(e - 128)` (half the format's `2^(e - 127)`, since `V` is twice its values; subnormal for `e < 2`). With the integers `V` as codes and `ws` as the scales the steps are Q8_0's.
+
+### NVFP4 rows
+
+Inkling 2's experts. Row: `K/2` bytes of codes, then `K/16` scale bytes, `K` a multiple of 64. Group `s` is 16 weights: byte `8s + j` of the codes holds weight `16s + j` in its low nibble and weight `16s + 8 + j` in its high one. A code stands for `V` as in MXFP4, twice its value. The scale byte is an exponent `e` (4 bits) and `m` (3 bits) under a sign bit that counts as 0; a byte `0x7F` (no number) counts as 0: `d = 2^(e - 11) (8 + m)` for `e > 0`, `m 2^-10` for `e = 0`, half the format's value since `V` is twice its. The activations are quantized as for Q8_0 (blocks of 32, scales `xs`). Per row:
+
+    T_s = sum of V_j * xq_j over the group's 16                exact integers
+    F_l = fma(float(T_s), fl(d_s * xs_{floor(s / 2)}), F_l)    l = s mod 8, s ascending, from +0
+    G_l = fl(F_l + F_{l+4})                                    l = 0..3
+    y   = fl(fl(G_0 + G_1) + fl(G_2 + G_3))
+
+`exact_ref.c`: `dot_nvfp4`; x86 `shared/matmul_nv.inc`, arm64 `aarch64/nv.inc`. Prompts and generating read the same rows.
 
 ## Elementwise operations and reductions
 
@@ -320,6 +331,29 @@ and at the end `logits = W_head N(x)`. Phi-4-mini's `attn_qkv` and `ffn_up` hold
 - *Sink.* A head's sink `a` is a score without a value. With one chunk: `o_i = fl(c * o_i)`, `c = fl(S / fl(S + exp(fl(a - M))))` from the chunk's `M` and `S`. With several, `L` of the merge ends with `L = fl(L + exp(fl(a - M)))`.
 - *Frequencies* (YaRN by correction dimensions; binary64, RoPE's `log`; head size `hd`, `lt = log(theta)`): `corr(b) = hd * log(L / (b * 2 pi)) / (lt + lt)`; `lo = max(floor(corr(beta_fast)), 0)`, `hi = min(ceil(corr(beta_slow)), hd - 1)`; `mix_i = 1 - min(max((i - lo) / max(hi - lo, 0.001), 0), 1)`; `inv_freq_i = ((1 - mix_i) * (1 / s) + mix_i) * inv_freq_i`; the cosines and sines times `(float)(log(s) * 0.1 + 1)`.
 - *Experts.* `l_e = fl(dot(router_e, h) + b_e)`; choice and weights as Gemma's steps 2; each expert `y = W_down,e act(W_gate,e h, W_up,e h) + b`, `act(g, u) = fl(fl(X / fl(exp(fl(X * -1.702)) + 1)) * fl(Y + 1))` with `X = min(fl(g + bg), 7)`, `Y = max(min(fl(u + bu), 7), -7)`; the output is `o = fma(w_e, y_e, o)` from +0 in ascending id, then `x = x + o`.
+
+**Inkling 2** (`model.py`: `Inkling`; x86 `shared/inkling.inc`, arm64 `aarch64/inkling.inc`; `d` its width). The layers of the loop run once per pass, each time with a cache and a history of their own; the others once. `n(x)` is RMSNorm with weights 1 and epsilon 1e-6, `N(x)` with the block's weights and the file's epsilon.
+
+- *States.* What `x` was in front of each layer whose number is a multiple of `block_size`, after `n`, and at last `n(x)` itself. `mix(S, w)`: `s_i = fl(dot(S_i, w) * fl(1 / fl(sqrt(d))))`, `e_i = cut((float) exp(double(fl(s_i - max s))))`, `E` their sum in order from +0, the result the chain `y = fma(fl(e_i / E), S_i, y)` from +0 in order.
+- *Passes.* Each begins with the loop's first `x` and the states from before the loop. Pass 2 and later have a bank: the states that the pass before made, but its first, and `n` of its last `x`. A visit there has four messages, `m_j = mix(bank, Q_j)` for q, k, v and the feed-forward, and `control(y, m) = fl(fl(y - fl(f * y)) + fl(g * m))`: `u_r = dot(D_r, [n(y); n(m)])`, `f` and `g` the chains `fma(u_r, F_r, f)` and `fma(u_r, G_r, g)` over `r` from +0, each value through Gemma's `softcap` with `c = 1`.
+
+One visit of layer `l`:
+
+    a_q, a_k, a_v = mix(states, A_q), mix(states, A_k), mix(states, A_v)    one of them for all three in a sliding-window
+                                                                            layer; x itself in layer 0
+    in a later pass a_j = control(a_j, m_j);  h_j = N_j(a_j)
+    k = clip(conv(W_k h_k));  v = conv(W_v h_v), each head through n
+    q, r = clip(fl((W_q h_q) * c_q)), clip(fl((W_r h_q) * c_r)), per head
+    o = the heads' outputs, times the sigmoid of W_g h_q (Qwen3.5's attention gate);  o = conv(W_o o)
+    x = o where l is a multiple of block_size, else fl(x + o)
+    b = mix(states, B), in a later pass control(b, m_ffn);  x = fl(x + conv(experts(N(b))))
+
+- *conv.* Gated DeltaNet's convolution over four positions with the file's taps (the three rows before are state, zeros at the start), then in a full layer's k and v, per KV head, four more taps `t = dot(T, h)`: `y = fma(t_i, x_{-i}, y)`, `i = 0..3`, the newest first; then `fl(fl(x + y) * fl(1 / fl(sqrt(5))))`, with the second taps `fl(1 / fl(sqrt(9)))`.
+- *clip(x, c)*: `x * fl(c / max(fl(sqrt(dot(x, x))), c))` per head (the norm over zeros up to a multiple of 32 values).
+- *Position.* A head's bias at distance `t` is the chain `b_t = fma(r_j, table_{j,t}, b_t)` over its `r` from +0, 0 beyond the table. A score is `fl(fl(dot(q, k_t) * scale) + b_t)`, and the head has gpt-oss's sink, `dot(sink, h_q)`. In a full layer, past `log_scale_floor` positions `f`: `q` and `r` times `(float)(1 + double(alpha) * log(double(pos + 1) / double(f)))`, after their clips.
+- *Experts.* `p_e = cut((float)(1 / (exp(-double(dot(router_e, h))) + 1)))`; the `k` largest `fl(p_e + bias_e)`, chosen as in Gemma's step 2; `P` the sum of their `p` in rank order, then `+ 1e-20`; `w_e = fl(fl(p_e / P) * expert_weights_scale)`. An expert's `g` and `u` are its gate and up rows times `h` (and its scale, where the file has one), `y = W_down,e fl(softcap(g, beta) * sigmoid(g) * softcap(u, beta'))`, the sigmoid as in the attention gate; the output is `o = fma(w_e, y_e, o)` from +0 in ascending id, `w_e` first times the down rows' scale.
+
+At the start `x = N(the embedding row)`; at the end `logits = softcap(W_out N(mix(states, R)))`.
 
 ## Gated DeltaNet (Qwen3.5)
 
@@ -513,14 +547,14 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
 | Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | Qwen3-Next | yes | no | no | no | covered | qwen3-next-80b-a3b-instruct-q4_k_m: arm64, x86-64 |
-| Qwen4 | yes | refuses to start | no | yes | covered | qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
+| Qwen4 | yes | on the L4, Unsloth's UD-IQ4_XS; others refuse to start | no | yes | covered | qwen4-35b-a3b-ud-iq4_xs: arm64, nvidia, x86-64; qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | no | no | no | covered | gpt-oss-20b-mxfp4: arm64, x86-64 |
 | Gemma 4 26B-A4B | yes | no | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64; gemma-4-26b-a4b-it-ud-q4_k_m: arm64, x86-64 |
 | Nemotron 3 Nano 30B-A3B | yes | no | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64 |
 
 What the table does not say:
 
-- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has no exact rows: the engine refuses to start in exact mode, "no kernel for an op". On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them, and refuses the others and the mixtures of experts: 0.2 has run there with those, on an RTX PRO 6000 ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has exact mode for Unsloth's UD-IQ4_XS, on the L4, with a context of 2,048 tokens ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)); other GPUs and other files refuse to start. On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them, and refuses the others and the mixtures of experts: 0.2 has run there with those, on an RTX PRO 6000 ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 - **AMD.** The Radeon PRO V710 has exact mode for Qwen3 files with attention heads of 128 values, rows of a multiple of 256, and Q8_0, Q4_K and Q6_K matrices. The container takes Qwen3-4B (Q4_K_M, Q8_0) and Qwen3-8B (Q4_K_M) alone, the real files that have run there. No card has run the kernels for RDNA2 and RDNA4: the engine refuses exact mode there and says so.
 - **The cards 0.2 has run on**, and what was compared: [GPU-OPS.md](GPU-OPS.md#tie-exact02-on-the-cards). The table lists an engine only for answers it gave with 0.2. The other files NVIDIA has exact mode for ran there with 0.1 and gave its answers, which are the same bytes as 0.2's.
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.

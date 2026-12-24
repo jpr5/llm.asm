@@ -205,7 +205,7 @@ func TestReceiptOffAndRefused(t *testing.T) {
 		}
 	}
 	ask := `{"messages":[{"role":"user","content":"hi"}],"stream":true,"receipt":true}`
-	eng.prompt = nil // an engine that does not know the flag
+	eng.prompt = nil                                                         // an engine that does not know the flag
 	for _, msg := range []string{"invalid request field", "unknown flags"} { // the CPU engines' and the Metal engine's words
 		eng.err = &EngineError{Code: errField, Msg: msg}
 		if code, got := postRaw(t, ts.URL, ask); code != 400 || !strings.Contains(got, "receipt_unavailable") {
@@ -282,6 +282,19 @@ func TestReceiptPromptDate(t *testing.T) {
 			t.Errorf("Muse Glimmer %s: %d %s\n%s", extra, code, got, text)
 		}
 	}
+	eng.arch = &ArchTemplate{Kind: tplInkling}
+	for extra, want := range map[string]string{``: "high 0.9", `,"reasoning_effort":"none"`: "none 0", `,"reasoning_effort":"max"`: "max 0.99"} {
+		code, got := postRaw(t, ts.URL, msg+extra+`}`)
+		var text []byte
+		for _, s := range eng.last.Segments {
+			text = append(append(text, s.Text...), '|')
+		}
+		effort, n, _ := strings.Cut(want, " ")
+		if code != 200 || !strings.Contains(got, `"reasoning_effort":"`+effort+`"`) || !strings.Contains(string(text), "Thinking effort level: "+n+"|") {
+			t.Errorf("Inkling 2 %s: %d %s\n%s", extra, code, got, text)
+		}
+	}
+	eng.arch = &ArchTemplate{Kind: tplMuse}
 	if code, _ := postRaw(t, ts.URL, msg+`,"reasoning_effort":"none"}`); code != 400 {
 		t.Errorf("Muse Glimmer, an effort it does not have: %d", code)
 	}

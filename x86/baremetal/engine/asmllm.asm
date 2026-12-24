@@ -371,8 +371,10 @@ engine_info:
     mov     rdi, [rel g_kind]
     mov     esi, [rel g_crf]
     call    chat_thinks
-    cmp     dword [rel g_kind], 13      ; gpt-oss, Muse Glimmer: levels of effort, and they
-    je      .always                     ; always reason
+    cmp     dword [rel g_kind], 13      ; gpt-oss, Muse Glimmer, Inkling 2: levels of effort, and
+    je      .always                     ; they always reason
+    cmp     dword [rel g_kind], 22
+    je      .always
     cmp     dword [rel g_kind], 21
     jne     .levels
 .always:
@@ -496,6 +498,11 @@ build_generate:
     and     eax, CRF_THINK              ; GRF_THINK
     mov     [rcx + CF_THINK], eax
     or      rax, [rel g_crf]
+    cmp     dword [rbx + GR_GKIND], 0   ; structured output, where a reply is messages: the
+    je      .no_answer                  ; answer's is open
+    or      eax, CRF_ANSWER
+    mov     word [rcx + CF_STATE], 0x102 ; (and CF_CHAN)
+.no_answer:
     mov     [rdi + CR_FLAGS], rax
     mov     rax, [rel g_ids]
     mov     [rdi + CR_IDS], rax

@@ -322,7 +322,7 @@ class Tokenizer:
         self.gpt4o = pre in ("gpt-4o", "tekken", "pixtral", "inkling2")
         self.tekken = pre in ("tekken", "pixtral")    # gpt-4o's without contractions, single digits
         self.num3 = pre in ("llama-bpe", "dbrx")      # dbrx: Llama 3's expression, no ignore_merges
-        self.ignore_merges = pre in ("llama-bpe", "tekken", "pixtral")
+        self.ignore_merges = pre in ("llama-bpe", "tekken", "pixtral", "inkling2")
         # llama.cpp: tekken / pixtral add a BOS unless the file says not to
         # (inkling2, Muse Glimmer: when the file says so)
         self.bos = [kv.get("tokenizer.ggml.bos_token_id", 1)] if (self.tekken or pre == "inkling2") and \

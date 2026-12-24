@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -37,6 +38,7 @@ type Server struct {
 	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
 	pending  chan struct{} // places for requests being read and parsed (admit.go)
 	receipts *receiptFacts // what every receipt says about this server (receipt.go)
+	evidence turns         // whose turn it is for evidence (auth.go)
 	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
 }
 
@@ -46,7 +48,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
-		pending: make(chan struct{}, pendingLimit(cfg)), receipts: newReceiptFacts(cfg)}
+		pending: make(chan struct{}, pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -136,7 +138,11 @@ func (s *Server) Handler() http.Handler {
 	})
 	var h http.Handler = mux
 	if s.cfg.APIKey != "" {
-		h = requireAPIKey(s.cfg.APIKey, h)
+		var open *evidenceLimit
+		if s.cfg.AttestOpen {
+			open = &evidenceLimit{}
+		}
+		h = requireAPIKey(s.cfg.APIKey, open, h)
 	}
 	if s.cfg.TLSClientCA != "" {
 		h = requireClientCert(h)
@@ -240,6 +246,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t0 := time.Now()
 		sw := &statusWriter{ResponseWriter: w, timeout: s.cfg.WriteTimeout}
+		defer working(r)()
 		info := &logInfo{}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, info))
 		defer func() {
@@ -499,7 +506,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
 	}
-	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && (info.Arch.Kind == tplGptOss || info.Arch.Kind == tplMuse))
+	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && (info.Arch.Kind == tplGptOss || info.Arch.Kind == tplMuse || info.Arch.Kind == tplInkling))
 	sysEffort := info.Tmpl != nil && info.Tmpl.SysEffort // Qwen3.8
 	if effortNone && asked == nil {                      // "none" is thinking off
 		asked, switchName = new(bool), "reasoning_effort"
@@ -609,7 +616,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if effortNone && think {
 		return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort none contradicts the think switch")
 	}
-	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse) {
+	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4 && info.Arch.Kind != tplMuse && info.Arch.Kind != tplInkling) {
 		if !canOn {
 			return nil, badRequest("reasoning_effort", "unsupported_parameter", "thinking cannot be turned on for this model")
 		}
@@ -643,6 +650,14 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		a.Effort = *req.ReasoningEffort
 		info.Arch = &a
 	}
+	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplInkling {
+		if e := *req.ReasoningEffort; e == "" || inklingEfforts[e] == "" {
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be none, minimal, low, medium, high, xhigh or max")
+		}
+		a := *info.Arch
+		a.Effort = *req.ReasoningEffort
+		info.Arch = &a
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
@@ -654,6 +669,11 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		default:
 			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium or high")
 		}
+	}
+	if grammar != nil && info.Arch != nil { // where a reply is messages: the answer's is open
+		a := *info.Arch
+		a.Answer = true
+		info.Arch = &a
 	}
 	date := ""
 	if info.Arch != nil && info.Arch.hasDate() {
@@ -684,7 +704,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
-		if info.Arch.Kind == tplQwen4 || info.Arch.hasDate() {
+		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplInkling || info.Arch.hasDate() {
 			p.effort = info.Arch.effort()
 		}
 	}
@@ -841,6 +861,10 @@ func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byt
 				fmt.Sprintf("request body exceeds %d bytes", s.cfg.MaxBodyBytes)})
 			return nil, false
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.fail(w, r, errBodyTooSlow)
+			return nil, false
+		}
 		s.fail(w, r, badRequest("", "invalid_json", "invalid JSON body: %v", err))
 		return nil, false
 	}
@@ -920,9 +944,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, e := s.parseChat(&req)
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	defer cancel()
 	if e == nil && req.Receipt != nil && *req.Receipt {
 		if e = s.receiptMode(); e == nil {
-			p.receipt, e = s.startReceipt(raw, p)
+			p.receipt, e = s.startReceipt(ctx, func() { admitted(r) }, raw, p)
 		}
 	}
 	if e != nil {
@@ -931,8 +957,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	info.stream = p.stream
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
-	defer cancel()
 	release := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return

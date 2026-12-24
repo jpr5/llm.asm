@@ -60,8 +60,8 @@ followed by one line per model on the output hashes. Run it on a quiet machine; 
 `scripts/econ/run.sh` replays a fixed workload against an endpoint that is already running and prints requests/s, p50 and p95 latency, and the cost of a million requests at the hourly price you give. It starts nothing itself.
 
 ```bash
-docker run -d -p 8080:8080 -e API_KEY=secret ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
-TIE_URL=http://localhost:8080 TIE_TOKEN=secret scripts/econ/run.sh \
+docker run -d -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+TIE_URL=http://localhost:8080 scripts/econ/run.sh \
     --workload decide --concurrency 1,4,8 --price-per-hour 0.58
 ```
 

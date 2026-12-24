@@ -545,6 +545,10 @@ arch_tpls:
     ; default reasoning strength; the reply is messages to "self", "commentary"
     ; and "user" and ends at <|eot|> (<|eom|> ends a message, not the turn)
     dq      tmg_start, tmg_pre, tmg_suf, tmg_close, tmg_more, tmg_eot, tmg_eos
+    ; 22 Inkling 2: the thinking effort the file's template has by default, no
+    ; generation prompt (the model names its messages); the reply ends at
+    ; <|content_model_end_sampling|> (<|end_message|> ends a message)
+    dq      ti_start, ti_pre, ti_suf, ti_close, ti_more, ti_end, ti_end
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -779,6 +783,27 @@ tho_close:
 tho_more:
     TS      "<|channel|>"
     db      0
+ti_start:
+    TS      "<|message_system|>"
+    TS      "<|content_text|>"
+    TT      "Thinking effort level: 0.9"
+    TS      "<|end_message|>"
+    db      0
+ti_pre:
+    TS      "<|message_user|>"
+    TS      "<|content_text|>"
+    db      0
+ti_suf:
+    TS      "<|end_message|>"
+    db      0
+ti_close:
+    TS      "<|content_model_end_sampling|>"
+    db      0
+ti_more:
+    TS      "<|content_thinking|>"
+    TS      "<|message_model|>"
+    db      0
+ti_end: TX  "<|content_model_end_sampling|>"
 tho_ret: TX "<|return|>"
 tho_call: TX "<|call|>"
 
@@ -833,7 +858,7 @@ g_arch_rot:     resq 1                  ; phi3: RoPE on the first this many dims
 g_arch_ys:      resd 1                  ; qwen3 YaRN: f32 bits, rope.scaling.factor, 0: none
 g_arch_yoctx:   resd 1                  ; its original_context_length
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; the kind (1..13, arch_tpls) of the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..22, arch_tpls) of the file's template
                                         ; in g_tpl_seq; 0: none (Qwen3)
 g_tpl_seq:      resb TPL_SEQS * TPL_ITEMS * 16 ; TPL_SEQS sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends

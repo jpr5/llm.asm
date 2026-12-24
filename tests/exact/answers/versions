@@ -352,6 +352,11 @@
 0.2 qwen3.6-35b-a3b-ud-q4_k_m code agreed dd42e1fe0ea6741395d62a7fe85e516cffc8ba1ccce3271eee13cc685ed51fc3
 0.2 qwen3.6-35b-a3b-ud-q4_k_m sampled agreed 2678e47d05f3dc4722962d8d5f0f9bee1ac19b4112a96a778577ec9d723060cc
 0.2 qwen3.6-35b-a3b-ud-q4_k_m long agreed 4f12ac6546c96a0a8a81ae4aa1cb773a483c44cc4f57ffa738a809b7c0af734e
+0.2 qwen4-35b-a3b-ud-iq4_xs capital agreed 0b7fd86c7c9e98fe42537fd45af7976ce82a1c14dbf44efb348c0386827b7cc2
+0.2 qwen4-35b-a3b-ud-iq4_xs turns agreed cd69aa147b50d9d4a9188934af66f6304d01dc127f5ab2684f2f8ba61943f0bd
+0.2 qwen4-35b-a3b-ud-iq4_xs code agreed c0c97a13d3b067405686d3c4ca280f0893dae8a5d7bc2781cf4a5c175dc4a099
+0.2 qwen4-35b-a3b-ud-iq4_xs sampled agreed 6b515705c9c60c2a3e7dcd031223c33872f92c6c86fc7c10b0a41401d199fddb
+0.2 qwen4-35b-a3b-ud-iq4_xs long agreed 05656e0fed27f710e7213799729dbce2312155af399b9c870e2a0013205483e3
 0.2 qwen4-35b-a3b-ud-q4_k_m capital agreed fa6a4fbdcfd39fa6823441d1c991d8c458b37fb08dae908f0f87db3bb010e07d
 0.2 qwen4-35b-a3b-ud-q4_k_m turns agreed d0d6b6822b0570eabf8a899e70b27c2b8714e498e8c888b300048ab3c0bb182b
 0.2 qwen4-35b-a3b-ud-q4_k_m code agreed 5c14db194e4f384ba051e162fe71ce8b7a370fae3b8e261c5e119dffe166b77b

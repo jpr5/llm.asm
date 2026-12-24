@@ -192,14 +192,17 @@ gm_gelu_mul:
 // As x86 gm_softcap; the last n mod 8 values through an 8-float copy.
         .type gm_softcap, %function
 gm_softcap:
+        ADDR    x9, g_gm_softcap
+        ldr     s0, [x9]
+        .size gm_softcap, . - gm_softcap
+        .type softcap_c, %function              // the same with c in s0
+softcap_c:
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
-        ADDR    x9, g_gm_softcap
-        ld1r    {v18.4s}, [x9]                  // c
-        fmov    s0, #1.0
-        ldr     s1, [x9]
-        fdiv    s0, s0, s1
+        dup     v18.4s, v0.s[0]                 // c
+        fmov    s1, #1.0
+        fdiv    s0, s1, s0
         dup     v17.4s, v0.s[0]                 // 1 / c
         fmov    v19.4s, #1.0
         mov     x19, x0
@@ -268,7 +271,7 @@ gm_softcap:
         stp     q2, q3, [x0]
         ldp     x29, x30, [sp], #32
         ret
-        .size gm_softcap, . - gm_softcap
+        .size softcap_c, . - softcap_c
 
 // gm_vmul(x0 x, x1 w, x2 n): x[i] *= w[i], n a multiple of 8. Leaf.
         .type gm_vmul, %function

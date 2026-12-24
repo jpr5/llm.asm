@@ -13,7 +13,7 @@
         .global state_bytes, state_copy
 
 // state_bytes() -> x0: bytes of one copy (a multiple of 64; 0: the model has no
-// such state). Sets up Qwen4's buffers when no token did yet.
+// such state). Sets up Qwen4's and Inkling 2's buffers when no token did yet.
         .type state_bytes, %function
 state_bytes:
         stp     x29, x30, [sp, #-16]!
@@ -23,12 +23,24 @@ state_bytes:
         cbz     x9, 1f
         bl      q4_need
 1:
+        LDG     x9, g_gm_on
+        cmp     x9, #3
+        b.ne    3f
+        bl      ik_need
+3:
         ADDR    x13, st_parts
         mov     x0, #0                          // bytes
         ADDR    x9, g_ctx
         ldr     x10, [x9, #CTX_BUF_DN_STATE]
         ldr     x11, [x9, #CTX_DN_ZERO_BYTES]
         bl      9f
+        LDG     x9, g_gm_on
+        cmp     x9, #3
+        b.ne    4f
+        LDG     x10, ik_hist0
+        LDG     x11, ik_histb
+        bl      9f
+4:
         ADDR    x9, g_q4_on
         ldr     x9, [x9]
         cbz     x9, 2f

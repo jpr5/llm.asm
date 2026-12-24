@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_gguf_faults.py --a64 BIN --x86 BIN --x86-35 BIN [--a64-run CMD] [--x86-run CMD] [--jobs N] [--json OUT] FILE.gguf ...
+"""test_gguf_faults.py [--a64 BIN] [--x86 BIN --x86-35 BIN] [--with JSON] [--a64-run CMD] [--x86-run CMD] [--jobs N] [--json OUT] FILE.gguf ...
 
 The two CPU loaders against each other on files with one fault. From every FILE (small ones, generated) it makes one file per
 fault: a metadata key left out, of another type or with another number, another general.architecture, a tensor left out, twice,
@@ -9,12 +9,15 @@ of another type or shape, or past the end. Both engines load each:
   - what both load gives the same six tokens and the same logits in exact mode: a tensor of another type gets random rows of
     that type, every other fault leaves the data as it is. (Files over 8 MB: the key faults only; the others are sparse, zeros.)
 
+In two halves, each on a machine of its own kind (emulating one takes hours): first one loader alone, its answers written with
+--json, then the other --with them, on the same FILEs.
+
 The x86-64 engine is two builds; the one that knows FILE's architecture is asked. Differences that are on purpose are in KNOWN,
 each with its reason (shared/model_rules.inc has the rules both loaders are assembled from)."""
 import argparse, concurrent.futures as cf, hashlib, json, os, random, re, shlex, struct, subprocess, sys, tempfile
 
 SZ = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-ARCHS = ("qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss",
+ARCHS = ("qwen3", "qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp", "llama", "qwen2", "granite", "phi3", "gemma4", "muse-glimmer", "gpt-oss", "inkling2_loop",
          "granitehybrid", "nemotron_h", "nemotron_h_moe", "mamba", "qwen", "")
 IN_35 = ("qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp")     # what build/asm-llm-qwen35 is for
 # (architecture, fault, x86-64's line, ARM64's line): regular expressions, and why
@@ -22,7 +25,7 @@ KNOWN = [
     # builds: build/asm-llm-qwen35 does not know Gemma 4's tokenizer or the other build's keys
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"neither byte-level BPE nor SentencePiece", r""),
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"is missing or has an unexpected type|without its hyper-connection", r"is missing or has an unexpected type|without its hyper-connection"),
-    (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|muse-glimmer|gpt-oss|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
+    (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|muse-glimmer|gpt-oss|inkling2_loop|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
     # order: a file with two faults (the number contradicts two tensors): x86-64 splits phi3's fused tensors before it looks at a layer
     (r"^phi3", r"^key phi3\.", r"attn_qkv.weight (is missing|does not have the shape)", r"attn_norm.weight (is missing|does not have the shape)"),
     # kernels: the x86-64 Mamba-2 kernels take channels 32 at a time, its line says so
@@ -156,21 +159,35 @@ def ask(cmd, path, real):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--a64", required=True); ap.add_argument("--x86", required=True); ap.add_argument("--x86-35", required=True)
+    ap.add_argument("--a64"); ap.add_argument("--x86"); ap.add_argument("--x86-35")
+    ap.add_argument("--with", dest="other", help="what the other half wrote with --json")
     ap.add_argument("--a64-run", default=""); ap.add_argument("--x86-run", default=""); ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--json", help="what each engine said, per fault"); ap.add_argument("files", nargs="+")
     args = ap.parse_args()
+    if not args.x86 != (not args.x86_35) or args.other and bool(args.a64) == bool(args.x86) or not (args.a64 or args.x86):
+        ap.error("give --a64, or --x86 and --x86-35, or all three; --with goes with one half")
+    half = not args.other and not (args.a64 and args.x86)
+    other = json.load(open(args.other)) if args.other else {}
+    failed = ("CRASH", "TIMEOUT", "exit")
     bad, every, used = 0, {}, set()
     with tempfile.TemporaryDirectory(prefix="faults-") as tmp, cf.ThreadPoolExecutor(args.jobs) as ex:
         for path in args.files:
             g = Gguf(path); base = os.path.basename(path); n = loads = known = 0
+            same = "sha256 " + base; h = hashlib.sha256(g.b).hexdigest()
+            if same in every or args.other and other.get(same) != h:
+                sys.exit("%s: %s" % (path, "a second file of that name" if same in every else "not the file that the other half had"))
+            every[same] = h
 
             def one(k, what, kv, tn, real, more=b""):
                 p = os.path.join(tmp, "%d.gguf" % k); g.write(p, kv, tn, real, more)
                 arch = what.split(" ")[1] if what.startswith("architecture") else g.arch
-                x = shlex.split(args.x86_run) + [args.x86_35 if arch in IN_35 else args.x86]
+                x, a = other.get("%s: %s" % (base, what), [None, None])
                 try:
-                    return what, arch, ask(x, p, real), ask(shlex.split(args.a64_run) + [args.a64], p, real)
+                    if args.x86:
+                        x = ask(shlex.split(args.x86_run) + [args.x86_35 if arch in IN_35 else args.x86], p, real)
+                    if args.a64:
+                        a = ask(shlex.split(args.a64_run) + [args.a64], p, real)
+                    return what, arch, x, a
                 finally:
                     os.unlink(p)
             todo, pend = enumerate(faults(g)), set()
@@ -184,17 +201,30 @@ def main():
                 done, pend = cf.wait(pend, return_when=cf.FIRST_COMPLETED)
                 for d in done:
                     what, arch, x, a = d.result(); n += 1; every["%s: %s" % (base, what)] = (x, a)
+                    if half:
+                        said = x or a; loads += said.startswith("loads")
+                        if said.startswith(failed):
+                            bad += 1; print("FAIL  %s, %s: %s" % (base, what, said), flush=True)
+                        continue
+                    if x is None or a is None:
+                        bad += 1; print("FAIL  %s, %s: the other half has nothing on it" % (base, what), flush=True); continue
                     loads += x == a and x.startswith("loads")
-                    if x == a and not x.startswith(("CRASH", "TIMEOUT", "exit")):
+                    if x == a and not x.startswith(failed):
                         continue
                     why = [i for i, r in enumerate(KNOWN) if all(re.search(p, s) for p, s in zip(r, (arch, what, x, a)))]
                     if why:
                         known += 1; used.add(why[0]); continue
                     bad += 1; print("FAIL  %s, %s\n      x86-64: %s\n      ARM64:  %s" % (base, what, x, a), flush=True)
+            if half:
+                print("      %s: %d files, it loads %d" % (base, n, loads), flush=True); continue
             print("ok    %s: %d files, both load %d, on purpose otherwise %d" % (base, n, loads, known), flush=True)
+    left = set(other) - set(every)
+    if left:
+        bad += len(left); print("FAIL  only the other half has %s" % ", ".join(sorted(left)[:5]))
     if args.json:
         json.dump(every, open(args.json, "w"), indent=0)
-    print("test_gguf_faults: %d failure(s) in %d files" % (bad, len(every)))
+    print("test_gguf_faults: %d failure(s) in %d files%s" % (bad, len(every) - len(args.files),
+          ": one half, compared with nothing yet" if half else ""))
     return bad != 0
 
 

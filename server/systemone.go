@@ -740,6 +740,10 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("request body exceeds %d bytes", s.cfg.MaxBodyBytes))
 			return
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.kevFail(w, r, errBodyTooSlow.status, errBodyTooSlow.code, errBodyTooSlow.msg)
+			return
+		}
 		s.kevFail(w, r, http.StatusUnprocessableEntity, "invalid_json", "invalid JSON body: "+err.Error())
 		return
 	}

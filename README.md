@@ -45,7 +45,7 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 
 **What's still llm.asm:** the original x86-64 engine, the NVIDIA drivers and many of the GPU kernels, and the idea of booting straight into a model.  Details and credits: [Upstream and license](#upstream-and-license).
 
-**What TIE gives back:** fixes and speedups that help the engine itself are offered to llm.asm.  [31 were merged](https://github.com/alesha-pro/llm.asm/pulls?q=is%3Apr+author%3Ajpr5+is%3Amerged) by December 22, 2026, including the [core of that GPU architecture](https://github.com/alesha-pro/llm.asm/pull/509).
+**What TIE gives back:** fixes and speedups that help the engine itself are offered to llm.asm.
 
 ## Proof
 
@@ -95,7 +95,7 @@ docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b
 As an OpenAI-compatible server, then a question from a second window:
 
 ```bash
-docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b
 ```
 
 ```bash
@@ -103,13 +103,15 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
 
+That's for a try on your own machine: `127.0.0.1` keeps it there, and `NO_API_KEY=1` says that it needs no token.  For a server that others reach, make a token with `export API_KEY=$(openssl rand -hex 32)`, run it with `-p 8080:8080 -e API_KEY`, and send `Authorization: Bearer $API_KEY` with each request ([docs](server/README.md#bearer-token)).
+
 For a bigger model, put `qwen3-1.7b` or `qwen3-4b` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
 
 On a Linux host with an NVIDIA A10G, L4 or L40S, NVIDIA's driver and its container toolkit:
 
 ```bash
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
-docker run --rm --gpus all -p 8080:8080 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V      # or gpu-qwen3.5-4b-q4_k_m-$V
+docker run --rm --gpus all -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V      # or gpu-qwen3.5-4b-q4_k_m-$V
 ```
 
 On a Mac with Apple silicon, on its GPU, with macOS 26 or newer (tried on an M5):

@@ -128,22 +128,22 @@ func embedFrames(inputs [][]Segment, eos uint32) ([]*PointRequest, []int, *apiEr
 	var frames []*PointRequest
 	var first []int
 	cur := &PointRequest{}
+	var used frameCost
 	for i, in := range inputs {
-		part := append(append([]Segment{}, in...), Segment{Kind: segTokens, Tokens: []uint32{eos}})
-		cur.Groups = append(cur.Groups, [][]Segment{part})
-		if _, err := cur.Encode(); err != nil {
-			if len(cur.Groups) == 1 {
-				return nil, nil, badRequest("input", "context_length_exceeded",
-					"input[%d] is too long for one engine request (%d bytes)", i, maxRequestPayload)
-			}
-			cur.Groups = cur.Groups[:len(cur.Groups)-1]
-			frames = append(frames, cur)
-			cur = &PointRequest{Groups: [][][]Segment{{part}}}
-			if _, err := cur.Encode(); err != nil {
-				return nil, nil, badRequest("input", "context_length_exceeded",
-					"input[%d] is too long for one engine request (%d bytes)", i, maxRequestPayload)
-			}
+		group := [][]Segment{append(append([]Segment{}, in...), Segment{Kind: segTokens, Tokens: []uint32{eos}})}
+		cost := pointCost(group)
+		if !cost.fits() {
+			return nil, nil, badRequest("input", "context_length_exceeded",
+				"input[%d] is too long for one engine request (%d bytes)", i, maxRequestPayload)
 		}
+		next := used
+		next.add(cost)
+		if !next.fits() {
+			frames = append(frames, cur)
+			cur, next = &PointRequest{}, cost
+		}
+		used = next
+		cur.Groups = append(cur.Groups, group)
 		if len(cur.Groups) == 1 {
 			first = append(first, i)
 		}

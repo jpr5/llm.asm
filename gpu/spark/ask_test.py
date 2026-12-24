@@ -22,6 +22,37 @@ import engine_test as e     # noqa: E402
 VOCAB = 151936
 
 
+def second(d, program, image):
+    """Qwen3.5-4B: its prompts' ids are the recorded ones, and the engine reads a file of its shape"""
+    which = "qwen3.5-4b-q4_k_m"
+    model, questions = ask.recorded(which)
+    t.check("Qwen3.5-4B: %d questions, each prompt's ids the recorded ones" % len(questions), len(questions) == 4)
+    file, keep = os.path.join(d, "Qwen3.5-4B-Q4_K_M.gguf"), (ask.recorded, ask.build, ask.checksum, ask.available)
+    e.synth_gguf.MODELS["qwen35-4b"] = e.QWEN35_4B
+    head, data, _ = e.synth_gguf.build("qwen35-4b")
+    with open(file, "wb") as f:
+        f.write(head)
+        f.truncate(len(head) + data)
+    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
+    left = [x for q in questions * ask.ROUNDS for x in q["want"]]
+
+    def work(m, l):
+        if l["at"] == last:                             # (this family's block: the token four bytes on)
+            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    ids = e.synth_gguf.qwen35(dict(name="", dim=256, ff=256, heads=1, kv_heads=1, vocab=256), 0, None)[2] + len(
+        e.synth_gguf.QWEN_SPECIAL + e.synth_gguf.QWEN35_SPECIAL)         # the ones after are unused: no probability
+    flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / ids))[0]))
+    zeros = [dict(q, lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
+    other = ask.recorded()
+    ask.recorded = lambda w=None: (dict(model, bytes=os.path.getsize(file)), zeros) if w == which else other
+    ask.build, ask.checksum, ask.available = lambda folder: program, lambda path: model["sha256"], lambda: 110.0
+    rc, out, log, more = t.job(program, [e.Gpu(image, work)], ask, [file], 0)
+    ask.recorded, ask.build, ask.checksum, ask.available = keep
+    print(out)
+    t.check("Qwen3.5-4B: every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and not left, out)
+    os.remove(file)
+
+
 def main():
     model, questions = ask.recorded()                   # (it stops when an id differs from the record's)
     with open(os.path.join(ask.ROOT, "tests", "exact", "answers", "requests.json")) as f:
@@ -52,7 +83,7 @@ def main():
     free = ask.available
 
     def job(machines, q=zeros, facts=size, busy=0, gib=110.0):
-        ask.recorded, ask.available = lambda: (facts, q), lambda: gib
+        ask.recorded, ask.available = lambda which=None: (facts, q), lambda: gib
         return t.job(program, machines, ask, [file], busy)
 
     rc, out, log, left = job([gpu(tokens)])
@@ -79,6 +110,8 @@ def main():
     t.check("another program on the GPU: nothing is started", rc == 2 and "Stop it first" in out and len(left) == 1, out)
     ask.recorded, ask.build, ask.checksum = keep
     ask.available = free
+    os.remove(file)
+    second(d, program, image)
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

@@ -755,16 +755,18 @@ gm_gelu_mul:
 ; Any n: the last n mod 8 values through an 8-float copy.
 ; ----------------------------------------------------------------------------
 gm_softcap:
+    vmovss  xmm0, [rel g_gm_softcap]
+softcap_c:                              ; the same with c in xmm0
     push    rbx
     push    r12
     push    r13
     sub     rsp, 32
     mov     r12, rdi
     mov     r13, rsi
-    vmovss  xmm0, [rel f_gm_one]
-    vdivss  xmm0, xmm0, [rel g_gm_softcap]
-    vbroadcastss ymm11, xmm0            ; 1 / c
-    vbroadcastss ymm12, [rel g_gm_softcap]
+    vbroadcastss ymm12, xmm0            ; c
+    vmovss  xmm1, [rel f_gm_one]
+    vdivss  xmm1, xmm1, xmm0
+    vbroadcastss ymm11, xmm1            ; 1 / c
     vpbroadcastd ymm8, [rel i_gm_abs]
     vpbroadcastd ymm9, [rel i_gm_sign]
     vbroadcastss ymm10, [rel f_gm_one]

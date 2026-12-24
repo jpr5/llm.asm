@@ -35,7 +35,7 @@ cat > /opt/llm-asm/start.sh <<'SH'
 T=$(nproc); [ "$T" -lt 1 ] && T=1; [ "$T" -gt 32 ] && T=32
 mkdir -p /run/llm-asm && echo "$T" > /run/llm-asm/threads
 exec /opt/llm-asm/server --listen :8080 --engine /opt/llm-asm/asm-llm --model /opt/llm-asm/model.asmbin \
-     --model-name @MODEL_NAME@ --threads "$T"
+     --model-name @MODEL_NAME@ --threads "$T" -no-api-key
 SH
 cat > /opt/llm-asm/meminfo.sh <<'SH'
 #!/bin/sh

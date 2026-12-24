@@ -125,7 +125,7 @@ extern ops_ctx
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
 global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
 global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
-global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n
+global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n, enc_prof_meta
 
 section .text
 
@@ -827,6 +827,8 @@ enc_split_at:   dd 24
 enc_row_cfg:    dd 0
 enc_row_pf:     dd 0
 enc_row_op:     dd 0
+align 8
+enc_prof_meta:  dq PROF_META            ; the host's buffer: where its records begin
 
 section .bss
 alignb 8

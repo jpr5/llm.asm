@@ -34,7 +34,9 @@
 ; R127 q, R128..R223 temps, R224..R239 out. P1 P2 P3: bits 0, 1, 2 of lane.
 ; ============================================================================
 ; A group of 8 runs as two of 4 on the same KV head: c0[0x1b4] = 1 (0: a group of
-; 4), ctaid.x counts them, and c0[0x190] is the KV head stride over their number
+; 4), ctaid.x counts them, and c0[0x190] is the KV head stride over their number.
+; exact_attn35b.inc takes groups of 6 and 7 so too: the second four are the
+; group's last, and bits 16 up of c0[0x1b4] how many of them the first had as well
 %define XB_ANDN 0x30                    ; LOP3: a & ~b
 %define XB_TILE     0x10000
 %define XB_REC      0x14000

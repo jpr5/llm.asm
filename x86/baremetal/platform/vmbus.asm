@@ -55,6 +55,7 @@
 %define MSG_VERSION_RESPONSE    15
 %define MSG_BYTES               240
 %define MAX_OFFERS              32
+%define MAX_RELID               (2048 * 8 - 1)
 %define FIRST_GPADL             0xE1E10
 ; g_hv
 %define HV_STATE        0               ; 0 not tried, 1 connected, 2 failed
@@ -407,9 +408,13 @@ vmbus_wait:
 ; struct vmbus_channel_offer_channel: header 8; interface type GUID at 8,
 ; instance GUID at 24, sub_channel_index u16 at 180, child_relid u32 at 184,
 ; is_dedicated_interrupt bit 0 of the u16 at 190, connection_id u32 at 192.
+; A relid is a bit number in half of the interrupt page (vmbus_signal), so an
+; offer with one beyond it is dropped: the bit would be in other memory.
 vmbus_offer:
     ENTER   0
     mov     r12, rdi
+    cmp     dword [r12 + 184], MAX_RELID
+    ja      .r
     mov     rbx, [rel g_hv + HV_NOFFER]
     cmp     rbx, MAX_OFFERS
     jae     .r

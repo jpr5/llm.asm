@@ -12,7 +12,7 @@ extern q35_k_embed_q6k, q35_k_embed_q4k, q35_k_embed_q5k
 extern q35_k_norm_quant256, q35_k_rmsnorm_256
 extern q35_k_gemv_q8_planar, q35_k_mv_q4kg, q35_k_mv_q5kg, q35_k_matvec_q6_k_q8_1
 extern q35_k_gemm_kq4g_imma_64x128, q35_k_gemm_kq5g_imma_64x128, q35_k_gemm_kq6g_imma_64x128
-extern q35_k_kq_fixup, q35_pack_prefill_gemm_tab, q35_pack_prefill_gemm_n
+extern q35_k_kq_fixup, q35_k_q8_sums_batch, q35_pack_prefill_gemm_tab, q35_pack_prefill_gemm_n
 extern q35_k_gemv_q4k_1w, q35_k_gemv_q5k_1w, q35_k_gemv_q5k_b2, q35_k_gemv_q5k_b4
 extern q35_k_gemv_q6k_1w, q35_k_gemv_q6k_b2, q35_k_gemv_q6k_b4
 extern q35_k_swiglu_q8_1_vec, q35_k_swiglu_quant_q8_xs_batch, q35_k_swiglu
@@ -145,14 +145,30 @@ q35_kq_entry:
     dec r10d
     jmp .f
 .no:
+%ifndef SASS_SM120
+    lea r11,[rel iq4_gemm_tab]          ; IQ4_XS, IQ4_NL: iq4.inc's
+    cmp edx,WT_IQ4_XS
+    je .r
+    add r11,72
+    cmp edx,WT_IQ4_NL
+    je .r
+%endif
     xor r11d,r11d
 .r: ret
 
 ; p_kq_shape(rdi = OPA, edx = type, ecx = M) -> eax 1: kq_pack_gemm takes it
+; (IQ4: fewer than 16 rows too, there is no kernel for them alone);
+; kq_shape_any: for any number of rows
 p_kq_shape:
+    cmp edx,WT_IQ4_XS
+    je kq_shape_any
+    cmp edx,WT_IQ4_NL
+    je kq_shape_any
     xor eax,eax
     cmp dword [rdi+OPA_ROWS],16
-    jb .r
+    jb kq_shape_any.r
+kq_shape_any:
+    xor eax,eax
     test ecx,63
     jnz .r
     mov ecx,[rdi+OPA_K]
@@ -269,6 +285,74 @@ p_mvg_ok:
     mov eax,1
 .r: ret
 
+; the FFN's gate and up in two launches: of different types, or a type or a
+; number of rows that has no kernel for both (dense UD files). One token: each
+; type's GEMV on the Q8_1 row; a chunk: each type's GEMM
+p_glu_two1:
+    xor eax,eax
+    test dword [rdi+OPA_M],255          ; the Q8_1 SwiGLU: ff % 256 == 0
+    jnz .r
+    mov edx,[rdi+OPA_WT1]
+    call glu_mv_kernel
+    test rsi,rsi
+    jnz p_mvg_ok
+.r: ret
+p_glu_few:                              ; 2 .. 15 rows
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    jb p_glu_two.go
+    ret
+p_glu_two:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    jb .r
+.go:
+    test dword [rdi+OPA_M],255
+    jnz .r
+    mov edx,[rdi+OPA_WT]
+    mov ecx,[rdi+OPA_M]
+    call kq_shape_any
+    test eax,eax
+    jz .r
+    mov edx,[rdi+OPA_WT1]
+    mov ecx,[rdi+OPA_M]
+    jmp kq_shape_any
+.r: ret
+; ... of one type (q_glu_small)
+p_glu_same:
+    xor eax,eax
+    mov ecx,[rdi+OPA_WT]
+    cmp ecx,[rdi+OPA_WT1]
+    sete al
+    ret
+
+; glu_mv_kernel(edx = weight type) -> rsi = its GEMV on the Q8_1 row (0:
+; none), r8d = registers, rax = its writer (q_mvg's arguments, q_q6mv's)
+glu_mv_kernel:
+    lea rax,[rel q_mvg]
+    mov r8d,96
+    lea rsi,[rel q35_k_mv_q4kg]
+    cmp edx,WT_Q4_K
+    je .r
+    lea rsi,[rel q35_k_mv_q5kg]
+    cmp edx,WT_Q5_K
+    je .r
+%ifndef SASS_SM120
+    lea rsi,[rel k_iq4xs_mv]
+    cmp edx,WT_IQ4_XS
+    je .r
+    lea rsi,[rel k_iq4nl_mv]
+    cmp edx,WT_IQ4_NL
+    je .r
+%endif
+    lea rax,[rel q_q6mv]
+    mov r8d,48
+    lea rsi,[rel q35_k_matvec_q6_k_q8_1]
+    cmp edx,WT_Q6_K
+    je .r
+    xor esi,esi
+.r: ret
+
 p_glu_kq:
     call glu_adjacent
     test eax,eax
@@ -283,19 +367,43 @@ p_glu_kq:
     xor eax,eax
 .r: ret
 
-p_delta_pf:                             ; k_delta128_prefill: B >= 16, vd % 32, hv a power of 2
+p_delta_hk:                             ; the kernels take key head h & (hk - 1)
+    mov ecx,[rdi+DTA_NQK]
     xor eax,eax
-    cmp dword [rdi+OPA_ROWS],16
-    jb .r
-    mov ecx,[rdi+DTA_NV]
-    shl ecx,7
-    test ecx,31
-    jnz .r
-    mov ecx,[rdi+DTA_NV]
+    test ecx,ecx
+    jz .r
     lea edx,[rcx-1]
     test ecx,edx
+    setz al
+.r: ret
+p_delta_pfh:                            ; k_delta128_prefill: B >= 16
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    jae p_delta_hk
+    ret
+p_delta_pf:                             ; and the gates' kernel: hv a power of 2
+    mov ecx,[rdi+DTA_NV]
+    lea edx,[rcx-1]
+    xor eax,eax
+    test ecx,edx
+    jz p_delta_pfh
+    ret
+
+; an F32 matrix (ssm_alpha, ssm_beta): k_gemv_f32_4w
+p_f32mv:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rdi+OPA_ADD],0
+    jne .r
+    test dword [rdi+OPA_K],31
     jnz .r
-    mov eax,1
+    mov ecx,[rdi+OPA_LDY]
+    test ecx,ecx
+    jz .y
+    cmp ecx,[rdi+OPA_M]
+    jne .r
+.y: mov eax,1
 .r: ret
 
 ; the gated attention's rows (Qwen3.5: q and its gate interleaved, the output
@@ -305,20 +413,17 @@ p_qgate:
     test dword [rdi+ATA_FLAGS],ATF_QGATE
     setnz al
     ret
-p_gated:                                ; and as many query heads a KV head as a power of
-    xor eax,eax                         ; two: the kernels take the KV head by a shift
-    test dword [rdi+ATA_FLAGS],ATF_GATE ; (q_attn_common)
+p_gated:                                ; and whole groups of query heads (q_attn_common)
+    xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_GATE
     jz .r
     push rdx
     push rcx
     mov eax,[rdi+ATA_NH]
     xor edx,edx
     div dword [rdi+ATA_NKV]
-    lea ecx,[rax-1]
-    and ecx,eax
-    or ecx,edx
     xor eax,eax
-    test ecx,ecx
+    test edx,edx
     setz al
     pop rcx
     pop rdx
@@ -585,6 +690,18 @@ q_gemv_q8:
     mov eax,[rsi+OPA_M]
     add eax,3
     shr eax,2
+    mov edx,[rsi+OPA_ROWS]
+    QGRID eax, edx, 1
+    ret
+
+q_f32mv:
+    A64 0x00, [rsi+OPA_W]
+    A64 0x08, [rsi+OPA_IN_VA]
+    A64 0x10, [rsi+OPA_OUT_VA]
+    A32 0x18, [rsi+OPA_M]
+    A32 0x1c, [rsi+OPA_K]
+    A32 0x20, [rsi+OPA_WSTRIDE]
+    mov eax,[rsi+OPA_M]
     mov edx,[rsi+OPA_ROWS]
     QGRID eax, edx, 1
     ret
@@ -875,7 +992,17 @@ q_glu1:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+QSLOT+256]
+    add r13,QSLOT
+    call glu_vec
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; glu_vec(rbx = the FFN's OPA, r12 = context, r13 = QMD): the arguments and
+; grid of k_swiglu_q8_1_vec on the scratch's gate | up
+glu_vec:
+    lea rdi,[r13+256]
     A64 0x00, [r12+IMMA_Q]
     A64 0x08, [r12+IMMA_SC]
     mov rax,[rbx+OPA_A3_VA]
@@ -886,12 +1013,9 @@ q_glu1:
     mov [rdi+QA(0x20)],rax              ; gate
     A64 0x28, [rbx+OPA_OUT_VA]
     shr ecx,8
-    mov [r13+QSLOT+12*4],ecx
-    mov dword [r13+QSLOT+13*4],1
-    mov dword [r13+QSLOT+14*4],1
-    pop r13
-    pop r12
-    pop rbx
+    mov [r13+12*4],ecx
+    mov dword [r13+13*4],1
+    mov dword [r13+14*4],1
     ret
 
 ; kq_ffn_pack: gate|up in one GEMM (M = 2 ff, rows 2 ff apart) into the
@@ -922,6 +1046,16 @@ q_glu_kq:
     mov dword [rsi+OPA_ADD],0
     mov rdx,r12
     call q35_kq
+    call glu_quant
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+; glu_quant(rbx = the FFN's OPA, r12 = context) -> rax: a chunk's gate | up
+; rows (A3, 2 ff apart) into the down projection's FMT_Q8XS rows
+glu_quant:
+    sub rsp,8
     ; k_swiglu_quant_q8_xs_batch
     lea rsi,[rel q35_k_swiglu_quant_q8_xs_batch]
     mov edx,48
@@ -950,6 +1084,185 @@ q_glu_kq:
     mov dword [rax+13*4],1
     mov dword [rax+14*4],1
 .r: add rsp,8
+    ret
+
+; glu_half(rbx = the FFN's OPA, ecx = 0 gate, 1 up; edx = LDY) -> rsi = a
+; matmul's OPA for it: M = ff, y = its half of the scratch's 2 ff a row
+glu_half:
+    lea rdi,[rel glu_opa]
+    push rdi
+    push rcx
+    mov rsi,rbx
+    mov ecx,OPA_SIZE
+    rep movsb
+    pop rcx
+    pop rdi
+    mov [rdi+OPA_LDY],edx
+    mov dword [rdi+OPA_ADD],0
+    mov dword [rdi+OPA_M1],0
+    mov eax,[rbx+OPA_M]
+    imul eax,ecx
+    shl eax,2
+    add rax,[rbx+OPA_A3_VA]
+    mov [rdi+OPA_OUT_VA],rax
+    test ecx,ecx
+    jz .r
+    mov rax,[rbx+OPA_W1]
+    mov [rdi+OPA_W],rax
+    mov eax,[rbx+OPA_WT1]
+    mov [rdi+OPA_WT],eax
+    push rdi
+    mov edi,eax
+    mov esi,[rbx+OPA_K]
+    call moe_row_bytes
+    pop rdi
+    mov [rdi+OPA_WSTRIDE],eax
+.r: mov rsi,rdi
+    ret
+
+; glu_f32(rbx = the FFN's OPA) -> rax: OUT = up (in OUT) * silu(gate (in A3)), f32 rows
+glu_f32:
+    sub rsp,8
+    ; k_swiglu (upstream's legacy launch: 32 threads, 64 registers)
+    lea rsi,[rel q35_k_swiglu]
+    mov edx,64
+    mov ecx,0x400
+    mov r8d,32
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_OUT_VA]
+    A64 0x08, [rbx+OPA_A3_VA]
+    A64 0x10, [rbx+OPA_OUT_VA]
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+QA(0x18)],rcx
+    mov [rdi+QA(0x20)],rcx
+    add ecx,31
+    shr ecx,5
+    mov edx,[rbx+OPA_ROWS]
+    mov [rax+12*4],ecx
+    mov [rax+13*4],edx
+    mov dword [rax+14*4],1
+.r: add rsp,8
+    ret
+
+; one token: the gate's GEMV (the row's kernel), the up's, then q_glu1's SwiGLU
+q_glu_two1:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    xor ecx,ecx
+    xor edx,edx
+    call glu_half
+    mov edx,[rbx+OPA_WT]
+    push rsi
+    call glu_mv_kernel
+    pop rsi
+    lea rdi,[r13+256]
+    mov rdx,r12
+    mov rcx,r13
+    call rax
+    mov edx,[rbx+OPA_WT1]
+    call glu_mv_kernel
+    push rax
+    mov edx,r8d
+    mov ecx,0x400
+    mov r8d,128
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    pop r13                             ; the writer
+    test rax,rax
+    jz .r
+    push rax
+    mov ecx,1
+    xor edx,edx
+    call glu_half
+    pop rcx
+    lea rdi,[rcx+256]
+    mov rdx,r12
+    call r13
+    lea rsi,[rel q35_k_swiglu_q8_1_vec]
+    mov edx,32
+    mov ecx,0x400
+    mov r8d,256
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .r
+    mov r13,rax
+    call glu_vec
+    mov rax,r13
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; a chunk: the gate's GEMM (the row's kernel), the up's, then glu_quant; of 2 .. 15 rows
+; (q_glu_few): both into f32 rows of ff, then glu_f32
+q_glu_two:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    xor ecx,ecx
+    mov edx,[rbx+OPA_M]
+    add edx,edx
+    cmp dword [rbx+OPA_ROWS],16
+    jae .gate
+    xor edx,edx
+.gate:
+    call glu_half
+    lea rdi,[r13+256]
+    mov rdx,r12
+    mov rcx,r13
+    call q35_kq
+    test rax,rax
+    jz .r
+    mov edx,[rbx+OPA_WT1]
+    call q35_kq_entry
+    mov rsi,[r11+8]
+    mov edx,128
+    mov ecx,0x7C00
+    mov r8d,256
+    mov r9d,17
+    mov r10d,8192
+    call q_new
+    test rax,rax
+    jz .r
+    mov r13,rax
+    mov ecx,1
+    mov edx,[rbx+OPA_M]
+    add edx,edx
+    call glu_half
+    cmp dword [rbx+OPA_ROWS],16
+    jae .up
+    mov dword [rsi+OPA_LDY],0
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rsi+OPA_OUT_VA],rax
+.up:
+    lea rdi,[r13+256]
+    mov rdx,r12
+    mov rcx,r13
+    call q35_kq
+    test rax,rax
+    jz .r
+    cmp dword [rbx+OPA_ROWS],16
+    jb .few
+    call glu_quant
+    jmp .r
+.few:
+    call glu_f32
+.r: pop r13
     pop r12
     pop rbx
     ret
@@ -1004,29 +1317,7 @@ q_glu_small:
 %ifdef SASS_SM120
     jmp q_glu_swiglu120                 ; (sm120_args.inc)
 %endif
-    ; k_swiglu (upstream's legacy launch: 32 threads, 64 registers)
-    lea rsi,[rel q35_k_swiglu]
-    mov edx,64
-    mov ecx,0x400
-    mov r8d,32
-    mov r9d,9
-    mov r10d,4096
-    call q_new
-    test rax,rax
-    jz .r
-    lea rdi,[rax+256]
-    A64 0x00, [rbx+OPA_OUT_VA]
-    A64 0x08, [rbx+OPA_A3_VA]
-    A64 0x10, [rbx+OPA_OUT_VA]
-    mov ecx,[rbx+OPA_M]
-    mov [rdi+QA(0x18)],rcx
-    mov [rdi+QA(0x20)],rcx
-    add ecx,31
-    shr ecx,5
-    mov edx,[rbx+OPA_ROWS]
-    mov [rax+12*4],ecx
-    mov [rax+13*4],edx
-    mov dword [rax+14*4],1
+    call glu_f32
 .r: pop r13
     pop r12
     pop rbx
@@ -1104,7 +1395,18 @@ q_delta:
     QGRID eax, 1, 1
     ret
 
-; the chunk's gates, then the chunked delta rule
+; the chunk's gates, then the chunked delta rule; q_delta_pfh: by exact mode's
+; kernel, which takes any number of value heads
+q_delta_pfh:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    mov qword [rel ab_src],0            ; (p_ab_kq: a power of two)
+    call a_x35_gate
+    jmp q_delta_pf.chunk
 q_delta_pf:
     push rbx
     push r12
@@ -1130,6 +1432,7 @@ q_delta_pf:
     mov [r13+12*4],eax
     mov dword [r13+13*4],1
     mov dword [r13+14*4],1
+.chunk:
     lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_delta128_prefill]
     mov edx,128
@@ -1224,10 +1527,16 @@ q_attn_common:
     A32 0x34, [rsi+ATA_NKV]
     mov eax,[rsi+ATA_NH]
     push rdx
+    push rcx
     xor edx,edx
     div dword [rsi+ATA_NKV]
+    lea ecx,[rax-1]                     ; ceil(65536 / group): the KV head of query head h is
+    add ecx,65536                       ; h times it >> 16 (scripts/gpu/kv_group.py)
+    xchg eax,ecx
+    xor edx,edx
+    div ecx
+    pop rcx
     pop rdx
-    bsf eax,eax
     mov [rdi+QA(0x38)],eax
     mov eax,[rsi+ATA_HDIM]
     cvtsi2ss xmm0,rax
@@ -1321,6 +1630,22 @@ kb_q5d:     dd OC_Q8X, OC_Q8X_SC, OC_Q8X_SS, OC_KQ_FX, 0, 0, 9, 4096, 9
 ; dense (upstream dense's gpu_prefill_batch pack GEMMs): FMT_Q8S, its state
 ; (B at +16), the fixup always (a grid of one without stream-K)
 kb_dense:   dd OC_Q8B, OC_Q8B_SC, OC_Q8B_SS, OC_FX, 0, 1, 0, 0, 6
+%ifndef SASS_SM120
+; iq4.inc's prompt GEMMs, entries as upstream's pack_prefill_gemm_tab has them (Q4_K's
+; tiles, launch, prep kernel and fixup), +68 the weights' alignment - 1
+align 8
+iq4_gemm_tab:
+    dd WT_IQ4_XS, 1
+    dq k_gemm_iq4xs_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq q35_k_q8_sums_batch, q35_k_kq_fixup
+    dd 2, 7
+    dd WT_IQ4_NL, 1
+    dq k_gemm_iq4nl_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq q35_k_q8_sums_batch, q35_k_kq_fixup
+    dd 2, 3
+%endif
 
 section .bss
 alignb 16

@@ -5,6 +5,7 @@
  * nothing else may fuse (-ffp-contract=off).
  */
 #include "exact_ref.h"
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>   /* fmaf, fma, sqrtf: correctly rounded IEEE operations */
 
@@ -93,6 +94,7 @@ size_t ref_row_bytes(int wt, size_t K)
     case REF_Q4_K:     return K / 2 + K / 16;
     case REF_Q6_K:     return K / 256 * 210;
     case REF_MXFP4:    return K / 2 + K / 32;
+    case REF_NVFP4:    return K / 2 + K / 16;
     }
     return 0;
 }
@@ -102,7 +104,7 @@ int ref_k_ok(int wt, size_t K)
     if (K == 0) return 0;
     switch (wt) {
     case REF_Q8_0: case REF_Q8_0_F32: case REF_MXFP4: return K % 32 == 0;
-    case REF_Q4_0: return K % 64 == 0;
+    case REF_Q4_0: case REF_NVFP4: return K % 64 == 0;
     case REF_Q4_K: case REF_Q6_K: return K % 256 == 0;
     }
     return 0;
@@ -256,6 +258,29 @@ static float dot_q6_k(const uint8_t *row, const int8_t *xq, const float *xs, siz
     return fold4t(F, 0.0f);
 }
 
+/* NVFP4 (Inkling 2's experts): the code bytes, then a scale byte per 16
+ * weights. Byte 8 s + j holds weight 16 s + j low, 16 s + 8 + j high, with
+ * MXFP4's values; d = 2^(e - 11) (8 + m) for the scale byte e << 3 | m, m 2^-10
+ * for e = 0. Eight sums, the sub-blocks in turn. */
+static float dot_nvfp4(const uint8_t *row, const int8_t *xq, const float *xs, size_t K)
+{
+    static const int8_t V[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+    float F[8] = {0};
+    for (size_t s = 0; s < K / 16; s++) {
+        int32_t T = 0;
+        for (int i = 0; i < 16; i++) {
+            uint8_t c = row[8 * s + i % 8];
+            T += V[i < 8 ? c & 15 : c >> 4] * xq[16 * s + i];
+        }
+        int b = row[K / 2 + s], e = b >> 3, m = b & 7;
+        float d = e ? ldexpf((float)(8 + m), e - 11) : ldexpf((float)m, -10);
+        F[s % 8] = fmaf((float)T, d * xs[s / 2], F[s % 8]);
+    }
+    float g[4];
+    for (int l = 0; l < 4; l++) g[l] = F[l] + F[l + 4];
+    return (g[0] + g[1]) + (g[2] + g[3]);
+}
+
 /* MXFP4 (gpt-oss's experts): the blocks' code bytes, then their scale bytes.
  * Byte j of a block of 32 holds weight j low, weight 16 + j high; weight =
  * v(code) * d, v = {0, 1, 2, 3, 4, 6, 8, 12} and their negatives (codes 8 ..),
@@ -289,6 +314,7 @@ float ref_row_dot(int wt, const uint8_t *row, const int8_t *xq, const float *xs,
     case REF_Q4_K:     return dot_q4_k(row, xq, xs, xsum, K);
     case REF_Q6_K:     return dot_q6_k(row, xq, xs, K);
     case REF_MXFP4:    return dot_mxfp4(row, xq, xs, K);
+    case REF_NVFP4:    return dot_nvfp4(row, xq, xs, K);
     }
     return 0;
 }
@@ -730,6 +756,35 @@ void ref_attend_cached(const float *q, const float *k, const float *v, size_t lo
         }
     }
     ref_attend_merge(&o[0][0], 512, &ml[0][0], nc, hd, sink, out);
+}
+
+/* ref_attend_cached (kv 0 or 1) with a bias per row, added to its score:
+ * fl(fl(fl(q . k) scale) + bias[row]) (Inkling 2) */
+void ref_attend_bias(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t hd,
+                     float scale, size_t chunk, int kv, const float *sink, const float *bias, float *out)
+{
+    size_t c0 = lo / chunk, nc = (lo + n + chunk - 1) / chunk - c0;
+    float sc[1024], row[256], *o = calloc(nc * 256, sizeof *o), *ml = calloc(nc * 2, sizeof *ml);
+    if (o && ml && chunk <= 1024 && hd <= 256) {
+        for (size_t c = 0; c < nc; c++) {
+            size_t t0 = c ? (c0 + c) * chunk - lo : 0, e = (c0 + c + 1) * chunk - lo, t1 = e < n ? e : n;
+            for (size_t t = t0; t < t1; t++) {
+                const float *kr = k + t * hd;
+                if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(kr[i])); kr = row; }
+                float s = ref_dot_f32(q, kr, hd) * scale;
+                sc[t - t0] = s + bias[t];
+            }
+            ref_softmax_ml(sc, t1 - t0, ml + 2 * c);
+            for (size_t t = t0; t < t1; t++) {
+                const float *vr = v + t * hd;
+                if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(vr[i])); vr = row; }
+                ref_saxpy(o + 256 * c, vr, hd, sc[t - t0]);
+            }
+        }
+        ref_attend_merge(o, 256, ml, nc, hd, sink, out);
+    }
+    free(o);
+    free(ml);
 }
 
 /* ---- Gemma 4 --------------------------------------------------------------- */

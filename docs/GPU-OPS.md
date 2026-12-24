@@ -2642,17 +2642,27 @@ Two more files on the L4 (g6.xlarge, session tie-q38-l4), fast mode, the same ch
 The request with another text is the sampled one in both.  The most likely token is
 the same everywhere.
 
-tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention off / on
-(`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
+Fast mode in tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention
+off / on (`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
 
 | | 512-token prompt | 4,096-token prompt | 128 tokens written |
 |---|---|---|---|
-| L40S, exact | 1,286 | 1,112 | 25.1 |
-| L40S, fast | 2,777 | 2,626 | 40.3 |
+| L40S | 2,836 | 2,717 | 40.3 |
 | L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
-| A10G, fast | 1,202 | 1,110 | 28.1 |
-| L4, fast | 845 | 809 | 14.8 |
+| A10G | 1,202 | 1,110 | 28.1 |
+| L4 | 845 | 809 | 14.8 |
 | L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
+
+What exactness costs, on the L40S (session tie-q38-l40sc, both modes one after the other):
+
+| | 512-token prompt | 4,096-token prompt | 128 tokens written |
+|---|---|---|---|
+| exact mode, tok/s | 1,809 | 1,490 | 32.9 |
+| of fast mode's | 64% | 55% | 82% |
+
+Its matrices take `k_x_gs_*` and `k_x_gr_*`
+([below](#exact-gemvs-that-read-a-row-in-one-piece)).  Of a 512-token chunk of the long
+prompt they take 61%, the attention 20% and the delta rule 9%.
 
 Of a 512-token chunk of the long prompt on the L4, the matrix products take 79% in
 fast mode, the delta rule 10% and the attention 5%.
@@ -2894,6 +2904,11 @@ which thread holds what:
   test), and the merge comes after the last chunk. Its tiles take turns as
   `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
   on its way as well before the warps need it. It takes a context that is a multiple of 32.
+- `k_x_attn35_q` (`exact_attn35q.inc`, under test: no card has run it) takes a prompt's
+  chunk with heads of 256 for groups of 2 to 8.  A warp has eight queries, one after
+  another through the tokens' heads, so a group of 6 has no head twice, and each query
+  ends at its own position.  K and V rows come straight from the cache, four at a time
+  with the next four on their way.  Caches of up to 32,768 positions.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which

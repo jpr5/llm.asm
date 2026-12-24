@@ -46,7 +46,10 @@ def extend(cta):
     def regs_of(self, ins):
         if ins.name in mine and not hasattr(cta, "_up" + ins.name):
             return [(ins.args[1], 1)], [(ins.args[2 + i], 1) for i in range(mine[ins.name])], None, None
+        if ins.name == "S_ATOMG_INC_GPU":
+            return [(ins.args[1], 1)], [(ins.args[2], 2), (ins.args[3], 1)], None, None
         return known(self, ins)
+    cta.xS_ATOMG_INC_GPU = cta.xS_ATOMG_E_INC_STRONG_GPU
     for n in mine:
         if hasattr(cta, "x" + n):
             setattr(cta, "_up" + n, True)

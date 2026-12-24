@@ -393,6 +393,22 @@ In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 
+One token's attention, `k_h_attn_1bw`, has two ways.  Up to 255 positions a
+workgroup does one query head.  Eight heads read the same keys and values, so
+after a long prompt that was eight times the reading, and most of the time went
+into waiting for it.  From 256 positions on (`HF_SPLIT_MIN` in `gptoss_args.inc`) the
+workgroups of a KV head share the positions, as many as there are SMs for (16 at
+most), and each does all eight heads for its share.  Their sums go to device
+memory, and the workgroup that comes last joins them, as upstream's
+`k_fused_qk_rope_gqa` does on SM120.  The kernel writes its output as int8 too, so the
+matrix after it runs on `k_x_gr_q80`.
+
+The atomic that counts the workgroups is `S_ATOMG_INC_GPU` (`exact_ext.inc`).
+Upstream's `S_ATOMG_E_INC_STRONG_GPU` and `S_CGAERRBAR` are SM120's: an L4 stops at the
+atomic with "Illegal Instruction Encoding" (Xid 13).  The address words of that
+message aren't the instruction's.  It was found with copies of the engine that
+have an `EXIT` at one place after another.
+
 An A10G, an L4 and an L40S have run ggml-org's MXFP4 file (AWS g5.xlarge, g6.xlarge and
 g6e.xlarge, driver 595.112.07, December 24, 2026). In exact mode the five recorded answers were the CPU
 engine's, and so was every logit after 36 prompts of 1 to 1,700 tokens on three small
@@ -401,17 +417,31 @@ also ran the small files with a context of 60,000 tokens, whose prompts take
 `k_x_attn_tw_h64`. In fast
 mode the most likely token was exact mode's after the same four prompts, with a KL
 divergence of at most 0.0012. Other GPUs refuse the model in both modes (`p_go_ran`,
-`x_ran`). Tokens a second, beside llama.cpp v1.2.0 with flash attention on the same
-card and file:
+`x_ran`).
 
-| | A10G exact | fast | llama.cpp | L4 exact | fast | llama.cpp | L40S exact | fast | llama.cpp |
-|---|---|---|---|---|---|---|---|---|---|
-| prompt of 512 | 4,907 | 5,550 | 4,925 | 3,450 | 3,720 | 3,690 | 12,000 | 13,030 | 12,577 |
-| prompt of 2,048 | 4,107 | 5,543 | 4,970 | 2,860 | 3,750 | 3,617 | 9,860 | 12,880 | 12,668 |
-| prompt of 8,000 | 2,569 | 5,166 | 4,742 | 1,780 | 3,550 | 3,404 | 6,060 | 12,080 | 12,102 |
-| writing | 145.3 | 155.3 | 154.8 | 85.1 | 85.6 | 86.7 | 196.6 | 216.2 | 225.4 |
-| writing after 2,048 | 139.2 | 148.9 | 150.5 | 82.3 | 81.6 | 84.0 | 186.1 | 207.8 | 217.0 |
-| writing after 8,000 | 128.0 | 131.0 | 143.3 | 74.2 | 71.8 | 80.2 | 175.5 | 183.4 | 203.9 |
+Tokens a second in fast mode, beside llama.cpp v1.2.0 with flash attention on the same card
+and file.  The A10G ran `k_h_attn_1bw`; the L4 and the L40S still `k_h_attn_1bo`, the kernel
+before it, until they have run the new one (`go_new_ran` in `gptoss_args.inc`).
+
+| | A10G fast | llama.cpp | L4 fast | llama.cpp | L40S fast | llama.cpp |
+|---|---|---|---|---|---|---|
+| prompt of 512 | 5,551 | 4,972 | 3,720 | 3,690 | 13,030 | 12,577 |
+| prompt of 2,048 | 5,544 | 4,970 | 3,750 | 3,617 | 12,880 | 12,668 |
+| prompt of 8,000 | 5,163 | 4,742 | 3,550 | 3,404 | 12,080 | 12,102 |
+| writing | 157.4 | 154.8 | 85.6 | 86.7 | 216.2 | 225.4 |
+| writing after 2,048 | 155.1 | 151.0 | 81.6 | 84.0 | 207.8 | 217.0 |
+| writing after 8,000 | 148.2 | 143.6 | 71.8 | 80.2 | 183.4 | 203.9 |
+
+Exact mode, and its share of fast mode's speed:
+
+| | A10G | L4 | L40S |
+|---|---|---|---|
+| prompt of 512 | 4,902 (88%) | 3,450 (93%) | 12,000 (92%) |
+| prompt of 2,048 | 4,102 (74%) | 2,860 (76%) | 9,860 (77%) |
+| prompt of 8,000 | 2,567 (50%) | 1,780 (50%) | 6,060 (50%) |
+| writing | 145.0 (92%) | 85.1 (99%) | 196.6 (91%) |
+| writing after 2,048 | 138.6 (89%) | 82.3 (101%) | 186.1 (90%) |
+| writing after 8,000 | 127.9 (86%) | 74.2 (103%) | 175.5 (96%) |
 
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
 (`test_xgptoss.py`), then whole prompts and generated tokens of three small files

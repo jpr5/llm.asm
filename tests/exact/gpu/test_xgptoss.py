@@ -115,6 +115,53 @@ def t_rdots(K, L, rng):
     return ok
 
 
+def norm_rows(rng, n):
+    """Rows of n for the norm: usual ones, and those whose blocks or sums leave the range of its fast steps."""
+    x = (rng.standard_normal((9, n)) * np.exp2(rng.integers(-8, 8, (9, 1)))).astype(np.float32)
+    x[1, :32] = 0                                               # a block of zeros, one of subnormals
+    x[1, n - 32:] = (rng.standard_normal(32) * 1e-39).astype(np.float32)
+    x[2] = 0
+    x[3] *= np.float32(2.0 ** 60)                               # a sum past 2^100, past the largest float, below 2^-60
+    x[4] *= np.float32(2.0 ** 90)
+    x[5] *= np.float32(2.0 ** -50)
+    x[6] = np.float32(2 - 2.0 ** -23)                           # a root whose bits are all ones (eps 0)
+    x[7, n // 2] = np.inf
+    x[8, n - 1] = np.nan
+    return x
+
+
+def t_norm(K, L, rng):
+    """k_x_norm_qf: the bytes of k_x_norm_q, and the reference's"""
+    ok = True
+    for n, ldb, eps in [(32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0)]:
+        x = norm_rows(rng, n)
+        g = (rng.standard_normal(n) * 0.5 + 1).astype(np.float32)
+        g[-1] = np.float32(2.0 ** -70)                          # (and the last block small by its weights)
+        g[-32:-1] *= np.float32(2.0 ** -66)
+        B, nb, out = len(x), n // 32, {}
+        for name in ("k_x_norm_q", "k_x_norm_qf"):
+            mem = xemu.Memory()
+            sizes = (4 * B * n, B * n, 4 * ldb * nb, 4 * ldb * nb)
+            Y, Q, S, U = (mem.zeros(z + 256, 0xA5) for z in sizes)
+            p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(x)).q(0x170, mem.put(g)).d(0x178, n).f(0x17c, eps).d(0x180, n)
+                 .d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb).d(0x1ac, 16)
+                 .f(0x1b0, np.float32(1) / np.float32(n)))
+            K.launch(name, (B, 1, 1), 512, p.bytes(), mem, shmem=0x3400, regs=80)
+            out[name] = [mem.read(a, z + 256) for a, z in zip((Y, Q, S, U), sizes)]
+        same = [a == b for a, b in zip(out["k_x_norm_q"], out["k_x_norm_qf"])]
+        print("%s norm n=%d: y, codes, xs, xsum as k_x_norm_q's %s" % ("PASS" if all(same) else "FAIL", n, same))
+        ok &= all(same)
+        for b in (0, 1, 5, 6) if eps else (0, 5, 6):         # (a row of zeros has no root with eps 0)
+            y, q, s, u = np.zeros(n, np.float32), np.zeros(n, np.int8), np.zeros(nb, np.float32), np.zeros(nb, np.float32)
+            row = x[b].copy()
+            L.ref_rmsnorm(xtest.ptr(y), xtest.ptr(row), xtest.ptr(g), n, np.float32(eps))
+            L.ref_quant_q8(xtest.ptr(y), n, xtest.ptr(q), xtest.ptr(s), xtest.ptr(u))
+            gy, gq, gs, gu = (np.frombuffer(o[:z], d) for o, z, d in zip(out["k_x_norm_qf"], sizes, (np.float32, np.int8, np.float32, np.float32)))
+            got = np.concatenate([gy[b * n:(b + 1) * n], gq[b * n:(b + 1) * n].astype(np.float32), gs[b::ldb], gu[b::ldb]])
+            ok &= xtest.report("norm n=%d row %d" % (n, b), got, np.concatenate([y, q.astype(np.float32), s, u]))
+    return ok
+
+
 def t_bias(K, L, rng):
     ok = True
     for Kd, B, add in [(2880, 2, 1), (96, 3, 0)]:
@@ -127,7 +174,7 @@ def t_bias(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "bias": t_bias}
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "bias": t_bias}
 
 
 def main():

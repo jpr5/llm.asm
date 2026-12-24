@@ -364,6 +364,12 @@ of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
 `k_x_gv_mx`, `k_x_gv_q80`): each of a token's experts by itself, without the lists,
 gate and up in one launch (`x_ml_few`).
 
+The norms write the matrices' int8 form too, in one launch: `k_x_norm_qf` gives the
+bytes of `k_x_norm_q` for rows of up to 3,072 values.  Its sixteen warps hold the
+whole row in registers and shared memory, one of them adds up the squares, and the
+divisions and the square root are Newton steps with one fused correction.  A row
+whose values leave the range those are exact in takes the steps of `k_x_norm_q`.
+
 In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.

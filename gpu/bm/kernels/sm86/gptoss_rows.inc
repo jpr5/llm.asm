@@ -11,6 +11,7 @@
 ; and form (FMT_Q8E), and so do the Q8_0 ones of a few tokens; attention, its FP16 cache
 ; and a longer chunk's Q8_0 matrices are fast mode's own
 ROW OP_EMBED, WT_Q8_0, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q80, 72, 0x400, 256, 1, a_h_embed, 0, 0, 0
+ROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_go_norm_qf, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_go_norm_qf, 0, 0, 0
 ROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_go_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 ROW OP_NORM, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_h_k64, 0, k_h_quant_q8, 48, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
 ROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_k64, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
@@ -31,7 +32,8 @@ ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_a
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_h_attn_w, 128, 0xA000, 256, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ; ---- exact
 ; (the experts' norm is read as floats by the router first: k_x_norm_q writes the experts' form in
-; the same launch, with sixteen warps in k_x_norm's one)
+; the same launch, with sixteen warps in k_x_norm's one, and k_x_norm_qf holds the whole row in them)
+XROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_go_norm_qf, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_go_norm_qf, 0, 0, 0
 XROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_go_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 XROW OP_ADD_BIAS, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_add_bias, 24, 0x400, 256, 1, a_add_bias, 0, 0, 0
 XROWF OP_MOE_ROUTE, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_go_route, 0, k_x_go_rdots, 136, 0x400, 128, 1, a_go_route, 0, 0, 0, PM_MOEX

@@ -94,6 +94,22 @@ p_go_norm_q:
     jnz p_x_norm_q
     ret
 
+; ... and of at most 96 blocks of 32: k_x_norm_qf
+p_go_norm_qf:
+    xor eax,eax
+    cmp dword [rdi+OPA_K],3072
+    jbe p_go_norm_q
+    ret
+
+a_go_norm_qf:
+    call a_x_norm_q
+    mov eax,1
+    cvtsi2ss xmm0,eax
+    cvtsi2ss xmm1,dword [rsi+OPA_K]
+    divss xmm0,xmm1
+    movss [rdi+0x1b0],xmm0              ; fl(1 / n)
+    ret
+
 ; a few tokens' Q8_0 matrix of 128 k + 64 values
 p_go_few:
     xor eax,eax

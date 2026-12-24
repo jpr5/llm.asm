@@ -251,10 +251,20 @@ func TestGPURules(t *testing.T) {
 		add(func(f *file) { f.HeadDim, f.KVHeads = 64, 0 })
 		add(func(f *file) { f.HeadDim = 96 })
 		add(func(f *file) { f.Dim = 2080 })
+		add(func(f *file) { // gpt-oss-20b's
+			f.HeadDim, f.Heads, f.KVHeads, f.Dim = 64, 64, 8, 2880
+			for k := range f.Tensor {
+				if f.Tensor[k] = "Q8_0"; strings.Contains(k, "exps") {
+					f.Tensor[k] = "MXFP4"
+				} else if k == "output_norm.weight" {
+					f.Tensor[k] = "F32"
+				}
+			}
+		})
 		add(func(f *file) { delete(f.Tensor, "output.weight") })
 		add(func(f *file) { delete(f.Tensor, "blk.1.ffn_up_exps.weight") })
 		for name := range base {
-			for _, ty := range []string{"F16", "Q8_0", "Q5_K", "Q6_K", "IQ4_XS", "IQ4_NL", "Q2_K"} {
+			for _, ty := range []string{"F16", "Q8_0", "Q5_K", "Q6_K", "IQ4_XS", "IQ4_NL", "Q2_K", "MXFP4"} {
 				add(func(f *file) { f.Tensor[name] = ty })
 			}
 		}

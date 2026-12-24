@@ -345,7 +345,7 @@ stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
 `2 + 2 * EXACT` bytes, and gives `moe_glu` A4 (the experts' outputs, by
 slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
 
-### gpt-oss on sm86 (exact mode, under test)
+### gpt-oss on sm86
 
 `gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:
 `attention`'s window and sinks; `moe_route bias=`, a bias on the router's
@@ -391,9 +391,26 @@ In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 
-No card has run any of it, and its speed is unknown. The rows are `XROW`s and
-`TROW`s ("Rows that no card has run"), so the engine starts with the model in
-neither mode, and `tie build` has no GPU form for it.
+An A10G and an L4 have run ggml-org's MXFP4 file (AWS g5.xlarge and g6.xlarge, driver
+595.112.07, December 24, 2026). In exact mode the five recorded answers were the CPU
+engine's, and so was every logit after 36 prompts of 1 to 1,700 tokens on three small
+files; the real file's logits after four prompts were the same on both cards. The L4
+also ran the small files with a context of 60,000 tokens, whose prompts take
+`k_x_attn_tw_h64`. In fast
+mode the most likely token was exact mode's after the same four prompts, with a KL
+divergence of at most 0.0012. Other GPUs refuse the model in both modes (`p_go_ran`,
+`x_ran`). Tokens a second, beside llama.cpp v1.2.0 with flash attention on the same
+card and file:
+
+| | A10G exact | fast | llama.cpp | L4 exact | fast | llama.cpp |
+|---|---|---|---|---|---|---|
+| prompt of 512 | 4,907 | 5,550 | 4,925 | 3,450 | 3,720 | 3,690 |
+| prompt of 2,048 | 4,107 | 5,543 | 4,970 | 2,860 | 3,750 | 3,617 |
+| prompt of 8,000 | 2,569 | 5,166 | 4,742 | 1,780 | 3,550 | 3,404 |
+| writing | 145.3 | 155.3 | 154.8 | 85.1 | 85.6 | 86.7 |
+| writing after 2,048 | 139.2 | 148.9 | 150.5 | 82.3 | 81.6 | 84.0 |
+| writing after 8,000 | 128.0 | 131.0 | 143.3 | 74.2 | 71.8 | 80.2 |
+
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
 (`test_xgptoss.py`), then whole prompts and generated tokens of three small files
 against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
@@ -2262,7 +2279,7 @@ no card has run its kernels right yet (the CPU engines run it)", and the Go
 server stops with it. For a test, `TIE_FAST=t` takes the fast ones and
 `TIE_EXACT=t` the exact ones: tieops reads both, tie-gpu the first. When a card
 has run a row, it becomes a `ROW` or an `EROW`, and the model leaves
-`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's fast rows, gpt-oss's
+`GPU_UNTESTED` in `scripts/tie`. Today these are Gemma 4's fast rows
 and the Mamba-2 models' but Nemotron 3 Nano 4B's.
 A model that ran on some GPUs only is kept to them by `x_ran`
 (`exact_moe_args.inc`): the mixtures of experts and Nemotron 3 Nano 4B in exact
@@ -2278,8 +2295,7 @@ The rows' kernels are checked byte for byte against the contract's reference
 SASS emulator, without a GPU: `tests/exact/gpu/test_xmath.py` (division,
 square root, exp), `test_xrows.py` (quantization, RMSNorm, the GEMVs and
 GEMMs), `test_xmoe.py` (the same on GGUF blocks, and the experts'),
-`test_xk64.py` (Q8_0 rows of 128 k + 64 values, such as gpt-oss's 2,880: `XROW`s,
-no card has run them yet),
+`test_xk64.py` (Q8_0 rows of 128 k + 64 values, such as gpt-oss's 2,880),
 `test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
 of 512 and the merge, the Q6_K embedding, SwiGLU, the load-time Q8_0 rows),
 each instruction under a scoreboard and latency audit
@@ -2752,11 +2768,17 @@ read weights at these rates while a model wrote:
 | `k_x_gv_mx` | exact | gpt-oss-20b's experts | 217 |
 | `k_mv_q4k_c4` | fast | Muse Glimmer 30B Q4_K_S | about 260 |
 
-`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  An A10G, an L4
-and an L40S have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_q50` with Nemotron 3 Nano 4B, whose rows
-(`q5r_rows.inc`) are official.  No card has run them with another model, nor the other two
-kernels: those rows (`newx_rows.inc`) are `XROW`s ahead of the others, which `TIE_EXACT=1`
-keeps.
+`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  `k_x_gr_q80` read
+gpt-oss-20b's LM head at about 250 GB/s on an L4.
+
+An A10G and an L4 have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_mx`, with gpt-oss-20b,
+Qwen3-4B and Qwen3.5-4B, so exact mode takes them there: their rows (`newx_rows.inc`)
+stand ahead of the older ones, with predicates (`p_.._n`) that ask for a GPU of
+`x_new_ran` (`exact_moe_args.inc`).  An L40S has run `k_x_gr_q4k`, and `k_x_gs_q4k` below,
+with Meta's Muse Glimmer 30B file, so it takes those two (`p_.._n4`, `x_new4_ran`).  Other
+GPUs keep the older kernels, and `_q4kg` and `_iq4xs` are under test.  Nemotron
+3 Nano 4B has rows of its own for them (`q5r_rows.inc`), which an L40S has run too, and
+`k_x_gr_q50` is its alone.
 
 ### Exact prompt matrices through shared memory
 
@@ -2771,9 +2793,24 @@ pass over the headers alone.
 A model of one SM, fitted to the old kernels' times on an L4, gives for 64 rows by 64
 tokens, against two tiles of 32 tokens before: MXFP4 and Q8_0 rows at K = 2,880 31,000
 cycles against 98,000, Q4_K rows at K = 2,560 33,000 against about 70,000.
-An A10G, an L4 and an L40S have run `k_x_gs_q80` and `k_x_gs_q4k` with Nemotron 3 Nano 4B
-(`q5r_rows.inc`, official).  For the rest no card has: `newx_rows.inc` again, and
-`PM_NEW` in `tie_rows.inc` for the experts' (`x_gm_q80`, `x_gm_q4kg`).
+The L4 took about twice the cycles of that model, so something it leaves out holds the
+kernels back.  Beside the older ones, exact mode, 512 tokens of prompt / 128 written
+(December 24, 2026, tokens a second):
+
+| | older kernels | `k_x_gs_*`, `k_x_gr_*` | llama.cpp v1.2.0 |
+|---|---|---|---|
+| Qwen3-4B Q4_K_M, A10G | 3,539 / 107.5 | 4,524 / 126.5 | 7,146 / 151.1 |
+| Qwen3.5-4B Q4_K_M, A10G | 2,941 / 77.6 | 3,588 / 89.0 | 6,286 / 140.9 |
+| Qwen3-4B Q4_K_M, L4 | 2,403 / 63.7 | 3,220 / 75.3 | 5,664 / 86.7 |
+| Qwen3.5-4B Q4_K_M, L4 | 2,178 / 46.8 | 2,900 / 57.0 | 4,946 / 78.9 |
+
+The L4's logits of both files were the CPU engine's after seven prompts of 1 to 300
+tokens, and Nemotron 3 Nano 4B, whose matrices take these kernels too, gave its five
+recorded answers there.
+
+The A10G and the L4 take them, as the GEMVs above; so does the L40S for Nemotron 3 Nano 4B
+(`q5r_rows.inc`).  `_q4kg` and the experts' choice of
+these kernels (`x_gm_q80`, `x_gm_q4kg`: `PM_NEW` in `tie_rows.inc`) are under test.
 
 ### Exact attention for long prompts
 

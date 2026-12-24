@@ -330,7 +330,12 @@ x_ml_glu:
     sub rsp,8
     cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
+    call x_new
+    jz .gvo
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
+    jmp .gvt
+.gvo:
+    QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
     QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
@@ -394,36 +399,40 @@ x_ml_glu:
     push rsi
     push r9
     push r8
+    mov dword [rel xm_tile],64          ; tokens a tile
     cmp r8d,WT_Q4_0
     je .q40
-    test dword [rel ops_mode],PM_NEW    ; (else those that a card has run)
-    jz .ran
-    cmp r8d,WT_MXFP4
-    je .mx
     cmp r8d,WT_Q4_K
     je .q4
+    call x_new
+    jz .old
+    cmp r8d,WT_MXFP4
+    je .mx
     QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
-    jmp .kind
-.q40:
-    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
-    jmp .kind
-.q4:
-    QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
-.ran:
-    cmp r8d,WT_MXFP4
-    je .rmx
-    cmp r8d,WT_Q4_K
-    je .rq4
-    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+.q4:
+    test dword [rel ops_mode],PM_NEW    ; (else the one that a card has run)
+    jz .q4o
+    QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
-.rq4:
+.q4o:
+    mov dword [rel xm_tile],32
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
-.rmx:
+.q40:
+    mov dword [rel xm_tile],32
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
+    jmp .kind
+.old:
+    mov dword [rel xm_tile],32
+    cmp r8d,WT_MXFP4
+    je .mxo
+    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.mxo:
     QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
     pop r8
@@ -442,9 +451,7 @@ x_ml_glu:
     mov [rdi+0x188],esi
     mov [rdi+0x18c],r9d
     mov eax,r9d
-    push r8
     call ml_stride
-    pop r8
     mov [rdi+0x190],eax
     imul eax,esi
     mov [rdi+0x1c0],eax                 ; an expert's bytes
@@ -454,13 +461,12 @@ x_ml_glu:
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
-    cmp r8d,WT_Q4_0                     ; (k_x_gt_q40: 32 tokens a tile)
-    je .grid
-    call x_gm_tiles
-.grid:
+    mov eax,[rbx+OPA_ROWS]
+    mov ecx,[rel xm_tile]
+    lea eax,[rax+rcx-1]
+    xor edx,edx
+    div ecx
+    mov ecx,eax                         ; tiles
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d

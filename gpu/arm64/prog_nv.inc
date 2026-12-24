@@ -130,7 +130,13 @@ wsel:
         ldp     w2, w3, [x12, #NT_STRIDE]
         ldr     x9, [x12, #NT_VA2]
         cbz     x9, 9f
-        cmp     w1, #WT_Q5_K
+        LDRG    x10, g_mine                     // (mine_rows': an embedding reads the file's)
+        cbz     x10, 1f
+        LADR    x10, g_opa
+        ldr     w10, [x10, #OPA_OP]
+        cmp     w10, #OP_EMBED
+        b.eq    9f
+1:      cmp     w1, #WT_Q5_K
         b.eq    2f
         ldr     w10, [x12, #NT_ONLY2]
         cbnz    w10, 2f
@@ -902,6 +908,133 @@ load:
         b       1b
 8:      UNFRAME
 
+// mine_rows(): fast mode, a Qwen3.5 file: its matrices once more in the dense pack's rows, for Qwen3's kernels
+// (gen.py, MINE).  Q6_K ones for everything but an embedding, made here from the file; Q4_K ones for a prompt
+// alone, which derive makes: a written token reads the file's blocks, four fifths of the bytes
+mine_rows:
+        FRAME
+        LDRG    x9, g_round
+        cbz     x9, 9f
+        LDRG    x9, g_new
+        cbnz    x9, 9f
+        GETW    w9, ops_ctx + OC_FAM
+        cmp     w9, #FAM_QWEN35
+        b.ne    9f
+        mov     x26, #0                         // first how many bytes, then where
+1:      LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+        mov     x25, x26
+2:      cbz     x20, 7f
+        ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q4_K
+        mov     w10, #WT_Q6_K
+        ccmp    w9, w10, #4, ne
+        b.ne    6f
+        mov     x0, x19
+        bl      nt_of
+        mov     x21, x1
+        ldr     w9, [x21, #NT_STRIDE]           // (one that the program names)
+        cbz     w9, 6f
+        ldr     x9, [x19, #TR_NE0]
+        tst     x9, #255
+        b.ne    6f
+        ldr     x9, [x19, #TR_NE1]
+        tst     x9, #63
+        b.ne    6f
+        mov     x0, x19                         // the gate and up are one call: both Q4_K, or neither here
+        LADR    x1, n_gate
+        mov     x2, #15
+        LADR    x3, n_up
+        mov     x4, #9
+        mov     x5, #11
+        bl      pair_q4k
+        cbz     x0, 6f
+        mov     x0, x19
+        LADR    x1, n_up0
+        mov     x2, #13
+        LADR    x3, n_gate0
+        mov     x4, #11
+        mov     x5, #9
+        bl      pair_q4k
+        cbz     x0, 6f
+        ldr     w0, [x19, #TR_TYPE]
+        bl      layout_of
+        ldr     w10, [x0, #PL_DST_BYTES]
+        ldr     w11, [x0, #PL_ROW_ALIGN]
+        ldr     x9, [x19, #TR_NE0]
+        lsr     x9, x9, #8
+        mul     x9, x9, x10
+        sub     x11, x11, #1
+        add     x9, x9, x11
+        bic     x22, x9, x11                    // x22: a row's bytes
+        cbz     x25, 5f
+        add     x9, x26, #1                     // (derive takes the 1 off)
+        str     x9, [x21, #NT_VA2]
+        mov     w10, #LAY_Q4ROWS
+        stp     w10, w22, [x21, #NT_LAY2]
+        ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q6_K
+        b.ne    5f
+        mov     w9, #1
+        str     w9, [x21, #NT_ONLY2]
+        mov     x0, x19
+        bl      src_stride
+        mov     x23, x0
+        LADR    x9, g_m
+        ldr     x24, [x9, #M_FILE]
+        ldr     x9, [x19, #TR_OFF]
+        add     x24, x24, x9
+        ldr     x27, [x19, #TR_NE1]
+        mov     x28, x26
+4:      mov     x0, x28
+        mov     x1, x24
+        ldr     x2, [x19, #TR_NE0]
+        bl      cv_q6k
+        add     x28, x28, x22
+        add     x24, x24, x23
+        subs    x27, x27, #1
+        b.ne    4b
+5:      ldr     x9, [x19, #TR_NE1]
+        madd    x26, x22, x9, x26
+        add     x26, x26, #255
+        and     x26, x26, #~255
+6:      add     x19, x19, #48
+        sub     x20, x20, #1
+        b       2b
+7:      cbnz    x25, 9f                         // the second time round
+        cbz     x26, 9f
+        ALLOC   x26
+        mov     x26, x0
+        mov     x9, #1
+        SETG    x9, g_mine
+        b       1b
+9:      UNFRAME
+// pair_q4k(x0 = tensor, x1, x2 = a name's end, x3, x4 = what the other's has there in place of the last x5
+// characters) -> x0 = 0: it has that name, and it or the other isn't Q4_K
+pair_q4k:
+        FRAME   48
+        stp     x0, x3, [sp]
+        stp     x4, x5, [sp, #16]
+        bl      named
+        cbz     x0, 1f
+        ldr     x0, [sp]
+        ldr     w9, [x0, #TR_TYPE]
+        cmp     w9, #WT_Q4_K
+        b.ne    2f
+        ldp     x3, x1, [sp, #16]
+        ldr     x2, [sp, #8]
+        mov     x4, #1
+        bl      sister
+        cbz     x0, 2f
+        ldr     w9, [x0, #TR_TYPE]
+        cmp     w9, #WT_Q4_K
+        b.ne    2f
+1:      mov     x0, #1
+        UNFRAME
+2:      mov     x0, #0
+        UNFRAME
+
 // derive(): exact mode's prompt rows, made on the GPU in one graph
 derive:
         FRAME
@@ -938,7 +1071,9 @@ derive:
 11:     add     x19, x19, #48
         sub     x20, x20, #1
         b       1b
-2:      cbz     x21, 8f
+2:      LDRG    x9, g_mine
+        orr     x9, x9, x21
+        cbz     x9, 8f
         LDRG    x25, g_bigva
         LDRG    x9, g_round
         cbz     x9, 20f
@@ -969,6 +1104,12 @@ derive:
         add     x9, x9, x23
         sub     x24, x9, #1
         str     x24, [x22, #NT_VA2]
+        LDRG    x9, g_mine                      // (mine_rows has made the Q6_K ones)
+        cbz     x9, 31f
+        ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q6_K
+        b.eq    4f
+31:
         LADR    x0, g_opa
         bl      opa_clear
         LADR    x0, g_opa
@@ -1176,9 +1317,6 @@ buffers:
         ALLOC   x21
         str     x0, [x20, #OC_Q81_DS]
         str     x0, [x20, #OC_Q8X_SC]
-        ldr     w9, [x20, #OC_FAM]
-        cmp     w9, #FAM_QWEN35
-        b.eq    72f
         lsl     x21, x28, #10
         ALLOC   x21
         str     x0, [x20, #OC_F16P]
@@ -1336,6 +1474,7 @@ nv_setup:
         bl      groups
 82:     bl      load
         bl      buffers
+        bl      mine_rows
         bl      derive
         bl      record_step                     // what writes a token, recorded once
         UNFRAME
@@ -1646,6 +1785,8 @@ n_k1:   .ascii  "k"
 n_v1:   .ascii  "v"
 n_gate: .ascii  "ffn_gate.weight"
 n_up:   .ascii  "up.weight"
+n_up0:  .ascii  "ffn_up.weight"
+n_gate0: .ascii "gate.weight"
 s_nextn: .asciz "nextn_predict_layers"
 s_full: .asciz  "the context is full"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
@@ -1668,6 +1809,7 @@ g_mode: .skip   8
 g_big:  .skip   8                               // the largest activation's bytes, and where it is
 g_bigva: .skip  8
 g_pos:  .skip   8
+g_mine: .skip   8                               // 1: mine_rows made some
 g_far:  .skip   8                               // 1: the recorded step is one far into the context
 g_bad:  .skip   8
 g_logits: .skip 8

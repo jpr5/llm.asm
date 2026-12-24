@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
 
 	"llm-asm/server/internal/imagebuild"
 )
@@ -72,24 +74,33 @@ func FuzzModelFile(f *testing.F) {
 	} {
 		f.Add(m.bytes())
 	}
-	dir := f.TempDir()
+	dir, err := os.MkdirTemp("/dev/shm", "tie-fuzz-") // a disk makes it a hundred times slower
+	if err != nil {
+		dir = f.TempDir()
+	}
+	f.Cleanup(func() { os.RemoveAll(dir) })
+	acts := func(s string) bool { // on a terminal
+		return strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
+	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if strings.Contains(string(b), "qwen3") { // their unknown templates go to Python
 			t.Skip()
 		}
+		late := time.AfterFunc(10*time.Second, func() { panic("still at it after 10 seconds") })
+		defer late.Stop()
 		p := filepath.Join(dir, "model.gguf")
 		if err := os.WriteFile(p, b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		r, g, err := imagebuild.Check(p, imagebuild.CheckOptions{Raw: true})
 		if err != nil {
-			if s := err.Error(); s == "" || printable(strings.ReplaceAll(s, "\n", "")) != strings.ReplaceAll(s, "\n", "") {
+			if s := err.Error(); s == "" || acts(strings.ReplaceAll(s, "\n", "")) {
 				t.Errorf("%q", s)
 			}
 			return
 		}
 		for _, l := range r.Summary("model.gguf") {
-			if printable(l) != l {
+			if acts(l) {
 				t.Errorf("%q", l)
 			}
 		}

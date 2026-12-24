@@ -48,17 +48,9 @@ p_mu_att1:                              ; (the kernel's warps: a group of 16)
     jmp p_gm_att1
 .r: ret
 
-p_mu_attf1:                             ; one token: the dense rows have it in a pair
-    mov ecx,128                         ; with RoPE alone, which this RoPE is not
-    jmp p_gm_attf
-
-p_mu_attf:
-    call p_mu_wide
-    test eax,eax
-    jz .r
-    mov ecx,128
-    jmp p_gm_attf
-.r: ret
+p_mu_attf:                              ; any group: the dense rows have one token in a pair
+    mov ecx,128                         ; with RoPE alone, which this RoPE is not, and a
+    jmp p_gm_attf                       ; chunk's output as Q8 alone, which the gate can't read
 
 a_x_sgate:                              ; k_x_geglu's bank; the gate's rows
     call a_x_swiglu

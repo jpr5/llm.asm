@@ -1,10 +1,13 @@
 #!/bin/sh
-# cc-image.sh STEP... -- the system image for a Google Cloud VM with an NVIDIA
-# GPU in confidential mode (G4), docs/GPU-CC.md, "The image for it": a disk
-# that starts one signed file and nothing else, and on which only TIE runs.
+# cc-image.sh STEP... -- the system image for a cloud VM with an NVIDIA GPU: a
+# disk that starts one signed file and nothing else, and on which only TIE runs.
+#   CLOUD=gcp   Google's G4, its GPU in confidential mode (docs/GPU-CC.md,
+#               "The image for it"). The default
+#   CLOUD=aws   an EC2 instance with an A10G, L4 or L40S (g5, g6, g6e) and
+#               NitroTPM (docs/ATTESTATION.md, "AWS GPU instances")
 #
-#   lock    write cc-image.lock anew from Ubuntu's current packages (on Ubuntu
-#           24.04): only for a new kernel or driver
+#   lock    write the cloud's lock file anew from Ubuntu's current packages (on
+#           Ubuntu 24.04): only for a new kernel or driver
 #   keys    make the three Secure Boot keys in KEYS (RSA 2048, ten years). For
 #           a real image do this away from the build machine, and give the
 #           build machine only the six certificate files (.crt, .der)
@@ -14,10 +17,12 @@
 #             sbsign --key db.key --cert db.crt --output tie.signed.efi tie.unsigned.efi
 #           and bring the result back
 #   pack    the disk: OUT/NAME.img, its .sha256 and .json (what is inside, and
-#           the PCR 4 and 7 to expect), and NAME.tar.gz, as Google takes it
+#           the PCR 4 and 7 to expect), and what the cloud takes: for Google
+#           NAME.tar.gz, for AWS OUT/uefi-data, the keys for register-image
 #
 #   ENGINE=FILE     the engine's program for the image (build): for the card,
-#                   build/gpu/cc/tie-gpu-cc (cc.sh)
+#                   build/gpu/cc/tie-gpu-cc (cc.sh); on AWS
+#                   build/gpu/vfio/nvidia-linux/tie-gpu (vfio.sh nvidia-linux)
 #   MODEL=FILE      a model to put into the image; without it the server gets
 #                   the one that the instance's user data names (build)
 #   SERVER=FILE     the server, built with -tags attest (default: built here)
@@ -27,13 +32,15 @@
 #   OUT=DIR         default: build/gpu/cc-image
 #   DEBS=DIR        where the packages are kept (default: build/gpu/cc-image-debs)
 #   REVISION=...    the commit, for BUILD.JSON (default: this checkout's)
-#   NAME=NAME       default: tie-g4, with -test for the two settings below
+#   NAME=NAME       default: tie-g4 or tie-aws-gpu, with -test for the two
+#                   settings below
+#   CC_PYTHON=...   a Python with python3-virt-firmware, for AWS's uefi-data (python3)
 #   GPU=none        for tests: an image that starts without a card. It gives no
 #                   evidence. The setting is in the signed command line
 #   SELFTEST=1      for tests: the image tries what must not work, and says so
 #
 # Runs on Linux with the tools of cc-image-tools.Dockerfile, elsewhere in a
-# container made from it (Docker). Nothing here talks to Google.
+# container made from it (Docker). Nothing here talks to a cloud.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 here=$top/scripts/gpu
@@ -42,7 +49,13 @@ say() { echo "cc-image.sh: $*"; }
 [ $# -gt 0 ] || die "usage: cc-image.sh lock|keys|build|sign|pack ... (the head of this file says more)"
 for s in "$@"; do case $s in lock|keys|build|sign|pack) ;; *) die "no step $s: lock, keys, build, sign, pack" ;; esac; done
 
-: "${OUT:=$top/build/gpu/cc-image}" "${GPU:=}" "${SELFTEST:=}" "${MODEL:=}" "${SERVER:=}" "${ENGINE:=}" "${SERVER_ENV:=}"
+: "${CLOUD:=gcp}"
+case $CLOUD in
+gcp) name=tie-g4 lock=$here/cc-image.lock out=cc-image nic=gve pretty="TIE, NVIDIA GPU in confidential mode" ;;
+aws) name=tie-aws-gpu lock=$here/cc-image-aws.lock out=aws-image nic=ena pretty="TIE, NVIDIA GPU on AWS" ;;
+*) die "CLOUD=gcp or aws" ;;
+esac
+: "${OUT:=$top/build/gpu/$out}" "${GPU:=}" "${SELFTEST:=}" "${MODEL:=}" "${SERVER:=}" "${ENGINE:=}" "${SERVER_ENV:=}"
 case $GPU in ''|none) ;; *) die "GPU=none, or not set" ;; esac
 case $SELFTEST in ''|1) ;; *) die "SELFTEST=1, or not set" ;; esac
 : "${DEBS:=$top/build/gpu/cc-image-debs}"
@@ -50,8 +63,7 @@ mkdir -p "$OUT" "$DEBS"
 OUT=$(cd "$OUT" && pwd) DEBS=$(cd "$DEBS" && pwd)
 : "${KEYS:=$OUT/keys}"
 test=; [ -z "$GPU$SELFTEST" ] || test=-test
-: "${NAME:=tie-g4$test}"
-lock=$here/cc-image.lock
+: "${NAME:=$name$test}"
 if [ -z "${REVISION:-}" ]; then
 	REVISION=$(git -C "$top" rev-parse HEAD 2>/dev/null || true)
 	[ -z "$(git -C "$top" status --porcelain --untracked-files=no 2>/dev/null)" ] || REVISION=$REVISION-dirty
@@ -92,7 +104,7 @@ if [ -n "$miss" ]; then
 	set -- docker run --rm --user "$(id -u):$(id -g)" -v "$top:$top" -v "$OUT:$OUT" -v "$KEYS:$KEYS" -v "$DEBS:$DEBS" \
 		${ENGINE:+-v "$(cd "$(dirname "$ENGINE")" && pwd)/$(basename "$ENGINE"):/in/engine:ro" -e ENGINE=/in/engine} \
 		${MODEL:+-v "$(cd "$(dirname "$MODEL")" && pwd):/in/model:ro" -e "MODEL=/in/model/$(basename "$MODEL")"} \
-		-e CC_IMAGE_INSIDE=1 -e HOME=/tmp -e "OUT=$OUT" -e "KEYS=$KEYS" -e "DEBS=$DEBS" -e "NAME=$NAME" -e "REVISION=$REVISION" -e "GPU=$GPU" -e "SELFTEST=$SELFTEST" -e "SERVER_ENV=$SERVER_ENV" \
+		-e CC_IMAGE_INSIDE=1 -e "CLOUD=$CLOUD" -e HOME=/tmp -e "OUT=$OUT" -e "KEYS=$KEYS" -e "DEBS=$DEBS" -e "NAME=$NAME" -e "REVISION=$REVISION" -e "GPU=$GPU" -e "SELFTEST=$SELFTEST" -e "SERVER_ENV=$SERVER_ENV" \
 		tie-cc-image-tools sh "$here/cc-image.sh" "$@"
 	exec "$@"
 fi
@@ -112,9 +124,9 @@ do_lock() {
 	. /etc/os-release
 	[ "$ID-$VERSION_ID" = ubuntu-24.04 ] || die "lock: Ubuntu 24.04 only, this is $PRETTY_NAME"
 	dep() { apt-cache show "$1" | sed -n "s/^Depends:.*\($2[^ ,]*\).*/\1/p" | head -1; }
-	module=$(dep linux-modules-nvidia-595-server-open-gcp linux-modules-nvidia-595-server-open-[0-9])
+	module=$(dep linux-modules-nvidia-595-server-open-$CLOUD linux-modules-nvidia-595-server-open-[0-9])
 	kver=${module#linux-modules-nvidia-595-server-open-}
-	[ -n "$kver" ] || die "lock: Ubuntu has no NVIDIA module package for its Google kernel"
+	[ -n "$kver" ] || die "lock: Ubuntu has no NVIDIA module package for its $CLOUD kernel"
 	fw=$(dep nvidia-kernel-common-595-server nvidia-firmware-595-server-)
 	{
 		echo "# The Ubuntu 24.04 packages in the image: SHA-256, bytes, place in the archive."
@@ -144,7 +156,7 @@ fetch() {
 				if curl -fsSL --retry 3 -o "$f.part" "$u"; then break; fi
 			done
 			[ -f "$f.part" ] || die "$(basename "$path"): no source has it"
-			[ "$(sha "$f.part")" = "$want" ] || die "$(basename "$path"): not the file that cc-image.lock names"
+			[ "$(sha "$f.part")" = "$want" ] || die "$(basename "$path"): not the file that $(basename "$lock") names"
 			mv "$f.part" "$f"
 		fi
 		dpkg-deb -x "$f" "$tmp/debs"
@@ -216,7 +228,7 @@ do_build() {
 	cat "$d"/usr/share/ca-certificates/mozilla/*.crt > "$r/etc/ssl/certs/ca-certificates.crt"
 	# network, AES in the CPU, and the signature code that NVIDIA's driver
 	# checks the card with; it loads nothing by itself here
-	modules "$r/lib/tie-modules" gve aesni-intel ecdsa_generic
+	modules "$r/lib/tie-modules" $nic aesni-intel ecdsa_generic
 	cp "$nv/nvidia.ko" "$nv/nvidia-uvm.ko" "$r/lib/tie-nvidia/"
 	drv=$(ls "$d/lib/firmware/nvidia")
 	mkdir "$r/lib/firmware/nvidia/$drv"
@@ -229,16 +241,16 @@ do_build() {
 	for f in "$d"/usr/share/doc/*/copyright; do cp "$f" "$r/licenses/packages/$(basename "$(dirname "$f")").txt"; done
 	cp "$top/LICENSE" "$r/licenses/LICENSE.txt"
 	cp "$top/licenses/notices/server-attest.txt" "$top/licenses/notices/nvidia-open.txt" "$r/licenses/"
-	python3 - "$r/licenses/BUILD.JSON" "$tmp/packages" "$REVISION" "$kver" "$drv" "$GPU" "$SELFTEST" "$r" "${MODEL##*.}" <<'PY'
+	python3 - "$r/licenses/BUILD.JSON" "$tmp/packages" "$REVISION" "$kver" "$drv" "$GPU" "$SELFTEST" "$r" "${MODEL##*.}" "$CLOUD" <<'PY'
 import hashlib, json, os, sys
-out, packages, rev, kver, drv, gpu, selftest, root, ext = sys.argv[1:]
+out, packages, rev, kver, drv, gpu, selftest, root, ext, cloud = sys.argv[1:]
 def sha(p):
     h = hashlib.sha256()
     with open(os.path.join(root, p), "rb") as f:
         while b := f.read(1 << 20):
             h.update(b)
     return h.hexdigest()
-m = {"form": "gpu-cc-image", "platform": "linux/amd64", "revision": rev, "kernel": kver, "nvidia_driver": drv,
+m = {"form": {"gcp": "gpu-cc-image", "aws": "gpu-aws-image"}[cloud], "platform": "linux/amd64", "revision": rev, "kernel": kver, "nvidia_driver": drv,
      "server_sha256": sha("server"), "engine_sha256": sha("engine"), "boot_sha256": sha("sbin/tie-boot"),
      "packages": [dict(zip(("name", "version", "sha256"), l.split())) for l in open(packages)]}
 if ext:
@@ -273,10 +285,10 @@ PY
 	hash=$(veritysetup format --no-superblock --hash=sha256 --data-block-size=4096 --hash-block-size=4096 --data-blocks="$blocks" \
 		--hash-offset=$((blocks * 4096)) --salt="$salt" "$OUT/system.img" "$OUT/system.img" | sed -n 's/^Root hash:[[:space:]]*//p')
 	[ ${#hash} -eq 64 ] || die "veritysetup gave no root hash"
-	printf '%s' "console=ttyS0,115200 tie.verity=$blocks:$hash:$salt module.sig_enforce=1 lockdown=integrity panic=10 oops=panic init_on_alloc=1${GPU:+ tie.gpu=none}${SELFTEST:+ tie.selftest=1}" > "$OUT/cmdline"
+	printf '%s' "console=ttyS0,115200 tie.verity=$blocks:$hash:$salt module.sig_enforce=1 lockdown=integrity panic=10 oops=panic init_on_alloc=1$([ "$CLOUD" = gcp ] || echo " tie.cloud=$CLOUD")${GPU:+ tie.gpu=none}${SELFTEST:+ tie.selftest=1}" > "$OUT/cmdline"
 	cp "$OUT/cmdline" "$i/cmdline"            # the first program compares the two
 	py cpio "$tmp/initrd.cpio" "$i"
-	printf 'ID=tie\nNAME=TIE\nPRETTY_NAME="TIE, NVIDIA GPU in confidential mode"\n' > "$tmp/os-release"
+	printf 'ID=tie\nNAME=TIE\nPRETTY_NAME="%s"\n' "$pretty" > "$tmp/os-release"
 	ukify build --linux="$d/boot/vmlinuz-$kver" --initrd="$tmp/initrd.cpio" --cmdline="@$OUT/cmdline" --os-release="@$tmp/os-release" \
 		--uname="$kver" --stub="$d/usr/lib/systemd/boot/efi/linuxx64.efi.stub" --output="$OUT/tie.unsigned.efi" >/dev/null
 	cp "$r/licenses/BUILD.JSON" "$OUT/BUILD.JSON"
@@ -312,21 +324,28 @@ do_pack() {
 	dd if="$tmp/esp" of="$img" bs=1M seek=1 conv=notrunc status=none
 	dd if="$OUT/system.img" of="$img" bs=512 seek=$at conv=notrunc status=none
 	printf '%s  %s\n' "$(sha "$img")" "$NAME.img" > "$img.sha256"
-	python3 - "$img" "$OUT" "$(py pcrs "$OUT/tie.signed.efi" "$KEYS")" "$(py digest "$OUT/tie.signed.efi")" "$(cut -d' ' -f1 "$img.sha256")" <<'PY'
+	python3 - "$img" "$OUT" "$(py pcrs "$OUT/tie.signed.efi" "$KEYS")" "$(py digest "$OUT/tie.signed.efi")" "$(cut -d' ' -f1 "$img.sha256")" "$CLOUD" <<'PY'
 import json, os, sys
-img, out, pcrs, digest, sha = sys.argv[1:]
+img, out, pcrs, digest, sha, cloud = sys.argv[1:]
 m = {"file": os.path.basename(img), "bytes": os.path.getsize(img), "sha256": sha, "arch": "amd64", "boot": "uefi",
      "command_line": open(out + "/cmdline").read(), "boot_file_authenticode_sha256": digest.split()[0],
      "pcrs": json.loads(pcrs),
-     "pcrs_note": "PCR 7 for a machine on Google that was given PK.der, KEK.der, db.der and, as dbx, PK.der again",
+     "pcrs_note": {"gcp": "PCR 7 for a machine on Google that was given PK.der, KEK.der, db.der and, as dbx, PK.der again",
+                   "aws": "PCR 7 for an AMI that was registered with this uefi-data"}[cloud],
      "build": json.load(open(out + "/BUILD.JSON"))}
 with open(img + ".json", "w") as f:
     json.dump(m, f, indent=1)
     f.write("\n")
 PY
 	for k in PK KEK db; do cp "$KEYS/$k.der" "$OUT/$k.der"; done
-	python3 "$top/scripts/baremetal/gcp/pack.py" "$img" "$OUT/$NAME.tar.gz" >/dev/null
-	say "$img: $(wc -c < "$img" | tr -d ' ') bytes; $NAME.tar.gz and PK.der, KEK.der, db.der are for gcloud (docs/GPU-CC.md)"
+	size=$(wc -c < "$img" | tr -d ' ')
+	if [ "$CLOUD" = aws ]; then
+		"${CC_PYTHON:-python3}" "$here/cc_image.py" uefi-data "$KEYS" "$OUT/uefi-data"
+		say "$img: $size bytes; it and uefi-data are for the AMI (docs/ATTESTATION.md)"
+	else
+		python3 "$top/scripts/baremetal/gcp/pack.py" "$img" "$OUT/$NAME.tar.gz" >/dev/null
+		say "$img: $size bytes; $NAME.tar.gz and PK.der, KEK.der, db.der are for gcloud (docs/GPU-CC.md)"
+	fi
 	python3 -c 'import json, sys; p = json.load(open(sys.argv[1]))["pcrs"]; [print("  expect", a, "PCR", n, v) for a in p for n, v in p[a].items()]' "$img.json"
 }
 

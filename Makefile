@@ -3750,10 +3750,14 @@ test-gpu-cc: $(GGUF_DIR)/gguf.json
 #                             started under QEMU without a GPU (x86-64 Linux:
 #                             the tools of scripts/gpu/cc-image-tools.Dockerfile
 #                             with TEST=1, and python3-virt-firmware's Python)
-.PHONY: gpu-cc-image test-gpu-cc-image
-gpu-cc-image:
+#   make gpu-aws-image, make test-gpu-aws-image
+#                         the same for AWS's g5, g6 and g6e (docs/ATTESTATION.md,
+#                         "AWS GPU instances"). ENGINE=build/gpu/vfio/nvidia-linux/tie-gpu
+.PHONY: gpu-cc-image test-gpu-cc-image gpu-aws-image test-gpu-aws-image
+gpu-aws-image test-gpu-aws-image: export CLOUD = aws
+gpu-cc-image gpu-aws-image:
 	sh scripts/gpu/cc-image.sh $(or $(CC_STEPS),build sign pack)
-test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
+test-gpu-cc-image test-gpu-aws-image: $(TARGET) $(SYNTH_DIR)/models.json
 	sh scripts/gpu/test_cc_image.sh $(TARGET) $(SYNTH_DIR)/synth-q2-q40.asmbin $(CC_CASES)
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.

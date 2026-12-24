@@ -428,7 +428,7 @@ server.
 | a read-only system disk | squashfs under dm-verity. One wrong block stops the machine. What changes is in memory |
 | NVIDIA's modules, signed | from Ubuntu's package, signed by Canonical, which Ubuntu's kernel trusts. `cc-image.lock` pins eleven packages by SHA-256, and the kernel and module versions belong together |
 | module loading closed | `kernel.modules_disabled=1` once the network, NVIDIA's two modules and the signature code that they need are in |
-| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME` and `TIE_CTX` from the instance's user data. Any other line is left alone. Without a token nothing starts |
+| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME`, `TIE_CTX` and `TIE_EXACT` from the instance's user data. Any other line is left alone. Without a token nothing starts |
 | the driver's start | NVIDIA's daemon, then a report of the card for a fresh number, checked up to NVIDIA's root, and only then the ready state |
 | a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
 | the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |

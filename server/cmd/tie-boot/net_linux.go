@@ -45,7 +45,7 @@ func network() error {
 	if err != nil {
 		return err
 	}
-	if l.mtu >= 576 && l.mtu <= 9000 {
+	if l.mtu >= 576 && l.mtu <= 9001 {
 		if err := linkUp(card.Name, l.mtu); err != nil {
 			return err
 		}

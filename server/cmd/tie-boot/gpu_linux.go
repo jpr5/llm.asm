@@ -18,9 +18,10 @@ import (
 	"llm-asm/server/internal/nvgpu"
 )
 
-// startGPU loads NVIDIA's driver, has the card prove what it is, and only
-// then lets programs use it (the card's ready state, off after every start).
-func startGPU() error {
+// startGPU loads NVIDIA's driver. A card in confidential mode (all but AWS)
+// then has to prove what it is, and only after that may programs use it (the
+// card's ready state, off after every start).
+func startGPU(confidential bool) error {
 	for _, m := range []string{"nvidia.ko", "nvidia-uvm.ko"} {
 		if err := loadModule("/lib/tie-nvidia/" + m); err != nil {
 			if err == syscall.ENODEV {
@@ -40,10 +41,14 @@ func startGPU() error {
 	if err := run("/usr/bin/nvidia-persistenced", "--uvm-persistence-mode"); err != nil {
 		return err
 	}
-	if err := checkCard(); err != nil {
-		return err
-	}
-	if err := run("/usr/bin/nvidia-smi", "conf-compute", "-srs", "1"); err != nil {
+	if confidential {
+		if err := checkCard(); err != nil {
+			return err
+		}
+		if err := run("/usr/bin/nvidia-smi", "conf-compute", "-srs", "1"); err != nil {
+			return err
+		}
+	} else if err := run("/usr/bin/nvidia-smi", "-L"); err != nil {
 		return err
 	}
 	say("GPU: ready")

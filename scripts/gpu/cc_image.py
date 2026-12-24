@@ -8,6 +8,9 @@ only Python.
   pcrs FILE.efi KEYS        the PCR 4, 7, 12 and 13 of a machine that starts the
                             signed FILE.efi, as JSON. KEYS has PK, KEK, db
                             (.der)
+  uefi-data KEYS OUT        the same four lists as AWS takes them
+                            (register-image --uefi-data); with a PK in them
+                            Secure Boot is on. Needs python3-virt-firmware
   unsign IN.ko OUT.ko       a kernel module without its signature
   resign IN.ko OUT.ko SIG   a kernel module with SIG (CMS, DER) as its signature
 """
@@ -71,6 +74,15 @@ def variables(keys):
     key. Left out, it would be Google's list, which changes, and PCR 7 with it."""
     pk, kek, db = (authority(read(os.path.join(keys, n + ".der"))) for n in ("PK", "KEK", "db"))
     return {"PK": pk, "KEK": kek, "db": db, "dbx": pk}
+
+
+def uefi_data(keys):
+    from virt.firmware.efi import efivar
+    from virt.firmware.varstore.aws import AwsVarStore
+    v = efivar.EfiVarList()
+    for name, data in variables(keys).items():
+        v.create(name).data = data
+    return AwsVarStore.base64_varstore(v)
 
 
 def digest(pe, alg):
@@ -154,6 +166,8 @@ def main(a):
         print(digest(pe, "sha256").hex(), digest(pe, "sha384").hex())
     elif len(a) == 3 and a[0] == "pcrs":
         print(json.dumps(pcrs(read(a[1]), a[2])))
+    elif len(a) == 3 and a[0] == "uefi-data":
+        write(a[2], uefi_data(a[1]))
     elif len(a) == 3 and a[0] == "unsign":
         write(a[2], unsign(read(a[1])))
     elif len(a) == 4 and a[0] == "resign":

@@ -4,6 +4,6 @@
 FROM ubuntu:24.04
 ARG TEST=0
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl cryptsetup-bin dosfstools dpkg \
-	gdisk mtools openssl python3 sbsigntool squashfs-tools systemd-ukify zstd \
-	&& if [ "$TEST" = 1 ]; then apt-get install -y --no-install-recommends ovmf python3-virt-firmware qemu-system-x86 swtpm; fi \
+	gdisk mtools openssl python3 python3-virt-firmware sbsigntool squashfs-tools systemd-ukify zstd \
+	&& if [ "$TEST" = 1 ]; then apt-get install -y --no-install-recommends ovmf qemu-system-x86 swtpm; fi \
 	&& rm -rf /var/lib/apt/lists/*

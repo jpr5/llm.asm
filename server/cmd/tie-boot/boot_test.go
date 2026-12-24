@@ -22,6 +22,7 @@ func TestParseBoot(t *testing.T) {
 		"", "console=ttyS0", "tie.verity=", "tie.verity=0:" + hex32 + ":" + hex32, "tie.verity=100:" + hex32,
 		"tie.verity=100:" + hex32[2:] + ":" + hex32, "tie.verity=100:" + hex32 + ":zz",
 		"tie.verity=100:" + hex32 + ":" + hex32 + " tie.gpu=off",
+		"tie.verity=100:" + hex32 + ":" + hex32 + " tie.cloud=other",
 	} {
 		if _, err := parseBoot(bad); err == nil {
 			t.Errorf("%q taken", bad)
@@ -38,7 +39,7 @@ func TestParseSettings(t *testing.T) {
 	for _, bad := range []string{
 		"", "TIE_TOKEN=", "TIE_TOKEN=a b", token + "TIE_MODEL_URL=http://x/y", token + "TIE_MODEL_URL=file:///x",
 		token + "TIE_MODEL_URL=https://x/y", token + "TIE_MODEL_URL=https://x/y\nTIE_MODEL_SHA256=" + hex32,
-		token + "TIE_MODEL_SHA256=12", token + "TIE_MODEL_SIZE=-1", token + "TIE_CTX=0", token + "TIE_CTX=1 --flag",
+		token + "TIE_MODEL_SHA256=12", token + "TIE_MODEL_SIZE=-1", token + "TIE_CTX=0", token + "TIE_EXACT=yes", token + "TIE_CTX=1 --flag",
 	} {
 		if _, err := parseSettings(bad); err == nil {
 			t.Errorf("%q taken", bad)
@@ -59,6 +60,14 @@ func TestServerEnv(t *testing.T) {
 		if !slices.Contains(env, want) {
 			t.Errorf("no %s in %v", want, env)
 		}
+	}
+	aws, err := parseBoot("tie.verity=100:" + hex32 + ":" + hex32 + " tie.cloud=aws")
+	if err != nil || !aws.aws || !aws.gpu {
+		t.Fatalf("%+v %v", aws, err)
+	}
+	env, _ = serverEnv(aws, s, nil, "")
+	if j := strings.Join(env, " "); !strings.Contains(j, "TIE_ATTEST=1 ATTEST_PLATFORM=nitrotpm") || !strings.Contains(j, "SLOTS=1 TIE_EXACT=1 CTX_LEN=auto") || strings.Contains(j, "ATTEST_EVENT_LOG") {
+		t.Error(j)
 	}
 	// the model in the image is the one that is used
 	env, _ = serverEnv(boot{}, s, nil, "/model/m.gguf")

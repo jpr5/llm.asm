@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""test_cc_image.py TEST PLAIN [CASE ...] -- start the system image for a GPU
-in confidential mode (cc-image.sh) under QEMU, as far as a machine without a
-GPU allows. TEST and PLAIN are two OUT directories of cc-image.sh, made with
+"""test_cc_image.py TEST PLAIN [CASE ...] -- start the system image for a cloud
+VM with a GPU (cc-image.sh) under QEMU, as far as a machine without a GPU
+allows. TEST and PLAIN are two OUT directories of cc-image.sh, made with
 the same keys: TEST with GPU=none SELFTEST=1 and a small MODEL, PLAIN without
 them (make test-gpu-cc-image makes both).
 
 The machine has UEFI firmware with Secure Boot on and our keys in it, a TPM,
-one disk, and a network where 169.254.169.254 answers as Google's metadata
-service does. It has no Google network card (gVNIC), no memory encryption and
-no GPU: what those need is not tested here.
+one disk, and a network where 169.254.169.254 answers as the metadata service
+of the image's cloud does. It has no network card of Google's (gVNIC) or
+AWS's (ENA), no memory encryption and no GPU: what those need is not tested
+here. For AWS's image the TPM can answer as a NitroTPM does, signed by a test
+root instead of AWS (server/internal/attest/verify/image_nitro_test.go).
 
 Needs qemu-system-x86_64, OVMF, swtpm, python3-virt-firmware, mtools,
 squashfs-tools. With /dev/kvm about 5 minutes, without about 10.
@@ -52,8 +54,13 @@ while not h.endswith(b"\\r\\n\\r\\n"):
     if not c:
         sys.exit()
     h += c
-good = h.startswith(b"GET /computeMetadata/v1/instance/attributes/user-data ") and b"Metadata-Flavor: Google" in h
+if sys.argv[2] == "aws":
+    good = h.startswith(b"GET /latest/user-data ") and b"X-Aws-Ec2-Metadata-Token: tok" in h
+else:
+    good = h.startswith(b"GET /computeMetadata/v1/instance/attributes/user-data ") and b"Metadata-Flavor: Google" in h
 data = open(sys.argv[1], "rb").read() if good else b""
+if sys.argv[2] == "aws" and h.startswith(b"PUT /latest/api/token ") and b"X-Aws-Ec2-Metadata-Token-Ttl-Seconds: " in h:
+    data = b"tok"
 head = b"HTTP/1.1 %s\\r\\nConnection: close\\r\\nContent-Length: %d\\r\\n\\r\\n" % (b"200 OK" if data else b"404 Not Found", len(data))
 os.write(1, head + data)
 """
@@ -62,6 +69,15 @@ os.write(1, head + data)
 def read(path):
     with open(path, "rb") as f:
         return f.read()
+
+
+def built(out):
+    """What cc-image.sh pack wrote beside the image of an OUT directory."""
+    return json.loads(read([os.path.join(out, f) for f in os.listdir(out) if f.endswith(".img.json")][0]))
+
+
+def cloud(out):
+    return "aws" if built(out)["build"]["form"] == "gpu-aws-image" else "gcp"
 
 
 def found(pattern, text):
@@ -73,7 +89,7 @@ def found(pattern, text):
 class Machine:
     """One start of a disk image. log is what the serial console shows."""
 
-    def __init__(self, out, disk, secure=True, user_data="TIE_TOKEN=%s\nENGINE_PATH=/bin/sh\n" % TOKEN, options=None, smbios=None, nvme=False):
+    def __init__(self, out, disk, secure=True, user_data="TIE_TOKEN=%s\nENGINE_PATH=/bin/sh\n" % TOKEN, options=None, smbios=None, nvme=False, nitro=None, expect=None):
         self.dir = tempfile.mkdtemp(prefix="cc-image-")
         d, self.log = self.dir, ""
         self.variables(out, secure, options)
@@ -81,11 +97,22 @@ class Machine:
             f.write(METADATA)
         with open(d + "/user-data", "w") as f:
             f.write(user_data)
-        subprocess.run(["swtpm", "socket", "--tpm2", "--tpmstate", "dir=" + d, "--ctrl", "type=unixio,path=" + d + "/tpm",
+        subprocess.run(["swtpm", "socket", "--tpm2", "--tpmstate", "dir=" + d, "--ctrl", "type=unixio,path=" + d + ("/swtpm" if nitro else "/tpm"),
                         "--daemon", "--terminate"], check=True)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
+        self.nitro = None
+        if nitro:
+            self.nitro = subprocess.Popen([nitro, "-test.run=^TestImageNitroTPM$", "-test.v", "-test.timeout=%ds" % (4 * WAIT)], cwd=d,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                          env={**os.environ, "TIE_NITRO_SOCKET": d + "/tpm", "TIE_NITRO_SWTPM": d + "/swtpm", "TIE_NITRO_IMAGE": expect or disk,
+                                               "TIE_NITRO_CHANGED": "1" if expect else "",
+                                               "TIE_NITRO_URL": "https://127.0.0.1:%d" % self.port, "TIE_NITRO_TOKEN": TOKEN, "TIE_NITRO_WAIT": "%ds" % (2 * WAIT)})
+            while not os.path.exists(d + "/tpm"):
+                if self.nitro.poll() is not None:
+                    sys.exit(self.nitro.stdout.read())
+                time.sleep(0.1)
         a = ["qemu-system-x86_64", "-machine", "q35,smm=on,accel=" + ("kvm" if KVM else "tcg"), "-cpu", "host" if KVM else "max",
              "-smp", "2", "-m", "3G", "-display", "none", "-no-reboot", "-nodefaults", "-serial", "stdio",
              "-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1",
@@ -94,7 +121,7 @@ class Machine:
              "-chardev", "socket,id=t,path=" + d + "/tpm", "-tpmdev", "emulator,id=tpm0,chardev=t", "-device", "tpm-crb,tpmdev=tpm0",
              "-drive", "if=none,id=d,format=raw,snapshot=on,file=" + disk,
              "-netdev", "user,id=n,net=169.254.169.0/24,host=169.254.169.2,dns=169.254.169.3,dhcpstart=169.254.169.15,"
-             "guestfwd=tcp:169.254.169.254:80-cmd:%s %s/metadata.py %s/user-data,hostfwd=tcp:127.0.0.1:%d-:8443" % (sys.executable, d, d, self.port),
+             "guestfwd=tcp:169.254.169.254:80-cmd:%s %s/metadata.py %s/user-data %s,hostfwd=tcp:127.0.0.1:%d-:8443" % (sys.executable, d, d, cloud(out), self.port),
              "-device", "virtio-net-pci,netdev=n,romfile="]
         a += ["-device", "nvme,drive=d,serial=1,bootindex=0"] if nvme else ["-device", "virtio-scsi-pci", "-device", "scsi-hd,drive=d,bootindex=0"]
         if smbios:
@@ -153,11 +180,15 @@ class Machine:
     def __exit__(self, *_):
         self.p.kill()       # ours; swtpm ends with it
         self.p.wait()
+        if self.nitro and self.nitro.poll() is None:
+            self.nitro.kill()
+            self.nitro.wait()
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def replay(log):
-    """The TPM's PCR values (SHA-256) from the firmware's boot log."""
+def replay(log, bank="sha256"):
+    """The TPM's PCR values from the firmware's boot log."""
+    want = {"sha256": 0xB, "sha384": 0xC}[bank]
     sizes = {4: 20, 0xB: 32, 0xC: 48, 0xD: 64, 0x12: 32}
     pcrs, o = {}, 32 + struct.unpack_from("<I", log, 28)[0]
     while o + 12 <= len(log):
@@ -165,15 +196,15 @@ def replay(log):
         o += 12
         for _ in range(count):
             alg, = struct.unpack_from("<H", log, o)
-            if alg == 0xB and kind != 3:
-                pcrs[pcr] = hashlib.sha256(pcrs.get(pcr, bytes(32)) + log[o + 2:o + 34]).digest()
+            if alg == want and kind != 3:
+                pcrs[pcr] = hashlib.new(bank, pcrs.get(pcr, bytes(sizes[alg])) + log[o + 2:o + 2 + sizes[alg]]).digest()
             o += 2 + sizes[alg]
         o += 4 + struct.unpack_from("<I", log, o)[0]
     return {k: v.hex() for k, v in pcrs.items()}
 
 
-def digests(log):
-    """Where the SHA-256 digests of the events in PCR 4 and 7 lie in the boot log."""
+def digests(log, bank="sha256"):
+    """Where the digests of the events in PCR 4 and 7 lie in the boot log."""
     sizes, places = {4: 20, 0xB: 32, 0xC: 48, 0xD: 64, 0x12: 32}, []
     o = 32 + struct.unpack_from("<I", log, 28)[0]
     while o + 12 <= len(log):
@@ -181,7 +212,7 @@ def digests(log):
         o += 12
         for _ in range(count):
             alg, = struct.unpack_from("<H", log, o)
-            if alg == 0xB and kind != 3 and pcr in (4, 7):
+            if alg == {"sha256": 0xB, "sha384": 0xC}[bank] and kind != 3 and pcr in (4, 7):
                 places.append(o + 2)
             o += 2 + sizes[alg]
         o += 4 + struct.unpack_from("<I", log, o)[0]
@@ -199,6 +230,7 @@ def damage(text, name, all_three):
 class Tests:
     def __init__(self, test, plain):
         self.test, self.plain, self.failed = os.path.abspath(test), os.path.abspath(plain), 0
+        self.bank = "sha384" if cloud(self.test) == "aws" else "sha256"     # AWS signs only that one
         self.tmp = tempfile.mkdtemp(prefix="cc-image-disk-")
 
     def check(self, ok, what, m=None):
@@ -237,6 +269,14 @@ class Tests:
         self.check(not found(want, seen.replace("not the one", "the one")), "another sentence, broken the same way: not found")
         self.check(not found(want, seen.replace("command line", "[1] command line")), "what only looks like a line of the kernel's is not taken out")
 
+    def case_uefi(self):
+        """No machine: the key lists as the AMI gets them (AWS only)"""
+        if self.bank != "sha384":
+            return
+        from virt.firmware.varstore.aws import AwsVarStore
+        got = {k: v.data for k, v in AwsVarStore(self.plain + "/uefi-data").get_varlist().items()}
+        self.check(got == variables(self.plain), "uefi-data holds PK, KEK, db and dbx, and nothing else")
+
     def case_contents(self):
         """Both images: no way in on the disk"""
         for out in (self.plain, self.test):
@@ -254,7 +294,8 @@ class Tests:
 
     def case_good(self):
         """The image as built: starts, refuses what it must, answers"""
-        with Machine(self.test, self.disk(self.test)) as m:
+        nitro = self.test + "/nitro.test"
+        with Machine(self.test, self.disk(self.test), nitro=nitro if os.path.exists(nitro) else None) as m:
             if not self.check(m.wait("selftest: done"), "starts, with Secure Boot on and our keys", m):
                 return
             try:
@@ -266,11 +307,11 @@ class Tests:
             for verdict, text in lines:
                 self.check(verdict == "ok", "inside: " + text[:150])
             self.check(len(lines) == 14, "inside: %d of 14 checks were made" % len(lines))
-            want = json.loads(read(self.disk(self.test) + ".json"))["pcrs"]["sha256"]
-            have = dict(re.findall(r"tie-boot: PCR (\d+) sha256 ([0-9a-f]{64})", said))
+            want = json.loads(read(self.disk(self.test) + ".json"))["pcrs"][self.bank]
+            have = dict(re.findall(r"tie-boot: PCR (\d+) %s ([0-9a-f]+)$" % self.bank, said, re.M))
             for n in ("4", "7", "12", "13"):
                 self.check(have.get(n) == want[n], "PCR %s is what the build says: %s" % (n, want[n]), None)
-            got = replay(log)
+            got = replay(log, self.bank)
             self.check(got.get(4) == have.get("4") and got.get(7) == have.get("7"), "the boot log gives the same PCR 4 and 7")
             self.check(carried(damage(m.log, "log", False), "log") == log, "a line that the console breaks once is made up for")
             try:
@@ -278,13 +319,18 @@ class Tests:
                 self.check(False, "broken every time: taken all the same")
             except ValueError as e:
                 self.check("1 of its" in str(e), "broken every time: %s" % e)
-            wrong = [bytes(log[:i]) + bytes([log[i] ^ 1]) + bytes(log[i + 1:]) for i in digests(log)]
-            self.check(len(wrong) > 4 and all(replay(w) != got for w in wrong), "a log with one bit of any digest changed would fail (%d tried)" % len(wrong))
+            wrong = [bytes(log[:i]) + bytes([log[i] ^ 1]) + bytes(log[i + 1:]) for i in digests(log, self.bank)]
+            self.check(len(wrong) > 4 and all(replay(w, self.bank) != got for w in wrong), "a log with one bit of any digest changed would fail (%d tried)" % len(wrong))
             self.check("not used: ENGINE_PATH" in said, "a setting that is not ours in the user data is not used")
             self.check(m.request("/v1/models", token=None)[0] == 401 and m.request("/v1/models", token="other")[0] == 401, "no token, wrong token: 401")
             status, a = m.request("/v1/chat/completions", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4})
             self.check(status == 200 and a["usage"]["completion_tokens"] > 0, "an answer over HTTPS with the token", m)
             self.check(not m.has(TOKEN), "the token is not on the console")
+            if m.nitro:
+                out = m.nitro.communicate()[0]
+                self.check(m.nitro.returncode == 0 and "signed receipt checked" in out,
+                           "evidence from a stand-in for NitroTPM, with PCR 4, 7, 12 and 13 pinned, and a signed receipt")
+                print("\n".join("      | " + l.strip() for l in out.splitlines()), flush=True)
             seen = len(m.log)
             for line in ("", "root", "", "id", "echo $((40+2))"):
                 m.p.stdin.write(line.encode() + b"\r")
@@ -293,6 +339,16 @@ class Tests:
             after = m.log[seen:]
             self.check(not found(r"login|assword|uid=|^42$|[#$] $", after), "typing root and commands on the serial console: nobody answers")
             self.check(m.request("/healthz", token=None)[0] == 200, "still serving")
+
+    def case_changed(self):
+        """An image that we signed as well, with one bit of the model changed (AWS only): the evidence shows it"""
+        other = os.environ.get("CHANGED")
+        if not other:
+            return
+        with Machine(os.path.abspath(other), self.disk(os.path.abspath(other)), nitro=self.test + "/nitro.test", expect=self.disk(self.test)) as m:
+            out = m.nitro.communicate()[0]
+            self.check(m.nitro.returncode == 0 and "changed image and model refused" in out, "refused, and its receipt too: PCR 4 and the model are not the expected ones", m)
+            print("\n".join("      | " + l.strip() for l in out.splitlines()), flush=True)
 
     def case_unsigned(self):
         """Boot files that are not ours: the firmware does not start them"""
@@ -347,7 +403,7 @@ class Tests:
         with Machine(self.plain, self.disk(self.plain), nvme=True, options=EXTRA + " rdinit=/x init=/x") as m:
             stopped = m.wait("STOPPED: the GPU")
             got = re.search(r"Command line: (.*)", m.log)
-            self.check(got and got[1].strip() == want and m.has("PCR 12 sha256 " + "0" * 64),
+            self.check(got and got[1].strip() == want and m.has("PCR 12 %s 0{64,96}$" % self.bank),
                        "from the boot entry: the kernel has only the one in the boot file, PCR 12 is zero", m)
             self.check(stopped, "from the boot entry: tie.gpu=none is not taken", m)
         # systemd's stub does take this one, and measures it into PCR 12
@@ -376,7 +432,7 @@ def main(a):
     t = Tests(a[0], a[1])
     print("QEMU with %s" % ("KVM" if KVM else "TCG: no /dev/kvm here"))
     try:
-        for name in a[2:] or ["console", "contents", "good", "unsigned", "verity", "options", "plain"]:
+        for name in a[2:] or ["console", "uefi", "contents", "good", "changed", "unsigned", "verity", "options", "plain"]:
             f, start = getattr(t, "case_" + name), time.time()
             print("%s: %s" % (name, f.__doc__), flush=True)
             f()

@@ -98,12 +98,17 @@ jobs:
           path: build/ci-logs/
           if-no-files-found: ignore
 
-  # The Linux image for a VM with a GPU in confidential mode (docs/GPU-CC.md),
+  # The Linux images for a VM with a GPU: Google's in confidential mode
+  # (docs/GPU-CC.md) and AWS's (docs/ATTESTATION.md, "AWS GPU instances"),
   # built with keys made for the run and started without a GPU.
   gpu-cc-image:
-    name: x86 gpu-cc-image (kvm)
+    name: x86 gpu-${{ matrix.cloud }}-image (kvm)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cloud: [cc, aws]
     steps:
       - uses: actions/checkout@v7
 
@@ -123,7 +128,7 @@ jobs:
         run: sh scripts/ci_qemu_accel.sh x86 kvm
 
       - name: Build and test
-        run: make test-gpu-cc-image PYTHON=/usr/bin/python3
+        run: make test-gpu-${{ matrix.cloud }}-image PYTHON=/usr/bin/python3
 
   a64:
     name: arm64 ${{ matrix.suite }}

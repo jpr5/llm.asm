@@ -13,6 +13,7 @@ import (
 // the signed boot file, so it is as trustworthy as this program.
 type boot struct {
 	verity   verity
+	aws      bool // tie.cloud=aws; without it Google, with the GPU in confidential mode
 	gpu      bool // false: tie.gpu=none, an image for tests without a card
 	selftest bool // tie.selftest=1: try what must fail, and say so
 }
@@ -41,6 +42,11 @@ func parseBoot(cmdline string) (boot, error) {
 				return b, fmt.Errorf("%s: the root hash and the salt are 32 bytes each", w)
 			}
 			b.verity = verity{n, p[1], p[2]}
+		case "tie.cloud":
+			if v != "aws" {
+				return b, fmt.Errorf("%s: only aws is known", w)
+			}
+			b.aws = true
 		case "tie.gpu":
 			if v != "none" {
 				return b, fmt.Errorf("%s: only none is known", w)
@@ -74,7 +80,7 @@ func isHex(s string, n int) bool {
 type settings struct {
 	token                         string
 	modelURL, modelSHA, modelSize string
-	modelName, ctx                string
+	modelName, ctx, exact         string
 	ignored                       []string
 }
 
@@ -118,6 +124,11 @@ func parseSettings(data string) (settings, error) {
 				return s, errors.New("TIE_CTX: a number of tokens, or auto")
 			}
 			s.ctx = v
+		case "TIE_EXACT":
+			if v != "0" && v != "1" {
+				return s, errors.New("TIE_EXACT: 1 (exact mode, whose answers can have receipts) or 0")
+			}
+			s.exact = v
 		default:
 			if plain(k, 64) {
 				s.ignored = append(s.ignored, k)
@@ -158,6 +169,17 @@ func serverEnv(b boot, s settings, fixed []string, model string) ([]string, erro
 		}
 	}
 	add("API_KEY", s.token)
+	if b.aws { // as the GPU container is set (scripts/gpu/container.sh); what the build fixed comes first, and counts
+		if s.ctx == "" {
+			s.ctx = "auto"
+		}
+		if s.exact == "" { // receipts need it
+			s.exact = "1"
+		}
+		add("ENGINE_DEFAULT_MODE", "fast")
+		add("SLOTS", "1")
+	}
+	add("TIE_EXACT", s.exact)
 	add("CTX_LEN", s.ctx)
 	add("MODEL_NAME", s.modelName)
 	switch {
@@ -171,7 +193,10 @@ func serverEnv(b boot, s settings, fixed []string, model string) ([]string, erro
 	default:
 		return nil, errors.New("no model: none in the image, and no TIE_MODEL_URL")
 	}
-	if b.gpu {
+	if b.aws {
+		add("TIE_ATTEST", "1")
+		add("ATTEST_PLATFORM", "nitrotpm")
+	} else if b.gpu {
 		add("TIE_ATTEST", "1")
 		add("ATTEST_PLATFORM", "google-vtpm")
 		add("ATTEST_EVENT_LOG", "/run/tie/boot-log")

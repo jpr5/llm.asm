@@ -23,14 +23,15 @@ on Google Cloud and Azure ([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
 instead: a weaker claim, run and verified on a c7g.large, that the verifier
-accepts only when asked to ([below](#aws-graviton-nitrotpm)). The same goes for Google
-Cloud's machines with an NVIDIA GPU in confidential mode, where Google signs for the VM
+accepts only when asked to ([below](#aws-graviton-nitrotpm)). An image for AWS's GPU
+instances does the same, not run on AWS yet ([below](#aws-gpu-instances)). And so does Google
+Cloud with its machines that have an NVIDIA GPU in confidential mode, where Google signs for the VM
 and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
-[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [Google with a GPU](#google-cloud-with-an-nvidia-gpu) · [NVIDIA GPUs](#nvidia-gpu-reports) · [Limits](#limits-and-unknowns) ·
+[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [AWS with a GPU](#aws-gpu-instances) · [Google with a GPU](#google-cloud-with-an-nvidia-gpu) · [NVIDIA GPUs](#nvidia-gpu-reports) · [Limits](#limits-and-unknowns) ·
 [Bare metal](#the-bare-metal-image) · [Tested](#tested)
 
 ## What it proves
@@ -422,6 +423,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
+| AWS | none: g5, g6 and g6e, with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, over our own system image | built, not run on AWS ([below](#aws-gpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
@@ -720,6 +722,70 @@ the clock; for saved evidence give it `--at TIME`.
 container: root on the instance can measure what it likes, and so can anyone
 with an AWS account on an instance of their own. The document names the
 instance (`module_id`, shown by the verifier); compare it with the one you started.
+
+## AWS GPU instances
+
+Platform `nitrotpm`, as [above](#aws-graviton-nitrotpm), on EC2 instances with one A10G (g5), L4 (g6) or L40S
+(g6e).  Instead of a container on a machine that you set up, there is one system image: NVIDIA's driver, TIE's GPU engine and the
+server, in a disk that starts one signed file and nothing else.  **Built and started under QEMU, without a GPU and
+without a NitroTPM.  Not run on AWS, not released.**
+
+**What it says, and what it does not.**  AWS vouches that the instance booted exactly this image, and that the server in it runs this
+engine and this model.  A signed receipt then says that this server gave this answer.  Nobody vouches for the GPU: these cards have no
+confidential mode and sign nothing.  Neither the instance's memory nor the GPU's is encrypted against AWS.
+
+It is [the image for Google's G4](GPU-CC.md#the-image-for-it), built with `CLOUD=aws`: the same first program, read-only system
+partition under dm-verity, locked kernel, and no shell, login or SSH.  What differs:
+
+| | Google G4 | AWS g5, g6, g6e |
+|---|---|---|
+| kernel, network card | Ubuntu's for Google, gVNIC | Ubuntu's for AWS, ENA |
+| engine | `tie-gpu-cc` | `tie-gpu` of the [GPU container](../gpu/README.md#the-gpu-container) (`nvidia-linux`) |
+| the card at start | confidential mode; proves what it is | the driver finds it |
+| settings | Google's metadata service | AWS's, IMDSv2 only |
+| who signs the PCRs | Google's virtual TPM, SHA-256 | NitroTPM, SHA-384 |
+| Secure Boot keys | given as certificates | `uefi-data`, a file that `pack` writes |
+
+**Building it** (x86-64 Linux, or Docker):
+
+```bash
+sh scripts/gpu/vfio.sh nvidia-linux                       # the engine
+CLOUD=aws sh scripts/gpu/cc-image.sh keys                 # once; keep the three .key files
+ENGINE=build/gpu/vfio/nvidia-linux/tie-gpu MODEL=model.gguf make gpu-aws-image
+```
+
+`build/gpu/aws-image` then has `tie-aws-gpu.img`, `uefi-data`, and `tie-aws-gpu.img.json` with the PCRs to expect.  With `MODEL` the model
+is in the image, and PCR 4 covers it too.  Without it the image fetches the one that the instance's user data names, and checks its SHA-256.
+
+**The AMI**: upload the image, import it as a snapshot ([how](DISTRIBUTION.md)), and register it with the keys and the TPM.
+
+```bash
+aws ec2 register-image --name NAME --architecture x86_64 --boot-mode uefi --tpm-support v2.0 \
+  --uefi-data "$(cat build/gpu/aws-image/uefi-data)" --imds-support v2.0 --ena-support --virtualization-type hvm \
+  --root-device-name /dev/xvda --block-device-mappings 'DeviceName=/dev/xvda,Ebs={SnapshotId=snap-…,VolumeType=gp3}'
+aws ec2 run-instances --image-id ami-… --instance-type g6.xlarge --user-data file://settings …
+```
+
+`settings` has a line `TIE_TOKEN=…` and, when the image has no model, `TIE_MODEL_URL`, `TIE_MODEL_SHA256` and `TIE_MODEL_SIZE`.  A
+fetched model is kept in memory, at most 70% of the instance's.  The server runs in exact mode, because only its answers can have receipts;
+`TIE_EXACT=0` chooses fast mode.  Open port 8443 to your clients.  If something
+fails, the machine says why on its console (`aws ec2 get-console-output`) and turns off.
+
+**Verifying it**, from anywhere, with the four PCRs from `tie-aws-gpu.img.json` (`pcrs`, `sha384`):
+
+```bash
+scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --insecure-tls --attest-platform nitrotpm \
+    --manifest BUILD.JSON --pcr 4=HEX --pcr 7=HEX --pcr 12=HEX --pcr 13=HEX --save DIR
+```
+
+PCR 4 is the boot file, and through it the whole disk.  PCR 7 is Secure Boot with our keys.  12 and 13 are zero: nothing was added
+beside the file.  A receipt is checked [as everywhere](RECEIPTS.md#signed-receipts), with `--attest-platform nitrotpm`.
+
+**Tested** with `make test-gpu-aws-image`, the same cases as [the G4's image](GPU-CC.md#the-image-for-it) under QEMU, with the CPU engine and
+stand-ins for AWS's metadata service and for NitroTPM: a software TPM that answers AWS's command, with documents that a test root signs.
+The image's evidence passes the verifier with PCR 4, 7, 12 and 13 pinned to what the build wrote, and so does a signed receipt.  Evidence with
+another boot file, other keys, another engine or another nonce is refused, and so are the evidence and the receipt of an image that is signed
+with the same keys but has one changed bit in its model.
 
 ## Google Cloud with an NVIDIA GPU
 

@@ -1,6 +1,7 @@
 // tie-boot is the first program, and the only one that runs as root, in the
-// system image for a GPU in confidential mode (scripts/gpu/cc-image.sh,
-// docs/GPU-CC.md). There is no shell, no service manager and no login beside
+// system image for a cloud VM with a GPU (scripts/gpu/cc-image.sh): Google's
+// with the GPU in confidential mode (docs/GPU-CC.md), or AWS's with NitroTPM
+// (docs/ATTESTATION.md, "AWS GPU instances"). There is no shell, no service manager and no login beside
 // it. Any step that fails turns the machine off.
 //
 // In the initrd (/init) it checks the system partition against the root hash
@@ -17,7 +18,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -34,7 +34,7 @@ import (
 
 const (
 	serverID = 65532 // the server's user and group, as in the container images
-	userData = "http://169.254.169.254/computeMetadata/v1/instance/attributes/user-data"
+	metadata = "http://169.254.169.254"
 )
 
 func say(format string, a ...any) { tell("tie-boot: " + fmt.Sprintf(format, a...)) }
@@ -244,14 +244,18 @@ func system() error {
 	if err != nil {
 		return err
 	}
+	bank := "sha256"
+	if b.aws {
+		bank = "sha384" // the only one that AWS signs
+	}
 	for _, p := range []int{4, 7, 11, 12, 13} {
-		v, err := os.ReadFile(fmt.Sprintf("/sys/class/tpm/tpm0/pcr-sha256/%d", p))
+		v, err := os.ReadFile(fmt.Sprintf("/sys/class/tpm/tpm0/pcr-%s/%d", bank, p))
 		if err != nil {
 			return fmt.Errorf("the TPM: %v", err)
 		}
-		say("PCR %d sha256 %s", p, strings.ToLower(strings.TrimSpace(string(v))))
+		say("PCR %d %s %s", p, bank, strings.ToLower(strings.TrimSpace(string(v))))
 	}
-	if err := checkKernel(); err != nil {
+	if err := checkKernel(b.aws); err != nil {
 		return err
 	}
 	for k, v := range map[string]string{
@@ -282,7 +286,7 @@ func system() error {
 	if err := network(); err != nil {
 		return fmt.Errorf("network: %v", err)
 	}
-	set, err := readSettings()
+	set, err := readSettings(b.aws)
 	if err != nil {
 		return err
 	}
@@ -290,11 +294,11 @@ func system() error {
 		selftestModules()
 	}
 	if b.gpu {
-		if err := startGPU(); err != nil {
+		if err := startGPU(!b.aws); err != nil {
 			return fmt.Errorf("the GPU: %v", err)
 		}
 	} else {
-		say("tie.gpu=none: an image for tests, without a GPU and without evidence")
+		say("tie.gpu=none: an image for tests, without a GPU")
 	}
 	if err := closeModules(); err != nil {
 		return err
@@ -308,7 +312,7 @@ func system() error {
 // checkKernel: what the command line asked for is what the kernel does. It
 // does not protect against whoever starts another system; the evidence shows
 // that. It stops an image that was started with Secure Boot off by mistake.
-func checkKernel() error {
+func checkKernel(aws bool) error {
 	efivar := func(name string) string {
 		b, _ := os.ReadFile("/sys/firmware/efi/efivars/" + name + "-8be4df61-93ca-11d2-aa0d-00e098032b8c")
 		if len(b) != 5 {
@@ -321,6 +325,9 @@ func checkKernel() error {
 		return strings.TrimSpace(string(b))
 	}
 	if v := efivar("SecureBoot"); v != "1" {
+		if aws {
+			return fmt.Errorf("Secure Boot is off (%s): register the AMI with the image's --uefi-data", v)
+		}
 		return fmt.Errorf("Secure Boot is off (%s): make the VM with --shielded-secure-boot", v)
 	}
 	if v := efivar("SetupMode"); v != "0" {
@@ -348,29 +355,60 @@ func closeModules() error {
 	return nil
 }
 
-// readSettings asks Google's metadata service for the instance's user data.
-func readSettings() (settings, error) {
-	c := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+// askUserData is one request to the cloud's metadata service for the
+// instance's user data. AWS's wants a token first (IMDSv2); its older way
+// without one is not used.
+func askUserData(c *http.Client, base string, aws bool) (status int, data []byte, err error) {
+	do := func(method, path, header, value string) (int, []byte, error) {
+		req, err := http.NewRequest(method, base+path, nil)
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set(header, value)
+		r, err := c.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer r.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+		return r.StatusCode, data, err
+	}
+	if !aws {
+		return do("GET", "/computeMetadata/v1/instance/attributes/user-data", "Metadata-Flavor", "Google")
+	}
+	status, token, err := do("PUT", "/latest/api/token", "X-aws-ec2-metadata-token-ttl-seconds", "60")
+	if err != nil {
+		return 0, nil, err
+	}
+	if status != http.StatusOK {
+		return 0, nil, fmt.Errorf("no token (HTTP %d)", status)
+	}
+	return do("GET", "/latest/user-data", "X-aws-ec2-metadata-token", string(token))
+}
+
+// readSettings takes the settings out of the instance's user data.
+func readSettings(aws bool) (settings, error) {
+	give := "--metadata-from-file user-data=FILE"
+	if aws {
+		give = "--user-data file://FILE"
+	}
+
+	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var last error
 	for i := 0; i < 20; i++ {
 		if i > 0 {
 			time.Sleep(2 * time.Second)
 		}
-		req, _ := http.NewRequest("GET", userData, nil)
-		req.Header.Set("Metadata-Flavor", "Google")
-		r, err := c.Do(req)
-		if err != nil {
+		status, data, err := askUserData(c, metadata, aws)
+		switch {
+		case err != nil:
 			last = err
 			continue
-		}
-		data, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
-		r.Body.Close()
-		switch {
-		case r.StatusCode == http.StatusNotFound:
-			return settings{}, errors.New("the instance has no user data: --metadata-from-file user-data=FILE with a line TIE_TOKEN=...")
-		case r.StatusCode != http.StatusOK || err != nil:
-			last = fmt.Errorf("%s %v", r.Status, err)
+		case status == http.StatusNotFound:
+			return settings{}, fmt.Errorf("the instance has no user data: %s with a line TIE_TOKEN=...", give)
+		case status != http.StatusOK:
+			last = fmt.Errorf("HTTP %d", status)
 			continue
 		}
 		s, err := parseSettings(string(data))
@@ -443,10 +481,12 @@ func serve(b boot, set settings) error {
 	if err := tlsKey(); err != nil {
 		return fmt.Errorf("the TLS key: %v", err)
 	}
-	if b.gpu {
+	if b.gpu || b.aws {
 		if err := os.Chown("/dev/tpmrm0", serverID, serverID); err != nil {
 			return err
 		}
+	}
+	if b.gpu && !b.aws { // AWS's evidence has no place for the log
 		log, err := os.ReadFile("/sys/kernel/security/tpm0/binary_bios_measurements")
 		if err != nil {
 			return err
@@ -537,9 +577,13 @@ func selftestClosed() {
 	selftest("reading /dev/mem refused", err != nil, err)
 }
 
-// selftestRunning looks at the machine once the server has had time to start.
+// selftestRunning looks at the machine once the server listens, or has had
+// time to.
 func selftestRunning() {
-	time.Sleep(20 * time.Second)
+	for end := time.Now().Add(4 * time.Minute); len(listening()) == 0 && time.Now().Before(end); {
+		time.Sleep(time.Second)
+	}
+	time.Sleep(5 * time.Second)
 	var procs []string
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
@@ -564,7 +608,18 @@ func selftestRunning() {
 	slices.Sort(procs)
 	want := []string{"/engine:65532:1", "/sbin/tie-boot:0:", "/server:65532:1"}
 	selftest("only these programs run", slices.Equal(slices.Compact(procs), want), procs)
-	var ports []string
+	ports := listening()
+	selftest("one port open: 8443", slices.Equal(ports, []string{"tcp6/20FB"}), ports)
+	record.Lock()
+	carry(os.Stdout, "said", []byte(record.String()))
+	record.Unlock()
+	for range 3 {
+		fmt.Println("selftest: done")
+	}
+}
+
+// listening: every open port, and every raw socket.
+func listening() (ports []string) {
 	for _, n := range []string{"tcp", "tcp6", "udp", "udp6", "raw", "raw6", "packet"} {
 		f, err := os.Open("/proc/net/" + n)
 		if err != nil {
@@ -580,11 +635,5 @@ func selftestRunning() {
 		}
 		f.Close()
 	}
-	selftest("one port open: 8443", slices.Equal(ports, []string{"tcp6/20FB"}), ports)
-	record.Lock()
-	carry(os.Stdout, "said", []byte(record.String()))
-	record.Unlock()
-	for range 3 {
-		fmt.Println("selftest: done")
-	}
+	return ports
 }

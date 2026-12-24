@@ -54,6 +54,7 @@ Environment variables; most have a flag too.
 | `ATTEST_MACHINE_SECRET_FILE` `ATTEST_OPEN` | 3 10 | only with `TIE_ATTEST=1` | `TestAttestMachineSecret` `TestAttestOpen` |
 | `TIE_ATTEST` `ATTEST_PLATFORM` `ATTEST_PCR` `ATTEST_TPM` `ATTEST_TSM` `ATTEST_EVENT_LOG` | 3 10 | asked for and not there stops the start | `TestAttestNotBuilt` `TestAttestConfig` |
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
+| `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
 | `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
@@ -92,6 +93,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
 | `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot; `TIE_FAST=` is for a test on a card, and anything but `t` means no | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` `gpu/vfio/refuse_test.py: TIE_FAST` |
 | `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
+| `TIE_DRAFT=` | 3 9 | the engine by itself: anything but `1` means no; a file or a card that can't draft starts without, and an answer is the same either way | `make test-gpu-draft-switch` `gpu/vfio/draft_test.py` `make test-gpu-draft` |
 | `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
 | `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |
 
@@ -116,7 +118,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
 | `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
 | `cvm` `cvmprobe` `tdx` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` |
-| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
+| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
 | `verify` `parts` | 4 9 | `MODEL.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
@@ -198,6 +200,7 @@ The program `tie` is built with digests out of the registry, so it takes them on
 | `release.yml: public` `release.yml: boot` `release.yml: prune` `gpu-amis.yml: boot` `gpu-amis.yml: public` | 3 | make, publish and delete AMIs, with a role for this repository's tags | `make test-dist` |
 | `release.yml: azure` `release.yml: boot-azure` `release.yml: prune-azure` `release.yml: gcp` `release.yml: boot-gcp` `release.yml: prune-gcp` `release.yml: room` | 3 | the same on Azure and Google Cloud | `make test-dist` |
 | `release.yml: site` | 3 | writes one file to `gh-pages` | `make test-dist` |
+| `gpu-amis.yml: plan` | 3 | reads the files of a release that is still a draft, which takes the right to write them | `make test-dist` |
 | `signing.yml: new` | 6 | signs a test image, with this workflow's name | none: it is a test itself, of the signing tools |
 
 ## What no test attacks yet

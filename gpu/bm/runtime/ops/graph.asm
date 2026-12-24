@@ -22,7 +22,7 @@ default rel
 
 %include "ops.inc"
 
-%define MAX_ACTS        96
+%define MAX_ACTS        192
 %define CBUF_BYTES      768
 
 ; act record
@@ -38,14 +38,17 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
-global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused
+global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
 section .text
 
 ; ops_init(rsi = staging VA) -> rax 0 | -1
 ops_init:
     mov dword [rel g_nacts],0
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],0      ; (prog.asm rows_max)
+    jne .rows
     mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+.rows:
     jmp enc_init
 
 ops_upload_code:
@@ -615,6 +618,7 @@ ensure_fmt:
     call emit
     jmp .ret
 .via_conv:
+    mov rdi,rsp
     call conv_row                       ; rax = OP_QUANT row writing r13d
     test rax,rax
     jz .err
@@ -632,6 +636,7 @@ ensure_fmt:
     call has_fmt
     test eax,eax
     jnz .ok
+    mov rdi,rsp
     call conv_row
     test rax,rax
     jz .err
@@ -643,24 +648,6 @@ ensure_fmt:
     test rax,rax
     jnz .ret
 .conv:
-    mov rdi,rsp                         ; the conversion's call
-    xor eax,eax
-    mov ecx,OPA_SIZE
-    rep stosb
-    mov dword [rsp+OPA_OP],OP_QUANT
-    mov dword [rsp+OPA_WT],WT_NONE
-    mov [rsp+OPA_IN],r12d
-    mov [rsp+OPA_OUT],r12d
-    mov dword [rsp+OPA_IN2],NO_ACT
-    mov dword [rsp+OPA_A3],NO_ACT
-    mov dword [rsp+OPA_A3+4],NO_ACT
-    mov dword [rsp+OPA_A3+8],NO_ACT
-    mov dword [rsp+OPA_A3+12],NO_ACT
-    mov dword [rsp+OPA_A3+16],NO_ACT
-    mov [rsp+OPA_M],r15d
-    mov [rsp+OPA_K],r15d
-    mov eax,[rel ops_ctx+OC_B]
-    mov [rsp+OPA_ROWS],eax
     mov rdi,r14
     mov rsi,rsp
     xor edx,edx
@@ -684,10 +671,30 @@ ensure_fmt:
     pop rbx
     ret
 
-; conv_row(r13d = form wanted) -> rax = the first OP_QUANT row writing it
-; for this graph's B and family
+; conv_row(rdi = room for a call, r12d = handle, r13d = form wanted, r15d = row length)
+; -> rax = the first OP_QUANT row writing it for this graph's B and family whose
+; condition holds, the conversion's call in rdi's room
 conv_row:
     push rbx
+    push r14
+    mov r14,rdi
+    xor eax,eax
+    mov ecx,OPA_SIZE
+    rep stosb
+    mov dword [r14+OPA_OP],OP_QUANT
+    mov dword [r14+OPA_WT],WT_NONE
+    mov [r14+OPA_IN],r12d
+    mov [r14+OPA_OUT],r12d
+    mov dword [r14+OPA_IN2],NO_ACT
+    mov dword [r14+OPA_A3],NO_ACT
+    mov dword [r14+OPA_A3+4],NO_ACT
+    mov dword [r14+OPA_A3+8],NO_ACT
+    mov dword [r14+OPA_A3+12],NO_ACT
+    mov dword [r14+OPA_A3+16],NO_ACT
+    mov [r14+OPA_M],r15d
+    mov [r14+OPA_K],r15d
+    mov eax,[rel ops_ctx+OC_B]
+    mov [r14+OPA_ROWS],eax
     lea rbx,[rel pack_table]
 .l: lea rcx,[rel pack_table_end]
     cmp rbx,rcx
@@ -702,13 +709,24 @@ conv_row:
     call bclass_fam_ok
     test eax,eax
     jz .n
-    mov rax,rbx
+    mov rax,[rbx+PE_PRED]
+    test rax,rax
+    jz .r
+    mov rdi,r14
+    lea rsi,[rel ops_ctx]
+    xor edx,edx
+    call rax
+    test eax,eax
+    jz .n
+.r: mov rax,rbx
+    pop r14
     pop rbx
     ret
 .n: add rbx,PE_SIZE
     jmp .l
 .none:
     xor eax,eax
+    pop r14
     pop rbx
     ret
 
@@ -1340,6 +1358,8 @@ out_slots:
     db 1 << 2           ; SSM_NORM
     db 1 << 2           ; RELU2
     db 1 << 2           ; ADDTO
+    db 1 << 2           ; COPY
+    db 1 << 2           ; HC_CAT
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

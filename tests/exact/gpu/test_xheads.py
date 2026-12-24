@@ -92,10 +92,16 @@ def t_attn(rng):
 def t_attn1(rng):
     """k_h_attn_1 and _1b: RoPE, the KV store and the attention of one token"""
     k, ok = kern(), True
-    for bias, nkv, group, pos, maxseq, win, sk in [c + (None, 0) for c in [(0, 2, 4, 0, 64), (0, 1, 1, 5, 16), (1, 2, 7, 63, 64), (0, 1, 8, 130, 160),
+    for bias, nkv, group, pos, maxseq, win, sk, many in [c + (None, 0, 0) for c in [(0, 2, 4, 0, 64), (0, 1, 1, 5, 16), (1, 2, 7, 63, 64), (0, 1, 8, 130, 160),
                                           (1, 1, 3, 40, 64), (0, 3, 5, 17, 32)]] + [
-            (1, 1, 8, 200, 256, 128, 1), (1, 2, 4, 3, 16, 128, 1), (1, 1, 8, 90, 100, 0, 1), (1, 1, 2, 50, 64, 1, 0)]:
+            (1, 1, 8, 200, 256, 128, 1, (256, 16)), (1, 2, 4, 3, 16, 128, 1, (256, 7)), (1, 1, 8, 90, 100, 0, 1, (256, 1)),
+            (1, 1, 2, 50, 64, 1, 0, (256, 2)),
+            # the KV head's CTAs share out the positions: from so many on, so many CTAs
+            (1, 2, 8, 1300, 1310, 0, 1, (256, 7)), (1, 1, 8, 256, 300, 0, 0, (256, 16)), (1, 2, 4, 700, 701, 300, 1, (200, 10)),
+            (1, 1, 3, 333, 400, 0, 1, (100, 5)), (1, 1, 2, 65, 66, 0, 1, (1, 1)), (1, 3, 8, 1, 4, 0, 0, (1, 2)), (1, 1, 5, 130, 132, 128, 0, (60, 13)),
+            (1, 1, 8, 2100, 2101, 0, 1, (256, 16))]:
         nh, scale = nkv * group, np.float32(1 / 8.0)
+        many, S = many or (0, 1)
         x = rng.standard_normal((1, (nh + 2 * nkv) * HD)).astype(np.float32)
         b = rng.standard_normal((nh + 2 * nkv) * HD).astype(np.float32) * bias
         kc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
@@ -109,13 +115,17 @@ def t_attn1(rng):
         mem = xemu.Memory()
         X, stride = mem.put(x), maxseq * HD * 2
         KC, VC, O = mem.put(kc), mem.put(vc), mem.zeros((nh + 1) * HD * 4, 0xA5)
+        Q, XS, XM = (mem.zeros(n, 0xA5) for n in ((nh + 1) * HD, (2 * nh + 1) * 128, (2 * nh + 1) * 128))
         bv = [mem.put(b[a * HD:c * HD]) for a, c in ((0, nh), (nh, nh + nkv), (nh + nkv, nh + 2 * nkv))]
         p = (xemu.Params().q(0x160, O).q(0x168, X).q(0x170, X + nh * HD * 4).q(0x178, X + (nh + nkv) * HD * 4)
              .q(0x190, KC).q(0x198, VC).q(0x1a0, mem.put(cos)).q(0x1a8, mem.put(sin)).q(0x1b0, state(mem, pos, 1))
              .d(0x1b8, stride).d(0x1bc, (65536 + group - 1) // group).f(0x1c0, float(scale)).d(0x1cc, group)
              .q(0x1d8, bv[0]).q(0x1e0, bv[1]).q(0x1e8, bv[2])
-             .d(0x1f0, win or 0x7fffffff).q(0x1f8, mem.put(sinks) if sk else 0))
-        k.launch("k_h_attn_1bw" if win is not None else "k_h_attn_1b" if bias else "k_h_attn_1", (nh, 1, 1), 512, p.bytes(), mem, shmem=0x1400)
+             .d(0x1f0, win or 0x7fffffff).q(0x1f8, mem.put(sinks) if sk else 0)
+             .q(0x200, mem.zeros(0x84200)).d(0x208, many).d(0x20c, S).d(0x210, (65536 + S - 1) // S).d(0x214, nkv * S).d(0x218, nh)
+             .q(0x220, Q).q(0x228, XS).q(0x230, XM))
+        k.launch("k_h_attn_1bw" if win is not None else "k_h_attn_1b" if bias else "k_h_attn_1", (nh if win is None else max(nh, nkv * S), 1, 1), 512, p.bytes(), mem,
+                 shmem=0x1400 if win is None else 0x8000, regs=72 if win is None else 128)
         y = (x[0].astype(np.float64) + b).reshape(-1, HD)
         q, kn, vn = turn(y[:nh], cos[pos], sin[pos]), turn(y[nh:nh + nkv], cos[pos], sin[pos]), y[nh + nkv:]
         want = []
@@ -125,6 +135,15 @@ def t_attn1(rng):
                                np.concatenate([vc[kv, :pos], vn[kv:kv + 1]]), scale, win or 0, sinks[h]))
         tag = "attn_1%s nkv=%d group=%d pos=%d%s" % ("b" if bias else "", nkv, group, pos, "" if win is None else " window=%d sinks=%d" % (win, sk))
         ok &= close(tag, mem.get(O, np.float32, nh * HD), want, 2e-3)
+        if win is not None:             # and the output as FMT_Q8E
+            o = mem.get(O, np.float32, nh * HD).reshape(-1, 32).astype(np.float64)
+            q = mem.get(Q, np.int8, nh * HD).reshape(-1, 32)
+            xs, xm = (mem.get(v, np.float32, 2 * nh * 32)[::32].astype(np.float64) for v in (XS, XM))
+            m = np.abs(o).max(1)
+            good = np.allclose(xs, m / 127, rtol=1e-6) and (np.abs(q * xs[:, None] - o).max(1) <= m * (0.5 / 127 + 1e-6)).all() \
+                and np.allclose(xm, q.sum(1) * xs, rtol=1e-6, atol=1e-7) and (mem.get(Q + nh * HD, np.uint8, HD) == 0xA5).all()
+            print("%s %s as int8" % ("PASS" if good else "FAIL", tag))
+            ok &= bool(good)
         gk = mem.get(KC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
         gv = mem.get(VC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
         ok &= close(tag + " K row", gk[:, pos], kn, 3e-3) and close(tag + " V row", gv[:, pos], vn, 3e-3)

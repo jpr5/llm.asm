@@ -599,6 +599,8 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				r.add(fw.SHA256 == m.GPU.Firmware.SHA256, "measured GPU firmware %s is the manifest's %s", short(fw.SHA256), short(m.GPU.Firmware.SHA256))
 			} else if has && !fw.Absent {
 				r.add(false, "the build manifest names no GPU firmware: the measured one, %s, is compared with nothing", fw.SHA256)
+			} else if !has && m.GPU.Firmware.SHA256 != "" && ev.Kind == attest.KindBareMetal {
+				r.add(false, "the build manifest is a GPU image's: it names GPU firmware, and this image measured none")
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {

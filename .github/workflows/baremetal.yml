@@ -147,6 +147,7 @@ jobs:
           - { suite: gguf,    targets: test-baremetal-gguf-a64 }
           - { suite: verify,  targets: test-baremetal-verify-a64 test-baremetal-receipt-a64 test-baremetal-parts-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
+          - { suite: attest,  targets: test-baremetal-nitro-a64 }
           - { suite: big,     targets: test-baremetal-dual-a64 test-baremetal-big-a64 test-baremetal-big-q4k-a64 }
     steps:
       - uses: actions/checkout@v7
@@ -161,7 +162,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             binutils make python3-numpy qemu-system-arm qemu-efi-aarch64 ipxe-qemu \
-            mtools dosfstools gdisk
+            mtools dosfstools gdisk libssl-dev
           qemu-system-aarch64 --version | head -1
 
       - name: Accelerator

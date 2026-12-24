@@ -23,7 +23,7 @@ Through the server the table is `-ple` / `PLE_PATH` ([server/README.md](../serve
 
 ## The model
 
-`general.architecture qwen4exp`: dim 2048, 40 layers (and one MTP block, `blk.40`, `nextn_predict_layers` 1, which the engine does not run), vocabulary 248,320 (Qwen3.5's tokenizer, `tokenizer.ggml.pre qwen4` = Qwen3.5's expression).
+`general.architecture qwen4exp`: dim 2048, 40 layers (and one MTP block, `blk.40`, `nextn_predict_layers` 1, which only [drafting](#drafting) on an NVIDIA GPU runs), vocabulary 248,320 (Qwen3.5's tokenizer, `tokenizer.ggml.pre qwen4` = Qwen3.5's expression).
 
 - **Hyper-connections.** The residual is 4 streams of 2048 (`hyper_connection.count` 4). Before each token mixer and each MoE, and before the LM head, a mixer: `xn_s = rmsnorm(res_s, norm_s)`; `[lo | inj] = W_down_inject xn / 4` (8192 -> 256 + 4; the head's has no inject rows); `gate = W_up silu(lo)` (256 -> 8192); `x = mean_s(xn_s sigmoid(gate_s))`; after the block `res_s += 2 sigmoid(inj_s) out`. There are no other norms (no `attn_norm`, `post_attention_norm`, `output_norm`).
 - **Gated DeltaNet** in 30 layers (3 of every 4), Qwen3.6's with two differences: `attn_qkv_gate` ([qkv | z] in one tensor), `ssm_beta_alpha` (32 beta rows, then 32 alpha rows), and the output gate `sigmoid(z)` in place of `silu(z)`.
@@ -69,7 +69,7 @@ Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward
 
 ## On an NVIDIA GPU
 
-In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an L4 in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
+In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode, and on an A10G, an L4 or an L40S in exact mode too, where its logits were the CPU engine's bytes ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)).  Exact mode refuses to start on other GPUs, which it hasn't run on.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
 
 | File | Bytes | sha256 |
 |---|---|---|
@@ -109,6 +109,87 @@ How close fast mode is, over 4,096 tokens of wikitext-2 in sequences of 512 (sco
 - After prompt chunks of 16 tokens (248 positions): mean KL 0.025, 99th percentile 0.25.
 - At single positions every engine can be far off: the largest KL is 2.1 for TIE on the GPU, 1.6 for llama.cpp there, 3.1 for TIE on the CPU, 3.5 for llama.cpp on the CPU.  The model picks 8 of 256 experts per layer and token, and the 8th and 9th are often nearly tied (router logits less than 0.01 apart in 21% of the choices).  The GPU's roundings, put into the float32 run, change the set in 30% of them.
 - At one such position, a chat's first word, float32 gives a word 0.94, the CPU 0.93 and the GPU 0.28 (KL 0.99).  Random noise of 0.1% on each matrix product changes as many expert sets there and moves the KL by up to 0.5, 0.2% by up to 2.6.  With the experts float32 chose, the GPU's roundings leave a KL of 0.0002.
+
+Fast mode against exact mode, a token at a time, on two harder texts (an L4, December 24, 2026).  llama.cpp v1.2.0 ran the same tokens on an ARM CPU, once with its usual kernels and once without its repacked weights:
+
+| | A piece of [EXACT.md](EXACT.md), 2,040 tokens: KL, mean | median | Same first choice | Eight answers of the model with their questions, 1,788 tokens: KL, mean | median | Same first choice |
+|---|---|---|---|---|---|---|
+| exact mode to TIE's fast mode | 0.215 | 0.048 | 82.9% | 0.090 | 0.001 | 93.0% |
+| exact mode to llama.cpp | 0.243 | 0.068 | 81.2% | 0.109 | 0.003 | 92.4% |
+| llama.cpp to its other kernels | 0.171 | 0.053 | 83.7% | | | |
+
+So this model turns small roundings into larger differences than others do, in every engine, and more so on a text it finds hard: the first one, tables run together, costs it 4.1 nats a token.  Use exact mode where answers have to be the same again elsewhere.
+
+## Drafting
+
+Qwen4's files have a small extra layer that guesses the token after the next one (`blk.40`, `nextn_predict_layers` 1; the MTP block, for multi-token prediction).  The NVIDIA engine can use it to run two tokens in one pass.  A right guess saves a step.  A wrong one costs some time and nothing else.
+
+**It is off** unless you ask for it, and has run on an L4 and an L40S.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container (there also `true`, `yes` or `on`; a value that is neither yes nor no stops the start).  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
+
+**The answers don't change.**  The engine still takes one token and gives the scores for the next.  With drafting it computes the scores after the guess in the same pass.  When the server's next token is the one guessed, they are the answer.  When it isn't, they are thrown away, and the token runs as always.  So it makes no difference to a token or its probability whether the server takes the best token or draws one, and a receipt doesn't mention drafts.
+
+### The block
+
+It reads the four streams after the last layer at position `p` (`H`, 4 x 2048, before the head's mixer) and the token `t` at `p + 1`, and gives scores for the token at `p + 2`:
+
+    e   = rmsnorm(embedding(t), enorm)
+    h_s = rmsnorm(H_s, hnorm_s)                 each of the four streams s
+    r_s = eh_proj [e | h_s]                     4096 -> 2048, the same matrix for each
+    r   = layer(r)                              attention over its own cache, then experts, as layers 0 to 39 have them
+    scores = output(mix(r))                     its own mixer (nextn.hc_head_*), the model's output matrix
+
+The indexer's selection and the n-gram table have no part in it.  Unsloth's UD-IQ4_XS file has the block, 566 MiB, its matrices as Q5_K.  It was on the card before too, unused.
+
+This follows vLLM 0.31.0 (`models/qwen4_exp`, Apache-2.0) but for one thing.  vLLM normalises the four streams together.  With each stream normalised by itself the block guessed a little better: on eight recorded answers, 1,364 tokens, it was right on 33 that the other form missed, and wrong on 15 that the other form had.
+
+How often it is right, on those answers (greedy, computed on a CPU): 80%.  On code, sums and data in JSON nine times in ten or more, on a story six in ten.
+
+### A step
+
+1. The block reads the last token's streams and the new token, and guesses the one after it.
+2. The model runs both tokens.  The new token's scores are the step's answer.
+3. The next token comes.  If it is the one guessed, its scores are there already.  If not, the second token's traces are taken back, and step 1 follows.
+
+What the second token leaves behind:
+
+| State | Taken back |
+|---|---|
+| keys and values, the indexer's keys | nothing to do: they are written again at that position |
+| the DeltaNet layers' states, the convolutions' histories | copied aside between the two tokens, copied back |
+| the last tokens for the n-gram rows (in the host's memory) | kept and put back |
+
+A prompt's chunks go through the block too, its keys and values alone, 128 positions at a time.
+
+The pass over two tokens is a decode step's launches twice, each token with buffers of its own, the two side by side on the card.  No kernel changes, so nothing rounds differently, in exact mode or in fast mode.  The second token waits for the first wherever it needs its result: in every layer, before it reads the keys or the state.
+
+The block itself runs on exact mode's kernels in both modes.  Its result is only a guess.  It chooses among the 98,304 most common tokens while the last 64 tokens needed no others, because the whole output matrix takes most of its time.
+
+It takes memory for the block's cache (4 KiB a position), a copy of the recurrent states, and the second token's buffers.
+
+### Checked
+
+`make test-gpu-draft` runs a small file of UD-IQ4_XS's types, with a block, on the emulator (no GPU).  Exact mode's logits are compared with the contract's reference, fast mode's with its own without drafts, both with right and wrong guesses.
+
+On an L4 (AWS g6.xlarge, driver 595, December 24, 2026), Unsloth's UD-IQ4_XS and its table, context 2,048:
+
+- With and without drafts the logits were the same bytes, all 248,320 after a prompt and after each of 47 tokens, in exact and in fast mode.  So were those of the small file, whose guesses are all wrong.
+- Eight questions through the server, each once with temperature 0 and once with 0.8 and a seed: the same 16 answers with and without drafts, in both modes.
+- In exact mode with drafts, the five recorded requests gave the recorded answers, and three answers of 192 tokens the CPU engine's tokens.
+- It took about 110 MiB more of the card's memory.
+
+An L40S (AWS g6e.xlarge) passed the same checks on the same day.
+
+`tieops`, 192 tokens after a short prompt, the middle of three runs, tokens/s:
+
+| card and text | guesses right (exact) | exact | with drafts | fast | with drafts |
+|---|---|---|---|---|---|
+| L4: a Python function with tests | 89% | 51.1 | 66.5 | 67.2 | 85.7 |
+| an explanation | 75% | 51.0 | 61.4 | 67.0 | 75.2 |
+| a story | 57% | 51.0 | 55.0 | 67.0 | 70.2 |
+| L40S: the Python function | 89% | 96.1 | 147.0 | 156.6 | 211.3 |
+| the story | 57% | 96.0 | 121.8 | 156.7 | 184.5 |
+
+llama.cpp v1.2.0 wrote 66.4 tokens/s on the L4 and 138.8 on the L40S with the same file, without drafts: compare that with fast mode.
 
 ## Checked
 
@@ -150,4 +231,4 @@ Memory: with UD-Q4_K_M and an 8,192-token context (the container image's default
 
 On a Mac the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
-Not yet: on NVIDIA, exact mode on other cards than the L4 ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.
+Not yet: on NVIDIA, exact mode on other cards than the A10G, the L4 and the L40S ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)) and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; [drafting](#drafting) with the MTP block on other cards than the L4, and anywhere but on sm86; `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

@@ -35,27 +35,38 @@ pack_forms_alloc:
     ret
 %else
     mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK
+    mov eax,[rbx+OC_MAX_CHUNK]
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8X],rax
     mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,3
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8X_SC],rax
     mov rdi,r12                         ; scales and block sums: K / 64 steps x
-    imul rdi,rdi,MAX_CHUNK / 4          ; 16 bytes per token (upstream's kq_ss)
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,2
+    imul rdi,rax                       ; 16 bytes per token (upstream's kq_ss)
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8X_SS],rax
     mov edi,KQ_FX_BYTES
+%ifndef SASS_SM120
+    mov eax,[rel ops_ctx+OC_SMS]        ; (a tile of 128 x 128 for each SM: q_kg)
+    shl eax,16
+    cmp eax,edi
+    cmova edi,eax
+%endif
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -582,6 +593,13 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
     jmp p_x_norm
 .r: ret
 
+%ifndef SASS_SM120
+p_x_norm16:                             ; k_x_norm_16: whole 512s
+    xor eax,eax
+    test dword [rdi+OPA_K],511
+    jz p_x_norm
+    ret
+%endif
 p_x_norm:
     xor eax,eax
     test dword [rdi+OPA_K],31
@@ -746,13 +764,20 @@ p_x_att:
 ; (the CPU engines' loaders, docs/GPU-OPS.md "Exact mode"): a layer's Q6_K
 ; matrix by the integer route, its Q5_K matrices by the float route, and the
 ; Q4_K attn_q and attn_k of a layer whose attn_v is Q6_K by the float route.
+; And for one token's products in both modes: a Q5_0 matrix's rows of five bits
+; (LAY_Q5ROWS, q5r_args.inc)
 pack_derive_alt:
+%ifdef Q5R_ROWS
+    call q5r_derive
+    test eax,eax
+    jnz .got
+%endif
     push rbx
     push r12
     mov rbx,rdi
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .r
+    jz .fast
     cmp esi,FAM_QWEN35
     je .q35
     cmp esi,FAM_QWEN3
@@ -821,6 +846,20 @@ pack_derive_alt:
 .r: pop r12
     pop rbx
     ret
+.fast:                                  ; fast mode: Qwen4's BF16 matrices as Q8_0 rows
+%ifndef X_NO_Q35
+%ifndef SASS_SM120
+    cmp esi,FAM_QWEN35
+    jne .r
+    cmp dword [rbx+TR_TYPE],WT_BF16
+    jne .r
+    call x35_derive
+    test eax,eax
+    jz .r
+    mov eax,LAY_Q8PLANAR                ; (the same rows)
+%endif
+%endif
+    jmp .r
 .q35:
 %ifdef X_NO_Q35                         ; a pack without exact_q35_rows.inc
     jmp .r
@@ -828,6 +867,8 @@ pack_derive_alt:
     call x35_derive
     jmp .r
 %endif
+.got:
+    ret
 
 section .bss
 g_dname:        resb 128

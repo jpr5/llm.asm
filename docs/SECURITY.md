@@ -54,8 +54,10 @@ engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
 stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)). On AWS
 Graviton AWS itself signs the evidence, so the host stays trusted there
-([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm)), and on Google Cloud's machines
-with an NVIDIA GPU in confidential mode Google does
+([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm)), and with the no-OS image on
+any EC2 instance ([CPU](ATTESTATION.md#on-awss-cpu-instances),
+[GPU](ATTESTATION.md#on-awss-gpu-instances)). On Google Cloud's machines
+with an NVIDIA GPU in confidential mode Google signs
 ([google-vtpm](ATTESTATION.md#google-cloud-with-an-nvidia-gpu)); the verifier accepts
 either only when asked to.
 
@@ -467,6 +469,8 @@ didn't cover:
 | a Gemma 4 file whose experts are more than about four times as wide as the model had the x86-64 CPU engine write past a buffer, and crash or hang. ARM64's buffer was right. Test: `make test-hostile-files` | `shared/gemma.inc` | fixed |
 | `scripts/tie check` and `build` ran a file's chat template with no limit on time or memory, and in whatever jinja2 was installed, also one whose sandbox has a known way out. The compiled `tie build` had a time limit only. Test: `make test-tie`, `TestHostileTemplates` | `scripts/tie`, `server/internal/imagebuild` | fixed (a process of its own, with limits; such a jinja2 is refused) |
 | `scripts/tie check` ended in a Python error for keys of another type, arrays inside arrays or an alignment of 0, and printed names out of the file as they came. Test: the same | `scripts/tie` | fixed |
+| a `response_format` schema whose `anyOf` or `oneOf` has a branch that is a definition referring only to itself sent the schema compiler into an endless loop, and nobody got an answer. The Go server ended it when the client hung up or at `REQUEST_TIMEOUT`, by starting the engine again; a no-OS image stood still until it was restarted (releases up to v0.8.6, on CPUs). Test: `make fuzz-jgram-x86`, `fuzz-jgram-a64` | `shared/jgram.asm`, `aarch64/jgram.s` | fixed (refused, with a 400; the compiler now counts its steps too, so that a mistake like this one ends in a 400. Test: `make test-jgram-x86`, `test-jgram-a64`) |
+| the byte-level tokenizers looked through a whole word again for each merge, so that a word of 130,000 letters kept the engine, and everybody who waited for it, busy for more than ten seconds (releases up to v0.8.6). Test: `make test-long-prompt-x86`, `test-long-prompt-a64` | `shared/tokenizer.asm`, `aarch64/tokenizer.s` | fixed (a tree of the merges left: the time grows with the length alone, and the tokens are the same) |
 | the ARM64 CPU engine printed a tensor's unknown type number with one wrong character, which could be a control character. Test: `make test-hostile-files` | `aarch64/gguf.s` | fixed |
 | `tie build` and `scripts/tie build` wrote the command with the model's address into `BUILD.JSON`, with the login or the signature that an address can have.  The file is in the image, and the server gives it out (`scripts/tie`: releases up to v0.8.6).  Test: `TestBuildKeepsTheAddressSecret` | `server/internal/imagebuild/build.go`, `scripts/tie` | fixed (the address goes in without them) |
 | the engine in an image that `verify --image --rerun` tries out could leave a link where its scores belong, and the program read the file it led to on your computer, for a checksum, or without end (`scripts/tie`: releases up to v0.8.6).  Test: `TestHostileEngine` | `server/internal/imagebuild/reference.go`, `scripts/tie` | fixed (a link is refused) |

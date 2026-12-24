@@ -24,10 +24,10 @@ OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swi
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
        23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index',
        18: 'norm_add', 19: 'softcap', 27: 'geglu', 28: 'add_bias', 29: 'norm_mul', 30: 'sgate',
-       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto'}
+       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto', 37: 'copy', 38: 'hc_cat'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
-          28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
+          28: ('add', 1), 44: ('ldy', 1), 300: ('rows', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
           208: ('a3', 7), 212: ('a4', 7), 216: ('a5', 7), 220: ('a6', 7), 224: ('a7', 7)}
 ATT = {48: ('qnorm', 6), 56: ('knorm', 6), 64: ('kcache', 8), 72: ('vcache', 8),
        80: ('cos', 9), 88: ('sin', 9), 96: ('nh', 1), 100: ('nkv', 1), 104: ('hdim', 1),
@@ -42,7 +42,7 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'moe_route': {48: ('used', 1), 52: ('flags', 1), 64: ('bias', 6), 92: ('scale', 2)},
           'moe_glu': {48: ('used', 1), 52: ('flags', 1), 56: ('nexp', 1), 64: ('bg', 6), 72: ('bu', 6), 80: ('bd', 6),
                       88: ('act', 1), 96: ('ds', 6), 104: ('sum', 1)},
-          'hc_pre': HC, 'hc_act': {**HC, 64: ('ldx', 1)}, 'hc_mix': HC,
+          'hc_pre': HC, 'hc_act': {**HC, 64: ('ldx', 1)}, 'hc_mix': HC, 'hc_cat': HC,
           'hc_add': {**HC, 60: ('col', 1), 64: ('ldx', 1)},
           'ple_rows': {48: ('state', 8), 56: ('n', 1), 60: ('per', 1), 64: ('eos', 1)},
           'ple_mix': {48: ('conv', 6), 56: ('state', 8), 64: ('hc', 1), 68: ('eps', 2), 72: ('n', 1),
@@ -147,6 +147,8 @@ class Prog:
             self.secs.append((g, h[g], h[g] + h[g + '_len']))
             need(h[g] + h[g + '_len'] <= len(b), '%s past the end' % g)
         self.check_layout()
+        for n, most in (('scalars', 64), ('tensors', 64), ('acts', 48), ('states', 16), ('ropes', 4)):
+            need(len(getattr(self, n)) <= most, '%s: more than the %d a runtime has room for (MAX_* in prog.asm, metal/prog.s)' % (n, most))
         for e, f in self.scalars:
             self.eref(e)
             need(f in (0, 1), 'scalar type %d' % f)
@@ -274,6 +276,8 @@ class Prog:
                 st.append({6: 'L', 10: 'B', 11: 'WTS', 12: 'MAXSEQ', 13: 'EXACT', 14: 'CHUNK'}[c])
             elif c == 15:
                 st.append('count(%s)' % self.sref(imm()))
+            elif c == 0x27:
+                st.append('DRAFT')
             elif c == 0x26:
                 x = self.sref(imm())
                 st.append('ends(%s, %s)' % (x, self.sref(imm())))

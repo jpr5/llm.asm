@@ -370,7 +370,7 @@ no_row_why:
     lea rdi,[rel ops_refused]
     call .row_in
     test rax,rax
-    lea rax,[rel s_untested]
+    lea rax,[rel s_fast_off]
     jnz .r
 .none:
     lea rax,[rel s_no_row]
@@ -5435,6 +5435,7 @@ s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not re
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
+s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on a card yet, so it does not start "
                 db "(for a test on one: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0

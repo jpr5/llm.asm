@@ -219,6 +219,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), on an L4 | the same answers, 5 of 5 | sensible answers |
+| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -264,12 +265,13 @@ mounted.
   35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
   UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
   refuses them.
-- Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, with
-  heads of 256 and 512.  No card has run them yet, so they are switched off: the
-  GPU engine does not start with these models, in either mode, and `scripts/tie
-  build --gpu` refuses them ([what was checked without a
-  card](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).  gpt-oss's are switched off
-  in the same way.
+- Gemma 4 26B-A4B runs on an L4 in exact mode only (`TIE_EXACT=1`), from
+  Unsloth's UD-Q4_K_M file.  Its fast mode gave wrong answers there.  The cause is
+  found and fixed on the emulator, but no card has run the fix, so fast mode is
+  switched off, and `scripts/tie build --gpu` refuses the model.  The 12B and the
+  31B have kernels too.  No card has run those models, so the engine does not start
+  with them ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).  gpt-oss doesn't
+  start either.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B runs in exact mode on the L4 alone.  Nemotron 3 Nano 30B-A3B,
@@ -288,8 +290,8 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 on
-  the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 and
+  Gemma 4 26B-A4B on the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
   24 GB card has room for 8,192.
 - A mixture of experts' file may be larger than the machine's memory: a
@@ -325,7 +327,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the L4
-Qwen4 and Nemotron 3 Nano 4B too.  Asked for exact mode where it has none, the engine does not
+Qwen4, Gemma 4 26B-A4B and Nemotron 3 Nano 4B too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

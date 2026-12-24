@@ -80,7 +80,7 @@ def main():
             return p
         subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", "synth-gptoss.gguf"],
                        check=True, stdout=subprocess.DEVNULL)
-        no, untested = "no graph program serves this model", "no card has run this model's GPU kernels yet"
+        no, untested = "no graph program serves this model", "fast mode is switched off for this model"
         exact = "exact mode was asked for"
         cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
                                                                  hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", no, exact),
@@ -99,7 +99,7 @@ def main():
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 check("%s: does not start" % what, r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last[:200]))
                 if a.server:
-                    env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     check("%s: the server stops" % what, r.returncode == 1 and "restarting" not in r.stderr, "%d" % r.returncode)
     print("gemma_gpu_test: %s" % ("%d FAILED" % bad if bad else "ok"))

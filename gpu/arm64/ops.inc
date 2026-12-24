@@ -386,4 +386,5 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
+        .fill   OP_COUNT - 37, 1, 0
 .endm

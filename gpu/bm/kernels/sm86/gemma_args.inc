@@ -18,6 +18,30 @@ p_gm_k32:
     setz al
     ret
 
+; exact mode's: the file has to be one that ran (x_ran), and 26B-A4B is told from
+; its family by its width
+p_gm_few_x:
+    call p_gm_few
+    jmp p_gm_ran
+p_gm_k32_x:
+    call p_gm_k32
+p_gm_ran:
+    test eax,eax
+    jz .r
+    push rdx
+    call x_moe_ran
+    pop rdx
+    test eax,eax
+    jz .r
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    cmp dword [rdi+OPA_K],2816
+    je .r
+    lea rax,[rel x_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+.r: ret
+
 ; a Q4_K embedding whose rows are the LM head's too stays Q4_K (the other
 ; families' becomes Q8_0 rows: k_x_embed_q4k)
 p_gm_embed:
@@ -326,8 +350,19 @@ a_gm_attn1:
 ; ---------------------------------------------------------------------------
 ; Fast mode: the FP16 cache
 ; ---------------------------------------------------------------------------
+; a layer without v (ATF_VISK): its rows are q | k
+gm_ldq:                                 ; -> eax the elements that v doesn't take
+    xor eax,eax
+    test dword [rsi+ATA_FLAGS],ATF_VISK
+    jz .r
+    mov eax,[rsi+ATA_NKV]
+    imul eax,[rsi+ATA_HDIM]
+.r: ret
+
 a_gm_ropef:
     call a_x_rope
+    call gm_ldq
+    sub [rdi+0x1a0],eax
     mov r8d,2
     jmp gm_rope_tail
 
@@ -349,6 +384,8 @@ p_gm_attf:
 ; one token: a CTA a query head
 a_gm_attnf1:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push rcx
     push rdi
@@ -371,6 +408,8 @@ a_gm_attnf1:
 ; one), one at 512; a warp a query head and 64 of its values; 32 tokens
 a_gm_attnf:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push r12
     push rcx

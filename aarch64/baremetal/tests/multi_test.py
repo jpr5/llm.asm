@@ -225,11 +225,11 @@ def case_queue(args, m, port, slots, queue):
     body = json.dumps({"messages": [U("go on")], "max_tokens": args.n_queue}).encode()
     req = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
            b"Content-Length: %d\r\n\r\n" % len(body)) + body
-    socks = []
-    for i in range(n):
-        s = socket.create_connection(("127.0.0.1", port), timeout=600)
+    # connected first: with HTTPS (x86/baremetal/tests/tls_test.py) a connection takes the
+    # server a few rounds, in which the first answers could end
+    socks = [socket.create_connection(("127.0.0.1", port), timeout=600) for _ in range(n)]
+    for s in socks:
         s.sendall(req)
-        socks.append(s)
         time.sleep(0.05)                        # in this order
 
     def read_all(s):

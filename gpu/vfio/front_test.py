@@ -240,6 +240,8 @@ def main():
             front.stdin.flush()
             n = struct.unpack("<i", front.stdout.read(4))[0]
             api = list(struct.unpack("<%dI" % max(n, 0), front.stdout.read(4 * max(n, 0))))
+            if think and st == 400 and b"thinking cannot be turned on" in text:
+                continue                    # (the image's API refuses it as the server does: EI_THINK)
             if not fr:                      # the server refused it before the engine
                 check("%s: api %s" % (name, what), st == 400 and n == -2, "server %d %s, front %d" % (st, text[:80], n)) \
                     if not (st == 400 and n == -2) else None

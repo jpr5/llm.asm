@@ -463,6 +463,11 @@ space_at:
     je .yes3
     jmp .no
 
+; trim_end(rsi, rdx) -> rsi, rdx without white space at the end
+trim_end:
+    push rbx
+    push r12
+    jmp trim.tail
 ; trim(rsi, rdx) -> rsi, rdx without white space at either end
 trim:
     push rbx
@@ -875,7 +880,7 @@ fe_chat:
     ID 3
     CONTENT
     call after_think
-    call trim
+    call trim_end                       ; (white space in front stays)
 .c16_t:
     call b_add
     call b_end
@@ -886,6 +891,11 @@ fe_chat:
     ID 0
     TXT t_asst_nl
     ID 2
+    test ebp,ebp
+    jz .c16_off
+    TXT t_nl
+    jmp .done
+.c16_off:
     ID 3
     jmp .done
 

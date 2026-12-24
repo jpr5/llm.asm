@@ -62,6 +62,7 @@ ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k
 ROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_q8g, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_q8g, 0, 17, 8192
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
+ROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
 %ifdef SASS_SM120
 ; SM120: a chunk's Q4_K GEMM on the GGUF blocks, as upstream's Blackwell
 ; qwen35 does (sm120_args.inc), with the output's row stride (LDY)
@@ -110,7 +111,8 @@ ROW OP_GATE_ADD, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_ga, 0, k_gat
 ; Gated DeltaNet
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q_conv, 0, 9, 4096
 ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pf, 0, q35_k_delta_gates_precompute, 32, 0x400, 128, 2, q_delta_pf, 0, 9, 4096
-ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_delta128_fast, 48, 0x400, 128, 1, q_delta, 0, 9, 4096
+ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pfh, 0, k_x_gate35, 104, 0x400, 32, 2, q_delta_pfh, 0, 0, 0
+ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_hk, 0, q35_k_delta128_fast, 48, 0x400, 128, 1, q_delta, 0, 9, 4096
 ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
 ; Qwen3 attention (qwen3moe, moe_args.inc): the multi-arch engine's kernels on
 ; q | k | v rows, the decode step's RoPE and attention in one launch

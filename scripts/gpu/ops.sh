@@ -12,7 +12,8 @@
 # prefixed q35_; kernels/sm86/multi-arch: kernels_sm86, kernels_moe, prefixed
 # ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified but for a cycle
-# of stall where a kernel reads a maximum too early (fmnmx_stalls.py).
+# of stall where a kernel reads a maximum too early (fmnmx_stalls.py) and the
+# Qwen3.5 attention's KV head, for any group of query heads (kv_group.py).
 # Needs nasm, GNU ld / objcopy, python3, make.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,6 +30,7 @@ sh_=$src/shared
 # 1. upstream's objects
 make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
+python3 "$top/scripts/gpu/kv_group.py" "$q35"
 make -s -C "$q35" build/kernels.o
 ma=$src/00-engine/kernels/sm86/multi-arch
 make -s -C "$ma" build/kernels_sm86.o build/kernels_moe.o

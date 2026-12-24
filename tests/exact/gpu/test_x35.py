@@ -14,8 +14,16 @@ import xtest
 import xemu
 
 K = None
+K1 = None                               # kern() with one chunk record in shared, the later ones in the output row
 MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_attnb exact_attn35b"
 F, P = np.float32, xtest.ptr
+
+
+def kern1():
+    global K1
+    if K1 is None:
+        K1 = xtest.kernels("%define XB_SHC 1\n" + "".join('%%include "%s.inc"\n' % m for m in MODS.split()))
+    return K1
 
 
 def kern():
@@ -92,7 +100,28 @@ def t_dot(rng):
         w = (g[:, :, 2:].view(np.int8).astype(F) * c(g[:, :, 0:2]).view(np.float16).astype(F)).reshape(M, KK)
         want = [L.ref_dot_f32(P(c(x[b])), P(c(w[m])), KK) for b in range(B) for m in range(M)]
         ok &= xtest.report("dot M=%d K=%d B=%d" % (M, KK, B), mem.get(Y, F, B * M), want)
+        q4 = xlayout.q4k_gguf(rng, M, KK)
+        for kind, rows, vals in (("f32g", c(w), w), ("q4kg", q4, q4k_values(q4, M, KK))):
+            mem = xemu.Memory()
+            Y = mem.zeros(4 * B * M)
+            p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(rows)).q(0x170, mem.put(x)).d(0x178, KK)
+                 .d(0x17c, rows[0].nbytes).d(0x180, KK).d(0x184, M))
+            k.launch("k_x_dot_" + kind, (M, B, 1), 32, p.bytes(), mem)
+            want = [L.ref_dot_f32(P(c(x[b])), P(c(vals[m])), KK) for b in range(B) for m in range(M)]
+            ok &= xtest.report("dot %s M=%d K=%d B=%d" % (kind, M, KK, B), mem.get(Y, F, B * M), want)
     return ok
+
+
+def q4k_values(g, M, K):
+    """a GGUF Q4_K matrix's values, as the loaders read them: float(q d sc - dmin mn), rounded once"""
+    b = c(g).reshape(M, K // 256, 144).astype(np.uint8)
+    d, dm = (c(b[:, :, i:i + 2]).view(np.float16).astype(F) for i in (0, 2))
+    s = b[:, :, 4:16].astype(np.uint32)
+    sc = np.concatenate([s[..., 0:4] & 63, (s[..., 8:12] & 15) | (s[..., 0:4] >> 6) << 4], -1)
+    mn = np.concatenate([s[..., 4:8] & 63, (s[..., 8:12] >> 4) | (s[..., 4:8] >> 6) << 4], -1)
+    q = b[:, :, 16:].reshape(M, K // 256, 4, 32)
+    q = np.stack([q & 15, q >> 4], 3).reshape(M, K // 256, 8, 32).astype(F)
+    return (q * (d * sc)[..., None] - (dm * mn)[..., None]).reshape(M, K).astype(F)
 
 
 def t_conv(rng):
@@ -130,9 +159,15 @@ def t_conv(rng):
 
 
 def t_gate(rng):
-    k, L, H, B = kern(), ref(), 32, 24
+    return bool(np.all([gate(rng, H, B) for H, B in ((32, 24), (48, 10), (3, 11), (1, 40))]))
+
+
+def gate(rng, H, B):
+    k, L = kern(), ref()
     a = (rng.standard_normal((B, H)) * 8).astype(F)
     b = (rng.standard_normal((B, H)) * 8).astype(F)
+    if H != 32:
+        return gate_run(k, L, H, B, a, b, -np.exp(rng.uniform(0, 3, H)).astype(F), (rng.standard_normal(H) * 3).astype(F))
     a[0, :8] = [0, -0.0, 20, 20.000002, 30, -40, -100, 19.999998]
     b[0, :10] = [0, -0.0, 40, -40, 88, -88, 120, -120, -160, 1e-30]
     nea, dt = -np.exp(rng.uniform(0, 3, H)).astype(F), (rng.standard_normal(H) * 3).astype(F)
@@ -144,18 +179,23 @@ def t_gate(rng):
     # on both sides of 2^-64 (docs/EXACT.md, "Too small")
     b[4], b[5] = np.float32(-44.3614195558) + np.arange(-16, 16, dtype=F) * F(3.8147e-6), np.linspace(-50, -40, 32)
     a[6], a[7:15] = 20, np.log(np.linspace(1, 60, 8)).astype(F)[:, None]
+    return gate_run(k, L, H, B, a, b, nea, dt)
+
+
+def gate_run(k, L, H, B, a, b, nea, dt):
     mem = xemu.Memory()
     A, E = mem.put(a), mem.put(b)
-    p = (xemu.Params().q(0x160, A).q(0x168, E).q(0x170, mem.put(nea)).q(0x178, mem.put(dt)).d(0x180, B * H).d(0x184, H))
-    k.launch("k_x_gate35", (B * H // 32, 1, 1), 32, p.bytes(), mem)
+    p = (xemu.Params().q(0x160, A).q(0x168, E).q(0x170, mem.put(nea)).q(0x178, mem.put(dt)).d(0x180, B * H).d(0x184, H)
+         .d(0x188, (2**31 + H - 1) // H))
+    k.launch("k_x_gate35", ((B * H + 31) // 32, 1, 1), 32, p.bytes(), mem)
     wd, wb = np.zeros((B, H), F), np.zeros((B, H), F)
     for i in range(B):
         for h in range(H):
             d, e = np.zeros(1, F), np.zeros(1, F)
             L.ref_dn_gate(a[i, h], dt[h], nea[h], b[i, h], P(d), P(e))
             wd[i, h], wb[i, h] = d[0], e[0]
-    ok = xtest.report("gate dec", mem.get(A, F, B * H), wd.reshape(-1))
-    return xtest.report("gate beta", mem.get(E, F, B * H), wb.reshape(-1)) and ok
+    ok = xtest.report("gate dec H=%d" % H, mem.get(A, F, B * H), wd.reshape(-1))
+    return xtest.report("gate beta H=%d" % H, mem.get(E, F, B * H), wb.reshape(-1)) and ok
 
 
 def t_delta(rng):
@@ -246,21 +286,25 @@ def t_attnb(rng):
     """4 tokens a CTA (k_x_attn35_b); one token, a CTA a chunk (k_x_attn35_c, _m)"""
     k, L, HD, ok = kern(), ref(), 256, True
     for nkv, start, B, g in ((1, 0, 4, 4), (2, 30, 3, 4), (1, 97, 5, 4), (1, 510, 4, 4), (1, 1040, 2, 4), (2, 0, 1, 4), (1, 70, 1, 4),
-                             (1, 1130, 1, 4), (2, 30, 3, 8), (1, 510, 4, 8), (2, 40, 1, 8), (1, 1130, 1, 8)):
+                             (1, 1130, 1, 4), (2, 30, 3, 8), (1, 510, 4, 8), (2, 40, 1, 8), (1, 1130, 1, 8),
+                             (4, 3, 6, 6), (1, 510, 4, 6), (3, 40, 1, 6), (1, 1130, 1, 6), (2, 9, 2, 7),
+                             (2, 600, 1, 7), (2, 1700, 2, 6), (1, 1700, 1, 7), (1, 1700, 2, 7), (1, 1700, 2, 8)):
+        late = start == 1700
         nh, ms = g * nkv, (start + B + 511) // 512 * 512
+        n4 = (g + 3) // 4                       # CTAs a KV head; the last one takes the group's last four
         q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
         kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
         mem, CH = xemu.Memory(), ms // 512
         O = mem.zeros(4 * B * nh * HD, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
-             .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4 * 4 // g).d(0x1b4, g // 4 - 1)
+             .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4 // n4).d(0x1b4, (n4 - 1) | (4 * n4 - g) << 16)
              .f(0x194, 0.0625).d(0x198, 4).d(0x19c, B).q(0x1a0, mem.put(qg)).d(0x1a8, 2 * nh * HD).d(0x1b0, CH)
-             .q(0x1b8, mem.zeros(nh // 4 * CH * 4096, 0xA5)).q(0x1c0, mem.zeros(nh // 4 * CH * 32, 0xA5)))
+             .q(0x1b8, mem.zeros(nkv * n4 * CH * 4096, 0xA5)).q(0x1c0, mem.zeros(nkv * n4 * CH * 32, 0xA5)))
         if B > 1:
-            k.launch("k_x_attn35_b", (nh // 4, (B + 3) // 4, 1), 128, p.bytes(), mem, shmem=0x16000)
+            (kern1() if late else k).launch("k_x_attn35_b", (nkv * n4, (B + 3) // 4, 1), 128, p.bytes(), mem, shmem=0x16000)
         else:
-            k.launch("k_x_attn35_c", (nh // 4, CH, 1), 128, p.bytes(), mem, shmem=0x6000)
-            k.launch("k_x_attn35_m", (nh // 4, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+            k.launch("k_x_attn35_c", (nkv * n4, CH, 1), 128, p.bytes(), mem, shmem=0x6000)
+            k.launch("k_x_attn35_m", (nkv * n4, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
         want = []
         for b in range(B):
             for h in range(nh):
@@ -276,7 +320,7 @@ def t_attnb(rng):
 def t_attn(rng):
     k, L, HD, ok = kern(), ref(), 256, True
     cases = [("k_x_attn35", 4, 1, 0, 1), ("k_x_attn35", 4, 1, 69, 1), ("k_x_attn35_t", 4, 1, 1, 2),
-             ("k_x_attn35_t", 4, 1, 510, 4), ("k_x_attn35", 2, 1, 1100, 1)]
+             ("k_x_attn35_t", 4, 1, 510, 4), ("k_x_attn35", 2, 1, 1100, 1), ("k_x_attn35", 12, 2, 70, 1)]
     for name, nh, nkv, start, B in cases:
         g, ms = nh // nkv, start + B + 3
         q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
@@ -286,7 +330,7 @@ def t_attn(rng):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4)
              .f(0x194, 0.0625).d(0x198, g).q(0x1a0, mem.put(qg)).d(0x1a8, 2 * nh * HD))
-        k.launch(name, (nkv, B, 1), 32 * g, p.bytes(), mem, shmem=0xC600 if name.endswith("_t") else 0x4400)
+        k.launch(name, (nkv, B, 1), 32 * g, p.bytes(), mem, shmem=0xC600 if name.endswith("_t") else 4352 * g)
         want = []
         for b in range(B):
             for h in range(nh):

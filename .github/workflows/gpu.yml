@@ -141,6 +141,8 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
+      # Fast mode's gated attention, for 1 to 8 query heads a KV head
+      - run: make test-gpu-gated
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
@@ -202,6 +204,18 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35
+
+  prompts-q35-27b:
+    name: Qwen3.8-27B's shape, exact prompt and decode logits on the SASS emulator against the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-exact-gpu-prompts-q35-27b
 
   prompts-groups:
     name: YaRN scaling, and layers of mixed types, exact logits on the SASS emulator against the CPU engine's

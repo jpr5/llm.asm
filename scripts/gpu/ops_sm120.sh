@@ -13,7 +13,8 @@
 # ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified.
 # Needs nasm, GNU ld / objcopy, python3, make.
-# nvrm.asm's doorbell is changed in the staging tree (scripts/gpu/nvrm_sm120.py).
+# nvrm.asm's doorbell and the Qwen3.5 attention's KV head are changed in the
+# staging tree (scripts/gpu/nvrm_sm120.py, scripts/gpu/kv_group.py).
 # NVRM120_DOORBELL=read or bar0: its other forms, for a test on a card
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,6 +32,7 @@ sh_=$src/shared
 python3 "$top/scripts/gpu/nvrm_sm120.py" "$dense/nvrm.asm" "${NVRM120_DOORBELL:-bar1}"
 make -s -C "$dense" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
+python3 "$top/scripts/gpu/kv_group.py" "$q35"
 make -s -C "$q35" SASS_DEFINES=-DSASS_SM120 build/kernels.o
 ma=$src/00-engine/kernels/sm86/multi-arch
 make -s -C "$ma" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/kernels_moe.o

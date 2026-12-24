@@ -224,7 +224,7 @@ def main():
                                  % (nl + 1, name, q[18] & 0xff))
             grid = (q[12], q[13] & 0xffff, q[14] & 0xffff)
             rows = range(grid[0])
-            cv = name.startswith("k_x_cv_") and name.endswith("kg")
+            cv = name.startswith("k_x_cv_") and name.endswith(("kg", "bf16"))
             ip = name == "k_x_ip_q80"       # (made where they are)
             if ids is not None and (cv or ip) and grid[0] > 65535:
                 rows = sorted(ids | set(range((16 if name == "k_x_cv_q4kg" else 4) * head_ctas)))

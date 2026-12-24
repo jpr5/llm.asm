@@ -3852,6 +3852,7 @@ test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
+	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
 # The 128 x 128 prompt GEMMs of the sm86 pack's Ada rows (gpu/bm/kernels/
 # sm86/kq128.inc) on the same emulator: the static pass over their image,
 # then each against upstream's 64 x 128 kernels on the same rows, every
@@ -3992,6 +3993,11 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
+# experts; needs cc too)
+.PHONY: test-exact-gpu-prompts-q4
+test-exact-gpu-prompts-q4: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q4
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

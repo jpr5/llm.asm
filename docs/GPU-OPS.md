@@ -458,8 +458,46 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions,
-exact mode.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions.
+
+#### Qwen4 in exact mode
+
+The rows are `kernels/sm86/exact_q4_rows.inc`, their writers `exact_q4_args.inc`, the
+kernels `exact_q4.inc`: the arithmetic of [EXACT.md](EXACT.md) ("Qwen4") for the tensor
+types of Unsloth's UD-IQ4_XS.  **No card has run them.**  `TIE_EXACT=1`, and with it the
+container, refuses a Qwen4 file; `TIE_EXACT=t` runs it for a check, and an entry in `x_ran`
+follows only from one.
+
+| op | exact row |
+|---|---|
+| `hc_pre` | `k_x_norm4`: the exact norm, a weight row a stream |
+| `hc_act`, `hc_mix`, `hc_add` | `k_x_hc_act` (SiLU), `k_x_hc_mix`, `k_x_hc_add`: the logistic function in binary64, as the CPU engines compute it |
+| `ple_mix` | `k_x_norm4` for the keys, the streams and the gated value, `k_x_ple_gate` (the dot in 32 lanes), `k_x_ple_conv` and `k_x_ple_hist` |
+| `conv_l2`, `delta`, `gated_norm` | Qwen3.5's exact kernels with a row stride (`k_x_conv4`, `k_x_gate4`, `k_x_gnorm4`); the output gate is a sigmoid |
+| `gate_add` | `k_x_gate_fma`: one fma onto the experts' sum |
+| `matmul` M = 64 n + 4 | the GEMM on the first M - 4 rows, `k_x_mv_q80n` a token on the last 4 |
+| `embed` Q5_K | `k_x_embed_q5kg` |
+| `quant` BF16 | `k_x_cv_bf16`: Q8_0 rows made once, after the upload |
+| `moe_glu` IQ4_XS | `k_x_cvf_iq4xs` makes the Q8_0 rows of the experts a chunk needs in a scratch buffer, as many at a time as fit, and the Q8_0 products read them |
+| the rest | Qwen3.5's exact rows and those of the experts; the n-gram rows' copy and the "every cell" index are fast mode's |
+
+The attention's cache has whole tiles of 32 positions, so the context ends at `top_k`
+(2,048), not at `top_k + 3`; one that `TIE_MAX_SEQ` sets has to be a multiple of 32.
+
+Checked without a GPU:
+
+- `tests/exact/gpu/test_x4.py` runs each new kernel but the embedding's on the SASS
+  emulator against the contract's reference, byte for byte, under the audit (`make
+  test-exact-gpu-audit`).
+- A generated file of those types with its table (`tests/exact/models_test.py`'s
+  `qwen4-ud`: rows of 512, eight query heads on one KV head, 16 experts), whole prompts on
+  the emulator against the CPU engine: one id, three and a decode step, five in chunks of
+  four, 20 in one chunk, 20 in chunks of 16 and a decode step.  The first 512 logits are
+  the CPU engine's bytes each time, also with a scratch buffer that holds five experts'
+  rows.  `make test-exact-gpu-prompts-q4` runs the second and the last.
+- A file with the real one's matrix shapes and types and four layers: every launch of
+  prompts of 1, 15, 16, 512, 600 and 2,040 ids and of three decode steps is recorded, not
+  run.
 
 ## Weights and activations
 

@@ -263,6 +263,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35moe
 
+  prompts-q4:
+    name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-exact-gpu-prompts-q4
+
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest

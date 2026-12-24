@@ -570,6 +570,8 @@ x_group48:
     je .y
     cmp dword [rel g_arch_buf+4],'35mo'
     je .y
+    cmp dword [rel g_arch_buf+4],'4exp' ; "qwen4exp"
+    je .y
 %endif
 .n: xor eax,eax
     ret

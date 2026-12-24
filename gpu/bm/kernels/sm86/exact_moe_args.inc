@@ -375,8 +375,14 @@ a_xmr:
 ; the sum in ascending expert id (k_x_moe_sum) into OUT
 p_xmg:
     xor eax,eax
-    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    mov ecx,[rdi+OPA_WT1]
+    cmp ecx,[rdi+OPA_WT]
     jne .r
+    cmp ecx,WT_IQ4_XS                   ; (exact_q4_rows.inc's rows)
+    je .gu
+    cmp ecx,WT_Q4_K
+    jne .r
+.gu:
     mov ecx,[rdi+OPA_WT2]
     cmp ecx,WT_Q4_K
     je .t
@@ -830,6 +836,8 @@ x_mg_grp:
     ret
 ; .gu(rax = the matrix, ecx = its place in a slot of A4) -> rax the launch or 0
 .gu:
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je x4_gu_grp                        ; (exact_q4_args.inc)
     push rax
     push rcx
     sub rsp,8

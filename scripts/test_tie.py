@@ -177,17 +177,19 @@ def main():
                 ("gemma4", {}, None), ("gemma4", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K"),
                 ("gemma4", {"per_layer_token_embd.weight": "Q8_0"}, "per-layer embeddings (E2B, E4B)"),
                 ("gemma4", {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q5_1"}, None),
+                ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q6_K"}, "layer 0's experts have type Q6_K"),
                 ("gemma4", {"blk.0.ffn_gate_up_exps.weight": "Q5_1"}, "blk.0.ffn_gate_up_exps.weight has type Q5_1")):
             have = dict({"token_embd.weight": "Q4_K"} if arch in ("phi3", "gemma4") else moe, **change)
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
-        try:
-            tie.gpu_check(dict(architecture="gemma4", tensor_types={}))
-            why = ""
-        except tie.Refused as e:
-            why = str(e)
-        ok("fast mode is switched off for gemma4" in why, "GPU images: a family without fast mode is refused: %s" % why)
+        for dim, needle in ((2816, None), (5376, None), (3840, "GPUs have run 26B-A4B and 31B only")):
+            why = None
+            try:
+                tie.gpu_check(dict(architecture="gemma4", dim=dim, head_dim=512, heads=16, kv_heads=2, layers=0, tensor_type={}, tensor_types={}, bytes=1))
+            except tie.Refused as e:
+                why = str(e)
+            ok(why is None if needle is None else needle in (why or ""), "GPU images: Gemma 4 with rows of %d: %s" % (dim, why))
 
         for change, needle in (({}, None), (dict(heads=24, kv_heads=4), "24 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),
                                (dict(architecture="qwen35moe", heads=16, kv_heads=2), None)):

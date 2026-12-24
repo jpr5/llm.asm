@@ -13,7 +13,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the L4 only |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
-| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B in exact mode on the L4, from Unsloth's UD-Q4_K_M file; the others don't start yet ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
+| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B and 31B: container with `scripts/tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S.  The 12B doesn't start yet ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
 | Qwen3-Next, Gemma 4 E2B and E4B, Muse Glimmer 1.5 30B, Inkling 2 Mini, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 

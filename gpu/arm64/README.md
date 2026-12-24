@@ -2,8 +2,9 @@
 
 `tie-nv`: TIE's op runtime on an ARM64 machine with an NVIDIA GPU, straight to
 NVIDIA's kernel driver, without CUDA and without a C library.  The first machine
-is a DGX Spark, whose CPU and GPU share one memory.  It reads a Qwen3 GGUF file
-in exact mode, token ids in, token ids out.  **It has not run on a GPU yet**:
+is a DGX Spark, whose CPU and GPU share one memory.  It reads a GGUF file of the
+Qwen3 or the Qwen3.5 family (without experts) in exact mode, token ids in, token
+ids out.  **It has not run on a GPU yet**:
 what is known comes from the tests below.
 
     sh gpu/arm64/build.sh                   needs as, ld and python3 -> build/arm64/tie-nv
@@ -41,9 +42,13 @@ family and chip.  A chip without a row is told and used all the same.
 against a model of the driver and the GPU, and the x86-64 engine's Blackwell
 build against the tracing driver, with the same files and prompts.  Launch by
 launch the kernel, its descriptor and every argument must be the same, addresses
-buffer by buffer, and so must the converted weights.
+buffer by buffer, and so must the converted weights.  `engine_test.py shape` does it for files with
+Qwen3-4B's and Qwen3.5-4B's layers and sizes.
+
+A second prompt in one run finds Qwen3.5's recurrent states zero again.
 
 `make test-arm64-engine-emu`: two small Qwen3 files from start to end, every
 kernel on the SASS emulator.  All 151,936 scores after the prompt, and after each
 written token where they can be compared, are the CPU engine's bytes, and so are
-the tokens.  About half an hour.
+the tokens.  About half an hour.  Then a small Qwen3.5: hours, because all its
+248,320 embedding rows are converted there.

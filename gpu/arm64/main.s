@@ -35,6 +35,8 @@ g_scores:       .skip   8                       // its file, or 0
         .section .rodata
         .balign 16
 program:        .incbin "qwen3.opb"
+        .balign 16
+program35:      .incbin "qwen35.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -70,8 +72,14 @@ _start:
         ldr     x1, [x28, #40]
 2:      mov     x0, x19
         bl      begin
-        mov     w0, #0                          // Qwen3's family
-        bl      proven
+        la      x24, program                    // x24: the graph program, by the file's architecture
+        la      x9, g_m
+        ldr     x9, [x9, #(M_ARCH + 8)]
+        cmp     x9, #6                          // "qwen35" (nv_setup compares the name)
+        cset    w0, eq                          // its family's bit in chips.s
+        b.ne    21f
+        la      x24, program35
+21:     bl      proven
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -100,7 +108,7 @@ _start:
         ldr     x0, [x28, #16]
         bl      parse_u64
         mov     w1, w0
-        la      x0, program
+        mov     x0, x24
         bl      nv_setup
         puts    "model: ready in "
         mov     x0, x22

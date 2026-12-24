@@ -14,6 +14,7 @@
         .include "engine.inc"
         .include "kernels120.inc"
 
+        .equ    Q35_STATE, 64
         .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
 
 .macro  CQ      off, field                      // a pointer from the call
@@ -32,6 +33,16 @@
         str     \x, [x3, #GRID_X]
         strh    \y, [x3, #GRID_Y]
         strh    \z, [x3, #GRID_Z]
+.endm
+.macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
+        CQ      \off, OPA_\slot\()_VA
+.endm
+.macro  QNEW    k                               // -> x0 = one more launch's slot, or 0
+        IMM     w0, KO_\k
+        mov     w1, #KR_\k
+        IMM     w2, KS_\k
+        mov     w3, #KB_\k
+        bl      q_new
 .endm
 .macro  LDB     r                               // FMT_Q8E's row stride: the rows, to 32
         add     \r, \r, #31
@@ -285,11 +296,7 @@ a_x_attn_c:
         str     x10, [x0, #0x1a0]
         add     x10, x10, x9
         str     x10, [x0, #0x1a8]
-        IMM     w0, KO_k_x_attn_m
-        mov     w1, #72
-        mov     w2, #0x1000
-        mov     w3, #128
-        bl      q_new
+        QNEW    k_x_attn_m
         cbz     x0, 9f
         mov     x3, x0
         mov     x9, #0
@@ -415,6 +422,347 @@ a_argmax:
         ldr     x9, [x19, #OC_STATE]
         str     x9, [x20, #(CBUF + 0x168)]
         LEAVE
+
+// ------------------------------------------------------------------ Qwen3.5 --
+// (exact_q35_args.inc, exact_moe_args.inc)
+.macro  STATE35 off                             // the dense block in this family's
+        ldr     x9, [x2, #OC_STATE]
+        add     x9, x9, #Q35_STATE
+        str     x9, [x0, #\off]
+.endm
+
+// the norm of a chunk's last row alone (NRF_LAST)
+        .globl  a_x_norm_l, a_x_norm_lq
+a_x_norm_l:
+        mov     x15, x30
+        bl      a_x_norm
+        b       1f
+a_x_norm_lq:
+        mov     x14, x30
+        bl      a_x_norm_q
+        mov     x15, x14
+        mov     w9, #32
+        str     w9, [x0, #0x1a8]
+1:      ldr     w9, [x2, #OC_CHUNK]
+        cbz     w9, 2f
+        sub     w9, w9, #1
+        ldr     w10, [x1, #OPA_K]
+        umull   x9, w9, w10
+        ldr     x10, [x0, #0x168]
+        add     x10, x10, x9, lsl #2
+        str     x10, [x0, #0x168]
+2:      mov     w9, #1
+        GRID    w9, w9, w9
+        ret     x15
+
+        .globl  a_x_argmax35
+a_x_argmax35:
+        stp     x29, x30, [sp, #-32]!
+        str     x3, [sp, #16]
+        bl      a_argmax
+        ldr     x3, [sp, #16]
+        add     x3, x3, #(SLOT + CBUF)
+        ldr     x9, [x3, #0x168]                // it writes 8 bytes on
+        add     x9, x9, #4
+        str     x9, [x3, #0x168]
+        ldp     x29, x30, [sp], #32
+        ret
+
+        .globl  a_x35_cv
+a_x35_cv:                                       // rows in x: there may be more than 65,535
+        mov     x15, x30
+        bl      a_x_cv
+        ldr     w9, [x1, #OPA_K]
+        lsr     w9, w9, #8
+        ldr     w10, [x1, #OPA_M]
+        mov     w11, #1
+        GRID    w10, w9, w11
+        ret     x15
+
+        .globl  a_x35_dot
+a_x35_dot:
+        OA      0x160, OUT
+        CQ      0x168, OPA_W
+        OA      0x170, IN
+        CD      0x178, OPA_K
+        str     w9, [x0, #0x180]
+        CD      0x17c, OPA_WSTRIDE
+        ldr     w10, [x1, #OPA_M]
+        ldr     w9, [x1, #OPA_LDY]
+        cmp     w9, #0
+        csel    w9, w10, w9, eq
+        str     w9, [x0, #0x184]
+        ldr     w9, [x1, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w10, w9, w11
+        ret
+
+// the convolution, silu, the norms of q and k; then the state after the chunk
+        .globl  a_x35_conv
+a_x35_conv:
+        ENTER
+        mov     x19, x1
+        bl      conv_bank
+        ldr     w9, [x19, #OPA_M]
+        lsr     w9, w9, #7
+        ldr     w10, [x19, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w9, w10, w11
+        QNEW    k_x_cstate35
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        bl      conv_bank
+        ldr     w9, [x19, #OPA_M]
+        add     w9, w9, #255
+        lsr     w9, w9, #8
+        mov     w11, #1
+        GRID    w9, w11, w11
+9:      LEAVE
+conv_bank:
+        OA      0x160, IN
+        CQ      0x168, OPA_W
+        CQ      0x170, CVA_STATE
+        OA      0x178, OUT
+        OA      0x180, IN2
+        CQ      0x188, OPA_A3_VA
+        CD      0x190, OPA_M
+        CD      0x194, CVA_NQK
+        ldr     w9, [x1, #CVA_NV]
+        lsl     w9, w9, #7
+        str     w9, [x0, #0x198]
+        CD      0x19c, CVA_EPS
+        CD      0x1a0, OPA_ROWS
+        ret
+
+// decay and beta from the alpha and beta rows, then a CTA a value head over
+// the chunk's tokens in order
+        .globl  a_x35_delta
+a_x35_delta:
+        ENTER
+        mov     x19, x1
+        CQ      0x160, (OPA_A3_VA + 8)
+        CQ      0x168, (OPA_A3_VA + 16)
+        CQ      0x170, OPA_W
+        CQ      0x178, OPA_W2
+        ldr     w10, [x1, #DTA_NV]
+        ldr     w9, [x1, #OPA_ROWS]
+        mul     w9, w9, w10
+        str     w9, [x0, #0x180]
+        str     w10, [x0, #0x184]
+        add     w9, w9, #31
+        lsr     w9, w9, #5
+        mov     w11, #1
+        GRID    w9, w11, w11
+        QNEW    k_x_delta35
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        OA      0x160, IN
+        OA      0x168, IN2
+        CQ      0x170, OPA_A3_VA
+        CQ      0x178, (OPA_A3_VA + 8)
+        CQ      0x180, (OPA_A3_VA + 16)
+        CQ      0x188, DTA_STATE
+        OA      0x190, OUT
+        CD      0x198, DTA_NQK
+        CD      0x1a0, OPA_ROWS
+        CD      0x19c, DTA_NV
+        mov     w11, #1
+        GRID    w9, w11, w11
+9:      LEAVE
+
+        .globl  a_x35_gnorm
+a_x35_gnorm:
+        OA      0x160, IN
+        CQ      0x168, OPA_W
+        OA      0x170, IN2
+        OA      0x178, OUT
+        CD      0x184, GNA_EPS
+        CD      0x180, OPA_M
+        lsr     w9, w9, #7
+        ldr     w10, [x1, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w9, w10, w11
+        ret
+
+        .globl  a_x35_rope
+a_x35_rope:
+        OA      0x160, IN
+        CQ      0x168, ATA_QNORM
+        CQ      0x170, ATA_KNORM
+        CQ      0x178, ATA_KCACHE
+        CQ      0x180, ATA_VCACHE
+        CQ      0x188, ATA_COS
+        OA      0x190, IN2
+        CQ      0x1a0, OPA_A3_VA
+        CD      0x1b0, ATA_KVSTRIDE
+        CD      0x1b4, ATA_EPS
+        OA      0x1b8, OUT
+        STATE35 0x198
+        ldr     w9, [x1, #ATA_NH]
+        ldr     w10, [x1, #ATA_NKV]
+        str     w9, [x0, #0x1a8]
+        str     w10, [x0, #0x1ac]
+        add     w9, w9, w10
+        ldr     w10, [x1, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w9, w10, w11
+        ret
+
+        .globl  a_x35_attn, a_x35_attn_b, a_x35_attn_c
+a_x35_attn:
+        mov     x14, x30
+        bl      a_x_attn                        // out, q, K, V, group, block, grid
+        STATE35 0x180
+        ldr     w9, [x1, #ATA_NH]
+        lsl     w9, w9, #8
+        str     w9, [x0, #0x188]                // q rows: the rotated queries alone
+        lsl     w9, w9, #1
+        str     w9, [x0, #0x1a8]                // q | gate rows
+        OA      0x1a0, IN2
+        mov     w9, #0x3d800000                 // 1 / sqrt(256)
+        str     w9, [x0, #0x194]
+        ret     x14
+a_x35_attn_b:                                   // 4 tokens a CTA, a warp a token
+        mov     x15, x30
+        bl      a_x35_attn
+        mov     w9, #128
+        strh    w9, [x3, #BLOCK_X]
+        ldr     w11, [x1, #OPA_ROWS]
+        str     w11, [x0, #0x19c]
+        add     w11, w11, #3
+        lsr     w11, w11, #2
+        bl      att_groups
+        mov     w10, #1
+        GRID    w9, w11, w10
+        ret     x15
+a_x35_attn_c:                                   // as a_x_attn_c
+        ENTER
+        bl      a_x35_attn
+        mov     x19, x0
+        mov     w9, #128
+        strh    w9, [x3, #BLOCK_X]
+        ldr     w11, [x1, #ATA_KVSTRIDE]
+        IMM     w9, (512 * 1024 - 1)
+        add     w11, w11, w9
+        lsr     w11, w11, #19
+        str     w11, [x0, #0x1b0]               // chunks of the cache
+        bl      att_groups
+        mov     w20, w9
+        mov     w10, #1
+        GRID    w9, w11, w10
+        mul     w9, w11, w20
+        lsl     x9, x9, #12
+        ldr     x10, [x2, #OC_Q8E]
+        str     x10, [x0, #0x1b8]
+        add     x10, x10, x9
+        str     x10, [x0, #0x1c0]
+        QNEW    k_x_attn35_m
+        cbz     x0, 9f
+        mov     x3, x0
+        mov     x9, #0
+1:      add     x10, x19, x9                    // the same bank
+        ldr     x11, [x10, #0x160]
+        add     x10, x0, x9
+        str     x11, [x10, #(CBUF + 0x160)]
+        add     x9, x9, #8
+        cmp     x9, #0x68
+        b.lo    1b
+        mov     w9, #1
+        GRID    w20, w9, w9
+9:      LEAVE
+
+// gate, up, then silu(gate) up as FMT_Q8E: gate | up a row in the scratch A3
+        .globl  a_x35_glu1, a_x35_glub
+a_x35_glu1:
+        ENTER
+        mov     w21, #0                         // one row
+        b       1f
+a_x35_glub:
+        ENTER
+        mov     w21, #1                         // a chunk
+1:      mov     x19, x1
+        mov     x20, x2
+        ldr     x9, [x19, #OPA_W]
+        mov     x10, #0
+        bl      glu_one
+        cbnz    w21, 2f
+        QNEW    k_x_mv_q4k
+        b       3f
+2:      QNEW    k_x_mm_q4k
+3:      cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        ldr     x9, [x19, #OPA_W1]
+        ldr     w10, [x19, #OPA_M]
+        bl      glu_one
+        QNEW    k_x_swiglu
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        mov     x2, x20
+        CQ      0x160, OPA_A3_VA
+        OQ      0x168, OC_Q8E
+        OQ      0x170, OC_Q8E_XS
+        OQ      0x178, OC_Q8E_XSUM
+        str     xzr, [x0, #0x188]
+        ldr     w11, [x1, #OPA_ROWS]
+        mov     w9, w11
+        LDB     w9
+        str     w9, [x0, #0x194]
+        ldr     w9, [x1, #OPA_M]
+        str     w9, [x0, #0x180]
+        str     w9, [x0, #0x190]
+        lsl     w10, w9, #1
+        str     w10, [x0, #0x184]
+        lsr     w9, w9, #5
+        add     w9, w9, #7
+        lsr     w9, w9, #3
+        mov     w10, #1
+        GRID    w9, w11, w10
+9:      LEAVE
+// one product: x0 its bank, x3 its slot, x9 the matrix, x10 its column in A3,
+// x19 the call, x20 the context, w21 = 1: a chunk
+glu_one:
+        str     x9, [x0, #0x168]
+        ldr     x9, [x19, #OPA_A3_VA]
+        add     x9, x9, x10, lsl #2
+        str     x9, [x0, #0x160]
+        ldr     x9, [x20, #OC_Q8E]
+        str     x9, [x0, #0x170]
+        ldr     x9, [x20, #OC_Q8E_XS]
+        str     x9, [x0, #0x178]
+        ldr     x9, [x20, #OC_Q8E_XSUM]
+        str     x9, [x0, #0x180]
+        ldr     w11, [x19, #OPA_M]
+        ldr     w9, [x19, #OPA_K]
+        str     w11, [x0, #0x188]
+        str     w9, [x0, #0x18c]
+        ldr     w9, [x19, #OPA_WSTRIDE]
+        str     w9, [x0, #0x190]
+        str     wzr, [x0, #0x194]
+        mov     w12, #1
+        cbnz    w21, 1f
+        mov     w9, #32
+        str     w9, [x0, #0x198]
+        add     w11, w11, #15                   // sixteen rows a CTA
+        lsr     w11, w11, #4
+        GRID    w11, w12, w12
+        ret
+1:      lsl     w9, w11, #1                     // gate | up a row
+        ldr     w10, [x19, #OPA_ROWS]
+        str     w9, [x0, #0x198]
+        str     w10, [x0, #0x19c]
+        LDB     w10
+        str     w10, [x0, #0x1a0]
+        lsr     w10, w10, #5
+        lsr     w11, w11, #6
+        GRID    w10, w11, w12
+        ret
 
 // --------------------------------------------------------------- conditions --
 yes:    mov     w0, #1
@@ -570,6 +918,148 @@ p_x_rope_r:                                     // the first 96 of 128, nothing 
         cset    w0, eq
         ret
 
+// Qwen3.5.  Its alpha and beta (at most 64 rows) are f32 dot products in exact
+// mode, whatever the file's type; only Q8_0 has a row for that
+        .equ    X35_ABM, 64
+        .globl  p_x_norm_l, p_x35_mv, p_x35_mm, p_x35_dot, p_x35_conv, p_x35_delta, p_x35_gnorm, p_x35_rope
+        .globl  p_x35_att, p_x35_att_t, p_x35_att_b, p_x35_att_c, p_x35_glu1, p_x35_glub
+p_x_norm_l:
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #31
+        b.ne    no
+        ldr     w9, [x0, #NRA_FLAGS]
+        tst     w9, #NRF_LAST
+        cset    w0, ne
+        ret
+p_x35_mv:
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #X35_ABM
+        b.hi    p_x_mv
+        b       no
+p_x35_mm:
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #X35_ABM
+        b.hi    p_x_mm
+        b       no
+p_x35_dot:
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #X35_ABM
+        b.hi    no
+        ldr     w9, [x0, #OPA_M1]
+        ldr     w10, [x0, #OPA_ADD]
+        orr     w9, w9, w10
+        cbnz    w9, no
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #255
+        cset    w0, eq
+        ret
+p_x35_conv:
+        ldr     w10, [x0, #OPA_M]
+        tst     w10, #127
+        b.ne    no
+        ldr     w9, [x0, #CVA_NV]
+        ldr     w11, [x0, #CVA_NQK]
+        add     w9, w9, w11, lsl #1
+        cmp     w10, w9, lsl #7
+        cset    w0, eq
+        ret
+p_x35_delta:                                    // value heads: a power of two
+        ldr     w9, [x0, #DTA_NV]
+        cbz     w9, no
+        sub     w10, w9, #1
+        tst     w9, w10
+        b.ne    no
+        ldr     w9, [x0, #DTA_NQK]
+        cmp     w9, #0
+        cset    w0, ne
+        ret
+p_x35_gnorm:
+        ldr     w9, [x0, #GNA_HDIM]
+        cmp     w9, #128
+        b.ne    no
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #127
+        cset    w0, eq
+        ret
+p_x35_rope:                                     // heads of 256, 64 rotary dims, q | gate a head
+        ldr     w9, [x0, #ATA_ROT]
+        cmp     w9, #64
+        b.ne    no
+        ldr     w9, [x0, #ATA_FLAGS]
+        tst     w9, #ATF_QGATE
+        b.eq    no
+        ldr     w9, [x0, #ATA_KVSTRIDE]
+        cbz     w9, no
+        ldr     w9, [x0, #ATA_HDIM]
+        cmp     w9, #256
+        cset    w0, eq
+        ret
+p_x35_att_c:                                    // a cache of whole tiles of 32 positions and at most 128
+        ldr     w9, [x0, #ATA_KVSTRIDE]         // chunks, whose outputs fit FMT_Q8E's rows
+        tst     w9, #(32 * 1024 - 1)
+        b.ne    no
+        IMM     w11, (512 * 1024 - 1)
+        add     w9, w9, w11
+        lsr     w9, w9, #19
+        cmp     w9, #128
+        b.hi    no
+        ldr     w10, [x0, #ATA_NH]
+        mul     w9, w9, w10
+        mov     w11, #((4096 + 32) / 4)
+        mul     w9, w9, w11
+        LDRG    w11, g_q8e_n
+        cmp     w9, w11
+        b.hi    no
+        b       p_x35_att_t
+p_x35_att_b:                                    // at most 65,536 positions
+        ldr     w9, [x0, #ATA_KVSTRIDE]
+        mov     w10, #(65536 * 1024)
+        cmp     w9, w10
+        b.hi    no
+p_x35_att_t:                                    // groups of 4
+        ldr     w9, [x0, #ATA_NKV]
+        ldr     w10, [x0, #ATA_NH]
+        cmp     w10, w9, lsl #2
+        b.ne    no
+p_x35_att:                                      // heads of 256, a gate, a group of 4 at most
+        ldr     w9, [x0, #ATA_HDIM]
+        cmp     w9, #256
+        b.ne    no
+        ldr     w9, [x0, #ATA_FLAGS]
+        tst     w9, #ATF_GATE
+        b.eq    no
+        ldr     w9, [x0, #ATA_KVSTRIDE]
+        cbz     w9, no
+        ldr     w9, [x0, #ATA_NKV]
+        cbz     w9, no
+        ldr     w10, [x0, #ATA_NH]
+        udiv    w11, w10, w9
+        msub    w12, w11, w9, w10
+        cbnz    w12, no
+        sub     w11, w11, #1
+        cmp     w11, #4
+        cset    w0, lo
+        ret
+p_x35_glub:
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #63
+        b.ne    no
+p_x35_glu1:                                     // gate and up of one type and size
+        ldr     w9, [x0, #OPA_WT]
+        ldr     w10, [x0, #OPA_WT1]
+        cmp     w9, w10
+        b.ne    no
+        ldr     w9, [x0, #OPA_M]
+        ldr     w10, [x0, #OPA_M1]
+        cmp     w9, w10
+        b.ne    no
+        tst     w9, #31
+        b.ne    no
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #255
+        cset    w0, eq
+        ret
+
 // ------------------------------------------------------------------ weights --
 // Converters (PL_CONVERT): x0 = the device's row, x1 = the file's, x2 = columns
         .globl  cv_copy, cv_q4k, cv_q6k, cv_q5k, cv_q8
@@ -687,26 +1177,48 @@ cv_q8:  add     x3, x0, x2                      // the scales after the codes
 
 // --------------------------------------------------- what the kernels expect --
 // pack_state(x0 = the state block, w1 = token, w2 = start, w3 = rows)
-        .globl  pack_state
+// Qwen3.5: +0 token, +4 position, +8 rows, +12 the token written; the dense
+// kernels' block, whose position its RoPE and attention read, at Q35_STATE
+        .globl  pack_state, pack_out_tok, pack_tail_batch
 pack_state:
+        LDRG    w9, ops_ctx + OC_FAM
+        cmp     w9, #FAM_QWEN35
+        b.ne    1f
+        stp     w1, w2, [x0]
+        str     w3, [x0, #8]
+        add     x0, x0, #Q35_STATE
+1:
         stp     w1, w2, [x0]
         stp     w3, w2, [x0, #16]
         add     w9, w3, #127                    // the rows padded: to 16 up to 32, else to 64, 128, 256 ..
         and     w9, w9, #~127
         cmp     w3, #64
-        b.hi    1f
+        b.hi    2f
         mov     w9, #64
         cmp     w3, #32
-        b.hi    1f
+        b.hi    2f
         add     w9, w3, #15
         and     w9, w9, #~15
-1:      str     w9, [x0, #24]
+2:      str     w9, [x0, #24]
         str     wzr, [x0, #12]
         mov     w9, #0x7fff0000
         str     w9, [x0, #28]
         ret
-        .globl  PACK_OUT_TOK
-        .equ    PACK_OUT_TOK, 8                 // where the argmax writes the token
+// pack_out_tok() -> w0 = where in the block the argmax writes the token
+pack_out_tok:
+        LDRG    w9, ops_ctx + OC_FAM
+        mov     w0, #8
+        mov     w10, #12
+        cmp     w9, #FAM_QWEN35
+        csel    w0, w10, w0, eq
+        ret
+// pack_tail_batch() -> w0 = 1: a prompt's last token alone is a chunk, too; 0: it
+// runs what a written token does
+pack_tail_batch:
+        LDRG    w9, ops_ctx + OC_FAM
+        cmp     w9, #FAM_QWEN35
+        cset    w0, ne
+        ret
 
         .bss
         .balign 8

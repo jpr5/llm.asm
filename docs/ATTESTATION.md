@@ -25,7 +25,7 @@ On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
 instead: a weaker claim, run and verified on a c7g.large, that the verifier
 accepts only when asked to ([below](#aws-graviton-nitrotpm)). The same goes for Google
 Cloud's machines with an NVIDIA GPU in confidential mode, where Google signs for the VM
-and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu); not yet run there).
+and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·

@@ -58,15 +58,16 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | AMD SEV-SNP confidential VM | AMD | AWS, Azure, Google Cloud |
 | Intel TDX confidential VM | Intel | Azure, Google Cloud |
 | AWS Graviton | AWS | AWS |
+| Google Cloud's g4-standard-48, with an NVIDIA GPU | Google for the VM, NVIDIA for the GPU | Google Cloud |
 
-Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
+Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
 scripts/tie verify --attest https://your-server
 ```
 
-**Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on CPUs and on NVIDIA GPUs, and one made on either replays on the other.
+**Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on CPUs, on NVIDIA GPUs and on the Radeon PRO V710, and one made on any of them replays on the others.
 
 ```bash
 scripts/tie replay answer.json request.json --url http://localhost:8080
@@ -166,7 +167,7 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 ## What's next
 
-- **NVIDIA Blackwell**
+- **Images with no operating system on NVIDIA Blackwell**
 - **Attestation on GPUs**
 
 Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/issues/new).

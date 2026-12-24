@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,8 @@ var renderPy string
 
 var errNoJinja = &Refused{[]string{"testing a chat template needs jinja2 (pip install jinja2), or name its family with --template-as"}}
 
+var templateSeconds = 30 // of processor time
+
 type rendering struct {
 	Cases       int
 	Differences []*string // from each known template, nil where every case is the same
@@ -29,7 +32,7 @@ type rendering struct {
 
 // renderTemplate compares a template with the known ones. The template is a program out
 // of the model file: it runs in jinja2's sandbox, where it reads the test conversations
-// and nothing else, and it has two minutes.
+// and nothing else, with a limit on its time and, on Linux, its memory.
 func renderTemplate(tpl []byte, known []knownTemplate) (*rendering, error) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -51,7 +54,7 @@ func renderTemplate(tpl []byte, known []knownTemplate) (*rendering, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	c := exec.CommandContext(ctx, python, "-c", renderPy)
+	c := exec.CommandContext(ctx, python, "-c", renderPy, strconv.Itoa(templateSeconds))
 	c.Dir = filepath.VolumeName(python) + string(filepath.Separator) // no module of the folder tie runs in
 	var out, stderr bytes.Buffer
 	c.Stdin, c.Stdout, c.Stderr = bytes.NewReader(in), &out, &stderr
@@ -62,6 +65,8 @@ func renderTemplate(tpl []byte, known []knownTemplate) (*rendering, error) {
 			return nil, refuse("the chat template was still rendering after two minutes")
 		case errors.As(err, &x) && x.ExitCode() == 3:
 			return nil, errNoJinja
+		case len(bytes.TrimSpace(stderr.Bytes())) == 0:
+			return nil, refuse("the chat template does not come to an end in %d seconds and 1024 MiB of memory", templateSeconds)
 		}
 		l := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 		return nil, refuse("%s", l[len(l)-1])

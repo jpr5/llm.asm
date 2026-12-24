@@ -4,8 +4,8 @@
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
 ; tokens. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q8_0, Q4_K in the file's
-;              blocks); gate and up alike
+;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q4_0, Q8_0, Q4_K in the
+;              file's blocks); gate and up alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
@@ -13,11 +13,13 @@
 ;              scale an expert or not (gemma_moe.inc)
 ; A few tokens take a GEMV for each of their routes instead (x_ml_few)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
-; exact_gemvr.inc, exact_gptoss.inc, exact_moe.inc
+; exact_gemvr.inc, exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
 ; ============================================================================
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
 ml_stride:
+    cmp r8d,WT_Q4_0
+    je .q40
     cmp r8d,WT_Q4_K
     jne .mx
     shr eax,8
@@ -30,6 +32,15 @@ ml_stride:
     mov ecx,eax
     shr eax,1
     shr ecx,5
+    lea eax,[rax+rcx+15]
+    and eax,-16
+    pop rcx
+    ret
+.q40:                                   ; nibbles, K / 32 fp16
+    push rcx
+    mov ecx,eax
+    shr eax,1
+    shr ecx,4
     lea eax,[rax+rcx+15]
     and eax,-16
     pop rcx
@@ -49,6 +60,8 @@ ml_slot:
 p_ml_glu:
     call ml_slot
     mov ecx,[rdi+OPA_M]
+    cmp dword [rdi+MOA_ACT],MOA_ACT_RELU2
+    je .relu2
     cmp dword [rdi+MOA_SUM],1
     ja .no
     je .sum
@@ -69,6 +82,16 @@ p_ml_glu:
     je .no
     cmp qword [rdi+MOA_BU],0
     je .no
+    jmp .types
+.relu2:                                 ; up alone, without a bias on it
+    cmp eax,ecx
+    jne .no
+    cmp qword [rdi+MOA_BU],0
+    jne .no
+    cmp dword [rdi+MOA_SUM],0           ; ascending ids alone, no scales
+    jne .no
+    cmp qword [rdi+MOA_DS],0
+    jne .no
 .types:
     mov eax,[rdi+OPA_WT2]
     call .type
@@ -119,6 +142,8 @@ p_ml_glu:
 .type:                                  ; ZF: a type of 32 k values
     cmp eax,WT_MXFP4
     je .tr
+    cmp eax,WT_Q4_0
+    je .tr
     cmp eax,WT_Q8_0
 .tr: ret
 .no:
@@ -160,7 +185,9 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
-    ja .gelu
+    cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
+    je .gelu
+    ja .relu2
     mov eax,ebp
     call x_mg_glu                       ; silu(gate) up (its own bank: k_x_swiglu)
     jmp .acted
@@ -171,8 +198,12 @@ x_ml_glu:
     test rax,rax
     jz .r
     jmp .down
+.relu2:
+    QNEW k_x_nm_act, 64, 0x400, 256, 0, 0
+    jmp .bank
 .oai:
     QNEW k_x_go_act, 64, 0x400, 256, 0, 0
+.bank:
     test rax,rax
     jz .r
     mov r15,rax
@@ -363,6 +394,8 @@ x_ml_glu:
     push rsi
     push r9
     push r8
+    cmp r8d,WT_Q4_0
+    je .q40
     test dword [rel ops_mode],PM_NEW    ; (else those that a card has run)
     jz .ran
     cmp r8d,WT_MXFP4
@@ -370,6 +403,9 @@ x_ml_glu:
     cmp r8d,WT_Q4_K
     je .q4
     QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.q40:
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
     jmp .kind
 .q4:
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
@@ -406,7 +442,9 @@ x_ml_glu:
     mov [rdi+0x188],esi
     mov [rdi+0x18c],r9d
     mov eax,r9d
+    push r8
     call ml_stride
+    pop r8
     mov [rdi+0x190],eax
     imul eax,esi
     mov [rdi+0x1c0],eax                 ; an expert's bytes
@@ -416,7 +454,13 @@ x_ml_glu:
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,31
+    shr ecx,5
+    cmp r8d,WT_Q4_0                     ; (k_x_gt_q40: 32 tokens a tile)
+    je .grid
     call x_gm_tiles
+.grid:
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
     QG r15, ecx, esi, r8d
@@ -430,6 +474,9 @@ p_ml_few:
     test eax,eax
     jz .r
     xor eax,eax
+    mov ecx,[rdi+OPA_WT]                ; (one kernel for up and down)
+    cmp ecx,[rdi+OPA_WT2]
+    jne .r
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
 .r: ret

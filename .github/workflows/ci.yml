@@ -242,6 +242,8 @@ jobs:
         run: |
           python3 scripts/test_model_check.py build/asm-llm
           python3 scripts/test_model_check.py build/avx1/asm-llm
+      - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
+        run: make test-hostile-files
       - name: Quality check and calibration tools (make test-eval)
         run: make test-eval
       - name: scripts/tie check and the template rewrite (make test-tie)
@@ -637,7 +639,8 @@ jobs:
         run: |
           cd server
           export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
-          go test -race -count=1 -timeout 30m ./...
+          # (not the comparisons with scripts/tie: they start hundreds of programs, and run without -race above)
+          go test -race -count=1 -timeout 30m -skip AsTheScript ./...
           go test -race -count=1 -timeout 30m -tags attest .
 
       - name: Restore converted model cache

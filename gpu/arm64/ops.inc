@@ -1,6 +1,7 @@
 // ops.inc -- written by gen.py from gpu/bm/runtime/ops/ops.inc; do not edit.
         .equ    WT_F32, 0
         .equ    WT_F16, 1
+        .equ    WT_Q4_0, 2
         .equ    WT_Q5_0, 6
         .equ    WT_Q5_1, 7
         .equ    WT_Q8_0, 8
@@ -58,7 +59,12 @@
         .equ    OP_SOFTCAP, 19
         .equ    OP_NORM_MUL, 29
         .equ    OP_GEGLU, 27
-        .equ    OP_COUNT, 30
+        .equ    OP_CONV_SSM, 32
+        .equ    OP_SSM_SCAN, 33
+        .equ    OP_SSM_NORM, 34
+        .equ    OP_RELU2, 35
+        .equ    OP_ADDTO, 36
+        .equ    OP_COUNT, 40
         .equ    OP_ADD_BIAS, 28
         .equ    OP_QSA_INDEX, 26
         .equ    OPA_OP, 0
@@ -135,6 +141,20 @@
         .equ    DTA_DK, (OPA_AUX + 16)
         .equ    DTA_DV, (OPA_AUX + 20)
         .equ    SCA_C, (OPA_AUX + 0)
+        .equ    CSA_STATE, (OPA_AUX + 0)
+        .equ    CSA_LDX, (OPA_AUX + 8)
+        .equ    CSA_COL, (OPA_AUX + 12)
+        .equ    SSA_STATE, (OPA_AUX + 0)
+        .equ    SSA_H, (OPA_AUX + 8)
+        .equ    SSA_P, (OPA_AUX + 12)
+        .equ    SSA_N, (OPA_AUX + 16)
+        .equ    SSA_G, (OPA_AUX + 20)
+        .equ    SSA_LDZ, (OPA_AUX + 24)
+        .equ    SSA_COL, (OPA_AUX + 28)
+        .equ    SNA_W, (OPA_AUX + 0)
+        .equ    SNA_EPS, (OPA_AUX + 8)
+        .equ    SNA_HDIM, (OPA_AUX + 12)
+        .equ    SNA_LDX, (OPA_AUX + 16)
         .equ    GNA_EPS, (OPA_AUX + 8)
         .equ    GNA_HDIM, (OPA_AUX + 12)
         .equ    MOA_USED, (OPA_AUX + 0)
@@ -244,8 +264,8 @@
         .equ    TR_PROWS, 92
         .equ    TR_ONLY2, 96
         .equ    TR_USED, 100
-        .equ    TR_SRCT, 104
-        .equ    TR_FTYPE, 108
+        .equ    TR_FTYPE, 104
+        .equ    TR_SRCT, 108
         .equ    TR_SIZE, 112
         .equ    KQ_FX_BYTES, (256 * 128 * 64 * 4)
         .equ    OC_STATE, 0
@@ -359,4 +379,11 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
+        .byte   0, 0
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .skip   OP_COUNT - (. - out_slots)      // (graph.asm's times: the numbers no op has yet)
 .endm

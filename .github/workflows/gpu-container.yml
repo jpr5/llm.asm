@@ -152,7 +152,8 @@ jobs:
       - name: cosign (pinned by its sha256)
         if: inputs.push && github.ref_type == 'tag'
         run: sh scripts/ci/cosign.sh
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver-opts: network=host

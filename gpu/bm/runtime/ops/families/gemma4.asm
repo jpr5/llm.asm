@@ -62,31 +62,36 @@ scratch max(max(dim, qmax), ff)
 ; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
 u32 kvb    = 2 + 2 * EXACT
 
-tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
-tensor  ffs      "rope_freqs.weight"  types f32
-ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
-ltensor q_norm   "blk.%d.attn_q_norm.weight"  types f32
-ltensor k_norm   "blk.%d.attn_k_norm.weight"  types f32
-ltensor pa_norm  "blk.%d.post_attention_norm.weight"  types f32
-ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32
-ltensor pf_norm  "blk.%d.post_ffw_norm.weight"  types f32
-ltensor oscale   "blk.%d.layer_output_scale.weight"  types f32
-ltensor wq       "blk.%d.attn_q.weight"  types q4_k q5_k q6_k q8_0
-ltensor wk       "blk.%d.attn_k.weight"  types q4_k q5_k q6_k q8_0
-ltensor wv       "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k q8_0
-ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0
-ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q5_k q6_k q8_0
-ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k q8_0
-ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k q8_0 q5_0 q5_1
-ltensor rscale   "blk.%d.ffn_gate_inp.scale" optional  types f32
-ltensor wrouter  "blk.%d.ffn_gate_inp.weight" optional  types f32
-ltensor wgue     "blk.%d.ffn_gate_up_exps.weight" optional  types q4_k q5_k q6_k q8_0 perm experts
-ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q8_0 q5_0 q5_1
-ltensor dscale   "blk.%d.ffn_down_exps.scale" optional  types f32
-ltensor p1_norm  "blk.%d.post_ffw_norm_1.weight" optional  types f32
-ltensor x_norm   "blk.%d.pre_ffw_norm_2.weight" optional  types f32
-ltensor p2_norm  "blk.%d.post_ffw_norm_2.weight" optional  types f32
-tensor  out_norm "output_norm.weight"  types f32
+tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  ffs      "rope_freqs.weight"  types f32  shape k=hdg / 2
+ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
+ltensor pa_norm  "blk.%d.post_attention_norm.weight"  types f32  shape k=dim
+ltensor ffn_norm "blk.%d.ffn_norm.weight"  types f32  shape k=dim
+ltensor pf_norm  "blk.%d.post_ffw_norm.weight"  types f32  shape k=dim
+ltensor oscale   "blk.%d.layer_output_scale.weight"  types f32  shape k=1
+ltensor wq       "blk.%d.attn_q.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=nh * ((rows(wq[L]) == nh * hds) ? hds : hdg)
+ltensor wk       "blk.%d.attn_k.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=(rows(wk[L]) % ((rows(wq[L]) == nh * hds) ? hds : hdg) == 0 && rows(wk[L]) <= rows(wq[L]) && rows(wq[L]) % rows(wk[L]) == 0) ? rows(wk[L]) : 0
+ltensor wv       "blk.%d.attn_v.weight" optional  types q4_k q5_k q6_k q8_0  shape k=dim m=rows(wk[L])
+ltensor wo       "blk.%d.attn_output.weight"  types q4_k q5_k q6_k q8_0  shape k=rows(wq[L]) m=dim
+ltensor q_norm   "blk.%d.attn_q_norm.weight"  types f32  shape k=((rows(wq[L]) == nh * hds) ? hds : hdg)
+ltensor k_norm   "blk.%d.attn_k_norm.weight"  types f32  shape k=((rows(wq[L]) == nh * hds) ? hds : hdg)
+ltensor wgate    "blk.%d.ffn_gate.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=ff
+ltensor wup      "blk.%d.ffn_up.weight"  types q4_k q5_k q6_k q8_0  shape k=dim m=ff
+ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k q8_0 q5_0 q5_1  shape k=ff m=dim
+ltensor rscale   "blk.%d.ffn_gate_inp.scale" optional  types f32  shape k=dim
+ltensor wrouter  "blk.%d.ffn_gate_inp.weight" optional  types f32  shape k=dim m=nexp
+ltensor wgue     "blk.%d.ffn_gate_up_exps.weight" optional  types q4_k q5_k q6_k q8_0 perm experts  shape k=dim m=2 * eff * nexp
+ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q8_0 q5_0 q5_1  shape k=eff m=dim * nexp
+ltensor dscale   "blk.%d.ffn_down_exps.scale" optional  types f32  shape k=nexp
+ltensor p1_norm  "blk.%d.post_ffw_norm_1.weight" optional  types f32  shape k=dim
+ltensor x_norm   "blk.%d.pre_ffw_norm_2.weight" optional  types f32  shape k=dim
+ltensor p2_norm  "blk.%d.post_ffw_norm_2.weight" optional  types f32  shape k=dim
+tensor  out_norm "output_norm.weight"  types f32  shape k=dim
+
+; what the kernels and the buffers below take
+check nh > 0 && hds > 0 && hds % 2 == 0 && hds <= 512 && hdg > 0 && hdg % 2 == 0 && hdg <= 512 && qmax <= 32768 && \
+      dim <= 32768 && ff > 0 && ff <= 65536 && (nexp == 0 || nused > 0 && nused <= 16 && nused <= nexp && nexp <= 256 && \
+      eff > 0 && eff <= 32768)
 
 u32 vocab  = rows(emb)
 

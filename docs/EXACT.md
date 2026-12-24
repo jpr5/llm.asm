@@ -529,7 +529,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
 | Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: amd, arm64, nvidia, x86-64 |
-| Qwen3.5 | yes | yes (not 27B) | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3.5 | yes | yes (27B on the L40S only) | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, x86-64 |
 | Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q4_k_m: arm64, x86-64; llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, x86-64 |
@@ -542,7 +542,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
 | Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-31b-it-q4_k_m: arm64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
 | Muse Glimmer 1.5 30B | yes | no | no | no | covered | muse-glimmer-1.5-30b-q4_k: arm64, x86-64 |
-| Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
+| Nemotron 3 Nano 4B | yes | on the L4; others refuse to start | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
 | Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
@@ -554,7 +554,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 What the table does not say:
 
-- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has exact mode for Unsloth's UD-IQ4_XS, on the L4, with a context of 2,048 tokens ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)); other GPUs and other files refuse to start. Gemma 4 26B-A4B has it on the L4, where Unsloth's UD-Q4_K_M ran ([GPU-OPS.md](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)); other GPUs, and the 12B and 31B, refuse to start. On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them, and refuses the others and the mixtures of experts: 0.2 has run there with those, on an RTX PRO 6000 ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has exact mode for Unsloth's UD-IQ4_XS, on the L4, with a context of 2,048 tokens ([GPU-OPS.md](GPU-OPS.md#qwen4-in-exact-mode)); other GPUs and other files refuse to start. Gemma 4 26B-A4B has it on the L4, where Unsloth's UD-Q4_K_M ran ([GPU-OPS.md](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)); other GPUs, and the 12B and 31B, refuse to start. Nemotron 3 Nano 4B has it on the L4 ([GPU-OPS.md](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)). On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them, and refuses the others and the mixtures of experts: 0.2 has run there with those, on an RTX PRO 6000 ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 - **AMD.** The Radeon PRO V710 has exact mode for Qwen3 files with attention heads of 128 values, rows of a multiple of 256, and Q8_0, Q4_K and Q6_K matrices. The container takes Qwen3-4B (Q4_K_M, Q8_0) and Qwen3-8B (Q4_K_M) alone, the real files that have run there. No card has run the kernels for RDNA2 and RDNA4: the engine refuses exact mode there and says so.
 - **The cards 0.2 has run on**, and what was compared: [GPU-OPS.md](GPU-OPS.md#tie-exact02-on-the-cards). The table lists an engine only for answers it gave with 0.2. The other files NVIDIA has exact mode for ran there with 0.1 and gave its answers, which are the same bytes as 0.2's.
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.

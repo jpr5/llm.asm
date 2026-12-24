@@ -22,7 +22,9 @@ on:
     paths:
       - .github/workflows/signing.yml
       - scripts/ci/cosign.sh
+      - scripts/ci/crane.sh
       - scripts/dist/sign.sh
+      - scripts/dist/signed-ref.sh
       - scripts/dist/verify.sh
 
 concurrency:
@@ -53,7 +55,8 @@ jobs:
           persist-credentials: false
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
       # one server image and the import image of every version, with the model
       # attestation where the image has one, each by the exact tag
       - name: Containers
@@ -61,6 +64,10 @@ jobs:
           REPO="ghcr.io/$OWNER/$IMAGE_NAME"; W="$SOURCE_URL/.github/workflows"
           crane ls "$REPO" | grep -E '^(server-qwen3-0\.6b-q8_0|import|gpu-.*)-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V > tags
           grep -c '^server-' tags
+          # signed-ref.sh, which the release looks its own images up with: the newest one at its tag, and not at another
+          T=$(grep '^server-' tags | tail -1)
+          GITHUB_REF="refs/tags/v${T##*-v}" sh scripts/dist/signed-ref.sh "$REPO:$T"
+          if GITHUB_REF=refs/tags/v0.0.0 RETRIES=1 sh scripts/dist/signed-ref.sh "$REPO:$T"; then echo "::error::signed-ref.sh took an image of another tag"; exit 1; fi
           BAD=0 N=0
           while read -r TAG; do
             V=v${TAG##*-v}
@@ -149,7 +156,8 @@ jobs:
           sh scripts/ci/cosign.sh
           sh scripts/ci/cosign.sh 3.1.3
           sh scripts/ci/cosign.sh 2.6.5
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
       - name: Two registries on this runner, an image in both
         run: |
           echo "127.0.0.2 zot.localhost" | sudo tee -a /etc/hosts

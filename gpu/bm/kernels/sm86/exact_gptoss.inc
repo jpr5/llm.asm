@@ -527,8 +527,10 @@ k_x_norm_qf:
     XRG_LOAD            %1
 %endmacro
 
+; XRGDOTS name, bias. bias 0 (k_x_nm_rdots): the dots alone
+%macro XRGDOTS 2
 align 256
-k_x_go_rdots:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -610,10 +612,13 @@ k_x_go_rdots:
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
     S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    %if %2
     S_MOV_C0            R8, 0x188, CTRL_ALU(1)
     S_MOV_C0            R9, 0x18c, CTRL_ALU(1)
+    %endif
     S_IMAD_R            R6, R2, R120, R1, CTRL_ALU(6)          ; b E + e
-    S_IMAD_WIDE_U32_I   R4, R6, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R4, R6, 4, R4, CTRL_ALU((1 + 5 * (1 - (%2))))
+    %if %2
     S_IMAD_WIDE_U32_I   R8, R1, 4, R8, CTRL_ALU(6)
     S_LDG_E_128         R40, R8, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R44, R8, 16, CTRL_WR(0, 2)
@@ -624,10 +629,15 @@ k_x_go_rdots:
     %assign _e (_e + 1)
     %endrep
     S_NOP               CTRL_ALU(5)
+    %endif
     S_STG_E_128         R4, 0, R112, CTRL_ALU(1)
     S_STG_E_128         R4, 16, R116, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XRGDOTS k_x_go_rdots, 1
+XRGDOTS k_x_nm_rdots, 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots2: k_x_go_rdots for a few tokens, in about a quarter of its time: a warp

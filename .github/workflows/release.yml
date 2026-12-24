@@ -281,10 +281,9 @@ jobs:
           if [ "$IN_GPU_ROWS" = none ]; then IN_GPU_ROWS=; fi # an empty input means the variable's rows
           if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=${GITHUB_REF_NAME#v}; else VERSION=$IN_VERSION; fi
           if [ "$IN_DRY" = true ] && [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::a dry run is started by hand on a branch, not by a tag"; exit 1; fi
-          case "$VERSION" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::version '$VERSION' is not MAJOR.MINOR.PATCH"; exit 1 ;;
-          esac
+          # (the whole text, a second line too: it goes into outputs, tags and file names)
+          python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?", sys.argv[1]))' "$VERSION" ||
+            { echo "::error::the version is not MAJOR.MINOR.PATCH"; exit 1; }
           python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
@@ -431,10 +430,11 @@ jobs:
               http = true
       - name: Registry on this runner (dry run)
         if: needs.plan.outputs.dry == 'true'
-        run: docker run -d --name registry -p 127.0.0.1:80:5000 registry:2
+        run: docker run -d --name registry -p 127.0.0.1:80:5000 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
 
       - name: Log in to ghcr.io
         if: vars.DIST_REGISTRY == 'ghcr.io' && needs.plan.outputs.dry != 'true'
@@ -644,15 +644,16 @@ jobs:
           buildkitd-config-inline: |
             [registry."127.0.0.1"]
               http = true
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
         if: needs.plan.outputs.dry == 'true'
+        run: sh scripts/ci/crane.sh
       - name: Build this architecture's image (dry run, scripts/tie build)
         if: needs.plan.outputs.dry == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           BUILD_PLATFORMS: linux/${{ matrix.arch }}
         run: |
-          docker run -d --name registry -p 127.0.0.1:80:5000 registry:2
+          docker run -d --name registry -p 127.0.0.1:80:5000 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends python3-numpy
           eval "$(sh scripts/dist/fetch-weights.sh "$ROW" | grep -E '^(WEIGHTS|EXTRA_REVISION)=' | sed 's/^/export /')"
@@ -785,7 +786,8 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: import-digest-*
@@ -883,7 +885,8 @@ jobs:
           ref: gh-pages
           path: gh-pages
           fetch-depth: 1
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
 
       - name: Log in to ghcr.io
         if: vars.DIST_REGISTRY == 'ghcr.io'
@@ -1994,9 +1997,11 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache: false                 # (what it builds is signed: nothing from another run's cache)
-      - name: cosign (pinned by its sha256)
+      - name: cosign (pinned by its sha256), and crane
         if: github.ref_type == 'tag'
-        run: sh scripts/ci/cosign.sh
+        run: |
+          sh scripts/ci/cosign.sh
+          sh scripts/ci/crane.sh
       - name: The tests of tie
         run: cd server && go test -count=1 ./cmd/tie ./internal/start ./internal/imagebuild
       - name: The parts image's list, if there is one (DIST_PARTS)
@@ -2018,7 +2023,11 @@ jobs:
         run: |
           set --
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            for A in $ATTEST_ROWS; do set -- "$@" "${A%%=*}=$REGISTRY/$OWNER/$IMAGE_NAME:server-${A#*=}-v$VERSION-attest"; done
+            # what tie holds a server to is read out of these: only images that this release signed
+            for A in $ATTEST_ROWS; do
+              REF=$(sh scripts/dist/signed-ref.sh "$REGISTRY/$OWNER/$IMAGE_NAME:server-${A#*=}-v$VERSION-attest")
+              set -- "$@" "${A%%=*}=$REF"
+            done
             ACCOUNT=$(printf '%s' "$AMI_ROLE" | cut -d : -f 5)
             for F in expect/*/*.img.expect.json; do
               [ -f "$F" ] && [ -n "$ACCOUNT" ] || continue
@@ -2031,7 +2040,11 @@ jobs:
             export MACHINES
             # what tie build puts a model beside: the parts image, else the layers of the server images
             if [ -f parts/parts.json ]; then PARTS=parts/parts.json
-            else PARTS=$(python3 scripts/dist/parts.py --rows "$MATRIX" "$REGISTRY/$OWNER/$IMAGE_NAME" "$VERSION" "$GPU_ROWS"); fi
+            else
+              PARTS=$(python3 scripts/dist/parts.py --rows "$MATRIX" "$REGISTRY/$OWNER/$IMAGE_NAME" "$VERSION" "$GPU_ROWS")
+              # shellcheck disable=SC2086
+              PARTS=$(sh scripts/dist/signed-ref.sh $PARTS)
+            fi
             export PARTS
           else
             export NO_IMAGES=1
@@ -2074,7 +2087,8 @@ jobs:
           persist-credentials: false
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
-      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: crane (one version, by Go's checksum database)
+        run: sh scripts/ci/crane.sh
       - name: Boot files, as raw-image.sh builds them
         run: |
           sudo sh scripts/ci/apt-update.sh
@@ -2084,12 +2098,15 @@ jobs:
       - name: Put them together
         run: |
           X=build/x86/bm
-          # shellcheck disable=SC2046
+          IMAGES=$(python3 scripts/dist/parts.py --rows "$MATRIX" "$REGISTRY/$OWNER/$IMAGE_NAME" "$VERSION" "$GPU_ROWS")
+          # shellcheck disable=SC2086
+          IMAGES=$(sh scripts/dist/signed-ref.sh $IMAGES)      # only what this release signed
+          # shellcheck disable=SC2086
           python3 scripts/dist/parts.py --out parts.json --layout parts \
             --boot arm64=build/a64/bm/asmllm-dual/BOOTAA64.EFI \
             --boot "amd64:qwen3=$X/asmllm/BOOTX64.EFI" --boot "amd64:qwen35=$X/asmllm-qwen35/BOOTX64.EFI" \
             --boot "amd64:qwen3:attest=$X/cvm-asmllm/BOOTX64.EFI" --boot "amd64:qwen35:attest=$X/cvm-asmllm-qwen35/BOOTX64.EFI" \
-            $(python3 scripts/dist/parts.py --rows "$MATRIX" "$REGISTRY/$OWNER/$IMAGE_NAME" "$VERSION" "$GPU_ROWS")
+            $IMAGES
       - name: Log in to the registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -2098,7 +2115,11 @@ jobs:
           password: ${{ vars.DIST_REGISTRY == 'ghcr.io' && secrets.GITHUB_TOKEN || secrets.REGISTRY_PASSWORD }}
       - name: Push and sign
         run: |
-          crane push --index parts "$REGISTRY/$OWNER/$IMAGE_NAME:parts-v$VERSION" --image-refs ref.txt
+          TAG="$REGISTRY/$OWNER/$IMAGE_NAME:parts-v$VERSION"
+          HAVE=$(sh scripts/ci/tag-digest.sh "$TAG")
+          WANT="sha256:$(sha256sum parts/index.json | cut -d ' ' -f 1)"
+          [ -z "$HAVE" ] || [ "$HAVE" = "$WANT" ] || { echo "::error::$TAG exists with $HAVE: a version tag is not moved"; exit 1; }
+          crane push --index parts "$TAG" --image-refs ref.txt
           sh scripts/ci/retry.sh cosign sign --yes "$(cat ref.txt)"
           { echo "### parts-v$VERSION"; echo "\`$(cat ref.txt)\`"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -4215,24 +4215,20 @@ gg_tensor:
         strb    w11, [x9], #1
         b       3b
 4:
-        mov     x11, #100                       // a type without a name here: its number
-        udiv    x12, x22, x11
-        msub    x13, x12, x11, x22
+        mov     x10, x22                        // a type without a name here: its number (32 bits)
         mov     x11, #10
-        udiv    x14, x13, x11
-        msub    x13, x14, x11, x13
-        cbz     x12, 41f
-        add     w12, w12, #'0'
-        strb    w12, [x9], #1
-        b       42f
 41:
-        cbz     x14, 43f
+        add     x9, x9, #1                      // as many places as it has digits
+        udiv    x10, x10, x11
+        cbnz    x10, 41b
+        mov     x12, x9
 42:
+        udiv    x13, x22, x11
+        msub    x14, x13, x11, x22
         add     w14, w14, #'0'
-        strb    w14, [x9], #1
-43:
-        add     w13, w13, #'0'
-        strb    w13, [x9], #1
+        strb    w14, [x12, #-1]!
+        mov     x22, x13
+        cbnz    x22, 42b
 5:
         ADDR    x10, gg_m_type2
 51:

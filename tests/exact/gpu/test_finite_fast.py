@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_finite_fast.py [--cosim COSIM_PY] [--q35] [--gemma] [--gptoss] TIEOPS -- fast mode and a model file with values that are not
+"""test_finite_fast.py [--cosim COSIM_PY] [--q35] [--gemma] [--nemotron] [--gptoss] TIEOPS -- fast mode and a model file with values that are not
 finite (gpu/bm/runtime/ops/finite.inc), for one kernel pack, without a GPU
 
 TIEOPS is a pack's tieops linked against the tracing NVRM (scripts/gpu/trace/link.sh, link120.sh), which runs no
@@ -15,7 +15,8 @@ Small files with random weights, one value of each damaged:
   not damaged           the largest finite scale, and one below 0: nothing is said, and a token comes
   exact mode            does not look: its kernels carry the value to the logits (finite_test.py --gpu)
 
---q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. --gptoss: also a gpt-oss one, whose
+--q35: also a Qwen3.5 file, which goes to the GPU in the file's own layout. --nemotron: also two Nemotron files,
+with Q5_0 and Q4_0 rows, which the pack stores as others. --gptoss: also a gpt-oss one, whose
 experts are MXFP4 (a scale is a byte, and 0xff is the NaN; 0xfe is the largest scale). With --cosim, where a run takes a minute,
 only four runs: the whole file, the damaged token in a prompt and not in it, and a damaged matrix.
 --gemma: also a file of Gemma 4 26B-A4B's shapes, with Q5_0, Q5_1 and stacks of experts; its embedding is the LM head.
@@ -38,7 +39,7 @@ import steps_test as S  # noqa: E402
 
 NONE = "4294967295"
 # type: bytes and values a block, the FP16 scales' offsets
-BLOCK = {6: (22, 32, (0,)), 7: (24, 32, (0, 2)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,)),
+BLOCK = {2: (18, 32, (0,)), 6: (22, 32, (0,)), 7: (24, 32, (0, 2)), 8: (34, 32, (0,)), 12: (144, 256, (0, 2)), 13: (176, 256, (0, 2)), 14: (210, 256, (208,)), 20: (18, 32, (0,)), 23: (136, 256, (0,)),
          39: (17, 32, (0,))}
 MXFP4 = 39
 BAD = 700                       # the damaged token
@@ -86,6 +87,7 @@ def main():
     ap.add_argument("--cosim", type=os.path.abspath)
     ap.add_argument("--q35", action="store_true")
     ap.add_argument("--gemma", action="store_true")
+    ap.add_argument("--nemotron", action="store_true")
     ap.add_argument("--gptoss", action="store_true")
     ap.add_argument("--show", action="store_true")
     a = ap.parse_args()
@@ -115,6 +117,9 @@ def main():
             files.append(("Qwen3.5", untie(gen_fam_gguf.build_q35(np.random.default_rng(7)))))
         if a.gemma:                         # (its kernels: under test, TIE_FAST=t)
             files.append(("Gemma 4", gen_fam_gguf.build_gemma_moe(np.random.default_rng(7))))
+        if a.nemotron:
+            files.append(("Nemotron 3 Nano 4B", untie(gen_fam_gguf.build_nemotron(np.random.default_rng(7)))))
+            files.append(("Nemotron 3.5 Lightning", untie(gen_fam_gguf.build_nemotron_moe(np.random.default_rng(7), True))))
         if a.gptoss:
             files.append(("gpt-oss", gen_fam_gguf.build_gptoss(np.random.default_rng(7))))
         few = [[5, 6, 7], [9]] if not a.cosim else [[5, 6, 7]]

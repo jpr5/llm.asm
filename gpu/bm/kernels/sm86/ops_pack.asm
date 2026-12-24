@@ -106,8 +106,11 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %ifndef SASS_SM120                      ; (not run on such a card)
 %include "newx_rows.inc"
 %include "heads_rows.inc"
+%include "mamba_rows.inc"
+%include "nmoe_rows.inc"
 %include "gemma_rows.inc"
 %include "gptoss_rows.inc"
+%include "nemotron_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
 ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
@@ -190,14 +193,14 @@ pack_layouts:
     dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
     dq cv_q8
 %ifndef SASS_SM120
-    dd WT_MXFP4, 32, 17, 17, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc)
+    dd WT_Q4_0, 64, 36, 36, 16, 0       ; codes, then K/32 fp16 (nmoe_args.inc): two blocks at once,
+    dq cv_q40                           ; so a row of an odd number of them is refused
+    dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): the same
     dq cv_mxfp4
-%endif
     dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
     dq cv_q50
     dd WT_Q5_1, 32, 24, 34, 16, WT_Q8_0 ; (rounded: the float route)
     dq cv_q51
-%ifndef SASS_SM120
     dd WT_EXPERTS | WT_Q4_K, 256, 144, 144, 16, WT_Q4_K   ; the file's blocks (k_x_gm_q4kg)
     dq cv_q4kb
     dd WT_EXPERTS | WT_Q6_K, 256, 210, 272, 16, WT_Q8_0  ; the others as Q8_0 rows
@@ -1583,6 +1586,8 @@ pack_derive:
 %include "heads_args.inc"
 %include "gemma_args.inc"
 %include "moe_lists_args.inc"
+%include "mamba_args.inc"
+%include "nmoe_args.inc"
 %include "gptoss_args.inc"
 %endif
 %include "kq128_args.inc"

@@ -1017,11 +1017,13 @@ gm_setup2:
     add     r13, rax                    ; gate | up
     add     r13, rax
     mov     rax, [rel g_gm_nf]          ; decode: the k experts' gate | up and outputs,
-    add     rax, rax                    ; their k + 1 quantized inputs (dim + dim / 2
-    add     rax, [rbx + CTX_DIM]        ; bytes each: codes, scales, sums), 32-byte records
+    add     rax, rax                    ; their k + 1 quantized inputs (K + K / 2 bytes
+    add     rax, [rbx + CTX_DIM]        ; each: codes, scales, sums), 32-byte records
     imul    rax, [rel g_gm_nk]
     add     r13, rax
-    mov     rax, [rbx + CTX_DIM]
+    mov     rax, [rbx + CTX_DIM]        ; (a slot holds an input or an expert's F-wide
+    cmp     rax, [rel g_gm_nf]          ; row: gmj_xqk)
+    cmovb   rax, [rel g_gm_nf]
     lea     rax, [rax*2 + 64]
     mov     rcx, [rel g_gm_nk]
     inc     rcx

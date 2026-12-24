@@ -302,7 +302,7 @@ class GGUFHeader:
         self.ti_end = self.f.tell()
         self.align = self.kv.get("general.alignment", 32)
         if "general.alignment" in self.kv and (self.kv_type["general.alignment"] != 4 or not self.align or self.align & self.align - 1):
-            raise Refused("general.alignment is %s: not a power of two" % self.shown("general.alignment"))
+            raise Refused("general.alignment is %s: not a power of two below 2^32" % self.shown("general.alignment"))
         self.data = (self.ti_end + self.align - 1) // self.align * self.align
         if self.data > self.size:
             raise Refused("the file ends inside its header")
@@ -849,8 +849,10 @@ def raw_gib(bytes_):
 
 def raw_memory_of(g, machine):
     arch = g.s("general.architecture")
-    kv = {"%s.%s" % (arch, k): g.num("%s.%s" % (arch, k))
-          for k in ("attention.head_count", "attention.head_count_kv", "attention.key_length", "embedding_length")}
+    keys = ["%s.%s" % (arch, k) for k in ("attention.head_count", "attention.head_count_kv", "attention.key_length", "embedding_length")]
+    if arch == "inkling2_loop":
+        keys += [k for k in (arch + ".loop.start", arch + ".loop.end", arch + ".loop.count") if k in g.kv]
+    kv = {k: g.num(k) for k in keys}
     return raw_memory(arch, kv,
                       {n: (d, TYPE_NAMES.get(t, "?")) for n, (d, t, _) in g.tensors.items()}, machine)
 

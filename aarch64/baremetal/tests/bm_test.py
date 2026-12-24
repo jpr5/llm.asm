@@ -1295,10 +1295,15 @@ def cmd_receipt(args):
                                 os.path.join(tmp, "ans"), os.path.join(tmp, "req"), "--url", "http://127.0.0.1:%d" % on],
                                capture_output=True, text=True)
             says = (r.stdout + r.stderr).strip()
-            if made == gport and b'"prompt_date"' in d:         # (the image's API sets neither the date nor the effort)
-                result(r.returncode != 0 and "unsupported_parameter" in says, "tie replay on the image, a prompt with the date: refused", says[:100])
-            else:
-                result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"), says[:100])
+            result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"), says[:100])
+        dated = b'"prompt_date"' in d                           # (gpt-oss, Muse Glimmer)
+        for name, more in (("another day", {"prompt_date": "2024-02-29"}), ("no such day", {"prompt_date": "2023-02-29"}), ("no date", {"prompt_date": "soon"}),
+                           ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),) if args.arch == "x86" else ():
+            a, b = (post(p, "/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "seed": 5, "receipt": True, **more}) for p in (bport, gport))
+            ra, rb = receipt(a), receipt(b)
+            result(a[0] == b[0] and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
+            if ra != rb:
+                print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
         if b"*** " in m.serial():
             result(False, "no fault", m.serial().decode("latin1")[-1500:])
     finally:

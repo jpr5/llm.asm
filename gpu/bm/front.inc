@@ -10,7 +10,8 @@
 %define FE_USER         24              ; (rdi = NUL-terminated text, rsi = ids out, rdx = room,
                                         ;   rcx = 1: a conversation starts, r8 = think) -> rax ids | -1
 %define FE_CHAT         32              ; (rdi = messages (bm.inc MSG_*), rsi = count, rdx = ids out,
-                                        ;   rcx = room, r8 = think) -> rax ids, -1: they do not
+                                        ;   rcx = room, r8 = think, r9d = the date in the prompt,
+                                        ;   days since 1970, 0: today) -> rax ids, -1: they do not
                                         ;   fit, -2: refused, rdx = why
 %define FE_READY        40              ; (rdi = out) -> rax bytes: READY's part after its first 36
 %define FE_DATA         48              ; -> the record below

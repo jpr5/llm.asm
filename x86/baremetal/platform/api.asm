@@ -40,7 +40,7 @@ section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
 global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
 global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
-extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write
+extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
 extern sha256_init, sha256_update, sha256_final
 extern api_vec, vec_done, vec_finalize, vec_path
 
@@ -162,6 +162,7 @@ api_chat:
     KEY     "stream_options", .k_stream_opts
     KEY     "think", .k_think
     KEY     "reasoning_effort", .k_effort
+    KEY     "prompt_date", .k_date
     KEY     "chat_template_kwargs", .k_kwargs
     KEY     "n", .k_n
     KEY     "stop", .k_stop
@@ -444,6 +445,23 @@ api_chat:
     mov     ecx, 1
 .effort_set:
     mov     [rel c_effort], rcx
+    cmp     rdx, 8                      ; a level's name, for the one a prompt always has
+    jae     .next
+    mov     [rel c_level_len], rdx
+    lea     rdi, [rel c_level]
+    mov     rsi, rax
+    mov     rcx, rdx
+    rep     movsb
+    jmp     .next
+.k_date:                                ; the day that the prompt names (tie replay)
+    call    js_str
+    test    rax, rax
+    jz      .bad_json
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    day_of
+    mov     [rel c_day], rax
+    mov     qword [rel c_has_day], 1
     jmp     .next
 .k_tools:
     lea     rbp, [rel c_tools_bad]
@@ -972,6 +990,8 @@ api_chat:
     mov     rcx, [rel g_engine_info + EI_THINK]
     test    ecx, 16
     jz      .effort_1
+    call    fixed_level                 ; the level that its prompt always has is no change
+    jz      .effort_ok
     FAIL    "unsupported_parameter", "reasoning_effort", "this image does not take reasoning_effort for this model"
 .effort_1:
     cmp     eax, 1
@@ -990,6 +1010,23 @@ api_chat:
 .effort_4:
     FAIL    "unsupported_parameter", "reasoning_effort", "this model has no levels of reasoning effort: turn thinking on or off with think"
 .effort_ok:
+    mov     dword [rbp + GR_DAY], 0     ; today
+    cmp     qword [rel c_has_day], 0
+    je      .day_ok
+    mov     rax, [rel g_engine_info + EI_TMPL]
+    cmp     eax, 13                     ; gpt-oss, Muse Glimmer
+    je      .day_has
+    cmp     eax, 21
+    je      .day_has
+    FAIL    "unsupported_parameter", "prompt_date", "this model's prompt carries no date"
+.day_has:
+    mov     rax, [rel c_day]
+    test    rax, rax
+    jg      .day_set
+    FAIL    "invalid_value", "prompt_date", "prompt_date must be a date, YYYY-MM-DD"
+.day_set:
+    mov     [rbp + GR_DAY], eax
+.day_ok:
     mov     rax, [rel c_think]          ; 1, 0, or -1: as the model does without the switch
     test    rax, rax
     jns     .think_set
@@ -2949,6 +2986,112 @@ js_skip:
     pop     rbx
     ret
 
+; fixed_level() -> ZF set: c_level is the reasoning effort that this model's prompt always
+; has here (receipt.asm writes it): gpt-oss's medium, Muse Glimmer's xhigh
+fixed_level:
+    mov     rax, [rel g_engine_info + EI_TMPL]
+    mov     rcx, 'medium'
+    mov     edx, 6
+    cmp     eax, 13
+    je      .is
+    mov     rcx, 'xhigh'
+    mov     edx, 5
+    cmp     eax, 21
+    jne     .r
+.is:
+    cmp     [rel c_level_len], rdx
+    jne     .r
+    cmp     [rel c_level], rcx
+.r: ret
+
+; day_of(rdi = text, rsi = bytes) -> rax = days from 1970-01-01 to YYYY-MM-DD, or 0: it is
+; no such date after that one
+day_of:
+    push    rbx
+    push    r12
+    sub     rsp, 24
+    mov     r12, rdi
+    xor     eax, eax
+    cmp     rsi, 10
+    jne     .r
+    mov     ecx, 0                      ; the digits as one number, YYYYMMDD
+.d: cmp     ecx, 4
+    je      .dash
+    cmp     ecx, 7
+    je      .dash
+    movzx   edx, byte [r12 + rcx]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .no
+    imul    eax, eax, 10
+    add     eax, edx
+    jmp     .n
+.dash:
+    cmp     byte [r12 + rcx], '-'
+    jne     .no
+.n: inc     ecx
+    cmp     ecx, 10
+    jb      .d
+    cmp     eax, 19700101
+    jbe     .no
+    xor     edx, edx
+    mov     ecx, 100
+    div     ecx
+    mov     r8d, edx                    ; day
+    xor     edx, edx
+    div     ecx
+    mov     r9d, edx                    ; month
+    mov     r10d, eax                   ; year
+    lea     edx, [r9 - 1]
+    cmp     edx, 11
+    ja      .no
+    ; days_from_civil (H. Hinnant), with years that start in March
+    lea     r11d, [r9 + 9]
+    cmp     r9d, 2
+    jbe     .early
+    lea     r11d, [r9 - 3]
+    inc     r10d
+.early:
+    dec     r10d
+    imul    eax, r11d, 153
+    add     eax, 2
+    xor     edx, edx
+    mov     ecx, 5
+    div     ecx
+    lea     r8d, [r8 + rax - 1]         ; day of that year
+    imul    eax, r10d, 365
+    add     r8d, eax
+    mov     eax, r10d
+    shr     eax, 2
+    add     r8d, eax
+    mov     eax, r10d
+    xor     edx, edx
+    mov     ecx, 100
+    div     ecx
+    sub     r8d, eax
+    shr     eax, 2
+    add     r8d, eax
+    sub     r8d, 719468
+    jbe     .no
+    mov     ebx, r8d
+    mov     edi, ebx                    ; February 30 is another day's name
+    mov     rsi, rsp
+    call    plat_date
+    mov     rax, [rsp]
+    cmp     rax, [r12]
+    jne     .no
+    mov     ax, [rsp + 8]
+    cmp     ax, [r12 + 8]
+    jne     .no
+    mov     eax, ebx
+    jmp     .r
+.no:
+    xor     eax, eax
+.r: add     rsp, 24
+    pop     r12
+    pop     rbx
+    ret
+
 section .rodata
 align 8
 pow10:  dq      1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11
@@ -3054,6 +3197,10 @@ c_n_bad:        resq 1
 c_stop_bad:     resq 1
 c_tools_bad:    resq 1
 c_effort:       resq 1                  ; reasoning_effort: 0 absent, 1 none, 2 a level
+c_level_len:    resq 1                  ; that level, if its name is short
+c_level:        resq 1
+c_has_day:      resq 1                  ; prompt_date: present
+c_day:          resq 1                  ; days since 1970, 0: no date
 c_model:        resq 1
 c_model_len:    resq 1
 c_rf_on:        resq 1                  ; response_format: present

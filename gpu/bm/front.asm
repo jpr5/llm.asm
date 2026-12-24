@@ -333,7 +333,7 @@ fe_ready:
     ret
 
 ; ---------------------------------------------------------------------------
-; fe_chat(rdi = messages, rsi = count, rdx = ids out, rcx = room, r8 = think)
+; fe_chat(rdi = messages, rsi = count, rdx = ids out, rcx = room, r8 = think, r9d = day, 0: today)
 ; -> rax ids, -1: they do not fit, -2: refused, rdx = why. chat_render's
 ; segments, encoded as the worker does a frame's. Starts fe_reply's state, and
 ; FI_DAY is the date in the prompt (0: it has none).
@@ -361,6 +361,7 @@ fe_chat:
     mov qword [rel reply+CF_STATE],0
     mov dword [rel info+FI_DAY],0
 %if ARCH_GG
+    mov [rel day],r9d
     cmp eax,13                          ; gpt-oss, Muse Glimmer: the prompt has the date
     je .date
     cmp eax,21
@@ -449,9 +450,14 @@ str_len:
 %if ARCH_GG
 global sys_clock_real_s, compute_rope_cs, rope_apply_avx2, vec_add_avx2
 sys_clock_real_s:                       ; tpl_date's: the platform's clock, and the day it says
+    mov eax,[rel day]                   ; (or the one that fe_chat was given)
+    imul rax,rax,86400
+    test eax,eax
+    jnz .have
     sub rsp,8
     call plat_unix_time
     add rsp,8
+.have:
     push rax
     xor edx,edx
     mov ecx,86400
@@ -496,6 +502,7 @@ alignb 8
 cr:             resb CR_SIZE            ; chat_render's record: kind and ids from fe_init
 reply:          resb CF_SIZE            ; chat_reply's state
 tpl_flags:      resd 1                  ; the model's CRF_*
+day:            resd 1                  ; the date asked for, 0: today
 ; state of the forward pass the shared objects write or read
 %macro HOLD 1-*
 %rep %0

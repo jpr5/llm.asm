@@ -109,6 +109,7 @@ _start:
     lea rdx,[rel ids]
     mov ecx,ROOM
     mov r8d,[rel head+4]
+    xor r9d,r9d
     call [rbx+FE_CHAT]
     mov [rel count],eax
     xor edx,edx

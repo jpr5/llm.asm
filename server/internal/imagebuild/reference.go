@@ -39,6 +39,17 @@ type Runner struct {
 var ErrNoRunner = errors.New("the reference answer needs the engine to run once, and it is a Linux program: " +
 	"start Docker or Podman, or build without that answer (--skip-reference)")
 
+// Tool is docker or podman, with its path; "" where the engine runs as it is.
+func (r *Runner) Tool() string { return r.tool }
+
+// Arch is what runs here without emulation: arm64 or amd64.
+func (r *Runner) Arch() string { return r.arch }
+
+// Image is the plain Linux image that the engine runs in.
+func (r *Runner) Image() string {
+	return env("TIE_RUN_IMAGE", "docker.io/library/debian:bookworm-slim")
+}
+
 var archNamesOf = map[string]string{"aarch64": "arm64", "x86_64": "amd64", "arm64": "arm64", "amd64": "amd64"}
 
 // NewRunner finds Docker, else Podman, else takes this machine if it is Linux.
@@ -93,11 +104,7 @@ func (r *Runner) run(arch, dir, model, out string, args []string) (int, []byte, 
 		} else if runtime.GOOS != "windows" {
 			a = append(a, "-u", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 		}
-		img := os.Getenv("TIE_RUN_IMAGE")
-		if img == "" {
-			img = "docker.io/library/debian:bookworm-slim"
-		}
-		c = exec.CommandContext(ctx, r.tool, append(append(a, img, "/e/asm-llm", "-m", "/m/"+filepath.Base(model)), args...)...)
+		c = exec.CommandContext(ctx, r.tool, append(append(a, r.Image(), "/e/asm-llm", "-m", "/m/"+filepath.Base(model)), args...)...)
 	}
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
@@ -142,7 +149,7 @@ func tokenList(m []string) any {
 
 // reference makes the two runs: raw text (the generated tokens, the logits' md5) and a
 // chat turn, whose text a server in exact mode must give for the same message.
-func (r *Runner) reference(arch, dir, engineSHA, model string) (*Object, error) {
+func (r *Runner) reference(arch, dir, engineSHA, model string, withChat bool) (*Object, error) {
 	out, err := os.MkdirTemp(dir, "ref-")
 	if err != nil {
 		return nil, err
@@ -172,6 +179,9 @@ func (r *Runner) reference(arch, dir, engineSHA, model string) (*Object, error) 
 		Set("raw", (&Object{}).Set("argv", raw).Set("prompt", refRawPrompt).
 			Set("prompt_tokens", tokenList(promptTokens.FindStringSubmatch(se))).Set("tokens", tokenList(genTokens.FindStringSubmatch(se))).
 			Set("text", decode(so)).Set("stdout_sha256", hex.EncodeToString(sum[:])).Set("logits_md5", hex.EncodeToString(h.Sum(nil))))
+	if !withChat {
+		return ref, nil
+	}
 	chat := []string{"-p", refChatPrompt, "-n", strconv.Itoa(refTokens), "--exact"}
 	if rc, so, se, err = r.run(arch, dir, model, out, chat); err != nil {
 		return nil, err
@@ -183,6 +193,19 @@ func (r *Runner) reference(arch, dir, engineSHA, model string) (*Object, error) 
 		Set("messages", []any{(&Object{}).Set("role", "user").Set("content", refChatPrompt)}).
 		// the command line ends its answer with a newline, the API does not
 		Set("max_tokens", refTokens).Set("text", strings.TrimSuffix(decode(so), "\n"))), nil
+}
+
+// InContainer is a Runner that uses this docker or podman, and nothing else.
+func InContainer(tool string) *Runner { return &Runner{tool: tool} }
+
+// Again makes the reference's runs with an engine and a model out of an image, for a
+// comparison: the reference as JSON.
+func (r *Runner) Again(arch, dir, engineSHA, model string, withChat bool) (string, error) {
+	o, err := r.reference(arch, dir, engineSHA, model, withChat)
+	if err != nil {
+		return "", err
+	}
+	return dumpJSON(o, jsonStyle{}), nil
 }
 
 // loadCheck: the engine's own load checks on a platform, one token.

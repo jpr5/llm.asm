@@ -59,6 +59,9 @@ func brokenLen(b []byte) int {
 	return n
 }
 
+// Repr is a text as Python's %r has it: quoted, with nothing in it that acts on a terminal.
+func Repr(s string) string { return reprString(s) }
+
 // repr is a value as Python's %r has it.
 func repr(v any) string {
 	switch x := v.(type) {

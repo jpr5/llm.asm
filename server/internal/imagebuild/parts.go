@@ -102,7 +102,8 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it: --from-source, in a checkout", p.Version, what, platform)
 }
 
-func cacheDir() (string, error) {
+// CacheDir is where downloads are kept: TIE_CACHE, or ~/.cache/tie.
+func CacheDir() (string, error) {
 	d := os.Getenv("TIE_CACHE")
 	if d == "" {
 		home, err := os.UserHomeDir()
@@ -117,7 +118,7 @@ func cacheDir() (string, error) {
 // fetch gets a part's layer, from the cache or the registry, and the program in it.
 // Whatever comes has to have the digests of the list.
 func (p *Part) fetch(say func(string, ...any)) (layer *blob, program []byte, err error) {
-	dir, err := cacheDir()
+	dir, err := CacheDir()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -160,4 +161,18 @@ func (p *Part) fetch(say func(string, ...any)) (layer *blob, program []byte, err
 	}
 	return &blob{Type: typeLayer + "+gzip", Digest: p.Layer, Size: int64(len(b)), diffID: p.DiffID,
 		open: func() io.ReadCloser { return io.NopCloser(bytes.NewReader(b)) }}, program, nil
+}
+
+// PutEngine writes the release's engine for a machine into a folder, as asm-llm.
+func (p *Parts) PutEngine(dir, machine, build string, say func(string, ...any)) (string, error) {
+	x, err := p.find("engine", "linux/"+machine, build)
+	if err != nil {
+		return "", err
+	}
+	_, bin, err := x.fetch(say)
+	if err != nil {
+		return "", err
+	}
+	to := filepath.Join(dir, "asm-llm")
+	return to, os.WriteFile(to, bin, 0o755)
 }

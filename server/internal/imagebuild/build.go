@@ -37,7 +37,8 @@ type Build struct {
 type names struct{ project, owner, registry, image, source, labels string }
 
 const (
-	schema       = "tie-build/v1"
+	// Schema is that of BUILD.JSON.
+	Schema       = "tie-build/v1"
 	engineSource = "https://github.com/jpr5/llm.asm"
 	verifyText   = "scripts/tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode " +
 		"(TIE_EXACT=1 for a server) every chip and thread count must give the reference's bytes"
@@ -138,9 +139,8 @@ func (b *Build) prepare() error {
 	return nil
 }
 
-// get downloads a model given by its address; it has to have the sha256 given with it.
-func (b *Build) get(address, to string) error {
-	b.Say("# downloading %s", address)
+// Download gets a file, which has to have this sha256.
+func Download(address, sum, to string) error {
 	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 2 * time.Minute}}
 	req, err := http.NewRequest("GET", address, nil)
 	if err != nil {
@@ -160,8 +160,8 @@ func (b *Build) get(address, to string) error {
 		if _, err := io.Copy(io.MultiWriter(w, h), resp.Body); err != nil {
 			return err
 		}
-		if got := hex.EncodeToString(h.Sum(nil)); got != b.SHA256 {
-			return refuse("%s: sha256 %s, expected %s", address, got, b.SHA256)
+		if got := hex.EncodeToString(h.Sum(nil)); got != sum {
+			return refuse("%s: sha256 %s, expected %s", address, got, sum)
 		}
 		return nil
 	})
@@ -232,7 +232,8 @@ func (b *Build) Run() error {
 			return refuse("a model given by URL needs --sha256")
 		}
 		src = filepath.Join(out, "input.gguf")
-		if err := b.get(b.Model, src); err != nil {
+		b.Say("# downloading %s", b.Model)
+		if err := Download(b.Model, b.SHA256, src); err != nil {
 			return err
 		}
 	} else if st, err := os.Stat(src); err != nil || !st.Mode().IsRegular() {
@@ -370,7 +371,7 @@ func (b *Build) Run() error {
 		if !b.SkipReference {
 			b.Say("# reference answer, exact mode, linux/%s", refArch)
 			e := programs["engine linux/"+refArch]
-			if ref, err = run.reference(refArch, e.dir, e.sha256, weights); err != nil {
+			if ref, err = run.reference(refArch, e.dir, e.sha256, weights, true); err != nil {
 				return err
 			}
 		}
@@ -473,7 +474,7 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 	if !httpURL.MatchString(b.Model) {
 		input = filepath.Base(b.Model)
 	}
-	return (&Object{}).Set("schema", schema).Set("name", b.Name).Set("row", b.Name).
+	return (&Object{}).Set("schema", Schema).Set("name", b.Name).Set("row", b.Name).
 		Set("engine", (&Object{}).Set("version", parts.Version).Set("revision", parts.Revision).Set("source", b.names.source)).
 		Set("model", (&Object{}).Set("upstream", b.base).Set("upstream_revision", b.baseRev).Set("extra_upstream", "").
 			Set("quant", b.report.Quant).Set("kind", "user").Set("arch", archBuild[b.report.Arch]).
@@ -504,13 +505,14 @@ func (b *Build) config(form, tag, sha string, size int64, manifestDigest string,
 	}
 	path := "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	c := map[string]any{"User": "65532:65532", "WorkingDir": "/", "Labels": labels, "Env": []string{path},
-		"Entrypoint": []string{"/asm-llm", "-m", "/model/model.asmbin"}, "Cmd": []string{"--chat"}}
+		"Entrypoint": []string{"/asm-llm", "-m", "/model/model.asmbin"}, "Cmd": []string{"--chat"}, "ArgsEscaped": true}
 	if form == "server" {
 		labels[ns+"build.attest"] = map[bool]string{true: "1", false: "0"}[b.Attest]
 		c["Env"] = []string{path, "LISTEN=:8080", "ENGINE_PATH=/asm-llm", "MODEL_PATH=/model/model.asmbin", "MODEL_NAME=" + b.Name, "KEV_HEAD="}
 		c["ExposedPorts"] = map[string]any{"8080/tcp": struct{}{}}
 		c["Entrypoint"] = []string{"/server"}
 		delete(c, "Cmd")
+		delete(c, "ArgsEscaped") // BuildKit writes it beside a Cmd
 		c["Healthcheck"] = map[string]any{"Test": []string{"CMD", "/server", "-healthcheck"}, "Interval": 15 * time.Second,
 			"Timeout": 5 * time.Second, "StartPeriod": 120 * time.Second, "Retries": 3}
 	}

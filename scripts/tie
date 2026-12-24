@@ -1853,7 +1853,7 @@ def tie_attest():
     raise Refused("the compiled tie, which has the verifier, is not here: make tie, or set TIE_BIN")
 
 
-def handed_over(argv):
+def handed_over(argv, token=None):
     """The exit status of the compiled tie, for what it does as this file does it, or None: it is
     not here, or is of another release. (TIE_SCRIPT_ONLY=1: never, for the tests that compare the two.)"""
     if os.environ.get("TIE_SCRIPT_ONLY"):
@@ -1862,7 +1862,8 @@ def handed_over(argv):
         if c and os.access(c, os.X_OK) and not os.path.samefile(c, __file__):
             p = subprocess.run([c, "checks"], capture_output=True, text=True)
             if p.returncode == 0 and p.stdout.strip() == TIE_CHECKS:
-                return subprocess.run([c] + argv).returncode
+                # the token goes in the environment, not on a command line every user can read
+                return subprocess.run([c] + argv, env=dict(os.environ, TIE_TOKEN=token) if token else None).returncode
     return None
 
 
@@ -1979,6 +1980,10 @@ def verify(a):
         raise Refused("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
     if a.attest or a.receipt:
         return verify_attest(a)
+    rc = handed_over(["verify"] + ["--rerun"] * a.rerun + [x for k in ("url", "image", "platform", "model", "manifest") if getattr(a, k)
+                                                           for x in ("--" + k, getattr(a, k))], a.token)
+    if rc is not None:
+        return rc
     ok, reran = True, None
     man = json.load(open(a.manifest)) if a.manifest else None
 

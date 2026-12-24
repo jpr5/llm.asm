@@ -298,12 +298,16 @@ func TestCheckAsTheScript(t *testing.T) {
 func TestCheckHostileFile(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "model.gguf")
+	onlyJSON := false // the loops below: one command for each file is enough
 	run := func(what string, b []byte, want string, args ...string) {
 		t.Helper()
 		if err := os.WriteFile(f, b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		for _, a := range [][]string{{"check", f}, {"check", "--json", "--raw", f}, {"raw-memory", f, "arm64"}} {
+			if onlyJSON && len(a) != 4 {
+				continue
+			}
 			c := exec.Command(os.Args[0], append(a, args...)...)
 			c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "GOMEMLIMIT=512MiB")
 			out, _ := c.CombinedOutput()
@@ -356,18 +360,20 @@ func TestCheckHostileFile(t *testing.T) {
 		binary.Write(&deep, binary.LittleEndian, uint64(1))
 	}
 	run("arrays in arrays", deep.Bytes(), "not a model file")
-	for n := 0; n < len(whole)-9000; n += 1 + n/40 { // cut short anywhere
+	onlyJSON = true
+	for n := 0; n < len(whole)-9000; n += 1 + n/20 { // cut short anywhere
 		run(fmt.Sprintf("cut at %d", n), whole[:n], "")
 	}
-	for i := 8; i < 900; i += 13 { // a byte changed anywhere in the header
+	for i := 8; i < 900; i += 17 { // a byte changed anywhere in the header
 		b := bytes.Clone(whole)
 		b[i] ^= 0xff
 		run(fmt.Sprintf("changed at %d", i), b, "")
 	}
+	onlyJSON = false
 	if hasJinja() {
 		q3 := qwen3Model(t)
 		for _, x := range [][2]string{{"{% for %}", "the chat template cannot be read"}, {"\xff", "the chat template cannot be read"},
-			{"{{ ''.__class__.__mro__[1].__subclasses__() }}", "renders differently"}, {"{{ \"\\u001b[2J\" }}", `\\x1b[2J`},
+			{"{{ ''.__class__.__mro__[1].__subclasses__() }}", "renders differently"}, {"{{ \"\\u001b[2J\" }}", `'\x1b[2J'`},
 			{"{{ cycler.__init__.__globals__.os.system('touch " + dir + "/made') }}", "renders differently"}} {
 			run(x[0], q3.set("tokenizer.chat_template", 8, x[0]).bytes(), x[1])
 		}

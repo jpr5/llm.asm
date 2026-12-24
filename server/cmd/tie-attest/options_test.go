@@ -53,6 +53,10 @@ func TestOptionsNeverDropped(t *testing.T) {
 	azure := []string{"offline", "--evidence", testdata + "azure-snp-tls-evidence.json", "--nonce", nonceOf(t, "azure-snp-tls"), "--at", "2026-12-09"}
 	receipt := []string{"receipt", "--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json", "--at", "2026-12-23"}
 	wrong := strings.Repeat("5a", 32)
+	gpu, other := []string{"gpu", "--report", testdata + "google-g4-gpu.json", "--at", "2026-12-23"}, filepath.Join(t.TempDir(), "nvidia.json")
+	if err := os.WriteFile(other, []byte(`{"rims":{"NV_GPU_DRIVER_GH100_550.90.07":"PGEvPg=="}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		what string
 		base []string
@@ -87,6 +91,12 @@ func TestOptionsNeverDropped(t *testing.T) {
 		{"two collaterals", tdx, []string{"--fetch-certs", "--collateral", testdata + "gcp-tdx-collateral.json"}, 2, "one of them"},
 		{"collateral past its date", append(tdx[:len(tdx)-2:len(tdx)-2], "--at", "2027-03-01"), []string{"--collateral", testdata + "gcp-tdx-collateral.json"}, 1, "ran out on 2027-01-"},
 		{"collateral as of the day it was saved", tdx, []string{"--collateral", testdata + "gcp-tdx-collateral.json"}, 0, "ok   TCB status"},
+		{"NVIDIA's answers for no GPU", aws, []string{"--nvidia-collateral", "nvidia.json"}, 2, "the evidence has no GPU report"},
+		{"NVIDIA's twice", gpu, []string{"--fetch-certs", "--nvidia-collateral", "nvidia.json"}, 2, "one of them"},
+		{"NVIDIA's kept, but not fetched", gpu, []string{"--save", "nvidia.json"}, 2, "--save goes with --fetch-certs"},
+		{"NVIDIA's of another GPU", gpu, []string{"--nvidia-collateral", other}, 1, "(NV_GPU_CC_DRIVER_GB202_595.112.07): not there"},
+		{"NVIDIA's not asked for", gpu, nil, 0, "NOT compared with the values NVIDIA publishes"},
+		{"a nonce too long", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json", "--nonce", strings.Repeat("ab", 65)}, nil, 2, "16 to 64 bytes"},
 		{"no nonce", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json"}, nil, 2, "16 to 64 bytes"},
 	} {
 		if code, out := runWith(t, os.Args[0], append(append([]string(nil), c.base...), c.more...)...); code != c.code || !strings.Contains(out, c.want) {
@@ -113,11 +123,19 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(rec, "--at", "2026-12-23", "--engine-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured engine is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--manifest", ""), 2, "--manifest is empty"},
 		{append(rec, "--at", "2026-12-23", "--pcr", ""), 2, "--pcr is empty"},
-		{append(rec, "--at", "2026-12-23", "--model", model), 2, "give --receipt alone: it does not check --model"},
+		{append(rec, "--at", "2026-12-23", "--model", model), 1, "FAIL measured model is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--model", model, "--model-sha256", strings.Repeat("5a", 32)), 2, "give --model or --model-sha256, one of them"},
+		{append(rec, "--at", "2026-12-23", "--model", model+"x"), 2, "not found"},
+		{append(rec, "--at", "2026-12-23", "--model-sha256", "14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796"), 0, "ok   measured model is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--ple", model), 1, "FAIL measured PLE table (there is none) is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--draft-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured draft model (there is none)"},
+		{append(rec, "--at", "2026-12-23", "--kev-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured Kev head (there is none)"},
 		{append(rec, "--save", "x"), 2, "--save needs --attest URL"},
 		{append(rec, "--insecure-tls"), 2, "--insecure-tls needs --attest URL"},
-		{append(rec, "--attest", "http://x"), 2, "give --attest or --receipt, not both"},
-		{[]string{"--attest", "http://127.0.0.1:1", "--model", model}, 2, "give --attest alone: it does not check --model"},
+		{append(rec, "--attest", "http://x"), 2, "--evidence needs --receipt FILE"},
+		{append(rec[:2:2], "--attest", "http://x", "--at", "2026-12-23"), 2, "--at needs --receipt FILE"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--model", model, "--url", "http://127.0.0.1:1"}, 2, "give --attest alone: it does not check --url"},
+		{[]string{"--model", model, "--manifest", model, "--ple", model}, 2, "--ple needs --attest URL or --receipt FILE"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--url", "http://127.0.0.1:1", "--image", "x"}, 2, "it does not check --url or --image"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--request", model}, 2, "--request needs --receipt FILE"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--at", "2026-12-23"}, 2, "--at needs --receipt FILE"},

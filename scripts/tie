@@ -65,31 +65,44 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
                      [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
                      [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
-                     [--model-sha256 HEX]
+                     [--model FILE | --model-sha256 HEX] [--ple FILE | --ple-sha256 HEX]
+                     [--draft-sha256 HEX] [--kev-sha256 HEX] [--nvidia-collateral FILE]
+                     [--receipt RECEIPT [--request REQUEST]]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
       platform is up to date; without it a warning says that was not checked.
+      For a GPU's report it asks NVIDIA for its reference values and whether a
+      certificate was revoked.
       On Azure a launch measurement that is neither given (--snp-measurement,
       on Intel TDX --tdx-measurement) nor one TIE has seen there fails; the
       line gives the value and the option to pin it. --efi (or --image-digest)
       and --config are for the no-OS image: the boot file and settings expected
+      With --receipt also that a receipt is this server's: a signed one, or one
+      of the no-OS image, which has to be running since it made it; --save
+      keeps what the check below needs.
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
-                     [--engine-sha256 HEX] [--server-sha256 HEX] [--model-sha256 HEX]
+                     [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--model FILE | --model-sha256 HEX] [--ple FILE | --ple-sha256 HEX]
+                     [--draft-sha256 HEX] [--kev-sha256 HEX] [--nvidia-collateral FILE]
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
-      server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
+      server (docs/RECEIPTS.md "Signed receipts"). --model and --ple are the
+      model files you have, which the receipt and the evidence then have to
+      name. Runs tie-attest too
 
-  scripts/tie replay RECEIPT REQUEST (--url URL [--token T]
-                      | --engine ASM-LLM --model FILE [--server SERVER])
+  scripts/tie replay RECEIPT REQUEST (--url URL [--token T] [--model FILE] [--ple FILE]
+                      | --engine ASM-LLM --model FILE [--ple FILE] [--server SERVER])
       run a request again with its receipt's settings and say match or no
       match, naming the first field that differs (docs/RECEIPTS.md). RECEIPT:
       the receipt, or the whole answer that carried it, whose text is then
-      compared too; REQUEST: the request body as it was sent. --engine starts the server here (Linux) on a local
+      compared too; REQUEST: the request body as it was sent.
+      With --url, --model and --ple are the files you have: without them it is
+      the server's word that it ran the receipt's model. --engine starts the server here (Linux) on a local
       port, in exact mode, and stops it afterwards.
       Exit status: 0 match, 1 no match, 2 the replay could not be run
 
@@ -136,7 +149,7 @@ TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8:
               18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
               25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
               39: "MXFP4"}
-MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS", "IQ3_S"}
+MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q4_0", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS", "IQ3_S"}
 # MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS", "IQ3_S"}
@@ -175,12 +188,6 @@ TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
 # llama.cpp's general.file_type numbers, for the quant name of a file
 FILE_TYPES = {0: "f32", 1: "f16", 7: "q8_0", 15: "q4_k_m", 14: "q4_k_s", 17: "q5_k_m", 16: "q5_k_s", 18: "q6_k",
               10: "q2_k", 11: "q3_k_s", 12: "q3_k_m", 13: "q3_k_l", 2: "q4_0", 32: "bf16"}
-
-Q4_0_HELP = ("GGUF Q4_0 is not read by the engine (its Q4_0 rows have another block layout). "
-             "Quantize the F16/BF16 GGUF to Q4_K_M or Q8_0 instead:\n"
-             "  llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M\n"
-             "(Q4_K_M is about the size of Q4_0 and closer to the original; for Qwen3 checkpoints "
-             "scripts/export_weights.py --quant q4_0 also writes the engine's own Q4_0 .asmbin.)")
 
 
 class Refused(Exception):
@@ -356,16 +363,17 @@ def template_programs():
     return out
 
 
-def template_kind(arch, tpl):
+def template_kind(arch, tpl, bos=True):
     """The kind of a file's template, as the engine's loader finds it (0:
-    Qwen3's and Qwen3.5's own), or None: the engine refuses the file."""
+    Qwen3's and Qwen3.5's own), or None: the engine refuses the file. bos:
+    the file's add_bos_token (Nemotron 3.5's is false: 16, not 17)."""
     if arch == "qwen4exp":
         return 18 if fnv1a64(tpl) in engine_templates().get("qwen4", []) else None
     k = next((k for k, a, b in template_rules() if a in tpl and b in tpl), None)
     if arch == "qwen3next":
         return 0 if k == 6 else None
     if arch.startswith("nemotron_h"):
-        return 17 if k == 16 else None
+        return (17 if bos else 16) if k == 16 else None
     return k
 
 
@@ -503,7 +511,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
             problems.append("%s %d: no matrix row may be longer than 32768 values" % (n, v))
 
     # tensor types
-    types, q4_0 = {}, []
+    types = {}
     for name, (dims, t, _) in g.tensors.items():
         tn = TYPE_NAMES.get(t, "type %d" % t)
         types[tn] = types.get(tn, 0) + 1
@@ -511,18 +519,14 @@ def check(path, template_as=None, for_raw=False, quiet=False):
             if tn not in ("F32", "F16", "BF16"):
                 problems.append("vector %s has type %s (F32 expected)" % (name, tn))
             continue
-        if tn == "Q4_0":
-            q4_0.append(name)
-        elif tn == "MXFP4" and arch == "gpt-oss" and MXFP4_OK.match(name):
+        if tn == "MXFP4" and arch == "gpt-oss" and MXFP4_OK.match(name):
             pass
         elif tn not in MATRIX_OK:
             problems.append("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "
-                            "Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
+                            "Q4_0, Q5_0, Q5_1, IQ4_NL, IQ4_XS, IQ3_S, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
                             % (name, tn))
         elif tn in K_TYPES and dims[0] % 256:
             problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name, tn, dims[0]))
-    if q4_0:
-        problems.append("%d tensors are Q4_0 (%s, ...). %s" % (len(q4_0), q4_0[0], Q4_0_HELP))
     report["tensor_types"] = dict(sorted(types.items()))
     report["next_layers"] = mtp
     report["tensor_type"] = {name: TYPE_NAMES.get(t, "type %d" % t) for name, (_, t, _) in g.tensors.items()}
@@ -608,7 +612,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     elif tpl is None:
         problems.append("no tokenizer.chat_template: the engine refuses a file without one")
     else:
-        kind = template_kind(arch, tpl)
+        kind = template_kind(arch, tpl, g.kv.get("tokenizer.ggml.add_bos_token", True))
         if kind is None:
             problems.append("the chat template (%d bytes, sha256 %s...) is none the engine knows for %s: it refuses "
                             "the file, with or without an OS (docs/build-your-own.md, Chat templates)"
@@ -1436,6 +1440,8 @@ def build_user(a):
             run_dist("publish-aws.sh", [name], e2)
     gpus = []
     if fams and gpu_container:
+        if a.ple:
+            m["model"]["ple"] = {"file": os.path.basename(a.ple), "sha256": sha256_of(a.ple), "bytes": os.path.getsize(a.ple)}
         gpus = build_gpu_container(name, fams, weights, m, out, env, name, engine, a.ple)
     elif fams:
         gpus = build_gpu(name, fams, weights, m, out, env, name, engine)
@@ -1814,7 +1820,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "3"         # const checks in server/cmd/tie-attest/main.go
+TIE_ATTEST_CHECKS = "6"         # const checks in server/cmd/tie-attest/main.go
 
 
 def tie_attest():
@@ -1833,7 +1839,7 @@ def tie_attest():
 
 def verify_attest(a):
     cmd, cwd = tie_attest()
-    if a.receipt:
+    if a.receipt and not a.attest:
         args = ["receipt", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
         if a.request:
             args += ["--request", os.path.abspath(a.request)]
@@ -1845,6 +1851,10 @@ def verify_attest(a):
             args += ["--insecure-tls"]
         if a.save:
             args += ["--save", os.path.abspath(a.save)]
+        if a.receipt:
+            args += ["--receipt", os.path.abspath(a.receipt)]
+        if a.request:
+            args += ["--request", os.path.abspath(a.request)]
     if a.manifest:
         args += ["--manifest", os.path.abspath(a.manifest)]
     for m in a.snp_measurement or []:
@@ -1863,10 +1873,20 @@ def verify_attest(a):
         args += ["--image-digest", d]
     if a.config:
         args += ["--config", os.path.abspath(a.config)]
-    if a.model_sha256:
-        args += ["--model-sha256", a.model_sha256]
+    for k in ("model", "ple"):          # the file itself: its digest is what the check compares
+        if getattr(a, k):
+            if getattr(a, k + "_sha256"):
+                raise Refused("give --%s or --%s-sha256, one of them" % (k, k))
+            if not os.path.isfile(getattr(a, k)):
+                raise Refused("--%s: %s not found" % (k, getattr(a, k)))
+            setattr(a, k + "_sha256", sha256_of(getattr(a, k)))
+    for k in ("model", "ple", "draft", "kev"):
+        if getattr(a, k + "_sha256"):
+            args += ["--%s-sha256" % k, getattr(a, k + "_sha256")]
     if a.fetch_certs:
         args += ["--fetch-certs"]
+    if a.nvidia_collateral:
+        args += ["--nvidia-collateral", os.path.abspath(a.nvidia_collateral)]
     for p in a.attest_platform or []:
         args += ["--attest-platform", p]
     for p in a.pcr or []:
@@ -1881,10 +1901,11 @@ def verify_attest(a):
 # What each option of tie verify belongs to. One given for something else would
 # not be checked, so it is refused.
 VERIFY_USES = {
-    "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "model_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
-    "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
-                "engine_sha256", "server_sha256", "model_sha256", "allow_no_platform", "evidence", "request", "at"),
+    "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform",
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
+    "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
+                "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256",
+                "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -1899,23 +1920,28 @@ def verify_options(a):
         if k != "token" and any(not str(x).strip() for x in (v if isinstance(v, list) else [v])):
             raise Refused("%s is empty" % name(k))
     what = [k for k in VERIFY_USES if k in given]
-    if "attest" in what and "receipt" in what:
-        raise Refused("give --attest or --receipt, not both")
+    if "model" in what and ("attest" in what or "receipt" in what):
+        what.remove("model")            # there it is the file to expect, not another thing to check
+    live = "attest" in what and "receipt" in what
+    if live:                            # the receipt against evidence asked for now
+        what.remove("receipt")
     for k in ("attest", "receipt"):
         if k in what and len(what) > 1:
             raise Refused("give %s alone: it does not check %s" % (name(k), " or ".join(name(x) for x in what if x != k)))
     if not what:
         raise Refused("nothing to check: give --attest, --receipt, --url, --image or --model")
     for k in given:
-        if k not in what and not any(k in VERIFY_USES[w] for w in what):
+        if live and k in ("receipt", "request"):
+            continue
+        if k != "model" and k not in what and not any(k in VERIFY_USES[w] for w in what):
             needs = [name(w) + {"attest": " URL", "receipt": " FILE"}.get(w, "") for w in VERIFY_USES if k in VERIFY_USES[w]]
             raise Refused("%s needs %s: nothing here checks it" % (name(k), " or ".join(needs)))
 
 
 def verify(a):
     verify_options(a)
-    if a.receipt and not a.evidence:
-        raise Refused("--receipt needs --evidence DIR: what tie verify --attest URL --save DIR wrote")
+    if a.receipt and not a.evidence and not a.attest:
+        raise Refused("--receipt needs --evidence DIR, what tie verify --attest URL --save DIR wrote, or --attest URL")
     if a.attest or a.receipt:
         return verify_attest(a)
     ok, reran = True, None
@@ -2009,7 +2035,9 @@ RECEIPT_FIELDS = ["spec", "arithmetic", "mode", "engine.name", "engine.version",
                   "model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
                   "settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
                   "settings.kv", "prompt.tokens", "prompt.sha256",
-                  "output.tokens", "output.sha256", "output.finish_reason"]
+                  "output.tokens", "output.sha256", "output.finish_reason", "output.text_sha256"]
+RECEIPT_MAY_LACK = ("model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date",
+                    "output.text_sha256")   # up to v0.8.6
 RECEIPT_WHY = {
     "arithmetic": "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
     "engine": "replay on the release that made the receipt",
@@ -2070,7 +2098,7 @@ def load_receipt(path):
     if d["spec"] != RECEIPT_SPEC:
         raise Refused("%s: receipt format %r; this tool reads %r" % (path, d["spec"], RECEIPT_SPEC))
     for f in RECEIPT_FIELDS:
-        if f not in ("model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date") and field(d, f) is None:
+        if f not in RECEIPT_MAY_LACK and field(d, f) is None:
             raise Refused("%s: the receipt has no %s" % (path, f))
     return d, parts
 
@@ -2093,15 +2121,15 @@ def replay_body(raw, rec):
 def local_server(a):
     """The Go server with the given engine and model on a free local port."""
     server = a.server or os.path.join(REPO, "build", "server", "server")
-    for f in (server, a.engine, a.model):
+    for f in (server, a.engine, a.model) + ((a.ple,) if a.ple else ()):
         if not os.path.exists(f):
             raise Refused("%s not found (make server; make)" % f)
     with socket.socket() as k:
         k.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % k.getsockname()[1]
-    env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS")}
+    env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH")}
     p = subprocess.Popen([server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact",
-                          "-engine-args", "--exact --kv " + a.kv], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     url = "http://" + addr
     while p.poll() is None:
         try:
@@ -2120,6 +2148,17 @@ def replay(a):
         say("NO MATCH: input.sha256: the receipt has %s, %s has %s" % (field(rec, "input.sha256"), a.request, got))
         say("  not the request the receipt was made for (it must be the body as sent, byte for byte)")
         return 1
+    # the files at hand: with --url, what the server says of its own proves nothing about them
+    for f, k in (("model.sha256", a.model), ("model.ple_sha256", a.ple)):
+        if not k:
+            continue
+        if not os.path.isfile(k):
+            raise Refused("%s not found" % k)
+        got = sha256_of(k)
+        if got != field(rec, f):
+            say("NO MATCH: %s: the receipt has %s, %s has %s" % (f, field(rec, f) or "none", k, got))
+            say("  not the file the receipt was made with")
+            return 1
     proc = None
     try:
         url = a.url
@@ -2146,6 +2185,8 @@ def replay(a):
             json.dump(new, f, separators=(",", ":"))
     for f in RECEIPT_FIELDS:
         want, have = field(rec, f), field(new, f)
+        if f == "output.text_sha256" and None in (want, have):
+            continue                        # one of the two releases does not write it
         if want != have:
             say("NO MATCH: %s: the receipt has %s, the replay %s" % (f, json.dumps(want), json.dumps(have)))
             why = RECEIPT_WHY.get(f) or RECEIPT_WHY.get(f.split(".")[0])
@@ -2155,8 +2196,8 @@ def replay(a):
             if why:
                 say("  " + why)
             if not f.startswith("output."):
-                say("  the output tokens are " + ("the same" if rec["output"] == new["output"] else "different"))
-            if rec["output"] != new["output"] and corrected(rec, new):
+                say("  the output tokens are " + ("the same" if rec["output"]["sha256"] == new["output"]["sha256"] else "different"))
+            if rec["output"]["sha256"] != new["output"]["sha256"] and corrected(rec, new):
                 say(corrected(rec, new))
             return 1
     if parts and parts != answer_parts(ans):
@@ -2173,6 +2214,10 @@ def replay(a):
         if want is not None and want != have and not (isinstance(want, float) and isinstance(have, (int, float)) and
                                                       abs(want - have) <= 1e-6 * abs(want)):   # the engine's floats have 32 bits
             say("  note: the request asks for %s %s, and the answer was made with %s" % (k, json.dumps(want), json.dumps(have)))
+    if a.url and not a.model:
+        say("  note: that it ran this model file is the server's word: --model FILE compares yours with the receipt")
+    elif a.url and field(rec, "model.ple_sha256") and not a.ple:
+        say("  note: that it ran this PLE table is the server's word: --ple FILE compares yours with the receipt")
     if "signature" in rec:
         say("  note: a replay does not check the receipt's signature: tie verify --receipt does")
     if "unknown" in (rec["engine"]["version"], rec["engine"]["commit"]):
@@ -2226,7 +2271,7 @@ def main(argv):
     v.add_argument("--platform")
     v.add_argument("--rerun", action="store_true",
                    help="with --image: run the reference again with the image's engine and model. Exit status 3 when it has none to run")
-    v.add_argument("--model")
+    v.add_argument("--model", help="a model file: checked against --manifest; with --attest or --receipt the one you expect the server to have")
     v.add_argument("--manifest")
     v.add_argument("--attest", metavar="URL", help="check the server's attestation (docs/ATTESTATION.md)")
     v.add_argument("--insecure-tls", action="store_true",
@@ -2242,7 +2287,11 @@ def main(argv):
                         "without it the RTMRs can hold anything, and the check fails")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
-                        "certificate; Intel TDX: the collateral that gives the TCB status)")
+                        "certificate; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
+                        "NVIDIA's reference values and revocation answers")
+    v.add_argument("--nvidia-collateral", metavar="FILE",
+                   help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "
+                        "--receipt finds it beside the evidence)")
     v.add_argument("--attest-platform", action="append", metavar="P",
                    help="with --attest or --receipt: accept this platform and no other (azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm, google-vtpm; "
                         "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do")
@@ -2259,6 +2308,10 @@ def main(argv):
     v.add_argument("--config", metavar="FILE", help="with --attest, the no-OS image: the LLM.CFG it has to run with")
     v.add_argument("--model-sha256", metavar="HEX",
                    help="with --attest or --receipt: the model file's sha256; needed when the manifest names no model")
+    v.add_argument("--ple", metavar="FILE", help="with --attest or --receipt: the PLE table you expect, a Qwen4 model's second file")
+    v.add_argument("--ple-sha256", metavar="HEX", help="the same by its sha256; one of them is needed when the manifest does not name the table")
+    v.add_argument("--draft-sha256", metavar="HEX", help="with --attest or --receipt: the draft model's sha256")
+    v.add_argument("--kev-sha256", metavar="HEX", help="with --attest or --receipt: the Kev head's sha256")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",
@@ -2273,7 +2326,8 @@ def main(argv):
     rp.add_argument("--url")
     rp.add_argument("--token", default=os.environ.get("TIE_TOKEN"))
     rp.add_argument("--engine", help="an asm-llm binary: start the server here with it")
-    rp.add_argument("--model", help="with --engine: the model file")
+    rp.add_argument("--model", help="the model file: with --engine the one to run, with --url one that the receipt has to name")
+    rp.add_argument("--ple", metavar="FILE", help="the same for the PLE table, a Qwen4 model's second file")
     rp.add_argument("--server", help="with --engine: the server binary (default: build/server/server)")
     rp.add_argument("--save", metavar="FILE", help="write the replay's own receipt")
     ch = sub.add_parser("chip", help="the engine's cpu line; --bench: kernel timings as a GitHub issue body")

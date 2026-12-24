@@ -2339,15 +2339,7 @@ gg_parse:
     mov     rdi, rax
     mov     rsi, rdx
     call    gg_tpl_sniff                ; what the template is (llama / qwen2 files)
-%if GH_ON
-    cmp     qword [rel gg_nemo], 0      ; nemotron_h: ChatML with <think></think> after
-    je      .tpl_nm                     ; its BOS (17)
-    cmp     rax, 16
-    jne     .tpl_nm
-    mov     eax, 17
-.tpl_nm:
-%endif
-    mov     [rel gg_tplk], rax
+    mov     [rel gg_tplk], rax          ; (nemotron_h: its BOS, .kv_done)
 %ifdef QWEN35
     cmp     qword [rel gg_next], 0      ; qwen3next: ChatML that opens no think block
     je      .tpl_kind                   ; (Instruct, Coder); a thinking template is
@@ -2641,6 +2633,15 @@ gg_parse:
 %else
     cmp     qword [rel gg_nemo], 0      ; nemotron_h: no RoPE base
     je      .req_rope
+    cmp     qword [rel gg_tplk], 16     ; its ChatML with <think></think>: after the BOS
+    jne     .req_nmbos                  ; (17) unless the file says no (Nemotron 3.5's
+    bt      rax, KEY_ADDBOS             ; add_bos_token), as before --raw text
+    jnc     .req_nm17
+    cmp     qword [rel gg_addbos], 0
+    je      .req_nmbos
+.req_nm17:
+    mov     qword [rel gg_tplk], 17
+.req_nmbos:
     bt      rax, 9
     jc      .req_rope
     mov     qword [rel gg_val + 9*8], 0x461C4000 ; (10000.0 for the tables nothing reads)
@@ -7200,6 +7201,8 @@ gg_row:
     je      gg_q8_row
     cmp     ecx, GT_Q5_0
     je      gg_q5_row
+    cmp     ecx, GT_Q4_0
+    je      gg_q40_row
     cmp     ecx, GT_Q6_K
     je      .ints
     cmp     ecx, GT_Q3_K
@@ -7227,7 +7230,41 @@ gg_row:
     ret
 %if GH_ON
 .q5:
-    jmp     gg_q5p_row                  ; Q5_0 kept, its bits rearranged
+    cmp     ecx, GT_Q4_0
+    jne     gg_q5p_row                  ; Q5_0 kept, its bits rearranged
+    push    rdi                         ; Q4_0: first as the file's Q5_0 blocks would be
+    push    rdx
+    lea     rdi, [rel gg_fbuf]
+    call    gg_q40_q50
+    pop     rdx
+    pop     rdi
+    lea     rsi, [rel gg_fbuf]
+    jmp     gg_q5p_row
+
+; gg_q40_q50(rsi = file row, rdi = out, edx = K): Q4_0 blocks (fp16 d, 16 bytes:
+; weight j = d * (c - 8) in the low nibble of byte j, weight 16 + j in the high
+; one) as Q5_0 blocks of the same weights: q = c + 8, so its low nibble is
+; c ^ 8 and its high bit c's bit 3; the block's own d. Leaf; clobbers rax, rcx,
+; rsi, rdi, ymm0, ymm1.
+gg_q40_q50:
+    mov     ecx, edx
+    shr     ecx, 5
+.b:
+    movzx   eax, word [rsi]
+    mov     [rdi], ax
+    vmovdqu xmm0, [rsi + 2]
+    vpsllw  xmm1, xmm0, 4               ; bit 7 of byte j: bit 3 of weight j's code
+    vinserti128 ymm1, ymm1, xmm0, 1     ; and of weight 16 + j's
+    vpmovmskb eax, ymm1
+    mov     [rdi + 2], eax
+    vpxor   xmm0, xmm0, [rel gg_c88]
+    vmovdqu [rdi + 6], xmm0
+    add     rsi, 18
+    add     rdi, 22
+    dec     ecx
+    jnz     .b
+    vzeroupper
+    ret
 
 ; gg_q5p_row(rsi = file row, rdi = engine row, edx = K): Q5_0 blocks as the
 ; engine's Q5_0 rows (matmul.asm, ET_Q5): the low nibbles of four blocks to
@@ -7308,13 +7345,18 @@ gg_q5p_row:
 
 ; gg_frow(rsi = file row, rdi = float32 out, edx = K, ecx = GGUF type): the file's values
 gg_frow:
-    cmp     ecx, GT_Q5_0                ; Q5_0: its Q8_0 row (no arithmetic), then as Q8_0
+    lea     rax, [rel gg_q5_row]        ; Q5_0, Q4_0: the Q8_0 row (no arithmetic), then as Q8_0
+    cmp     ecx, GT_Q5_0
+    je      .q5
+    lea     rax, [rel gg_q40_row]
+    cmp     ecx, GT_Q4_0
     jne     .nq5
+.q5:
     push    rdi
     push    rdx
     push    rsi
     lea     rdi, [rel gg_fbuf]          ; (K int8 codes then K / 16 bytes of scales)
-    call    gg_q5_row
+    call    rax
     pop     rsi
     pop     rdx
     pop     rdi
@@ -7432,6 +7474,35 @@ gg_q5_row:
     cmp     r10d, 16
     jb      .j
     add     rsi, 22
+    add     rdi, 32
+    add     r8, 2
+    dec     ecx
+    jnz     .lp
+    ret
+
+; gg_q40_row(rsi = file row, rdi = engine row, edx = K): Q4_0 blocks (fp16 d, 16
+; bytes: weight j = d * (c - 8), low nibbles first) to the engine's Q8_0 row
+; with no arithmetic but the integers: q8 = c - 8, the block's own d. Leaf;
+; clobbers rax, rcx, rsi, rdi, r8, xmm0-xmm3.
+gg_q40_row:
+    mov     ecx, edx
+    shr     ecx, 5
+    lea     r8, [rdi + rdx]             ; scales
+    movdqa  xmm2, [rel gg_c0f]
+    movdqa  xmm3, [rel gg_c08]
+.lp:
+    movzx   eax, word [rsi]
+    mov     [r8], ax
+    movdqu  xmm0, [rsi + 2]
+    movdqa  xmm1, xmm0
+    psrlw   xmm1, 4
+    pand    xmm0, xmm2
+    pand    xmm1, xmm2
+    psubb   xmm0, xmm3
+    psubb   xmm1, xmm3
+    movdqu  [rdi], xmm0
+    movdqu  [rdi + 16], xmm1
+    add     rsi, 18
     add     rdi, 32
     add     r8, 2
     dec     ecx
@@ -8797,15 +8868,20 @@ gg_find:
 %if GH_ON
 ; gg_nme_et(edi = record) -> ecx = the engine type of an expert stack, al = its
 ; GHL_EWT byte: Q5_0 rows (ET_Q5, 1: the file's Q5_0, read natively as
-; llama.cpp reads it, nemoe.inc), any other type Q8_0 rows (ET_Q8, 0).
+; llama.cpp reads it, nemoe.inc, or its Q4_0 with the codes as Q5_0's), any
+; other type Q8_0 rows (ET_Q8, 0).
 ; Keeps edi.
 gg_nme_et:
     imul    eax, edi, TN_SIZE
     lea     rcx, [rel gg_tens]
-    cmp     qword [rax + rcx + TN_TYPE], GT_Q5_0
+    mov     rcx, [rax + rcx + TN_TYPE]
+    cmp     rcx, GT_Q5_0
+    je      .q5
+    cmp     rcx, GT_Q4_0
     mov     ecx, ET_Q8
     mov     eax, 0
     jne     .ret
+.q5:
     mov     ecx, ET_Q5
     mov     eax, 1
 .ret:
@@ -8814,7 +8890,7 @@ gg_nme_et:
 ; gg_nme_ext: a nemotron_h_moe file's experts, past the Qwen3 image (gg_walk_ext;
 ; both passes): for each engine layer with an FFN block, from 64-byte boundaries,
 ; the router f32 [E][dim], exp_probs_b f32 [E], the experts' up rows [dim, F, E]
-; and down rows [F, dim, E]: Q5_0 stacks as Q5_0 rows (ET_Q5), others as Q8_0
+; and down rows [F, dim, E]: Q5_0, Q4_0 stacks as Q5_0 rows (ET_Q5), others Q8_0
 ; rows (never Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT ..
 ; GHL_EDN), their types in GHL_EWT
 %assign mr_lay LAY_GH
@@ -10039,8 +10115,10 @@ gg_lookup:
 
 ; ============================================================================
 section .rodata
-gg_c0f:         db 0x0F
 align 16
+gg_c0f:         times 16 db 0x0F
+gg_c08:         times 16 db 0x08
+gg_c88:         times 16 db 0x88
 gg_absmask:     dd 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF
 gg_w127:        times 8 dw 127
 gg_wm127:       times 8 dw -127

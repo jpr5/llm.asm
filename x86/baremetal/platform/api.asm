@@ -39,7 +39,7 @@ section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
 global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
 global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
-extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write
+extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write
 extern sha256_init, sha256_update, sha256_final
 extern api_vec, vec_done, vec_finalize, vec_path
 
@@ -1826,6 +1826,8 @@ job_finalize:
 .whole:
     mov     edi, 1
     call    utf8_push
+    mov     rdi, r15
+    call    receipt_text
     call    ob_reset
     lea     rdi, [rel s_r_a]
     call    ob_s
@@ -1911,6 +1913,8 @@ job_finalize:
 .s_rest:
     mov     edi, 1                      ; what is left of a cut-off sequence
     call    utf8_push
+    mov     rdi, r15
+    call    receipt_text
     cmp     qword [rel g_utf_len], 0
     je      .s_final
     call    sse_content
@@ -2245,18 +2249,29 @@ emit_collect:
     pop     r12
     ret
 emit_stream:
-    sub     rsp, 8
+    push    rbx
+    mov     rbx, rdi
     call    emit_collect
     test    rax, rax
     jnz     .r
     xor     edi, edi
     call    utf8_push
+    mov     rdi, rbx
+    call    receipt_text
     xor     eax, eax
     cmp     qword [rel g_utf_len], 0
     je      .r
     call    sse_content
-.r: add     rsp, 8
+.r: pop     rbx
     ret
+
+; receipt_text(rdi = job): the text in g_utf, which goes to the client, into the job's receipt
+receipt_text:
+    cmp     qword [rdi + J_RC + RC_ON], 0
+    je      .r
+    add     rdi, J_RC
+    jmp     rc_text
+.r: ret
 
 ; rf_check() -> rax = 0, or which response_format refusal (1 .. 5, api_chat);
 ; rdx = GR_GKIND. A schema is compacted in place (as json.Compact).

@@ -2688,10 +2688,15 @@ gg_parse:
         FAIL    gg_e_template
 143:
         ldr     x9, [x20, #GG_NEMO]             // nemotron_h: ChatML with <think></think> after
-        cbz     x9, 1f                          // its BOS (17)
-        ldr     x9, [x20, #GG_TPLK]
-        cmp     x9, #16
+        cbz     x9, 1f                          // its BOS (17) unless the file says no
+        ldr     x9, [x20, #GG_TPLK]             // (Nemotron 3.5's add_bos_token), as before
+        cmp     x9, #16                         // --raw text
         b.ne    1f
+        ldr     x9, [x20, #GG_HAVE]
+        tbz     x9, #KEY_ADDBOS, 144f
+        ldr     x9, [x20, #GG_ADDBOS]
+        cbz     x9, 1f
+144:
         mov     x9, #17
         str     x9, [x20, #GG_TPLK]
 1:
@@ -6339,6 +6344,60 @@ gg_q5_rows:
         ret
         .size gg_q5_rows, . - gg_q5_rows
 
+// gg_q40_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF Q4_0 rows (K/32 blocks of
+// an fp16 d and 16 bytes of codes; weight j = d * (c_j - 8), 0..15 in the low
+// nibbles) to the engine's Q8_0 rows with no arithmetic but the integers:
+// q8 = c - 8, the block's own d. Leaf; clobbers x0-x2, x9-x12, v0, v1, v6, v7.
+        .type gg_q40_rows, %function
+gg_q40_rows:
+        lsr     x9, x3, #5                      // blocks per row
+        cbz     x2, 3f
+        movi    v6.16b, #0x0F
+        movi    v7.16b, #8
+1:
+        add     x10, x1, x3                     // scales of this row
+        mov     x11, x9
+2:
+        ldrh    w12, [x0]
+        ldur    q0, [x0, #2]
+        add     x0, x0, #18
+        ushr    v1.16b, v0.16b, #4
+        and     v0.16b, v0.16b, v6.16b
+        sub     v1.16b, v1.16b, v7.16b
+        sub     v0.16b, v0.16b, v7.16b
+        stp     q0, q1, [x1], #32
+        strh    w12, [x10], #2
+        subs    x11, x11, #1
+        b.ne    2b
+        mov     x1, x10
+        subs    x2, x2, #1
+        b.ne    1b
+3:
+        ret
+        .size gg_q40_rows, . - gg_q40_rows
+
+// gg_d_q4_0: a Q4_0 block -> 32 float32 weights d * (c - 8) (one product each;
+// gg_item's rows as floats). Leaf.
+gg_d_q4_0:
+        ldr     h0, [x0], #2
+        fcvt    s0, h0
+        mov     x3, #0
+1:
+        and     x4, x3, #15
+        ldrb    w5, [x0, x4]
+        cmp     x3, #16
+        lsr     w6, w5, #4
+        csel    w5, w6, w5, hs
+        and     w5, w5, #15
+        sub     w5, w5, #8
+        scvtf   s1, w5
+        fmul    s1, s1, s0
+        str     s1, [x1, x3, lsl #2]
+        add     x3, x3, #1
+        cmp     x3, #32
+        b.lo    1b
+        ret
+
 // gg_d_q5_0: a Q5_0 block -> 32 float32 weights d * (q - 16) (one product each;
 // gg_item's rows as floats). Leaf.
 gg_d_q5_0:
@@ -8036,7 +8095,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
         .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
-        .quad   gg_c_iq4xs, gg_c_iq3s
+        .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -8059,6 +8118,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     gg_d_q5_1, 0, MR_TB_Q5_1, MR_TN_Q5_1, 0  // Q5_1
         FMT     gg_d_iq4nl, 0, MR_TB_IQ4_NL, MR_TN_IQ4_NL, 0  // IQ4_NL
         FMT     gg_d_iq4xs, 0, MR_TB_IQ4_XS, MR_TN_IQ4_XS, 0  // IQ4_XS
+        FMT     gg_d_q4_0, 0, MR_TB_Q4_0, MR_TN_Q4_0, 0  // Q4_0 (to Q8_0 rows: gg_q40_rows)
         FMT     gg_d_iq3s, 0, MR_TB_IQ3_S, MR_TN_IQ3_S, 0  // IQ3_S
 gg_families:
         MR_READ MR_FAMTAB

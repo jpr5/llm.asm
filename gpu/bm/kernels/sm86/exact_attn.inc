@@ -196,7 +196,13 @@ k_x_rope:
 ; (stride XA_TROW: LDS.128 of 32 rows conflict-free), which warps 0 .. 3 fill
 ; with coalesced loads, so the group's warps read each K row once per CTA
 ; (a group of 4 or more: p_x_att_t); shared 0xC200 (with 100 KB carveout:
-; two CTAs a SM). The same steps.
+; two CTAs a SM). The same steps. win (the _w kernels): the positions from lo =
+; max(n - c0[0x1a0], 0) on (a window of 0: from 0). The chunks end where they do
+; without one, so lo's is short where lo is inside it; c counts from that chunk.
+; R4: lo, R5: its chunk. And the head's attention sink a, a score without a
+; value: c0[0x1a8] f32 [query heads], or 0. One chunk: o_i = fl(c o_i), c = fl(S
+; / fl(S + exp(fl(a - M)))); several: L ends with + exp(fl(a - M)). R18: a (-inf
+; for none: exp 0, c 1), R23: c.
 %define XA_TILE     0x8000
 %define XA_TROW     (4 * _hd + 16)
 ; XA_LDGN, XA_STSN: a lane's _nv values of a row (4: .128, 2: .64)
@@ -214,7 +220,7 @@ k_x_rope:
     S_STS_64            %1, %2, %3, %4, %5
     %endif
 %endmacro
-%macro XATTN 3
+%macro XATTN 3-4 0
 %assign _hd %3
 %assign _nv (%3 / 32)
 align 256
@@ -239,6 +245,16 @@ align 256
     S_SHL_I             R6, R1, 12, CTRL_ALU(5)                ; shared base
     S_IADD3_I           R8, R7, 511, RZ, CTRL_ALU(6)
     S_SHF_R_U32_I       R8, R8, 9, CTRL_ALU(1)                 ; chunks
+    %if %4
+    S_MOV_C0            R118, 0x1a0, CTRL_ALU(6)               ; the window
+    S_ISETP_U32_I       CMP_EQ, P0, R118, 0, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_GE, P1, R118, R7, CTRL_ALU(1)
+    S_ISUB_R            R4, R7, R118, CTRL_YLD(13)
+    S_SEL_R             R4, RZ, R4, P0, CTRL_ALU(6)
+    S_SEL_R             R4, RZ, R4, P1, CTRL_ALU(6)            ; lo
+    S_SHF_R_U32_I       R5, R4, 9, CTRL_ALU(6)                 ; its chunk
+    S_ISUB_R            R8, R8, R5, CTRL_ALU(6)                ; the chunks from it on
+    %endif
     ; q: row b, head kv group + warp; lane's 4 values to shared
     S_IMAD_R            R116, R2, R113, R1, CTRL_ALU(6)        ; q head
     S_IMAD_R            R117, R3, R112, R0, CTRL_ALU(6)
@@ -267,6 +283,16 @@ align 256
     %endrep
     S_NOP               CTRL_WAIT(4, 2)
     S_BAR_SYNC          CTRL_ALU(6)
+    %if %4
+    S_MOV_C0            R112, 0x1a8, CTRL_ALU(1)
+    S_MOV_C0            R113, 0x1ac, CTRL_ALU(6)
+    S_LOP3_R            R114, R112, R113, LOP3_OR, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R112, R116, 4, R112, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R114, 0, CTRL_YLD(13)
+    S_MOV_I             R18, 0xff800000, CTRL_ALU(6)
+    S_LDG_E             R18, R112, 0, CTRL_WR(0, 2), PRED_P0
+    S_NOP               CTRL_WAIT(1, 6)
+    %endif
     ; phase: 1 with several chunks (a first pass for M_c, S_c), else 0
     S_ISETP_U32_I       CMP_GT, P0, R8, 1, CTRL_YLD(13)
     S_SEL_R             R9, R115, RZ, P0, CTRL_ALU(1)
@@ -277,10 +303,22 @@ align 256
     S_MOV_I             R31, 0, CTRL_ALU(6)
 
 .chunk:
+    %if %4
+    ; t0 = max(512 (c + lo's chunk), lo), m = its chunk's end or n - t0
+    S_IADD3_R           R16, R15, R5, RZ, CTRL_ALU(6)
+    S_SHL_I             R16, R16, 9, CTRL_ALU(6)
+    S_ISUB_R            R17, R7, R16, CTRL_ALU(6)
+    S_IMIN_S32_I        R17, R17, 512, CTRL_ALU(6)
+    S_IADD3_R           R17, R17, R16, RZ, CTRL_ALU(1)         ; the end
+    S_ISETP_U32_R       CMP_LT, P0, R16, R4, CTRL_YLD(13)
+    S_SEL_R             R16, R4, R16, P0, CTRL_ALU(6)
+    S_ISUB_R            R17, R17, R16, CTRL_ALU(6)
+    %else
     ; t0 = 512 c, m = min(512, n - t0)
     S_SHL_I             R16, R15, 9, CTRL_ALU(6)
     S_ISUB_R            R17, R7, R16, CTRL_ALU(6)
     S_IMIN_S32_I        R17, R17, 512, CTRL_ALU(6)
+    %endif
     XA_ITS
     ; ---- scores: position tt = 32 it + lane
 .sc_lp:
@@ -535,6 +573,12 @@ align 256
     S_STS               R117, (XA_ML + 4), R21, CTRL_RD(2, 2), PRED_P1
     S_BRA               .next, PRED_PT, CTRL_WAIT(4, 5)
 .probs:
+    %if %4
+    S_FSUB_R            R23, R18, R20, CTRL_ALU(6)
+    XEXP                R23, R23, R32
+    S_FADD_R            R23, R21, R23, CTRL_ALU(6)
+    XDIV                R23, R21, R23, R32                     ; c
+    %endif
     ; ---- p_t = fl(e_t fl(1 / S))
     S_MOV_I             R22, XF_ONE, CTRL_ALU(6)
     XDIV                R22, R22, R21, R32
@@ -619,7 +663,11 @@ align 256
     S_BRA               .merge_c, PRED_P0, CTRL_ALU(5)
     %assign _j 0
     %rep _nv
+    %if %4
+    S_FMUL_R            (28 + _j), R23, (24 + _j), CTRL_ALU(1)
+    %else
     S_MOV_R             (28 + _j), (24 + _j), CTRL_ALU(1)      ; one chunk: out = o
+    %endif
     %assign _j (_j + 1)
     %endrep
     S_BRA               .next, PRED_PT, CTRL_ALU(5)
@@ -676,6 +724,11 @@ align 256
     S_IADD3_I           R113, R113, 1, RZ, CTRL_ALU(6)
     S_BRA               .ml_lp, PRED_PT, CTRL_ALU(5)
 .ml_done:
+    %if %4
+    S_FSUB_R            R122, R18, R120, CTRL_ALU(6)
+    XEXP                R122, R122, R32
+    S_FADD_R            R121, R121, R122, CTRL_ALU(6)
+    %endif
     S_MOV_I             R9, 0, CTRL_ALU(1)
     S_MOV_I             R15, 0, CTRL_ALU(1)
     S_BRA               .chunk, PRED_PT, CTRL_ALU(5)

@@ -341,9 +341,9 @@
 %define WAIT_ALL                WAIT(0, 0, 0)
 %define _W10(w)                 (((((w) >> 10) & 0x3f) & 0xf) | ((((((w) >> 10) & 0x3f) >> 4) & 3) << 14) | (((w) & 7) << 4) | ((((w) >> 4) & 0x3f) << 8))
 
-; s_waitcnt_depctr: gfx11's VALU-transcendental wait (0x0f9f) has no hazard
+; s_waitcnt_depctr: gfx11's VALU-transcendental wait (0x0fff) has no hazard
 ; to cover on gfx10, so it writes nothing; other values as given
-%define DEPCTR_VA_VDST0         0x0f9f
+%define DEPCTR_VA_VDST0         0x0fff
 %macro s_waitcnt_depctr 1
 %if (%1) != DEPCTR_VA_VDST0
     _FIX_DEPCTR %1

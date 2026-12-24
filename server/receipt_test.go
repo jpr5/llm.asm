@@ -72,7 +72,7 @@ func TestReceiptBytes(t *testing.T) {
 			`"engine":{"name":"tie","version":"1.2.3","commit":"abc"},"arithmetic":"` + arithmeticVersion() + `","mode":"exact",` +
 			`"input":{"sha256":"` + sha([]byte(body)) + `"},"prompt":{"sha256":"` + idsSHA(7, 1<<17, 9) + `","tokens":3},` +
 			`"settings":{"temperature":0.7,"top_p":0.95,"seed":-5,"max_tokens":9,"thinking":false,"context":2048,"kv":"f16"},` +
-			`"output":{"sha256":"` + idsSHA(0, 1) + `","tokens":2,"finish_reason":"stop"},"created":` + created + `}`
+			`"output":{"sha256":"` + idsSHA(0, 1) + `","tokens":2,"finish_reason":"stop","text_sha256":"` + sha([]byte("ab")) + `"},"created":` + created + `}`
 	}
 	code, got := postRaw(t, ts.URL, body)
 	var a struct {
@@ -102,6 +102,76 @@ func TestReceiptBytes(t *testing.T) {
 	}
 	if string(a.Receipt) != want(a.Created.String()) {
 		t.Errorf("streamed receipt\n got %s\nwant %s", a.Receipt, want(a.Created.String()))
+	}
+}
+
+// What text_sha256 covers: message.content as a client reads it out of the
+// JSON, whatever bytes the tokens have, streamed or not. The cases are shared
+// with the bare-metal images (aarch64/baremetal/tests/text_test.py).
+func TestReceiptText(t *testing.T) {
+	raw, err := os.ReadFile("../tests/receipt/text.json")
+	if err != nil {
+		t.Skip("not in the repository")
+	}
+	var cases []struct {
+		Name   string
+		Tokens []string
+		Text   string
+		SHA256 string `json:"text_sha256"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) < 20 {
+		t.Fatal(len(cases), err)
+	}
+	type message struct{ Content string }
+	type answer struct {
+		Choices []struct {
+			Message, Delta message
+		}
+		Receipt *struct {
+			Output struct {
+				Text string `json:"text_sha256"`
+			}
+		}
+	}
+	for _, c := range cases {
+		ts, eng := receiptServer(t, "exact")
+		eng.tokens = nil
+		for _, h := range c.Tokens {
+			b, err := hex.DecodeString(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng.tokens = append(eng.tokens, b)
+		}
+		for _, stream := range []bool{false, true} {
+			body := `{"messages":[{"role":"user","content":"hi"}],"receipt":true}`
+			if stream {
+				body = strings.Replace(body, `"receipt"`, `"stream":true,"receipt"`, 1)
+			}
+			_, got := postRaw(t, ts.URL, body)
+			lines, text, sum := []string{got}, "", ""
+			if stream {
+				lines = strings.Split(strings.ReplaceAll(strings.TrimSuffix(got, "data: [DONE]\n\n"), "data: ", ""), "\n\n")
+			}
+			for _, l := range lines {
+				if strings.TrimSpace(l) == "" {
+					continue
+				}
+				var a answer
+				if err := json.Unmarshal([]byte(l), &a); err != nil {
+					t.Fatal(c.Name, err, l)
+				}
+				for _, x := range a.Choices {
+					text += x.Message.Content + x.Delta.Content
+				}
+				if a.Receipt != nil {
+					sum = a.Receipt.Output.Text
+				}
+			}
+			if text != c.Text || sum != c.SHA256 || sum != sha([]byte(text)) {
+				t.Errorf("%s, stream %v: text %q, sha256 %s; want %q, %s", c.Name, stream, text, sum, c.Text, c.SHA256)
+			}
+		}
 	}
 }
 

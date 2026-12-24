@@ -97,7 +97,7 @@ const (
 	tplGptOss    = 13
 	tplGranite4  = 14 // Granite 4.0: its default system message, a newline after <|end_of_text|>
 	tplGranite41 = 15 // Granite 4.1: the same turns, no default system message
-	tplChatMLTh  = 16 // ChatML, an empty system turn, <think></think> opening a reply (Granite 4.2)
+	tplChatMLTh  = 16 // ChatML, an empty system turn, <think></think> opening a reply (Granite 4.2, Nemotron 3.5)
 	tplChatMLBos = 17 // 16 after the BOS <s> (Nemotron 3)
 	tplQwen4     = 18 // Qwen4: "Reasoning effort is set to E." first, <think> after the assistant header
 )

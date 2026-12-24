@@ -71,6 +71,11 @@ func TestAttestationHTTPSim(t *testing.T) {
 	c := f.client(false, nil)
 	defer closeIdle(c)
 
+	for _, q := range []string{strings.Repeat("ab", 15), strings.Repeat("ab", 65), strings.Repeat("ab", 79), strings.Repeat("ab", 32) + "&receipt=" + strings.Repeat("ab", 32)} {
+		if r, _ := c.Get(f.url + "/v1/attestation?nonce=" + q); r.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %s", q, r.Status)
+		}
+	}
 	if r, _ := c.Get(f.url + "/v1/attestation?nonce=abcd"); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("short nonce: %d", r.StatusCode)
 	}

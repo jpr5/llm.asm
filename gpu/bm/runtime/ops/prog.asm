@@ -146,7 +146,7 @@ extern ops_many
 extern ops_mode, pack_derive_alt
 extern prog_table, prog_table_end
 extern tok_init, tok_encode, tok_piece, tok_special
-extern init_rope_freqs, compute_rope_cs
+extern init_rope_freqs, compute_rope_cs, log_f64
 
 global ops_entry, ops_probe, ops_gguf_arch
 global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
@@ -1876,8 +1876,14 @@ type_ok:
     test eax,eax
     jz .ok
     mov ecx,[rdi+TR_TYPE]
+    cmp ecx,WT_MXFP4                    ; (in the masks' bit 31)
+    je .mx
     cmp ecx,31
-    ja .no
+    jae .no
+    jmp .bit
+.mx:
+    mov ecx,31
+.bit:
     bt eax,ecx
     jnc .no
 .ok:
@@ -1910,6 +1916,7 @@ place:
     mov rbx,rdi
     cmp dword [rbx+TR_STRIDE],0
     jne .ok                             ; placed already (a tensor read twice)
+    mov dword [rbx+TR_USED],1
     mov eax,[rel g_lay]
     mov [rbx+TR_LAY],eax
     cmp eax,LAY_GGUF
@@ -2369,6 +2376,7 @@ upload_weights:
     push r13
     push r14
     push r15
+    call fin_init
     mov rdi,[rel g_wts_bytes]
     test rdi,rdi
     jz .ok
@@ -2430,6 +2438,9 @@ upload_weights:
     mov rsi,r12
     mov rdx,r15
     call stream
+    mov rdi,r12
+    mov rsi,r15
+    call fin_range
     mov rdi,r13
     mov rsi,[rel g_stage]
     mov rdx,r15
@@ -2532,6 +2543,8 @@ up_one:
     mov rsi,rax
     mov rdi,[rsp]
 .cv:
+    mov rax,[rel g_urow]                ; (an embedding's rows are never reordered)
+    call fin_up
     mov rdx,[rbx+TR_NE0]
     call [r15+PL_CONVERT]
     inc qword [rel g_urow]
@@ -2564,6 +2577,8 @@ up_one:
     pop r13
     pop r12
     ret
+
+%include "finite.inc"
 
 ; stream(rdi = dst, rsi = src, rdx = bytes): non-temporal copy
 stream:
@@ -3332,6 +3347,8 @@ rope_static:
 rope_yarn:
     push rbx
     mov rax,[rel g_arch]
+    cmp dword [rax],'gpt-'
+    je .go
     cmp dword [rax],'qwen'
     jne .no
     cmp word [rax+4],'3'                ; (and its NUL)
@@ -3379,6 +3396,140 @@ rope_yarn:
     call say
     mov rax,-1
     pop rbx
+    ret
+
+;
+; .go: a gpt-oss file's (docs/EXACT.md "gpt-oss"; shared/gptoss.inc go_setup,
+; operation for operation): YaRN by correction dimensions, in binary64:
+; corr(b) = hd ln(n / (b 2 pi)) / (2 ln theta), lo = max(floor(corr(fast)), 0),
+; hi = min(ceil(corr(slow)), hd - 1), t_i = (i - lo) / max(hi - lo, 0.001) held
+; to 0 .. 1, inv_i *= (1 / f) (1 - (1 - t_i)) + (1 - t_i); cos and sin times
+; (float)(0.1 ln f + 1). [rsp] 2 ln theta, +8 lo, +16 span, +24 1 / f, +32 f
+rope_yarn.go:
+    sub rsp,48
+    lea rdi,[rel k_ystype]
+    call kv_find
+    test rax,rax
+    jz .gret                            ; no scaling
+    cmp edx,8
+    jne .gbad
+    cmp qword [rax],4
+    jne .gbad
+    cmp dword [rax+8],'none'
+    je .gret
+    cmp dword [rax+8],'yarn'
+    jne .gbad
+    lea rdi,[rel k_ysfac]
+    call meta_value
+    jc .gbad
+    cmp eax,0x3f800000                  ; the factor: 1 or more, finite
+    jb .gbad
+    cmp eax,0x7f800000
+    jae .gbad
+    movd xmm0,eax
+    cvtss2sd xmm0,xmm0
+    movsd [rsp+32],xmm0
+    movsd xmm1,[rel yg_one]
+    divsd xmm1,xmm0
+    movsd [rsp+24],xmm1
+    movd xmm0,[rel g_rope_theta]
+    cvtss2sd xmm0,xmm0
+    call log_f64
+    addsd xmm0,xmm0
+    movsd [rsp],xmm0
+    lea rdi,[rel k_ysfast]
+    mov eax,0x42000000                  ; 32 and 1 where the file has none
+    call .corr
+    jc .gbad
+    roundsd xmm0,xmm0,9
+    xorpd xmm1,xmm1
+    maxsd xmm0,xmm1
+    movsd [rsp+8],xmm0
+    lea rdi,[rel k_ysslow]
+    mov eax,0x3f800000
+    call .corr
+    jc .gbad
+    roundsd xmm0,xmm0,10
+    mov rax,[rel g_rope_rot]
+    dec rax
+    cvtsi2sd xmm1,rax
+    minsd xmm0,xmm1
+    subsd xmm0,[rsp+8]
+    maxsd xmm0,[rel yg_min]
+    movsd [rsp+16],xmm0
+    lea rdi,[rel inv_freq]
+    mov rcx,[rel g_rope_rot]
+    shr rcx,1
+    xor edx,edx
+    movsd xmm3,[rel yg_one]
+    xorpd xmm4,xmm4
+.gmix:
+    cvtsi2sd xmm0,rdx
+    subsd xmm0,[rsp+8]
+    divsd xmm0,[rsp+16]
+    maxsd xmm0,xmm4                     ; t
+    minsd xmm0,xmm3
+    movapd xmm1,xmm3
+    subsd xmm1,xmm0                     ; 1 - t
+    movapd xmm2,xmm3
+    subsd xmm2,xmm1
+    mulsd xmm2,[rsp+24]
+    addsd xmm2,xmm1
+    mulsd xmm2,[rdi+rdx*8]
+    movsd [rdi+rdx*8],xmm2
+    inc rdx
+    cmp rdx,rcx
+    jb .gmix
+    movsd xmm0,[rsp+32]
+    call log_f64
+    mulsd xmm0,[rel yg_tenth]
+    addsd xmm0,[rel yg_one]
+    cvtsd2ss xmm0,xmm0
+    movd [rel g_rope_af],xmm0
+.gret:
+    add rsp,48
+    jmp rope_yarn.no
+.gbad:
+    add rsp,48
+    jmp rope_yarn.bad
+; .corr(rdi = beta's key, eax = its default) -> xmm0, CF 1: a beta or an original
+; context that is none
+.corr:
+    push rax
+    call meta_value
+    jc .cd
+    mov [rsp],rax
+.cd:
+    pop rax
+    mov eax,eax
+    test eax,eax
+    jz .cbad
+    cmp eax,0x7f800000
+    jae .cbad
+    push rax
+    lea rdi,[rel k_ysctx]
+    call meta_value
+    pop rcx
+    jc .cbad
+    mov eax,eax
+    test rax,rax
+    jz .cbad
+    cvtsi2sd xmm1,rax
+    movd xmm0,ecx
+    cvtss2sd xmm0,xmm0
+    mulsd xmm0,[rel yg_2pi]
+    divsd xmm1,xmm0
+    movapd xmm0,xmm1
+    sub rsp,8
+    call log_f64
+    add rsp,8
+    cvtsi2sd xmm1,qword [rel g_rope_dims]
+    mulsd xmm0,xmm1
+    divsd xmm0,[rsp+8]
+    clc
+    ret
+.cbad:
+    stc
     ret
 
 ; rope_extras() -> rax 0 | -1: RoPE table g_ro_idx's extras (the
@@ -4320,8 +4471,12 @@ set_state:
 run_decode:
     push rbx
     push r12
-    mov ebx,edi
     mov r12d,esi
+    push rdi
+    mov rsi,rsp
+    mov ecx,1
+    call fin_tokens
+    pop rbx                             ; the token
     mov edi,[rel g_pos]
     call pack_regime
     cmp eax,[rel g_regime]
@@ -4357,6 +4512,7 @@ run_decode:
 .done:
     inc dword [rel g_pos]
 .out:
+    call fin_out
     call out_token
     pop r12
     pop rbx
@@ -4389,6 +4545,7 @@ lo_reset:
     push rbx
     push r12
     mov dword [rel g_pos],0
+    call fin_reset
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
     xor ebx,ebx
@@ -4500,6 +4657,9 @@ lo_prefill:
     call run_decode
     jmp .next
 .batch:
+    mov rsi,r12
+    mov rcx,r14
+    call fin_tokens
     mov rdi,[rel ops_ctx+OC_IDS]
     mov rsi,r12
     mov rcx,r14
@@ -4570,6 +4730,7 @@ lo_prefill:
     call say_graph
     call gpu_timeout
 .done:
+    call fin_out
     pop r15
     pop r14
     pop r13
@@ -4771,6 +4932,13 @@ k_name:         db "general.name", 0
 k_ystype:       db "@rope.scaling.type", 0
 k_ysfac:        db "@rope.scaling.factor", 0
 k_ysctx:        db "@rope.scaling.original_context_length", 0
+k_ysfast:       db "@rope.scaling.yarn_beta_fast", 0
+k_ysslow:       db "@rope.scaling.yarn_beta_slow", 0
+align 8
+yg_one:         dq 1.0
+yg_tenth:       dq 0.1
+yg_min:         dq 0.001
+yg_2pi:         dq 6.283185307179586
 s_yarn:         db "ops: the file's RoPE scaling is not supported (YaRN with a factor above 1 and an original context is)", 10, 0
 align 8
     YARN_CONST
@@ -4782,7 +4950,7 @@ gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
 type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  -1, 0, 0
+                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data
 align 8

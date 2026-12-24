@@ -36,6 +36,8 @@
 ; machine (tcp.asm only accepts connections): active open, the request in one
 ; segment, in-order receive into a buffer, FIN or Content-Length ends the
 ; answer. net.asm hands it ARP replies and the segments addressed to its port.
+; The confidential VM image asks once more while it serves, for the TD quote of its
+; evidence (md_quote_start, Azure).
 ; ============================================================================
 
 %include "bm.inc"
@@ -52,7 +54,11 @@
 %define S_FAIL          4               ; reset, or the answer does not fit
 %define S_CLOSED        5               ; over: late segments are acknowledged
 %define BUF_SIZE        266240          ; 256 KiB of user data (Google's limit) and its header
+%ifdef BM_CVM
+%define REQ_MAX         2048            ; md_quote_start's request
+%else
 %define REQ_MAX         768
+%endif
 %define TOKEN_MAX       256
 %define ALLOW_LEN       29              ; "TIE_ALLOW_UNPROTECTED_MEMORY="
 %define SESS_MAX        128
@@ -65,6 +71,11 @@
 %define C_AWS           1
 %define C_AZURE         2
 %define C_GCP           3
+%define REQ_SEG         1200            ; BM_CVM: bytes of a request in one segment
+%define MQ_ARP          0               ; g_mq_step
+%define MQ_CONN         1
+%define MQ_PAUSE        2
+%define QT_NS           5000000000      ; one attempt at a quote
 %define R_FOUND         0               ; md_fetch: user data in rdx, rcx
 %define R_NONE          1               ;           the instance has none
 %define R_FAIL          2               ;           no usable answer
@@ -77,6 +88,9 @@ extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_google
 
 section .text
 global md_token, md_arp_input, md_tcp_input, g_md_lport, g_md_ip
+%ifdef BM_CVM
+global md_quote_start, md_quote_poll
+%endif
 
 ; ----------------------------------------------------------------------------
 ; md_token(): settle g_cfg's token as described above
@@ -563,15 +577,9 @@ md_arp_input:                           ; (taken only as on ARM, metadata.s)
     mov     qword [rel g_md_mac_ok], 1
 .r: ret
 
-; ----------------------------------------------------------------------------
-; md_get(): send g_md_req on a new connection -> rax = HTTP status (0: no
-; usable answer), rdx = body, rcx = its length (in g_md_buf)
-; rbx = deadline, r12 = retransmission interval, r13 = next retransmission
-; ----------------------------------------------------------------------------
-md_get:
-    push    rbx
-    push    r12
-    push    r13
+; MD_OPEN: a new connection for g_md_req. MD_TAKE: the whole answer is in: say so,
+; and md_parse's results.
+%macro  MD_OPEN 0
     mov     qword [rel g_md_len], 0
     mov     qword [rel g_md_acked], 0
     call    net_rand                    ; sequence number and port: unpredictable
@@ -588,6 +596,30 @@ md_get:
     mov     [rel g_md_lport], ecx
     mov     qword [rel g_md_state], S_SYN
     call    md_syn
+%endmacro
+%macro  MD_TAKE 0
+    mov     edi, F_FIN | F_ACK
+    mov     esi, [rel g_md_snd_nxt]
+    xor     edx, edx
+    xor     ecx, ecx
+    call    md_seg
+    inc     dword [rel g_md_snd_nxt]
+    mov     qword [rel g_md_state], S_CLOSED
+    mov     rdi, [rel g_md_buf]
+    mov     rsi, [rel g_md_len]
+    call    md_parse
+%endmacro
+
+; ----------------------------------------------------------------------------
+; md_get(): send g_md_req on a new connection -> rax = HTTP status (0: no
+; usable answer), rdx = body, rcx = its length (in g_md_buf)
+; rbx = deadline, r12 = retransmission interval, r13 = next retransmission
+; ----------------------------------------------------------------------------
+md_get:
+    push    rbx
+    push    r12
+    push    r13
+    MD_OPEN
     call    plat_clock_ns
     mov     rbx, REQ_NS
     add     rbx, rax                    ; deadline
@@ -636,16 +668,7 @@ md_get:
     call    md_send_req
     jmp     .l
 .got:
-    mov     edi, F_FIN | F_ACK
-    mov     esi, [rel g_md_snd_nxt]
-    xor     edx, edx
-    xor     ecx, ecx
-    call    md_seg
-    inc     dword [rel g_md_snd_nxt]
-    mov     qword [rel g_md_state], S_CLOSED
-    mov     rdi, [rel g_md_buf]
-    mov     rsi, [rel g_md_len]
-    call    md_parse
+    MD_TAKE
     jmp     .r
 .timeout:
     cmp     qword [rel g_md_state], S_OPEN
@@ -677,6 +700,27 @@ md_syn:
     xor     ecx, ecx
     jmp     md_seg
 md_send_req:
+%ifdef BM_CVM
+    push    rbx                         ; a request may be longer than a segment
+    xor     ebx, ebx
+.seg:
+    mov     edi, F_PSH | F_ACK
+    mov     esi, [rel g_md_iss]
+    lea     esi, [rsi + rbx + 1]
+    lea     rdx, [rel g_md_req]
+    add     rdx, rbx
+    mov     rcx, [rel g_md_rlen]
+    sub     rcx, rbx
+    mov     eax, REQ_SEG
+    cmp     rcx, rax
+    cmova   rcx, rax
+    add     rbx, rcx
+    call    md_seg
+    cmp     rbx, [rel g_md_rlen]
+    jb      .seg
+    pop     rbx
+    ret
+%endif
     mov     edi, F_PSH | F_ACK
     mov     esi, [rel g_md_iss]
     inc     esi
@@ -1104,6 +1148,306 @@ md_parse:
     pop     r12
     pop     rbx
     ret
+
+%ifdef BM_CVM
+; ----------------------------------------------------------------------------
+; The Azure host's quoting service (attest.asm), asked while the server runs: no
+; waiting in here.
+;
+; md_quote_start(rdi = TD report): POST /acc/tdquote {"report":"BASE64URL"}
+; md_quote_poll(rdi = room for the quote, rsi = its bytes) -> rax = 0 not yet, the
+; quote's length, or -1: no usable answer in ATTEMPTS tries. The answer is
+; {"quote":"BASE64URL"}. It is the host's word: only its size is checked here.
+; ----------------------------------------------------------------------------
+%define QT_REPORT       1024            ; bytes of a TD report
+%define QT_B64          1366            ; its characters
+md_quote_start:
+    push    rbx
+    mov     rbx, rdi
+    call    rq_reset
+    lea     rdi, [rel s_az_quote]
+    call    rq_s
+    lea     r8, [rel g_md_req]          ; base64url, unpadded
+    add     r8, [rel g_md_rlen]
+    lea     r9, [rel b64url]
+    mov     esi, QT_REPORT
+.b: xor     eax, eax                    ; three bytes, high first
+    mov     ecx, 3
+.t: shl     eax, 8
+    test    esi, esi
+    jz      .z
+    mov     al, [rbx]
+    inc     rbx
+    dec     esi
+.z: loop    .t
+    mov     ecx, 18
+.c: mov     edx, eax
+    shr     edx, cl
+    and     edx, 63
+    mov     dl, [r9 + rdx]
+    mov     [r8], dl
+    inc     r8
+    sub     ecx, 6
+    jns     .c
+    test    esi, esi
+    jnz     .b
+    add     qword [rel g_md_rlen], QT_B64 ; (the last quad's two characters more
+    lea     rdi, [rel s_az_quote_end]   ; are written over)
+    call    rq_s
+    pop     rbx
+    cmp     qword [rel g_md_buf], 0     ; metadata=off: md_token has not been here
+    jne     .set
+    mov     dword [rel g_md_ip], 0xFEA9FEA9
+    mov     dword [rel g_md_port], 0x5000
+    sub     rsp, 8
+    mov     edi, BUF_SIZE
+    call    plat_alloc
+    add     rsp, 8
+    mov     [rel g_md_buf], rax
+.set:
+    mov     qword [rel g_mq_left], ATTEMPTS
+; one attempt: the next hop's address first
+mq_again:
+    mov     ecx, [rel g_md_ip]
+    mov     eax, [rel g_net_ip]
+    xor     eax, ecx
+    test    eax, [rel g_net_mask]
+    jz      .ask
+    mov     eax, [rel g_net_gw]
+    test    eax, eax
+    cmovnz  ecx, eax
+.ask:
+    mov     [rel g_md_arp_ip], ecx
+    xor     eax, eax
+    mov     [rel g_md_mac_ok], rax
+    mov     [rel g_md_big], rax
+    mov     [rel g_md_why], rax
+    mov     [rel g_md_status], rax
+    mov     [rel g_mq_next], rax
+    mov     qword [rel g_mq_step], MQ_ARP
+    sub     rsp, 8
+    call    plat_clock_ns
+    add     rsp, 8
+    mov     rcx, QT_NS
+    add     rax, rcx
+    mov     [rel g_mq_until], rax
+    ret
+
+md_quote_poll:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rdi
+    mov     r13, rsi
+    cmp     qword [rel g_md_buf], 0
+    je      .none
+    call    plat_clock_ns
+    mov     rbx, rax                    ; now
+    cmp     qword [rel g_mq_step], MQ_CONN
+    je      .conn
+    cmp     qword [rel g_mq_step], MQ_PAUSE
+    je      .pause
+    cmp     qword [rel g_md_mac_ok], 0
+    jne     .open
+    mov     qword [rel g_md_why], 4     ; no ARP answer
+    cmp     rbx, [rel g_mq_until]
+    jae     .failed
+    cmp     rbx, [rel g_mq_next]
+    jb      .later
+    mov     rax, ARP_EVERY_NS
+    add     rax, rbx
+    mov     [rel g_mq_next], rax
+    call    arp_ask
+    jmp     .later
+.open:
+    mov     qword [rel g_md_why], 0
+    mov     dword [rel g_md_arp_ip], 0
+    MD_OPEN
+    mov     rax, RTO_NS
+    mov     [rel g_mq_rto], rax
+    add     rax, rbx
+    mov     [rel g_mq_next], rax
+    mov     qword [rel g_mq_step], MQ_CONN
+    jmp     .later
+.conn:                                  ; md_get's loop, one round of it
+    mov     rax, [rel g_md_state]
+    cmp     rax, S_FAIL
+    je      .broken
+    cmp     rax, S_DONE
+    je      .got
+    cmp     rax, S_OPEN
+    jne     .timers
+    mov     rdi, [rel g_md_buf]
+    mov     rsi, [rel g_md_len]
+    call    md_head
+    test    rax, rax
+    jz      .room
+    test    rdx, rdx
+    js      .room
+    add     rax, rdx
+    cmp     [rel g_md_len], rax
+    jae     .got
+.room:
+    cmp     qword [rel g_md_len], BUF_SIZE - 2048
+    jb      .timers
+    mov     qword [rel g_md_big], 1
+    jmp     .abort
+.timers:
+    cmp     rbx, [rel g_mq_until]
+    jae     .abort
+    cmp     rbx, [rel g_mq_next]
+    jb      .later
+    mov     rax, [rel g_mq_rto]
+    add     rax, rax
+    mov     [rel g_mq_rto], rax
+    add     rax, rbx
+    mov     [rel g_mq_next], rax
+    cmp     qword [rel g_md_state], S_SYN
+    jne     .resend
+    call    md_syn
+    jmp     .later
+.resend:
+    cmp     qword [rel g_md_acked], 0
+    jne     .later
+    call    md_send_req
+    jmp     .later
+.got:
+    MD_TAKE
+    test    rax, rax
+    jz      .failed
+    cmp     rax, 200
+    jne     .status
+    mov     rdi, rdx
+    mov     rsi, rcx
+    call    mq_field
+    test    rax, rax
+    js      .odd
+    jz      .odd
+    cmp     rax, r13
+    ja      .odd
+    mov     rdi, r12
+    mov     rsi, rdx
+    mov     rcx, rax
+    rep     movsb
+    jmp     .r
+.odd:
+    mov     qword [rel g_md_why], 5
+    jmp     .failed
+.status:
+    mov     [rel g_md_status], rax
+    mov     qword [rel g_md_why], 1
+    jmp     .failed
+.abort:
+    cmp     qword [rel g_md_state], S_OPEN
+    jne     .broken
+    mov     edi, F_RST | F_ACK
+    mov     esi, [rel g_md_snd_nxt]
+    xor     edx, edx
+    xor     ecx, ecx
+    call    md_seg
+.broken:
+    cmp     qword [rel g_md_big], 0
+    je      .failed
+    mov     qword [rel g_md_why], 2
+.failed:
+    mov     qword [rel g_md_state], S_CLOSED
+    KPUTS   "attest: no quote from the Azure host ("
+    lea     rax, [rel why_text]
+    mov     rcx, [rel g_md_why]
+    mov     rdi, [rax + rcx * 8]
+    call    kputs
+    mov     rdi, [rel g_md_status]
+    test    rdi, rdi
+    jz      .why_end
+    call    kputu
+.why_end:
+    KPUTS   ") after "
+    mov     rax, rbx
+    mov     rcx, QT_NS
+    add     rax, rcx
+    sub     rax, [rel g_mq_until]
+    xor     edx, edx
+    mov     ecx, 1000000
+    div     rcx
+    mov     rdi, rax
+    call    kputu
+    KPUTS   ` ms\n`
+    dec     qword [rel g_mq_left]
+    jz      .none
+    mov     rax, RETRY_NS
+    add     rax, rbx
+    mov     [rel g_mq_next], rax
+    mov     qword [rel g_mq_step], MQ_PAUSE
+    jmp     .later
+.pause:
+    cmp     rbx, [rel g_mq_next]
+    jb      .later
+    call    mq_again
+.later:
+    xor     eax, eax
+.r: pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.none:
+    mov     rax, -1
+    jmp     .r
+
+; mq_field(rdi = the answer's body, rsi = length) -> rdx = the bytes of
+; "quote":"BASE64URL", decoded in place, rax = how many; -1: not there, or not
+; base64
+mq_field:
+    lea     r8, [rdi + rsi]             ; end
+    xor     ecx, ecx                    ; characters of the name matched
+    lea     r9, [rel s_quote]
+.n: cmp     rdi, r8
+    jae     .bad
+    mov     al, [rdi]
+    inc     rdi
+    cmp     ecx, 7                      ; behind the name: blanks and the colon
+    jb      .name
+    cmp     al, ' '
+    je      .n
+    cmp     al, ':'
+    je      .n
+    cmp     al, '"'
+    jne     .bad
+    jmp     .value
+.name:
+    cmp     al, [r9 + rcx]
+    je      .m
+    xor     ecx, ecx
+    cmp     al, '"'                     ; it may be the name's first
+    jne     .n
+.m: inc     ecx
+    jmp     .n
+.value:
+    mov     rdx, rdi
+.v: cmp     rdi, r8
+    jae     .bad
+    mov     al, [rdi]
+    cmp     al, '"'
+    je      .end
+    cmp     al, '-'                     ; to the alphabet md_b64 reads
+    jne     .u
+    mov     byte [rdi], '+'
+.u: cmp     al, '_'
+    jne     .w
+    mov     byte [rdi], '/'
+.w: inc     rdi
+    jmp     .v
+.end:
+    push    rdx
+    mov     rsi, rdi
+    sub     rsi, rdx
+    mov     rdi, rdx
+    call    md_b64
+    pop     rdx
+    ret
+.bad:
+    mov     rax, -1
+    ret
+%endif
 
 ; md_unchunk(rdi = chunked body, rsi = length) -> rax = length of the data,
 ; joined in place, or -1 if malformed
@@ -1563,10 +1907,26 @@ s_az_get:       db `GET /metadata/instance/compute/userData?api-version=2021-01-
 s_gcp_get:      db `GET /computeMetadata/v1/instance/attributes/user-data HTTP/1.1\r\n`
                 db `Host: metadata.google.internal\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n`, 0
 
+%ifdef BM_CVM
+s_w_quote:      db "an answer without a quote", 0
+s_az_quote:     db `POST /acc/tdquote HTTP/1.1\r\nHost: 169.254.169.254\r\nMetadata: true\r\n`
+                db `Content-Type: application/json\r\nContent-Length: 1379\r\nConnection: close\r\n\r\n`
+.body:          db `{"report":"`, 0
+s_az_quote_end: db `"}`, 0
+%if QT_B64 + (s_az_quote_end - s_az_quote.body - 1) + 2 != 1379
+%error "md_quote_start's Content-Length"
+%endif
+s_quote:        db '"quote"', 0         ; (its NUL is never compared)
+b64url:         db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+%endif
+
 section .data
 align 8
 cloud_text:     dq s_c_none, s_c_aws, s_c_azure, s_c_gcp
 why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
+%ifdef BM_CVM
+                dq s_w_quote
+%endif
 
 section .bss
 alignb 8
@@ -1597,5 +1957,13 @@ g_md_status:    resq 1                  ; last HTTP status that was not used
 g_md_v1:        resq 1                  ; AWS answered without an IMDSv2 session
 g_md_rlen:      resq 1
 g_md_req:       resb REQ_MAX
+%ifdef BM_CVM
+alignb 8
+g_mq_step:      resq 1                  ; MQ_*
+g_mq_left:      resq 1                  ; attempts left
+g_mq_until:     resq 1                  ; when this one is given up
+g_mq_next:      resq 1                  ; the next ARP request, segment or attempt
+g_mq_rto:       resq 1
+%endif
 g_md_sess:      resb SESS_MAX + 8       ; AWS session token
 g_md_token:     resb TOKEN_MAX + 8

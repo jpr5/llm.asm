@@ -1181,7 +1181,8 @@ controller). `CVM=1` runs the x86 confidential VM image
 ([BAREMETAL-X86.md](BAREMETAL-X86.md#the-confidential-vm-image)): built with
 `make baremetal-image-x86-cvm` (`LICENSES_DIR=dir` puts its `BUILD.JSON` on
 the volume), always with the token in the user data, the sizes
-`Standard_DC2as_v5`, `DC2ads_v5`; `3-launch.sh` makes a Compute Gallery
+`Standard_DC2as_v5`, `DC2ads_v5` (`VM_SIZE=Standard_DC2es_v6` for Intel TDX,
+`LOCATION=westus`); `3-launch.sh` makes a Compute Gallery
 image definition of security type `ConfidentialVMSupported` in the rig's
 group and boots a confidential VM from it (guest state encrypted, vTPM on,
 Secure Boot off).

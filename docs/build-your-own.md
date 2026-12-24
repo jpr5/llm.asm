@@ -91,7 +91,7 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Container | not GGUF version 3 |
 | Architecture | `general.architecture` is not one of `qwen3`, `qwen35`, `qwen35moe`, `llama`, `qwen2`, `granite`, `phi3`, `gemma4` |
 | Shapes | dims not multiples of 32, head dim not a multiple of 32, query heads not a multiple of KV heads, more than 255 layers, a matrix row over 32,768 values |
-| Weight types | a type the engine has no conversion for (Q4_0, Q5_0, IQ formats, ...), or a K type on rows that are not multiples of 256 |
+| Weight types | a type the engine has no conversion for (Q4_1, the 1- to 3-bit IQ formats, ...), or a K type on rows that are not multiples of 256 |
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
 
@@ -123,11 +123,9 @@ A resized embedding (more rows than the base model) loads if the GGUF's vocabula
 | Type | |
 |---|---|
 | Q8_0, Q4_K (and the Q4_K tensors of Q4_K_M) | run as they are |
-| Q6_K, Q5_K, Q3_K, Q2_K, F16, BF16, F32 | load, but become Q8_0 at load: Q8_0's memory and speed |
-| Q4_0 | refused. Quantize to Q4_K_M instead (about the same size, closer to the original); for Qwen3 checkpoints `scripts/export_weights.py --quant q4_0` writes the engine's own Q4_0 file |
+| Q6_K, Q5_K, Q5_0, Q5_1, Q3_K, Q2_K, IQ4_NL, IQ4_XS, F16, BF16, F32 | load, but become Q8_0 at load: Q8_0's memory and speed |
+| Q4_0 | loads with the file's exact weights, as Q8_0 rows: Q8_0's memory and speed. If you quantize yourself, take Q4_K_M (about the same size, closer to the original); for Qwen3 checkpoints `scripts/export_weights.py --quant q4_0` writes the engine's own Q4_0 file, which runs as it is |
 | anything else | refused |
-
-GGUF Q4_0 is refused rather than converted: the engine's Q4_0 rows have another block layout, so reading them means a repacking loader in both assembly engines and the bare-metal image for a type Q4_K_M does better.
 
 ## The build manifest
 

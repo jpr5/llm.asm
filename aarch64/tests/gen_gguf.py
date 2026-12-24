@@ -79,7 +79,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VOCAB = 151936
-T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
+T_F32, T_F16, T_Q4_0, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 2, 8, 10, 11, 12, 13, 14, 30
 T_IQ3_S = 21
 U32, I32, F32, BOOL, STR, ARR = 4, 5, 6, 7, 8, 9
 SPECIALS = {151643: b"<|endoftext|>", 151644: b"<|im_start|>", 151645: b"<|im_end|>"}
@@ -180,6 +180,14 @@ def q8_tensor(rng, M, K):
     return np.concatenate([d.view(np.uint8).reshape(M, K // 32, 2), q.view(np.uint8)], axis=2).tobytes()
 
 
+def q4_0_tensor(rng, M, K):
+    """Random Q4_0 blocks: w = d * (c - 8), c four bits (low nibbles first)."""
+    n = K // 32
+    d = (rng.uniform(0.5, 1.5, (M, n, 1)) / (8 * np.sqrt(K))).astype(np.float16)
+    body = rng.integers(0, 256, (M, n, 16), dtype=np.uint8)
+    return np.concatenate([d.view(np.uint8).reshape(M, n, 2), body], axis=2).tobytes()
+
+
 def q4k_tensor(rng, M, K):
     """Random Q4_K super-blocks: w = d * sc * q - dmin * m with sc, m up to 63 and q up to 15."""
     n = K // 256
@@ -246,7 +254,7 @@ def float_tensor(dtype):
     return make
 
 
-MAKE = {T_IQ3_S: iq3s_tensor, T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q5_K: q5k_tensor, T_Q3_K: q3k_tensor, T_Q2_K: q2k_tensor,
+MAKE = {T_IQ3_S: iq3s_tensor, T_Q8_0: q8_tensor, T_Q4_0: q4_0_tensor, T_Q4_K: q4k_tensor, T_Q5_K: q5k_tensor, T_Q3_K: q3k_tensor, T_Q2_K: q2k_tensor,
         T_F32: float_tensor("<f4"), T_F16: float_tensor("<f2"), T_BF16: float_tensor("bf16")}
 
 
@@ -630,6 +638,7 @@ def main():
     #   g6  as a Q4_K_S file: projections Q4_K, attn_v and ffn_down Q5_K in layer 0, embedding Q6_K
     #   g7  every matrix Q3_K     g8  every matrix Q2_K     g9  every matrix F16
     #   g10 projections F32       g11 projections BF16      g12 one type per projection, all nine
+    #   g13 every matrix Q4_0 (moved: codes c - 8, the blocks' own scales)
     files["conv"] = []
     emb = "token_embd.weight"
     for name, kind, types in (
@@ -645,7 +654,8 @@ def main():
             ("synth-g12-all.gguf", "conv", {
                 "attn_q.weight": T_Q5_K, "attn_k.weight": T_Q2_K, "attn_v.weight": T_F16,
                 "attn_output.weight": T_Q3_K, "ffn_gate.weight": T_BF16, "ffn_up.weight": T_Q6_K,
-                "ffn_down.weight": T_F32, emb: T_Q5_K})):
+                "ffn_down.weight": T_F32, emb: T_Q5_K}),
+            ("synth-g13-q40.gguf", "conv", dict({p: T_Q4_0 for p in proj}, **{emb: T_Q4_0}))):
         blob, _ = build(np.random.default_rng(a.seed + 3), template, shape=big, mtypes=types)
         open(os.path.join(a.out, name), "wb").write(blob)
         files[kind].append(name)

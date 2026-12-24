@@ -146,6 +146,9 @@ requests each in fast mode.
 - Once, after 60 starts of the driver in 13 minutes, the host took 30 s to hand
   the card over.  The engine asks again by itself.
 - Not run: the smaller sizes, more than one card, Kubernetes, days of service.
+- The kernels have changed since that run.  They wait for a reciprocal or a square
+  root before they use it, as LLVM does for this card.  That version has run on
+  the emulator only.
 
 `make test-gpu-v710` checks all of this that can be checked without a card
 (`V710_OPTS="--emulate --images"`: also the program and the container on the

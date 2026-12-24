@@ -2,25 +2,31 @@
 // and the replay receipts an attesting server signs (docs/RECEIPTS.md).
 // scripts/tie verify --attest and --receipt run it.
 //
-//	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
+//	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR]
+//	                  [--receipt FILE [--request FILE]] [expectations]
 //	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie-attest receipt --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
-//	tie-attest gpu --report FILE [--nonce HEX] [--at TIME] [--json]
+//	tie-attest gpu --report FILE [--nonce HEX] [--at TIME] [--json] [--fetch-certs [--save FILE] | --nvidia-collateral FILE]
 //
 // receipt checks a signed receipt, or the whole answer that carried it,
 // against evidence saved from the server start that made it (verify --save
 // DIR, or the evidence file itself), offline.
 //
+// verify --receipt checks a receipt against evidence that it asks the server for
+// now. For one without a signature, of the no-OS image, it asks for evidence
+// for this receipt; with --save, receipt then checks it offline too.
+//
 // gpu checks a report signed by an NVIDIA GPU, on its own (gpu.go).
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
-// --server-sha256 H, --model-sha256 H, --snp-measurement H (repeatable), --pcr N=H
+// --server-sha256 H, --model-sha256 H, --ple-sha256 H, --draft-sha256 H, --kev-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --attest-platform P (repeatable; default: the confidential
 // VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
 // --fetch-certs fetches Intel's collateral, without which the TCB status is
-// not checked (a warning says so; tdx.go); for the bare-metal
+// not checked (a warning says so; tdx.go); for a GPU's report, --nvidia-collateral FILE,
+// or --fetch-certs to get it from NVIDIA (nvidia.go); for the bare-metal
 // image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4, on tdx RTMR1) and
 // --config LLM.CFG (one without token=: the image refuses a token in its
 // measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
@@ -131,11 +137,13 @@ func pins(name string, l list) (map[int]string, error) {
 type common struct {
 	manifest              string
 	engine, server, model string
+	ple, draft, kev       string
 	snp, pcrs, platforms  list
 	efis, images          list
 	config                string
 	noPlatform, fetch     bool
 	jsonOut               bool
+	nvidia                string
 	tdx                   tdxFlags
 }
 
@@ -144,20 +152,25 @@ func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.engine, "engine-sha256", "expected sha256 of the engine binary")
 	oneVar(fs, &c.server, "server-sha256", "expected sha256 of the server binary")
 	oneVar(fs, &c.model, "model-sha256", "expected sha256 of the model file; needed when the manifest names no model")
+	oneVar(fs, &c.ple, "ple-sha256", "expected sha256 of the PLE table, a Qwen4 model's second file; needed when the manifest does not name it")
+	oneVar(fs, &c.draft, "draft-sha256", "expected sha256 of the draft model")
+	oneVar(fs, &c.kev, "kev-sha256", "expected sha256 of the Kev head")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
-	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
+	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
+	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
-	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model, SNPMeasurements: c.snp, Platforms: c.platforms,
+	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model,
+		FileSHA256: map[string]string{"ple": c.ple, "draft": c.draft, "kev": c.kev}, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
@@ -205,7 +218,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie-attest checks) and runs no tie-attest with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 3
+const checks = 6
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+
@@ -337,6 +350,8 @@ func cmdVerify(args []string) (bool, error) {
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
 	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation, but the token is sent before that check")
 	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
+	recFile := oneOf(fs, "receipt", "check this receipt too, or the whole answer that carried it: the server has to be the one that made it, not started again since")
+	reqFile := oneOf(fs, "request", "with --receipt: the request body as sent")
 	if err := parse(fs, args); err != nil {
 		return false, err
 	}
@@ -349,8 +364,22 @@ func cmdVerify(args []string) (bool, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return false, err
 	}
+	rec, request, err := receiptFiles(*recFile, *reqFile)
+	if err != nil {
+		return false, err
+	}
+	ask := base + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)
+	if rec != nil {
+		if _, _, err := attest.SplitReceipt(rec); errors.Is(err, attest.ErrUnsigned) {
+			b, _ := attest.ReceiptBytes(rec) // as SplitReceipt has read it
+			h := sha256.Sum256(b)
+			ask += "&receipt=" + hex.EncodeToString(h[:])
+		} else if err != nil {
+			return false, err
+		}
+	}
 	cl := newClient(*insecure)
-	raw, err := cl.request("GET", base+"/v1/attestation?nonce="+hex.EncodeToString(nonce), *token, nil)
+	raw, err := cl.request("GET", ask, *token, nil)
 	if err != nil {
 		return false, err
 	}
@@ -374,23 +403,51 @@ func cmdVerify(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
 		return false, err
 	}
+	nv, err := nvidia(ev.GPU, c.nvidia, "", c.fetch, exp.Now)
+	if err != nil {
+		return false, err
+	}
+	if nv != nil {
+		exp.GPUReference = nv
+	}
 	https := strings.HasPrefix(strings.ToLower(base), "https://")
 	if https {
 		exp.TLSKey = hex.EncodeToString(cl.peer)
 	}
-	res := verify.Verify(&ev, exp)
-	if !https {
+	var res *verify.Result
+	if rec != nil {
+		res = verify.VerifyReceipt(rec, request, &ev, exp)
+	} else {
+		res = verify.Verify(&ev, exp)
+	}
+	if !https && ev.Receipt != "" {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: what you sent and got could be read on the way; this receipt is the server's all the same"})
+	} else if !https {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: nothing ties this connection to the attested server (use https to check its TLS key)"})
 	}
 	show("attestation "+base, res)
 	if *save != "" {
-		if err := saveEvidence(*save, raw, nonce, exp); err != nil {
+		if err := errors.Join(saveEvidence(*save, raw, nonce, exp), saveNVIDIA(*save, nv)); err != nil {
 			return false, fmt.Errorf("--save: %v", err)
 		}
 	}
 	ok := res.OK()
 	verdict(ok)
 	return ok, nil
+}
+
+// receiptFiles reads the receipt and the request, nil for one not given.
+func receiptFiles(receipt, request string) (rec, req []byte, err error) {
+	if receipt == "" {
+		if request != "" {
+			err = errors.New("--request goes with --receipt")
+		}
+		return nil, nil, err
+	}
+	if rec, err = os.ReadFile(receipt); err == nil && request != "" {
+		req, err = os.ReadFile(request)
+	}
+	return rec, req, err
 }
 
 // saveEvidence writes what the offline checks need. A TLS key of an earlier run
@@ -442,7 +499,7 @@ func cmdOffline(args []string) (bool, error) {
 	}
 	jsonOut = c.jsonOut
 	nonce, err := hex.DecodeString(strings.TrimSpace(*nonceHex))
-	if err != nil || len(nonce) < 16 || len(nonce) > 64 || *evFile == "" { // what a server takes
+	if err != nil || len(nonce) < attest.MinNonce || len(nonce) > attest.MaxNonce || *evFile == "" { // what a server takes
 		return false, fmt.Errorf("--evidence and --nonce (16 to 64 bytes of hex) are required")
 	}
 	raw, err := os.ReadFile(*evFile)
@@ -463,6 +520,11 @@ func cmdOffline(args []string) (bool, error) {
 	exp.TLSKey, exp.Saved = strings.TrimSpace(*tlsKey), true
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
+	}
+	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(*evFile), c.fetch, exp.Now); err != nil {
+		return false, err
+	} else if nv != nil {
+		exp.GPUReference = nv
 	}
 	res := verify.Verify(&ev, exp)
 	if exp.TLSKey == "" {
@@ -504,15 +566,9 @@ func cmdReceipt(args []string) (bool, error) {
 	if *recFile == "" || *evFile == "" {
 		return false, fmt.Errorf("--receipt and --evidence are required")
 	}
-	rec, err := os.ReadFile(*recFile)
+	rec, request, err := receiptFiles(*recFile, *reqFile)
 	if err != nil {
 		return false, err
-	}
-	var request []byte
-	if *reqFile != "" {
-		if request, err = os.ReadFile(*reqFile); err != nil {
-			return false, err
-		}
 	}
 	if st, err := os.Stat(*evFile); err == nil && st.IsDir() {
 		*evFile = filepath.Join(*evFile, "evidence.json")
@@ -534,6 +590,11 @@ func cmdReceipt(args []string) (bool, error) {
 	}
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
+	}
+	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(*evFile), c.fetch, exp.Now); err != nil {
+		return false, err
+	} else if nv != nil {
+		exp.GPUReference = nv
 	}
 	res := verify.VerifyReceipt(rec, request, &ev, exp)
 	show("receipt "+*recFile+", evidence "+*evFile, res)

@@ -8,7 +8,7 @@ Checks:
   - the stock-shaped files pass, with their known template named;
   - files the engine refuses are refused here too, each with its reason
     (architecture, version, template, special-token ids, K-type rows);
-  - a Q4_0 tensor is refused with the requantize advice;
+  - a Q4_0 tensor is taken;
   - for the GPU images, each tensor's type is held to what its program and
     NVIDIA's kernels read, and the refusal names the tensor;
   - a template that is not known but renders as a known one in every test
@@ -115,6 +115,10 @@ def main():
     have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18, 19, 20}      # (19, 20: Qwen3.5's by its READY)
     ok(have == want, "the bare-metal images have a program for every template the engines know: %s" % sorted(have ^ want))
 
+    a, b = next((a, b) for k, a, b in tie.template_rules() if k == 16)
+    ok([tie.template_kind("nemotron_h_moe", a + b, bos) for bos in (True, False)] == [17, 16],
+       "Nemotron: the template with the BOS, and without it where add_bos_token is false (3.5)")
+
     # the memory estimate against what the images had in use on EC2
     for name, m in json.load(open(os.path.join(tie.REPO, "scripts", "dist", "raw-memory.json"))).items():
         tens = {(k if l < 0 else "blk.%d.%s" % (l, k)): (dims, tn) for k, dims, tn, ls in m["tensors"] for l in ls}
@@ -127,8 +131,7 @@ def main():
     t = tempfile.mkdtemp(prefix="test-tie.")
     q40 = os.path.join(t, "q40.gguf")
     with_type(g1, q40, "blk.0.ffn_up.weight", 2)
-    good, msg = refused(q40, "llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M")
-    ok(good, "a Q4_0 tensor is refused with the requantize advice")
+    ok(tie.check(q40)[0]["tensor_type"]["blk.0.ffn_up.weight"] == "Q4_0", "a Q4_0 tensor is taken")
     iq = os.path.join(t, "iq.gguf")
     with_type(g1, iq, "blk.0.ffn_up.weight", 18)
     good, msg = refused(iq, "has type IQ3_XXS, which is not supported")

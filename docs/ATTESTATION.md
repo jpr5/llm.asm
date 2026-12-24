@@ -1141,7 +1141,7 @@ How to use it: [RECEIPTS.md](RECEIPTS.md#receipts-of-the-no-os-image).
 ### On AWS's GPU instances
 
 The no-OS GPU image ([gpu/README.md](../gpu/README.md#the-bare-metal-gpu-image-bm_gpu)) attests with NitroTPM on EC2's g5
-(A10G), g6 (L4) and g6e (L40S).  It ran on a g6.xlarge ([Tested](#tested)); not yet on the A10G and the L40S.  Only our own code and
+(A10G), g6 (L4) and g6e (L40S).  It ran on a g5.xlarge and a g6.xlarge ([Tested](#tested)).  Only our own code and
 NVIDIA's firmware start there: no operating system and no NVIDIA driver (`x86/baremetal/platform/nitro.asm`).
 
 **What it shows.**  AWS vouches that the instance started this image, with this model, these settings and this GPU firmware.  With a receipt, that it gave
@@ -1273,6 +1273,9 @@ them with the quote:
   model and the GPU firmware given. Five answers were the ones recorded from the CPU engine, and each receipt got
   evidence that passed. Refused: another boot file, another model, no `--attest-platform`, no token, and from the saved
   files a changed answer, another request, and evidence for a nonce alone. A changed image was not started on AWS.
+- The same checks with larger models, December 24, 2026: gpt-oss-20b on a g6.xlarge and a g5.xlarge, and Muse Glimmer 1.5 30B on
+  a g5.xlarge, where the model is larger than the machine's memory.  All of it passed.  gpt-oss-20b's receipts
+  replayed on the CPU engine, and the CPU engine's on the image.
 - The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
   2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
   Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and

@@ -4,23 +4,34 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## Unreleased
 
-**Exact mode has a new version of its arithmetic, `tie-exact/0.2`.**  A receipt replays only on a release with the same version, so replay the ones you have on the release that made them.
+**Before you upgrade**
+- **Keep the release that made your receipts.**  The arithmetic of exact mode has a new version, `tie-exact/0.2`, so a receipt from an earlier release doesn't match on this one.  Replay it on the release that made it ([docs](docs/EXACT.md#version)).
+- **Run `make tie-attest` again** after you check out this release.  `tie verify` won't use one from another release.
+- **Check signatures with cosign 3.1.3 or newer,** or with 2.6.5 or newer of the 2.x line.  Images, downloads and the Helm chart are now signed with cosign 3, in its new format, and an older cosign may not find or read that.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
+- **Ask again if you ran a Qwen3 file with YaRN scaling on an NVIDIA GPU,** such as Unsloth's Qwen3-8B-128K.  The answers were wrong (see Fixed).
 
 **Added**
-- Attestation on Google Cloud's g4-standard-48, a Confidential VM with an NVIDIA RTX PRO 6000 ([docs](docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).  `tie verify --attest-platform google-vtpm` checks that Google vouches for the VM and NVIDIA for the GPU.  TIE still computes the answers there on the CPU.
-- The GPU container has kernels for NVIDIA's Blackwell cards, such as the RTX PRO 6000, in fast mode: for Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B.  It's the same image as for the A10G, L4, L40S and V100, and it picks the kernels by the card.  Exact mode isn't available there: the container stops and says so.  The container ran on an RTX PRO 4500, not yet on an RTX PRO 6000 ([docs](gpu/README.md#the-gpu-container)).
+- The no-OS image attests on Google Cloud's Intel TDX, run on a c3-standard-4.  It's the image you build for confidential VMs, and its model has to be an `.asmbin` file.  `tie verify` checks Google's firmware, the boot file, the settings and the model, and it now takes `--efi`, `--image-digest` and `--config` itself ([docs](docs/BAREMETAL-X86.md#intel-tdx-on-google-cloud)).
+- The GPU container runs on NVIDIA's Blackwell cards, with Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B.  It's the same image as for the other NVIDIA cards, and it picks the kernels by the card.  Exact mode works there for Qwen3 and Qwen3.5, and was checked on an RTX PRO 6000.  With any other model, `TIE_EXACT=1` stops the container, and it says why.  The container itself ran on an RTX PRO 4500 with Qwen3-4B, in fast mode.  Give the card to one container ([docs](gpu/README.md#the-gpu-container)).
+- Attestation on Google Cloud's g4-standard-48, a Confidential VM with an NVIDIA RTX PRO 6000.  Google vouches for the VM and NVIDIA for the GPU.  TIE still computes the answers there on the CPU.  The server needs `ATTEST_PLATFORM=google-vtpm`, and `tie verify` takes this evidence only with `--attest-platform google-vtpm`.  The evidence names your Google Cloud project and the VM in clear text ([docs](docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).
+- `tie verify --attest` and `--receipt` take `--model-sha256`, to name the model file you expect yourself.
+- A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine.  In exact mode it gave the CPU's answers there, and receipts replayed both ways.  Qwen3-4B's image comes with the release, signed.  Qwen3-8B's you build yourself ([docs](docs/GPU-AMD.md#the-container)).
+- The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do.  They're also at `public.ecr.aws/jpr5/tie`, under the same tags ([which image for which card](gpu/README.md#the-gpu-container)).
+- The Helm chart takes a `strategy` for updates, and has example values for the V710, which haven't run on a cluster yet.
 
 **Changed**
-- Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 that we recorded with 0.1, from 36 model files, came out the same.
-- In exact mode, `/v1/decide` can give slightly different probabilities for a file with Q6_K tensors, such as a Q4_K_M file.  It now reads the same form of the weights for every token.  Some options were read with another.
-- When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  It used to give an answer made from it.  A damaged model file is the likely reason.
+- Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 reference answers, from 36 model files, came out the same as with 0.1.
+- In exact mode, `/v1/decide`, `/v1/rerank` and `/v1/embeddings` can give slightly different numbers for a file with Q6_K tensors, such as a Q4_K_M file.  They now read the same form of the weights for every token.
+- When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  A stream ends with the same error.  Before, you got an answer made from it.  A damaged model file is the likely reason.  Fast mode on a GPU can still miss one.
+- `tie verify` on the no-OS image's evidence: when you don't give it the image to compare with, it fails if more than one program booted, on Azure too.  It used to warn.
+- The docs say what the no-OS image's evidence doesn't show: that your chats are answered by the machine that attests, because the image has no TLS.  For that, run the server in a container with TLS ([docs](docs/ATTESTATION.md#the-bare-metal-image)).
 - On NVIDIA's L4, fast mode reads the prompts of 7B and 8B Q4_K_M files faster ([speeds](docs/GPU-OPS.md#l4-prompts)).  The answers are the same.
-- On Apple GPUs, exact mode gives the CPU's bytes without the exceptions it had for extremely small numbers.  It reads prompts slightly more slowly in exchange.
-- Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
+- On Apple GPUs, exact mode gives the CPU's bytes for extremely small numbers too.  It reads prompts slightly more slowly in exchange.
 
 **Fixed**
-- On NVIDIA and AMD GPUs, a Qwen3 file with YaRN scaling, such as Unsloth's Qwen3-8B-128K, ran without that scaling, in fast and exact mode.  Its answers were wrong, and an exact mode receipt from one doesn't replay on a CPU.  The scaling is applied now.  Files without YaRN aren't affected, and CPUs always applied it.
-- On NVIDIA and AMD GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  An `attn_v` in Q6_K beside Q4_K is the usual mix and was right.  So were the usual Q4_K_M, Q6_K and Q8_0 files, and fast mode.
+- On NVIDIA GPUs, a Qwen3 file with YaRN scaling ran without that scaling, in fast and exact mode, up to v0.8.6.  Its answers were wrong, and its receipts don't replay on a CPU.  Files without YaRN aren't affected, and CPUs always applied it.
+- On NVIDIA GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  The usual Q4_K_M, Q6_K and Q8_0 files were right, and so was fast mode.
+- The GPU containers carry the license of the Go code in their server, in `/licenses`.  It was missing from v0.8.4 to v0.8.6.
 
 ## v0.8.6 (December 23, 2026)
 

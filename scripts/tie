@@ -19,8 +19,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
 
       --gpu FAMILY[,FAMILY]: also the no-OS GPU disk image for each GPU family
       (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
-      GCP G2; nvidia-gb20x: RTX PRO 6000 Blackwell, GCP G4, fast mode only,
-      not run on a card yet): TIE's x86 bare-metal platform with the GPU engine, the model
+      GCP G2; nvidia-gb20x: RTX PRO 6000 Blackwell, GCP G4): TIE's x86 bare-metal platform with the GPU engine, the model
       and NVIDIA's GSP firmware (scripts/gpu/image.sh). The GGUFs of the
       families with a graph program (gpu/README.md): Qwen3 with its embedding
       and reranker models, Qwen2.5, Llama 3.x, Mistral v0.3, Granite, Phi-4-mini,
@@ -34,7 +33,9 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       L40S, and a V100 or an RTX PRO 6000 Blackwell for some files, which
       the build says; docker run --gpus all) or drives the GPU itself through VFIO
       (nvidia-ga10x, nvidia-ad10x), with no NVIDIA kernel driver, the host
-      mounting NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
+      mounting NVIDIA's firmware read-only (gpu/README.md). FAMILY amd-v710:
+      Azure's Radeon PRO V710 on TIE's own driver, AMD's firmware in the image;
+      Qwen3-4B and Qwen3-8B (docs/GPU-AMD.md). Else the same GGUFs as
       the disk; the model is one file in the image (no parts, no FAT32 limit).
       --ple FILE: a Qwen4 model's second file, its PLE table (container only)
       --skip-reference: no reference answer (no docker at hand)
@@ -63,19 +64,22 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--snp-measurement HEX]... [--save DIR] [--fetch-certs]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
                      [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
+                     [--model-sha256 HEX]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
       platform is up to date; without it a warning says that was not checked.
       On Azure a launch measurement that is neither given (--snp-measurement,
       on Intel TDX --tdx-measurement) nor one TIE has seen there fails; the
-      line gives the value and the option to pin it
+      line gives the value and the option to pin it. --efi (or --image-digest)
+      and --config are for the no-OS image: the boot file and settings expected
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
-                     [--engine-sha256 HEX] [--server-sha256 HEX]
+                     [--engine-sha256 HEX] [--server-sha256 HEX] [--model-sha256 HEX]
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
@@ -143,6 +147,8 @@ K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x")
 GPU_BLACKWELL = "nvidia-gb20x"  # the disk image alone: no VFIO program
 GPU_LINUX = "nvidia-linux"      # --form container only: NVIDIA's kernel driver on the host
+GPU_AMD = "amd-v710"            # --form container only: Azure's Radeon PRO V710, TIE's own driver
+GPU_CONTAINERS = {GPU_LINUX: "gpu", GPU_AMD: "gpu-amd-v710"}   # published as KIND-ROW-vVERSION
 GPU_DENSE = {"F32", "Q4_K", "Q6_K", "Q8_0"}
 GPU_MOE = {"F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"}
 Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
@@ -896,7 +902,7 @@ def gpu_families(a):
     fams = [x for x in (getattr(a, "gpu", "") or "").split(",") if x]
     takes = GPU_FAMILIES
     if getattr(a, "form", "") == "container":
-        takes = tuple(f for f in GPU_FAMILIES if f != GPU_BLACKWELL) + (GPU_LINUX,)
+        takes = tuple(f for f in GPU_FAMILIES if f != GPU_BLACKWELL) + (GPU_LINUX, GPU_AMD)
     for f in fams:
         if f not in takes:
             raise Refused("--gpu takes %s" % ", ".join(takes))
@@ -954,7 +960,7 @@ def gpu_check(report, disk=True, fams=()):
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(GPU_ENGINES)), arch))
-    if GPU_BLACKWELL in fams and gpu_blackwell(report) != BLACKWELL_FAST:
+    if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
@@ -997,7 +1003,7 @@ def gpu_volta(report):
     return "fast and exact mode" if arch == "qwen3" else "fast mode only"
 
 
-BLACKWELL_FAST = "fast mode only"
+BLACKWELL_FAST, BLACKWELL_BOTH = "fast mode only", "fast and exact mode"
 
 
 def gpu_blackwell(report):
@@ -1005,7 +1011,33 @@ def gpu_blackwell(report):
     which leaves some out)."""
     if report["architecture"] not in ("qwen3", "qwen35", "qwen35moe") or set(report["tensor_types"]) - {"F32", "Q4_K", "Q6_K"}:
         return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are)"
-    return BLACKWELL_FAST
+    return BLACKWELL_FAST if report["architecture"] == "qwen35moe" else BLACKWELL_BOTH
+
+
+def gpu_v710(report, g):
+    """Why the amd-v710 container does not take this file, or None: it runs the
+    ones that have run on a card, and fine-tunes of them in the same format
+    (the engine checks the same at its start: gpu/bm/amd/family.asm)."""
+    types = {t for t in report["tensor_types"] if t != "F32"}
+    scaled = any(k.startswith("qwen3.rope.scaling") for k in g.kv)
+    q4, q8, dim = types and types <= {"Q4_K", "Q6_K"}, types == {"Q8_0"}, report.get("dim")
+    shape = (report["architecture"], report.get("layers"), report.get("vocab"))
+    if shape == ("qwen3", 36, 151936) and not scaled and ((q4 and dim in (2560, 4096)) or (q8 and dim == 2560)):
+        return None
+    return ("on the Radeon PRO V710 TIE runs Qwen3-4B (Q4_K_M or Q8_0) and Qwen3-8B (Q4_K_M), or a fine-tune of them "
+            "in the same format: this file is another")
+
+
+def amd_firmware_pin():
+    fw = {"source": "linux-firmware", "files": {}}
+    for line in open(os.path.join(REPO, "gpu", "firmware.pins")):
+        f = line.split()
+        if f and f[0] == "amd-commit":
+            fw["commit"] = f[1]
+        elif len(f) >= 4 and f[0] == "amd-file":
+            fw["files"][os.path.basename(f[1])] = f[3]
+    fw["provided_by"] = "the image, at /firmware"
+    return fw
 
 
 def gpu_firmware_pin():
@@ -1052,12 +1084,35 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
     return made
 
 
+def container_labels(m, fam, tag, manifest_sha):
+    """The labels scripts/dist/build-push.sh gives a CPU image, for a GPU container."""
+    md, ns, oci = m["model"], "io.github.jpr5.tie.", "org.opencontainers.image."
+    weights = "LicenseRef-Weights" if md["kind"] == "user" else "Apache-2.0"     # (every row with a GPU form is Qwen's)
+    pin = read_pin(m["row"]) or {}
+    return {
+        oci + "title": "tie-gpu", oci + "source": m["engine"]["source"], oci + "revision": m["engine"]["revision"],
+        oci + "version": m["engine"]["version"], oci + "created": git("show", "-s", "--format=%cI", "HEAD"),
+        oci + "licenses": " AND ".join(["MIT", weights, "BSD-3-Clause"] + (["LicenseRef-LICENSE.amdgpu"] if fam == GPU_AMD else [])),
+        oci + "ref.name": tag.rsplit(":", 1)[-1],
+        ns + "model.name": m["name"], ns + "model.quant": md["quant"], ns + "model.format": md["format"],
+        ns + "model.bytes": md["bytes"], ns + "model.sha256": md["sha256"],
+        ns + "model.upstream": "@".join(filter(None, [md["upstream"], md["upstream_revision"]])),
+        ns + "model.upstream.extra": "@".join(filter(None, [md["extra_upstream"], pin.get("commit")])),
+        ns + "build.manifest.sha256": manifest_sha}
+
+
 def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine, ple=None):
     """The GPU container image of each family (--form container): the
     program first (its sha256 goes into the manifest), then the licences
     with that manifest, then the image (scripts/gpu/container.sh). It holds
-    no NVIDIA firmware: the host mounts it (gpu/README.md)."""
+    no NVIDIA firmware: the host mounts it (gpu/README.md).
+    LOCAL_REGISTRY=127.0.0.1[:PORT] (gpu-container.yml): the image goes to that
+    registry under the name it will have when it is published, with its SBOM and
+    provenance, and its digest into build/dist/ROW/KIND.digest."""
     made = []
+    local = env.get("LOCAL_REGISTRY")
+    if local and not re.match(r"(127\.0\.0\.1|localhost)(:\d+)?$", local):
+        raise Refused("LOCAL_REGISTRY is a registry on this machine: 127.0.0.1 or localhost, not %s" % local)
     for fam in fams:
         say("+ sh scripts/gpu/vfio.sh %s" % fam)
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "vfio.sh"), fam]).returncode:
@@ -1072,6 +1127,9 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         if fam == GPU_LINUX:
             fw = {"provided_by": "NVIDIA's kernel driver on the host"}
             platform = "TIE linux-nvidia (gpu/bm/linux/family.asm): NVIDIA's kernel driver on the host"
+        elif fam == GPU_AMD:
+            fw = amd_firmware_pin()
+            platform = "TIE linux-amdvf (gpu/vfio/amd): TIE's own driver for the Radeon PRO V710 through VFIO, no amdgpu"
         g["gpu"] = {"family": fam, "program_sha256": sha256_of(prog), "firmware": fw,
                     "model_engine": engine, "platform": platform,
                     "front_end": "TIE's Go server (server/), the CPU images' own; the GPU program is its engine worker"}
@@ -1080,13 +1138,25 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         if os.path.isdir(lic):
             shutil.rmtree(lic)
         os.makedirs(lic)
-        run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
+        run_dist("licenses.sh", [rowname, "gpu-container", lic], dict(env, BUILD_MANIFEST=path))
         tag = "%s/%s:gpu-%s-%s-v%s" % (env.get("REGISTRY", "localhost"), env.get("IMAGE_NAME") or env.get("PROJECT", "tie"),
                                       fam, rowname, env["VERSION"])
         e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog, PLE_WEIGHTS=ple or "")
+        if local:
+            if fam not in GPU_CONTAINERS:
+                raise Refused("the %s container is not published (LOCAL_REGISTRY)" % fam)
+            kind = GPU_CONTAINERS[fam]
+            tag = "%s/%s/%s:%s-%s-v%s" % (local, env["OWNER"], env.get("IMAGE_NAME") or env["PROJECT"], kind, rowname, env["VERSION"])
+            e["ATTESTED"] = os.path.join(out, kind + ".metadata.json")
+        e["LABELS_FILE"] = os.path.join(out, "gpu", "labels-container-" + fam)
+        with open(e["LABELS_FILE"], "w") as f:
+            f.writelines("%s=%s\n" % kv for kv in container_labels(m, fam, tag, sha256_of(path)).items() if kv[1] != "")
         say("+ sh scripts/gpu/container.sh %s %s" % (fam, tag))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "container.sh"), fam, tag], env=e).returncode:
             raise Refused("scripts/gpu/container.sh %s failed" % fam)
+        if local:
+            with open(e["ATTESTED"]) as f, open(os.path.join(out, kind + ".digest"), "w") as d:
+                d.write(json.load(f)["containerimage.digest"] + "\n")
         if fam == GPU_LINUX and m.get("check"):
             say("# on a V100 (NVIDIA's driver 580): " + gpu_volta(m["check"]))
             say("# on an RTX PRO 6000 Blackwell: " + gpu_blackwell(m["check"]))
@@ -1132,6 +1202,8 @@ def build_row(a):
                 raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
             if form == "gpu":
                 engine = gpu_check(report, disk=(gpu_form != "container"), fams=fams)
+                if GPU_AMD in fams and gpu_v710(report, g):
+                    raise Refused(gpu_v710(report, g))
         elif form == "gpu":
             raise Refused("the GPU image takes a GGUF file (WEIGHTS)")
         else:
@@ -1240,6 +1312,8 @@ def build_user(a):
     for n in report["notes"]:
         say("# note: " + n)
     engine = gpu_check(report, disk=not gpu_container, fams=fams) if fams else None
+    if GPU_AMD in fams and gpu_v710(report, g):
+        raise Refused(gpu_v710(report, g))
     arch = report["architecture"]
     if a.ple and not (gpu_container and arch == "qwen4exp"):
         raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
@@ -1725,7 +1799,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "2"         # const checks in server/cmd/tie-attest/main.go
+TIE_ATTEST_CHECKS = "3"         # const checks in server/cmd/tie-attest/main.go
 
 
 def tie_attest():
@@ -1768,6 +1842,14 @@ def verify_attest(a):
         args += ["--engine-sha256", a.engine_sha256]
     if a.server_sha256:
         args += ["--server-sha256", a.server_sha256]
+    for f in a.efi or []:
+        args += ["--efi", os.path.abspath(f)]
+    for d in a.image_digest or []:
+        args += ["--image-digest", d]
+    if a.config:
+        args += ["--config", os.path.abspath(a.config)]
+    if a.model_sha256:
+        args += ["--model-sha256", a.model_sha256]
     if a.fetch_certs:
         args += ["--fetch-certs"]
     for p in a.attest_platform or []:
@@ -1785,9 +1867,9 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
-                "engine_sha256", "server_sha256", "allow_no_platform", "evidence", "request", "at"),
+                "engine_sha256", "server_sha256", "model_sha256", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2155,6 +2237,13 @@ def main(argv):
                    help="with --attest or --receipt: the engine binary's sha256 (without it, the manifest's, if that is for this machine)")
     v.add_argument("--server-sha256", metavar="HEX",
                    help="with --attest or --receipt: the server binary's sha256; without it a warning says that nothing was compared with it")
+    v.add_argument("--efi", action="append", metavar="FILE",
+                   help="with --attest, the no-OS image: the BOOTX64.EFI that has to be all that booted (repeatable: any of them)")
+    v.add_argument("--image-digest", action="append", metavar="HEX",
+                   help="with --attest, the no-OS image: the same by its Authenticode digest (SHA-256; on Google Cloud's TDX SHA-384)")
+    v.add_argument("--config", metavar="FILE", help="with --attest, the no-OS image: the LLM.CFG it has to run with")
+    v.add_argument("--model-sha256", metavar="HEX",
+                   help="with --attest or --receipt: the model file's sha256; needed when the manifest names no model")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",

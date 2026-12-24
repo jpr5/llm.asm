@@ -77,6 +77,7 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-baremetal-gguf-x86             # GGUF files (Q4_K_M types), console
     make test-baremetal-q35-x86              # the Qwen3.5 image (asmllm-qwen35), console
     make test-ena-x86                        # ENA driver against a device model (no QEMU)
+    make test-gvnic-x86                      # gVNIC driver, the same way
 
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file
@@ -665,6 +666,69 @@ What else it does differently:
   an SEV-SNP size (Standard_DC2as_v5), a Compute Gallery image definition of
   security type `ConfidentialVMSupported`, the token in the user data.
 
+### Intel TDX on Google Cloud
+
+The same image
+(`make baremetal-image-x86-cvm`) finds out at its start whether it is an Intel TDX
+guest without a paravisor, as on Google Cloud's C3, and has run there
+([below](#on-a-c3-standard-4))
+(`x86/baremetal/platform/tdx.asm`). Elsewhere these paths stay dormant. A Google
+Cloud image of it needs the guest OS feature `TDX_CAPABLE`.
+
+In such a VM the host sees nothing the guest does not hand it, and what the host
+says is not trusted:
+
+| part | what the image does |
+|---|---|
+| port I/O | asked for by name (`TDG.VP.VMCALL`); no instruction is decoded |
+| the card's registers | touched, through mappings that can only reach shared pages, whatever address the host gave them. The card's doorbells are pages of its own on C3, and asking the host for one does nothing. A register that the host plays raises `#VE`, and is then asked for |
+| `#VE`, the exception for what the hardware does not allow | dealt with for `CPUID` (zeros; the host is not asked), `HLT`, and a shared page at one of the three instructions that touch registers. Any other cause stops the machine: above all a page of private memory that the host took away |
+| memory the host may read and write | the network card's rings and buffers, and the quote request. Whole 2 MiB blocks, taken out of the image's memory map before the host gets them, then mapped at an address of their own. What the host writes is read once and checked, and frames are copied out first |
+| ACPI tables | the host's word. The image does not use those that name addresses to read and write (MCFG, HPET, SPCR). The event log (CCEL) and the wakeup mailbox must lie in memory the firmware set aside, or they are not used |
+| the other cores | woken one after another through the firmware's mailbox, in 64-bit mode; there is no start-up interrupt |
+| the clock | the TSC frequency from `CPUID` leaf 0x15, which the TDX module answers; no other source is measured |
+| paging | four levels, or five on a core that the firmware left in them |
+| network cards | gVNIC only |
+| stop and restart | the power button and ACPI S5 through ports; the firmware's reset is not called. Google Cloud's DSDT has no `\_S5` package, so sleep type 0 follows, which is off on its chipset |
+| memory the firmware did not accept | not used; the image prints how much |
+
+The host can still stop the VM, slow it down, or refuse it anything. It carries the
+network traffic, which is plain HTTP, and so it can also answer in the VM's place
+([what the evidence does not show](ATTESTATION.md#the-bare-metal-image)).
+
+What runs under QEMU, without TDX:
+
+| test | what it shows |
+|---|---|
+| `make test-baremetal-tdx-x86` | a test image in which `x86/baremetal/tests/tdx_sim.asm` takes the place of the TDX module, the host and the firmware, with virtio-net for the card. It boots on 1 to 4 cores, in four- and five-level paging, chats while a quote is on its way, and serves evidence that `tie-attest`'s checks pass. A host that gives an error, an old quote, a wrong length, or nothing for a minute gets a 500, and the next request works again. A log or a mailbox in the image's own memory is refused; a page taken away stops the machine |
+| `make test-gvnic-x86` | the gVNIC driver against a device model, in every queue format, also as a TDX guest sees shared memory: the model crashes a driver that touches an address meant for the card, and stops at one meant for the image |
+
+#### On a c3-standard-4
+
+us-central1-a, December 23, 2026, Qwen3-0.6B Q8_0 (`.asmbin`, 643 MB) in exact mode,
+no external address, the token in the user data, requests through an IAP tunnel:
+
+| what | seen |
+|---|---|
+| start | listening 5.8 to 5.9 s after the image's entry, of which 4.1 s read the model; 5.0 s on the same machine type without TDX and with the default image |
+| the guest | 52 address bits, 4-level paging on every core, the 4 cores started in 1 to 3 ms, the clock from `CPUID` 2700000 kHz (the firmware's `Stall()` gave 2701547) |
+| memory | 15,666 MiB free of 16 GiB, 15,660 without TDX; the firmware had left none unaccepted |
+| the card | GQI-QPL, DHCP answered at once. The first run, before the image touched the doorbells itself, had set the card up and then got no frame in or out |
+| evidence | every check passes with `--efi`, `--config`, `--manifest` and `--fetch-certs`, Intel's word on the platform included. The registers were the same after a stop and start |
+| a quote | about 0.1 s: a request took 0.45 to 0.52 s, 0.40 of it the tunnel's |
+| chats while two clients ask for quotes without a pause | 32 to 34 tokens/s, against 41 alone; the same text |
+| 300 requests, 6 at a time, every fifth for evidence | all answered, 44 s |
+| speed against the same machine type without TDX | answers 39 to 41 tokens/s against 42 (2 to 6% slower), a prompt of 1,398 tokens 281 to 285 tokens/s against 292 (3 to 4%) |
+| receipts | replayed on the machine: the same tokens and text. A machine without TDX gave the same tokens |
+| a bit of the model changed (`MODEL.CRC` made to match), a line of `LLM.CFG`, a letter of `BOOTX64.EFI` | all three start and answer, and each fails on its own check and no other |
+| stop | `instances stop` took 18 s; power-off and reboot over HTTP work |
+
+Quotes are asked for one at a time, and nothing orders the requests that wait: with
+six clients asking without a pause, one waited 6.7 s.
+
+Not run: other sizes and zones, C4, a model of 4 GiB or more, five-level paging on a
+real machine, and a firmware that leaves memory unaccepted.
+
 ## Phase 7, first half: virtio-net on Google Cloud's older x86 machine types
 
 Google Cloud's x86 machine types before the third generation (N1, N2,
@@ -951,7 +1015,7 @@ Each row of the ARM verification tables
 | token from stand-in AWS / Azure / Google metadata services | `test-baremetal-md-x86`: `md_test.py --arch x86` | 5 | passes |
 | stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `test-baremetal-power-x86`: `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | passes (an intermittent loss, see [limits](#not-tested-and-limits)) |
 | ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
-| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects, plus several shutdown channels and a rescinded one offered again) | 6, 7, 8 | ENA and Hyper-V pass; gVNIC not built |
+| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-gvnic-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects, plus several shutdown channels and a rescinded one offered again) | 6, 7, 8 | pass |
 | the confidential VM image refusing `token=` | `test-baremetal-cvm-x86` | 8 | passes |
 | virtio-net's legacy transport, configuration through ports 0xCF8 / 0xCFC | `test-baremetal-boot-x86`: QEMU's `pc` machine (no MCFG) and `disable-modern=on` cards, DHCP and the HTTP server | 7 | passes |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |

@@ -189,7 +189,7 @@ def main():
     try:
         for wt in os.environ.get("KQ128_TYPES", "q4k q6k").split():
             # whole tiles, against the 64 x 128 kernel
-            for M, K, B in [(256, 512, 100), (128, 768, 200)]:
+            for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt == "q4k"):
                 mem = xemu.Memory()
                 a = setup(mem, wt, M, K, B, np.random.default_rng(3))
                 want = mem.get(gemm64(ref, mem, wt, M, K, B, *a[:5]), np.float32, B * M)

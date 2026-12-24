@@ -46,7 +46,7 @@ func TestEngineComparedWhateverTheServerSays(t *testing.T) {
 			ev.Arch = ""
 			onlyFail(t, Verify(ev, c.exp), same)
 			ev.Arch, ev.Kind = "amd64", attest.KindBareMetal
-			mustFail(t, Verify(ev, c.exp), `evidence of kind "baremetal"`)
+			mustFail(t, Verify(ev, c.exp), map[string]string{"sev-snp": `evidence of kind "baremetal"`, "tdx": "events: engine, server, "}[name])
 		})
 	}
 

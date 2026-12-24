@@ -460,11 +460,34 @@ p_x_dump:
     sete al
     ret
 
+; Every file's embedding row has this one, so on SM120 (Blackwell) it is where
+; exact mode refuses an architecture that has not run in it on such a card:
+; all but qwen3 and qwen35 (TIE_EXACT=t takes them all)
 p_x_k256:
     xor eax,eax
+%ifdef SASS_SM120
+    test dword [rel ops_mode],PM_XTEST
+    jnz .k
+    cmp dword [rel g_arch_buf],'qwen'
+    jne .no
+    movzx ecx,word [rel g_arch_buf+4]
+    cmp ecx,'3'                         ; "qwen3", its end after it
+    je .k
+    cmp ecx,'35'                        ; "qwen35"
+    jne .no
+    cmp byte [rel g_arch_buf+6],0
+    jne .no
+.k:
+%endif
     test dword [rdi+OPA_K],255
     setz al
     ret
+%ifdef SASS_SM120
+.no:
+    lea rcx,[rel x_not_ran]
+    mov [rel ops_why],rcx
+    ret
+%endif
 
 p_x_cv:
     xor eax,eax

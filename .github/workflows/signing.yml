@@ -65,20 +65,24 @@ jobs:
           while read -r TAG; do
             V=v${TAG##*-v}
             case $TAG in
-              gpu-*) ID="$W/gpu-container.yml@refs/tags/$V" REFS="$REPO" ;;
-              *) ID="$W/release.yml@refs/tags/$V" REFS="$REPO $MIRRORS" ;;
+              gpu-*) ID="$W/gpu-container.yml@refs/tags/$V" ;;
+              *) ID="$W/release.yml@refs/tags/$V" ;;
             esac
-            for R in $REFS; do
+            # the GPU containers up to v0.8.6 are on ghcr.io alone, and have no model attestation
+            ATT=
+            case $TAG in
+              server-*) ATT=1 ;;
+              gpu-*) [ "$(printf 'v0.8.6\n%s\n' "$V" | sort -V | tail -1)" = v0.8.6 ] || ATT=1 ;;
+            esac
+            for R in $REPO $MIRRORS; do
               # a version from before the mirror, or before the tag was made, is not there
               D=$(sh scripts/ci/tag-digest.sh "$R:$TAG") || { BAD=$((BAD + 1)); continue; }
               [ -n "$D" ] || { echo "$R:$TAG: not there"; continue; }
               set -- --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "$R@$D"
               OK=ok
               sh scripts/ci/retry.sh cosign verify "$@" > /dev/null 2> err || { OK="NOT VERIFIED"; tail -5 err; }
-              case $TAG in server-*)
-                sh scripts/ci/retry.sh cosign verify-attestation --type "$SOURCE_URL/attestations/model/v1" "$@" > /dev/null 2> err ||
-                  { OK="ATTESTATION NOT VERIFIED"; tail -5 err; } ;;
-              esac
+              [ -z "$ATT" ] || sh scripts/ci/retry.sh cosign verify-attestation --type "$SOURCE_URL/attestations/model/v1" "$@" > /dev/null 2> err ||
+                { OK="ATTESTATION NOT VERIFIED"; tail -5 err; }
               echo "$R:$TAG: $OK"
               N=$((N + 1)); [ "$OK" = ok ] || BAD=$((BAD + 1))
             done

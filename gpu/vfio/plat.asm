@@ -29,7 +29,9 @@
 ; With NVRM defined (scripts/gpu/vfio.sh nvidia-linux) it is the platform of
 ; the program that leaves the GPU to NVIDIA's kernel driver
 ; (gpu/bm/linux/family.asm): an ordinary static executable (_start here, no
-; loader), its memory from mmap, no VFIO, no firmware.
+; loader), its memory from mmap, no VFIO, no firmware. With AMDVF beside it
+; (vfio.sh amd-v710) the family drives the GPU itself, with VFIO calls of its
+; own (gpu/vfio/amd), and gives it no host memory: the same ordinary program.
 ; ============================================================================
 %include "bm.inc"
 
@@ -135,7 +137,9 @@ lv_entry:
     SYS SYS_SIGPROCMASK
     add rsp,16
     call tsc_calibrate
-%ifdef NVRM
+%ifdef AMDVF
+    KPUTS `tie-gpu: TIE's GPU engine on TIE's own driver for the Radeon PRO V710 (platform linux-amdvf)\n`
+%elifdef NVRM
     KPUTS `tie-gpu: TIE's GPU engine on NVIDIA's kernel driver (platform linux-nvidia)\n`
 %else
     KPUTS `tie-gpu: TIE's GPU image in a Linux process (platform linux-vfio)\n`

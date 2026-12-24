@@ -704,6 +704,7 @@ class Page
           "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.  Add `\"receipt\": true` to a chat request and the answer comes with [a receipt](/developers/#receipts), which replays on a CPU server too.",
           "One request at a time; the rest wait in a queue. `response_format` is for the CPU images.",
           "It runs as an ordinary user and has no CUDA in it. The host's driver runs the card.",
+          *g['container_notes'],
           "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
         ],
         'teardown' => 'docker rm -f tie'

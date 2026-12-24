@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""test_check_container.py -- check_container.py on made-up images: it passes one of each family as they should be, and
+finds each fault put into them. No registry, no image. Run by scripts/dist/test.sh (make test-dist)."""
+import copy
+import json
+import os
+import sys
+import unittest
+
+import check_container as c
+
+ROW, VERSION, REV = "qwen3-4b-q4_k_m", "0.9.0", "a" * 40
+NOTICE = "tie: gpu-container image\nInference engine, exporter\nHTTP server (/server)\nModel weights: Qwen/Qwen3-4B\n"
+
+
+def good(family):
+    amd = family == "amd-v710"
+    commit, fw = c.amd_pins()
+    f = {"server": "1", "tie-gpu": "2", "model/model.gguf": c.model_pin(ROW), "model/model.gguf.crc": "3"}
+    f.update({"licenses/" + n: c.sha256_of(os.path.join(c.ROOT, "licenses", s)) for n, s in c.TEXTS.items()})
+    if amd:
+        f.update({"firmware/" + n: s for n, s in fw.items()})
+        f["licenses/AMD-FIRMWARE.TXT"] = fw["LICENSE.amdgpu"]
+    files = {n: {"mode": 0o555, "sha256": s} for n, s in f.items()}
+    files["licenses/NOTICE.TXT"] = {"mode": 0o644, "sha256": "4", "text": NOTICE + (c.amd_notice(commit) if amd else "")}
+    files["licenses/BUILD.JSON"] = {"mode": 0o644, "sha256": "5", "text": json.dumps(
+        {"engine": {"revision": REV}, "gpu": {"family": family, "program_sha256": "2"}})}
+    labels = {c.OCI + "version": VERSION, c.OCI + "revision": REV, c.OCI + "ref.name": "%s-%s-v%s" % (c.KINDS[family], ROW, VERSION),
+              c.OCI + "licenses": "MIT AND Apache-2.0 AND BSD-3-Clause" + (" AND LicenseRef-LICENSE.amdgpu" if amd else ""),
+              c.NS + "gpu-family": family, c.NS + "program-sha256": "2", c.NS + "model.sha256": c.model_pin(ROW), c.NS + "model.bytes": "7",
+              c.NS + "model.upstream": "Qwen/Qwen3-4B@" + "b" * 40, c.NS + "model.name": "qwen3-4b"}
+    return {"platforms": ["linux/amd64"], "predicates": {"https://spdx.dev/Document": {"packages": [{"name": "stdlib"}]},
+                                                         "https://slsa.dev/provenance/v1": {"buildDefinition": {}}},
+            "config": {"Labels": labels, "User": "" if amd else "65532:65532"}, "files": files, "dirs": {"licenses": 0o755, "model": 0o755}}
+
+
+class Check(unittest.TestCase):
+    def finds(self, family, said, change):
+        image = copy.deepcopy(good(family))
+        change(image)
+        bad = c.problems(image, ROW, family, VERSION, REV)
+        self.assertTrue(any(said in b for b in bad), "%s: %r not in %s" % (family, said, bad))
+
+    def test_good(self):
+        for family in c.KINDS:
+            self.assertEqual(c.problems(good(family), ROW, family, VERSION, REV), [])
+
+    def test_amds_licence_and_notice(self):
+        def no_notice(i):
+            i["files"]["licenses/NOTICE.TXT"]["text"] = NOTICE
+
+        def other_commit(i):
+            i["files"]["licenses/NOTICE.TXT"]["text"] = NOTICE + c.amd_notice("b" * 40)
+        self.finds("amd-v710", "no notice for AMD's firmware", no_notice)
+        self.finds("amd-v710", "no notice for AMD's firmware", other_commit)
+        for n in ("licenses/AMD-FIRMWARE.TXT", "firmware/LICENSE.amdgpu", "firmware/gc_11_0_3_mec.bin"):
+            self.finds("amd-v710", "missing: " + n, lambda i: i["files"].pop(n))
+            self.finds("amd-v710", n + " is not", lambda i: i["files"][n].update(sha256="0"))
+        self.finds("amd-v710", "not expected: firmware/other.bin", lambda i: i["files"].update({"firmware/other.bin": {"mode": 0o555, "sha256": "0"}}))
+        self.finds("amd-v710", "licenses", lambda i: i["config"]["Labels"].update({c.OCI + "licenses": "MIT"}))
+        self.finds("nvidia-linux", "not expected: firmware/", lambda i: i["files"].update({"firmware/gc_11_0_3_mec.bin": {"mode": 0o555, "sha256": "0"}}))
+
+    def test_every_family(self):
+        for family in c.KINDS:
+            for said, change in (
+                    ("SBOM", lambda i: i["predicates"].pop("https://spdx.dev/Document")),
+                    ("SBOM", lambda i: i["predicates"]["https://spdx.dev/Document"].update(packages=[])),
+                    ("provenance", lambda i: i["predicates"].pop("https://slsa.dev/provenance/v1")),
+                    ("platforms", lambda i: i["platforms"].append("linux/arm64")),
+                    ("missing: licenses/GO-LICENSE.TXT", lambda i: i["files"].pop("licenses/GO-LICENSE.TXT")),
+                    ("licenses/MIT-LLMASM.TXT is not", lambda i: i["files"]["licenses/MIT-LLMASM.TXT"].update(sha256="0")),
+                    ("not filled in", lambda i: i["files"]["licenses/NOTICE.TXT"].update(text=NOTICE + "@COPYRIGHT_NOTICE@")),
+                    ("model/model.gguf is not", lambda i: i["files"]["model/model.gguf"].update(sha256="0")),
+                    ("tie-gpu is not", lambda i: i["files"]["tie-gpu"].update(sha256="0")),
+                    ("cannot be read", lambda i: i["files"]["tie-gpu"].update(mode=0o500)),
+                    ("cannot be read", lambda i: i["dirs"].update(model=0o444)),
+                    ("BUILD.JSON", lambda i: i["files"]["licenses/BUILD.JSON"].update(text="{}")),
+                    ("version", lambda i: i["config"]["Labels"].update({c.OCI + "version": "0.8.0"})),
+                    ("revision", lambda i: i["config"]["Labels"].update({c.OCI + "revision": "c" * 40})),
+                    ("runs as user", lambda i: i["config"].update(User="1000"))):
+                self.finds(family, said, change)
+
+    def test_model_json(self):
+        m = c.model_json(good("amd-v710")["config"], ROW, "amd-v710")
+        self.assertEqual((m["kind"], m["upstream"], m["upstream_revision"], m["bytes"]), ("gpu-amd-v710", "Qwen/Qwen3-4B", "b" * 40, 7))
+
+
+if __name__ == "__main__":
+    unittest.main(argv=sys.argv[:1], verbosity=0)

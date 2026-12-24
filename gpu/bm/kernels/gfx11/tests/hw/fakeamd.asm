@@ -161,6 +161,23 @@ gpu_wait_u64:
 gpu_fill_qmd_base:
     ret
 
+%ifdef COSIM
+; the GPU container's family's calls (gpu/bm/amd/family.asm); little VRAM: every
+; submit carries what is allocated to the emulator and back
+global gpu_vram_free, gpu_idle, gpu_fw_refused
+%ifndef EMU_VRAM
+%define EMU_VRAM (64 << 20)
+%endif
+gpu_vram_free:
+    mov rax,ARENA + EMU_VRAM
+    sub rax,[rel cur]
+    ret
+gpu_idle:
+gpu_fw_refused:
+    xor eax,eax
+    ret
+%endif
+
 twrite:
     mov eax,1
     mov edi,[rel tfd]

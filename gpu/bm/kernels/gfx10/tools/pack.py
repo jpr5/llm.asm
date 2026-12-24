@@ -64,6 +64,47 @@ GROW OP_QUANT,  WT_Q4_K, LQ8, ONE, Q3, 0, 0, PC_ANY, p_cv, 0, k_embed_kd, 0, 0, 
 pack_table_end:
 """
 
+# gfx11's rows have run on a card in this version of exact mode, these have not: the
+# predicates of the table's OP_EMBED rows, in front of gfx11's p_k32 and p_k256
+REFUSE = """; Exact mode's bytes under 2^-64 changed with tie-exact/0.2, and those kernels
+; have run on the emulator only: every program embeds first, so exact mode is
+; refused there (ops_why has the reason). TIE_EXACT=t takes the rows all the
+; same, and so does a build with -DGFX_EXACT, for a test on a card
+p_ran32:
+    call x_ran_here
+    jnz p_k32
+    ret
+p_ran256:
+    call x_ran_here
+    jnz p_k256
+    ret
+x_ran_here:                             ; ZF clear: go on; else eax 0
+%ifndef GFX_EXACT
+    test dword [rel ops_mode],PM_EXACT
+    jz .ok
+    test dword [rel ops_mode],PM_XTEST
+    jnz .ok
+    lea rax,[rel s_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+.ok:
+%endif
+    or eax,1
+    ret
+"""
+WHY = """s_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this version's has not been checked on this kind of GPU", 10, 0
+"""
+
+
+def refuse(out, name):
+    """The pack `out` with exact mode refused until it has run on a card."""
+    for at, new in (("p_k32:\n", REFUSE + "p_k32:\n"), (name, name + WHY), ("extern ops_qmd", "extern ops_why, ops_qmd")):
+        assert out.count(at) == 1, at
+        out = out.replace(at, new)
+    return out
+
+
 HEAD = """; ============================================================================
 ; kernels/gfx10/ops_pack.asm - written by tools/pack.py from
 ; kernels/gfx11/ops_pack.asm; do not edit. The gfx10 kernel pack of the op
@@ -87,6 +128,7 @@ def main():
                      ('pack_name:      db "gfx11", 0', 'pack_name:      db "gfx10", 0')]:
         assert old in out, old
         out = out.replace(old, new)
+    out = refuse(out, 'pack_name:      db "gfx10", 0\n')
     with open(os.path.join(G10, "ops_pack.asm"), "w") as f:
         f.write(out)
     print("wrote kernels/gfx10/ops_pack.asm")

@@ -1,0 +1,48 @@
+# The Radeon PRO V710 of an Azure Standard_NV24ads_V710_v5 node: the V710
+# container (docs/GPU-AMD.md, "The container"), the whole card, one pod a node,
+# one request at a time. Not run on a cluster yet.
+#   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/amd-v710.yaml \
+#     --set image.tag=gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION
+# VERSION is a release later than v0.8.6. An image of your own:
+# --set image.repository=REPOSITORY,image.tag=TAG.
+# Each node first needs scripts/gpu/v710-host.sh, at every boot, and the label
+# below: kubectl label node NODE tie.v710=ready
+# docs/kubernetes.md, "AMD Radeon PRO V710".
+model: qwen3-4b-q4_k_m
+resources:
+  requests:
+    cpu: "2"
+    memory: 6Gi
+  limits:
+    memory: 6Gi
+# No device plugin hands out a VFIO device of this kind, so the container is a
+# privileged one: give it nodes of its own.
+podSecurityContext:
+  runAsNonRoot: false
+  runAsUser: 0
+  runAsGroup: 0
+securityContext:
+  privileged: true
+  allowPrivilegeEscalation: true
+  capabilities: null
+extraVolumes:
+  - name: vfio
+    hostPath: {path: /dev/vfio, type: Directory}
+  - name: bar0
+    hostPath: {path: "/sys/bus/pci/devices/0002:00:00.0/resource0_wc", type: File}
+extraVolumeMounts:
+  - {name: vfio, mountPath: /dev/vfio}
+  - {name: bar0, mountPath: /bar0}
+# the card belongs to one program: an old pod ends before a new one starts
+strategy:
+  type: Recreate
+nodeSelector:
+  kubernetes.io/arch: amd64
+  tie.v710: ready
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: tie

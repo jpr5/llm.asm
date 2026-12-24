@@ -155,7 +155,8 @@ examples. Several replicas spread with `topologySpreadConstraints`; with
 ## NVIDIA GPUs
 
 The GPU container ([gpu/README.md](../gpu/README.md), "The GPU container")
-runs on nodes with an A10G, L4 or L40S, or a V100 for some files, NVIDIA's
+runs on nodes with an A10G, L4 or L40S, or a V100 or a Blackwell card for some
+files ([which image, which release](../gpu/README.md#the-gpu-container)), NVIDIA's
 kernel driver, container toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin). Install
 the chart with [`examples/nvidia-gpu.yaml`](../deploy/helm/tie/examples/nvidia-gpu.yaml), which
 asks for one `nvidia.com/gpu` a pod:
@@ -188,6 +189,25 @@ driver 610.43.02, device plugin v0.18.0, Qwen3-4B Q4_K_M: the pod turned ready
 and answered a chat request. Not run: a V100 node (the container has run on a
 V100 under Docker, with the chart's user and restrictions), a managed cluster,
 more than one GPU or node, time-slicing, MIG.
+
+## AMD Radeon PRO V710
+
+The V710 container ([GPU-AMD.md](GPU-AMD.md#the-container)) on an Azure node of
+size Standard_NV24ads_V710_v5.  Releases later than v0.8.6 have the image, as
+`gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION`; until one is out, build it and push it to a
+registry of yours.  Prepare each node with `scripts/gpu/v710-host.sh` at every boot, label it, and
+install the chart with [`examples/amd-v710.yaml`](../deploy/helm/tie/examples/amd-v710.yaml):
+
+```bash
+kubectl label node NODE tie.v710=ready
+helm install tie deploy/helm/tie --namespace tie --create-namespace \
+  -f deploy/helm/tie/examples/amd-v710.yaml \
+  --set image.tag=gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION     # yours: image.repository=REPOSITORY,image.tag=TAG
+```
+
+The example runs one privileged pod a node, as root: Kubernetes has no device
+plugin that hands out this kind of device.  Keep such nodes for TIE, and the
+namespace has to allow privileged pods.  Not run on a cluster yet; CI renders it.
 
 ## Pinning a release
 

@@ -25,10 +25,13 @@ name: Release images
 #   DIST_ROWS               rows of scripts/dist/models.tsv built on a tag, space separated
 #   DIST_GPU_ROWS           rows whose GPU images are built on a tag, space separated:
 #                           one no-OS image per GPU family the row lists as a form
-#                           gpu-FAMILY in models.tsv (the `gpu` job), and one container
-#                           (the `gpu-container` job). Unset: none
+#                           gpu-FAMILY in models.tsv (the `gpu` job), one container on
+#                           NVIDIA's driver (the `gpu-container` job), and for a row
+#                           with the form container-amd-v710 one for AMD's V710 (the
+#                           `gpu-container-amd` job). Unset: none
 #   DIST_PUBLISH_WITHOUT_GPU   a tag, vX.Y.Z: this release is published even if its
-#                           `gpu` jobs failed. Any other release waits for them
+#                           `gpu` jobs or the V710 container failed. Any other release
+#                           waits for them
 #   DIST_MIRRORS            mirror repositories, space separated
 #   DIST_AWS_ROLE_ARN       role assumed through OIDC to push to ECR Public
 #   DIST_AMI_ROLE_ARN       role assumed through OIDC to make the public AMIs (tag only)
@@ -72,7 +75,8 @@ name: Release images
 # the tag: it boots each GPU AMI on its GPU instance types and, with
 # make_public, makes them public (docs/DISTRIBUTION.md, "GPU images").
 # Publish waits for the `gpu` jobs, and a failure there holds the release
-# back. To publish without the GPU images on purpose, set the variable
+# back. To publish without the GPU images (or the V710 container, below) on
+# purpose, set the variable
 # DIST_PUBLISH_WITHOUT_GPU to the release's tag (vX.Y.Z; it counts for that
 # release only) and re-run the failed jobs.
 #
@@ -83,10 +87,13 @@ name: Release images
 # release's number.
 #
 # GPU containers (DIST_GPU_ROWS): the `gpu-container` job calls
-# gpu-container.yml, which builds each row's container on NVIDIA's kernel
-# driver and, on a tag, pushes and signs gpu-ROW-vVERSION
-# (docs/DISTRIBUTION.md, "GPU containers"). Publish waits for it: the README
-# and the site run that tag with the newest release's number.
+# gpu-container.yml, which builds and checks each row's container on NVIDIA's
+# kernel driver and, on a tag, pushes, mirrors and signs gpu-ROW-vVERSION
+# (docs/DISTRIBUTION.md, "GPU containers"). Publish waits for it, whatever
+# DIST_PUBLISH_WITHOUT_GPU says: the README and the site run that tag with the
+# newest release's number. The `gpu-container-amd` job does the same for AMD's
+# Radeon PRO V710, gpu-amd-v710-ROW-vVERSION; publish waits for it too, unless
+# DIST_PUBLISH_WITHOUT_GPU names the release.
 #
 # Before anything is built, the plan job stops a tag whose version has no
 # entry in CHANGELOG.md, or while the repository's description and topics on
@@ -206,6 +213,7 @@ jobs:
       boot: ${{ steps.matrix.outputs.boot }}
       gpu: ${{ steps.matrix.outputs.gpu }}
       gpu_rows: ${{ steps.matrix.outputs.gpu_rows }}
+      v710_rows: ${{ steps.matrix.outputs.v710_rows }}
       version: ${{ steps.matrix.outputs.version }}
       dry: ${{ steps.matrix.outputs.dry }}
     steps:
@@ -317,6 +325,8 @@ jobs:
           for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot), ("gpu", gpu)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
+          # those of them with a container for AMD's V710
+          open("v710.txt", "w").write(" ".join(n for n in sys.argv[3].split() if "container-amd-v710" in rows[n]["forms"].split(",")))
           PY
           {
             echo "matrix=$(cat matrix.json)"
@@ -326,10 +336,11 @@ jobs:
             echo "boot=$(cat boot.json)"
             echo "gpu=$(cat gpu.json)"
             echo "gpu_rows=$IN_GPU_ROWS"
+            echo "v710_rows=$(cat v710.txt)"
             echo "version=$VERSION"
             echo "dry=$IN_DRY"
           } >> "$GITHUB_OUTPUT"
-          cat matrix.json smoke.json raw.json boot.json gpu.json; echo; cat public.txt
+          cat matrix.json smoke.json raw.json boot.json gpu.json; echo; cat public.txt; echo; cat v710.txt
 
   image:
     name: ${{ matrix.kind }} ${{ matrix.row }}
@@ -792,7 +803,7 @@ jobs:
   # tried again on the branch's new tip (scripts/dist/site-images.sh).
   site:
     name: image list on the site
-    needs: [plan, image, importer, gpu-container]
+    needs: [plan, image, importer, gpu-container, gpu-container-amd]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry != 'true' &&
       (needs.image.result == 'success' || needs.image.result == 'failure')
@@ -1227,8 +1238,8 @@ jobs:
             [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The GPU container of each row of DIST_GPU_ROWS, built, and on a tag
-  # pushed and signed, by the workflow that can also be started by hand. The
+  # The GPU container of each row of DIST_GPU_ROWS, built and checked, and on a
+  # tag pushed, mirrored and signed, by the workflow that can also be started by hand. The
   # signature names gpu-container.yml, not this file. A tag that is there
   # already, signed by it at this release's tag, is taken up.
   gpu-container:
@@ -1238,13 +1249,35 @@ jobs:
     permissions:
       contents: read
       packages: write      # push to ghcr.io
-      id-token: write      # keyless signing
+      id-token: write      # keyless signing; the role for ECR Public
     uses: ./.github/workflows/gpu-container.yml
     with:
       rows: ${{ needs.plan.outputs.gpu_rows }}
       push: ${{ github.ref_type == 'tag' }}
     secrets:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  # The same for AMD's Radeon PRO V710: the rows with the form
+  # container-amd-v710
+  gpu-container-amd:
+    name: gpu container (Radeon PRO V710)
+    needs: plan
+    if: needs.plan.outputs.v710_rows != ''
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # keyless signing; the role for ECR Public
+    uses: ./.github/workflows/gpu-container.yml
+    with:
+      family: amd-v710
+      rows: ${{ needs.plan.outputs.v710_rows }}
+      push: ${{ github.ref_type == 'tag' }}
+    secrets:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   # Makes the release's AMIs public, as many as the account's public AMI
   # quota allows (scripts/dist/public-amis.sh): the arm64 rows first, then
@@ -1737,12 +1770,13 @@ jobs:
   # answered (a cloud whose variables are unset makes no image and does not
   # count), and the GPU containers are pushed and signed (gpu-container; the
   # README and the site pull them by the newest release's number), and the
-  # GPU images are made (unless DIST_PUBLISH_WITHOUT_GPU names this release).
+  # GPU images and the V710's container are made (unless
+  # DIST_PUBLISH_WITHOUT_GPU names this release).
   # A draft whose notes are still a placeholder gets GitHub's generated
   # notes. scripts/dist/release_test.py works the condition out.
   publish:
     name: publish the release
-    needs: [plan, image, smoke, importer, draft, raw, gpu, mac, gpu-container, public, boot, azure, boot-azure, gcp, boot-gcp]
+    needs: [plan, image, smoke, importer, draft, raw, gpu, mac, gpu-container, gpu-container-amd, public, boot, azure, boot-azure, gcp, boot-gcp]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
@@ -1752,6 +1786,7 @@ jobs:
       needs.raw.result == 'success' && needs.mac.result == 'success' &&
       (needs.gpu.result == 'success' || (needs.gpu.result == 'skipped' && needs.plan.outputs.gpu == '[]') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
       (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu == '[]')) &&
+      (needs.gpu-container-amd.result == 'success' || (needs.gpu-container-amd.result == 'skipped' && needs.plan.outputs.v710_rows == '') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.azure.result == 'success' || (needs.azure.result == 'skipped' && vars.DIST_AZURE_CLIENT_ID == '')) &&
@@ -1769,6 +1804,7 @@ jobs:
       - name: Publish
         env:
           GPU: ${{ needs.gpu.result }}
+          V710: ${{ needs.gpu-container-amd.result }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: v${{ needs.plan.outputs.version }}
@@ -1796,6 +1832,7 @@ jobs:
           gh release edit "$TAG" --draft=false --latest="$LATEST"
           echo "### $TAG published$([ "$LATEST" = true ] || echo ", not as latest: a newer release is out")" >> "$GITHUB_STEP_SUMMARY"
           [ "$GPU" = success ] || [ "$GPU" = skipped ] || echo "::warning::$TAG is published without all of its GPU images (DIST_PUBLISH_WITHOUT_GPU)"
+          [ "$V710" = success ] || [ "$V710" = skipped ] || echo "::warning::$TAG is published without its container for the Radeon PRO V710 (DIST_PUBLISH_WITHOUT_GPU)"
 
   # The Helm chart (deploy/helm/tie) as an OCI artifact beside the images,
   # REGISTRY/OWNER/charts/tie:VERSION, signed like them, once the release is

@@ -1232,7 +1232,7 @@ in the families `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` and
 No job of `release.yml` boots a GPU (the hosted runners have none) or makes a
 GPU AMI public. `publish` waits for the `gpu` jobs, as for the
 [GPU containers](#gpu-containers): a failure there holds the release back. To
-publish without the GPU images on purpose, name the release in the repository
+publish without the GPU images, or without the V710's container, on purpose, name the release in the repository
 variable and run the failed jobs again:
 
 ```bash
@@ -1261,20 +1261,42 @@ the newest ten releases stay, the newest public one, and those that
 
 ## GPU containers
 
-`gpu-container.yml` builds the GPU container on NVIDIA's kernel driver
-([gpu/README.md](../gpu/README.md), "The GPU container") for the rows it is
-given: it builds each image and checks that it starts and says it has no GPU.
-On a version tag, with `push`, it also pushes
-`ghcr.io/OWNER/IMAGE:gpu-ROW-vVERSION`, signs the digest (keyless) and verifies
-the signature.
+`gpu-container.yml` makes the GPU containers, one per row and family:
 
-The release workflow's `gpu-container` job calls it for the rows of
-`DIST_GPU_ROWS`: with `push` on a tag, without on a branch, so a dry run builds
-the containers and pushes nothing.  The release is published only once they
-are pushed and signed, because the README, the site and the chart's example
-pull them by the newest release's number.  By hand:
-`gh workflow run gpu-container.yml --ref vVERSION -f push=true`, or without
-`push` to build only.  To try the release's path from a branch, with little
+| Family | For | Tag | Rows |
+|---|---|---|---|
+| `nvidia-linux` | NVIDIA's kernel driver: A10G, L4, L40S, V100, Blackwell ([gpu/README.md](../gpu/README.md#the-gpu-container)) | `gpu-ROW-vVERSION` | of `DIST_GPU_ROWS` |
+| `amd-v710` | AMD's Radeon PRO V710, on TIE's own driver ([GPU-AMD.md](GPU-AMD.md#the-container)) | `gpu-amd-v710-ROW-vVERSION` | those of them with the form `container-amd-v710` in `models.tsv`: `qwen3-4b-q4_k_m` |
+
+For each it
+
+1. builds the image with `scripts/tie build` into a registry on the runner, with
+   buildx's SBOM and provenance;
+2. reads the finished image back and checks it
+   (`scripts/gpu/check_container.py`): its files and no other, the model
+   against its pin, the notices and licence texts, the labels, the SBOM.  For the
+   V710 also AMD's five firmware files and AMD's licence, byte for byte as pinned
+   in `gpu/firmware.pins`, that licence in `/licenses` too, and its notice in
+   `NOTICE.TXT`;
+3. starts it, and it has to say that it finds no GPU.  For the V710 the same
+   engine program first has to give the CPU engine's answers on an emulator of
+   the card (`make test-gpu-v710`);
+4. on a version tag, with `push`: copies that image to `ghcr.io/OWNER/IMAGE` by
+   digest, mirrors it, signs it and attests its model in every repository, and
+   verifies that, with the scripts of the other images (`mirror.sh`, `sign.sh`,
+   `verify.sh`; KIND is `gpu` or `gpu-amd-v710`).
+
+The release workflow calls it twice, in its jobs `gpu-container` and
+`gpu-container-amd`: with `push` on a tag, without on a branch, so a dry run builds
+and checks the containers and pushes nothing.  A failure in either holds the
+release back, because the docs and the chart's examples pull these images by the
+newest release's number.  `DIST_PUBLISH_WITHOUT_GPU` ([above](#gpu-images)) lets that
+one release out without the V710's container.  It doesn't for NVIDIA's, which the
+README and the site's front page run.  The variable `DIST_GPU_ROWS` turns both on.
+
+By hand: `gh workflow run gpu-container.yml --ref vVERSION -f push=true`, with
+`-f family=amd-v710 -f rows=qwen3-4b-q4_k_m` for the V710, or without `push` to build
+and check only.  To try the release's path from a branch, with little
 else (one small eval image, and the no-OS GPU images):
 
     gh workflow run release.yml --ref BRANCH -f version=0.0.0 -f dry_run=true \
@@ -1283,10 +1305,24 @@ else (one small eval image, and the no-OS GPU images):
 A version tag is never moved.  One that is there already is taken up, without
 a build, when `gpu-container.yml` signed it at the same tag and commit, or when an earlier
 attempt of the same run pushed it and did not get to sign it; the job then
-signs it.  Any other stops the job, and so the release.
+checks, mirrors and signs it again.  Any other stops the job, and so the release.
 
 The runners have no GPU: run the containers of the release's commit on one (13
-exact requests, docs/GPU-OPS.md) before the tag.
+exact requests, docs/GPU-OPS.md) before the tag.  For the V710 there is a script.
+Every run of the workflow keeps its images for 14 days, without the model (the
+artifact `image-kit-KIND-ROW`); `scripts/gpu/v710-check.sh` puts that image
+together again on an Azure Standard_NV24ads_V710_v5, bit for bit, and runs it there:
+
+```bash
+SUBSCRIPTION=... GH_REPO=OWNER/NAME sh scripts/gpu/v710-check.sh RUN_ID COMMIT           # checks and prints the plan
+GO=yes SUBSCRIPTION=... GH_REPO=OWNER/NAME sh scripts/gpu/v710-check.sh RUN_ID COMMIT    # does it
+```
+
+`RUN_ID` is a run of `gpu-container.yml` or a dry run of `release.yml` on the
+release's commit.  Three chats, a stop and start, the recorded answers in exact mode,
+and a receipt replayed on the CPU; about 20 minutes and at most $1.20, then the machine
+and everything around it is deleted.  A host may refuse AMD's firmware: the first
+minute shows that, and the script takes another machine, four at most.
 
 **Checking a signature.**  The certificate names `gpu-container.yml` at the
 tag, whether the release called it or it was started by hand: for a called
@@ -1297,8 +1333,11 @@ command does for every release, v0.8.4 (started by hand) included:
       --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/gpu-container\.yml@refs/tags/v' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-`verify.sh` is for the release workflow's own images: these have no model
-attestation.
+Images later than v0.8.6 also have the model attestation and an SBOM, on the
+mirror too; from a checkout, both checks:
+
+    PROJECT=... OWNER=... RELEASE_WORKFLOW=.github/workflows/gpu-container.yml \
+      sh scripts/dist/verify.sh ghcr.io/OWNER/IMAGE:gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION
 
 ## The Mac download
 
@@ -1354,6 +1393,7 @@ line, none of which is fixed yet.
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |
 | Qwen4-35B-A3B; `unsloth/Qwen4-35B-A3B-GGUF` (the model and its PLE table) | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file for either | `LICENSE` of each Hugging Face repository (the same file) |
 | Kev adapter and head | Apache-2.0 | "Copyright 2026 Jared Palmer"; no NOTICE file | `LICENSE` of `jaredpalmer/kev` on GitHub |
+| AMD's firmware for the Radeon PRO V710 (`gc_11_0_3_*.bin`, in the V710's container alone) | AMD's own, for redistribution in binary form with its notice; no reverse engineering, export laws apply (`AMD-FIRMWARE.TXT`) | the licence itself | `LICENSE.amdgpu` of linux-firmware at the pinned commit |
 | Kev's training data | each dataset its own (`licenses/notices/kev-data.txt`) | CC BY 4.0 credits for Banking77, CodeReviewer, FlakeFlagger, Aegis 2.0 | Kev's model card; the sources' own pages |
 
 An exported `.asmbin` is a modified form of the weights, so the notice
@@ -1606,8 +1646,8 @@ checks the others.
 5. **Website and model pages.**  The hand-written pages on `gh-pages`, and the
    model pages, which come from `scripts/site/`.  Push them once the release is
    published: their commands use the newest release's number.
-6. **GPU containers.**  Run the ones of this commit on a GPU
-   ([GPU containers](#gpu-containers)).
+6. **GPU containers.**  Run the ones of this commit on a GPU, the V710's with
+   `scripts/gpu/v710-check.sh` ([GPU containers](#gpu-containers)).
 7. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.

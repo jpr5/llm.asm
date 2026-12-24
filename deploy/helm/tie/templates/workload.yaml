@@ -22,6 +22,9 @@ spec:
   {{- else if .Values.persistence.existingClaim }}
   strategy:
     type: Recreate
+  {{- else if .Values.strategy }}
+  strategy:
+    {{- toYaml .Values.strategy | nindent 4 }}
   {{- end }}
   template:
     metadata:

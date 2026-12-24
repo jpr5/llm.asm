@@ -54,6 +54,10 @@ type Expect struct {
 	// the same platform, otherwise reported only.
 	EngineSHA256 string
 	ServerSHA256 string
+	// ModelSHA256: the expected digest of the model file; empty: the
+	// manifest's. A manifest that names no model (an image that fetches the
+	// model at start) fails without it.
+	ModelSHA256 string
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
 	// bytes). Empty: not pinned; on Azure it must then be one of SeenOnAzure,
 	// elsewhere it is reported with a warning.
@@ -73,9 +77,10 @@ type Expect struct {
 	// connection to the server was made with; the measured tls event must
 	// equal it. Empty: the tls event, if any, is reported only.
 	TLSKey string
-	// ImageDigests: accepted Authenticode SHA-256s (hex) of the bare-metal
-	// image's BOOTX64.EFI (ImageDigestFile), checked against PCR 4's boot
-	// application events. Empty: reported with a warning.
+	// ImageDigests: accepted Authenticode digests (hex) of the bare-metal
+	// image's BOOTX64.EFI (ImageDigestsFile): SHA-256s, checked against PCR 4's
+	// boot application events, and on platform tdx SHA-384s, against RTMR1's.
+	// Empty: reported with a warning.
 	ImageDigests []string
 	// ConfigSHA256: expected SHA-256 of the bare-metal image's LLM.CFG;
 	// empty: reported only.
@@ -233,12 +238,12 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	}
 	accepted := checkPlatform(r, ev, exp)
 	// nobody signs the kind, and it decides what is compared (nitrotpm: verifyNitroTPM)
-	bare := ev.Kind == attest.KindBareMetal && (ev.Platform == nil || ev.Platform.Type != "sev-snp" && ev.Platform.Type != attest.PlatformTDX)
+	bare := ev.Kind == attest.KindBareMetal && (ev.Platform == nil || ev.Platform.Type != "sev-snp")
 	if ev.Kind != "" && !bare {
 		r.add(false, "evidence of kind %q, which there is not on this platform", ev.Kind)
 	}
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformTDX {
-		verifyTDX(r, ev, exp)
+		verifyTDX(r, ev, bare, exp)
 		return r
 	}
 	if !ev.Platform.HasTDQuote() && (len(exp.TDXMeasurements) > 0 || len(exp.RTMRs) > 0) {
@@ -379,7 +384,9 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 		r.add(hcl.ReportType == attest.HCLReportTypeTDX && hcl.HashType == attest.HCLHashSHA256, "HCL report: Intel TDX, REPORT_DATA = SHA-256(runtime data)")
 		// the TD report in the HCL report is not looked at: nobody signed it.
 		// The quote is the same report, signed.
-		reportData = verifyTDQuote(r, ev.Platform, exp)
+		if td := verifyTDQuote(r, ev.Platform, false, exp); td != nil {
+			reportData = td.GetReportData()
+		}
 	} else {
 		r.add(hcl.ReportType == attest.HCLReportTypeSNP && hcl.HashType == attest.HCLHashSHA256, "HCL report: SEV-SNP, REPORT_DATA = SHA-256(runtime data)")
 		reportData = verifyAzureSNP(r, ev, hcl, exp)
@@ -415,7 +422,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 	checkSNPPolicy(r, rep.GetPolicy())
 	noteSNPFirmware(r, rep.GetReportedTcb())
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
-	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements)
+	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements, false)
 	return rep.GetReportData()
 }
 
@@ -494,7 +501,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		}
 	}
 	if man == nil {
-		r.note("warn", "no build manifest: the model digest %s is not compared with one", events["model"].SHA256)
+		if exp.ModelSHA256 == "" {
+			r.note("warn", "no build manifest: the model digest %s is not compared with one", events["model"].SHA256)
+		}
 	} else {
 		ms := sha256.Sum256(man)
 		r.add(!events["manifest"].Absent && events["manifest"].SHA256 == hex.EncodeToString(ms[:]),
@@ -509,8 +518,12 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			} `json:"reference"`
 		}
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
-			r.add(m.Model.SHA256 != "" && events["model"].SHA256 == m.Model.SHA256,
-				"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
+			if m.Model.SHA256 != "" {
+				r.add(events["model"].SHA256 == m.Model.SHA256,
+					"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
+			} else if exp.ModelSHA256 == "" {
+				r.add(false, "the build manifest names no model: measured model %s is compared with nothing (--model-sha256)", events["model"].SHA256)
+			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
 					r.note("warn", "measured engine NOT compared: the manifest has no digest of one (--engine-sha256)")
@@ -526,6 +539,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 	if ev.Kind != attest.KindBareMetal && exp.ServerSHA256 == "" {
 		r.note("warn", "measured server %s NOT compared with anything: it is the program that answers, and what it measured is its word (--server-sha256)", short(events["server"].SHA256))
+	}
+	if exp.ModelSHA256 != "" {
+		r.add(strings.EqualFold(events["model"].SHA256, exp.ModelSHA256), "measured model is the expected one")
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gvnic_test.py -- check platform/gvnic.s without a gVNIC.
+gvnic_test.py -- check platform/gvnic.s (--arch x86: gvnic.asm) without a gVNIC.
 
 gvnic_mock (tests/gvnic_mock.s) links the driver object against a model of
 the device and writes every register write, admin command, descriptor and
@@ -185,7 +185,7 @@ class Queues:
         self.rearm = [0, 0]
 
 
-def check(mode, blob, err):
+def check(mode, blob, err, its=True):
     opts, txn, rxn, flags = MODES[mode]
     want_rc, tried, final = plan(mode)
     recs = records(blob)
@@ -208,7 +208,7 @@ def check(mode, blob, err):
     else:
         need(len(msix) == 4 * MSIX_VECTORS, "%d MSI-X table writes" % len(msix))
         target = msix[0][1] | msix[1][1] << 32
-        need(target == ITS_TARGET if not flags & F_NOITS else (target and target % 4096 == 0 and target != ITS_TARGET),
+        need(target == ITS_TARGET if its and not flags & F_NOITS else (target and target % 4096 == 0 and target != ITS_TARGET),
              "MSI-X target %#x" % target)
         for v in range(MSIX_VECTORS):
             base = MSIX_OFFSET + 16 * v
@@ -527,6 +527,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     ap.add_argument("--run", default="qemu-aarch64 -cpu max")
+    ap.add_argument("--arch", choices=("arm64", "x86"), default="arm64",
+                    help="x86: platform/gvnic.asm and x86/baremetal/tests/gvnic_mock.c; MSI-X goes to a spare page there")
     ap.add_argument("--timeout", type=int, default=120, help="seconds per mode")
     ap.add_argument("modes", nargs="*")
     args = ap.parse_args()
@@ -541,7 +543,7 @@ def main():
             continue
         try:
             need(r.returncode == 0, "exit %d" % r.returncode)
-            n = check(mode, r.stdout, r.stderr)
+            n = check(mode, r.stdout, r.stderr, args.arch == "arm64")
             rc, tried, final = plan(mode)
             how = " -> ".join(NAMES[f] for f, _ in tried) or "-"
             print("ok   gvnic %-9s %5d checks (%s%s)" % (mode, n, how, "" if final else "; probe returns %d" % rc))

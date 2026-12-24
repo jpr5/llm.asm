@@ -96,9 +96,9 @@ pci_shadow:
     mov     qword [rel g_pci_tried], 1
     mov     eax, 0x80000000
     mov     edx, 0xCF8
-    out     dx, eax
+    OUTD
     mov     edx, 0xCFC
-    in      eax, dx
+    IND
     cmp     ax, 0xFFFF
     je      .none
     push    rbx
@@ -111,9 +111,9 @@ pci_shadow:
 .d: mov     eax, esi
     or      eax, 0x80000000
     mov     edx, 0xCF8
-    out     dx, eax
+    OUTD
     mov     edx, 0xCFC
-    in      eax, dx
+    IND
     mov     ecx, esi
     shr     ecx, 8
     shl     rcx, 12                     ; the function's page
@@ -147,10 +147,10 @@ pci_cmd_out:
     shl     eax, 8
     or      eax, 0x80000004
     mov     edx, 0xCF8
-    out     dx, eax
+    OUTD
     mov     ax, [rdi + 4]
     mov     edx, 0xCFC
-    out     dx, ax
+    OUTW
 .r: ret
 
 ; pci_next(rdi = function's page, or 0 to start) -> rax = the next function
@@ -420,12 +420,12 @@ pci_write16:
     or      eax, ecx
     or      eax, 0x80000000
     mov     edx, 0xCF8
-    out     dx, eax
+    OUTD
     mov     edx, esi
     and     edx, 2
     add     edx, 0xCFC
     mov     eax, r8d
-    out     dx, ax
+    OUTW
 .r: ret
 
 ; pci_enable(rdi = function's page): memory space, bus master, no INTx

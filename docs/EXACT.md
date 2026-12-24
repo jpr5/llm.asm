@@ -478,7 +478,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
-| Qwen3 | yes | yes | not in 0.2 yet | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: amd, arm64, nvidia, x86-64 |
 | Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, x86-64 |
@@ -503,8 +503,8 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 What the table does not say:
 
-- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has no exact rows: the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model: 0.2 hasn't run on such a card ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
-- **AMD.** The Radeon PRO V710 ran Qwen3 Q4_K_M in exact mode with 0.1, and gave the CPU's bytes. Its kernels for 0.2 have run only in an emulator, where they pass, and not on a card. Until they have, the engine refuses exact mode there and says so; fast mode is not affected. The same holds for the AMD kernels no card has run at all (RDNA2, RDNA4).
+- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has no exact rows: the engine refuses to start in exact mode, "no kernel for an op". On Blackwell exact mode starts for Qwen3 and Qwen3.5 files, the embedding and the reranking model with them, and refuses the others and the mixtures of experts: 0.2 has run there with those, on an RTX PRO 6000 ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **AMD.** The Radeon PRO V710 has exact mode for Qwen3 files with attention heads of 128 values, rows of a multiple of 256, and Q8_0, Q4_K and Q6_K matrices. The container takes Qwen3-4B (Q4_K_M, Q8_0) and Qwen3-8B (Q4_K_M) alone, the real files that have run there. No card has run the kernels for RDNA2 and RDNA4: the engine refuses exact mode there and says so.
 - **The cards 0.2 has run on**, and what was compared: [GPU-OPS.md](GPU-OPS.md#tie-exact02-on-the-cards). The table lists an engine only for answers it gave with 0.2. The other files NVIDIA has exact mode for ran there with 0.1 and gave its answers, which are the same bytes as 0.2's.
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
 - **Real files compared in other ways.** For larger models [VERIFICATION.md](VERIFICATION.md) has hashes of logits and text that ARM64 and x86-64 machines gave alike. They are evidence that the arithmetic agrees, but not in this form.

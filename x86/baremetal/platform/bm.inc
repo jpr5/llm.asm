@@ -21,6 +21,51 @@ default rel
     call    kputs
 %endmacro
 
+; Port I/O. In the confidential VM image each goes through tdx.asm, which asks
+; the host for it in an Intel TDX guest and does the instruction elsewhere.
+%ifdef BM_CVM
+%ifndef IO_DEFINED                      ; (tdx.asm has them)
+extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
+%endif
+%macro  OUTB 0                          ; port dx, value al
+    call    io_out8
+%endmacro
+%macro  OUTW 0                          ; ax
+    call    io_out16
+%endmacro
+%macro  OUTD 0                          ; eax
+    call    io_out32
+%endmacro
+%macro  INB 0
+    call    io_in8
+%endmacro
+%macro  INW 0
+    call    io_in16
+%endmacro
+%macro  IND 0
+    call    io_in32
+%endmacro
+%else
+%macro  OUTB 0
+    out     dx, al
+%endmacro
+%macro  OUTW 0
+    out     dx, ax
+%endmacro
+%macro  OUTD 0
+    out     dx, eax
+%endmacro
+%macro  INB 0
+    in      al, dx
+%endmacro
+%macro  INW 0
+    in      ax, dx
+%endmacro
+%macro  IND 0
+    in      eax, dx
+%endmacro
+%endif
+
 ; --- exception frame (kernel.asm): pushed by the stubs and the CPU ---
 %define FR_RAX          0
 %define FR_RBX          8

@@ -21,6 +21,9 @@
 %define MAP_PRIVATE     2
 %define MAP_ANONYMOUS   0x20
 %define CLOCK_MONOTONIC 1
+%ifndef LOG_FD
+%define LOG_FD          1               ; the log: stdout; 2 where that carries the worker's frames
+%endif
 
 ; LOG "text"      -- the text, no newline
 ; LOGX value      -- the value in hex (any operand mov can take into rdi)
@@ -56,7 +59,7 @@
 
 section .text
 
-; puts(rdi = NUL-terminated string) -> stdout. Keeps all registers.
+; puts(rdi = NUL-terminated string) -> LOG_FD. Keeps all registers.
 puts:
     push rax
     push rcx
@@ -72,7 +75,7 @@ puts:
     inc rdx
     jmp .len
 .w:
-    mov edi,1
+    mov edi,LOG_FD
     mov eax,SYS_WRITE
     syscall
     pop r11
@@ -93,7 +96,7 @@ putc:
     push r11
     lea rsi,[rsp+40]            ; the saved rdi: its low byte is the character
     mov edx,1
-    mov edi,1
+    mov edi,LOG_FD
     mov eax,SYS_WRITE
     syscall
     pop r11
@@ -135,7 +138,7 @@ putx:
     jnz .d
     lea rdx,[rcx+2]
     mov rsi,rsp
-    mov edi,1
+    mov edi,LOG_FD
     mov eax,SYS_WRITE
     syscall
     add rsp,32
@@ -169,7 +172,7 @@ putd:
     jnz .d
     lea rdx,[rsp+31]
     sub rdx,rsi
-    mov edi,1
+    mov edi,LOG_FD
     mov eax,SYS_WRITE
     syscall
     add rsp,32

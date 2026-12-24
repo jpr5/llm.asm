@@ -29,6 +29,13 @@ extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_ar
 %ifdef BM_CVMPROBE
 extern cvm_probe_late
 %endif
+%ifdef BM_CVM
+extern tdx_init, tdx_log_copy, tdx_fw_mem, g_tdx
+global isr_common
+%ifdef BM_TDXSIM
+extern tdx_sim_kernel, tdx_sim_late
+%endif
+%endif
 
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
@@ -45,6 +52,9 @@ kernel_main:
     call    tables_init
     call    cpu_regs_init
     call    mem_init
+%ifdef BM_TDXSIM
+    call    tdx_sim_kernel
+%endif
     call    mmu_init
     mov     [rel g_mmu_fw], rax
     mov     rax, [rel g_arena_end]      ; the stack arena is not page tables
@@ -78,6 +88,16 @@ kernel_main:
     jz      .no_mem
     lea     rsp, [rax + MAIN_STACK_SIZE]
     xor     ebp, ebp
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0
+    je      .no_tdx
+    call    tdx_init
+    call    tdx_log_copy
+%ifdef BM_TDXSIM
+    call    tdx_sim_late
+%endif
+.no_tdx:
+%endif
     call    clock_init
     call    cpu_init
 %ifdef BM_CVMPROBE
@@ -270,7 +290,11 @@ ISR_NOERR 16
 ISR_ERR   17
 ISR_NOERR 18
 ISR_NOERR 19
+%ifdef BM_CVM
+extern isr20                            ; #VE (tdx.asm)
+%else
 ISR_NOERR 20
+%endif
 ISR_ERR   21
 ISR_NOERR 22
 ISR_NOERR 23
@@ -541,12 +565,19 @@ plat_exit:
     je      .halt
     cmp     byte [rax], 'r'
     jne     .off
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: not through the firmware, whose
+    jne     .cf9                        ; own port I/O may count on its #VE handler
+%endif
     call    mmu_fw_exec                 ; the firmware's code may run now
     xor     edi, edi                    ; EfiResetCold
     call    efi_reset
+%ifdef BM_CVM
+.cf9:
+%endif
     mov     dx, 0xCF9
     mov     al, 0x06
-    out     dx, al
+    OUTB
     lidt    [rel null_idt]
     int3                                ; no IDT: triple fault, reset
 .off:
@@ -564,10 +595,22 @@ plat_exit:
     mov     edi, FAIL_HOLD_S * 1000000
     call    clock_delay_us
 .now:
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0
+    jne     .s5
+%endif
     call    mmu_fw_exec
     mov     edi, 2                      ; EfiResetShutdown
     call    efi_reset
+%ifdef BM_CVM
+.s5:
+%endif
     call    acpi_s5
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0
+    je      .halt
+    call    tdx_off                     ; still here
+%endif
 .halt:
     cli
     hlt
@@ -616,6 +659,28 @@ acpi_s5:
     test    rsi, rsi
     jz      .r
 .dsdt:
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: all of it has to be the
+    je      .dsdt1                      ; firmware's memory
+    mov     r12, rsi
+    mov     rdi, rsi
+    mov     esi, 36
+    call    tdx_fw_mem
+    test    rax, rax
+    jz      .outside
+    mov     rdi, r12
+    mov     esi, [r12 + 4]
+    call    tdx_fw_mem
+    test    rax, rax
+    jz      .outside
+    mov     rsi, r12
+    mov     r12d, [rbx + 64]
+    jmp     .dsdt1
+.outside:
+    KPUTS   `power: the DSDT lies outside the firmware's memory\n`
+    jmp     .r
+.dsdt1:
+%endif
     mov     ecx, [rsi + 4]
     lea     rdx, [rsi + rcx - 8]        ; end of the scan
     add     rsi, 36
@@ -642,11 +707,43 @@ acpi_s5:
     shl     eax, 10
     or      eax, 1 << 13                ; SLP_EN
     mov     edx, r12d
-    out     dx, ax
+    OUTW
 .r: add     rsp, 8
     pop     r12
     pop     rbx
     ret
+
+%ifdef BM_CVM
+; tdx_off(): a TDX guest that acpi_s5 did not turn off: Google Cloud's DSDT has no
+; \_S5 package. Sleep type 0, which is off on its chipset (PIIX4); returns if that
+; does nothing either
+tdx_off:
+    sub     rsp, 8
+    cmp     qword [rel g_tsc_hz], 0     ; (no clock yet)
+    je      .s5
+    mov     edi, 1000000                ; the host takes a moment
+    call    clock_delay_us
+.s5:
+    mov     edi, 'FACP'
+    call    acpi_find
+    test    rax, rax
+    jz      .r
+    mov     edx, [rax + 64]             ; PM1a_CNT_BLK
+    test    edx, edx
+    jz      .r
+    push    rdx
+    push    rdx
+    KPUTS   "power: still on after ACPI S5; sleep type 0 at port 0x"
+    mov     rdi, [rsp]
+    call    kputx
+    KPUTS   `\n`
+    pop     rdx
+    pop     rdx
+    mov     eax, 1 << 13                ; SLP_EN
+    OUTW
+.r: add     rsp, 8
+    ret
+%endif
 
 section .rodata
 align 8

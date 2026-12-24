@@ -119,7 +119,7 @@ func TestBareMetalEditedLog(t *testing.T) {
 	var d []byte
 	for _, e := range log {
 		if e.PCR == 4 && e.Type == evEFIBootSvcsApp {
-			d = e.SHA256
+			d = e.Digest
 		}
 	}
 	i := bytes.Index(ev.EventLog, d)

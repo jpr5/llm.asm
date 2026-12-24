@@ -182,7 +182,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 
 ## Limits
 
-- Exact mode only, on the CPU engines and the NVIDIA GPU engine.  Not on Apple GPUs, and the AMD GPU engine has no server.
+- Exact mode only, on the CPU engines, the NVIDIA GPU engine and the AMD Radeon PRO V710.  Not on Apple GPUs.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
 - On a GPU, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.

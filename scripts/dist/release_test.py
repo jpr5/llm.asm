@@ -88,11 +88,12 @@ class Publish(unittest.TestCase):
     def setUp(self):
         self.needs, self.cond = publish_job()
 
-    def publishes(self, tag="v0.9.0", gpu_rows=True, **results):
+    def publishes(self, tag="v0.9.0", gpu_rows=True, v710_rows=True, **results):
         n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag,
              "vars.DIST_AMI_ROLE_ARN": "x", "vars.DIST_AZURE_CLIENT_ID": "x", "vars.DIST_GCP_WIF_PROVIDER": "x",
              "vars.DIST_PUBLISH_WITHOUT_GPU": results.pop("without_gpu", ""),
-             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows else "[]"}
+             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows else "[]",
+             "needs.plan.outputs.v710_rows": "r" if gpu_rows and v710_rows else ""}
         n.update({"needs.%s.result" % j: "success" for j in self.needs})
         for j, r in results.items():
             j = j.replace("_", "-")
@@ -114,13 +115,17 @@ class Publish(unittest.TestCase):
             self.assertTrue(self.publishes(gpu=r, without_gpu="v0.9.0"))
             self.assertFalse(self.publishes(gpu=r, without_gpu="v0.8.9"))
             self.assertFalse(self.publishes(gpu=r, without_gpu="yes"))
+            self.assertFalse(self.publishes(gpu_container_amd=r))
+            self.assertTrue(self.publishes(gpu_container_amd=r, without_gpu="v0.9.0"))
+            self.assertFalse(self.publishes(gpu_container_amd=r, without_gpu="v0.8.9"))
 
-    def test_gpu_switch_is_for_the_gpu_images_only(self):
+    def test_gpu_switch_is_for_the_gpu_images_and_the_v710_only(self):
         self.assertFalse(self.publishes(gpu="failure", raw="failure", without_gpu="v0.9.0"))
         self.assertFalse(self.publishes(gpu_container="failure", without_gpu="v0.9.0"))
 
     def test_no_gpu_rows(self):
-        self.assertTrue(self.publishes(gpu_rows=False, gpu="skipped", gpu_container="skipped"))
+        self.assertTrue(self.publishes(gpu_rows=False, gpu="skipped", gpu_container="skipped", gpu_container_amd="skipped"))
+        self.assertTrue(self.publishes(v710_rows=False, gpu_container_amd="skipped"))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,10 @@ extern ena_probe, ena_tx, ena_rx, ena_mac
 extern netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac
 extern gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, gvnic_retry, gvnic_json
 
+%ifdef BM_CVM
+extern g_tdx
+%endif
+
 section .text
 global nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace
 global g_nic_sent, g_nic_rcvd, g_nic_mtu, g_net_stat, nic_json, nic_retry
@@ -40,6 +44,13 @@ nic_init:
     call    pci_dump
 .drivers:
     lea     rbx, [rel nic_drivers]
+%ifdef BM_CVM
+%ifndef BM_TDXSIM                       ; (QEMU has no gVNIC: virtio-net there)
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: gVNIC is the one driver whose
+    je      .l                          ; buffers are shared with the host
+    lea     rbx, [rel nic_drivers + 3 * NICD_SIZE]
+%endif
+%endif
 .l: mov     rax, [rbx + NICD_PROBE]
     test    rax, rax
     jz      .none

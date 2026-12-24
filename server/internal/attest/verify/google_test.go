@@ -201,7 +201,7 @@ func logWith(t *testing.T, log []byte, pcr, kind uint32, change func(data []byte
 			change(e.Data)
 			if rehash {
 				h := sha256.Sum256(e.Data)
-				copy(e.SHA256, h[:])
+				copy(e.Digest, h[:])
 			}
 			return out
 		}
@@ -293,6 +293,29 @@ func TestGoogle(t *testing.T) {
 		if !hasLine(r, "warn", "Secure Boot: the boot log does not say") || hasLine(r, "info", "kernel command line") {
 			t.Errorf("read from a log that does not replay: %q", r.Checks)
 		}
+	})
+	t.Run("a manifest that names no model", func(t *testing.T) { // the system image's (scripts/gpu/cc-image.sh)
+		e := change(func(e *attest.Evidence) {
+			e.Build = []byte(`{"form":"gpu-cc-image","engine_sha256":"aa"}`)
+			h := sha256.Sum256(e.Build)
+			e.Events[2].SHA256 = hex.EncodeToString(h[:])
+			g.seal(t, e)
+		})
+		model := func(own bool, h string) *Result {
+			return Verify(e, with(func(x *Expect) {
+				if x.ModelSHA256 = h; !own {
+					x.Manifest = nil
+				} else {
+					x.Manifest = e.Build
+				}
+			}))
+		}
+		for _, own := range []bool{true, false} {
+			onlyFail(t, model(own, ""), "the build manifest names no model")
+			onlyFail(t, model(own, hexSHA("other weights")), "measured model is the expected one")
+			wantNone(t, model(own, strings.ToUpper(hexSHA("weights"))))
+		}
+		onlyFail(t, Verify(ev, with(func(x *Expect) { x.ModelSHA256 = hexSHA("other weights") })), "measured model is the expected one")
 	})
 	t.Run("the GPU", func(t *testing.T) {
 		onlyFail(t, Verify(change(func(e *attest.Evidence) { e.GPU = nil }), exp), "GPU report present")

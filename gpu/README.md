@@ -125,17 +125,26 @@ until the prompt's projections became the kernel pack's GEMMs; since then
 it is the whole prompt.
 
 NVIDIA Blackwell (`nvidia-gb20x`): Q4_K_M files of Qwen3, Qwen3.5 and
-Qwen3.5-35B-A3B, in fast mode only; `TIE_EXACT=1` stops the image with the
-reason. **It hasn't run on a card yet**, and no release has it. Upstream's
+Qwen3.5-35B-A3B; exact mode for the first two, and with the third `TIE_EXACT=1`
+stops the image with the reason. No release has it. Upstream's
 Blackwell driver (`00-engine/baremetal/drivers/nvidia_gb20x`) is a UEFI program
 that needs the firmware's services, and TIE's platform has left them when the
 GPU starts. So `gpu/bm/gb20x/family.asm` plays that firmware for it: the few
 boot services, the PCI protocol and the files it asks for, on TIE's platform,
-with upstream's program unchanged but for the engine it would run
-(`gpu/bm/gb20x/hook`). `make test-gpu-gb20x` boots the image under QEMU against
+with upstream's program unchanged but for two things: the engine it would run
+(`gpu/bm/gb20x/hook`), and the room for its page tables, which ends at about 47 GB of
+GPU memory upstream (`scripts/gpu/bmb_gb20x.py` changes the build's copy). `make test-gpu-gb20x` boots the image under QEMU against
 upstream's simulated GPU: chain of trust, GSP boot, channels, a kernel and a
-copy, and the way out when the GPU does not answer. The engine's own launches
-need a card. The kernels ran on an RTX PRO 4500 Blackwell under NVIDIA's driver:
+copy, and the way out when the GPU does not answer; the simulated card has an RTX
+PRO 6000's 96 GB. The engine's own launches need a card.
+
+Run on December 23, 2026 on an RTX PRO 6000 Blackwell Server Edition (Google Cloud
+g4-standard-48, not confidential), two machines, one boot each, with Qwen3-4B
+Q4_K_M: `/healthz` answered 28 to 29 s after the machine was created.  In fast mode
+three answers had the text that the container's engine gave on such a card under
+Linux.  In exact mode the five recorded answers of tie-exact/0.2 came out the same,
+text and counts.  Not run: Qwen3.5, a mixture of experts, an RTX 5090 or RTX PRO 4500,
+AWS g7e, a USB stick, long use.  The kernels under NVIDIA's driver:
 docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
@@ -337,17 +346,32 @@ booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU image
 
 ## The GPU container
 
-On a Linux host with NVIDIA's kernel driver and NVIDIA's container toolkit,
-one GPU:
+**Which image for which card.**  The names are of `ghcr.io/jpr5/tie`, linux/amd64,
+one model each:
+
+| Card | Image tag | In releases | Modes |
+|---|---|---|---|
+| NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
+| NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
+| NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
+| AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
+
+"Later than v0.8.6" means that v0.8.6 itself doesn't have it: until a newer
+release is out, build the image from this repository.  For another model,
+build it too (below).  Releases later than v0.8.6 also have every GPU container at
+`public.ecr.aws/jpr5/tie`, under the same tags.  How to check a signature:
+[docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md#gpu-containers).
+
+An NVIDIA card, on a Linux host with NVIDIA's kernel driver and NVIDIA's container
+toolkit, one GPU:
 
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-`gpu-qwen3-4b-q4_k_m-vVERSION` and `gpu-qwen3.5-4b-q4_k_m-vVERSION` are
-ready-made, signed, from v0.8.4 on.  `API_KEY`, set in your shell, is the
-bearer token.  For another model, build the image:
+The same command runs on each NVIDIA card of the table.  `API_KEY`, set in your
+shell, is the bearer token.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
@@ -395,7 +419,9 @@ structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100, H100 or T4
 is not supported: the engine says so and does not start.
 
-**Tesla V100.** The same image has a second set of kernels, for NVIDIA's Volta
+### Tesla V100
+
+The same image has a second set of kernels, for NVIDIA's Volta
 GPUs, and takes them when the driver says that the card is one.  Nothing is set
 by hand.  The host needs NVIDIA's 580 driver, the last with Volta, in its
 proprietary form (`nvidia-driver-580-server` on Ubuntu, not `-open`).  What a
@@ -419,23 +445,35 @@ Qwen3-4B, Qwen3-8B and Llama-3.2-3B ran in fast mode.  The context is 32,768
 tokens, for Qwen3-8B in exact mode 16,384.  Not run: Mistral, a 32 GB card, a
 V100 on PCIe.
 
-**RTX PRO 6000 Blackwell.** The image has a third set of kernels, for NVIDIA's
-Blackwell GPUs, and takes them when the driver says that the card is one.  They
-run in fast mode only: with `TIE_EXACT=1` the container stops and says so.
-Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
-can't run stops with the reason.  Give the card to one container
+### RTX PRO 6000 Blackwell
+
+The image has a third set of kernels, for NVIDIA's
+Blackwell GPUs, and takes them when the driver says that the card is one.  Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
+can't run stops with the reason.  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
+its arithmetic ran on an RTX PRO 6000, driver 610.43.02, and gave the CPU engines'
+bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  For every
+other file `TIE_EXACT=1` stops the container with the reason.  Give the card to one container
 ([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
 
 Run on December 23, 2026 on an RTX PRO 4500 Blackwell (AWS g7.2xlarge), NVIDIA's
 driver 610.43.02, with the three device nodes by name, read-only and without
 capabilities: Qwen3-4B, ready 4 s after the start, answered three requests in
-fast mode, and with `TIE_EXACT=1` it stopped with the reason.  Not run: an RTX PRO
-6000, Qwen3.5 in the container, `--gpus all`, another driver.  `make
+fast mode.  On an RTX PRO 6000 the engine and the Go server ran without the
+container.  Not run: the container on an RTX PRO 6000, Qwen3.5 in the container,
+`--gpus all`, exact mode on an RTX PRO 4500 with 0.2.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 
-Without a card, `make test-gpu-volta` starts the container's own program as on
+### Tests without a card
+
+`make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the
 CPU engine.  `make test-gpu-sm70` checks the exact kernels' values.
+
+### AMD Radeon PRO V710
+
+It has a container of its own, `scripts/gpu/container.sh amd-v710`, on TIE's own
+driver: Qwen3-4B and Qwen3-8B, in fast and exact mode
+([docs/GPU-AMD.md](../docs/GPU-AMD.md#the-container)).
 
 ## The GPU container without NVIDIA's driver (platform linux-vfio)
 

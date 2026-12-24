@@ -25,7 +25,7 @@ On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
 instead: a weaker claim, run and verified on a c7g.large, that the verifier
 accepts only when asked to ([below](#aws-graviton-nitrotpm)). The same goes for Google
 Cloud's machines with an NVIDIA GPU in confidential mode, where Google signs for the VM
-and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu); not yet run there).
+and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
@@ -237,7 +237,7 @@ against; it holds for one start of the server, so save it after each.
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -286,6 +286,28 @@ own Azure account and run the check against it: Azure started that one, so what
 it shows is Azure's. If it is the same value, pin it. Don't take a value from
 the evidence of the server you are checking.
 
+### Google Cloud's launch measurements
+
+For the [bare-metal image](#on-google-clouds-intel-tdx) on Google Cloud's Intel
+TDX the rule is the same as on Azure: MRTD must be one you pinned
+(`--tdx-measurement`) or one in this list, or the check fails. It is Google's
+firmware, and only that firmware's word says which image booted. For the server
+in a container an MRTD that is not pinned stays a warning
+([why](#what-an-unknown-launch-measurement-leaves-open)).
+
+These are the values TIE has read on machines of its own. The list is in the
+verifier (`server/internal/attest/verify/launch.go`), and `--tdx-measurement`
+takes one of yours in its place:
+
+| MRTD | seen on | when |
+|---|---|---|
+| `8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5` | us-central1-a, c3-standard-4 | December 22, 2026 |
+
+Google updates this firmware, so expect other values. When one is refused, create
+a confidential VM of the same kind in your own project, run the check against
+it, and pin what it shows if it is the same. Don't take a value from the
+evidence of the server you are checking.
+
 ### What an unknown launch measurement leaves open
 
 Someone who can start a confidential VM with firmware of their own, on hardware
@@ -305,7 +327,9 @@ Cloud, not on the server you are checking. On `azure-tdx` a pinned RTMR needs no
 paravisor TIE saw on Azure, so the RTMRs under it are what that paravisor left in them
 (zeros so far; the PCRs are the ones worth pinning).
 
-With nothing pinned, `tdx` and `sev-snp` pass with a warning. What holds without it: a genuine chip signed for your nonce, debugging
+With nothing pinned, `tdx` and `sev-snp` pass with a warning for the server in a
+container; the bare-metal image needs [a known MRTD](#google-clouds-launch-measurements).
+What holds without it: a genuine chip signed for your nonce, debugging
 is off, and the measurements and the TLS key are what the VM that asked put there.
 
 The pin is not the whole answer on any of them: root in a genuine VM can also
@@ -490,7 +514,7 @@ key ([below](#azure)).
 | the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
 | the TD's attributes: a TD in debug mode is refused, its host can read its memory, and so is one that can be migrated, whose memory goes to a service TD the host picks | yes | yes |
 | nonce and measurements in REPORT_DATA | yes | yes |
-| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning, and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
+| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning ([for the bare-metal image](#google-clouds-launch-measurements) as on Azure), and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
 | **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |
 | **revocation** of the platform's certificates | **no**, the same warning | yes, against Intel's lists |
 
@@ -712,8 +736,9 @@ No CPU vendor signs, so it does not protect against Google. It has the rank of
 > evidence, and Google's signature covers it, so it cannot be cut out. Everyone who may ask the
 > server for evidence, or to whom you give a saved one, can read them. The server prints them at its start.
 
-**It does not say that the GPU computed the answers.** TIE's GPU engine does not run on a card in
-confidential mode yet ([GPU-CC.md](GPU-CC.md)); a server that attests this way today computes on the CPU.
+**It does not say that the GPU computed the answers.** What says so is the digest of the measured
+engine, with the boot values pinned: `tie-gpu-cc` runs the model on the GPU only ([GPU-CC.md](GPU-CC.md#the-server-on-this-engine)), and no release has it yet. What each check proves, and what it leaves
+open, is [there too](GPU-CC.md#checking-the-evidence-step-by-step).
 
 ```
 Google's EK/AK root ─► intermediate ─► certificate of the VM's attestation key
@@ -824,8 +849,8 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   [`google-vtpm`](#google-cloud-with-an-nvidia-gpu).
 - Developer mode was off there, by the driver's word. No field of the report is
   known to say so.
-- The server has no GPU engine for a card in confidential mode yet, so it answers there from the
-  CPU. A test program runs one ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
+- The engine for a card in confidential mode is in no release yet, so a released server answers there from the
+  CPU. The engine ran on December 23, 2026 ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
 
 ## Limits and unknowns
 
@@ -883,10 +908,12 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 
 ## The bare metal image
 
-The x86 confidential VM image (`make baremetal-image-x86-cvm`, Azure
-DCasv5, AMD SEV-SNP with the paravisor) attests the same way as the
+The x86 confidential VM image (`make baremetal-image-x86-cvm`) attests on Azure
+(DCasv5, AMD SEV-SNP with the paravisor) the same way as the
 server, through the VM's vTPM, with no hashing or signing code of its own
-(`x86/baremetal/platform/attest.asm`; default images do not contain it).
+(`x86/baremetal/platform/attest.asm`; default images do not contain it). The
+same image attests on [Google Cloud's Intel TDX](#on-google-clouds-intel-tdx)
+too. On Azure:
 
 - **Measured at boot.** Before it leaves boot services, the image asks the
   firmware (`EFI_TCG2_PROTOCOL.HashLogExtendEvent`) to measure into PCR 15,
@@ -917,7 +944,7 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   vTPM (`TPM2_Hash`), giving the server's exact qualifying data and report
   data. The image does not fetch the VCEK; `tie-attest --fetch-certs` gets
   it from AMD.
-- **Verifying.** `tie-attest verify --url URL --token T --fetch-certs
+- **Verifying.** `tie verify --attest URL` with the same options, or `tie-attest verify --url URL --token T --fetch-certs
   --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
   server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
   manifest and model), plus the event log replayed to PCR 4 and PCR 15,
@@ -931,7 +958,23 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   in the boot options would run first and not show in PCR 4. Warnings say when
   PCR 2 or `LLM.CFG` was compared with nothing. `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
-  image would not have started with it.
+  image would not have started with it. Without `--efi` or `--image-digest` a
+  warning says that the image was compared with nothing, and more than one
+  program in PCR 4 fails.
+- **What it does not show: who answered.** The evidence shows that a genuine
+  confidential VM runs this image and this model. It does not show that your
+  chats are answered there. The image serves plain HTTP and its receipts are
+  unsigned, so nothing in the evidence belongs to your connection: whoever sits
+  between you and the VM, the cloud's host included, can read and change
+  requests and answers, or answer the chats with another model and pass only
+  `/v1/attestation` on to the genuine VM. Every check passes then. A TLS
+  proxy in front of the image does not change that: its key is not measured.
+  If you need this, run the server in a container with TLS: there the
+  evidence names [the key of the connection](#the-tls-key), and
+  [the key that signs receipts](#the-receipt-key). In exact mode you can also
+  run an answer again yourself (`tie replay`). Planned, not built: a receipt's
+  digest inside the hardware's quote, which shows that an answer came
+  from the attested VM.
 - **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes
   no receipt key, and its evidence names none.
 - **Not covered.** The token from the VM's user data (read after boot) and
@@ -944,6 +987,38 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   [as for the server](#azures-launch-measurements).
 - **Running it.** `CVM=1` in the Azure rig (`scripts/baremetal/azure/`,
   [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)).
+
+### On Google Cloud's Intel TDX
+
+Run on a c3-standard-4 ([what was seen](BAREMETAL-X86.md#on-a-c3-standard-4)). There
+is no vTPM in it. The CPU keeps the registers, and Intel signs
+them with the quote:
+
+| register | what is in it | the check |
+|---|---|---|
+| MRTD | Google's firmware | [pinned, or one TIE has seen](#google-clouds-launch-measurements), or it fails |
+| RTMR0 | the firmware's settings and the machine's ACPI tables, which the host writes | shown; pin it with `--rtmr 0=HEX` |
+| RTMR1 | every driver and program the firmware ran, by Authenticode SHA-384, and the partition table | the event log replays to it, and everything in it that ran is the `BOOTX64.EFI` given (`--efi`, or `--image-digest` with the SHA-384) |
+| RTMR3 | `LLM.CFG`, the build manifest and the model, extended by the image in this order | the events served replay to it |
+| REPORT_DATA | SHA-256 of the nonce, then the same three replayed from zero | both compared |
+
+- **RTMR3.** An extend takes 48 bytes: the file's SHA-256, then 16 zero bytes. The
+  register becomes SHA-384(register || those 48 bytes), starting from zeros.
+- **The event log** is only the server's word. What counts as harmless in RTMR1 is
+  an event whose digest is that of the firmware's own marks or of a
+  well-formed partition table. Any other digest counts as a program that ran,
+  whatever the log calls it. Drivers are in the same register, so there is no
+  second one to pin.
+- **Asking for it.** `GET /v1/attestation?nonce=HEX`, as on Azure. Google's quoting
+  service took about 0.1 s: the request waits, chats go on, and a second
+  request waits for the first. No quote within 60 seconds is a 500; a request
+  made while the host still holds an earlier one gets a 503.
+- **Verifying.** As above, without `--fetch-certs` (the quote has its certificates
+  in it), or with it for [Intel's word on the platform](#what-the-check-covers).
+- **The model has to be an `.asmbin` file.** The image reads a GGUF file piece by
+  piece and never has it whole, so it measures no model then, and the check fails.
+  This holds on Azure too.
+- **What it does not show** is the same as on Azure: who answered.
 
 ## Tested
 
@@ -977,6 +1052,22 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   recorded there, container and bare metal, AMD and Intel, live and with a
   receipt: pinned right, pinned wrong, not pinned and on the list, not pinned and
   not on it. AWS's and Google Cloud's recordings still pass with the warning.
+- The bare-metal image's evidence on Google Cloud's TDX (`TestTDXBareMetal`), made
+  up with the test signer: it passes, and each of these fails: an MRTD
+  neither pinned nor on the list; another program or a driver before the image
+  or in its place, under any name in the event log; a log that is missing, cut
+  off, or doesn't replay; other measurements in RTMR3 than in REPORT_DATA; another
+  model, manifest or `LLM.CFG`; an old nonce; a TD in debug mode or one that can
+  be migrated; container evidence passed off as the image's, and the reverse. The
+  replay itself is checked on a genuine boot (`TestTDXGenuineEventLog`): the quote
+  and event log that Google publishes with go-tdx-guest. `make
+  test-baremetal-tdx-x86` boots the image under QEMU with stand-ins and holds what
+  it serves to the same checks.
+- The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
+  2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
+  Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and
+  one letter of `BOOTX64.EFI` each failed exactly the check meant for it, though all
+  three started and answered.
 - RTMRs pinned without MRTD (`TestCloudTDX`), on the evidence recorded on Google
   Cloud, live and with a receipt: right or wrong values fail; with MRTD pinned
   too, or no RTMR pinned, it passes. On Azure's a right RTMR passes with an MRTD on
@@ -1202,6 +1293,11 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   chains a certificate that Google gave a VM of its own to the pinned root (samples:
   `testdata/GOOGLE-SAMPLES.md`). The call for the GPU's report runs against a made-up driver, its structures compared
   with NVIDIA's headers.
+- `google-vtpm` with our system image and the GPU engine, on two g4-standard-48 Confidential VMs (AMD SEV, Spot), us-central1-f and us-central1-b,
+  December 23, 2026, 4:58 to 5:03 pm and 6:00 to 6:02 pm Pacific, Unsloth's Qwen3-4B Q4_K_M. `tie-attest` on a Mac passed every check with PCR 4, 7, 12 and 13, engine,
+  server, model and manifest pinned, also while the server was answering. On the second, in exact mode, a signed receipt passed, and its output was
+  the CPU engine's by SHA-256. What was refused is in [GPU-CC.md](GPU-CC.md#try-to-break-it). A changed word in the answer's text is not refused: the receipt covers the
+  tokens ([RECEIPTS.md](RECEIPTS.md)).
 - `google-vtpm` on a g4-standard-48 Confidential VM (AMD SEV, Spot), us-east5-a, Ubuntu 24.04 (kernel
   7.0.0-1022-gcp), driver 595.112.07, December 23, 2026, 10:12 to 10:16 am Pacific. The server ran as an ordinary user,
   with TLS, on the CPU, with a made-up model of 40 MB. Evidence takes 0.17 s, the GPU's signature included. `tie-attest`

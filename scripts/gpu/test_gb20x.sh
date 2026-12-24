@@ -5,7 +5,8 @@
 # platform leaves the firmware first, so what is under test is the firmware
 # that gpu/bm/gb20x/family.asm plays for upstream's driver, start to end.
 #   start   chain of trust, GSP boot, RM objects, channels, a kernel, a copy;
-#           then the family says it is ready and the model engine loads
+#           then the family says it is ready and the model engine loads.  The
+#           card has an RTX PRO 6000's 96 GB (GB20X_SIM_96G, bmb_gb20x.py)
 #   fault   (GB20X_FAULT=27: the GPU ignores its doorbell) the driver unloads
 #           by itself, the family says so, and the machine ends with status 2
 # The simulated GPU does not run the model engine's launches: a launch, the
@@ -53,8 +54,10 @@ boot() { # FAULT UNTIL: build, boot, stop at a line or when the machine ends
 	wait "$q" 2>/dev/null || :
 	q=
 }
+export GB20X_SIM_96G=1
 boot "" "ops: qwen3"
-want start "GSP.DAT read, length and CRC32 as pinned" "M2 ok: compute and copy channels, semaphores seen, hello kernel 256/256, copy 256/256." \
+unset GB20X_SIM_96G
+want start "FB region 0 base 0000000000000000 limit 00000017D393FFFF" "GSP.DAT read, length and CRC32 as pinned" "M2 ok: compute and copy channels, semaphores seen, hello kernel 256/256, copy 256/256." \
 	"gpu: nvidia-gb20x ready: GSP-RM up" "ops: qwen3 on the op runtime, kernel pack sm120"
 [ $rc = 0 ] || tail -30 "$t/serial"
 boot 27 "[exit "

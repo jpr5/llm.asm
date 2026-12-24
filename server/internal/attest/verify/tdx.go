@@ -138,11 +138,17 @@ type tdBody interface {
 
 func zero(b []byte) bool { return len(b) > 0 && len(bytes.Trim(b, "\x00")) == 0 }
 
-func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
+// verifyTDX checks evidence of platform tdx; bare: from the bare-metal image,
+// which has a boot chain to check too (verifyTDXBoot).
+func verifyTDX(r *Result, ev *attest.Evidence, bare bool, exp Expect) {
 	// 1. The measurements, replayed from zero, as on sev-snp.
 	base, err := hex.DecodeString(ev.PCRBase)
 	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
-	r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	if bare {
+		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	} else {
+		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	}
 	value, err := attest.Replay(make([]byte, 32), ev.Events)
 	if !r.add(err == nil, "events replay") {
 		return
@@ -153,25 +159,31 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 			r.ModelSHA256 = e.SHA256
 		}
 	}
-	if len(exp.PCRs) > 0 || len(exp.SNPMeasurements) > 0 || len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
-		r.add(false, "PCR, SEV-SNP or bare-metal values pinned, but tdx evidence has none (pin with --tdx-measurement and --rtmr)")
+	if len(exp.PCRs) > 0 || len(exp.SNPMeasurements) > 0 || !bare && (len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "") {
+		r.add(false, "PCR, SEV-SNP or bare-metal values pinned, but this tdx evidence has none (pin with --tdx-measurement and --rtmr)")
 	}
 
 	// 2. The quote, over the nonce and the measurements.
-	rd := verifyTDQuote(r, ev.Platform, exp)
-	if rd == nil {
+	td := verifyTDQuote(r, ev.Platform, bare, exp)
+	if td == nil {
 		return
 	}
+	rd := td.GetReportData()
 	r.add(bytes.HasPrefix(rd, attest.QualifyingData(exp.Nonce)), "quote is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
+
+	if bare {
+		verifyTDXBoot(r, ev, td.GetRtmrs(), exp)
+	}
 
 	// 3. What was measured against what the client expects.
 	verifyExpectations(r, ev, exp)
 }
 
 // verifyTDQuote checks the TD quote of p and what is pinned of it, all but its
-// REPORT_DATA, which it returns; nil if the quote does not parse.
-func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
+// REPORT_DATA. It returns what the quote is about, nil if it does not parse.
+// boot: the check goes on to rely on the RTMRs, so MRTD has to be known.
+func verifyTDQuote(r *Result, p *attest.Platform, boot bool, exp Expect) tdBody {
 	// 1. Intel's signature chain, and that the parts under it are Intel's and
 	// not in debug mode.
 	quote, err := abi.QuoteToProto(p.TDQuote)
@@ -207,8 +219,8 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 	r.add(len(attrs) == 8 && attrs[3]&(1<<5) == 0, "TD attributes: no migration")
 
 	// 2. The boot chain: MRTD and the RTMRs mean something only when pinned.
-	checkLaunch(r, p.Type, hex.EncodeToString(td.GetMrTd()), exp.TDXMeasurements)
-	if p.Type == attest.PlatformTDX && len(exp.RTMRs) > 0 && len(exp.TDXMeasurements) == 0 {
+	checkLaunch(r, p.Type, hex.EncodeToString(td.GetMrTd()), exp.TDXMeasurements, boot)
+	if p.Type == attest.PlatformTDX && !boot && len(exp.RTMRs) > 0 && len(exp.TDXMeasurements) == 0 {
 		// on azure-tdx MRTD is always checked, by a pin or by SeenOnAzure
 		r.add(false, "RTMRs pinned without the launch measurement (MRTD): firmware of somebody else's can put any values in them, so they count only together with it. "+
 			"Once you trust it: --tdx-measurement %x", td.GetMrTd())
@@ -237,7 +249,7 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 	if o := td.GetMrOwner(); len(o) > 0 && !zero(o) {
 		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone)", o)
 	}
-	return td.GetReportData()
+	return td
 }
 
 // used is the collateral, and what of it the library asked for: a file can hold

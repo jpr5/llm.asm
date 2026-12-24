@@ -13,6 +13,10 @@
 # Or nvidia-cc: the engine for a Blackwell in confidential mode, which drives
 # no GPU itself: it runs under the Go program that owns the card
 # (server/cmd/tie-gpu-cc, which carries it; docs/GPU-CC.md).
+# Or amd-v710: the same program for a Radeon PRO V710 (Azure's NVads V710 v5) on
+# TIE's own driver (gpu/vfio/amd, docs/GPU-AMD.md), with the gfx11 kernels: an
+# ordinary static executable too, through VFIO, without amdgpu. AMD_DRIVER_OBJ:
+# another object with the driver's gpu_* calls (the emulator's, for a test).
 #
 # The same objects as the no-OS image (scripts/gpu/bm.sh builds them first):
 # the GPU engine, the model engine blobs and kernel packs, and the family
@@ -34,7 +38,8 @@ nvidia-ad10x) dir=ad10x ;;
 null)         dir=null ;;
 nvidia-linux) dir=linux ;;
 nvidia-cc)    dir=cc ;;
-*) echo "vfio.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-linux, nvidia-cc, null)" >&2; exit 2 ;;
+amd-v710)     dir=amd ;;
+*) echo "vfio.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-linux, nvidia-cc, amd-v710, null)" >&2; exit 2 ;;
 esac
 sh "$top/scripts/gpu/bm.sh" "$fam"
 bmo=$top/build/gpu/bm/$fam
@@ -61,6 +66,21 @@ if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 	fi
 	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" \
 		$drivers
+	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
+	exit 0
+fi
+if [ "$dir" = amd ]; then
+	for m in plat worker; do
+		nasm -Werror -f elf64 -DNVRM -DAMDVF -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
+	done
+	drv=${AMD_DRIVER_OBJ:-}
+	if [ -z "$drv" ]; then
+		drv=$out/gpu_amdvf.o
+		# its log on stderr: stdout carries the worker's frames
+		nasm -Werror -f elf64 -DLOG_FD=2 -DSHIM_WORKER -I"$top/gpu/amd/" -I"$top/gpu/amd/kernels/" -I"$top/gpu/vfio/amd/" \
+			-I"$top/00-engine/kernels/gfx1100/" -I"$top/00-engine/kernels/gfx1032/" "$top/gpu/vfio/amd/gpu_amdvf.asm" -o "$drv"
+	fi
+	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" "$drv"
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
 fi

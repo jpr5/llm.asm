@@ -38,7 +38,8 @@ const (
 	evNoAction = attest.EvNoAction
 	evIPL      = attest.EvIPL
 
-	algSHA256 = 0x000B
+	algSHA256 = attest.AlgSHA256
+	algSHA384 = attest.AlgSHA384
 
 	bareMetalPCR = 15 // the image's measurements, attest.asm
 )
@@ -49,6 +50,7 @@ var bootMarks = []string{"Calling EFI Application from Boot Option", "Returning 
 
 var (
 	ParseEventLog = attest.ParseEventLog
+	parseEventLog = attest.ParseEventLogOf
 	ReplayLog     = attest.ReplayLog
 )
 
@@ -64,12 +66,26 @@ func ImageDigest(r io.ReaderAt) (string, error) {
 
 // ImageDigestFile is ImageDigest of a file.
 func ImageDigestFile(path string) (string, error) {
-	f, err := os.Open(path)
+	d, err := ImageDigestsFile(path)
 	if err != nil {
 		return "", err
 	}
+	return d[0], nil
+}
+
+// ImageDigestsFile are the digests of an image file a check may need: its
+// Authenticode SHA-256 (PCR 4) and SHA-384 (RTMR1 on Intel TDX), hex.
+func ImageDigestsFile(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
 	defer f.Close()
-	return ImageDigest(f)
+	p, err := authenticode.Parse(f)
+	if err != nil {
+		return nil, err
+	}
+	return []string{hex.EncodeToString(p.Hash(crypto.SHA256)), hex.EncodeToString(p.Hash(crypto.SHA384))}, nil
 }
 
 // FillVCEK: for azure-sev-snp evidence without the chip's certificate (the
@@ -125,8 +141,8 @@ func booted(log []LogEvent) []string {
 	}
 	var out []string
 	for _, e := range log {
-		if e.PCR == 4 && e.Type != evNoAction && e.SHA256 != nil && !marks[string(e.SHA256)] {
-			out = append(out, hex.EncodeToString(e.SHA256))
+		if e.PCR == 4 && e.Type != evNoAction && e.Digest != nil && !marks[string(e.Digest)] {
+			out = append(out, hex.EncodeToString(e.Digest))
 		}
 	}
 	return out
@@ -163,40 +179,48 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 	}
 	match := len(ipl) == len(ev.Events) && other == 0
 	for i := 0; match && i < len(ipl); i++ {
-		match = string(ipl[i].Data) == "tie:"+ev.Events[i].Name && hex.EncodeToString(ipl[i].SHA256) == ev.Events[i].SHA256
+		match = string(ipl[i].Data) == "tie:"+ev.Events[i].Name && hex.EncodeToString(ipl[i].Digest) == ev.Events[i].SHA256
 	}
 	r.add(match, "event log's PCR %d events are the measurements, in order (tie:%s)", ev.PCR,
 		strings.Join(attest.BareMetalEvents, ", tie:"))
 
 	// PCR 4: what the firmware booted
-	apps := booted(log)
+	checkBooted(r, "PCR 4", "sha256", booted(log), exp)
+
+	if exp.PCRs[2] == "" {
+		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%s)", ev.PCRs["2"])
+	}
+	checkConfig(r, ev, exp)
+}
+
+// checkBooted holds the programs that ran (their Authenticode digests, as
+// register records them) to the images the client expects: every one of them.
+func checkBooted(r *Result, register, alg string, apps []string, exp Expect) {
 	switch {
 	case len(apps) == 0:
-		r.add(false, "PCR 4 records the boot image")
+		r.add(false, "%s records the boot image", register)
+	case len(exp.ImageDigests) == 0 && slices.ContainsFunc(apps, func(a string) bool { return a != apps[0] }):
+		r.add(false, "one program booted: %s records several (%s), and none is pinned", register, strings.Join(apps, ", "))
 	case len(exp.ImageDigests) == 0:
 		r.note("warn", "boot image %s not pinned (--efi BOOTX64.EFI or --image-digest)", strings.Join(apps, ", "))
 	default:
 		ok := true
 		for _, a := range apps {
-			found := false
-			for _, w := range exp.ImageDigests {
-				found = found || strings.EqualFold(a, w)
-			}
-			ok = ok && found
+			ok = ok && slices.ContainsFunc(exp.ImageDigests, func(w string) bool { return strings.EqualFold(a, w) })
 		}
-		r.add(ok, "boot image is the expected BOOTX64.EFI (Authenticode sha256 %s)", strings.Join(apps, ", "))
+		r.add(ok, "boot image is the expected BOOTX64.EFI (Authenticode %s %s)", alg, strings.Join(apps, ", "))
 	}
+}
 
-	if exp.PCRs[2] == "" {
-		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%s)", ev.PCRs["2"])
-	}
+// checkConfig holds the measured LLM.CFG to the client's.
+func checkConfig(r *Result, ev *attest.Evidence, exp Expect) {
 	if exp.ConfigSHA256 == "" {
 		r.note("warn", "LLM.CFG NOT compared with anything (--config)")
-	} else {
-		for _, e := range ev.Events {
-			if e.Name == "config" {
-				r.add(strings.EqualFold(e.SHA256, exp.ConfigSHA256), "measured LLM.CFG is the expected one")
-			}
+		return
+	}
+	for _, e := range ev.Events {
+		if e.Name == "config" {
+			r.add(strings.EqualFold(e.SHA256, exp.ConfigSHA256), "measured LLM.CFG is the expected one")
 		}
 	}
 }

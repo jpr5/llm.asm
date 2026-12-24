@@ -43,6 +43,9 @@ presets:
   nemotron-3-nano-4b-q4_k_m: {memory: 6Gi}
 
 replicaCount: 1
+# A Deployment's update strategy; empty: Kubernetes' own (a new pod first, then
+# the old one ends). examples/amd-v710.yaml has type: Recreate.
+strategy: {}
 
 # CPU cores per pod, as both request and limit; empty: the preset's, else 4.
 # The engine runs one thread per core of its CPU limit (the server reads the cgroup quota), so this is

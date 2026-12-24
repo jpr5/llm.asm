@@ -15,13 +15,13 @@
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
-// --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
+// --server-sha256 H, --model-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --attest-platform P (repeatable; default: the confidential
 // VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
 // --fetch-certs fetches Intel's collateral, without which the TCB status is
 // not checked (a warning says so; tdx.go); for the bare-metal
-// image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4) and
+// image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4, on tdx RTMR1) and
 // --config LLM.CFG (one without token=: the image refuses a token in its
 // measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
 // is saved with the evidence.
@@ -129,33 +129,35 @@ func pins(name string, l list) (map[int]string, error) {
 }
 
 type common struct {
-	manifest, engine, server string
-	snp, pcrs, platforms     list
-	efis, images             list
-	config                   string
-	noPlatform, fetch        bool
-	jsonOut                  bool
-	tdx                      tdxFlags
+	manifest              string
+	engine, server, model string
+	snp, pcrs, platforms  list
+	efis, images          list
+	config                string
+	noPlatform, fetch     bool
+	jsonOut               bool
+	tdx                   tdxFlags
 }
 
 func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.manifest, "manifest", "expected build manifest (BUILD.JSON); default: the one the server serves")
 	oneVar(fs, &c.engine, "engine-sha256", "expected sha256 of the engine binary")
 	oneVar(fs, &c.server, "server-sha256", "expected sha256 of the server binary")
+	oneVar(fs, &c.model, "model-sha256", "expected sha256 of the model file; needed when the manifest names no model")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
-	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 (repeatable)")
-	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode sha256 of BOOTX64.EFI, hex (repeatable)")
+	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
+	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
 	c.tdx.flags(fs)
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
-	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, SNPMeasurements: c.snp, Platforms: c.platforms,
+	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, ModelSHA256: c.model, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
@@ -169,13 +171,18 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 			return e, fmt.Errorf("--attest-platform %q: one of %s", p, strings.Join(attest.Platforms, ", "))
 		}
 	}
-	e.ImageDigests = append(e.ImageDigests, c.images...)
+	for _, d := range c.images {
+		if b, err := hex.DecodeString(d); err != nil || len(b) != 32 && len(b) != 48 {
+			return e, fmt.Errorf("--image-digest %s: want a SHA-256 or a SHA-384, hex", d)
+		}
+		e.ImageDigests = append(e.ImageDigests, d)
+	}
 	for _, f := range c.efis {
-		d, err := verify.ImageDigestFile(f)
+		d, err := verify.ImageDigestsFile(f)
 		if err != nil {
 			return e, fmt.Errorf("--efi %s: %v", f, err)
 		}
-		e.ImageDigests = append(e.ImageDigests, d)
+		e.ImageDigests = append(e.ImageDigests, d...)
 	}
 	if c.config != "" {
 		b, err := os.ReadFile(c.config)
@@ -198,7 +205,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie-attest checks) and runs no tie-attest with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 2
+const checks = 3
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+

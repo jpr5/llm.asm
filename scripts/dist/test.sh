@@ -30,6 +30,9 @@
 #                  exact-support.tsv
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
 #   release_test.py    when the release workflow publishes
+#   GPU containers     their notices, their KIND in mirror.sh and sign.sh, and
+#                  scripts/gpu/check_container.py and image_kit.py on
+#                  made-up images
 #   mirror.sh, quota-gcp.sh, scripts/ci/retry.sh, and publish-*.sh and
 #                  raw-image.sh run again after a failure
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
@@ -1356,7 +1359,8 @@ check "smoke gpt-oss: low reasoning effort, room to reason" sh -c "grep -q 'reas
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \
 	server-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-0.6b-q8_0-v0.10.0 eval-qwen3-0.6b-q8_0 \
 	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 server-qwen3-embedding-0.6b-q8_0-v0.5.7 \
-	server-qwen3-reranker-0.6b-q8_0-v0.5.7 server-qwen3.6-35b-a3b-ud-q4_k_m-v0.6.0 import-v0.5.6 import-v0.5.10 hand-pushed > "$T/tags"
+	server-qwen3-reranker-0.6b-q8_0-v0.5.7 server-qwen3.6-35b-a3b-ud-q4_k_m-v0.6.0 import-v0.5.6 import-v0.5.10 hand-pushed \
+	gpu-qwen3-4b-q4_k_m-v0.8.4 gpu-qwen3-4b-q4_k_m-v0.9.0 gpu-amd-v710-qwen3-4b-q4_k_m-v0.9.0 > "$T/tags"
 sed 's/^public_amis:.*/public_amis: limited/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
 reset; runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
 check "images: built" rc_is 0
@@ -1376,6 +1380,8 @@ check "images: a fetch row's docker run keeps the model in a volume" grep -qx " 
 check "images: rows not published are left out" sh -c "! grep -q 'qwen3-1.7b' '$T/out'"
 check "images: a tag of no row is still listed" grep -q "^Other tags in ghcr.io/jpr5/tie: hand-pushed\$" "$T/out"
 check "images: the mirror" grep -q "^Mirrors (same tags, same digests): public.ecr.aws/alias/tie\$" "$T/out"
+check "images: the NVIDIA container at its newest version" sh -c "grep -A 3 '^ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-v0.9.0\$' '$T/out' | tr '\n' ' ' | grep -q 'NVIDIA GPU container, qwen3-4b, Q4_K_M, .* versions v0.8.4 v0.9.0 .*docker run --rm --gpus all -p 8080:8080 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-v0.9.0'"
+check "images: the V710's container apart from it" sh -c "grep -A 3 '^ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-v0.9.0\$' '$T/out' | tr '\n' ' ' | grep -q 'AMD.s Radeon PRO V710 .* versions v0.9.0 .*GPU-AMD.md#the-container'"
 check "images: footer with the package page" grep -qx "All tags: https://github.com/jpr5/llm.asm/pkgs/container/tie" "$T/out"
 check "images: server entries before eval" sh -c "[ \$(grep -n 'server-kev-4b' '$T/out' | head -n 1 | cut -d: -f1) -lt \$(grep -n '^ghcr.io/jpr5/tie:eval-' '$T/out' | cut -d: -f1) ]"
 check "images: the import image at its newest version" grep -qx "ghcr.io/jpr5/tie:import-v0.5.10" "$T/out"
@@ -1641,6 +1647,21 @@ check "promote: a fix release of an older line moves no tag" sh -c "[ $_rc -eq 0
 rm "$STUB/gh.releases"; pro
 check "promote: GitHub does not say: stops, no tag moved" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane tag' '$STUB/calls'"
 pro NEWEST=yes; check "promote: NEWEST=yes by hand" calls_have "crane tag"
+# --- GPU containers -----------------------------------------------------------
+reset; runs sh "$D/licenses.sh" qwen3-4b-q4_k_m gpu-container "$T/lic-gpu"
+check "licenses GPU container: the server's notice and Go's licence" sh -c "[ $_rc -eq 0 ] && grep -q '^HTTP server (/server)' '$T/lic-gpu/NOTICE.TXT' && [ -s '$T/lic-gpu/GO-LICENSE.TXT' ]"
+for _k in gpu gpu-amd-v710; do
+	reset; runs env DIGEST=sha256:aa sh "$D/mirror.sh" qwen3-4b-q4_k_m "$_k"
+	check "mirror: KIND $_k" calls_have "crane copy ghcr.io/jpr5/tie@sha256:aa public.ecr.aws/alias/tie:$_k-qwen3-4b-q4_k_m-v0.5.0"
+	reset
+	mkdir -p "$R/build/dist/qwen3-4b-q4_k_m"; echo '{}' > "$R/build/dist/qwen3-4b-q4_k_m/$_k.model.json"
+	runs env DIGEST=sha256:aa ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/sign.sh" qwen3-4b-q4_k_m "$_k"
+	check "sign: KIND $_k: signed and attested in both registries" sh -c "[ $_rc -eq 0 ] && [ '$(count 'cosign sign ')' = 2 ] && [ '$(count 'cosign attest ')' = 2 ]"
+done
+runs python3 "$SRC/scripts/gpu/test_check_container.py"
+check "GPU containers: check_container.py passes good images and finds each fault" rc_is 0
+runs python3 "$SRC/scripts/gpu/test_image_kit.py"
+check "GPU containers: image_kit.py gives the same image back" rc_is 0
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes (release_test.py)" rc_is 0
 

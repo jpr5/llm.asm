@@ -49,6 +49,8 @@ default rel
 %define KFD_STATE_SIZE      128
 %define KA_USERPTR          4
 %define KQ_SIGNAL           1
+; SHIM_WORKER's parent waits for these: SIGHUP, SIGINT, SIGTERM, SIGCHLD
+%define SIGS_PARENT         ((1 << 0) | (1 << 1) | (1 << 14) | (1 << 16))
 ; the rings take a decode step's launches (~45 dwords each); a batch that comes within
 ; 4096 dwords of a ring's size is fenced and waited for on the way (shim_room)
 %define SHIM_HEAP           (VO_DATA + 0x01000000)  ; kfd_alloc's VRAM, 4 KB aligned
@@ -473,13 +475,52 @@ shim_cleanup:
 ; their own syscalls): the process forks once the VF is up. The child returns and runs the
 ; program on the VF (same file descriptors, same shared BAR mappings); the parent waits for it
 ; to end, however it ends, then lets the VF go (shim_cleanup) and exits with its status.
+; SHIM_WORKER (tie-gpu, a server's child process): the signals that would end the parent
+; end the child instead, and the parent goes on to the clean exit; a parent that is killed
+; outright takes the child with it, and Linux resets the VF when its file closes.
 shim_fork:
+%ifdef SHIM_WORKER
+    sub rsp,24
+    mov qword [rsp],SIGS_PARENT
+    xor edi,edi                     ; SIG_BLOCK
+    mov rsi,rsp
+    lea rdx,[g_oldsigs]
+    mov r10d,8
+    mov eax,14                      ; rt_sigprocmask
+    syscall
+    add rsp,24
+    mov eax,39                      ; getpid
+    syscall
+    mov [g_parent],eax
+%endif
     mov eax,57                      ; fork
     syscall
     test rax,rax
     jz .child
-    js .child                       ; no fork: run without the clean exit
+    js .nofork                      ; run without the clean exit
     mov [g_child],rax
+%ifdef SHIM_WORKER
+    ; a signal to end goes to the child; its end is a SIGCHLD
+.sig:
+    sub rsp,24
+    mov qword [rsp],SIGS_PARENT
+    mov rdi,rsp
+    xor esi,esi
+    xor edx,edx
+    mov r10d,8
+    mov eax,128                     ; rt_sigtimedwait, no limit
+    syscall
+    add rsp,24
+    cmp rax,17                      ; SIGCHLD
+    je .w
+    test rax,rax
+    js .sig                         ; EINTR
+    mov rdi,[g_child]
+    mov esi,15                      ; SIGTERM
+    mov eax,62                      ; kill
+    syscall
+    jmp .sig
+%endif
 .w:
     mov rdi,[g_child]
     lea rsi,[g_wstatus]
@@ -501,7 +542,36 @@ shim_fork:
     mov eax,231
     syscall
     hlt
+.nofork:
+    mov qword [g_child],-1
 .child:
+%ifdef SHIM_WORKER
+    sub rsp,8
+    mov edi,2                       ; SIG_SETMASK: the mask as it was
+    lea rsi,[g_oldsigs]
+    xor edx,edx
+    mov r10d,8
+    mov eax,14
+    syscall
+    cmp qword [g_child],0           ; (no fork: no parent to watch)
+    jne .solo
+    mov edi,1                       ; PR_SET_PDEATHSIG
+    mov esi,9
+    xor edx,edx
+    xor r10d,r10d
+    xor r8d,r8d
+    mov eax,157                     ; prctl
+    syscall
+    mov eax,110                     ; getppid: gone before that?
+    syscall
+    cmp eax,[g_parent]
+    je .solo
+    mov edi,1
+    mov eax,231
+    syscall
+.solo:
+    add rsp,8
+%endif
     ret
 %endif
 
@@ -536,4 +606,7 @@ g_wptr_done:    resq 1              ; ... at the last fence waited for
 kfd_last_handle: resq 1
 kfd_csig:       resq 1
 g_child:        resq 1
+g_oldsigs:      resq 1
+g_parent:       resd 1
+alignb 8
 g_wstatus:      resq 1

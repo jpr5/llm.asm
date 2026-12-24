@@ -20,6 +20,14 @@
 ;                   driver's own (the IB's RELEASE_MEM is it)
 ;   gpu_wait_u64    polls the IB's 64-bit fence through BAR0, serving the
 ;                   host's mailbox and the VF2PF heartbeat while it waits
+; and, for the GPU container's family (gpu/bm/amd/family.asm):
+;   gpu_dma_copy    out of VRAM into host memory too: the CPU's streaming loads
+;   gpu_vram_free   what gpu_alloc can still give, less a reserve at the top (the
+;                   host's critical region sits there)
+;   gpu_idle        between requests: the mailbox and the heartbeat, about once
+;                   a second -> eax 1: the host reset the VF, and nothing on it is left
+;   gpu_fw_refused  after gpu_init failed: the status with which this host's PSP
+;                   refused AMD's firmware, or 0
 ; ============================================================================
 %define SHIM_FORK
 %include "kfd_shim.asm"
@@ -34,6 +42,8 @@ section .text
 
 global gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 global gpu_fill_qmd_base, gpu_sm_count
+global gpu_vram_free, gpu_idle, gpu_fw_refused
+%define GA_RESERVE      (512 << 20)
 
 section .text
 
@@ -66,12 +76,18 @@ gpu_alloc:
     add rsp,8
     ret
 
-; gpu_dma_copy(rdi = device address, rsi = CPU address, rdx = bytes) -> eax 1
+; gpu_dma_copy(rdi = device address, rsi = CPU address, rdx = bytes) -> eax 1; 0: the GPU's
+; copy did not come back. rdi host memory, rsi VRAM: read back by the CPU
 gpu_dma_copy:
     push rbx
     push r12
     push r13
     mov rbx,rdx
+    mov rax,rdi
+    sub rax,[av_vram]
+    jb .back
+    cmp rax,[av_vram_bytes]
+    jae .back
     ; a source in VRAM (BAR0): the GPU copies whole KB, 4-byte aligned
     mov rax,rsi
     sub rax,[av_vram]
@@ -99,6 +115,8 @@ gpu_dma_copy:
     call kfd_dispatch
     mov edi,10000
     call kfd_wait
+    test rax,rax
+    jnz .lost
     mov rax,rbx
     and rax,-1024
     lea rdi,[r12+rax]
@@ -118,10 +136,26 @@ gpu_dma_copy:
     rep movsb
     sfence
     mov eax,1
+.out:
     pop r13
     pop r12
     pop rbx
     ret
+.lost:
+    xor eax,eax
+    jmp .out
+.back:
+    mfence                          ; no line streamed earlier stands in for these
+    mov eax,edi
+    or eax,esi
+    test eax,31
+    jnz .tail
+    mov rdx,rbx
+    and rdx,-32
+    jz .tail
+    sub rbx,rdx
+    call bar_read                   ; rdi, rsi advance
+    jmp .tail
 
 ; gpu_submit_compute(rdi = IB address, esi = dwords)
 gpu_submit_compute:
@@ -218,6 +252,34 @@ gpu_wait_u64:
 
 gpu_fill_qmd_base:
     ret
+
+gpu_vram_free:
+    call kfd_avail_vram
+    sub rax,GA_RESERVE
+    jns .r
+    xor eax,eax
+.r: ret
+
+gpu_idle:
+    sub rsp,8
+    call vf2pf_heartbeat
+    call mbox_service
+    xor eax,eax
+    cmp dword [av_mb_seen],IDH_FLR_NOTIFICATION
+    je .lost
+    cmp dword [av_mb_seen],IDH_FLR_NOTIFICATION_CMPL
+    jne .r
+.lost:
+    mov eax,1
+.r: add rsp,8
+    ret
+
+gpu_fw_refused:
+    mov eax,[av_fw_status]
+    cmp eax,-1                      ; no answer at all is no refusal
+    jne .r
+    xor eax,eax
+.r: ret
 
 section .bss
 alignb 4

@@ -24,7 +24,8 @@ from) and the recovery check after TIE's driver lets the VF go.
 | program | `gpu/vfio/amd/amdvf.asm`, `vfio.inc`, `sys.inc`, `tests.inc` | `tie-amdvf probe`, `tie-amdvf run` |
 | model load | `gpu/vfio/amd/load.inc` | `tie-amdvf load`: a model file into VRAM through BAR0, and TIE's model check on what landed there |
 | kfd shim | `gpu/vfio/amd/kfd_shim.asm`, `upstream_test.asm` | upstream's `kfd.asm` interface on this driver: upstream's gfx1100 test programs and its dense engine link against it unchanged |
-| op layer interface | `gpu/vfio/amd/gpu_amdvf.asm` | the gfx11 op layer's `gpu_*` calls (`gpu/bm/amd/gpu_if.inc`) on this driver, for `tieops` and the kernel runner |
+| op layer interface | `gpu/vfio/amd/gpu_amdvf.asm` | the gfx11 op layer's `gpu_*` calls (`gpu/bm/amd/gpu_if.inc`) on this driver, for `tieops`, the kernel runner and the container's engine |
+| container | `gpu/bm/amd/family.asm` | the GPU engine's family `amd-v710`: which files and modes it takes, and the driver under the Go server's engine worker (`scripts/gpu/vfio.sh amd-v710`) |
 
 ## Build, firmware, test
 
@@ -52,6 +53,103 @@ session 1 (ucode versions PFP 0xa96, ME 0x9ec, MEC 0xae6; MES 0x96, MES KIQ
 not in linux-firmware and the VF works without it (amdgpu: "cap microcode
 does not exist, skip"). `TIE_FIRMWARE` points the driver at another
 directory (default `/firmware`).
+
+## The container
+
+TIE's server with this driver behind it, for Azure's V710 machines.  It serves
+the same API as every other TIE container.  Releases later than v0.8.6 have it
+ready-made with Qwen3-4B Q4_K_M, signed, as
+`ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION`.  v0.8.6 itself doesn't:
+until a newer release is out, and for the other two models, build it.
+
+**Which machine.**  Standard_NV24ads_V710_v5, which has a whole V710.  The smaller
+sizes share one card between machines, and long prompts can be cut off there
+([why](#running-on-a-shared-vf)).
+
+**Which models.**  Qwen3-4B as Q4_K_M or Q8_0, and Qwen3-8B as Q4_K_M: the files
+that have run on a card.  A fine-tune of one of them in the same format works too.
+With any other file the container stops and says so.
+
+**Which mode.**  Fast mode, unless you give `-e TIE_EXACT=1`: then the answers are
+the CPU engines' byte for byte, and the receipts replay on a CPU and the other way
+round ([what was compared](GPU-OPS.md#tie-exact02-on-the-cards)).
+
+Build the image if you need to, on x86-64 Linux with nasm, binutils, make, python3, git, curl and Docker:
+
+```sh
+WEIGHTS=Qwen3-4B-Q4_K_M.gguf MODEL_NAME=qwen3-4b sh scripts/gpu/container.sh amd-v710 IMAGE
+```
+
+`scripts/tie build ... --form container --gpu amd-v710` adds the licences and the
+build manifest.
+
+Prepare the machine (Ubuntu, as root, at every boot).  This takes the card from
+amdgpu and gives it to `vfio-pci`, and prints docker's options:
+
+```sh
+sh scripts/gpu/v710-host.sh
+```
+
+Run it:
+
+```sh
+docker run -d --name tie -p 8080:8080 -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \
+  --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
+  --mount type=bind,source=/sys/bus/pci/devices/0002:00:00.0/resource0_wc,target=/bar0 IMAGE
+```
+
+`IMAGE` is the one you built, or a release's.  With the newest release, from a
+machine without this repository:
+
+```sh
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # has to be later than v0.8.6
+curl -fsSLO https://raw.githubusercontent.com/jpr5/llm.asm/$V/scripts/gpu/v710-host.sh && sudo sh v710-host.sh
+IMAGE=ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-$V
+```
+
+It runs as root inside the container, because Linux gives a device in this VFIO
+mode to root with CAP_SYS_RAWIO alone.  It needs no other capability.  Leave
+`/bar0` out and it still works, but starts more slowly (4.3 s, not 2) and writes
+sampled answers at less than half the speed.  One request at a time; the server
+queues the rest.
+
+What the container's log says when it stops or doesn't start:
+
+| The log | What to do |
+|---|---|
+| `this host does not let the card load AMD's firmware` | nothing on this machine helps: get another one ([more](#when-the-host-refuses-the-firmware)) |
+| `cannot open /dev/vfio/vfio`, or the group | run `v710-host.sh`, and give the container both devices |
+| `another program has the card` | stop the other container: a card serves one |
+| `this file is another` | use one of the three models above |
+| `no answer from the GPU in time`, `the host has reset the GPU` | the request fails, and the server resets the card and starts the engine again |
+
+**AMD's firmware is in the image**, in `/firmware`: five files from linux-firmware,
+unchanged, pinned in `gpu/firmware.pins`.  AMD's licence (`/licenses/AMD-FIRMWARE.TXT`)
+lets anyone pass them on in binary form with the licence beside them.  It doesn't
+allow reverse engineering, and export laws apply.
+
+**Two processes.**  Once the card is up, the engine runs in a child process.  Its
+parent waits, and gives the card back to the host when the engine ends, however it
+ends.  If both are killed, Linux resets the card when the device closes.
+
+**Run on a card** on December 23, 2026: Standard_NV24ads_V710_v5 (westus), Ubuntu
+24.04 with Linux 7.0.0-1027-azure, Docker 29.1.3.  Ready 2 s after the start, with a context
+of 32,768 tokens.  In fast mode Qwen3-4B Q4_K_M wrote 300 tokens in 2.7 s, and read
+26,798 tokens and wrote 71 in 16 s.  Streaming, seeded sampling, a cancelled
+stream, a full queue and a prompt that is too long did what they do on the other
+containers.  It served again after `docker stop`, after either process or the
+whole container was killed in the middle of an answer, and after 10 minutes
+without a request.  Qwen3-4B Q8_0 and Qwen3-8B Q4_K_M ran in both modes, a few
+requests each in fast mode.
+
+- The first machine's host refused the firmware, the second took it.
+- Once, after 60 starts of the driver in 13 minutes, the host took 30 s to hand
+  the card over.  The engine asks again by itself.
+- Not run: the smaller sizes, more than one card, Kubernetes, days of service.
+
+`make test-gpu-v710` checks all of this that can be checked without a card
+(`V710_OPTS="--emulate --images"`: also the program and the container on the
+emulator).
 
 ## What the driver does
 

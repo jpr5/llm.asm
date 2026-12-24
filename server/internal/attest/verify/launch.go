@@ -4,7 +4,9 @@ package verify
 // confidential VM. On Azure that is the paravisor, which holds the vTPM, and
 // the vTPM signs all the rest. A program in its place could have a key of its
 // own named in the hardware's report and sign any PCRs with it. So on Azure an
-// unknown measurement fails the check, pinned or not.
+// unknown measurement fails the check, pinned or not. For the bare-metal image
+// on Google Cloud's TDX it does too: there the guest firmware's word is all that
+// says which image booted (RTMR1).
 
 import (
 	"slices"
@@ -13,7 +15,7 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
-// SeenMeasurement is a launch measurement TIE read on a real Azure machine.
+// SeenMeasurement is a launch measurement TIE read on a real machine.
 type SeenMeasurement struct {
 	Platform string // Platform.Type
 	Value    string // hex, 48 bytes
@@ -31,16 +33,36 @@ var SeenOnAzure = []SeenMeasurement{
 		"westus, DC4es_v6 and DC2es_v6", "December 23, 2026"},
 }
 
+// SeenOnGoogle is the same list for Google Cloud's guest firmware on Intel TDX,
+// with its own table in the docs (TestSeenOnGoogleDocs). Google updates this
+// firmware, so expect new values. Add one only from a machine of our own.
+var SeenOnGoogle = []SeenMeasurement{
+	{attest.PlatformTDX, "8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5",
+		"us-central1-a, c3-standard-4", "December 22, 2026"},
+}
+
 // checkLaunch holds a platform's launch measurement to the pinned ones. With
-// none pinned, on Azure it has to be one TIE has seen; on the other clouds, where
-// the report itself covers the measurements, a warning says it is not pinned.
-func checkLaunch(r *Result, platform, value string, pinned []string) {
+// none pinned, on Azure it has to be one TIE has seen, and on Google Cloud too
+// when the check relies on the boot chain (boot). Otherwise, where the report
+// itself covers the measurements, a warning says it is not pinned.
+func checkLaunch(r *Result, platform, value string, pinned []string, boot bool) {
 	name, option := "launch measurement", "--snp-measurement"
 	if platform == attest.PlatformTDX || platform == attest.PlatformAzureTDX {
 		name, option = "launch measurement (MRTD)", "--tdx-measurement"
 	}
 	if len(pinned) > 0 {
 		r.add(slices.ContainsFunc(pinned, func(m string) bool { return strings.EqualFold(m, value) }), "%s %s is an accepted one", name, value)
+		return
+	}
+	if boot && platform == attest.PlatformTDX {
+		for _, s := range SeenOnGoogle {
+			if s.Platform == platform && s.Value == value {
+				r.add(true, "%s %s is not pinned, but it equals the value TIE saw on Google Cloud (%s, %s)", name, value, s.Where, s.When)
+				return
+			}
+		}
+		r.add(false, "%s %s is neither pinned nor one TIE has seen on Google Cloud, so nothing shows that Google's firmware recorded what booted. "+
+			"Once you trust it (docs/ATTESTATION.md says how to tell): %s %s", name, value, option, value)
 		return
 	}
 	if platform != attest.PlatformAzureSNP && platform != attest.PlatformAzureTDX {

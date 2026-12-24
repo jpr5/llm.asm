@@ -36,7 +36,7 @@ func logOf(events []LogEvent) []byte {
 	b = append(le.AppendUint32(b, uint32(len(spec))), spec...)
 	for _, e := range events {
 		b = le.AppendUint32(le.AppendUint32(le.AppendUint32(b, e.PCR), e.Type), 1)
-		b = append(le.AppendUint16(b, algSHA256), e.SHA256...)
+		b = append(le.AppendUint16(b, algSHA256), e.Digest...)
 		b = append(le.AppendUint32(b, uint32(len(e.Data))), e.Data...)
 	}
 	return b
@@ -54,7 +54,7 @@ func TestSimBareMetalForged(t *testing.T) {
 
 	// what the firmware records when it boots an image, and what the image does
 	event := func(pcr, kind uint32, sum, data []byte) LogEvent {
-		return LogEvent{PCR: pcr, Type: kind, SHA256: sum, Data: data}
+		return LogEvent{PCR: pcr, Type: kind, Digest: sum, Data: data}
 	}
 	boot := func(images ...[]byte) []LogEvent {
 		out := []LogEvent{event(4, evEFIAction, digest(bootMarks[0]), []byte(bootMarks[0])), event(4, evSeparator, digest("\x00\x00\x00\x00"), make([]byte, 4))}
@@ -75,7 +75,7 @@ func TestSimBareMetalForged(t *testing.T) {
 		p.report = (&fakeSNP{signer: signer}).quote
 		for _, e := range done {
 			_, err := tpm2.PCRExtend{PCRHandle: tpm2.AuthHandle{Handle: tpm2.TPMHandle(e.PCR), Auth: tpm2.PasswordAuth(nil)},
-				Digests: tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: tpm2.TPMAlgSHA256, Digest: e.SHA256}}}}.Execute(p.TPMCloser)
+				Digests: tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: tpm2.TPMAlgSHA256, Digest: e.Digest}}}}.Execute(p.TPMCloser)
 			do(t, 0, err)
 		}
 		ak, err := tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(attest.AzureAKHandle)}.Execute(p.TPMCloser)
@@ -117,7 +117,7 @@ func TestSimBareMetalForged(t *testing.T) {
 			ev.PCRs[strconv.Itoa(n)] = hex.EncodeToString(r.PCRValues.Digests[0].Buffer)
 		}
 		for _, e := range tie(0) {
-			ev.Events = append(ev.Events, attest.Event{Name: strings.TrimPrefix(string(e.Data), "tie:"), SHA256: hex.EncodeToString(e.SHA256)})
+			ev.Events = append(ev.Events, attest.Event{Name: strings.TrimPrefix(string(e.Data), "tie:"), SHA256: hex.EncodeToString(e.Digest)})
 		}
 		var out attest.Evidence
 		if err := json.Unmarshal(must(json.Marshal(ev)), &out); err != nil {
@@ -146,7 +146,7 @@ func TestSimBareMetalForged(t *testing.T) {
 				log := append([]LogEvent(nil), ran...)
 				for i := range log {
 					for _, d := range linux {
-						if bytes.Equal(log[i].SHA256, d) {
+						if bytes.Equal(log[i].Digest, d) {
 							relabel(&log[i])
 						}
 					}

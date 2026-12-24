@@ -69,7 +69,7 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	rd := rep.GetReportData()
 	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
-	checkLaunch(r, p.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements)
+	checkLaunch(r, p.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements, false)
 	line := ""
 	if fms := rep.GetCpuid1EaxFms(); fms != 0 {
 		line = kds.ProductLineFromFms(fms) + ", "

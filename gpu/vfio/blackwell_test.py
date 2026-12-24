@@ -11,8 +11,9 @@ has to go on to its SM120 driver code and kernels by itself.
             (scripts/gpu/nvrm_sm120.py) stops when upstream's lines are not the ones it knows
   pack      the sm120 kernels are loaded, and the program says so
   launches  a prompt's launches are tieops' (scripts/gpu/trace/link120.sh ops, build/tieops120), one by one,
-            with their arguments
-  refused   exact mode, and what the sm120 pack cannot compute: exit 78 and the reason on the last line
+            with their arguments, in fast and exact mode
+  refused   exact mode for a file whose kind has not run in it on such a card, and what the sm120 pack cannot
+            compute: exit 78 and the reason on the last line
 
 make test-gpu-blackwell builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
@@ -86,20 +87,26 @@ def main():
         qwen3 = os.path.join(B, "gguf", "synth-g4-mix.gguf")
         q35 = save("q35.gguf", gen_fam_gguf.build_q35(rng(7)))
         moe = save("moe.gguf", gen_fam_gguf.build_moe(rng(7), True))
-        for name, path, mode, why in (("Qwen3", qwen3, "--exact", "exact mode"), ("Qwen3.5", q35, "--exact", "exact mode"),
-                                      ("Qwen3-30B-A3B's kind", moe, "--fast", "no kernel for one of its operations"), ("Qwen3-30B-A3B's kind", moe, "--exact", "exact mode")):
+        not_ran, make = "this model has not been checked in it on this GPU", gen_fam_gguf.build
+        for name, path, mode, why in (("Llama", save("ll.gguf", make(rng(7), arch="llama", heads=4, kv_heads=1)), "--exact", not_ran),
+                                      ("Qwen2", save("q2.gguf", make(rng(7), arch="qwen2", heads=4, kv_heads=2, bias=True)), "--exact", not_ran),
+                                      ("Granite", save("gr.gguf", make(rng(7), arch="granite", heads=4, kv_heads=1)), "--exact", not_ran),
+                                      ("Phi-4-mini", save("phi3.gguf", gen_fam_gguf.build_phi3(rng(7))), "--exact", not_ran),
+                                      ("Qwen3-30B-A3B's kind", moe, "--fast", "no kernel for one of its operations"), ("Qwen3-30B-A3B's kind", moe, "--exact", "exact mode"),
+                                      ("Qwen3.5-35B-A3B's kind", save("moe35.gguf", gen_fam_gguf.build_moe(rng(7), False)), "--exact", "exact mode")):
             r = subprocess.run([GPU, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, errors="replace", timeout=120)
             last = r.stderr.rstrip("\n").split("\n")[-1]
             check("%s, %s mode: does not start" % (name, mode[2:]), r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last))
-        for name, path, lengths in (("Qwen3", qwen3, (1, 9, 70, 500)), ("Qwen3.5", q35, (1, 9, 70, 513))):
-            for n in lengths:
-                d = os.path.join(td, "%s-%d" % (name, n))
+        # (ctx: the engine's context for the file; exact mode's arguments hold it)
+        for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "65536", (1, 9, 70, 513))):
+            for mode, n in [(m, n) for m in ("fast", "exact") for n in lengths]:
+                d = os.path.join(td, "%s-%s-%d" % (name, mode, n))
                 os.mkdir(d)
                 ids = [i % 500 for i in v.ids_of(n)]
-                rc, types, log = v.run(GPU, path, "--fast", ids, d)
-                check("%s, %d tokens: the sm120 pack" % (name, n), rc == 0 and types[:1] == [v.READY] and types[-1:] == [v.DONE]
-                      and "kernel pack sm120" in log and "Blackwell: kernels sm120" in log, "" if rc == 0 else "%d: %s" % (rc, log[-400:]))
+                rc, types, log = v.run(GPU, path, "--" + mode, ids, d)
+                check("%s, %s mode, %d tokens: the sm120 pack" % (name, mode, n), rc == 0 and types[:1] == [v.READY] and types[-1:] == [v.DONE]
+                      and "kernel pack sm120" in log and "Blackwell: kernels sm120" in log and ("exact mode" in log) == (mode == "exact"), "" if rc == 0 else "%d: %s" % (rc, log[-400:]))
                 mine, trace = os.path.join(d, "trace.bin"), os.path.join(d, "gpu.bin")
                 if rc or not os.path.exists(mine):
                     continue
@@ -107,7 +114,7 @@ def main():
                 with open(os.path.join(d, "ids"), "w") as f:
                     f.write(",".join(map(str, ids)))
                 r = subprocess.run([v.OPS, path, "ids", os.path.join(d, "ids"), "1"], cwd=d, capture_output=True, text=True, errors="replace",
-                                   env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_EXACT="0"))
+                                   env=dict(os.environ, TIE_MAX_SEQ=ctx, TIE_EXACT=str(int(mode == "exact"))))
                 if r.returncode:
                     check("tieops", False, r.stderr[-300:])
                     continue

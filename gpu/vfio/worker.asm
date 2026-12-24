@@ -118,6 +118,9 @@ extern g_ctx                           ; the context the engine checks a prompt 
 extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
 extern g_ple                           ; Qwen4's second file: address, bytes
 extern kputs, kputu, kputc, plat_exit, lv_mmap, lv_env_get
+%ifdef AMDVF
+extern family_idle
+%endif
 
 section .text
 global lv_main
@@ -755,10 +758,38 @@ read_exact:
     pop rbx
     ret
 
+%ifdef AMDVF
+; idle_wait(): until stdin has something, the family looks after its GPU once a
+; second (gpu/bm/amd/family.asm: the host of a virtual function wants to hear
+; from its guest, and may have reset it)
+idle_wait:
+    sub rsp,40
+.l: mov dword [rsp],0                   ; stdin, POLLIN
+    mov dword [rsp+4],1
+    mov qword [rsp+8],1                 ; 1 s
+    mov qword [rsp+16],0
+    mov rdi,rsp
+    mov esi,1
+    lea rdx,[rsp+8]
+    xor r10d,r10d
+    xor r8d,r8d
+    mov eax,SYS_PPOLL
+    syscall
+    test rax,rax
+    jnz .r                              ; (an error: read_exact meets it)
+    call family_idle
+    jmp .l
+.r: add rsp,40
+    ret
+%endif
+
 ; serve(): one frame after the other, until EOF (exit 0) or a fatal error
 serve:
     sub rsp,8
 .next:
+%ifdef AMDVF
+    call idle_wait
+%endif
     lea rdi,[rel g_hdr]
     mov esi,8
     call read_exact

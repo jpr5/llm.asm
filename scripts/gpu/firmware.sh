@@ -95,10 +95,13 @@ fetch_amd() {
 	if amd_have; then echo "firmware: $amd_out matches gpu/firmware.pins"; return; fi
 	mkdir -p "$amd_out"
 	amd_files | while read -r f n h; do
+		# linux-firmware's repository at kernel.org, or its other home at GitLab when
+		# that one does not answer (it refuses some of GitHub's runners); the sums decide
 		url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$f?id=$amd_commit"
+		url2="https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$amd_commit/$f"
 		matches "$amd_out/${f##*/}" "$n" "$h" && continue
 		echo "firmware: downloading $f (linux-firmware ${amd_commit})"
-		curl -fsSL --retry 3 -o "$tmp/${f##*/}" "$url"
+		curl -fsSL --retry 3 -o "$tmp/${f##*/}" "$url" || curl -fsSL --retry 3 -o "$tmp/${f##*/}" "$url2"
 		matches "$tmp/${f##*/}" "$n" "$h" || { echo "firmware.sh: $f is not the pinned file ($n bytes, sha256 $h)" >&2; exit 1; }
 		mv "$tmp/${f##*/}" "$amd_out/"
 	done

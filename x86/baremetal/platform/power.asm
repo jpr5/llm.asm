@@ -129,14 +129,14 @@ power_init:
     jz      .none_btn
     mov     edx, r12d                   ; clear what is pending, then enable
     mov     eax, ebx
-    out     dx, ax
+    OUTW
     add     edx, 2
-    in      ax, dx
+    INW
     cmp     ax, 0xFFFF                  ; nothing decodes the port
     je      .absent
     or      eax, ebx
-    out     dx, ax
-    in      ax, dx
+    OUTW
+    INW
     and     eax, ebx
     cmp     eax, ebx
     jne     .absent
@@ -241,10 +241,10 @@ power_poll:
     cmp     qword [rel g_power_kind], KIND_PM1
     jne     .console
     mov     rdx, [rel g_power_base]
-    in      ax, dx
+    INW
     and     eax, [rel g_power_mask]
     jz      .console
-    out     dx, ax                      ; write 1 to clear
+    OUTW                                ; write 1 to clear
     mov     edi, WHY_BUTTON             ; both at once: the power button
     test    eax, PWRBTN
     jnz     .hit

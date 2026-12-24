@@ -733,10 +733,11 @@ differs from sm86:
 
 | model (Q4_K_M) | fast mode | exact mode |
 |---|---|---|
-| Qwen3-4B | runs | does not start |
-| Qwen3.5-35B-A3B | runs | does not start (as on sm86) |
-| Qwen3.5-4B | runs | does not start |
-| other dense Qwen3.5 | starts (the 4B's rows; not run on a card) | does not start |
+| Qwen3-4B | runs | runs |
+| Qwen3.5-4B | runs | runs |
+| other dense Qwen3, Qwen3.5 | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
+| Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
+| Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
@@ -754,9 +755,19 @@ Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
 correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832
 tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 
-Exact mode is built but refuses; `SM120_EXACT=1` builds its rows in. What
-follows ran with tie-exact/0.1's kernels; 0.2's have not run on a Blackwell card.
-With the GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
+**Exact mode** starts for the architectures that have run in it on such a card,
+`qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses
+every other file (`p_x_k256` in `kernels/sm86/exact_args.inc`; `TIE_EXACT=t`
+takes them all).  tie-exact/0.2 ran on one card, an RTX PRO 6000 Blackwell Server
+Edition in an ordinary Google Cloud g4-standard-48, driver 610.43.02 (the open
+kernel module), on December 23, 2026 ([what was compared](#tie-exact02-on-the-cards)).
+Beside that table: the logits of both 4B files after prompts of 1, 9, 513 and 832
+tokens, and of 600 read one at a time, were the CPU engine's bytes.  Two exact
+programs side by side, Qwen3-4B and Qwen3.5-4B, 600 tokens each, made 201 runs,
+none of them bad.
+
+What follows ran with tie-exact/0.1's kernels on an RTX PRO 4500 Blackwell; 0.2's
+have not run on that card.  With the GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
 engine's bytes for prompts of 1, 9, 513 and 832 tokens and for 600 read one at a
 time, and 64 greedy tokens gave the same text. With a second process on the
 GPU, runs hang and some give wrong logits, with no Xid in the kernel log:
@@ -794,8 +805,16 @@ before the pointer or was lost. The queue entries, the pointer and the launch
 descriptors reach the GPU through BAR1; from Hopper on NVIDIA's driver and its
 clients ring through BAR1 too, or flush it first.
 
-Not run: two programs in fast mode or two containers with the BAR1 doorbell,
-other prompt lengths, another card or driver. Give the card to one program.
+On the RTX PRO 6000, the same day, upstream's own engine (bd20cdf, fast mode) ran in
+pairs, `asm-llm-gpu` with Qwen3-4B beside `qwen35` with Qwen3.5-4B, 600 tokens each:
+
+| its doorbell | runs | runs that hung | runs with other text |
+|---|---|---|---|
+| through BAR0, as it is | 198 | 10 | 0 |
+| through BAR1 | 163 | 0 | 0 |
+
+Not run: two of our programs in fast mode or two containers with the BAR1 doorbell, and
+two programs with other prompt lengths. Give the card to one program.
 
 `tests/exact/gpu/share_test.py --keep-going` is the test. On an SM120 build
 `tieops` says where its compute queue stood when nothing came for 30 s, and
@@ -870,9 +889,10 @@ kernels are written in NASM: nothing from LLVM or C is in the build.
 
 The rows are `PM_FAST | PM_EXACT` (`GROW`): on the V710 through TIE's own driver
 they gave the CPU engine's exact logits byte for byte ("On the GPU"
-below) with tie-exact/0.1. 0.2's have run on the emulator only, so the embedding
-rows' predicate (`p_ran32`, `p_ran256`) refuses exact mode with a reason, but
-under `TIE_EXACT=t` and in a build with `GFX_EXACT=1` (gfx10 and gfx12 too). Fast mode differs from exact only in the KV
+below, and "tie-exact/0.2 on the cards"). No card has run the gfx10 and gfx12
+packs: there the embedding rows' predicate (`p_ran32`, `p_ran256`, which
+gfx10's `tools/pack.py` adds) refuses exact mode with a reason, but
+under `TIE_EXACT=t` and in a build with `GFX_EXACT=1`. Fast mode differs from exact only in the KV
 cache (fp16) and in the prompt rows: exact mode's prompts read the Q8_0
 rows `pack_derive_alt` made (Q6_K matrices; Q4_K q/k beside a Q6_K v),
 fast mode the file's, with the one fast-only row (`FROW`): the Q6_K
@@ -2271,17 +2291,33 @@ against the CPU engine's.  "Not finite": `tests/exact/finite_test.py --gpu`.
 | L4 (g6.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B: 10 of 10 | 15 of 15 | both: the same | exact, fast: error |
 | L40S (g6e.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B: 15 of 15 | 15 of 15 | both 4B files: the same | exact, fast: error |
 | Tesla V100 (Google n1) | 5c6728e7 | Qwen3-4B: 5 of 5 | 4 of 4 | Qwen3-4B: the same | exact: error, on a Q4_K_M file |
+| Radeon PRO V710 (Azure NV24ads V710 v5) | f59a20db | Qwen3-4B: 5 of 5 | 10 of 10 | Qwen3-4B Q4_K_M and Q8_0, Qwen3-8B Q4_K_M: the same | exact: error, on a Q4_K_M file |
+| RTX PRO 6000 Blackwell (Google g4-standard-48) | see below | Qwen3-4B, Qwen3.5-4B: 10 of 10; five smaller files: 20 of 20 | 15 of 15 | both 4B files: the same | exact, fast: error |
 
 The A10G ran before two faults were fixed that it showed: YaRN scaling left out,
 and layers of mixed types read by the wrong rows (its three files).  The L4 ran
 those files after the fix.  The A10G's answers (Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B,
 15 of 15) were compared with 0.1's recordings, before 0.2's existed; 0.2's turned
-out to be the same bytes.  The V100's program was built with exact mode allowed
+out to be the same bytes.  The Blackwell card ran 51c13662 with exact mode allowed
+for `qwen3` and `qwen35` files, driver 610.43.02; its smaller files are
+Qwen3-0.6B (Q4_K_M and Q8_0), Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B and
+Qwen3.5-0.8B.  The V100's program was built with exact mode allowed
 (it was refused there until this run); the kernels are the shipped ones.
 
+The V710's program was built with exact mode allowed too, on TIE's own driver and in
+the container ([GPU-AMD.md](GPU-AMD.md#the-container)).  It also gave the CPU engine's
+answers for ten chats with each of the three model files (prompts of 13 to 4,135
+tokens, up to 200 written, two sampled, one with thinking), and
+the CPU's receipts for Qwen3-4B Q4_K_M, which replay both ways
+(`gpu/vfio/receipt_test.py --same`).  The kernels' own cases
+(`tests/hw/g11run.asm`, with values around 2^-64) passed there, 103 of 103.
+Of the 30 small files of the dense families it refuses 20: Llama, Granite, Qwen2 and
+Phi files, F32, BF16, F16, Q2_K, Q3_K and Q5_K matrices, and Qwen3 rows that are no
+multiple of 256.
+
 **Fast mode can miss a number that is not finite.**  With a token whose
-embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4
-and the V100 gave an answer and no error: the infinity was gone before the
+embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4,
+the V100 and the V710 gave an answer and no error: the infinity was gone before the
 logits, most likely where a row becomes 8-bit.  Exact mode ends in the error.
 Such a file is damaged.
 
@@ -2704,28 +2740,31 @@ The L4 figures of the two 3B files and granite in this table are from before
 the L4's present prompt kernels (`kq128.inc`).
 
 <a id="l4-prompts"></a>
-The 7B and 8B files on an L4 (g6.xlarge, Wed Dec 23, 2026, session
+The 7B and 8B files on an L4 (g6.xlarge, Wed Dec 23, 2026, session 3 of
 tie-l4prompts; NVIDIA 595.112.07 for both programs; llama.cpp v1.2.0,
-7b923e60, built with CUDA 13.5), fast mode, tok/s:
+7b923e60, built with CUDA 13.5, flash attention on, its faster setting there),
+fast mode, prompts of 512 and of 2,048 tokens, tok/s:
 
-| file (Q4_K_M) | TIE pp512 | llama.cpp pp512 | | TIE tg128 | llama.cpp tg128 |
-|---|---|---|---|---|---|
-| Mistral-7B-Instruct-v0.3 | 2,892 | 2,959 | 0.98x | 57.3 | 54.9 |
-| Llama-3.1-8B-Instruct | 2,868 | 2,931 | 0.98x | 53.4 | 51.1 |
-| Qwen2.5-7B-Instruct | 3,224 | 3,249 | 0.99x | 54.0 | 54.0 |
+| file (Q4_K_M) | TIE pp512 | llama.cpp pp512 | | TIE pp2048 | llama.cpp pp2048 | |
+|---|---|---|---|---|---|---|
+| Mistral-7B-Instruct-v0.3 | 3,122 | 3,144 | 0.99x | 2,864 | 3,000 | 0.95x |
+| Llama-3.1-8B-Instruct | 2,986 | 3,016 | 0.99x | 2,844 | 2,970 | 0.96x |
+| Qwen2.5-7B-Instruct | 3,300 | 3,328 | 0.99x | 3,101 | 3,259 | 0.95x |
 
-llama.cpp runs with flash attention, its faster setting there; without it, it
-reads the same prompts at 2,781, 2,722 and 3,012 tok/s (on a cooler card).
 The card holds its 72 W cap by lowering the clock, and reads more slowly as it
-warms.  So the prompts are read on a warm card (77 C), four runs of each
-program in an order that gives both the same share of the warming, each run
-the mean of the last 27 of 40 prompts.  Decode: `tieops lbench 512 128 3` and
-`llama-bench -p 512 -n 128 -r 3`.
+warms.  So the programs take turns in an order that gives both the same share
+of the warming: four runs each of 512 tokens, two of 2,048, a run the mean of
+the last two thirds of 30 or 12 prompts.
 
-What holds the prompt back is energy, not cycles.  Mistral-7B's 512 tokens take
-TIE 202 million cycles and 12.7 J, llama.cpp 202 million and 12.3 J.  Each
-kernel loop was also run with one kind of instruction taken out: fetching from
-memory is about 3 J of a prompt, writing to shared memory about 1.5 J.
+Decode after 512 tokens (`tieops lbench 512 128 3`, `llama-bench -p 512 -n 128
+-r 3`, the same day, driver and builds of llama.cpp): 57.3 against 54.9, 53.4
+against 51.1 and 54.0 against 54.0 tok/s.
+
+What holds the 512-token prompt back is energy, not cycles.  Mistral-7B's take
+TIE 202 million cycles and 11.9 J, llama.cpp 205 million and 11.6 J.  Fetching
+from memory is about 3 J of a prompt, writing to shared memory about 1.5 J.
+Marking the fetches not to fill the L1 cache, or to leave it first, costs 5%
+and 2%.
 
 Phi-4-mini-instruct Q4_K_M (session gpu2; llama.cpp's numbers from session
 gpu3, the same release): exact, the standard chat prompt's logits `89ad9012`

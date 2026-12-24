@@ -23,6 +23,7 @@ align 4
 kh_isa:         dd 0                    ; 0 not asked yet, 1 another GPU, 2 Ada
 kh_glu_act:     dd NO_ACT               ; the activation holding a fused pair's rows
 kh_glu_off:     dd 0                    ; 1: a ffn_down these rows do not take
+kh_whole:       dd 0                    ; 1: q_kh writes a grid of whole tiles
 align 8
 kh_scan_last:   dq 0
 
@@ -75,6 +76,70 @@ p_kh:
     jnz .r
     jmp kh_sm89
 .r: ret
+
+; p_kh_whole: any other dense product whose 64 x 128 launch (q_kq) is a grid
+; of whole tiles: a whole tile's values are the same to the bit on 64 and on
+; 128 rows, and there are as many waves (q_kq puts two of its tiles on an SM).
+; A product that q_kq splits between CTAs stays there: another split would
+; round its sums in another order.
+p_kh_whole:
+    call p_kh
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_ADD],1
+    jnz .r
+    push rdx
+    mov edx,[rdi+OPA_WT]
+    call kq_entry                       ; r11: q_kq's kernel
+    pop rdx
+    test r11,r11
+    jz .r
+    ; q_kq's choice: whole tiles from two waves on, or when the last wave is
+    ; 90% full
+    push rdx
+    mov ecx,[r11+28]
+    mov r8d,[rdi+OPA_M]
+    shr r8d,cl                          ; tiles in M
+    mov ecx,[r11+32]
+    mov edx,1
+    shl edx,cl
+    dec edx
+    add edx,[rdi+OPA_ROWS]
+    shr edx,cl                          ; tiles in B
+    imul r8d,edx                        ; tiles
+    mov ecx,[r11+64]
+    mov eax,[rel ops_ctx+OC_SMS]
+    test eax,eax
+    jnz .sms
+    mov eax,80
+.sms:
+    imul ecx,eax
+    cmp ecx,256
+    jbe .ctas
+    mov ecx,256
+.ctas:
+    test ecx,ecx
+    jz .whole
+    lea eax,[rcx+rcx]
+    cmp r8d,eax
+    jae .whole
+    lea eax,[r8+rcx-1]
+    xor edx,edx
+    div ecx
+    imul ecx,eax                        ; the places in its waves
+    imul eax,r8d,100
+    xor edx,edx
+    div ecx
+    cmp eax,90
+    jae .whole
+    pop rdx
+    xor eax,eax
+.r: ret
+.whole:
+    pop rdx
+    mov eax,1
+    ret
 
 ; p_kh_dn: the down GEMM of a fused gate|up product (its input's rows are
 ; the pair's, p_kh_glu)
@@ -217,6 +282,8 @@ q_kh:
     imul esi,edx                        ; tiles
     ; stream-K CTAs (0: tiles): one an SM, at most 128 (FX: 128 tiles)
     xor r14d,r14d
+    cmp dword [rel kh_whole],0
+    jne .grid
     mov ecx,[r12+OC_SMS]
     test ecx,ecx
     jnz .sms
@@ -302,6 +369,15 @@ q_kh:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; q_kh_whole: q_kh without stream-K (p_kh_whole's products)
+q_kh_whole:
+    mov dword [rel kh_whole],1
+    sub rsp,8
+    call q_kh
+    add rsp,8
+    mov dword [rel kh_whole],0
     ret
 
 ; q_kh_dn: q_kh on the fused pair's rows in the input activation (OPA_IN_VA:

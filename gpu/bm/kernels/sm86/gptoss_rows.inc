@@ -30,6 +30,9 @@ ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_a
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_4, 0, k_h_attn_w, 128, 0x6000, 128, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_h_attn_w, 128, 0xA000, 256, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ; ---- exact
+; (the experts' norm is read as floats by the router first: k_x_norm_q writes the experts' form in
+; the same launch, with sixteen warps in k_x_norm's one)
+XROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_go_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 XROW OP_ADD_BIAS, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_add_bias, 24, 0x400, 256, 1, a_add_bias, 0, 0, 0
 XROWF OP_MOE_ROUTE, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_go_route, 0, k_x_go_rdots, 136, 0x400, 128, 1, a_go_route, 0, 0, 0, PM_MOEX
 XROWF OP_MOE_GLU, WT_MXFP4, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few, 0, k_x_gv_mx, 88, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX

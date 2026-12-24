@@ -421,8 +421,11 @@ x_ml_glu:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
 .q4:
+    test dword [rel ops_mode],PM_FTEST
+    jnz .q4s
     call x_newe                         ; (else the older one)
     jz .q4o
+.q4s:
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
 .q4o:

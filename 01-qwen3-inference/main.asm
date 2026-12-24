@@ -2868,8 +2868,10 @@ run_spec:
     mov     eax, WE_TYPE                ; Granite 4.0-H: no speculative steps (the
     cmp     qword [rel g_gh_on], 0      ; Mamba-2 state cannot go back to a KV position)
     jne     .err
+%if GM_ON
     cmp     qword [rel g_gm_on], 3      ; Inkling 2: nor can its conv histories
     je      .err
+%endif
 %endif
     test    dword [rbx], SF_PROMPT
     jz      .cont

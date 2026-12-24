@@ -77,14 +77,25 @@ def main():
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:
-        f.write("#!/bin/sh\nwhile :; do echo '2418, [N/A], 61.20, 55, 0x0000000000000004'; echo '300, [N/A], 9, 50, 0x0000000000000001'; sleep 0.05; done\n")
+        f.write("#!/bin/sh\necho $$ > " + smi + ".pid\nwhile :; do echo '2418, [N/A], 61.20, 55, 0x0000000000000004'; echo '300, [N/A], 9, 50, 0x0000000000000001'; sleep 0.05; done\n")
     os.chmod(smi, 0o755)
     path, os.environ["PATH"] = os.environ["PATH"], d + ":" + os.environ["PATH"]
     c, t0 = pace.Clocks(), time.time()
     time.sleep(0.5)
     said = c.between(t0, time.time())
     c.end()
-    c.p.wait(5)
+    t.check("nvidia-smi is stopped at the end", t.ended(open(smi + ".pid").read()))
+    os.remove(smi + ".pid")
+
+    def hangs(*a):
+        t.soon(smi + ".pid")
+        time.sleep(60)
+    keep = pace.runs, ask.right_file, ask.build, ask.available
+    pace.runs, ask.right_file, ask.build, ask.available, t0 = hangs, lambda *a: True, lambda folder: program, lambda: 110.0, time.time()
+    rc, out, log, left = t.job(program, [], pace, [file], 0)
+    pace.runs, ask.right_file, ask.build, ask.available = keep
+    t.check("and when the job is ended from outside", rc == 1 and time.time() - t0 < 20 and "stopped from outside" in out and
+            t.ended(open(smi + ".pid").read()), out)
     os.environ["PATH"] = path
     t.check("the clocks", said == "300 to 2418 MHz, 9 to 61 W, 50 to 55 C, held back: 0x0000000000000004", said)
     subprocess.run(["rm", "-r", d], check=True)

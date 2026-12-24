@@ -23,6 +23,7 @@ Exit status: 0 measured, and every token was right, 1 not, 2 this can't run here
 import collections
 import os
 import re
+import signal
 import statistics
 import struct
 import subprocess
@@ -35,6 +36,7 @@ import job
 from look import note, say
 
 LIMIT = 45          # seconds for a run (it ends itself after 40)
+WHOLE = 420         # and for all of them
 NAMES = ("code", "long")                    # 27 tokens read and 40 written, 1,670 and 24
 HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "pages of 2 MiB"),
        (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
@@ -44,13 +46,14 @@ LATE = []           # launches whose time was not there: the next one's holds bo
 
 
 class Clocks:
-    """What nvidia-smi says while the runs go on"""
+    """What nvidia-smi says while the runs go on.  It would never end by itself, so `timeout` ends it after the
+    whole job's time even if this program is killed and can't"""
 
     def __init__(self):
         self.seen, self.p = [], None
         try:
-            self.p = subprocess.Popen(["nvidia-smi", "--query-gpu=" + ",".join(SMI), "--format=csv,noheader,nounits", "-lms", "100"],
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+            self.p = subprocess.Popen(["timeout", "-k", "5", str(WHOLE), "nvidia-smi", "--query-gpu=" + ",".join(SMI), "--format=csv,noheader,nounits",
+                                       "-lms", "100"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             return
         threading.Thread(target=self.read, daemon=True).start()
@@ -72,7 +75,11 @@ class Clocks:
 
     def end(self):
         if self.p:
-            self.p.terminate()
+            self.p.terminate()                          # (`timeout` hands it on)
+            try:
+                self.p.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.p.pid, signal.SIGKILL)
 
 
 def kernels():

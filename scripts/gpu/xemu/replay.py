@@ -63,6 +63,7 @@ def is_argmax(name):
 class DevMemory(xemu.Memory):
     """Device memory: allocations read as zeros until written (the tracing
     NVRM's arena is zeroed pages); anything else is an error."""
+    bulk_read = True            # (an address's first use maps its page: xemu.Memory.gather)
 
     def __init__(self):
         super().__init__()

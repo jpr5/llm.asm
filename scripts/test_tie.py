@@ -249,7 +249,7 @@ def main():
             why = ""
         except tie.Refused as e:
             why = str(e)
-        ok("no card has run the GPU kernels for gemma4 yet" in why, "GPU images: a family that no card has run is refused: %s" % why)
+        ok("fast mode is switched off for gemma4" in why, "GPU images: a family without fast mode is refused: %s" % why)
         for change, needle in (({}, None), (dict(heads=24, kv_heads=4), None), (dict(heads=24, kv_heads=4, next_layers=1), None),
                                (dict(heads=24, kv_heads=4, tensor_type={"blk.0.ssm_alpha.weight": "F32"}), "F32 ssm_alpha"),
                                (dict(heads=12, kv_heads=4), "12 query heads to 4 KV heads"), (dict(next_layers=1), "an MTP block"),

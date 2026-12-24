@@ -150,12 +150,24 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
-      # Model files that contradict themselves, on the GPU engines without a GPU
-      - run: |
-          sudo apt-get install -y --no-install-recommends gcc libc6-dev
-          make test-gpu-hostile-files test-gpu-hostile-nv
       # Fast mode's gated attention, for 1 to 8 query heads a KV head
       - run: make test-gpu-gated
+
+  hostile:
+    name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [files, nv]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make gcc libc6-dev python3-numpy
+      - run: make test-gpu-hostile-${{ matrix.what }}
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)

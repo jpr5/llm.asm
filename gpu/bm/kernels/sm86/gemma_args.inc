@@ -18,6 +18,39 @@ p_gm_k32:
     setz al
     ret
 
+; exact mode's: the file has to be one that ran (x_ran), and 26B-A4B is told from
+; its family by its width
+p_gm_few_x:
+    call p_gm_few
+    jmp p_gm_ran
+p_gm_k32_x:
+    call p_gm_k32
+p_gm_ran:
+    test eax,eax
+    jz .r
+    cmp dword [rel g_arch_buf+4],'a4'   ; "gemma4"; Muse Glimmer's own rows ask for its GPUs
+    jne .r
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    test dword [rel ops_mode],PM_EXACT
+    jz .fast
+    push rdx
+    call x_moe_ran
+    pop rdx
+    test eax,eax
+    jz .r
+    cmp dword [rdi+OPA_K],2816
+    je .r
+    lea rax,[rel x_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+.r: ret
+.fast:                                  ; (no card has run its fast rows right)
+    lea rax,[rel s_untested]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+
 ; a Q4_K embedding whose rows are the LM head's too stays Q4_K (the other
 ; families' becomes Q8_0 rows: k_x_embed_q4k)
 p_gm_embed:
@@ -86,6 +119,27 @@ p_gm_att:
     cmp [rdi+ATA_HDIM],r8d
     jne .r
     imul r8d,r8d,4 * 32768
+    cmp [rdi+ATA_KVSTRIDE],r8d
+    ja .r
+    call gm_group
+    xor eax,eax
+    test ecx,ecx
+    setnz al
+.r: ret
+
+; the same by k_x_attn_gb*: a cache of 256 x head_dim positions (a record a chunk of 512 of
+; them in a query's output row)
+p_gm_attb_256:
+    mov r8d,256
+    jmp p_gm_attb
+p_gm_attb_512:
+    mov r8d,512
+p_gm_attb:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],r8d
+    jne .r
+    imul r8d,r8d
+    shl r8d,10
     cmp [rdi+ATA_KVSTRIDE],r8d
     ja .r
     call gm_group
@@ -244,6 +298,13 @@ a_gm_attn:
     pop rbx
     ret
 
+a_gm_attnb:                             ; the same in warps of four queries
+    push rcx
+    call a_gm_attn
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    ret
+
 ; gm_attn_tail(ebx = Q): what both forms take beside a_x_attn's
 gm_attn_tail:
     mov [rdi+0x198],ebx
@@ -331,8 +392,19 @@ a_gm_attn1:
 ; ---------------------------------------------------------------------------
 ; Fast mode: the FP16 cache
 ; ---------------------------------------------------------------------------
+; a layer without v (ATF_VISK): its rows are q | k
+gm_ldq:                                 ; -> eax the elements that v doesn't take
+    xor eax,eax
+    test dword [rsi+ATA_FLAGS],ATF_VISK
+    jz .r
+    mov eax,[rsi+ATA_NKV]
+    imul eax,[rsi+ATA_HDIM]
+.r: ret
+
 a_gm_ropef:
     call a_x_rope
+    call gm_ldq
+    sub [rdi+0x1a0],eax
     mov r8d,2
     jmp gm_rope_tail
 
@@ -354,6 +426,8 @@ p_gm_attf:
 ; one token: a CTA a query head
 a_gm_attnf1:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push rcx
     push rdi
@@ -376,6 +450,8 @@ a_gm_attnf1:
 ; in a smaller group), one at 512; a warp a query head and 64 of its values; 32 tokens
 a_gm_attnf:
     call a_x_attn
+    call gm_ldq
+    sub [rdi+0x188],eax
     push rbx
     push r12
     push rcx

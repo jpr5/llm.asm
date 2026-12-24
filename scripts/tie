@@ -180,7 +180,7 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
 # Gemma 4's: its global layers' (the sliding-window ones have 256)
 GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,),
              "gemma4": (512,), "muse-glimmer": (128,)}
-# families whose GPU kernels no card has run yet: the engine does not start with them
+# families whose fast mode no card has run right yet: the engine does not start in it
 # (kernels/sm86/tie_rows.inc, TROW), so no GPU image either
 GPU_UNTESTED = ("gemma4",)
 FAT32_MAX = 1 << 32
@@ -1114,7 +1114,7 @@ def gpu_check(report, disk=True, fams=()):
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(set(GPU_ENGINES) - set(GPU_UNTESTED))), arch))
     if arch in GPU_UNTESTED:
-        raise Refused("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it" % arch)
+        raise Refused("the GPU engine's fast mode is switched off for %s, because no card has run it right yet: the CPU images run it" % arch)
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     if disk and arch == "muse-glimmer":

@@ -30,13 +30,16 @@ pack_code_start:
 %include "exact_heads.inc"
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "exact_gemvt.inc"             ; ... and the GEMV on them
+%include "exact_gemvr.inc"             ; ... four rows a warp
 %include "heads_fast.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"
+%include "gemma_attnb.inc"
 %include "gemma_fast.inc"
 %include "gemma_moe.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
+%include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %endif

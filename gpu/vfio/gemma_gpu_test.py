@@ -80,7 +80,7 @@ def main():
             return p
         subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", "synth-gptoss.gguf"],
                        check=True, stdout=subprocess.DEVNULL)
-        no, untested = "no graph program serves this model", "no card has run this model's GPU kernels yet"
+        no, untested = "no graph program serves this model", "fast mode is switched off for this model"
         exact = "exact mode was asked for"
         cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
                                                                  hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", no, exact),

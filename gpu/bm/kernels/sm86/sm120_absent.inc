@@ -42,3 +42,12 @@
 %define SM86ONLY_ma_k_grouped_q6k
 %define SM86ONLY_ma_k_moe_down_q6k
 %define SM86ONLY_ma_k_moe_scatter_add
+; the pack's own of the kinds that newx_rows.inc has (exact_gemvr.inc, exact_gemms.inc): SM86
+; code that no SM120 row names, but whose launchers (exact_moe_args.inc, exact_q35_args.inc) are here
+%define k_x_gr_q80 pack_absent
+%define k_x_gr_q4k pack_absent
+%define k_x_gr_q4kg pack_absent
+%define k_x_cvg_iq4xs pack_absent
+%define k_x_gs_q80 pack_absent
+%define k_x_gs_q4k pack_absent
+%define k_x_gs_q4kg pack_absent

@@ -3788,6 +3788,10 @@ test-spark-steps-emu:
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py launches
+# Qwen3-4B's four recorded questions on a Spark (gpu/spark/ask.py): the job's
+# verdicts, the engine reading a file of that shape against the model
+test-spark-ask:
+	$(PYTHON) -B gpu/spark/ask_test.py
 test-arm64-engine-emu: build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU

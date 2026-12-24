@@ -51,24 +51,29 @@ def run(cmd, limit):
     return status, text.decode("utf-8", "replace").splitlines()
 
 
-def attempt(cmd, limit):
-    """One run, its lines said or noted -> status"""
+def attempt(cmd, limit, keep=None):
+    """One run, its lines said or noted -> status.  keep: a list that gets them; then a run that went well is only noted"""
     status, lines = run(cmd, limit)
+    if keep is not None:
+        keep += lines
     steps = [l[2:] for l in lines if l.startswith("# ")]
     for l in lines:
         m = re.match(r"error: Xid (\d+)", l)
         if m:
             l += ": " + XID.get(int(m.group(1)), "see NVIDIA's list of Xid errors")
-        (note if l.startswith("#") or (status == 0 and re.match("queue:|error:|free:", l)) else say)(l.lstrip("# "))
+        (note if l.startswith("#") or (status == 0 and (keep is not None or re.match("queue:|error:|free:", l))) else say)(l.lstrip("# "))
     if status is None or status < 0:
         say("stopped: no end within %d seconds, at: %s" % (limit, steps[-1] if steps else "the start"))
     note("status %s" % status)
     return status
 
 
-def main(title, log, about, play, words):
-    """A job: play(the build's folder) -> status; words: what a status means, for the summary's last line"""
+def main(title, log, about, play, words, file=None):
+    """A job: play(the build's folder) -> status; words: what a status means, for the summary's last line.  file: what
+    the job is given a path to; then play(folder, path), and nothing else may compute on the GPU"""
     ap = argparse.ArgumentParser(description=about)
+    if file:
+        ap.add_argument("file", help=file)
     ap.add_argument("--logs", default=os.path.join(WHERE, "logs"), help="where the log goes")
     ap.add_argument("--build", default=os.path.join(WHERE, "build"), help="where the program is built")
     a = ap.parse_args()
@@ -85,7 +90,10 @@ def main(title, log, about, play, words):
     ml = look.apart("nvml")
     if ml.get("programs"):
         say("in use", "%d program(s) compute on the GPU now" % ml["programs"][0])
-    status = play(a.build)
+    if file and ml.get("programs", [0])[0]:
+        say("Another program computes on the GPU.  Stop it first (llama.cpp, vLLM; nvidia-smi lists it), then start this again.")
+        return 2
+    status = play(a.build, a.file) if file else play(a.build)
     say("")
     say(words.get(status, "NOT RUN TO THE END") + ", %.1f seconds" % (time.time() - t0))
     try:

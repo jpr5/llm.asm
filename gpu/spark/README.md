@@ -15,6 +15,7 @@ no setting changed, a summary without private data, the log in
 | 1 | `python3 gpu/spark/look.py` | says what the machine has; only reads |
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
+| 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B four questions, twice, and checks every token against the recorded answers |
 
 | File | |
 |---|---|

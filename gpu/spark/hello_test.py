@@ -45,8 +45,8 @@ def once(program, words=(), **kw):
     return m, rc, out
 
 
-def job(program, machines, part=hello):
-    """The job PART (hello.py, steps.py), its runs on the machines in turn -> status, summary, log"""
+def job(program, machines, part=hello, args=(), busy=1):
+    """The job PART (hello.py, steps.py, ask.py), its runs on the machines in turn -> status, summary, log"""
     look.LOG, out, logs, left = [], io.StringIO(), tempfile.mkdtemp(), list(machines)
 
     def run(cmd, limit):
@@ -57,8 +57,8 @@ def job(program, machines, part=hello):
         return rc, text.splitlines()
     keep = jobs.run, jobs.build, look.exists, look.apart, look.driver, sys.argv, shutil.which
     jobs.run, jobs.build, look.exists = run, lambda *a: None, lambda p: True
-    look.apart, look.driver = lambda part: {"programs": [1, ""]}, lambda: look.say("driver", "580.196.07, the open kernel module")
-    sys.argv, shutil.which = ["hello.py", "--logs", logs, "--build", logs], lambda t: t
+    look.apart, look.driver = lambda part: {"programs": [busy, ""]}, lambda: look.say("driver", "580.196.07, the open kernel module")
+    sys.argv, shutil.which = ["hello.py", "--logs", logs, "--build", logs] + list(args), lambda t: t
     m, s, platform.machine, platform.system = platform.machine, platform.system, lambda: "aarch64", lambda: "Linux"
     try:
         with contextlib.redirect_stdout(out):

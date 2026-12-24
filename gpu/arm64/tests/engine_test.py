@@ -119,6 +119,8 @@ class Gpu(model.Model):
                 if not f(on, 1):
                     continue
                 if f(size, 2) == 0 and not f(wide, 1):              # four words: a number, the time
+                    if told:
+                        time.sleep(0.001)                           # (the program may be there first)
                     self.wr(f(at, 40), struct.pack("<IIQ", f(low, 32), 0, self.clock))
                 elif f(size, 2) == 2 and f(wide, 1) and f(bar, 1) and f(624, 2) == 1:
                     self.wr(f(at, 40), struct.pack("<II", f(low, 32), f(low + 32, 32)))

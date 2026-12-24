@@ -40,6 +40,7 @@ HOW = ((0, "as in job 4: pages of 64 KiB, not in the GPU's L2 cache"), (1, "page
        (3, "pages of 2 MiB, in the GPU's L2 cache"), (7, "the same, and light barriers between launches"), (0, "as in job 4, again"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
+LATE = []           # graphs whose last launch's time was not there
 
 
 class Clocks:
@@ -109,6 +110,9 @@ def graphs(path):
             at += RECORD
             code, _, end, x, y, z = struct.unpack_from("<IIQIHH", b, at)
             k = name.get(code, "0x%x" % code)
+            if i == n - 1 and not end:                      # (its time never came: the graph ends with the launch before)
+                end = last
+                LATE.append(1)
             m, _, stride = struct.unpack_from("<III", b, at + 48 + 0x28)
             g["launches"].append((k, end - last, (x, y, z), m * stride * (x if "_mm_" in k else 1) if k.startswith(("k_x_mv_", "k_x_mm_")) else 0))
             last = end
@@ -191,7 +195,7 @@ def runs(engine, path, prompts, profile, questions, clocks):
             return status
         gs = graphs(profile)
         steps = sum(q["n"] for q in questions)
-        note("%d graphs, %d bytes" % (len(gs), os.path.getsize(profile)))
+        note("%d graphs, %d bytes, %d without the last launch's time" % (len(gs), os.path.getsize(profile), len(LATE)))
         floor = next((g for g in gs if g["n"] == 500), None)
         turns, at = [], next(i for i, g in enumerate(gs) if g is floor) + 1 if floor else 0
         for q in questions:                             # a prompt's chunks, then a graph for each token but the first

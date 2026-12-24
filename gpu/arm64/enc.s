@@ -427,6 +427,20 @@ prof_write:
         stp     w9, w10, [x20, #16]
         ldr     w24, [x19, #GRA_N]
         str     w24, [x20, #24]
+        ldr     w9, [x19, #GRA_SLOT0]           // the last launch writes the number that ended the wait, then
+        add     w9, w9, w24                     // its time: that may take a moment more (250 ms at most)
+        sub     w9, w9, #1
+        add     x9, x23, x9, lsl #4
+        add     x9, x9, #8
+        mrs     x10, cntfrq_el0
+        add     x10, x2, x10, lsr #2
+4:      ldar    x11, [x9]
+        cbnz    x11, 5f
+        isb
+        mrs     x11, cntvct_el0
+        cmp     x11, x10
+        b.lo    4b
+5:      dmb     ishld
         LDRG    x9, g_prof_last
         stp     x9, x1, [x20, #32]
         mrs     x9, cntfrq_el0

@@ -26,6 +26,7 @@ one() { # NAME FILE FLAGS...
 one sys "${SYS:-gpu/spark/sys.s}" -I gpu/spark
 for f in say start nvrm sm120; do one $f gpu/spark/$f.s -I gpu/spark; done
 for f in libc main; do one $f gpu/arm64/$f.s -I gpu/spark -I "$B/src"; done
+one chips "$B/src/chips.s"
 for f in rows120 pack rec enc; do one $f gpu/arm64/$f.s -I gpu/arm64; done
 for f in prog gguf util; do one $f "$B/src/$f.s" --defsym NVOPS=1 -I "$B/src" -I gpu/arm64; done
 one cpuglue "$B/src/cpuglue.s" -I aarch64 -I shared

@@ -11,7 +11,7 @@ the engine needs as, ld and python3, no NASM.  They are checked in:
 
     python3 gpu/arm64/gen.py            writes them (needs nasm)
     python3 gpu/arm64/gen.py --check    says whether they are what the sources give
-    python3 gpu/arm64/gen.py --unpack DIR    pack120.xz's files, for a build
+    python3 gpu/arm64/gen.py --unpack DIR    pack120.xz's files and chips.s, for a build
 """
 import lzma
 import os
@@ -28,6 +28,7 @@ PACK = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86")
 NASM = os.environ.get("NASM", "nasm")
 FAMILIES = (0, 1)                       # rows of any family, and of the dense Qwen3 one
 PROGRAMS = ["qwen3"]
+CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
 PM_EXACT, ROW = 2, 96
 
 
@@ -158,8 +159,27 @@ def unpack(folder):
         at += 40 + n
 
 
+def chips(version):
+    """-> chips.s: the chips of gpu/chips.tsv, and for which families this pack's exact kernels ran right on each"""
+    known, proven = [], {}
+    with open(os.path.join(ROOT, "gpu", "chips.tsv")) as f:
+        for l in f:
+            c = l.rstrip("\n").split("\t")
+            if c[0] == "chip":
+                known.append((c[1], int(c[2], 0), int(c[3], 0)))
+            elif c[0] == "ran" and c[1] == "sm120-exact-" + version:
+                proven[c[3]] = proven.get(c[3], 0) | 1 << CHIP_FAMILIES.index(c[2])
+    o = ["// chips.s -- written by gen.py from gpu/chips.tsv", "        .section .rodata", "        .balign 8", "        .globl  chips, chips_end, exact_version",
+         "chips:                                          // architecture, implementation; bit n: family n proven; name"]
+    o += ["        .word   0x%x, 0x%x, %d\n        .ascii  \"%s\"\n        .zero   %d" % (a, i, proven.get(n, 0), n, 12 - len(n)) for n, a, i in known]
+    o += ["chips_end:", 'exact_version:  .asciz  "%s"' % version, '        .section .note.GNU-stack, "", %progbits']
+    return "\n".join(o) + "\n"
+
+
 def main():
     if sys.argv[1:2] == ["--unpack"]:
+        with open(os.path.join(ROOT, "server", "exact.version")) as f, open(os.path.join(sys.argv[2], "chips.s"), "w") as o:
+            o.write(chips(f.read().strip()))
         return unpack(sys.argv[2])
     check, bad = sys.argv[1:] == ["--check"], 0
     for name, b in parts().items():

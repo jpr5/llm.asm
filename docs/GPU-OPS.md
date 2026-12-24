@@ -678,6 +678,10 @@ the speeds in both modes, and the draft layer up to 2.7 ms, 1.8 of them the outp
   two places its streams can be in: a decode step's buffer and the second token's.
 - The draft block is the `if DRAFT` part of `families/qwen4.asm`.  It is recorded with exact mode's rows in
   both modes.  Its cache is f32.
+- The draft block chooses among the vocabulary's first 98,304 tokens while the text needs no others: at most one of
+  its last 64 tokens was past them, not counting the last 512 ids (turns and the like).  Else it chooses among
+  all.  The output matrix is most of the block's time, and its rows are in the order of how common the tokens
+  are.  The guess can be another one for it, never an answer.  Under test: no card has run it.
 - The pass over two tokens (`encoders/qmd3_lanes.inc`): the launches of a decode step twice, each token a chain of its
   own, one launch waiting for the one before, as in any graph.  Both chains are cut before the ops in which
   the second token reads what the first wrote (`rope_kv`, `conv_l2`, `delta`, `ple_mix`).  A recurrent state is

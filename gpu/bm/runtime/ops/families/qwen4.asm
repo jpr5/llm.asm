@@ -129,6 +129,7 @@ check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 
       ikd > 0 && ikd <= 256 && itop > 0 && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)
 
 u32 vocab   = rows(emb)
+u32 dshort  = min(vocab, 98304)   ; DRAFT 2: the draft block chooses among the vocabulary's first rows
 
 act res    hdim rows              ; the hyper-connection streams (the first: the runtime hands them to the draft block)
 act hn     hdim rows              ; their norms (PLE: its normed gated value)
@@ -221,8 +222,8 @@ graph forward
           hc_act in=li out=lh m=lr hc=hc ldx=lr
           matmul w=mhu[L] in=lh out=hg
           hc_mix in=hn in2=hg out=x k=dim hc=hc
-          matmul w=head|emb in=x out=logits
-          argmax in=logits a3=gu m=vocab k=vocab
+          matmul w=head|emb in=x out=logits m=(DRAFT == 2) ? dshort : vocab
+          argmax in=logits a3=gu m=(DRAFT == 2) ? dshort : vocab k=vocab
         end
       end
     end

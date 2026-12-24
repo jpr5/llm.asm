@@ -21,12 +21,18 @@
 ; a decode step's, in both modes. (One graph of two rows with a chunk's kernels
 ; would round differently in fast mode; in exact mode, on an L4, a pass over two
 ; rows takes nearly as long as two steps.)
+; The output matrix is most of the draft block's time, and a vocabulary's
+; tokens are in the order of how common they are. So while the last tokens
+; are all among the program's first rows (dshort), the block chooses among
+; those alone (dr_seen, DRAFT 2).
 ; The draft block takes exact mode's rows in either mode: its result is a
 ; guess, nothing it computes is ever given out.
 ; ============================================================================
 %define DR_FEED         128             ; positions the draft block reads at a time (4 rows each)
 %define DR_STATE1       0x800           ; the second token's state block: its argmax's answer
 %define DR_NOTES        128             ; recurrent ops a graph can have
+%define DR_FIRST        98304           ; (qwen4.asm dshort)
+%define DR_SPECIAL      512             ; the vocabulary's last ids: turns and the like, which say nothing of the text
 
 extern pack_run_keep, pack_run_back, pack_state_plain, pack_draft_alloc, pack_lane
 extern enc_end_lanes
@@ -63,6 +69,7 @@ dr_opa:         resb OPA_SIZE
 g_dr_pair:      resb 64
 g_dr_back:      resb 64                 ; the copies back
 g_dr_d:         resb 64 * 2             ; the draft block, by the place of its streams
+g_dr_s:         resb 64 * 2             ; the same, choosing among the first rows
 g_dr_f:         resb 64 * 2             ; its key and value alone
 dr_t0:          resd 1                  ; two handles for the copies
 dr_t1:          resd 1
@@ -76,6 +83,9 @@ dr_pend:        resd 1                  ; 1: the pair's second token waits for t
 dr_tok0:        resd 1                  ; the pair's tokens
 dr_tok1:        resd 1
 dr_count:       resd 1                  ; drafts made (ops_draft_miss)
+dr_short:       resd 1                  ; 1: the block recorded chooses among the first rows
+alignb 8
+dr_seen:        resq 1                  ; the last 64 tokens, a bit each: 1 past the first rows
 
 section .text
 ; dr_ask(): sets g_draft when the run is to draft and the file has the layer
@@ -376,34 +386,37 @@ dr_record:
     call ops_end
     test rax,rax
     jnz .bad
-    ; ---- the draft block, whole and its key and value alone, for each place
+    ; ---- the draft block for each place: whole, choosing among the first rows, its key
+    ; and value alone (g_dr_d, g_dr_s, g_dr_f: one after the other)
     xor ebx,ebx
-.d: cmp ebx,4
+.d: cmp ebx,6
     jae .d_d
     mov edi,1
     call acts_mode
     test rax,rax
     jnz .bad
     mov eax,ebx
-    shr eax,1
+    and eax,1
     lea rcx,[rel dr_src]
     mov rsi,[rcx+rax*8]
     xor edi,edi
     call ops_act_set
     mov eax,ebx
     shr eax,1
+    xor ecx,ecx
+    cmp eax,2
+    sete cl
+    and eax,1
+    mov [rel dr_short],eax
+    mov eax,ebx
     shl eax,6
     lea rdi,[rel g_dr_d]
-    test ebx,1
-    jz .g
-    lea rdi,[rel g_dr_f]
-.g: add rdi,rax
+    add rdi,rax
     mov esi,GK_DECODE
     xor edx,edx
-    mov ecx,ebx
-    and ecx,1
     mov r8d,1
     call dr_block
+    mov dword [rel dr_short],0
     test rax,rax
     jnz .bad
     inc ebx
@@ -596,7 +609,9 @@ dr_block:
     mov r13d,r8d
     mov dword [rel ops_mode],PM_EXACT | PM_XTEST
     mov [rel g_chunk],ecx
-    mov dword [rel g_draft],1
+    mov eax,[rel dr_short]
+    inc eax
+    mov [rel g_draft],eax
     mov [rel ops_ctx+OC_B],r8d
     call ops_begin
     mov edi,r13d
@@ -648,7 +663,19 @@ dr_reset:
     mov [rel dr_have],eax
     mov [rel dr_feed],eax
     mov [rel dr_pend],eax
+    mov [rel dr_seen],rax
     ret
+
+; dr_saw(edi = a token of the sequence). Keeps every register but rax
+dr_saw:
+    mov eax,[rel dr_vocab]
+    sub eax,DR_SPECIAL
+    cmp edi,eax
+    jae .r
+    cmp edi,DR_FIRST
+    cmc                                 ; CF: past the first rows
+    rcl qword [rel dr_seen],1
+.r: ret
 
 ; dr_undo(): the pair's second token taken back
 dr_undo:
@@ -735,6 +762,14 @@ dr_chunk:
     mov ebp,esi                         ; rows
     lea r13d,[rsi+rdx-1]                ; rows whose next id is there
     mov r15d,edx
+    xor ebx,ebx
+.w: cmp ebx,r13d
+    jge .w_d
+    mov edi,[r12+rbx*4]
+    call dr_saw
+    inc ebx
+    jmp .w
+.w_d:
     xor r14d,r14d                       ; done
 .l: mov ebx,r13d
     sub ebx,r14d
@@ -830,6 +865,7 @@ dr_step:
     push r12
     push r13
     mov ebx,edi
+    call dr_saw
     cmp dword [rel dr_pend],0
     je .fresh
     cmp ebx,[rel dr_tok1]
@@ -890,7 +926,13 @@ dr_step:
     mov eax,[rel dr_have]
     dec eax
     shl eax,6
+    lea rdi,[rel g_dr_s]
+    mov rcx,[rel dr_seen]               ; two or more of the last 64 tokens past the first
+    lea rdx,[rcx-1]                     ; rows: a text that needs the others
+    test rcx,rdx
+    jz .sh
     lea rdi,[rel g_dr_d]
+.sh:
     add rdi,rax
     mov esi,ebx
     lea edx,[r12-1]

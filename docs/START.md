@@ -70,6 +70,8 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
 | aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
 
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  It needs an `aws` tool from May 2025 or later.
+
 ## Options
 
 | option | |

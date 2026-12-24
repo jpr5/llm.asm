@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"os"
@@ -376,6 +377,9 @@ func cmdStart(args []string) (bool, error) {
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
+	if p := s.Once(); p > 0 {
+		say("           and once about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
+	}
 	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
 		option := "--snp-measurement"
 		if s.Cloud == "google" {
@@ -469,7 +473,7 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 			say("  skip  %-52s the machine's console can't be read: %s", brief(a), printable(err.Error()))
 			continue
 		} else if err != nil {
-			return false, err
+			return false, start.Explain(err)
 		}
 		say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))
 	}

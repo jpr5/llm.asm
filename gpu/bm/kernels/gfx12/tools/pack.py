@@ -37,6 +37,7 @@ def main():
                      ('pack_name:      db "gfx11", 0', 'pack_name:      db "gfx12", 0')]:
         assert old in out, old
         out = out.replace(old, new)
+    out = g10.refuse(out, 'pack_name:      db "gfx12", 0\n')
     with open(os.path.join(G12, "ops_pack.asm"), "w") as f:
         f.write(out)
     print("wrote kernels/gfx12/ops_pack.asm")

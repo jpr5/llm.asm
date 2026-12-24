@@ -101,6 +101,14 @@
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "amd",
+   "where": "Azure Standard_NV24ads_V710_v5, Radeon PRO V710",
+   "commit": "f59a20db",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

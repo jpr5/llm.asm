@@ -828,9 +828,10 @@ kernels are written in NASM: nothing from LLVM or C is in the build.
 
 The rows are `PM_FAST | PM_EXACT` (`GROW`): on the V710 through TIE's own driver
 they gave the CPU engine's exact logits byte for byte ("On the GPU"
-below) with tie-exact/0.1. 0.2's have run on the emulator only, so the embedding
-rows' predicate (`p_ran32`, `p_ran256`) refuses exact mode with a reason, but
-under `TIE_EXACT=t` and in a build with `GFX_EXACT=1` (gfx10 and gfx12 too). Fast mode differs from exact only in the KV
+below, and "tie-exact/0.2 on the cards"). No card has run the gfx10 and gfx12
+packs: there the embedding rows' predicate (`p_ran32`, `p_ran256`, which
+gfx10's `tools/pack.py` adds) refuses exact mode with a reason, but
+under `TIE_EXACT=t` and in a build with `GFX_EXACT=1`. Fast mode differs from exact only in the KV
 cache (fp16) and in the prompt rows: exact mode's prompts read the Q8_0
 rows `pack_derive_alt` made (Q6_K matrices; Q4_K q/k beside a Q6_K v),
 fast mode the file's, with the one fast-only row (`FROW`): the Q6_K
@@ -2227,6 +2228,7 @@ against the CPU engine's.  "Not finite": `tests/exact/finite_test.py --gpu`.
 | L4 (g6.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B: 10 of 10 | 15 of 15 | both: the same | exact, fast: error |
 | L40S (g6e.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B: 15 of 15 | 15 of 15 | both 4B files: the same | exact, fast: error |
 | Tesla V100 (Google n1) | 5c6728e7 | Qwen3-4B: 5 of 5 | 4 of 4 | Qwen3-4B: the same | exact: error, on a Q4_K_M file |
+| Radeon PRO V710 (Azure NV24ads V710 v5) | f59a20db | Qwen3-4B: 5 of 5 | 10 of 10 | Qwen3-4B Q4_K_M and Q8_0, Qwen3-8B Q4_K_M: the same | exact: error, on a Q4_K_M file |
 
 The A10G ran before two faults were fixed that it showed: YaRN scaling left out,
 and layers of mixed types read by the wrong rows (its three files).  The L4 ran
@@ -2235,9 +2237,20 @@ those files after the fix.  The A10G's answers (Qwen3-4B, Qwen3.5-4B, Qwen3.5-35
 out to be the same bytes.  The V100's program was built with exact mode allowed
 (it was refused there until this run); the kernels are the shipped ones.
 
+The V710's program was built with exact mode allowed too, on TIE's own driver and in
+the container ([GPU-AMD.md](GPU-AMD.md#the-container)).  It also gave the CPU engine's
+answers for ten chats with each of the three model files (prompts of 13 to 4,135
+tokens, up to 200 written, two sampled, one with thinking), and
+the CPU's receipts for Qwen3-4B Q4_K_M, which replay both ways
+(`gpu/vfio/receipt_test.py --same`).  The kernels' own cases
+(`tests/hw/g11run.asm`, with values around 2^-64) passed there, 103 of 103.
+Of the 30 small files of the dense families it refuses 20: Llama, Granite, Qwen2 and
+Phi files, F32, BF16, F16, Q2_K, Q3_K and Q5_K matrices, and Qwen3 rows that are no
+multiple of 256.
+
 **Fast mode can miss a number that is not finite.**  With a token whose
-embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4
-and the V100 gave an answer and no error: the infinity was gone before the
+embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4,
+the V100 and the V710 gave an answer and no error: the infinity was gone before the
 logits, most likely where a row becomes 8-bit.  Exact mode ends in the error.
 Such a file is damaged.
 

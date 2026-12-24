@@ -460,6 +460,51 @@ p_x35_att_b:                            ; at most 65,536 positions
     xor eax,eax
     ret
 
+%ifndef SASS_SM120
+p_x35_att_q:                            ; groups of 2 to 8, a cache of whole groups of 4
+    mov eax,[rdi+ATA_KVSTRIDE]          ; positions, at most 32,768
+    test eax,4 * 1024 - 1
+    jnz .no
+    cmp eax,32768 * 1024
+    ja .no
+    mov ecx,[rdi+ATA_NKV]
+    cmp [rdi+ATA_NH],ecx
+    jne p_x35_att_any
+.no:
+    xor eax,eax
+    ret
+
+a_x35_attn_q:                           ; 32 queries a CTA, a warp eight
+    push rcx
+    push rdx
+    call a_x35_attn
+    pop rdx
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    push rbx
+    push rdx
+    mov ebx,[rsi+ATA_NKV]
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div ebx
+    mov r8d,eax                         ; the group
+    add eax,65535
+    xor edx,edx
+    div r8d
+    shl eax,16
+    or eax,r8d
+    mov [rdi+0x1b4],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    imul eax,r8d
+    add eax,31
+    shr eax,5
+    pop rdx
+    GRID ebx,ax,1
+    pop rbx
+    ret
+%endif
+
 p_x35_att_c:                            ; a cache of whole tiles of 32 positions, at
     mov eax,[rdi+ATA_KVSTRIDE]          ; most 128 chunks, whose outputs fit FMT_Q8E's
     test eax,32 * 1024 - 1              ; int8 rows

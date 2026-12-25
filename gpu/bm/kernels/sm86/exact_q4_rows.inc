@@ -4,9 +4,9 @@
 ; (exact_q35_rows.inc), which serve the rest: the attention, the delta rule,
 ; the matrices, the router, the experts' down rows and sum, the shared expert.
 ; The host's n-gram rows, the copy of the embedding to each stream and the
-; indexer's "every cell" are fast mode's kernels: copies and a fill. The indexer's
-; own products run (nothing reads them while every cell is attended:
-; qwen4_args.inc p_qsa). The cards: x_ran (exact_moe_args.inc).
+; indexer's "every cell" are fast mode's kernels: copies and a fill. The indexer
+; past its dense positions: exact_q4i.inc; an sm120 build has every cell alone
+; (qwen4_args.inc p_qsa). The cards: x_ran (exact_moe_args.inc).
 ; ============================================================================
 %define LQ8 LAY_Q8ROWS
 EROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_hcf, 0, k_x_norm4f, 200, 0x400, 32, 1, a_x4_hcpre, 0, 0, 0
@@ -17,6 +17,10 @@ EROW OP_HC_ADD, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hcbc, 0, q35_
 EROW OP_HC_ADD, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hcadd, 0, k_x_hc_add, 104, 0x400, 256, 1, a_x4_hcadd, 0, 0, 0
 EROW OP_PLE_ROWS, WT_IQ4_NL, LH, ANYB, F4, 0, FMT_F32, PC_ANY, p_plerows, 0, q35_k_vram_copy_128, 32, 0x400, 256, 1, q4_plerows, 0, 9, 4096
 EROW OP_PLE_MIX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_ple, 0, k_x_norm4, 56, 0x400, 32, 1, a_x4_plemix, 0, 0, 0
+%ifndef SASS_SM120
+EROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_idx, 0, k_x_iq, 88, 0x400, 32, 1, a_x4_idx, 0, 0, 0
+EROW OP_ATTENTION, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_att, 0, k_x_attn35_l, 252, 0x16100, 128, 1, a_x4_att, 0, 26, 0
+%endif
 EROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_qsa, 0, k_q4_fill, 16, 0x400, 256, 1, q4_qsa, 0, 9, 4096
 ; Qwen3.5's ops on Qwen4's rows
 EROW OP_CONV_L2, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_conv, 0, k_x_conv4, 72, 0x400, 32, 1, a_x4_conv, 0, 0, 0

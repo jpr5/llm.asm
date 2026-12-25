@@ -34,12 +34,20 @@
 ; p), R48 .. R51 1 / S, R52 .. R59 how many each query has, R60 .. R62 temps, R63 the KV head's first query head, R64 .. R95
 ; accumulators or p, R96 .. R127, R128 .. R159 K or V of a group (exp: temps), XQ_Q q or o,
 ; R192 .. R207 temps
+;
+; With XQ_LIST (exact_q4i.inc's last lines): k_x_attn35_l, over the cells that Qwen4's indexer
+; chose, as if they stood side by side.  Groups of eight, so a warp is a token.
+;   [0x1b8] lists [B][row], u32: the blocks of four cells to read, one after the other
+;   [0x1c0] u32 the lists' row  [0x1c4] u32 the cells chosen at most
+; R240:R241 the list, R242 the block after the ones on their way, on scoreboard 2 or 4, R243 .. R247
+; temps
 ; ============================================================================
 %define XQ_REC      16384
 %define XQ_X        (XQ_REC + 64 * 96)
 %define XQ_WS       (XQ_X + 32)
 %define XQ_Q(j, s)  (160 + 8 * ((j) & 3) + 48 * ((j) >> 2) + (s))
 
+%ifnmacro XQ_M 1
 ; XQ_M d: d = a query's number in the warp -> how many positions of the chunk it has
 %macro XQ_M 1
     S_IADD3_R           %1, %1, R4, RZ, XC
@@ -47,9 +55,30 @@
     S_IMAD_R            %1, %1, R31, RZ, XC
     S_SHF_R_U32_I       %1, %1, 16, XC                         ; its token
     S_IADD3_I           %1, %1, 1, R29, XC                     ; its n
+%ifdef XQ_LIST
+    XQ_CELLS            %1
+%endif
     S_ISUB_R            %1, %1, R16, XC
     S_IMIN_S32_I        %1, %1, 512, XC
     S_IMAX_S32_I        %1, %1, 0, XC
+%endmacro
+
+; XQ_CELLS n: n positions -> the cells of the list: min(n, the most chosen + n mod 4)
+%macro XQ_CELLS 1
+    S_MOV_C0            246, 0x1c4, XC
+    S_LOP3_I            247, %1, 3, LOP3_AND, XC
+    S_IADD3_R           246, 246, 247, RZ, XC
+    S_IMIN_U32_R        %1, %1, 246, XC
+%endmacro
+
+; XQ_FIRST board: the list's block for position R16
+%macro XQ_FIRST 1
+%ifdef XQ_LIST
+    S_NOP               CTRL_WAIT(20, 1)                       ; (the last pass's, asked for in vain)
+    S_SHF_R_U32_I       243, R16, 2, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   244, 243, 4, 240, CTRL_ALU(6)
+    S_LDG_E             242, 244, 0, CTRL_WR(%1, 2)
+%endif
 %endmacro
 
 ; XQ_PTR ptr, j, base, row, width: ptr = the c0 pointer `base` + 4 (token c0[row] + head
@@ -70,15 +99,24 @@
     S_IMAD_WIDE_U32_I   (%1), R61, 4, (%1), XC
 %endmacro
 
-; XQ_ROWS set, base64, pos, guard: four rows of a cache from position `pos` on, the lane's
-; eight values of each, into R96 + 32 set, on scoreboard set; pointer R18 / R2
-%macro XQ_ROWS 4
+; XQ_ROWS set, base64, pos, guard, board: four rows of a cache from position `pos` on, the lane's
+; eight values of each, into R96 + 32 set, on scoreboard set; pointer R18 / R2. With XQ_LIST the
+; block is R242's (on `board`), and the one after it is asked for
+%macro XQ_ROWS 5
     %if %1
     %assign _p 2
     %else
     %assign _p 18
     %endif
+%ifdef XQ_LIST
+    S_SHF_R_U32_I       243, %3, 2, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT((1 << %5), 5)
+    S_IMAD_WIDE_U32_I   244, 243, 4, 240, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   _p, 242, 4096, %2, CTRL_ALU(6)
+    S_LDG_E             242, 244, 4, CTRL_WR(%5, 1)
+%else
     S_IMAD_WIDE_U32_I   _p, %3, 1024, %2, CTRL_ALU(6)
+%endif
     %assign _j 0
     %rep 32
     S_LDG_E             (96 + 32 * %1 + _j), _p, (128 * _j), CTRL_WR(%1, (1 + _j / 31)), %4
@@ -91,7 +129,7 @@
 %macro XQ_GROUP 1
     S_IADD3_I           R27, R25, 4, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P5, R27, R26, CTRL_YLD(13)
-    XQ_ROWS             (1 - %1), R10, R27, P5
+    XQ_ROWS             (1 - %1), R10, R27, P5, 4
     S_NOP               CTRL_WAIT((1 << %1), 1)
     ; pair i: query i & 7, position i >> 3
     %assign _s 0
@@ -164,7 +202,7 @@
     S_ISUB_R            R32, R25, R16, CTRL_ALU(5)
     S_ISETP_U32_R       CMP_LT, P5, R27, R26, CTRL_ALU(1)
     S_IADD3_I           R33, R32, 4, RZ, CTRL_YLD(12)
-    XQ_ROWS             (1 - %1), R12, R27, P5
+    XQ_ROWS             (1 - %1), R12, R27, P5, 2
     S_ISETP_U32_R       CMP_LE, P6, R33, R52, CTRL_YLD(13)     ; every query has the four
     S_BRA               %%some, PRED_NP6, CTRL_ALU(5)
     %assign _h 0
@@ -209,8 +247,14 @@
     S_MOV_R             R25, R27, CTRL_ALU(6)
 %endmacro
 
+%endif
+
 align 256
+%ifdef XQ_LIST
+k_x_attn35_l:
+%else
 k_x_attn35_q:
+%endif
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
@@ -242,6 +286,17 @@ k_x_attn35_q:
     S_SHF_R_U32_I       R7, R7, 16, XC
     S_NOP               CTRL_WAIT(8, 1)
     S_IADD3_R           R7, R7, R29, RZ, XC                    ; p
+%ifdef XQ_LIST
+    S_IADD3_I           R7, R7, 1, RZ, XC
+    XQ_CELLS            R7
+    S_IADD3_I           R7, R7, -1, RZ, XC
+    S_MOV_C0            240, 0x1b8, CTRL_ALU(1)
+    S_MOV_C0            241, 0x1bc, CTRL_ALU(4)
+    S_IMAD_I            243, R3, 4, R1, CTRL_ALU(1)            ; the token: four a CTA
+    S_MOV_C0            244, 0x1c0, CTRL_ALU(6)
+    S_IMAD_R            243, 243, 244, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   240, 243, 4, 240, CTRL_ALU(1)
+%endif
     S_SHF_R_U32_I       R8, R7, 9, CTRL_ALU(1)
     S_IADD3_I           R7, R7, 1, RZ, CTRL_ALU(1)
     ; the KV head's caches, + 4 lane
@@ -295,7 +350,8 @@ k_x_attn35_q:
     S_ISETP_U32_I       CMP_NE, P3, R35, 0, CTRL_ALU(2)
     S_ISETP_U32_I       CMP_NE, P4, R36, 0, CTRL_ALU(1)
     S_MOV_R             R25, R16, CTRL_YLD(12)
-    XQ_ROWS             0, R10, R25, PRED_PT
+    XQ_FIRST            4
+    XQ_ROWS             0, R10, R25, PRED_PT, 4
     S_NOP               CTRL_WAIT(4, 1)                        ; q is there
 .sc_lp:
     XQ_GROUP            0
@@ -485,7 +541,8 @@ k_x_attn35_q:
     S_MOV_R             R25, R16, CTRL_ALU(1)
     S_IADD3_I           R36, R6, -128, RZ, CTRL_ALU(1)
     S_IADD3_I           R37, R6, -128, RZ, CTRL_ALU(6)
-    XQ_ROWS             0, R12, R25, PRED_PT
+    XQ_FIRST            2
+    XQ_ROWS             0, R12, R25, PRED_PT, 2
     XQ_P                0, PRED_PT
     XQ_P                1, PRED_PT
 .v_lp:

@@ -2685,6 +2685,85 @@ tfb_run:
         ret
         .size tfb_run, . - tfb_run
 
+// tfb_conv(x0 the layer's history [3][C], x1 its taps [4][C], x2 its bias [C] or
+// 0, x3 offset in buf_q, floats): the causal convolution of a prompt chunk's
+// tokens, in place in their buf_q, as one pool job over blocks of CV_CB
+// channels, each block over the tokens in order; with a bias, that and SiLU too
+// (ssm_conv_one's operations; the channels are independent).
+        .equ    CV_CB, 64
+        .type tfb_conv, %function
+tfb_conv:
+        ADDR    x9, tfb_cvj
+        stp     x0, x1, [x9]
+        stp     x2, x3, [x9, #16]
+        ADDR    x10, g_ctx
+        ldr     x3, [x10, #CTX_CONV_DIM]
+        add     x3, x3, #(CV_CB - 1)
+        lsr     x3, x3, #6
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #7                          // gqa_attn_range's packed argument
+        b       tp_gqa_attn
+        .size tfb_conv, . - tfb_conv
+
+// tfb_conv_range(x0 b0, x1 b1): its blocks [b0, b1).
+// x19 tfb_cvj, x20 c0, x21 c1, x22 token, x23 its slot, x24 tokens
+        .type tfb_conv_range, %function
+tfb_conv_range:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        ADDR    x19, tfb_cvj
+        lsl     x20, x0, #6
+        lsl     x21, x1, #6
+        ADDR    x9, g_ctx
+        ldr     x9, [x9, #CTX_CONV_DIM]
+        cmp     x21, x9
+        csel    x21, x9, x21, hi
+        mov     x22, #0
+        ADDR    x23, tfb_slots
+        ADDR    x24, tfb_n
+        ldr     x24, [x24]
+1:
+        ldr     x0, [x23, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x9, [x19, #24]
+        add     x0, x0, x9, lsl #2
+        ldp     x1, x2, [x19]
+        ADDR    x9, g_ctx
+        ldr     x3, [x9, #CTX_CONV_DIM]
+        mov     x4, x20
+        mov     x5, x21
+        bl      conv4_range
+        ldr     x1, [x19, #16]
+        cbz     x1, 2f
+        add     x1, x1, x20, lsl #2
+        bl      3f
+        bl      vec_add_avx2
+        bl      3f
+        ADDR    x9, g_ctx
+        ldr     x1, [x9, #CTX_BUF_ONES]
+        bl      silu_mul_avx2
+2:
+        add     x23, x23, #TFB_SZ
+        add     x22, x22, #1
+        cmp     x22, x24
+        b.lo    1b
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+3:                                              // x0 the token's channels c0 .., x2 how many
+        ldr     x0, [x23, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x9, [x19, #24]
+        add     x9, x9, x20
+        add     x0, x0, x9, lsl #2
+        sub     x2, x21, x20
+        ret
+        .size tfb_conv_range, . - tfb_conv_range
+
 // tfb_mm(x0 W, x1 M, x2 K, x3 output field): out_s = W @ (the quantized
 // inputs in q8b_px / q8b_ps) for every sequence s, one batched matmul.
 // tfb_mmo: the same with x5 bytes added to each sequence's output pointer.
@@ -3413,6 +3492,16 @@ transformer_forward_batch:
         mul     x10, x10, x11
         ldr     x11, [x19, #CTX_BUF_DN_CONV]
         add     x24, x10, x11
+        ADDR    x9, g_dn_snapv                  // no snapshots: on the pool, by channel
+        ldr     x9, [x9]
+        cbnz    x9, 50f
+        mov     x0, x24
+        ldr     x1, [x27, #LT_SLOT + 6*8]
+        mov     x2, #0
+        mov     x3, #0
+        bl      tfb_conv
+        b       52f
+50:
         mov     x21, #0
 5:
         ADDR    x9, tfb_slots
@@ -3440,6 +3529,7 @@ transformer_forward_batch:
         add     x21, x21, #1
         cmp     x21, x20
         b.lo    5b
+52:
         PROF_E 3
         TRC_E   TRC_K_SERIAL
         mov     x0, #PH_DN_PRE
@@ -3498,6 +3588,22 @@ transformer_forward_batch:
         TRC_E   TRC_K_QKV
         PROF_B
         TRC_B   TRC_K_SERIAL
+        ADDR    x9, g_dn_snapv                  // no snapshots: on the pool, by channel
+        ldr     x9, [x9]
+        cbnz    x9, 50f
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        ldr     x10, [sp, #TB_LIN]
+        mul     x10, x10, x9
+        mov     x11, #12                        // 3 history rows * 4 bytes
+        mul     x10, x10, x11
+        ldr     x0, [x19, #CTX_BUF_DN_CONV]
+        add     x0, x0, x10
+        ldr     x1, [x27, #LT_SLOT + 6*8]
+        ldr     x2, [x27, #LT_SLOT + 10*8]
+        ldr     x3, [x19, #CTX_SSM_INNER]
+        bl      tfb_conv
+        b       52f
+50:
         mov     x21, #0
 5:
         ADDR    x9, tfb_slots
@@ -3530,6 +3636,7 @@ transformer_forward_batch:
         add     x21, x21, #1
         cmp     x21, x20
         b.lo    5b
+52:
         PROF_E 3
         TRC_E   TRC_K_SERIAL
         ADDR    x9, g_ssm_job                   // heads on the pool, each over the
@@ -3715,6 +3822,7 @@ ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
 tfb_nkv:  .skip  8                          // sequences with a KV cache
 tfb_arenas: .skip 16 * TFB_PF_MAX           // each slot's arena (base, size)
         .endif
+tfb_cvj:   .skip 32                         // tfb_conv: history, taps, bias, offset
         .global g_layers_run
 g_layers_run: .skip 8                       // layers begun, for ever (a no-OS image's watchdog reads it)
         .global tfb_pf_max
@@ -4584,6 +4692,12 @@ gqa_attn_range:
         mov     x1, x4
         b       mamba_heads_range
 2:
+        cmp     x2, #7                          // packed 7: a prompt chunk's convolution (tfb_conv)
+        b.ne    21f
+        mov     x0, x3
+        mov     x1, x4
+        b       tfb_conv_range
+21:
         adrp    x9, ga_blk
         ldr     x9, [x9, :lo12:ga_blk]
         cbnz    x9, ga_block_range              // a prompt chunk, blocked over its tokens

@@ -4762,6 +4762,41 @@ gg_tname:
         PLAN_Q6 1, 1
 .endm
 
+// gg_tokflags(): the file's pre-tokenizer (tokenizer.ggml.pre) -> pretok.s's
+// g_tok_num3, g_tok_gpt2 and g_tok_gpt4o; flags eq for tekken. Clobbers x9-x11.
+// The Apple GPU engine calls it too (gpu/metal/cpuglue.s).
+        .global gg_tokflags
+        .type gg_tokflags, %function
+gg_tokflags:
+        ADDR    x9, g_gg
+        ldr     x9, [x9, #GG_PRE]               // llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
+        cmp     x9, #9                          // (inkling2: gpt-4o's)
+        mov     x10, #5
+        csel    x9, x10, x9, eq
+        cmp     x9, #1
+        ccmp    x9, #5, #4, ne
+        cset    x10, eq
+        cmp     x9, #6
+        csinc   x10, x10, xzr, ne
+        ADDR    x11, g_tok_num3
+        str     x10, [x11]
+        cmp     x9, #4                          // smollm, refact: digits alone, GPT-2's expression
+        cset    x10, eq
+        cmp     x9, #7                          // granite-docling: GPT-2's expression (2)
+        mov     x11, #2
+        csel    x10, x11, x10, eq
+        ADDR    x11, g_tok_gpt2
+        str     x10, [x11]
+        cmp     x9, #5                          // gpt-4o: its own expression (pretok.s); tekken:
+        cset    x10, eq                         // without contractions, single digits (2)
+        cmp     x9, #8
+        mov     x11, #2
+        csel    x10, x11, x10, eq
+        ADDR    x11, g_tok_gpt4o
+        str     x10, [x11]
+        ret
+        .size gg_tokflags, . - gg_tokflags
+
         .type gg_plan, %function
 gg_plan:
         GG_ENTER
@@ -5035,31 +5070,7 @@ gg_plan:
         FAIL    gg_e_gscale
 25:
 .Lgp_tokflags:
-        ldr     x9, [x20, #GG_PRE]              // llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
-        cmp     x9, #9                          // (inkling2: gpt-4o's)
-        mov     x10, #5
-        csel    x9, x10, x9, eq
-        cmp     x9, #1
-        ccmp    x9, #5, #4, ne
-        cset    x10, eq
-        cmp     x9, #6
-        csinc   x10, x10, xzr, ne
-        ADDR    x11, g_tok_num3
-        str     x10, [x11]
-        cmp     x9, #4                          // smollm, refact: digits alone, GPT-2's expression
-        cset    x10, eq
-        cmp     x9, #7                          // granite-docling: GPT-2's expression (2)
-        mov     x11, #2
-        csel    x10, x11, x10, eq
-        ADDR    x11, g_tok_gpt2
-        str     x10, [x11]
-        cmp     x9, #5                          // gpt-4o: its own expression (pretok.s); tekken:
-        cset    x10, eq                         // without contractions, single digits (2)
-        cmp     x9, #8
-        mov     x11, #2
-        csel    x10, x11, x10, eq
-        ADDR    x11, g_tok_gpt4o
-        str     x10, [x11]
+        bl      gg_tokflags                     // (eq: tekken)
         ldr     x10, [x20, #GG_HAVE]
         ldr     x11, [x20, #GG_MUSE]            // tekken: a BOS before --raw text too (llama.cpp's
         cbnz    x11, 263f                       // add_bos for tekken, unless the file says no)

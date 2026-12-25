@@ -35,7 +35,7 @@
 
         .equ    GO_ROWS,        8                 // rows per item of the experts' jobs
         .equ    GO_JOB,         4               // gqa_attn_range's packed argument for go_range
-        .equ    GO_NB,          17              // go_setup's buffers:
+        .equ    GO_NB,          24              // go_setup's buffers:
         .equ    GOB_INV,        0               //   YaRN inverse frequencies (f64 [hd / 2])
         .equ    GOB_GU,         1               //   gate | up of the k experts (f32 [K][2F])
         .equ    GOB_Y,          2               //   their down outputs (f32 [K][dim])
@@ -53,6 +53,18 @@
         .equ    GOB_CACC,       14              //   the experts' sum (f32 [GM_CB][dim])
         .equ    GOB_CGU,        15              //   an expert's gate | up (f32 [GM_CB][2F])
         .equ    GOB_CY,         16              //   its down outputs (f32 [GM_CB][dim])
+        // those of the rows in groups (weight type 9: go_moe_g, go_moe_chunk_g); a
+        // pair is a row of the chunk and one of its experts, pairs stand by expert, then row
+        .equ    GOB_SX,         17              //   each row's xb quantized (VS(dim) bytes)
+        .equ    GOB_SH,         18              //   each pair's h (VS(F) bytes)
+        .equ    GOB_PGU,        19              //   its gate | up (f32 [2F]), then h
+        .equ    GOB_PY,         20              //   its down outputs (f32 [dim])
+        .equ    GOB_IT,         21              //   items (Q40_IT bytes): of the gate rows, then of
+                                                //   the up rows, then of the down rows (go_itn each)
+        .equ    GOB_COP,        22              //   per row and expert, ascending: the pair (u32)
+        .equ    GOB_CPE,        23              //   per pair: its expert
+        .equ    GO_GB,          32              // rows per item of their jobs
+        .equ    GO_FN,          6               // gqa_attn_range's packed argument: the function in x0
         // go_job (go_moe before each dispatch; go_range reads it)
         .equ    GJ_W,           0               // the rows (kind 0: gate | up; kind 1: down)
         .equ    GJ_RS,          8               // bytes of a row
@@ -65,10 +77,11 @@
         .text
 
 // go_rs(x0 K, w1 weight type) -> x0 = bytes of a row of K weights (Q8_0: K +
-// K/16; MXFP4 (5): K/2 + K/32). Leaf.
+// K/16; MXFP4 (5, 9): K/2 + K/32). Leaf.
         .type go_rs, %function
 go_rs:
         cmp     w1, #5
+        ccmp    w1, #9, #4, ne
         b.eq    1f
         add     x0, x0, x0, lsr #4
         ret
@@ -138,6 +151,29 @@ go_setup:
         str     x9, [x24, #(GOB_CPW * 8)]
         lsl     x9, x22, #3 + GM_CB_SHIFT       // gate | up
         str     x9, [x24, #(GOB_CGU * 8)]
+        add     x9, x23, x23, lsr #1
+        sub     x9, x9, x23, lsr #3             // VS(dim)
+        lsl     x9, x9, #GM_CB_SHIFT
+        str     x9, [x24, #(GOB_SX * 8)]
+        lsl     x10, x21, #GM_CB_SHIFT          // pairs of a chunk
+        ADDR    x9, go_itn
+        str     x10, [x9]
+        add     x9, x22, x22, lsr #1
+        sub     x9, x9, x22, lsr #3
+        mul     x9, x9, x10
+        str     x9, [x24, #(GOB_SH * 8)]
+        mul     x9, x22, x10
+        lsl     x9, x9, #3
+        str     x9, [x24, #(GOB_PGU * 8)]
+        mul     x9, x23, x10
+        lsl     x9, x9, #2
+        str     x9, [x24, #(GOB_PY * 8)]
+        mov     x9, #3 * Q40_IT
+        mul     x9, x9, x10
+        str     x9, [x24, #(GOB_IT * 8)]
+        lsl     x9, x10, #2
+        str     x9, [x24, #(GOB_COP * 8)]
+        str     x9, [x24, #(GOB_CPE * 8)]
         mov     x0, #0
         mov     x10, #0
 1:
@@ -551,6 +587,16 @@ go_pick:
 // (dot_f32_avx2, then one add), e < E. Then go_pick.
         .type go_route, %function
 go_route:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      go_lgt
+        ldp     x29, x30, [sp], #16
+        b       go_pick
+        .size go_route, . - go_route
+
+// go_lgt: the logits alone (thread-safe) -> x0 = them
+        .type go_lgt, %function
+go_lgt:
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -582,8 +628,8 @@ go_route:
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #64
-        b       go_pick
-        .size go_route, . - go_route
+        ret
+        .size go_lgt, . - go_lgt
 
 // go_moe(x0 entry): the FFN of one token, buf_xb in (post-normed) and out:
 // routes; x quantized once; one pool job for the k experts' gate | up rows
@@ -612,6 +658,14 @@ go_moe:
         ldr     x1, [x19, #CTX_BUF_XB]
         ADDR    x2, go_lg
         bl      go_route
+        .ifndef A64_PORTABLE
+        ldrb    w9, [x27, #LT_MOE_WT_GU]
+        cmp     w9, #9
+        b.ne    7f
+        bl      go_moe_g                        // rows in groups: go_y[slot]
+        b       4f
+7:
+        .endif
         ldr     x0, [x19, #CTX_BUF_XB]
         mov     x1, x23
         bl      quantize_x_q8_0
@@ -1156,6 +1210,191 @@ gptoss_forward:
         bl      sys_exit_group
         .size gptoss_forward, . - gptoss_forward
 
+        .equ    GC_POS,   96
+        .equ    GC_N,     104
+        .equ    GC_TOK,   112
+        .equ    GC_L,     120
+        .equ    GC_QKV,   128                   // bytes of a q | k | v row
+        .equ    GC_SQ,    136                   // g_ctx's CTX_BUF_Q, CTX_BUF_ATT_OUT
+        .equ    GC_SATT,  144
+        .equ    GC_ENT,   152                   // the layer's entry, for the jobs
+        .equ    GC_FRAME, 160
+// The work per row between the products, as pool jobs over the chunk's rows
+// (GO_FN: x0 b0, x1 b1). x19 g_ctx, x20 go_buf, x21 the row, x23 dim, x24 the
+// chunk's rows, x26 b1, x27 entry, x28 gptoss_chunk's frame
+        .type go_c_in, %function
+go_c_in:                                        // (their frame and registers; leaves by x25)
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        mov     x21, x0
+        mov     x26, x1
+        ADDR    x19, g_ctx
+        ADDR    x20, go_buf
+        ADDR    x9, go_cf
+        ldr     x28, [x9]
+        ldr     x23, [x19, #CTX_DIM]
+        ldr     x24, [x28, #GC_N]
+        ldr     x27, [x28, #GC_ENT]
+        ret
+        .size go_c_in, . - go_c_in
+        .type go_c_out, %function
+go_c_out:
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #96
+        ret
+        .size go_c_out, . - go_c_out
+// the RoPE tables
+        .type go_c_rope, %function
+go_c_rope:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        bl      go_c_in
+1:
+        cmp     x21, x26
+        b.hs    go_c_out
+        ldr     x9, [x19, #CTX_HEAD_DIM]
+        mul     x9, x9, x21
+        ldr     x0, [x20, #(GOB_CROPE * 8)]
+        add     x0, x0, x9, lsl #2              // cos of the row
+        ldr     x10, [x19, #CTX_HEAD_DIM]
+        add     x1, x0, x10, lsl #1             // sin
+        ldr     x2, [x28, #GC_POS]
+        add     x2, x2, x21
+        bl      go_rope
+        add     x21, x21, #1
+        b       1b
+        .size go_c_rope, . - go_c_rope
+// xb = rmsnorm(x, attn_norm), quantized
+        .type go_c_nq, %function
+go_c_nq:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        bl      go_c_in
+1:
+        cmp     x21, x26
+        b.hs    go_c_out
+        mul     x9, x21, x23
+        ldr     x0, [x20, #(GOB_CXB * 8)]
+        add     x0, x0, x9, lsl #2
+        ldr     x1, [x20, #(GOB_CX * 8)]
+        add     x1, x1, x9, lsl #2
+        ldr     x2, [x27, #LT_SLOT + 0*8]
+        mov     x3, x23
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        str     x0, [sp, #-16]!
+        bl      rmsnorm_avx2
+        ldr     x0, [sp], #16
+        mov     x1, x23
+        mov     x2, x21
+        mov     x3, x24
+        bl      q8b_quant
+        add     x21, x21, #1
+        b       1b
+        .size go_c_nq, . - go_c_nq
+// the biases, RoPE, K and V
+        .type go_c_prep, %function
+go_c_prep:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        bl      go_c_in
+1:
+        cmp     x21, x26
+        b.hs    go_c_out
+        mov     x0, x27
+        ldr     x1, [x28, #GC_POS]
+        add     x1, x1, x21
+        ldr     x2, [x28, #GC_L]
+        ldr     x9, [x28, #GC_QKV]
+        ldr     x3, [x20, #(GOB_CQKV * 8)]
+        madd    x3, x9, x21, x3
+        ldr     x9, [x19, #CTX_HEAD_DIM]
+        mul     x10, x9, x21
+        ldr     x4, [x20, #(GOB_CROPE * 8)]
+        add     x4, x4, x10, lsl #2
+        add     x5, x4, x9, lsl #1
+        bl      go_prep
+        add     x21, x21, #1
+        b       1b
+        .size go_c_prep, . - go_c_prep
+// the attention row quantized
+        .type go_c_aq, %function
+go_c_aq:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        bl      go_c_in
+1:
+        cmp     x21, x26
+        b.hs    go_c_out
+        ldr     x9, [x19, #CTX_Q_DIM]
+        mul     x10, x9, x21
+        ldr     x0, [x20, #(GOB_CATT * 8)]
+        add     x0, x0, x10, lsl #2
+        mov     x1, x9
+        mov     x2, x21
+        mov     x3, x24
+        bl      q8b_quant
+        add     x21, x21, #1
+        b       1b
+        .size go_c_aq, . - go_c_aq
+// xb += b_o; x += xb; xb = rmsnorm(x, post_attention_norm)
+        .type go_c_pn, %function
+go_c_pn:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        bl      go_c_in
+1:
+        cmp     x21, x26
+        b.hs    go_c_out
+        mul     x22, x21, x23
+        ldr     x0, [x20, #(GOB_CXB * 8)]
+        add     x0, x0, x22, lsl #2
+        ldr     x1, [x27, #LT_SLOT + 11*8]
+        mov     x2, x23
+        bl      vec_add_avx2
+        ldr     x0, [x20, #(GOB_CX * 8)]
+        add     x0, x0, x22, lsl #2
+        ldr     x1, [x20, #(GOB_CXB * 8)]
+        add     x1, x1, x22, lsl #2
+        mov     x2, x23
+        bl      vec_add_avx2
+        ldr     x0, [x20, #(GOB_CXB * 8)]
+        add     x0, x0, x22, lsl #2
+        ldr     x1, [x20, #(GOB_CX * 8)]
+        add     x1, x1, x22, lsl #2
+        ldr     x2, [x27, #LT_SLOT + 1*8]
+        mov     x3, x23
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        add     x21, x21, #1
+        b       1b
+        .size go_c_pn, . - go_c_pn
+// x += xb
+        .type go_c_res, %function
+go_c_res:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        bl      go_c_in
+1:
+        cmp     x21, x26
+        b.hs    go_c_out
+        mul     x22, x21, x23
+        ldr     x0, [x20, #(GOB_CX * 8)]
+        add     x0, x0, x22, lsl #2
+        ldr     x1, [x20, #(GOB_CXB * 8)]
+        add     x1, x1, x22, lsl #2
+        mov     x2, x23
+        bl      vec_add_avx2
+        add     x21, x21, #1
+        b       1b
+        .size go_c_res, . - go_c_res
+
 // ----------------------------------------------------------------------------
 // void gptoss_chunk(x0 const u32 *tokens, x1 n (2 .. GM_CB), x2 pos0): n
 // prompt tokens at positions pos0 .. pos0 + n - 1 without logits (x86
@@ -1165,14 +1404,6 @@ gptoss_forward:
 // gptoss_forward's routines, so every row gets the bytes it gets one token
 // at a time. The last row's x is left in CTX_BUF_X.
 // ----------------------------------------------------------------------------
-        .equ    GC_POS,   96
-        .equ    GC_N,     104
-        .equ    GC_TOK,   112
-        .equ    GC_L,     120
-        .equ    GC_QKV,   128                   // bytes of a q | k | v row
-        .equ    GC_SQ,    136                   // g_ctx's CTX_BUF_Q, CTX_BUF_ATT_OUT
-        .equ    GC_SATT,  144
-        .equ    GC_FRAME, 160
         .type gptoss_chunk, %function
 gptoss_chunk:
         stp     x29, x30, [sp, #-GC_FRAME]!
@@ -1204,7 +1435,8 @@ gptoss_chunk:
         ADDR    x20, go_buf
         ldr     x23, [x19, #CTX_DIM]            // (x23 = dim, x24 = n throughout)
         ldr     x24, [sp, #GC_N]
-        // per row: the embedding row, the RoPE tables
+        // per row: the embedding row (here: q8_emb_row has one row's room), the
+        // RoPE tables
         mov     x21, #0
 2:
         ldr     x10, [sp, #GC_TOK]
@@ -1213,47 +1445,23 @@ gptoss_chunk:
         mul     x9, x21, x23
         add     x1, x1, x9, lsl #2
         bl      go_emb
-        ldr     x9, [x19, #CTX_HEAD_DIM]
-        mul     x9, x9, x21
-        ldr     x0, [x20, #(GOB_CROPE * 8)]
-        add     x0, x0, x9, lsl #2              // cos of the row
-        ldr     x10, [x19, #CTX_HEAD_DIM]
-        add     x1, x0, x10, lsl #1             // sin
-        ldr     x2, [sp, #GC_POS]
-        add     x2, x2, x21
-        bl      go_rope
         add     x21, x21, #1
         cmp     x21, x24
         b.lo    2b
+        ADDR    x0, go_c_rope
+        bl      .Lgoc_rows
 
         str     xzr, [sp, #GC_L]
         ldr     x27, [x19, #CTX_LAYER_TAB]
 .Lgoc_layer:
+        str     x27, [sp, #GC_ENT]
         ldr     x9, [sp, #GC_L]
         ldr     x10, [x19, #CTX_N_LAYERS]
         cmp     x9, x10
         b.hs    .Lgoc_done
         // xb_b = rmsnorm(x_b, attn_norm), quantized; q | k | v of every row
-        mov     x21, #0
-3:
-        mul     x9, x21, x23
-        ldr     x0, [x20, #(GOB_CXB * 8)]
-        add     x0, x0, x9, lsl #2
-        ldr     x1, [x20, #(GOB_CX * 8)]
-        add     x1, x1, x9, lsl #2
-        ldr     x2, [x27, #LT_SLOT + 0*8]
-        mov     x3, x23
-        ldr     s0, [x19, #CTX_RMS_EPS]
-        str     x0, [sp, #-16]!
-        bl      rmsnorm_avx2
-        ldr     x0, [sp], #16
-        mov     x1, x23
-        mov     x2, x21
-        mov     x3, x24
-        bl      q8b_quant
-        add     x21, x21, #1
-        cmp     x21, x24
-        b.lo    3b
+        ADDR    x0, go_c_nq
+        bl      .Lgoc_rows
         mov     w0, #0
         bl      matmul_set_wq4
         ldr     x0, [x27, #LT_SLOT + 2*8]
@@ -1263,24 +1471,8 @@ gptoss_chunk:
         ldr     x6, [sp, #GC_QKV]
         bl      .Lgoc_mm
         // per row: biases, RoPE, K and V; then attention
-        mov     x21, #0
-4:
-        mov     x0, x27
-        ldr     x1, [sp, #GC_POS]
-        add     x1, x1, x21
-        ldr     x2, [sp, #GC_L]
-        ldr     x9, [sp, #GC_QKV]
-        ldr     x3, [x20, #(GOB_CQKV * 8)]
-        madd    x3, x9, x21, x3
-        ldr     x9, [x19, #CTX_HEAD_DIM]
-        mul     x10, x9, x21
-        ldr     x4, [x20, #(GOB_CROPE * 8)]
-        add     x4, x4, x10, lsl #2
-        add     x5, x4, x9, lsl #1
-        bl      go_prep
-        add     x21, x21, #1
-        cmp     x21, x24
-        b.lo    4b
+        ADDR    x0, go_c_prep
+        bl      .Lgoc_rows
         mov     x21, #0
 5:
         ldr     x9, [sp, #GC_QKV]
@@ -1305,19 +1497,8 @@ gptoss_chunk:
         ldr     x9, [sp, #GC_SATT]
         str     x9, [x19, #CTX_BUF_ATT_OUT]
         // the attention rows quantized; W_o
-        mov     x21, #0
-6:
-        ldr     x9, [x19, #CTX_Q_DIM]
-        mul     x10, x9, x21
-        ldr     x0, [x20, #(GOB_CATT * 8)]
-        add     x0, x0, x10, lsl #2
-        mov     x1, x9
-        mov     x2, x21
-        mov     x3, x24
-        bl      q8b_quant
-        add     x21, x21, #1
-        cmp     x21, x24
-        b.lo    6b
+        ADDR    x0, go_c_aq
+        bl      .Lgoc_rows
         mov     w0, #0
         bl      matmul_set_wq4
         ldr     x0, [x27, #LT_SLOT + 3*8]
@@ -1327,46 +1508,13 @@ gptoss_chunk:
         lsl     x6, x23, #2
         bl      .Lgoc_mm
         // per row: xb += b_o; x += xb; xb = rmsnorm(x, post_attention_norm)
-        mov     x21, #0
-7:
-        mul     x22, x21, x23
-        ldr     x0, [x20, #(GOB_CXB * 8)]
-        add     x0, x0, x22, lsl #2
-        ldr     x1, [x27, #LT_SLOT + 11*8]
-        mov     x2, x23
-        bl      vec_add_avx2
-        ldr     x0, [x20, #(GOB_CX * 8)]
-        add     x0, x0, x22, lsl #2
-        ldr     x1, [x20, #(GOB_CXB * 8)]
-        add     x1, x1, x22, lsl #2
-        mov     x2, x23
-        bl      vec_add_avx2
-        ldr     x0, [x20, #(GOB_CXB * 8)]
-        add     x0, x0, x22, lsl #2
-        ldr     x1, [x20, #(GOB_CX * 8)]
-        add     x1, x1, x22, lsl #2
-        ldr     x2, [x27, #LT_SLOT + 1*8]
-        mov     x3, x23
-        ldr     s0, [x19, #CTX_RMS_EPS]
-        bl      rmsnorm_avx2
-        add     x21, x21, #1
-        cmp     x21, x24
-        b.lo    7b
+        ADDR    x0, go_c_pn
+        bl      .Lgoc_rows
         mov     x0, x27
         mov     x1, x24
         bl      go_moe_chunk
-        mov     x21, #0
-8:
-        mul     x22, x21, x23
-        ldr     x0, [x20, #(GOB_CX * 8)]
-        add     x0, x0, x22, lsl #2
-        ldr     x1, [x20, #(GOB_CXB * 8)]
-        add     x1, x1, x22, lsl #2
-        mov     x2, x23
-        bl      vec_add_avx2
-        add     x21, x21, #1
-        cmp     x21, x24
-        b.lo    8b
+        ADDR    x0, go_c_res
+        bl      .Lgoc_rows
         ldr     x9, [sp, #GC_L]
         add     x9, x9, #1
         str     x9, [sp, #GC_L]
@@ -1391,6 +1539,16 @@ gptoss_chunk:
         ldp     x27, x28, [sp, #80]
         ldp     x29, x30, [sp], #GC_FRAME
         ret
+
+// .Lgoc_rows(x0 a job): it over the chunk's rows (sp: the frame)
+.Lgoc_rows:
+        ADDR    x9, go_cf
+        mov     x10, sp
+        str     x10, [x9]
+        mov     x1, #0
+        mov     x2, #GO_FN
+        mov     x3, x24
+        b       tp_gqa_attn
 
 // .Lgoc_mm(x0 W, x3 M, x4 K, x5 out, x6 row stride bytes): out + b * stride =
 // W @ (quantized input b) for the chunk's rows (x24 = n), one batched matmul
@@ -1429,6 +1587,11 @@ gptoss_chunk:
         .equ    GMC_FRAME, 112
         .type go_moe_chunk, %function
 go_moe_chunk:
+        .ifndef A64_PORTABLE
+        ldrb    w9, [x0, #LT_MOE_WT_GU]
+        cmp     w9, #9
+        b.eq    go_moe_chunk_g
+        .endif
         stp     x29, x30, [sp, #-GMC_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -1700,6 +1863,545 @@ go_moe_chunk:
         ret
         .size go_moe_chunk, . - go_moe_chunk
 
+
+        .ifndef A64_PORTABLE
+// ----------------------------------------------------------------------------
+// The experts as MXFP4 rows in groups (weight type 9: mxg_rows), the operations
+// of go_moe and go_moe_chunk in their order, in pool jobs with every expert in
+// each (x86 the same):
+//   go_moe_g(x27 entry)   one token (CTX_BUF_XB, routed: go_sel): its experts'
+//                         down outputs into GOB_Y, by rank
+//   go_moe_chunk_g(x0 entry, x1 n)  go_moe_chunk: the rows' router logits and
+//                         quantized xb; the pairs' gate | up rows; each pair's h =
+//                         go_act(..), quantized; their down rows; each row's chain
+// ----------------------------------------------------------------------------
+// \d = VS(\k) = 11 K / 8
+.macro  GO_VS d, k
+        add     \d, \k, \k, lsr #1
+        sub     \d, \d, \k, lsr #3
+.endm
+// a pool job of x3 items: \fn(x0 i0, x1 i1)
+.macro  GO_RUN fn
+        ADDR    x0, \fn
+        mov     x1, #0
+        mov     x2, #GO_FN
+        bl      tp_gqa_attn
+.endm
+
+        .type go_moe_g, %function
+go_moe_g:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x24, [sp, #16]
+        ADDR    x9, go_je
+        str     x27, [x9]
+        ADDR    x9, g_ctx
+        ldr     x0, [x9, #CTX_BUF_XB]
+        ldr     x1, [x9, #CTX_DIM]
+        ADDR    x9, go_buf
+        ldr     x2, [x9, #(GOB_SX * 8)]
+        bl      go_slot
+        mov     x24, #0                         // a pair per rank
+1:
+        mov     x0, x24
+        mov     x1, #0
+        bl      go_items
+        ADDR    x9, go_buf                      // down: into go_moe's own rows
+        ldr     x10, [x9, #(GOB_Y * 8)]
+        ADDR    x11, g_ctx
+        ldr     x11, [x11, #CTX_DIM]
+        mul     x11, x11, x24
+        add     x10, x10, x11, lsl #2
+        str     x10, [x0, #16]
+        ADDR    x10, go_sel
+        ldr     w10, [x10, x24, lsl #2]
+        ldr     x11, [x9, #(GOB_CPE * 8)]
+        str     w10, [x11, x24, lsl #2]
+        ADDR    x11, go_ex
+        mov     x12, #12
+        madd    x11, x24, x12, x11
+        stp     w10, w24, [x11]
+        mov     w12, #1
+        str     w12, [x11, #8]
+        add     x24, x24, #1
+        ADDR    x9, g_ctx
+        ldr     w9, [x9, #CTX_MOE_K]
+        cmp     x24, x9
+        b.lo    1b
+        ADDR    x9, go_ne
+        stp     x24, x24, [x9]                  // (go_ne, go_np)
+        bl      go_gu_h_dn
+        ldr     x24, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size go_moe_g, . - go_moe_g
+
+// go_slot(x0 x, x1 K, x2 slot): x quantized (codes [K], scales, sums, int8 sums)
+        .type go_slot, %function
+go_slot:
+        add     x3, x2, x1
+        add     x4, x3, x1, lsr #3
+        add     x5, x4, x1, lsr #3
+        lsr     x1, x1, #5
+        b       q8_quant_to
+        .size go_slot, . - go_slot
+
+// go_items(x0 pair, x1 row): the pair's items -> x0 = the down one. Leaf
+        .type go_items, %function
+go_items:
+        ADDR    x9, go_buf
+        ADDR    x10, g_ctx
+        ldr     w11, [x10, #CTX_MOE_F]
+        ldr     x12, [x10, #CTX_DIM]
+        ldr     x13, [x9, #(GOB_IT * 8)]
+        ADDR    x14, go_itn
+        ldr     x14, [x14]
+        lsl     x14, x14, #5                    // (Q40_IT)
+        add     x13, x13, x0, lsl #5            // the gate item
+        GO_VS   x15, x12
+        ldr     x16, [x9, #(GOB_SX * 8)]
+        madd    x15, x1, x15, x16               // the row's x
+        add     x16, x15, x12                   // its scales
+        mul     x17, x0, x11
+        ldr     x2, [x9, #(GOB_PGU * 8)]
+        add     x2, x2, x17, lsl #3
+        stp     x15, x16, [x13]
+        str     x2, [x13, #16]
+        add     x13, x13, x14                   // the up item
+        add     x2, x2, x11, lsl #2
+        stp     x15, x16, [x13]
+        str     x2, [x13, #16]
+        add     x13, x13, x14                   // the down item
+        GO_VS   x15, x11
+        ldr     x16, [x9, #(GOB_SH * 8)]
+        madd    x15, x0, x15, x16
+        add     x16, x15, x11
+        stp     x15, x16, [x13]
+        mul     x17, x0, x12
+        ldr     x2, [x9, #(GOB_PY * 8)]
+        add     x2, x2, x17, lsl #2
+        str     x2, [x13, #16]
+        mov     x0, x13
+        ret
+        .size go_items, . - go_items
+
+// go_gu_h_dn: the three jobs over go_ex and the items
+        .type go_gu_h_dn, %function
+go_gu_h_dn:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x9, g_ctx
+        ldr     w9, [x9, #CTX_MOE_F]
+        ADDR    x10, go_ne
+        ldr     x10, [x10]
+        lsr     x9, x9, #4                      // blocks of [gate F | up F]
+        mul     x3, x9, x10
+        GO_RUN  go_j_gu
+        ADDR    x9, go_np
+        ldr     x3, [x9]
+        GO_RUN  go_j_h
+        ADDR    x9, g_ctx
+        ldr     x9, [x9, #CTX_DIM]
+        ADDR    x10, go_ne
+        ldr     x10, [x10]
+        lsr     x9, x9, #5
+        mul     x3, x9, x10
+        GO_RUN  go_j_dn
+        ldp     x29, x30, [sp], #16
+        ret
+        .size go_gu_h_dn, . - go_gu_h_dn
+
+// GO_ITEM: item x20 of go_ne experts side by side -> x9 = its first row, w10 =
+// the expert, w11 = its first pair, x2 = its pairs
+.macro  GO_ITEM
+        ADDR    x12, go_ne
+        ldr     x12, [x12]
+        udiv    x9, x20, x12
+        msub    x13, x9, x12, x20
+        ADDR    x12, go_ex
+        mov     x14, #12
+        madd    x12, x13, x14, x12
+        ldp     w10, w11, [x12]
+        ldr     w2, [x12, #8]
+        lsl     x9, x9, #5
+.endm
+
+// go_j_gu(x0 i0, x1 i1): GO_GB rows of an expert's [gate F | up F] against its
+// pairs; go_j_dn: GO_GB down rows against its pairs' h
+        .type go_j_gu, %function
+go_j_gu:
+        mov     x2, #0
+        b       go_j_mm
+        .size go_j_gu, . - go_j_gu
+        .type go_j_dn, %function
+go_j_dn:
+        mov     x2, #1
+        .size go_j_dn, . - go_j_dn
+// x19 go_je's entry, x20 i, x21 i1, x22 F, x23 dim, x24 1: down, x25 GOB_IT, x26 bytes of a
+// kind's items; frame: [80] the outputs of the block (mxg_rows writes from row 0 of its
+// groups: the items are moved to them)
+        .equ    GJM_P,          16              // pairs a call
+        .equ    GJM_FRAME,      80 + GJM_P * Q40_IT
+        .type go_j_mm, %function
+go_j_mm:
+        sub     sp, sp, #GJM_FRAME
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     x20, x0
+        mov     x21, x1
+        mov     x24, x2
+        ADDR    x9, go_je
+        ldr     x19, [x9]
+        ADDR    x9, g_ctx
+        ldr     w22, [x9, #CTX_MOE_F]
+        ldr     x23, [x9, #CTX_DIM]
+        ADDR    x9, go_buf
+        ldr     x25, [x9, #(GOB_IT * 8)]
+        ADDR    x9, go_itn
+        ldr     x26, [x9]
+        lsl     x26, x26, #5
+1:
+        cmp     x20, x21
+        b.hs    9f
+        GO_ITEM
+        cbnz    x24, 3f
+        mov     x12, x22                        // gate rows e F .., up rows (E + e) F ..
+        mov     x15, x25
+        cmp     x9, x22
+        b.lo    2f
+        sub     x9, x9, x22
+        ADDR    x13, g_ctx
+        ldr     w13, [x13, #CTX_MOE_E]
+        add     w10, w10, w13
+        add     x15, x15, x26
+2:
+        ldr     x0, [x19, #LT_MOE_GU]
+        mov     x3, x23
+        b       4f
+3:
+        mov     x12, x23
+        add     x15, x25, x26, lsl #1
+        ldr     x0, [x19, #LT_MOE_DOWN]
+        mov     x3, x22
+4:
+        madd    x13, x10, x12, x9               // the block's first row in the stack
+        lsr     x14, x3, #1
+        add     x14, x14, x3, lsr #5            // bytes of a row
+        madd    x0, x13, x14, x0
+        add     x15, x15, x11, lsl #5           // the pairs' items
+        lsl     x9, x9, #2                      // the block's place in an output
+5:
+        mov     x4, #GJM_P
+        cmp     x2, x4
+        csel    x4, x2, x4, lo
+        add     x1, sp, #80
+        mov     x5, x1
+        mov     x6, x4
+6:
+        ldp     x7, x8, [x15]
+        ldr     x10, [x15, #16]
+        add     x10, x10, x9
+        stp     x7, x8, [x5], #16
+        str     x10, [x5], #16
+        add     x15, x15, #Q40_IT
+        subs    x6, x6, #1
+        b.ne    6b
+        subs    x2, x2, x4
+        stp     x0, x3, [sp, #-48]!
+        stp     x2, x15, [sp, #16]
+        str     x9, [sp, #32]
+        mov     x2, x4
+        mov     x4, #GO_GB / 16
+        bl      mxg_rows
+        ldr     x9, [sp, #32]
+        ldp     x2, x15, [sp, #16]
+        ldp     x0, x3, [sp], #48
+        cbnz    x2, 5b
+        add     x20, x20, #1
+        b       1b
+9:
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #GJM_FRAME
+        ret
+        .size go_j_mm, . - go_j_mm
+
+// go_j_h(x0 p0, x1 p1): pairs: h = go_act(gate + bg, up + bu), quantized
+        .type go_j_h, %function
+go_j_h:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        str     x23, [sp, #48]
+        mov     x20, x0
+        mov     x21, x1
+        ADDR    x9, go_je
+        ldr     x19, [x9]
+        ADDR    x9, g_ctx
+        ldr     w22, [x9, #CTX_MOE_F]
+1:
+        cmp     x20, x21
+        b.hs    9f
+        ADDR    x9, go_buf
+        ldr     x0, [x9, #(GOB_PGU * 8)]
+        mul     x10, x20, x22
+        add     x0, x0, x10, lsl #3
+        mov     x23, x0
+        add     x1, x0, x22, lsl #2
+        ldr     x10, [x9, #(GOB_CPE * 8)]
+        ldr     w10, [x10, x20, lsl #2]
+        mul     x10, x10, x22
+        ldr     x2, [x19, #LT_SLOT + 4 * 8]
+        add     x2, x2, x10, lsl #2
+        ldr     x3, [x19, #LT_SLOT + 5 * 8]
+        add     x3, x3, x10, lsl #2
+        mov     x4, x22
+        bl      go_act
+        mov     x0, x23
+        mov     x1, x22
+        GO_VS   x9, x22
+        ADDR    x10, go_buf
+        ldr     x2, [x10, #(GOB_SH * 8)]
+        madd    x2, x20, x9, x2
+        bl      go_slot
+        add     x20, x20, #1
+        b       1b
+9:
+        ldr     x23, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size go_j_h, . - go_j_h
+
+// go_j_rt(x0 t0, x1 t1): rows of the chunk: the router logits, xb quantized
+        .type go_j_rt, %function
+go_j_rt:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        mov     x20, x0
+        mov     x21, x1
+        ADDR    x9, g_ctx
+        ldr     x23, [x9, #CTX_DIM]
+1:
+        cmp     x20, x21
+        b.hs    9f
+        ADDR    x9, go_buf
+        mul     x10, x20, x23
+        ldr     x22, [x9, #(GOB_CXB * 8)]
+        add     x22, x22, x10, lsl #2
+        mov     x1, x22
+        ADDR    x10, g_ctx
+        ldr     w10, [x10, #CTX_MOE_E]
+        mul     x10, x10, x20
+        ldr     x2, [x9, #(GOB_CLG * 8)]
+        add     x2, x2, x10, lsl #2
+        ADDR    x9, go_je
+        ldr     x0, [x9]
+        bl      go_lgt
+        mov     x0, x22
+        mov     x1, x23
+        GO_VS   x9, x23
+        ADDR    x10, go_buf
+        ldr     x2, [x10, #(GOB_SX * 8)]
+        madd    x2, x20, x9, x2
+        bl      go_slot
+        add     x20, x20, #1
+        b       1b
+9:
+        ldp     x22, x23, [sp, #32]
+        ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size go_j_rt, . - go_j_rt
+
+// go_j_sum(x0 t0, x1 t1): rows: xb = the fma chain over the row's experts, ascending
+        .type go_j_sum, %function
+go_j_sum:
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_DIM]
+        ldr     w11, [x9, #CTX_MOE_K]
+        ADDR    x9, go_buf
+        ADDR    x12, go_je
+        ldr     x12, [x12]
+        ldr     x12, [x12, #LT_SLOT + 8 * 8]    // down biases
+        lsl     x13, x10, #2                    // bytes of a row
+1:
+        cmp     x0, x1
+        b.hs    9f
+        ldr     x2, [x9, #(GOB_CXB * 8)]
+        madd    x2, x0, x13, x2                 // xb_t
+        ldr     x3, [x9, #(GOB_COP * 8)]
+        mul     x4, x0, x11
+        add     x3, x3, x4, lsl #2              // its pairs
+        mov     x4, #0
+2:
+        ldr     w5, [x3, x4, lsl #2]            // pair
+        ldr     x6, [x9, #(GOB_CPW * 8)]
+        ldr     w6, [x6, x5, lsl #2]
+        ldr     x7, [x9, #(GOB_CW * 8)]
+        ldr     s1, [x7, x6, lsl #2]            // w
+        ldr     x6, [x9, #(GOB_CPE * 8)]
+        ldr     w6, [x6, x5, lsl #2]
+        madd    x6, x6, x13, x12                // bd of e
+        ldr     x7, [x9, #(GOB_PY * 8)]
+        madd    x5, x5, x13, x7                 // y
+        mov     x7, #0
+3:
+        ldr     q3, [x5, x7]
+        ldr     q4, [x6, x7]
+        movi    v0.4s, #0
+        cbz     x4, 4f
+        ldr     q0, [x2, x7]
+4:
+        fadd    v3.4s, v3.4s, v4.4s
+        fmla    v0.4s, v3.4s, v1.s[0]
+        str     q0, [x2, x7]
+        add     x7, x7, #16
+        cmp     x7, x13
+        b.lo    3b
+        add     x4, x4, #1
+        cmp     x4, x11
+        b.lo    2b
+        add     x0, x0, #1
+        b       1b
+9:
+        ret
+        .size go_j_sum, . - go_j_sum
+
+        .type go_moe_chunk_g, %function
+go_moe_chunk_g:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        ADDR    x19, g_ctx
+        ADDR    x20, go_buf
+        mov     x24, x1                         // rows
+        ADDR    x9, go_je
+        str     x0, [x9]
+        ldr     w21, [x19, #CTX_MOE_E]
+        ldr     w22, [x19, #CTX_MOE_K]
+        mov     x3, x24
+        GO_RUN  go_j_rt
+        ADDR    x9, go_cnt
+        mov     x10, #0
+1:
+        str     wzr, [x9, x10, lsl #2]
+        add     x10, x10, #1
+        cmp     x10, x21
+        b.lo    1b
+        mov     x25, #0                         // the choices, in the rows' order
+2:
+        mul     x9, x25, x21
+        ldr     x0, [x20, #(GOB_CLG * 8)]
+        add     x0, x0, x9, lsl #2
+        bl      go_pick
+        mul     x9, x25, x22
+        ldr     x10, [x20, #(GOB_CSEL * 8)]
+        add     x10, x10, x9, lsl #2
+        ldr     x11, [x20, #(GOB_CW * 8)]
+        add     x11, x11, x9, lsl #2
+        ldr     x12, [x20, #(GOB_COP * 8)]      // for now: the ranks in ascending id
+        add     x12, x12, x9, lsl #2
+        ADDR    x13, go_sel
+        ADDR    x14, go_w
+        ADDR    x15, go_ord
+        ADDR    x16, go_cnt
+        mov     x17, #0
+3:
+        ldr     w9, [x14, x17, lsl #2]
+        str     w9, [x11, x17, lsl #2]
+        ldr     w9, [x15, x17, lsl #2]
+        str     w9, [x12, x17, lsl #2]
+        ldr     w9, [x13, x17, lsl #2]
+        str     w9, [x10, x17, lsl #2]
+        ldr     w0, [x16, x9, lsl #2]
+        add     w0, w0, #1
+        str     w0, [x16, x9, lsl #2]
+        add     x17, x17, #1
+        cmp     x17, x22
+        b.lo    3b
+        add     x25, x25, #1
+        cmp     x25, x24
+        b.lo    2b
+        // the experts with rows, the first pair of each
+        ADDR    x9, go_cnt
+        ADDR    x10, go_ex
+        ADDR    x11, go_fill
+        mov     x12, #0                         // e
+        mov     w13, #0                         // pairs
+        mov     x14, #0                         // experts
+4:
+        str     w13, [x11, x12, lsl #2]
+        ldr     w15, [x9, x12, lsl #2]
+        cbz     w15, 5f
+        stp     w12, w13, [x10], #8
+        str     w15, [x10], #4
+        add     x14, x14, #1
+        add     w13, w13, w15
+5:
+        add     x12, x12, #1
+        cmp     x12, x21
+        b.lo    4b
+        ADDR    x9, go_ne
+        uxtw    x13, w13
+        stp     x14, x13, [x9]                  // (go_ne, go_np)
+        // the pairs: their index in CW, their expert, their items; per row its pairs in
+        // ascending id
+        mov     x25, #0
+6:
+        mov     x26, #0
+7:
+        mul     x9, x25, x22
+        add     x10, x9, x26
+        ldr     x11, [x20, #(GOB_COP * 8)]
+        add     x11, x11, x10, lsl #2
+        ldr     w12, [x11]                      // rank
+        add     x12, x12, x9                    // index in CSEL
+        ldr     x13, [x20, #(GOB_CSEL * 8)]
+        ldr     w13, [x13, x12, lsl #2]         // e
+        ADDR    x14, go_fill
+        ldr     w0, [x14, x13, lsl #2]          // pair
+        add     w15, w0, #1
+        str     w15, [x14, x13, lsl #2]
+        str     w0, [x11]
+        ldr     x14, [x20, #(GOB_CPW * 8)]
+        str     w12, [x14, x0, lsl #2]
+        ldr     x14, [x20, #(GOB_CPE * 8)]
+        str     w13, [x14, x0, lsl #2]
+        mov     x1, x25
+        bl      go_items
+        add     x26, x26, #1
+        cmp     x26, x22
+        b.lo    7b
+        add     x25, x25, #1
+        cmp     x25, x24
+        b.lo    6b
+        bl      go_gu_h_dn
+        mov     x3, x24
+        GO_RUN  go_j_sum
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size go_moe_chunk_g, . - go_moe_chunk_g
+        .endif
+
         .section .rodata
         .balign 8
 go_c:   .double 0.001
@@ -1721,6 +2423,12 @@ go_ms:        .skip 4                           // cos / sin scale (f32)
 go_buf:       .skip 8 * GO_NB
 go_sz:        .skip 8 * GO_NB
 go_job:       .skip 64
+go_itn:       .skip 8                           // items of a kind in GOB_IT
+go_je:        .skip 8                           // the jobs of the rows in groups: the entry,
+go_ne:        .skip 8                           // the experts with pairs (go_ex),
+go_np:        .skip 8                           // the pairs
+go_ex:        .skip 12 * MOE_MAX_E              // each: expert, first pair, pairs
+go_cf:        .skip 8                           // gptoss_chunk's frame, for its jobs
         .balign 16
 go_lg:        .skip 4 * MOE_MAX_E               // router logits of one token
 go_lv:        .skip 4 * MOE_MAX_K               // the top-k list: logits, ids (rank order)

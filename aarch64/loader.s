@@ -952,9 +952,10 @@ model_load:
         cmp     x12, x28
         csel    x12, x12, x28, hi
         udiv    x20, x20, x12
-        ldr     x12, [x25, #ME_TYPE]            // Q4_0 rows in groups of 16: whole ones
-        cmp     x12, #8
-        b.ne    152f
+        ldr     x12, [x25, #ME_TYPE]            // Q4_0, MXFP4 rows in groups of 16: whole ones
+        sub     x12, x12, #8
+        cmp     x12, #1
+        b.hi    152f
         and     x20, x20, #~15
 152:
         cbz     x11, 161f

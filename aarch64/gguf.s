@@ -733,7 +733,11 @@ MR_FOUR    .req    x21
         .endif
 .endm
 .macro  MR_RULE_MX
+        .ifdef  A64_PORTABLE
         mov     x9, #6                          // 6: MXFP4 rows, never repacked
+        .else
+        mov     x9, #10                         // 10: the same in groups of 16 (q40.inc)
+        .endif
         str     x9, [sp, #PL_FMT]
 .endm
 .macro  MR_RULE_Q4                              // runs 0 .. mr_n - 1 at sp: what the engine has them as
@@ -4537,7 +4541,11 @@ gg_tname:
         mov     x3, \rows
         bl      gg_tensor
         stp     x0, \rows, [sp, #PL_RUNS + \seg * 32]
+        .ifdef  A64_PORTABLE
         mov     x9, #MF_GG_MXFP4
+        .else
+        mov     x9, #MF_GG_MXG
+        .endif
         str     x9, [sp, #PL_RUNS + \seg * 32 + 16]
 .endm
 
@@ -6361,6 +6369,14 @@ gg_add_mat:
         mov     x13, #1
         stp     x13, x3, [x19, #ME_FMT]
         mov     x21, #0
+        cmp     x12, #10                        // 10: MXFP4 rows in groups of 16: K/2 + K/32
+        b.ne    17f                             // bytes, type 9
+        mov     x20, #9
+        lsr     x9, x1, #1
+        add     x9, x9, x1, lsr #5
+        mov     x21, #1
+        b       1f
+17:
         cmp     x12, #6                         // 6: MXFP4 rows, never repacked (gpt-oss's
         b.ne    13f                             // experts): K/2 + K/32 bytes, type 5
         mov     x20, #5
@@ -7518,6 +7534,68 @@ gg_mx_rows:
 3:
         ret
         .size gg_mx_rows, . - gg_mx_rows
+
+// gg_mxg_rows(x0 src, x1 dst, x2 rows, a multiple of 16, x3 K): the same rows in
+// groups of 16 (q40.inc): the codes laid out as gg_q40g_rows does, as they are,
+// each block's scale bytes after them. Leaf; clobbers x0-x2, x9-x17.
+        .type gg_mxg_rows, %function
+gg_mxg_rows:
+        lsr     x9, x3, #5                      // blocks per row
+        add     x10, x9, x9, lsl #4             // bytes of a file row
+        cbz     x2, 4f
+1:
+        mov     x11, #0                         // row in the group
+2:
+        add     x13, x1, #256                   // its scale bytes
+        add     x13, x13, x11
+        mov     x14, x0
+        mov     x15, x9
+        ADDR    x12, g_q40_mm
+        ldr     x12, [x12]
+        cbz     x12, 5f
+        add     x12, x1, x11, lsl #3            // its 8 bytes of the first vectors
+3:
+        ldrb    w16, [x14]
+        strb    w16, [x13]
+        add     x13, x13, #272
+        ldur    x16, [x14, #1]
+        ldur    x17, [x14, #9]
+        add     x14, x14, #17
+        str     x16, [x12]
+        str     x17, [x12, #128]
+        add     x12, x12, #272
+        subs    x15, x15, #1
+        b.ne    3b
+        b       7f
+5:
+        add     x12, x1, x11, lsl #2            // no i8mm: its 4 bytes
+6:
+        ldrb    w16, [x14]
+        strb    w16, [x13]
+        add     x13, x13, #272
+        ldur    x16, [x14, #1]
+        ldur    x17, [x14, #9]
+        add     x14, x14, #17
+        str     w16, [x12]
+        lsr     x16, x16, #32
+        str     w16, [x12, #64]
+        str     w17, [x12, #128]
+        lsr     x17, x17, #32
+        str     w17, [x12, #192]
+        add     x12, x12, #272
+        subs    x15, x15, #1
+        b.ne    6b
+7:
+        add     x0, x0, x10
+        add     x11, x11, #1
+        cmp     x11, #16
+        b.lo    2b
+        add     x1, x1, x10, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+4:
+        ret
+        .size gg_mxg_rows, . - gg_mxg_rows
 
 // gg_nv_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF NVFP4 rows (K/64 blocks of
 // 4 scale bytes and 32 code bytes) to the engine's (nv.inc): the code bytes of
@@ -9077,6 +9155,7 @@ gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
         .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
         .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s, gg_nv_rows, gg_q40g_rows
+        .quad   gg_mxg_rows
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0

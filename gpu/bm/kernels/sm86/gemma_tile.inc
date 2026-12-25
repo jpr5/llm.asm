@@ -474,6 +474,11 @@ align 256
     S_SEL_R             R58, R58, RZ, P5, CTRL_ALU(6)          ; ... of half a tile
     S_IADD3_R           225, 225, R58, RZ, CTRL_ALU(1)
     S_IADD3_R           224, 224, R58, RZ, CTRL_ALU(1)
+    %if %2 == 5
+    S_IMAD_I            R58, R54, 16, RZ, CTRL_ALU(6)          ; 32 rows of a tile, or 96: a warp has 16 of them
+    S_ISETP_S32_R       CMP_GE, P0, R58, R56, CTRL_YLD(13)
+    S_MOV_I             224, 99, CTRL_ALU(1), PRED_P0
+    %endif
     ; ---- the weights: rows r, r + 8 of r = 16 (tid >> 5) + ((tid >> 2) & 7), 64-group u
     S_MOV_C0            R45, 0x190, CTRL_ALU(1)                ; W stride
     S_MOV_C0            R47, 0x1c0, CTRL_ALU(1)                ; expert stride

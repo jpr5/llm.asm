@@ -556,9 +556,10 @@ turn (`XGS_ROWS`): it loads the first weights of the second while it computes th
 the first. Before, it stood still at the start of every group, and it's alone on its SM. Both
 prompt kernels load whole cache lines of 128 bytes, the tokens' codes and the Q8_0 weights alike.
 
-*The router.* A prompt's logits come from `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c`
-(`gemma_route.inc`) for rows of 128 k values: a warp reads 8 tokens' rows and 16 experts' for 128
-products. Before, it read a token's row and eight experts' for eight.
+*The router.* A prompt's logits come from `k_x_nm_rdots`: a warp reads a token's row and eight
+experts' for eight products. `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c` (`gemma_route.inc`) for rows of
+128 k values, reads 8 tokens' rows and 16 experts' for 128. No card has run it yet, so it's under
+test (`TIE_FAST=t`, `TIE_EXACT=t`).
 
 *Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
 layer, so most of what it reads from memory is their weights. A longer chunk reads them once
@@ -604,24 +605,22 @@ against the CPU engine with `--exact` on the same machine:
 - Fast mode, 3.5 Lightning: KL to exact mode's logits at most 7.3e-3 after the same prompts, with
   the same top token.
 
-Speed of fast mode with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0
-(`-ngl 99 -fa 1`) on the same L4 and L40S and file:
+Speed with `lbench` (medians; 128 tokens written).  Nemotron 3 Nano 4B in fast mode, beside llama.cpp
+v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
+
+| tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
+|---|---|---|---|---|---|---|
+| A10G | 7,248 | 5,950 ± 125 | 7,035 | 6,004 | 156.5 | 155.7 |
+| L4 | 5,134 | 4,782 ± 80 | 4,864 | 4,747 | 85.0 | 85.0 |
+| L40S | 16,075 | 15,948 ± 675 | 15,439 | 16,217 | 221.3 | 222.1 |
+
+Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 5,210 | 5,090 | 138.3 |
-| L4 | 4,900 | 4,670 | 79.2 |
-| L4, llama.cpp | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
-| L40S | 12,480 | 12,340 | 194.7 |
-| L40S, llama.cpp | 16,030 ± 711 | 16,375 ± 160 | 221.8 |
-
-Exact mode on the same machines, and what it costs against fast mode:
-
-| tokens/s | prompt of 512 | prompt of 2,048 | writing |
-|---|---|---|---|
-| A10G | 3,920 (25%) | 3,350 (34%) | 134.6 (3%) |
-| L4 | 3,640 (26%) | 3,020 (35%) | 77.1 (3%) |
-| L40S | 10,270 (18%) | 8,920 (28%) | 188.6 (3%) |
+| A10G | 5,070 (30%) | 4,155 (41%) | 153.0 (2%) |
+| L4 | 3,874 (25%) | 3,109 (36%) | 82.9 (2%) |
+| L40S | 13,245 (18%) | 10,856 (30%) | 216.3 (2%) |
 
 Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
 
@@ -629,7 +628,7 @@ Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) o
 |---|---|---|---|---|---|---|
 | A10G | 4,584 | 3,120 | 6,397 | 4,301 | 138.7 | 137.2 |
 | L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
-| L40S | 9,521 | 10,030 ± 275 | 14,831 | 10,146 | 194.7 | 194.5 |
+| L40S | 9,552 | 10,026 ± 253 | 15,138 | 10,122 | 197.7 | 194.5 |
 
 Its exact mode, and what it costs against fast mode:
 
@@ -637,10 +636,10 @@ Its exact mode, and what it costs against fast mode:
 |---|---|---|---|
 | A10G | 4,028 (12%) | 4,830 (24%) | 135.7 (2%) |
 | L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
-| L40S | 8,857 (7%) | 12,104 (18%) | 190.5 (2%) |
+| L40S | 8,948 (6%) | 12,395 (18%) | 193.0 (2%) |
 
-Of a written token of the 4B on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
-Q4_K ones 17%, the LM head and the other Q8_0 one 14%.
+Of a written token of the 4B on the L4 in fast mode, the matrices are 91%: the Q5_0 ones 47%, the
+Q4_K ones 18%, the LM head and the other Q8_0 ones 15%, the Q6_K ones 11%.
 
 `make test-exact-gpu-prompts-mamba` and
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,

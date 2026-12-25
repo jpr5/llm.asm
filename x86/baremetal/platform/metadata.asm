@@ -28,7 +28,8 @@
 ; (efi.asm): LLM.CFG is measured, so there the token is only TIE_TOKEN.
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
-; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm).
+; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm),
+; TIE_WATCHDOG=N the watchdog (watchdog.asm).
 ; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
 ; other value for fast mode (md_exact).
 ;
@@ -81,7 +82,7 @@
 %define R_FAIL          2               ;           no usable answer
 
 extern net_rand
-extern g_allow_unprot, tcp_cap_parse
+extern g_allow_unprot, tcp_cap_parse, wd_parse
 %ifdef BM_CVM
 extern g_tdx, g_cvm_iso
 global md_allow                         ; tests/nic_attack.c
@@ -1722,7 +1723,8 @@ md_line:
 ; md_tcp(rdi = user data, rsi = length): TIE_TCP_PEER_CONNS= sets g_md_tcp_cap
 ; (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off (1
 ; if "1", else 2); the last such line of each counts, none leaves 0 (tcp.asm,
-; tcp_cap_note). As metadata.s on ARM.
+; tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
+; g_md_wd_set (watchdog.asm, wd_start). As metadata.s on ARM.
 md_tcp:
     push    rbx
     push    r12
@@ -1745,7 +1747,7 @@ md_tcp:
     mov     ecx, 26
     call    md_line
     test    rax, rax
-    jz      .r
+    jz      .wd
     mov     ecx, 2
     cmp     rdx, 1
     jne     .set
@@ -1754,6 +1756,19 @@ md_tcp:
     mov     ecx, 1
 .set:
     mov     [rel g_md_tcp_off], rcx
+.wd:
+    mov     rdi, rbx
+    mov     rsi, r12
+    lea     rdx, [rel s_wd]
+    mov     ecx, 13
+    call    md_line
+    test    rax, rax
+    jz      .r
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    wd_parse
+    mov     [rel g_md_wd], rax
+    mov     qword [rel g_md_wd_set], 1
 .r: add     rsp, 8
     pop     r12
     pop     rbx
@@ -1898,6 +1913,7 @@ s_w_arp:        db "no ARP answer from the next hop", 0
 s_key:          db "TIE_TOKEN="
 s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
+s_wd:           db "TIE_WATCHDOG="
 %ifdef ENGINE_LATE
 s_exact:        db "TIE_EXACT="
 %endif
@@ -1941,7 +1957,9 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 
 section .bss
 alignb 8
-global g_md_tcp_cap, g_md_tcp_off
+global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set
+g_md_wd:        resq 1                  ; TIE_WATCHDOG (md_tcp)
+g_md_wd_set:    resq 1
 %ifdef ENGINE_LATE
 global g_md_exact
 g_md_exact:     resq 1                  ; TIE_EXACT (md_exact)

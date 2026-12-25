@@ -935,8 +935,9 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
 - Once the file is the pinned one, its check file `MODEL_PATH.crc` is
   written beside it, from the same read as the sha256, so every later start runs the [model check](#model-check-at-start)
   instead of trusting the marker alone.
-- Meanwhile the listen address answers `/healthz` with 200 and every other
-  path with 503 and the progress; `/readyz` turns 200 once the engine has
+- Until the server starts, the listen address answers `/healthz` with 200 and every other
+  path with 503 and the progress, also while it checks the files or
+  waits for another server's download; `/readyz` turns 200 once the engine has
   loaded the model. SIGTERM stops the download and keeps the part.
 
 - A Qwen4 model's PLE table is fetched the same way, after the model, with

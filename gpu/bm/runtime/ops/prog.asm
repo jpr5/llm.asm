@@ -6197,7 +6197,7 @@ s_k_expert_count: db "@expert_count", 0
 s_k_dim:        db "@embedding_length", 0
 align 4
 ; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
-gm_sms:         dd 2816, 58, PM_GMF,  2816, 80, PM_GMF,  2816, 142, PM_GMF,  5376, 142, PM_GMF
+gm_sms:         dd 2816, 58, PM_GMF | PM_GMQ,  2816, 80, PM_GMF | PM_GMQ,  2816, 142, PM_GMF | PM_GMQ,  5376, 142, PM_GMF
                 dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"

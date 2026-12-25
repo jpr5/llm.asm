@@ -540,7 +540,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Granite 4.1, 4.2 | yes | yes | no | no | covered | granite-4.1-3b-q4_k_m: arm64, x86-64; granite-4.1-8b-q4_k_m: arm64, x86-64; granite-4.2-3b-q4_k_m: arm64, x86-64 |
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
 | SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
-| Gemma 4 E2B, E4B, 12B, 31B | yes | 31B on the L40S; others refuse to start | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-31b-it-q4_k_m: arm64, nvidia; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
+| Gemma 4 E2B, E4B, 12B, 31B | yes | 12B on the A10G, L4 and L40S, 31B on the L40S; E2B and E4B refuse to start | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-31b-it-q4_k_m: arm64, nvidia; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
 | Muse Glimmer 1.5 30B | yes | on the A10G, the L4 and the L40S, Meta's Q4_K file; others refuse to start | no | no | covered | muse-glimmer-1.5-30b-q4_k: arm64, nvidia, x86-64 |
 | Nemotron 3 Nano 4B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |

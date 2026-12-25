@@ -56,6 +56,9 @@ GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gel
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq6_gelu_128, 248, 0xD400, 256, 1, q_kh_glu, 0, 0, 0
 ; ... attention's matrices, split between CTAs or not
 GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh, 0, 0, 0
+; (Q6_K with each 32 weights brought to one scale, kq6r.inc: attention's, then the down matrix of a fused pair)
+GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh, 0, 0, 0
+GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dng, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, q_kh, 0, 0, 0
 ; ... and the Q8_0 products of a chunk on the same tiles
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_k80_gelu, OP_GEGLU, k_k80_gelu_128, 232, 0xD000, 256, 1, q_k80_gelu, 0, 0, 0

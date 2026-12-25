@@ -465,8 +465,18 @@ exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`).
 choice alone and `scale=` multiplies the weights. `moe_glu act=3` without a gate
 is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
-the pack's Q4_K rows. A prompt's tokens go through `k_x_gs_q40`, with its operands in shared
-memory; up to 15 tokens through `k_x_ge_q40`, a product a route.
+the pack's Q4_K rows. A prompt's tokens go through `k_x_gd_q40`, with its operands in shared
+memory; up to 15 tokens through `k_x_ge_q40`, a product a route. `k_x_tiles` turns the
+experts' lists of tokens into a list of tiles of 64, so the product has a CTA for each tile
+that has tokens, and not for each that could have.
+
+*Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
+layer, so most of what it reads from memory is their weights. A longer chunk reads them once
+too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_max`, `BIG_CHUNK`).
+
+*Fewer launches a token.* A launch costs about a microsecond before it does anything. For one
+token the convolution writes its own state, and the state-space norm (`k_x_norm_gqf`) and the
+squared ReLU (`k_x_nm_act`) write the int8 rows of the next product beside their f32 rows.
 
 *Rows shared out evenly.* A one-token product is as slow as its last warp, so the kernels
 `k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch

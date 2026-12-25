@@ -649,7 +649,11 @@ ops_rec:
         b.eq    21f
         mov     w3, #8                          // one per simdgroup of 256 threads
         str     w3, [x9, #AR_NSS]
-21:     tst     w2, #PF_ADDT
+21:     tst     w2, #PF_SSQN
+        b.eq    211f
+        ldr     w3, [x20, #OC_NSSN]
+        str     w3, [x9, #AR_NSS]
+211:    tst     w2, #PF_ADDT
         b.eq    22f
         ldr     w3, [x19, #OPA_ADD]
         cbz     w3, 22f

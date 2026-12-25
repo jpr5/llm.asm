@@ -4549,6 +4549,10 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# gpt-oss in fast mode on small files against its float64 reference
+.PHONY: test-metal-gptoss
+test-metal-gptoss: metal
+	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
 # Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
 # on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
 # back there. -null: without a GPU, as CI does it

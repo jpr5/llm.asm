@@ -33,6 +33,7 @@ pack_rows:
         ROW  OP_ATTENTION,  WT_ANY, FMT_MH,  FMT_F32, PC_MANY, K_OFA,   PF_OSS, args_oattn
         EROW OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_XOROPE, PF_OSS, args_orope
         EROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_Q8E, PC_ANY,  K_XOATTN, PF_OSS, args_xoattn
+        ROW  OP_ADD_BIAS,   WT_ANY, FMT_F32, FMT_F32, PC_ONE,  K_OBIAS1, PF_SSQN, args_obias
         BROW OP_ADD_BIAS,   WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_OBIAS, 0, args_obias
         // Qwen3.5 (the qwen35 program): the DeltaNet steps and the gated
         // attention in kernels_exact.metal, f32 rows; exact mode: the
@@ -51,7 +52,7 @@ pack_rows:
         EROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XGADD, 0, args_xgadd
         // mixture of experts (kernels.metal), fast mode
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
-        ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, 0, args_moeglu
+        ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, PF_SSQN, args_moeglu
         ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, 0, args_gateadd
         // Qwen4 (the qwen4 program), exact mode: the fast rows' writers with the
         // exact kernels (xremap); a MATMUL, MOE_ROUTE, MOE_GLU of f32 rows
@@ -1602,6 +1603,8 @@ args_obias:
         str     x0, [x23, #OB_Y]
         ldr     w0, [x24, #AR_LD]
         str     w0, [x23, #OB_LDY]
+        ldr     x0, [x24, #AR_SSQ]
+        str     x0, [x23, #OB_SSQ]
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #OB_W]
         ldr     w0, [x19, #OPA_ADD]
@@ -1618,7 +1621,16 @@ args_obias:
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
-        AW_LEAVE 1
+        ldr     w1, [x22, #LD_KERNEL]           // ko_bias: 1,024 values a threadgroup of 8 simdgroups
+        cmp     w1, #K_OBIAS1
+        b.ne    1f
+        ldr     w0, [x23, #OB_K]
+        add     w0, w0, #1023
+        lsr     w0, w0, #10
+        str     w0, [x22, #LD_GX]
+        lsl     w0, w0, #3
+        str     w0, [x20, #OC_NSSN]
+1:      AW_LEAVE 1
 
 // ---- mixture of experts ----------------------------------------------------------
 // moe_in(w0 = activation handle, x1 = a MoeIn block, w2 = K): f32 rows, half
@@ -1694,9 +1706,27 @@ args_moeroute:
         bl      moe_in
         mov     w0, #MR_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #256
+        mov     w0, #1024
         str     w0, [x22, #LD_TPT]
-        AW_LEAVE 1
+        ldr     w0, [x23, #(MR_IN + MI_MODE)]
+        cmp     w0, #1
+        b.ne    1f
+        ldp     w0, w1, [x23, #MR_B]            // rows, experts
+        cmp     w1, #64
+        b.hi    1f
+        cmp     w0, #8
+        b.lo    1f
+        ldr     w1, [x23, #MR_USED]
+        cmp     w1, #16
+        b.hi    1f
+        add     w0, w0, #31
+        lsr     w0, w0, #5
+        str     w0, [x22, #LD_GX]
+        mov     w0, #K_MOE_ROUTET
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+1:      AW_LEAVE 1
 8:      LADR    x0, s_moe
         bl      die
 
@@ -1704,6 +1734,8 @@ args_moeroute:
 // (a simdgroup per (output row, b), the k experts in order)
 args_moeglu:
         AW_ENTER
+        str     wzr, [x20, #OC_NSSN]
+        str     xzr, [x23, #MG_SSQ]
         ldr     w0, [x20, #OC_ROWS]             // a prompt of MX_MINB rows or more, with
         cmp     w0, #MX_MINB                    // the expert count, A4 and A5: grouped
         b.lo    1f
@@ -1807,10 +1839,43 @@ args_moeglu:
         str     w0, [x9, #LD_BYTES]
         mov     w0, #256
         str     w0, [x9, #LD_TPT]
+        ldr     w0, [x19, #OPA_WT]              // MXFP4 rows: kernels of their own, 2 simdgroups of 4 rows
+        ldr     w1, [x19, #OPA_WT2]
+        mov     w2, #WT_MXFP4
+        cmp     w0, w2
+        ccmp    w1, w2, #0, eq
+        b.ne    2f
+        mov     w0, #K_OGU
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #K_ODOWN
+        str     w0, [x9, #LD_KERNEL]
+        mov     w0, #64
+        str     w0, [x22, #LD_TPT]
+        ldr     w0, [x19, #OPA_K]               // down: four rows a threadgroup, a simdgroup a slot (up to 8)
+        add     w0, w0, #3
+        lsr     w0, w0, #2
+        str     w0, [x9, #LD_GX]
+        ldr     w0, [x19, #MOA_USED]
+        cmp     w0, #8
+        mov     w1, #8
+        csel    w0, w0, w1, lo
+        lsl     w0, w0, #5
+        str     w0, [x9, #LD_TPT]
+        ldr     w0, [x20, #OC_ROWS]             // one row: its squares, a sum a threadgroup
+        cmp     w0, #1
+        b.ne    2f
+        ldr     w0, [x9, #LD_GX]
+        str     w0, [x20, #OC_NSSN]
+        ldr     w0, [x19, #OPA_OUT]
+        bl      ops_actrec
+        ldr     x0, [x0, #AR_SSQ]
+        add     x9, x22, #LD_SIZE
+        str     x0, [x9, #(LD_ARGS + MG_SSQ)]
+2:
         AW_LEAVE 2
 
 // MOE_GLU over a prompt's rows, grouped by expert (kernels.metal k_moe_map,
-// k_moe_mgu_*, k_moe_mdown_*, k_moe_comb): four launches, each after the last
+// k_moe_gath, k_moe_mgu_*, k_moe_mdown_*, k_moe_comb): five launches, each after the last
 moeglu_x:
         ldp     x0, x1, [x19, #MOA_BG]          // biases, the experts' gate function
         stp     x0, x1, [x23, #MX_BG]
@@ -1854,8 +1919,8 @@ moeglu_x:
         cmp     w3, #512
         b.hi    8f
         str     w3, [x23, #MX_E]
-        add     w2, w2, #(MX_NT - 1)            // tiles: at most entries / 32 + experts
-        lsr     w2, w2, #5
+        add     w2, w2, #(MX_NT - 1)            // tiles: at most entries / MX_NT + experts
+        lsr     w2, w2, #MX_NTL
         add     w2, w2, w3
         str     w2, [x23, #MX_TMAX]
         ldr     w0, [x19, #OPA_M]
@@ -1898,22 +1963,43 @@ moeglu_x:
         cmp     x11, #MX_SIZE
         b.lo    3b
         add     x9, x9, #1
-        cmp     x9, #4
+        cmp     x9, #5
         b.lo    2b
-        // 0: the map, one threadgroup of a thread per expert
+        // 0: the map, one threadgroup
         mov     w0, #K_MOE_MAP
         str     w0, [x22, #LD_KERNEL]
         mov     w0, #1
         str     w0, [x22, #LD_GX]
         str     w0, [x22, #LD_GY]
-        ldr     w0, [x23, #MX_E]
-        add     w0, w0, #31
+        ldr     w0, [x23, #MX_E]                // a thread per expert and part of the entries: 8 parts, or
+        add     w0, w0, #31                     // as many as 1,024 threads hold
         and     w0, w0, #~31
+        mov     w1, #1024
+        udiv    w1, w1, w0
+        cmp     w1, #8
+        mov     w2, #8
+        csel    w1, w1, w2, lo
+        mul     w0, w0, w1
         str     w0, [x22, #LD_TPT]
         mov     w0, #MX_SIZE
         str     w0, [x22, #LD_BYTES]
-        // 1: gate | up, a threadgroup per (tile, 64 rows)
+        // 1: the entries' input rows in the map's order, a threadgroup per entry
         add     x9, x22, #LD_SIZE
+        mov     w0, #K_MOE_GATH
+        str     w0, [x9, #LD_KERNEL]
+        ldr     w0, [x23, #MX_B]
+        ldr     w1, [x23, #MX_USED]
+        mul     w0, w0, w1
+        str     w0, [x9, #LD_GX]
+        mov     w0, #1
+        str     w0, [x9, #LD_GY]
+        mov     w0, #128
+        str     w0, [x9, #LD_TPT]
+        str     wzr, [x9, #LD_TGM]
+        mov     w0, #MX_SIZE
+        str     w0, [x9, #LD_BYTES]
+        // 2: gate | up, a threadgroup per (tile, 64 rows)
+        add     x9, x9, #LD_SIZE
         ldr     w0, [x19, #OPA_WT]
         bl      mx_tix
         add     w0, w0, #K_MOE_MGU
@@ -1929,7 +2015,7 @@ moeglu_x:
         str     wzr, [x9, #LD_TGM]
         mov     w0, #MX_SIZE
         str     w0, [x9, #LD_BYTES]
-        // 2: down, a threadgroup per (tile, 64 output rows)
+        // 3: down, a threadgroup per (tile, 64 output rows)
         add     x9, x9, #LD_SIZE
         ldr     w0, [x19, #OPA_WT2]
         bl      mx_tix
@@ -1946,7 +2032,7 @@ moeglu_x:
         str     wzr, [x9, #LD_TGM]
         mov     w0, #MX_SIZE
         str     w0, [x9, #LD_BYTES]
-        // 3: each row's sum over its slots
+        // 4: each row's sum over its slots
         add     x9, x9, #LD_SIZE
         mov     w0, #K_MOE_COMB
         str     w0, [x9, #LD_KERNEL]
@@ -1959,7 +2045,7 @@ moeglu_x:
         str     wzr, [x9, #LD_TGM]
         mov     w0, #MX_SIZE
         str     w0, [x9, #LD_BYTES]
-        AW_LEAVE 4
+        AW_LEAVE 5
 8:      LADR    x0, s_moex
         bl      die
 

@@ -190,6 +190,7 @@
 .equ OC_ROWS,       44      // u32 rows of the op being launched
 .equ OC_SCRATCH,    48      // u64 the pack's scratch (arena)
 .equ OC_MVNR,       56      // u32 rows per simdgroup of the GEMV just launched (its partial sums)
+.equ OC_NSSN,       60      // u32 PF_SSQN: the partial sums of squares the launch leaves of OUT
 .equ OC_SIZE,       64
 
 // ---- pack rows (pack.s) -------------------------------------------------------
@@ -219,6 +220,7 @@
 .equ PF_FOLD,       8       // reads A0 in form MADD and leaves it f32 (adds t in place)
 .equ PF_NEEDSSQ,    16      // only when A0 has partial sums of squares
 .equ PF_Q35,        32      // ROPE_KV / ATTENTION: only with ATF_QGATE (Qwen3.5's gated attention)
+.equ PF_SSQN,       128     // the writer says in OC_NSSN how many partial sums of squares of OUT's row it leaves (0: none)
 .equ PF_OSS,        64      // ROPE_KV only with biases, ATTENTION only with sinks (gpt-oss)
 
 // ---- launch descriptors: a row's argument writer fills one or two ----------

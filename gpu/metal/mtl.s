@@ -754,6 +754,11 @@ kernel_names:
         .asciz  "xo_rope"
         .asciz  "xo_attn"
         .asciz  "xo_bias"
+        .asciz  "ko_gu"
+        .asciz  "ko_down"
+        .asciz  "k_moe_gath"
+        .asciz  "k_moe_route_t"
+        .asciz  "ko_bias"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

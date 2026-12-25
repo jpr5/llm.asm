@@ -129,7 +129,12 @@
 .equ K_XOROPE,   120    // ... and in exact mode
 .equ K_XOATTN,   121
 .equ K_OBIAS,    122    // ADD_BIAS, both modes
-.equ NKERNELS,   123
+.equ K_OGU,      123    // one token's experts of MXFP4 rows
+.equ K_ODOWN,    124
+.equ K_MOE_GATH, 125    // the grouped experts' input rows in order
+.equ K_MOE_ROUTET, 126  // a prompt's router, up to 64 experts
+.equ K_OBIAS1,   127    // ADD_BIAS of one row, fast mode, with its sums of squares
+.equ NKERNELS,   128
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -594,7 +599,8 @@
 .equ MG_BU, 176
 .equ MG_BD, 184
 .equ MG_ACT, 192
-.equ MG_SIZE, 200
+.equ MG_SSQ, 200
+.equ MG_SIZE, 208
 .equ MX_WG, 0            // MoeXArgs (the grouped experts)
 .equ MX_WU, 8
 .equ MX_WD, 16
@@ -623,7 +629,10 @@
 .equ MX_BD, 200
 .equ MX_ACT, 208
 .equ MX_SIZE, 216
-.equ MX_NT, 32           // entries a tile (kernels.metal MX_NT)
+.ifndef MX_NTL
+.equ MX_NTL, 6           // log2 of the entries a tile (kernels.metal MX_NT)
+.endif
+.equ MX_NT, (1 << MX_NTL)
 .ifndef MX_MINB
 .equ MX_MINB, 32         // prompt rows from which MOE_GLU groups by expert
 .endif
@@ -782,4 +791,5 @@
 .equ OB_LDX, 32
 .equ OB_LDY, 36
 .equ OB_ADD, 40
-.equ OB_SIZE, 48
+.equ OB_SSQ, 48
+.equ OB_SIZE, 56

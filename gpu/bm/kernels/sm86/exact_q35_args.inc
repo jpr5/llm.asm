@@ -551,6 +551,29 @@ a_x35_attn_q:                           ; 32 queries a CTA, a warp eight
     ret
 %endif
 
+%ifndef SASS_SM120
+p_x35_att_r:                            ; groups of 1 to 8, at most 65,536 positions
+    cmp dword [rdi+ATA_KVSTRIDE],65536 * 1024
+    jbe p_x35_att_any
+    xor eax,eax
+    ret
+
+a_x35_attn_r:                           ; no window, no ring; the gate rows after them
+    push rcx
+    push rdx
+    call a_x35_attn
+    pop rdx
+    pop rcx
+    mov eax,[rdi+0x1a8]
+    mov [rdi+0x1b8],eax
+    mov rax,[rdi+0x1a0]
+    mov [rdi+0x1c0],rax
+    mov dword [rdi+0x1a4],0x7fffffff
+    mov dword [rdi+0x1a8],-1
+    mov r9d,128 * 256
+    jmp x_attnc
+%endif
+
 p_x35_att_c:                            ; a cache of whole tiles of 32 positions, at
     mov eax,[rdi+ATA_KVSTRIDE]          ; most 128 chunks, whose outputs fit FMT_Q8E's
     test eax,32 * 1024 - 1              ; int8 rows

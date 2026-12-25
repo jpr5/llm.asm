@@ -444,6 +444,15 @@ a_gm_attnb:                             ; the same in warps of four queries
     mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
     ret
 
+%ifndef SASS_SM120
+a_gm_attnc:                             ; the same bank for k_x_attn_gc*
+    push rcx
+    call a_gm_attn
+    pop rcx
+    mov r9d,128 * 512                   ; (heads of 512; those of 256 take half)
+    jmp x_attnc
+%endif
+
 ; gm_attn_tail(ebx = Q): what both forms take beside a_x_attn's
 gm_attn_tail:
     mov [rdi+0x198],ebx

@@ -81,7 +81,7 @@ tie verify --receipt answer.json --evidence evidence/ --request request.json --m
 
 ### Receipts of the no-OS image
 
-The confidential VM image, and [the GPU image on AWS](ATTESTATION.md#on-awss-gpu-instances), have no TLS and no key to sign with.  Their receipts are unsigned, but [the hardware can vouch for one](ATTESTATION.md#evidence-for-a-receipt).  On AWS NitroTPM does, and `tie verify` needs `--attest-platform nitrotpm`.  Ask while the image runs:
+The confidential VM image, and on AWS the ordinary image ([CPU](ATTESTATION.md#on-awss-cpu-instances), [GPU](ATTESTATION.md#on-awss-gpu-instances)), have no TLS and no key to sign with.  Their receipts are unsigned, but [the hardware can vouch for one](ATTESTATION.md#evidence-for-a-receipt).  On AWS NitroTPM does, and `tie verify` needs `--attest-platform nitrotpm`.  Ask while the image runs:
 
 ```bash
 curl -s http://HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" --data-binary @request.json > answer.json
@@ -94,7 +94,7 @@ The second line asks for evidence for this one receipt and checks both.  The thi
 
 They could still read both: this gives no secrecy.  For that you need TLS, so a container.
 
-The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  The confidential VM image has done this on Azure, on an AMD machine (DC2as_v5); on Intel TDX only under QEMU so far.  The GPU image did it on AWS, on a g6.xlarge.
+The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  The confidential VM image has done this on Azure, on an AMD machine (DC2as_v5); on Intel TDX only under QEMU so far.  The GPU image did it on AWS, on a g6.xlarge, and the CPU image on a c7i, a c7a and a c7g.xlarge.
 
 ### What a verified receipt proves
 

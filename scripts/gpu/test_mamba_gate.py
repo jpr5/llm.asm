@@ -3,8 +3,8 @@
 GPU: TIE_GPU is tie-gpu linked against the tracing NVRM as on an A10G (80 SMs), TIEOPS_58 tieops with TRACE_SMS=58,
 here turned into an L4's by the pack's Ada word (scripts/gpu/test_mamba_server.sh). DIR has its small files.
 
-Nemotron 3 Nano 4B's kernels have run on an L4: that file starts in fast mode on both, in exact mode on the L4
-alone. The files with experts and Granite's start in neither mode, but for a test (TIE_FAST=t, TIE_EXACT=t).
+Nemotron 3 Nano 4B's kernels have run on an A10G and an L4: that file starts there in both modes, and with 58 SMs
+of the A10G's kind, which no card has, in fast mode alone. The files with experts and Granite's start in neither mode, but for a test (TIE_FAST=t, TIE_EXACT=t).
 Then its prompts of every length up to 70 tokens and a few more, with a generated token: every op has a kernel.
 """
 import os
@@ -35,9 +35,9 @@ def main():
     l4 = os.path.join(d, "tieops-l4")
     ada(sm58, l4)
     open(os.path.join(d, "gate.ids"), "w").write("30,37,44")
-    no_card, not_here = "no card has run this model's GPU kernels", "has not been checked in it on this GPU"
+    no_card = "no card has run this model's GPU kernels"
     fast, exact, t_fast, t_exact = {}, {"TIE_EXACT": "1"}, {"TIE_FAST": "t"}, {"TIE_EXACT": "t"}
-    cases = [("synth-nm-g4", "A10G", fast, ""), ("synth-nm-g4", "A10G", exact, not_here), ("synth-nm-g4", "A10G", t_exact, ""),
+    cases = [("synth-nm-g4", "A10G", fast, ""), ("synth-nm-g4", "A10G", exact, ""), ("synth-nm-g4", "none", exact, "no pack row"), ("synth-nm-g4", "none", fast, ""),
              ("synth-nm-g4", "L4", fast, ""), ("synth-nm-g4", "L4", exact, "")]
     for m in ("synth-nl-g4", "synth-nl-g5", "synth-gh-g4", "synth-gh-g6"):
         cases += [(m, "A10G", fast, no_card), (m, "A10G", exact, no_card), (m, "L4", fast, "no pack row"), (m, "L4", exact, "no pack row"),
@@ -46,7 +46,7 @@ def main():
     for m, gpu, env, why in cases:
         base = {k: v for k, v in os.environ.items() if k not in ("TIE_FAST", "TIE_EXACT")}
         f = os.path.join(d, m + ".gguf")
-        cmd, no = ([a10, "-m", f, "-c", "auto", "-t", "1", "--worker"], 78) if gpu == "A10G" else ([l4, f, "ids", "gate.ids", "1"], 1)
+        cmd, no = ([a10, "-m", f, "-c", "auto", "-t", "1", "--worker"], 78) if gpu == "A10G" else ([l4 if gpu == "L4" else sm58, f, "ids", "gate.ids", "1"], 1)
         r = subprocess.run(cmd, cwd=d, env=dict(base, **env), stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
         err = r.stderr.decode(errors="replace").rstrip("\n")
         ok = r.returncode == no and why in err if why else r.returncode == 0

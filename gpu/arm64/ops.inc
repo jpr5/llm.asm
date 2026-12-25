@@ -23,6 +23,7 @@
         .equ    LAY_Q8ROWS, 3
         .equ    LAY_HOST, 4
         .equ    LAY_Q4ROWS, 5
+        .equ    LAY_Q5ROWS, 6
         .equ    LAY_ANY, 0xffffffff
         .equ    FMT_F32, 1
         .equ    FMT_Q8_1, 2
@@ -64,6 +65,8 @@
         .equ    OP_SSM_NORM, 34
         .equ    OP_RELU2, 35
         .equ    OP_ADDTO, 36
+        .equ    OP_COPY, 37
+        .equ    OP_HC_CAT, 38
         .equ    OP_COUNT, 40
         .equ    OP_ADD_BIAS, 28
         .equ    OP_SGATE, 30
@@ -299,8 +302,14 @@
         .equ    OC_Q8E, 168
         .equ    OC_Q8E_XS, 176
         .equ    OC_Q8E_XSUM, 184
-        .equ    OC_SIZE, 192
+        .equ    OC_SEQ, 192
+        .equ    OC_XATT_N, 196
+        .equ    OC_XATT, 200
+        .equ    OC_SIZE, 208
+        .equ    XATT_SLOT, 2304
+        .equ    XATT_MOST, 116508
         .equ    MAX_CHUNK, 512
+        .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0
         .equ    GK_BATCH, 1
         .equ    FAM_QWEN3, 1
@@ -384,6 +393,8 @@
         .byte   0
         .byte   1 << 2
         .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2

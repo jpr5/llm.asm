@@ -5,66 +5,336 @@
         .balign 8
         .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops
 pack_table:
+        .word   13, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q4k_1w
+        .word   48, 0x400, 128, 1
+        .quad   q_glu_small, 0, p_glu_apart
+        .word   0, 0x1, 0x1, 2, 9, 4096
+        .word   9, 0x8, 0x0, 0x0, 0x1, 0
+        .quad   KO_q35_k_q8_planar
+        .word   32, 0x400, 256, 1
+        .quad   q_planar, 0, 0
+        .word   0, 0x2, 0x1, 2, 9, 4096
+        .word   9, 0xffffffff, 0x1, 0x2, 0x1, 0
+        .quad   KO_q35_k_quant_q8_1_vec
+        .word   32, 0x400, 256, 1
+        .quad   q_quant1, 0, 0
+        .word   0, 0xffffffff, 0x1, 2, 9, 4096
+        .word   1, 0xe, 0x0, 0x1, 0x1, 0
+        .quad   KO_q35_k_embed_q6k
+        .word   64, 0x400, 32, 1
+        .quad   q_embed, 0, 0
+        .word   0, 0x1, 0x3, 2, 9, 4096
+        .word   1, 0xc, 0x0, 0x1, 0x1, 0
+        .quad   KO_q35_k_embed_q4k
+        .word   64, 0x400, 32, 1
+        .quad   q_embed, 0, 0
+        .word   0, 0x1, 0x3, 2, 9, 4096
+        .word   1, 0xd, 0x0, 0x1, 0x1, 0
+        .quad   KO_q35_k_embed_q5k
+        .word   64, 0x400, 32, 1
+        .quad   q_embed, 0, 0
+        .word   0, 0x1, 0x3, 2, 9, 4096
+        .word   2, 0xffffffff, 0x1, 0x3, 0x1, 0
+        .quad   KO_q35_k_norm_quant256
+        .word   56, 0x400, 256, 1
+        .quad   q_norm1, 0, p_dim120
+        .word   0, 0xffffffff, 0x1, 2, 9, 4096
+        .word   2, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_rmsnorm_256
+        .word   48, 0x400, 256, 1
+        .quad   q_norm1, 0, 0
+        .word   0, 0xffffffff, 0x1, 2, 9, 4096
+        .word   2, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_rmsnorm_256
+        .word   48, 0x400, 256, 1
+        .quad   q_normb, 0, 0
+        .word   0, 0xffffffff, 0x3, 2, 9, 4096
+        .word   3, 0x8, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q8_planar
+        .word   64, 0x400, 128, 1
+        .quad   q_ab_pair, 0, p_ab_pair
+        .word   3, 0x2, 0x1, 2, 9, 4096
+        .word   3, 0xe, 0x2, 0x1, 0x1, 0
+        .quad   KO_q35_k_matvec_q6_k_q8_1
+        .word   48, 0x400, 128, 1
+        .quad   q_q6mv, 0, p_k256
+        .word   0, 0x1, 0x1, 2, 9, 4096
+        .word   3, 0x8, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q8_planar
+        .word   64, 0x400, 128, 1
+        .quad   q_gemv_q8, 0, p_k256_m
+        .word   0, 0x2, 0x3, 2, 9, 4096
+        .word   3, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemm_q4k_hmma_sm86
+        .word   122, 0x4000, 128, 1
+        .quad   q_hmma120, 0, p_hmma120
+        .word   0, 0x1, 0x2, 2, 17, 4096
+        .word   3, 0xd, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemm_q5k_hmma_sm86
+        .word   126, 0x4000, 128, 1
+        .quad   q_hmma120, 0, p_hmma120
+        .word   0, 0x1, 0x2, 2, 17, 4096
+        .word   3, 0xe, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemm_q6k_hmma_sm86
+        .word   126, 0x4000, 128, 1
+        .quad   q_hmma120, 0, p_hmma120
+        .word   0, 0x1, 0x2, 2, 17, 4096
+        .word   3, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q4k_1w
+        .word   48, 0x400, 128, 1
+        .quad   q_gemv_q4k, 0, p_ldy_m
+        .word   0, 0x1, 0x2, 2, 9, 4096
+        .word   3, 0xd, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q5k_1w
+        .word   64, 0x400, 128, 1
+        .quad   q_gemv_q5k, 0, p_k256_m
+        .word   0, 0x1, 0x2, 2, 9, 4096
+        .word   3, 0xe, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q6k_1w
+        .word   48, 0x400, 128, 1
+        .quad   q_gemv_q6k, 0, p_ldy_m
+        .word   0, 0x1, 0x2, 2, 9, 4096
+        .word   13, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemm_q4k_hmma_sm86
+        .word   122, 0x4000, 128, 1
+        .quad   q_glu_hmma120, 0, p_glu_hmma120
+        .word   0, 0x1, 0x2, 2, 17, 4096
+        .word   13, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q4k_1w
+        .word   48, 0x400, 128, 1
+        .quad   q_glu_small, 0, p_glu_same
+        .word   0, 0x1, 0x2, 2, 9, 4096
+        .word   10, 0x0, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_conv4_l2_fused
+        .word   48, 0x400, 128, 1
+        .quad   q_conv, 0, 0
+        .word   0, 0x1, 0x3, 2, 9, 4096
+        .word   11, 0x0, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_delta_gates_precompute
+        .word   32, 0x400, 128, 2
+        .quad   q_delta_pf, 0, p_delta_pf
+        .word   0, 0x1, 0x2, 2, 9, 4096
+        .word   11, 0x0, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_delta128_fast
+        .word   48, 0x400, 128, 1
+        .quad   q_delta, 0, p_delta_hk
+        .word   0, 0x1, 0x3, 2, 9, 4096
+        .word   12, 0x0, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_rmsnorm_swiglu_heads
+        .word   32, 0x400, 128, 1
+        .quad   q_gnorm, 0, 0
+        .word   0, 0x1, 0x3, 2, 9, 4096
+        .word   4, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_qk_norm_rope_kv_half
+        .word   40, 0x400, 128, 1
+        .quad   q_rope, 0, p_qgate
+        .word   0, 0xffffffff, 0x3, 2, 9, 4096
+        .word   5, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_flash256_half
+        .word   224, 0x800, 32, 1
+        .quad   q_flash, 0, p_flash
+        .word   0, 0xffffffff, 0x2, 2, 9, 12288
+        .word   5, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_attn_gate_256_prefill_half
+        .word   128, 0x400, 128, 1
+        .quad   q_attn_pf, 0, p_attn_pf
+        .word   0, 0xffffffff, 0x2, 2, 9, 12288
+        .word   5, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_attn_gate_256_stripes
+        .word   56, 0x400, 128, 2
+        .quad   q_stripes, 0, p_stripes
+        .word   0, 0xffffffff, 0x3, 2, 9, 4096
+        .word   5, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_attn_gate_256_half
+        .word   64, 0x1400, 128, 1
+        .quad   q_attn_vec, 0, p_hd256
+        .word   0, 0xffffffff, 0x3, 2, 9, 4096
+        .word   7, 0xffffffff, 0x1, 0x0, 0x1, 0
+        .quad   KO_k_x_argmax_p1
+        .word   32, 0x400, 256, 2
+        .quad   a_x_argmax35, 0, 0
+        .word   0, 0xffffffff, 0x1, 2, 0, 0
         .word   8, 0xffffffff, 0x1, 0x1, 0x7, 0
         .quad   KO_k_x_copy
         .word   16, 0x400, 256, 1
         .quad   a_x_copy, 0, p_x_dump
         .word   0, 0xffffffff, 0x3, 0, 0, 0
-        .word   3, 0x8, 0x40, 0x1, 0x4, 0
+        .word   3, 0x8, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gr_q80
         .word   88, 0x400, 128, 1
         .quad   a_xwv, 0, p_x35_mv
         .word   0, 0x3, 0x1, 0, 0, 0
-        .word   3, 0xc, 0x40, 0x1, 0x4, 0
+        .word   3, 0xc, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gr_q4k
         .word   96, 0x400, 128, 1
         .quad   a_xwv, 0, p_x_mv
         .word   0, 0x0, 0x1, 0, 0, 0
-        .word   3, 0xc, 0x40, 0x1, 0x4, 0
+        .word   3, 0xc, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gr_q4k
         .word   96, 0x400, 128, 1
         .quad   a_xwv, 0, p_x35_mv
         .word   0, 0x5, 0x1, 0, 0, 0
-        .word   3, 0xe, 0x40, 0x1, 0x4, 0
+        .word   3, 0xe, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gr_q6k
         .word   96, 0x400, 128, 1
         .quad   a_xwv, 0, p_x_mv
         .word   0, 0x0, 0x1, 0, 0, 0
-        .word   13, 0xc, 0x40, 0x40, 0x4, 0
+        .word   13, 0xc, 0x40, 0x40, 0x6, 0
         .quad   KO_k_x_gr_q4k
         .word   96, 0x400, 128, 1
         .quad   a_x35_glu1r, 0, p_x35_glu1
         .word   0, 0x5, 0x1, 2, 0, 0
-        .word   13, 0x8, 0x40, 0x40, 0x4, 0
+        .word   13, 0x8, 0x40, 0x40, 0x6, 0
         .quad   KO_k_x_gr_q80
         .word   88, 0x400, 128, 1
         .quad   a_x35_glu1q8r, 0, p_x35_glu1
         .word   0, 0x3, 0x1, 2, 0, 0
-        .word   3, 0xc, 0x40, 0x1, 0x4, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x4, 0
+        .quad   KO_k_x_attn_p
+        .word   248, 0x18000, 256, 1
+        .quad   a_x_attn_p, 0, p_x_att_p
+        .word   0, 0xffffffff, 0x2, 1, 26, 0
+        .word   3, 0xc, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gs_q4k
         .word   240, 0x12000, 256, 1
         .quad   a_xgs, 0, p_x_mm
         .word   0, 0x0, 0x2, 0, 26, 0
-        .word   3, 0xc, 0x40, 0x1, 0x4, 0
+        .word   3, 0xc, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gs_q4k
         .word   240, 0x12000, 256, 1
         .quad   a_xgs, 0, p_x35_mm
         .word   0, 0x5, 0x2, 0, 26, 0
-        .word   3, 0x8, 0x40, 0x1, 0x4, 0
+        .word   3, 0x8, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gs_q80
         .word   240, 0x12000, 256, 1
         .quad   a_xgs, 0, p_x35_mm
         .word   0, 0x3, 0x2, 0, 26, 0
-        .word   13, 0xc, 0x40, 0x40, 0x4, 0
+        .word   13, 0xc, 0x40, 0x40, 0x6, 0
         .quad   KO_k_x_gs_q4k
         .word   240, 0x12000, 256, 1
         .quad   a_x35_glubs, 0, p_x35_glub
         .word   0, 0x5, 0x2, 2, 26, 0
-        .word   13, 0x8, 0x40, 0x40, 0x4, 0
+        .word   13, 0x8, 0x40, 0x40, 0x6, 0
         .quad   KO_k_x_gs_q80
         .word   240, 0x12000, 256, 1
         .quad   a_x35_glubq8s, 0, p_x35_glub
         .word   0, 0x3, 0x2, 2, 26, 0
+        .word   1, 0xc, 0x0, 0x1, 0x1, 0
+        .quad   KO_k_embed_q4_k
+        .word   32, 0x400, 256, 1
+        .quad   a_embed, 0, 0
+        .word   0, 0x0, 0x1, 1, 0, 0
+        .word   1, 0xe, 0x0, 0x1, 0x1, 0
+        .quad   KO_k_embed_q6_k
+        .word   40, 0x400, 256, 1
+        .quad   a_embed, 0, 0
+        .word   0, 0x0, 0x1, 1, 0, 0
+        .word   2, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_k_rmsnorm
+        .word   40, 0x400, 256, 1
+        .quad   a_norm, 0, 0
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   2, 0xffffffff, 0x1, 0x3, 0x1, 0
+        .quad   KO_k_rmsnorm_q8_1
+        .word   40, 0x400, 1024, 1
+        .quad   a_norm_q81, 0, 0
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   9, 0xffffffff, 0x1, 0x2, 0x1, 0
+        .quad   KO_k_quant_q8_1_vec
+        .word   32, 0x400, 256, 1
+        .quad   a_quant_q81, 0, 0
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   3, 0xc, 0x2, 0x1, 0x1, 0
+        .quad   KO_k_matvec_q4_k_q8_1_4w
+        .word   48, 0x400, 128, 1
+        .quad   a_mv_kq, 0, 0
+        .word   0, 0x0, 0x1, 1, 0, 0
+        .word   3, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q4k_1w
+        .word   48, 0x400, 128, 1
+        .quad   q_gemv_q4k, 0, p_ldy_m
+        .word   0, 0x1, 0x1, 2, 9, 4096
+        .word   3, 0xd, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q5k_1w
+        .word   64, 0x400, 128, 1
+        .quad   q_gemv_q5k, 0, p_k256
+        .word   0, 0x0, 0x1, 1, 9, 4096
+        .word   3, 0xd, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q5k_1w
+        .word   64, 0x400, 128, 1
+        .quad   q_gemv_q5k, 0, p_k256
+        .word   0, 0x1, 0x1, 2, 9, 4096
+        .word   13, 0xc, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q4k_1w
+        .word   48, 0x400, 128, 1
+        .quad   q_glu_small, 0, 0
+        .word   0, 0x1, 0x1, 2, 9, 4096
+        .word   3, 0xe, 0x2, 0x1, 0x1, 0
+        .quad   KO_k_matvec_q6_k_q8_1_4w
+        .word   48, 0x400, 128, 1
+        .quad   a_mv_kq, 0, 0
+        .word   0, 0x0, 0x1, 1, 0, 0
+        .word   4, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_k_fused_qk_rope_gqa_f16
+        .word   96, 0x2800, 512, 1
+        .quad   a_attn_fused, 0, p_attn_pair
+        .word   5, 0xffffffff, 0x1, 1, 0, 0
+        .word   6, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_k_swiglu_vec
+        .word   24, 0x400, 256, 1
+        .quad   a_swiglu, 0, p_in_place
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   7, 0xffffffff, 0x1, 0x0, 0x1, 0
+        .quad   KO_k_x_argmax_p1
+        .word   32, 0x400, 256, 2
+        .quad   a_argmax, 0, 0
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   1, 0xc, 0x0, 0x1, 0x1, 0
+        .quad   KO_k_embed_batch_q4_k
+        .word   32, 0x400, 256, 1
+        .quad   a_embed_b, s_gy_b, 0
+        .word   0, 0x0, 0x2, 1, 0, 0
+        .word   1, 0xe, 0x0, 0x1, 0x1, 0
+        .quad   KO_k_embed_batch_q6_k
+        .word   40, 0x400, 256, 1
+        .quad   a_embed_b, s_gy_b, 0
+        .word   0, 0x0, 0x2, 1, 0, 0
+        .word   2, 0xffffffff, 0x1, 0x4, 0x1, 0
+        .quad   KO_k_rmsnorm_batch_outf16
+        .word   64, 0x400, 256, 1
+        .quad   a_norm_f16p, s_gx_b, 0
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
+        .word   3, 0xc, 0x4, 0x1, 0x1, 0
+        .quad   KO_k_gemm_q4_k_hmma_sm86
+        .word   128, 0x4000, 128, 1
+        .quad   a_gemm_hmma, s_gemm_q4k, 0
+        .word   0, 0x0, 0x2, 1, 0, 0
+        .word   3, 0xe, 0x4, 0x1, 0x1, 0
+        .quad   KO_k_gemm_q6_k_hmma_sm86
+        .word   128, 0x4000, 128, 1
+        .quad   a_gemm_hmma, s_gemm_q6k, 0
+        .word   0, 0x0, 0x2, 1, 0, 0
+        .word   4, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_k_qk_norm_rope_kv_batch_f16
+        .word   40, 0x400, 32, 1
+        .quad   a_rope_b, s_gy_b, p_rope_plain
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
+        .word   5, 0xffffffff, 0x1, 0x4, 0x1, 0
+        .quad   KO_k_causal_gqa_batch_f16_outf16
+        .word   64, 0x4000, 256, 1
+        .quad   a_attn_b_f16p, s_attn_f16p, p_head_128
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
+        .word   6, 0xffffffff, 0x1, 0x4, 0x1, 0
+        .quad   KO_k_swiglu_batch_outf16
+        .word   32, 0x400, 256, 1
+        .quad   a_swiglu_b, s_gy_b, 0
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
+        .word   8, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_k_copy_last_x
+        .word   24, 0x400, 256, 1
+        .quad   a_last_row, 0, 0
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
         .word   1, 0xe, 0x0, 0x1, 0x6, 0
         .quad   KO_k_x_embed_q6k
         .word   72, 0x400, 256, 1
@@ -350,6 +620,21 @@ pack_table:
         .word   24, 0x400, 256, 1
         .quad   a_x_scale, 0, 0
         .word   0, 0xffffffff, 0x3, 0, 0, 0
+        .word   9, 0xffffffff, 0x1, 0x20, 0x1, 0
+        .quad   KO_q35_k_quant_q8_1_vec
+        .word   32, 0x400, 256, 1
+        .quad   q_quant1, 0, 0
+        .word   0, 0xffffffff, 0x1, 1, 9, 4096
+        .word   2, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_rmsnorm_256
+        .word   48, 0x400, 256, 1
+        .quad   q_normb, 0, 0
+        .word   0, 0xffffffff, 0x2, 1, 9, 4096
+        .word   3, 0xd, 0x1, 0x1, 0x1, 0
+        .quad   KO_q35_k_gemv_q5k_1w
+        .word   64, 0x400, 128, 1
+        .quad   q_gemv_q5k, 0, p_k256
+        .word   0, 0x0, 0x2, 1, 9, 4096
         .word   9, 0xd, 0x0, 0x0, 0x6, 0
         .quad   KO_k_x_cv_q5k
         .word   72, 0x400, 256, 1
@@ -375,6 +660,46 @@ pack_table:
         .word   200, 0x400, 128, 1
         .quad   a_x_mm, 0, p_x_mm
         .word   0, 0x0, 0x2, 1, 0, 0
+        .word   2, 0xffffffff, 0x1, 0x21, 0x1, 0
+        .quad   KO_k_rmsnorm_q8_1
+        .word   40, 0x400, 1024, 1
+        .quad   q_norm81, 0, 0
+        .word   0, 0xffffffff, 0x1, 2, 0, 0
+        .word   9, 0xffffffff, 0x1, 0x20, 0x1, 0
+        .quad   KO_k_quant_q8_1_vec
+        .word   32, 0x400, 256, 1
+        .quad   a_quant_q81, 0, 0
+        .word   0, 0xffffffff, 0x1, 2, 0, 0
+        .word   3, 0xe, 0x20, 0x1, 0x1, 0
+        .quad   KO_k_matvec_q6_k_q8_1_4w
+        .word   48, 0x400, 128, 1
+        .quad   a_mv_kq, 0, 0
+        .word   0, 0x5, 0x1, 2, 0, 0
+        .word   9, 0xffffffff, 0x1, 0x4, 0x1, 0
+        .quad   KO_k_f16p
+        .word   48, 0x400, 256, 1
+        .quad   a_f16p, 0, 0
+        .word   0, 0xffffffff, 0x2, 2, 0, 0
+        .word   3, 0xc, 0x4, 0x1, 0x1, 0
+        .quad   KO_k_gemm_q4_k_hmma_sm86
+        .word   128, 0x4000, 128, 1
+        .quad   q_gemm, 0, 0
+        .word   0, 0x5, 0x2, 2, 0, 0
+        .word   3, 0xe, 0x4, 0x1, 0x1, 0
+        .quad   KO_k_gemm_q6_k_hmma_sm86
+        .word   128, 0x4000, 128, 1
+        .quad   q_gemm, 0, 0
+        .word   0, 0x5, 0x2, 2, 0, 0
+        .word   13, 0xc, 0x4, 0x1, 0x1, 0
+        .quad   KO_k_gemm_q4_k_hmma_sm86
+        .word   128, 0x4000, 128, 1
+        .quad   q_glu_gemm, 0, p_glu_same
+        .word   0, 0x5, 0x2, 2, 0, 0
+        .word   9, 0xc, 0x0, 0x0, 0x1, 0
+        .quad   KO_k_x_cv_q4kg
+        .word   72, 0x400, 32, 1
+        .quad   a_x35_cv, 0, 0
+        .word   0, 0x5, 0x1, 2, 0, 0
 pack_table_end:
 // weight layouts (PL_*)
 pack_layouts:

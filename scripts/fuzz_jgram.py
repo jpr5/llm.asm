@@ -265,6 +265,29 @@ def adversarial():
     defs2["r64"] = {"$ref": "#/$defs/r65"}
     defs2["r65"] = {"type": "string"}
     a(("ref chain 66", js({"$defs": defs2, "$ref": "#/$defs/r0"}), None))
+    # references that only lead to themselves, as branches of anyOf
+    for n in (1, 2, 3, 63, 64, 65, 66, 67, 100):
+        loop = {"r%d" % i: {"$ref": "#/$defs/r%d" % ((i + 1) % n)} for i in range(n)}
+        for key in ("anyOf", "oneOf"):
+            for other in ([], [{"type": "null"}]):
+                s = {key: [{"$ref": "#/$defs/r0"}] + other, "$defs": loop}
+                a(("%s of a reference loop of %d, %d more" % (key, n, len(other)), js(s), None))
+                a(("items: %s of a reference loop of %d, %d more" % (key, n, len(other)),
+                   js({"items": {key: s[key]}, "$defs": loop}), None))
+        line = {"r%d" % i: {"$ref": "#/$defs/r%d" % (i + 1)} for i in range(n)}
+        line["r%d" % n] = {"type": "string"}
+        a(("anyOf of a reference chain of %d" % n,
+           js({"anyOf": [{"$ref": "#/$defs/r0"}, {"type": "null"}], "$defs": line}), b'"'))
+    # an anyOf that is its own branch, and one whose branch comes back to it
+    a(("anyOf is its own branch", js({"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}]}},
+                                      "$ref": "#/$defs/a"}), None))
+    a(("anyOf comes back to itself", js({"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/b"}, {"type": "null"}]},
+                                                   "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/b"}), None))
+    a(("anyOf of itself alone", js({"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}]}},
+                                    "$ref": "#/$defs/a"}), None))
+    a(("two anyOf of each other", js({"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/b"}]},
+                                                "b": {"anyOf": [{"$ref": "#/$defs/a"}]}},
+                                      "$ref": "#/$defs/a"}), None))
     # numbers
     for b_ in ("1e999", "1e-999", "-0", "999999999999999999", "9999999999999999999", "1E+100",
                "0.0000001", "-1e-7", "123456789012.5"):

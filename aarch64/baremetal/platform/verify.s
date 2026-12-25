@@ -71,7 +71,7 @@
         .equ    VF_MSG_MAX,     320
 
         .text
-        .global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
+        .global vf_begin, vf_again, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
         .global vf_absent, msg_reset, msg_cat, msg_dec, msg_model, g_vf_msg, g_vf_cname     // parts.s
 
 // ----------------------------------------------------------------------------
@@ -236,6 +236,22 @@ vf_feed:
         LEAVE   16
         .size vf_feed, . - vf_feed
 
+// vf_again(): every block: nothing hashed, CRC ~0. The file is about to be read, for
+// the first time or again (efi.s). Clobbers x9-x12
+vf_again:
+        LDG     x9, g_vf_state
+        cmp     x9, #VF_ON
+        b.ne    2f
+        ADRL    x12, g_vf
+        ldr     x9, [x12, #VF_ST]
+        ldr     x10, [x12, #VF_NBLK]
+        mov     x11, #0xFFFFFFFF
+1:      cbz     x10, 2f
+        str     x11, [x9], #8
+        sub     x10, x10, #1
+        b       1b
+2:      ret
+
 // vf_failed() -> x0 = 1 if a block did not match
 vf_failed:
         LDG     x9, g_vf_state
@@ -375,15 +391,9 @@ vf_begin:
 7:
         add     x9, x23, #HDR
         str     x9, [x22, #VF_TAB]
-        ldr     x9, [x22, #VF_ST]               // every block: nothing hashed, CRC ~0
-        ldr     x10, [x22, #VF_NBLK]
-        mov     x11, #0xFFFFFFFF
-4:      cbz     x10, 5f
-        str     x11, [x9], #8
-        sub     x10, x10, #1
-        b       4b
-5:      mov     x9, #VF_ON
+        mov     x9, #VF_ON
         STG     x9, g_vf_state
+        bl      vf_again
 .Lvb_ok:
         mov     x0, #0
         LEAVE

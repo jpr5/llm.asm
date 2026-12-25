@@ -31,6 +31,13 @@ ROW OP_PLE_MIX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_plemix, 0, q35
 ; slices of the tensor, lo and inject)
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_kq_tail4, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q4_kq_tail4, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_kq_tail4, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q4_kq_tail4, 0, 17, 8192
+; ... and of Q8_0 (Unsloth's UD-IQ4_XS)
+ROW OP_MATMUL, WT_Q8_0, LAY_Q8PLANAR, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_q8_tail4, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q4_q8_tail4, 0, 17, 8192
+%ifndef SASS_SM120
+; the BF16 matrices as Q8_0 rows, made once at load (pack_derive_alt; the bytes that the contract
+; has for them): the Q8_0 rows' kernels read them
+ROW OP_QUANT, WT_BF16, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_x_k256, 0, k_x_cv_bf16, 72, 0x400, 256, 1, a_x35_cv, 0, 0, 0
+%endif
 ; the QSA indexer: its BF16 matrices; up to top + kpool - 1 positions every
 ; cell is attended (the attention rows' dense regime), past them no row
 ROW OP_MATMUL, WT_BF16, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_bf16, 0, k_q4_mv_bf16, 48, 0x400, 128, 1, q4_bf16, 0, 9, 4096

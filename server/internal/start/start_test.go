@@ -35,7 +35,7 @@ func TestNoShellCharacters(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{Container, NoOS, GPU} {
-		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Size: "g6.xlarge"}
+		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Disk: "/dev/xvda", DiskGB: 3, Size: "g6.xlarge"}
 		for _, c := range Clouds {
 			cmds, err := c.Create(s, "/home/a b/cloud-init.yaml")
 			if err != nil {
@@ -99,6 +99,10 @@ func TestCloudInit(t *testing.T) {
 		// systemd would give the files back to root
 		if strings.Contains(unit, "chown -R") || strings.Contains(unit, " /run/tie ") {
 			t.Errorf("the runtime directory itself changes hands:\n%s", unit)
+		}
+		// GaveUp only after the last failure: OnFailure would else follow each one
+		if !strings.Contains(unit, "\nRestart=always\nRestartMode=direct\n") || !strings.Contains(unit, "\nOnFailure=tie-gave-up.service\n") {
+			t.Errorf("one failure would count as the last:\n%s", unit)
 		}
 		if len(b) > 16<<10 { // AWS's limit
 			t.Errorf("%d bytes", len(b))

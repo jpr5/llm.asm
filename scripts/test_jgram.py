@@ -24,6 +24,7 @@ import json
 import os
 import random
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -273,6 +274,11 @@ INVALID = [
     b'{"$ref": 5}',
     b'{"$ref": "#/$defs/a", "type": "object", "$defs": {"a": {}}}',
     b'{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}',
+    # the same as a branch of anyOf, whose first byte is asked for while it compiles
+    b'{"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], "$defs": {"a": {"$ref": "#/$defs/a"}}}',
+    b'{"oneOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], '
+    b'"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}}',
+    b'{"anyOf": [{"$ref": "#/$defs/a"}], "$defs": {"a": {"$ref": "#/$defs/a"}}}',
     b'{"$defs": 3}',
     b'{"properties": {"a": {"properties": {"b": {"type": "frob"}}}}}',
     b'{"properties": {"a": {"items": {"anyOf": [{"type": "string"}, {"type": "wat"}]}}}}',
@@ -455,6 +461,36 @@ def bench(args, b):
     return 0
 
 
+def few_steps(b):
+    """The compiler counts its steps: what would loop for ever, and what takes
+    more than the limit, is refused, and the next schema compiles."""
+    voc, extra = synth_vocab(random.Random(1))
+    signal.alarm(60)                        # (a loop without a limit fails here)
+    fails = int(b.vocab(voc, extra) != 0)
+    small = schema_bytes({"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]})
+    many = schema_bytes({"type": "object", "properties": dict(
+        ("p%d" % i, {"type": "object", "properties": dict(("q%d" % j, {"type": "string"}) for j in range(20))})
+        for i in range(20))})
+    for name, src, want in (
+            ("small", small, None),
+            ("a loop of one", b'{"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], "$defs": {"a": {"$ref": "#/$defs/a"}}}',
+             "schema too complex"),
+            ("small", small, None),
+            ("a loop of two", b'{"oneOf": [{"$ref": "#/$defs/a"}, {"type": "null"}], '
+             b'"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}}',
+             "schema too complex"),
+            ("too many steps", many, "schema too complex"),
+            ("too many copies", schema_bytes({"type": "string", "pattern": "(" * 20 + "a" + ")" * 20 + "{60}"}),
+             "schema too complex"),
+            ("small", small, None)):
+        got = b.compile(2, src)
+        print("%s few steps, %s: %s" % ("ok  " if got == want else "FAIL", name, got or "compiled"))
+        fails += got != want
+    b.close()
+    print("%d failures" % fails)
+    return 1 if fails else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", action="append", required=True, help="test binary (repeat for each)")
@@ -464,7 +500,12 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--vocab-from", default="", help="a .gguf file: its vocabulary instead of the synthetic one")
     ap.add_argument("--bench", type=int, default=0, help="time the mask (N repeats per step) on --vocab-from")
+    ap.add_argument("--few-steps", action="store_true",
+                    help="a build with MAX_STEPS=1000 and no limit on references (make test-jgram-x86)")
     args = ap.parse_args()
+    if args.few_steps:
+        run = args.run[0] if args.run else ""
+        sys.exit(few_steps(Bin(run.split() + [args.bin[0]])))
     if args.bench:
         if not args.vocab_from:
             ap.error("--bench needs --vocab-from")

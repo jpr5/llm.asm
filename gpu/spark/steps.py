@@ -5,9 +5,9 @@ every byte checked.
     python3 gpu/spark/steps.py
 
 It plays the tapes in gpu/spark/tapes: what TIE's engine starts on the GPU in
-exact mode for a small Qwen3 and a small Qwen3.5 with random weights, as it is
-and with the kernels under test (-new), while
-they read a prompt of 1 and one of 33 tokens and write one more.  After each
+exact mode for a small Qwen3 and a small Qwen3.5 with random weights, and for the
+Qwen3 with the kernels under test (-new), while
+they read a prompt of 1 and one of 33 tokens (-new: one of 520, too) and write one more.  After each
 step the bytes in memory are compared with the right ones, which were computed
 without a GPU (tape.py).  Each tape is played up to 100 times, a minute at
 most, with its memory in the GPU's L2 cache as the engine has it, then once more

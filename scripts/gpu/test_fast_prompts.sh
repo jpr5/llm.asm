@@ -6,6 +6,7 @@
 # it. (Half-precision rounding of the attention alone gives about 1e-4 on these
 # files, at random, and moves single logits by 0.05.) No GPU.
 #   synth-gptoss.gguf      3 tokens and a generated one; 20, past the window of 5
+#                          300 and one, whose attention shares the positions out (gptoss_args.inc HF_SPLIT_MIN)
 #   synth-gptoss-q8.gguf   (one layer, Q8_0 experts) the same 3 and 1; 40, more
 #                          than the few-token rows take
 # synth-gptoss-e.gguf is no measure of fast mode: its experts' scales span the
@@ -39,7 +40,7 @@ one() {
 	d=$out/$1-$2; rm -rf "$d"; mkdir "$d"
 	# enough of the head for the 256 logits compared: a Q6_K one (Granite's) does a row a CTA
 	h=64; case $1 in synth-gh*) h=256 ;; esac
-	s=$(seq -s , 30 27 $((30 + 27 * ($2 - 1)))); echo "$s" > "$d/ids"
+	s=$(seq 0 $(($2 - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }'); echo "$s" > "$d/ids"
 	(cd "$d" && TIE_FAST=t TIE_MAX_SEQ=1024 "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
 		--head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
@@ -68,6 +69,7 @@ for m in $models; do
 	one $m 3 1 || rc=1
 	[ $m = synth-gptoss-q8 ] || one $m 20 0 || rc=1
 	[ $m = synth-gptoss ] || one $m 40 0 || rc=1
+	[ $m != synth-gptoss ] || one $m 300 1 || rc=1
 done
 [ $rc = 0 ] && echo "test_fast_prompts: fast mode's logits close to the CPU's"
 exit $rc

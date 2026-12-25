@@ -3,10 +3,10 @@
 `tie-nv`: TIE's op runtime on an ARM64 machine with an NVIDIA GPU, straight to
 NVIDIA's kernel driver, without CUDA and without a C library.  The first machine
 is a DGX Spark, whose CPU and GPU share one memory.  It reads a GGUF file of the
-Qwen3 or the Qwen3.5 family (without experts) in exact mode, token ids in, token
-ids out.  On December 23, 2026 it ran on
-one Spark, driver 580.196.07: Qwen3-4B's four recorded questions, twice, every
-token and its probability as recorded.  Qwen3.5 has not run on a GPU here.
+Qwen3 or the Qwen3.5 family (without experts) in exact mode, or in fast mode when
+it's asked for, token ids in, token ids out.  On December 23 and 24, 2026 it ran on one Spark, driver 580.196.07:
+the four recorded questions of Qwen3-4B and of Qwen3.5-4B, twice, every token and
+its probability as recorded.
 
     sh gpu/arm64/build.sh                   needs as, ld and python3 -> build/arm64/tie-nv
     build/arm64/tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]
@@ -19,6 +19,7 @@ token and its probability as recorded.  Qwen3.5 has not run on a GPU here.
 | recorder: calls to rows of the pack, forms between them | `rec.s` | (a port of `gpu/bm/runtime/ops/graph.asm`) |
 | encoder: launch slots, one hardware chain for a graph | `enc.s` | (a port of `encoders/qmd3.asm`) |
 | pack: arguments, conditions, weight conversion | `pack.s` | (a port of `gpu/bm/kernels/sm86`'s functions) |
+| pack, fast mode: arguments, conditions | `fast.s` | (a port of the same, and of `ops_pack.asm`) |
 | pack: table, kernels, numbers of the op interface | `rows120.s`, `kernels120.inc`, `pack120.xz`, `ops.inc` | written by `gen.py` from the x86-64 engine's sources |
 | the driver's client | `gpu/spark/nvrm.s` | the Spark's jobs (`gpu/spark`) |
 | RoPE angles | `aarch64/math.s`, `arch.s` | the CPU engine |
@@ -32,11 +33,18 @@ Where memory is, is the client's business: `mem_new`, `mem_put`, `mem_stage`,
 reads.  A card with its own memory would need those functions once more, with a
 staging buffer and the copy engine; they are not written.
 
-It asks for memory in pages of 2 MiB that the GPU's L2 cache holds.  HOW says
-otherwise (`HOW_*` in `gpu/spark/spark.inc`): 0 is pages of 64 KiB, not in that
-cache.  8 more, so 11, takes the kernels under test: exact GEMVs that read a row in
-one piece and prompt GEMMs through shared memory (`new120_rows.inc`), which no
-Blackwell card has run.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
+It asks for memory in pages of 2 MiB that the GPU's L2 cache holds, and what the
+CPU leaves alone once the GPU works is the GPU's own.  HOW says
+otherwise (`HOW_*` in `gpu/spark/spark.inc`; without it, 35): 3 is memory for both
+only, 0 pages of 64 KiB, not in that cache.  8 more, so 43, takes the kernels under test: for Qwen3 a prompt attention that
+reads the keys once (`new120_rows.inc`).  No Blackwell card has run it.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
+16 more, so 51, is fast mode, under test.  Its kernels are
+upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  For a Spark
+it takes smaller tiles of a prompt's matrices, and Qwen3's kernels for Qwen3.5's Q6_K
+matrices and for its Q4_K ones in a prompt, which are in memory twice then; 59 leaves that out, and then every launch is the x86-64 engine's.  They
+may round, so the answers can differ from exact mode's, and the program says so when it
+starts.  It takes Q4_K_M files; a matrix type that `fast.s` has no kernel for ends
+the program.
 PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
 clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a
 table of it.  Without PROFILE no launch differs from the x86-64 engine's.
@@ -63,5 +71,7 @@ A second prompt in one run finds Qwen3.5's recurrent states zero again.
 kernel on the SASS emulator.  All 151,936 scores after the prompt, and after each
 written token where they can be compared, are the CPU engine's bytes, and so are
 the tokens.  About half an hour.  Then a small Qwen3.5: all 248,320 scores
-after the prompt and after each written token, and the log-probabilities.  Hours,
-because its embedding rows are converted there, too.
+after the prompt and after each written token, and the log-probabilities.  Last, fast
+mode for both (`engine_test.py fast`): its scores are as near exact mode's as
+`tests/exact/gpu/fast_prompts.py` asks of the other cards' kernels.  The emulator runs
+the kernels' sm_86 form, so what Blackwell's own does shows on a Spark only.

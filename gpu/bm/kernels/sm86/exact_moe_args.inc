@@ -61,7 +61,8 @@ x_exps_n    equ $ - x_exps
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
 ; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
-; their own); or rows of 128 k + 64 values (Nemotron 3 Nano 4B), whose fast rows read that form
+; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
+; that form
 x_lists:
     call x_experts
     test rax,rax
@@ -81,6 +82,9 @@ x_lists:
 .y: inc eax
     ret
 .odd:
+    call x_mamba
+    test eax,eax
+    jnz .r
     lea rdi,[rel x_emb]
     mov esi,x_emb_n
     sub rsp,8
@@ -92,6 +96,19 @@ x_lists:
     and ecx,127
     xor eax,eax
     cmp ecx,64
+    sete al
+.r: ret
+; x_mamba() -> eax 1: a nemotron_h, nemotron_h_moe or granitehybrid file. Keeps the others
+x_mamba:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .g
+    cmp dword [rel g_arch_buf+4],'tron'
+    jmp .is
+.g: cmp dword [rel g_arch_buf],'gran'
+    jne .r
+    cmp dword [rel g_arch_buf+4],'iteh'
+.is:
     sete al
 .r: ret
 x_emb:      db "token_embd.weight"
@@ -212,11 +229,11 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
     ret
 
 ; x_gm_q80, x_gm_q4kg -> rax a launch or 0: the GEMM of a list's tokens or all on Q8_0 rows, on
-; the file's Q4_K rows: k_x_gm_*, or exact_gemms.inc's in the modes of PM_NEW; x_gm_tiles
+; the file's Q4_K rows: k_x_gm_*, or exact_gemms.inc's where x_newe says so; x_gm_tiles
 ; (rbx = OPA) -> ecx: their token tiles; a_xgn: a_xgm for either
 x_gm_q80:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz .n
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
     jmp .r
@@ -225,7 +242,7 @@ x_gm_q80:
     ret
 x_gm_q4kg:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz .n
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .r
@@ -234,7 +251,7 @@ x_gm_q4kg:
     ret
 x_gm_tiles:
     mov ecx,[rbx+OPA_ROWS]
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz .n
     add ecx,31
     shr ecx,5
@@ -243,7 +260,7 @@ x_gm_tiles:
     shr ecx,6
     ret
 a_xgn:
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz a_xgs
     jmp a_xgm
 
@@ -418,7 +435,34 @@ x_ran_here:
     pop rdi
     ret
 
-%ifndef SASS_SM120
+; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
+; them (k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), with this kind of model
+; (x_newe_q4: Qwen4) or on a card that takes them for every one (x_newe_ran), or rows under
+; test were asked for. Keeps the registers
+%ifdef SASS_SM120
+x_newe:
+    test dword [rel ops_mode],PM_NEW
+    ret
+; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
+; its traces)
+x_new:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    push rax
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],48
+    sete al
+    test eax,eax
+    pop rax
+.r: ret
+%else
+x_newe:
+    push rcx
+    lea rcx,[rel x_newe_q4]
+    cmp dword [rel g_arch_buf+4],'4exp'
+    je x_new.in
+    lea rcx,[rel x_newe_ran]
+    jmp x_new.in
 ; x_new() -> ZF clear: this GPU has run the kernels for a matrix row in one piece and for a
 ; prompt's tiles in shared memory (x_new_ran: exact_gemvr.inc's k_x_gr_q80, _q6k, _mx,
 ; _q4k, exact_gemms.inc's k_x_gs_q80, _mx, _q4k, and k_x_norm_qf), or rows under test were
@@ -426,6 +470,7 @@ x_ran_here:
 x_new:
     push rcx
     lea rcx,[rel x_new_ran]
+.in:
     push rax
     push rdx
     push r8
@@ -457,10 +502,19 @@ x_new:
     pop rcx
     ret
 
-; P_NEW p: p_n, the predicate p of a row for those GPUs
+%endif
+
+; P_NEW p, P_NEWE p: p_n, p_ne, the predicate p of a row for those GPUs
 %macro P_NEW 1
 %1_n:
     call x_new
+    jnz %1
+    xor eax,eax
+    ret
+%endmacro
+%macro P_NEWE 1
+%1_ne:
+    call x_newe
     jnz %1
     xor eax,eax
     ret
@@ -471,6 +525,11 @@ P_NEW p_x35_mv
 P_NEW p_x35_mm
 P_NEW p_x35_glu1
 P_NEW p_x35_glub
+%ifndef SASS_SM120
+P_NEWE p_xwv
+P_NEWE p_xgm
+P_NEWE p_xmg
+P_NEWE p_x4_mg_gr
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs
@@ -483,6 +542,8 @@ section .data
 align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
+x_newe_ran:     dd 1, 58,  -1
+x_newe_q4:      dd 1, 58,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
@@ -492,12 +553,16 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd '4exp', 0, 80
+    dd '4exp', 1, 142
     dd 'oss', 1, 58                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran)
     dd 'oss', 0, 80
     dd 'oss', 1, 142
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
     dd '-gli', 0, 80
     dd '-gli', 1, 142
+    dd 'tron', 0, 80
+    dd 'tron', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
@@ -634,7 +699,7 @@ x_mg:
     imul eax,[rbx+MOA_USED]
     XLDB
     mov [rsp],eax                       ; h's ldb
-    mov edi,[rbx+OPA_WT]
+    mov edi,[rbx+OPA_WT]                ; (Q4_K; Q5_K: draft_args.inc)
     mov esi,[rbx+OPA_K]
     call moe_row_bytes
     mov [rsp+4],eax                     ; gate / up row bytes

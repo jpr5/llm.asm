@@ -7,7 +7,8 @@ A model file is hostile: the GPU engines on generated files that contradict them
              the GPU's memory from the host's and runs no kernel (scripts/gpu/vfio.sh null; scripts/gpu/null_linux.sh
              makes it an ordinary program: no hugepage, no root), under scripts/guard_run.c
   --trace    tieops on the tracing driver (scripts/gpu/trace/link.sh ops), the same runtime for the families that the null
-             one has no kernels for (experts, gpt-oss, Qwen4): a prompt of 20 tokens and a decode step are recorded
+             one has no kernels for (experts, gpt-oss, Qwen4): a prompt of 20 tokens and a decode step are recorded.  --drafts:
+             with the layer that Qwen4 drafts with, which the files need then
   --nv       tie-nv (gpu/arm64), built here, against the model of a DGX Spark's driver (gpu/spark/tests/model.py)
   --metal    tie-metal, on a Mac with an Apple GPU
 
@@ -49,6 +50,16 @@ def cases(g):
             other += [[k, 2 * rows[0]] + rows[1:], [k, max(1, rows[0] - 1)] + rows[1:], [k, rows[0] + 1] + rows[1:]]
         for o in other:
             yield "%s %s" % (n, o), [["tdims", n, o], ["again"]], n not in UNREAD or None
+    eh = next((n for n, *_ in g.tn if n.endswith(".nextn.eh_proj.weight")), None)
+    for n, d, t, _ in g.tn if eh else ():               # the layer that Qwen4 drafts with: without it, or with another
+        if n.startswith(eh.split("nextn")[0]):          # shape of it, the engine may refuse, run, or run without drafts
+            yield "no " + n, [["tdel", n]], None
+            block = fuzz.TYPES[t][0] if t != 0 else 32
+            for o in [[d[0] + block] + d[1:], [2 * d[0]] + d[1:], [block] + d[1:]] + [[d[0], x] + d[2:] for x in (2 * d[1], d[1] + 1, d[1] - 1, 1) if x] if len(d) > 1 else [[2 * d[0]], [32]]:
+                yield "%s %s" % (n, o), [["tdims", n, o], ["again"]], None
+            for x in (0, 1, 8, 12, 14, 30):
+                if x != t:
+                    yield "%s of type %d" % (n, x), [["ttype", n, x], ["again"]], None
     big = next(x for x in g.tn if len(x[1]) == 2 and x[0].startswith("blk.0.") and x[1][0] >= 256)
     norm = next(x for x in g.tn if x[0].startswith("blk.0.") and len(x[1]) == 1)
     yield "a row of 2^25 floats", [["tdims", norm[0], [1 << 25]], ["again"]], True
@@ -97,6 +108,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpu", type=os.path.abspath)
     ap.add_argument("--trace", type=os.path.abspath)
+    ap.add_argument("--drafts", action="store_true")
     ap.add_argument("--nv", action="store_true")
     ap.add_argument("--metal", type=os.path.abspath)
     ap.add_argument("--guard", type=os.path.abspath)
@@ -110,7 +122,7 @@ def main():
     files, tables = [g for g in every if g.arch], [g for g in every if not g.arch]
     bad = 0
     with tempfile.TemporaryDirectory(prefix="hostile-") as td:
-        file, table = os.path.join(td, "m.gguf"), None
+        file, table, place = os.path.join(td, "m.gguf"), None, {}
         if tables:                                      # Qwen4's second file, as it is
             table = os.path.join(td, "table.gguf")
             fuzz.apply(tables[0], [], table)
@@ -127,11 +139,14 @@ def main():
             ids = os.path.join(td, "ids")
             open(ids, "w").write(",".join(map(str, range(1, 21))))
 
-            def trace(g, mode):
-                env = dict(os.environ, TIE_MAX_SEQ="1024", **{"TIE_FAST" if mode == "--fast" else "TIE_EXACT": "t"}, **({"TIE_PLE": table} if table and g.arch == "qwen4exp" else {}))
+            def trace(g, mode, draft={}):
+                env = dict(os.environ, TIE_MAX_SEQ="1024", **draft, **{"TIE_FAST" if mode == "--fast" else "TIE_EXACT": "t"}, **({"TIE_PLE": table} if table and g.arch == "qwen4exp" else {}))
                 rc, out, err = fuzz.run(guard + [a.trace, file, "ids", ids, "2"], 120, env, td)
                 return rc, err, rc == 0
-            engines += [("tieops, " + m[2:], lambda g, m=m: trace(g, m), None) for m in ("--fast", "--exact")]
+            if a.drafts:
+                engines += [("tieops, drafting, " + m[2:], lambda g, m=m: trace(g, m, {"TIE_DRAFT": "1"}), "draft") for m in ("--fast", "--exact")]
+            else:
+                engines += [("tieops, " + m[2:], lambda g, m=m: trace(g, m), None) for m in ("--fast", "--exact")]
         if a.nv:
             import engine_test as nv
             program, image = nv.build(os.path.join(td, "nv"))
@@ -151,13 +166,17 @@ def main():
             engines += [("tie-metal, " + m[2:], lambda g, m=m: metal(g, m), ("qwen3", "qwen35", "qwen35moe", "qwen4exp")) for m in ("--fast", "--exact")]
         for name, run, archs in engines:
             for g in files:
-                if archs and g.arch not in archs:
+                if archs == "draft":
+                    fuzz.apply(g, [], file, place)
+                    if b"drafting with the model's own layer" not in run(g)[1]:
+                        print("FAIL  %s, %s: it doesn't draft" % (name, g.name)); bad += 1
+                elif archs and g.arch not in archs:
                     continue
                 n, refused, taken = 0, 0, 0
 
                 def one(what, ops, must):
                     nonlocal bad, n, refused, taken
-                    fuzz.apply(g, ops, file)
+                    fuzz.apply(g, ops, file, place)
                     rc, err, up = run(g)
                     why = fuzz.judge(rc, b"", b"error\n" + err)
                     if not why and must and up:
@@ -175,7 +194,7 @@ def main():
                             json.dump(dict(file=g.name, arch=g.arch, why=why, engine=name, ops=ops, options=[]), open(os.path.join(a.keep, "gpu-%s-%d.json" % (g.name[:-5], bad)), "w"))
                 for c in cases(g):
                     if c[2] is False:
-                        fuzz.apply(g, [], file)
+                        fuzz.apply(g, [], file, place)
                         no = run(g)[1]
                         if name.startswith("tie") and "nv" not in name and "metal" not in name and re.search(b"no kernel|no graph program|has not run on (a card|this GPU)", no):
                             print("      %s does not run %s: only that it refuses the others too" % (name, g.name)); continue
@@ -185,7 +204,7 @@ def main():
                     try:
                         one("at random", fuzz.mutate(g, rnd), None)
                     except (struct.error, OverflowError, OSError):
-                        pass
+                        place.clear()
                 print("%s  %s, %s: %d files, %d refused, %d taken" % ("ok  " if not bad else "    ", name, g.name, n, refused, taken), flush=True)
     print("test_hostile_files: %s" % ("%d FAILED" % bad if bad else "ok"))
     return bad != 0

@@ -51,13 +51,15 @@ grids:
         cells: {cpu: released, nvidia: released, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3.5-35B-A3B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: fast, v710: none, apple: released}
+      - name: Qwen3.6-35B-A3B
+        cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: released}
       - name: Qwen4-35B-A3B
         cells: {cpu: released, nvidia: fast, v100: none, blackwell: none, v710: none, apple: released}
-        notes: {cpu: from source, nvidia: "exact on the L4 in the next release"}
+        notes: {cpu: from source, nvidia: "exact in the next release"}
       - name: Qwen3.8-27B
         cells: {cpu: next, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Muse Glimmer 1.5 30B
-        cells: {cpu: next, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: gpt-oss-20b
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Gemma 4
@@ -68,7 +70,7 @@ grids:
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3-Next, Kev
         cells: {cpu: released, nvidia: none, v100: none, blackwell: none, v710: none, apple: none}
-    after: "NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B in our tests, and we're working on its speed."
+    after: "NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B and Qwen3.5-4B in our tests, and we're working on its speed."
 
   - id: ways
     title: Ways to Run It
@@ -110,7 +112,8 @@ grids:
       - name: Container, CPU
         cells: {aws_amd: released, aws_arm: released, gcp_amd: released, gcp_intel: released, azure_amd: released, azure_intel: released}
       - name: No-OS image, CPU
-        cells: {aws_amd: none, aws_arm: none, gcp_amd: none, gcp_intel: next, azure_amd: released, azure_intel: next}
+        cells: {aws_amd: next, aws_arm: next, gcp_amd: none, gcp_intel: next, azure_amd: released, azure_intel: next}
+        notes: {aws_amd: AWS vouches, aws_arm: AWS vouches}
       - name: No-OS image, NVIDIA GPU
         cells: {aws_amd: next, aws_arm: na, gcp_amd: none, gcp_intel: none, azure_amd: none, azure_intel: none}
         notes: {aws_amd: AWS vouches}

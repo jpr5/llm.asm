@@ -66,6 +66,9 @@ extern cvm_probe_efi
 global efi_puthex, efi_putu
 extern attest_efi_cfg, attest_efi_files
 %endif
+%ifdef BM_NITRO_CPU
+extern attest_will, g_att_fail, vf_again
+%endif
 %ifdef BM_CVM
 extern tdx_detect, cvm_detect
 %ifdef BM_TDXSIM
@@ -260,17 +263,24 @@ efi_entry:
     test    rax, rax
     js      .vf_fail
 .load:
-%ifdef BM_CVM
+%ifdef BM_COPY
     test    r15, r15                    ; whole into memory first: what is measured
-    jnz     .load_whole                 ; (attest.asm) is then what the engine gets,
-.load_copy:                             ; whatever the disk says next
+    jz      .load_copy                  ; (attest.asm, nitro.asm) is then what the engine
+%ifdef BM_NITRO_CPU                     ; gets, whatever the disk says next
+    call    attest_will                 ; (on AWS with a TPM only)
+    test    rax, rax
+    jz      .load_copy
+%endif
+    mov     qword [rel g_copy_first], 1
+    jmp     .load_whole
+.load_copy:
 %endif
     mov     rdi, r13
     call    engine_load
-%ifdef BM_CVM
+%ifdef BM_COPY
     mov     [rel g_payload_spent], rax  ; LOAD_DONE is 0
-    test    r15, r15
-    jz      .load_said
+    cmp     qword [rel g_copy_first], 0
+    je      .load_said
     test    rax, rax
     jg      .load_ok                    ; LOAD_WHOLE: it is there already
 .load_said:
@@ -281,6 +291,32 @@ efi_entry:
     call    vf_failed                   ; a block did not match: that is the error
     test    rax, rax
     jnz     .vf_fail_end
+%ifdef BM_NITRO_CPU
+    cmp     qword [rel g_copy_first], 0 ; no room for the engine's image beside the copy:
+    je      .load_err                   ; again without one, and without evidence
+    cmp     qword [rel g_load + LOAD_WANT], 0
+    je      .load_err
+    cmp     qword [rel g_load + LOAD_MEM], 0
+    jne     .load_err
+    mov     rdi, [rel g_payload]
+    mov     rsi, [rel g_payload_len]
+    call    efi_pages_free
+    xor     eax, eax
+    mov     [rel g_payload], rax
+    mov     [rel g_payload_len], rax
+    mov     [rel g_load + LOAD_WANT], rax
+    mov     [r13 + ENV_ERRMSG], rax
+    lea     rax, [rel efi_file_read]
+    mov     [r13 + ENV_READ], rax
+    call    vf_again                    ; the model check starts again, too
+.no_copy:
+    mov     qword [rel g_copy_first], 0
+    mov     qword [rel g_att_fail], 1
+    lea     rdi, [rel s_no_copy]
+    call    efi_puts
+    jmp     .load_copy
+.load_err:
+%endif
     mov     qword [rel g_load + LOAD_FAILED], 1 ; said again on the platform's console
     lea     rdi, [rel s_nl]
     call    efi_puts
@@ -305,7 +341,12 @@ efi_entry:
     lea     r9, [rel g_tmp]
     call    [r12 + BS_ALLOC_PAGES]
     test    rax, rax
-    js      .no_mem
+    jns     .whole_mem
+%ifdef BM_NITRO_CPU
+    cmp     qword [rel g_copy_first], 0
+    jne     .no_copy
+%endif
+    jmp     .no_mem
 .whole_mem:
     xor     edi, edi
     mov     rsi, r14
@@ -321,7 +362,9 @@ efi_entry:
     mov     rax, [rel g_tmp]
     mov     [rel g_payload], rax
     mov     [rel g_payload_len], r14
-%ifdef BM_CVM
+%ifdef BM_COPY
+    cmp     qword [rel g_copy_first], 0
+    je      .load_ok                    ; the engine has asked for it whole
     lea     rax, [rel efi_copy_read]
     mov     [r13 + ENV_READ], rax
     jmp     .load_copy
@@ -426,7 +469,7 @@ efi_entry:
 %ifdef BM_ATTEST
     call    attest_efi_files            ; the manifest, the model, the event log
 %endif
-%ifdef BM_CVM
+%ifdef BM_COPY
     cmp     qword [rel g_payload], 0    ; a file the engine made its own image of
     je      .kept                       ; (GGUF): measured, and not needed again
     cmp     qword [rel g_payload_spent], 0
@@ -635,7 +678,7 @@ efi_file_read:
     pop     rbp
     ret
 
-%ifdef BM_CVM
+%ifdef BM_COPY
 ; efi_copy_read(rdi = offset, rsi = length, rdx = destination) -> 0, or -1: the
 ; same from the copy in memory (g_payload)
 efi_copy_read:
@@ -1219,6 +1262,9 @@ s_exit_bs:      db "leaving boot services", 10, 0
 s_err_volume:   db "error: cannot open the boot volume", 10, 0
 s_err_model:    db 10, "error: cannot read the payload file", 10, 0
 s_err_mem:      db 10, "error: not enough memory for the payload file", 10, 0
+%ifdef BM_NITRO_CPU
+s_no_copy:      db `\nattest: no room to measure the model in memory first: this start gives no evidence\n`, 0
+%endif
 s_err_map:      db "error: ExitBootServices failed", 10, 0
 %ifdef BM_CVM
 s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image takes the token only as TIE_TOKEN in the user data", 10, 0
@@ -1232,8 +1278,9 @@ g_efi_root:     resq 1
 g_efi_model:    resq 1                  ; payload file, while it is open
 g_payload:      resq 1
 g_payload_len:  resq 1
-%ifdef BM_CVM
+%ifdef BM_COPY
 g_payload_spent: resq 1                 ; 0: the engine has its own image of it
+g_copy_first:   resq 1                  ; 1: read whole before the load step
 %endif
 g_load:         resb LOAD_SIZE          ; the load step's figures (bm.inc)
 g_epoch_base:   resq 1

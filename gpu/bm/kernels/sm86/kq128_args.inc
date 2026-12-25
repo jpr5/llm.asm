@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/kq128_args.inc - predicates and argument writers of the
-; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89),
+; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles),
 ; the dense IMMA GEMMs' conditions (p_kqd) with M a multiple of 128.
 ;
 ; The gate|up product with its SwiGLU (p_kh_glu, q_kh_glu) writes the down
@@ -140,7 +140,10 @@ kh_is_whole:
     div ecx
     cmp eax,90
     jae .whole
-    ; and when a CTA would get no step of the tiles past the whole rounds (kq_ctas)
+    ; and for tiles of few steps, or when a CTA would get no step of the tiles past the whole
+    ; rounds (kq_ctas)
+    cmp dword [rdi+OPA_K],KQ_FEW
+    jbe .whole
     cmp r8d,r9d
     jbe .no
     mov eax,r8d
@@ -471,7 +474,7 @@ p_kg_whole:
     xor eax,eax
     test dword [rdi+OPA_M],127
     jnz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jz .r
     mov edx,[rdi+OPA_WT]
@@ -515,6 +518,137 @@ q_kg_whole:
     mov dword [rcx+14*4],1
     ret
 
+; kg_split(rdi = OPA) -> eax 1: tiles of 128 rows by 128 tokens, one or more an SM, that
+; would leave 7% or more of the last round's SMs idle, and enough steps to split the
+; tiles past the whole rounds over all SMs (two each, or more). Keeps rdi, rsi, rdx
+kg_split:
+    push rdx
+    push rbx
+    mov ebx,[rel ops_ctx+OC_SMS]
+    test ebx,ebx
+    jz .no
+    cmp dword [rdi+OPA_K],KQ_FEW        ; (kq_ctas)
+    jbe .no
+    mov r8d,[rdi+OPA_ROWS]
+    add r8d,127
+    shr r8d,7
+    mov eax,[rdi+OPA_M]
+    shr eax,7
+    imul r8d,eax                        ; tiles
+    cmp r8d,ebx
+    jb .no
+    mov eax,r8d
+    xor edx,edx
+    div ebx
+    test edx,edx
+    jz .no
+    mov r9d,edx                         ; past the whole rounds
+    inc eax
+    imul eax,ebx
+    imul eax,eax,93
+    imul ecx,r8d,100
+    cmp ecx,eax
+    jae .no
+    mov eax,[rdi+OPA_K]
+    shr eax,6
+    imul eax,r9d
+    lea ecx,[rbx*2]
+    cmp eax,ecx
+    jb .no
+    mov eax,1
+    jmp .r
+.no:
+    xor eax,eax
+.r: pop rbx
+    pop rdx
+    ret
+
+; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another
+; split rounds the sums in another order, so without the rows under test only the kind of file
+; takes it whose logits were compared with it: Qwen3.8-27B's, 5,120 values in a row (as in
+; Qwen3.5-27B and 3.6-27B) and an MTP block (which those two don't have)
+extern g_q35_mtp
+p_kg:
+    xor eax,eax
+    call f35_new
+    jz .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .any
+    cmp dword [rel g_q35_mtp],0
+    je .r
+    cmp dword [rdi+OPA_K],5120
+    je .any
+    cmp dword [rdi+OPA_M],5120
+    jne .r
+.any:
+    call p_kq
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_M],127
+    jnz .r
+    call f35_tiles
+    test eax,eax
+    jnz kg_split
+.r: ret
+
+; q_kg: q_kg_whole's arguments, stream-K over a CTA an SM, then the fixup
+q_kg:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    call q_kg_whole
+    mov r14d,[r12+OC_SMS]
+    mov [rdi+QA(0x40)],r14d
+    A64 0x48, [r12+OC_KQ_FX]
+    mov [r13+12*4],r14d
+    mov dword [r13+13*4],1
+    lea rsi,[rel k_kq_fixup_128w]
+    cmp dword [rbx+OPA_WT],WT_Q6_K
+    jne .f
+    lea rsi,[rel k_kq_fixup_128e]
+.f: mov edx,128
+    mov ecx,0x400
+    mov r8d,512
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_OUT_VA]
+    A64 0x08, [r12+OC_KQ_FX]
+    mov rcx,[r12+OC_STATE]
+    sub rcx,8
+    mov [rdi+QA(0x10)],rcx
+    mov ecx,[rbx+OPA_LDY]
+    test ecx,ecx
+    jnz .ld
+    mov ecx,[rbx+OPA_M]
+.ld:
+    mov [rdi+QA(0x18)],ecx
+    mov ecx,[rbx+OPA_K]
+    shr ecx,6
+    mov [rdi+QA(0x1c)],ecx
+    mov ecx,[rbx+OPA_M]
+    shr ecx,7
+    mov [rdi+QA(0x20)],ecx
+    mov [rdi+QA(0x24)],r14d
+    mov [rax+12*4],r14d
+    mov dword [rax+13*4],1
+    mov dword [rax+14*4],1
+.r: add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; p_kg_glu(rdi = the FFN_GLU, rdx = the down MATMUL after it): gate and up one
 ; Q4_K matrix in the file, the down one a type that q35_kq reads, and its input
 ; the pair's only output
@@ -549,7 +683,7 @@ p_kg_glu:
     call p_glu_kq
     test eax,eax
     jz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jz .r
     mov edx,WT_Q4_K                     ; the 64 x 128 GEMM over both: whole tiles
@@ -611,6 +745,21 @@ q_kg_glu:
     mov [r12+OC_Q8X_SC],r14
     mov [r12+OC_Q8X_SS],r15
     lea r14,[rel q_kg_whole]
+    mov rdi,rbx
+    call p_kg
+    test eax,eax
+    jz .whole
+    lea r14,[rel q_kg]
+    lea rsi,[rel k_kq4g_imma_128]
+    mov r15d,232
+    mov r13d,0xD000
+    cmp dword [rbx+OPA_WT],WT_Q6_K
+    jne .go
+    lea rsi,[rel k_kq6g_imma_128]
+    mov r15d,248
+    mov r13d,0xD400
+    jmp .go
+.whole:
     lea rsi,[rel k_kq4g_imma_128]
     mov r15d,232
     mov r13d,0xD000

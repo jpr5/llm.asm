@@ -757,7 +757,9 @@ as llama.cpp's `--ple`. `gguf.s` maps both files into one read-only range
 indexes the table's tensors after the model's, and the one weights buffer
 covers both. The nextn (MTP) layer is not run.
 
-The full-attention layers attend as Qwen4's QSA does (llama.cpp's
+A context of no more positions than the indexer keeps (`top_k` + 3) attends to all of
+them, so the program leaves the indexer out there.  In a longer one
+the full-attention layers attend as Qwen4's QSA does (llama.cpp's
 `build_qsa_sel` / `build_qsa_mask`): op `qsa_index` (26) normalizes and
 rotates the indexer's queries (4 heads of 128, from the BF16 `q_proj`: the
 BF16 rows `k_mv_bf16`, `k_mm_bf16` / `k_mmf_bf16` are new in the pack), keeps
@@ -846,8 +848,9 @@ with a model an answer in fast mode and exact mode's
 [reference answers](EXACT.md#reference-answers). Run on the M5 Max on December 23,
 2026: Qwen3-0.6B, Qwen3-4B and Qwen3.5-4B Q4_K_M gave all five.
 
-`tie-serve` passes the PLE table to the engine as `TIE_PLE` (its own
-`TIE_PLE`, else `model/ple/`, else `model/ple.path`), says so and stops when
+`tie-serve` names a Qwen4 model's PLE table to the server as `PLE_PATH` (its own
+`PLE_PATH`, or `TIE_PLE`, the older name; else the file in `model/ple/`, else the one that
+`model/ple.path` names), and the server hands it to the engine.  It says so and stops when
 a linked file is not there (a drive not attached), and runs the server with
 the model's own context (`CTX_LEN=auto`, up to 65,536 tokens) unless
 `CTX_LEN` says otherwise. The worker's READY carries the file's template as
@@ -871,6 +874,13 @@ upstream pins it) are two files. With both in one directory D:
 
     make metal-macos MODEL=D/Qwen4-...-Q4_K_M.gguf PLE=D/Qwen4-...-PLE.gguf LINK=1
     build/metal/tie-macos/bin/tie-serve         # 127.0.0.1:8080, fast mode
+
+or with the [download](#the-download), without a build:
+
+    PLE_PATH=D/Qwen4-...-PLE.gguf tie-serve D/Qwen4-...-Q4_K_M.gguf
+
+**Up to v0.8.6, set `PLE_PATH` yourself, always.**  `tie-serve` doesn't find the table in the
+package there, and the server stops with "needs its PLE table".
 
 then any OpenAI client on `http://127.0.0.1:8080/v1/chat/completions`
 (model id: the file name without `.gguf`). Drop `LINK=1` to copy both files

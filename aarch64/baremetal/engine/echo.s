@@ -99,6 +99,15 @@ engine_info:
         str     x0, [x19, #EI_THREADS]
         LDG     x9, g_nslots
         str     x9, [x19, #EI_SLOTS]
+        ADRL    x9, g_cfg                       // engine=--exact: it gives receipts, as the
+        ldr     x0, [x9, #CFG_ENGINE]           // real one (of token ids that it makes up)
+        cbz     x0, 1f
+        ADRL    x1, s_exact
+        bl      k_streq
+        cbz     x0, 1f
+        ADRL    x9, s_f32
+        str     x9, [x19, #EI_EXACT]
+1:
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -276,6 +285,8 @@ upper_fn:
 
         .section .rodata
 s_name: .asciz "echo"
+s_exact: .asciz "--exact"
+s_f32:  .asciz "f32"
 
         .bss
         .balign 8

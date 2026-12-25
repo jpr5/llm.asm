@@ -24,7 +24,7 @@ func TestNotComparedIsSaid(t *testing.T) {
 		return strings.Join(w, "\n")
 	}
 	w := warnings(Expect{})
-	for _, want := range []string{"the build manifest is the server's own", "NOT compared with anything: it is the program that answers", "AMD's certificates not checked for revocation", "not pinned (the cloud's guest firmware"} {
+	for _, want := range []string{"the build manifest is the server's own", "NOT compared with anything: it is the program that answers", "AMD's certificates not checked for revocation"} {
 		if !strings.Contains(w, want) {
 			t.Errorf("no warning %q in\n%s", want, w)
 		}

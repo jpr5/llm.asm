@@ -261,5 +261,11 @@
    ["blk.%d.indexer.q_proj.weight", "BF16 Q4_K Q5_K Q6_K Q8_0"],
    ["blk.%d.indexer.k_proj.weight", "BF16 Q4_K Q5_K Q6_K Q8_0"],
    ["blk.%d.indexer.q_norm.weight", "F32"],
-   ["blk.%d.indexer.k_norm.weight", "F32"]]}
+   ["blk.%d.indexer.k_norm.weight", "F32"],
+   ["blk.%d.nextn.eh_proj.weight", "Q4_K Q5_K Q6_K Q8_0"],
+   ["blk.%d.nextn.enorm.weight", "F32"],
+   ["blk.%d.nextn.hnorm.weight", "F32"],
+   ["blk.%d.nextn.hc_head_norm.weight", "F32"],
+   ["blk.%d.nextn.hc_head_down.weight", "Q4_K Q5_K Q6_K Q8_0"],
+   ["blk.%d.nextn.hc_head_up.weight", "Q4_K Q5_K Q6_K Q8_0"]]}
 ]

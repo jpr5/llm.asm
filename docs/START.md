@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run, on December 23, 2026: Azure, the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B.  Google Cloud and AWS are written and tested with stand-ins for the clouds' tools, not yet on the clouds.
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu g6.xlarge` with Qwen3-4B, in us-west-2 (December 24).  Google Cloud's container is written and tested with a stand-in for Google's tool, not yet on Google Cloud.
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -14,7 +14,7 @@ tie stop NAME                        # delete it
 ## What you need
 
 - An account on Azure, Google Cloud or AWS, and that cloud's own command-line tool, signed in: `az login`, `gcloud auth login` or `aws login`.  `tie` runs that tool.  It never sees your password or a key, and it uses no shell.
-- Room in your quota for 2 vCPUs.  Azure often starts at 0 for its confidential machines, and `start` then says where to ask for more.
+- Room in your quota for 2 vCPUs.  Azure often starts at 0 for its confidential machines, and a new AWS account can start low too.  `start` looks before it creates anything, and says where to ask for more.
 
 ## What start does
 
@@ -27,7 +27,7 @@ tie stop NAME                        # delete it
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  It never touches anything without that mark.
+**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -70,6 +70,8 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
 | aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
 
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  It needs an `aws` tool from May 2025 or later.
+
 ## Options
 
 | option | |
@@ -89,6 +91,8 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 ## Using the server
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
+
+**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.
 
 ## An image of your own
 

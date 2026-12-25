@@ -208,10 +208,26 @@ q8g:
     imul eax,ecx
     cmp eax,40
     jae .t128
+    ; few long rows in fewer tiles of 64 x 64 than SMs (Qwen4: 256 of 8,192): small tiles, whose
+    ; four warps share K, reach them all
+    cmp r14d,256
+    ja .few_d
+    test dword [rbx+OPA_K],127
+    jnz .few_d
+    cmp dword [rbx+OPA_K],4096
+    jb .few_d
+    mov eax,[rbx+OPA_ROWS]
+    add eax,63
+    shr eax,6
+    imul eax,ecx
+    cmp eax,[r12+OC_SMS]
+    jb .t16
+.few_d:
     cmp dword [rbx+OPA_ROWS],192
     ja .t64
     cmp r14d,1024
     ja .t64
+.t16:
     mov rdi,r13
     lea rsi,[rel q35_k_gemm_imma_16x16_sk4_q8_0]
     mov edx,64
@@ -1518,7 +1534,8 @@ q_mg6_grp:
 ; s_sorted_tok, s_sorted_slot, s_sorted_prob; multi-arch's moe_slots)
 ; ---------------------------------------------------------------------------
 %define MOE_SLOTS       (MAX_CHUNK * MOE_MAX_K)
-%define MOE_SCRATCH     (MAX_CHUNK * MOE_MAX_E * 4 + 5 * MOE_SLOTS * 4 + 2 * 4096 + MOE_MAX_E * MAX_CHUNK * 4)
+; its bytes a token of a chunk (OC_MAX_CHUNK); and two tables by expert
+%define MOE_ROW         (MOE_MAX_E * 4 + 5 * MOE_MAX_K * 4 + MOE_MAX_E * 4)
 moe_name:   db "blk.0.ffn_gate_exps.weight"
 moe_name_n  equ $ - moe_name
 ; moe_alloc() -> rax 0 | -1
@@ -1531,23 +1548,28 @@ moe_alloc:
     call t_find
     test rax,rax
     jz .ok
-    mov edi,MOE_SCRATCH
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edi,edi,MOE_ROW
+    add edi,2 * 4096
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rel moe_logits],rax
-    add rax,MAX_CHUNK * MOE_MAX_E * 4
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edx,ecx,MOE_MAX_E * 4
+    imul ecx,ecx,MOE_MAX_K * 4
+    add rax,rdx
     mov [rel moe_sids],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_sprob],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_stok],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_sslot],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_sprob2],rax
-    add rax,MOE_SLOTS * 4
+    add rax,rcx
     mov [rel moe_cnt],rax
     add rax,4096
     mov [rel moe_off],rax

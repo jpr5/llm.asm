@@ -139,7 +139,7 @@ SNAP=$(printf '%s\n' "$OUT" | grep -o 'snap-[0-9a-f]*' | tail -1)
 [ -n "$SNAP" ] || die "coldsnap gave no snapshot id: $OUT"
 say "snapshot $SNAP"
 if ! AMI=$(aws ec2 register-image --region "$REGION" --name "$NAME" --description "$DESC" \
-	--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --imds-support v2.0 \
+	--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --imds-support v2.0 --tpm-support v2.0 \
 	--root-device-name /dev/xvda \
 	--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAP,VolumeType=gp3,DeleteOnTermination=true}" \
 	--query ImageId --output text 2>/tmp/r.err); then

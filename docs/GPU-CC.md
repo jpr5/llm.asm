@@ -733,7 +733,7 @@ session ends.
 5. The session exports a secret.  From its first 32 bytes both sides make every other key, each by a name.  A copy channel's keys come from
    a seed that moves on with each such channel, so both sides have to open channels in the same order.
 6. The driver says that it has its keys, and the firmware goes on.  From here on each message to it is encrypted, in whole pages, and numbered.
-7. A heartbeat inside the session, every 4 seconds at the latest.
+7. A heartbeat inside the session, every 4 seconds at the latest, from the moment the driver tells the firmware to expect it.
 
 **Does the GPU ask who is there?**  Not on Blackwell, by the source.  On Hopper (H100) it does: the driver answers with a certificate and a
 private key of NVIDIA's that stand in its source.  We don't use that key, so an H100 is out by this way.  What switches the question off is one line
@@ -793,7 +793,7 @@ signature or the key exchange on top, which we would have to write.
 - The channels' queues in the GPU's memory, their keys, and work through the security engine: in Go that has run on a card, in the no-OS driver it doesn't exist.
 - The heartbeat once the firmware runs.
 - The GPU's report as evidence.
-- The image itself: the platform for a GPU together with the one for confidential VMs, and memory for the GPU that the host may see.
+- The image itself: the platform for a GPU together with the one for confidential VMs, and memory for the GPU that the host may see.  Without a GPU our image [has run with AMD SEV](BAREMETAL-X86.md#amd-sev-on-google-cloud), which a G4 has.
 
 ## Before this is more than a proof
 

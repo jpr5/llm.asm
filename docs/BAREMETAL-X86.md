@@ -779,6 +779,19 @@ the order they came, shown under QEMU and [on Azure](#intel-tdx-on-azure).
 Not run: other sizes and zones, C4, a model of 4 GiB or more, five-level paging on a
 real machine, and a firmware that leaves memory unaccepted.
 
+### AMD SEV on Google Cloud
+
+The same image also finds out whether it is a guest with plain AMD SEV (`x86/baremetal/platform/sev.asm`): the memory is encrypted, and the host sees the registers.  Google has it on N2D, and it's what a
+G4 with a GPU has.  The image marks all of its memory as encrypted in its page tables, and maps what the network card may see a second time, without the mark.  A Google Cloud image of it
+needs the guest OS feature `SEV_CAPABLE`.
+
+- **It attests nothing yet on such a machine.**  AMD signs nothing with plain SEV, so there Google's vTPM would have to vouch, and `GET /v1/attestation` has no answer for that.
+- **The memory is encrypted, not checked.**  The host can put old contents back.
+- **SEV-ES, and SEV-SNP without a paravisor, it can't do.**  It has a check that says so and stops, which no such machine has tried yet.
+
+Run on an n2d-standard-2 (AMD Milan, us-central1-a) on December 24, 2026: both cores started, gVNIC up, listening 3.8 s after the image's entry, and a small test model with random weights gave the same text as
+under QEMU.  `make test-baremetal-sev-x86` checks the page tables under QEMU, where a bit that the CPU ignores says "encrypted".
+
 ## Phase 7, first half: virtio-net on Google Cloud's older x86 machine types
 
 Google Cloud's x86 machine types before the third generation (N1, N2,

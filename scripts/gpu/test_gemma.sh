@@ -15,7 +15,8 @@
 #            a generated token, on the emulator, near the CPU engine's
 #            (tests/exact/gpu/fast_prompts.py); and the same with chunks of 8,
 #            where the sliding layers' caches (16 rows then) wrap. GEMMA: g16 (the 12B's grouping
-#            of heads, the default), g8 (the 31B's, in three files) or a4b (26B-A4B's experts, in two files)
+#            of heads, the default), g8 (the 31B's, in three files) a4b (26B-A4B's experts, in two files)
+#            or e2 (E2B's and E4B's per-layer inputs and shared caches, in two files)
 # x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy, cc; server: go.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -32,7 +33,7 @@ server)
 	for e in 86 70 120; do sh scripts/gpu/trace/link.sh gpu$e build/tie-gpu$e; done
 	sh scripts/gpu/trace/link.sh ops build/tieops86
 	rc=0
-	for m in synth-gm-g16.gguf synth-gm-g8.gguf; do
+	for m in synth-gm-g16.gguf synth-gm-g8.gguf synth-gm-e2b.gguf; do
 		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
 		(cd "$out" && TIE_FAST=t python3 "$top/gpu/vfio/front_test.py" --server "$top/build/server/server" --cpu "$top/build/asm-llm" \
 			--cpu35 "$top/build/asm-llm-qwen35" --front "$top/build/gpu/vfio/nvidia-linux/front" --gpu "$top/build/tie-gpu86" $m) || rc=1
@@ -62,6 +63,7 @@ fast)
 	case ${GEMMA:-g16} in
 	a4b)	fp a4b "$out/ids3+1" "$out/ids18:8+1"; fp a4q "$out/ids3+1" "$out/ids40+1"
 		ada a4q "$out/ids40+1" ;;
+	e2)	fp e2q "$out/ids3+1" "$out/ids18:8+1"; fp e2b "$out/ids3+1" "$out/ids40+1" ;;
 	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1"
 		fp g8q "$out/ids3+1"; ada g8a "$out/ids40+1"; ada g8b "$out/ids40+1" ;;
 	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;

@@ -111,10 +111,14 @@ p_gm_few64:
 p_gm_embed:
     xor eax,eax
     cmp dword [rel g_arch_buf],'gemm'
-    je p_x_k256
+    je .gm
     cmp dword [rel g_arch_buf],'muse'
     je p_x_k256
 .r: ret
+.gm:                                    ; (not E2B's and E4B's table of per-layer inputs)
+    test dword [rdi+OPA_ADD],2
+    jz p_x_k256
+    ret
 
 ; RoPE: q, k and v normed, every rotary dim, the head's width
 p_gm_rope_256:
@@ -300,6 +304,54 @@ a_gm_norm_mul:
     mov [rdi+0x190],eax
     ret
 
+; OP_PLE_IN, OP_PLE_GATE (gemma_kernels.inc)
+p_gm_ple_in:
+    xor eax,eax
+    cmp dword [rdi+PIA_N],256
+    jne .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+a_gm_ple_in:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+PIA_W]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x180],eax
+    mov r8d,[rsi+PIA_EPS]
+    mov [rdi+0x184],r8d
+    mov r8d,[rsi+PIA_C]
+    mov [rdi+0x188],r8d
+    mov r8d,[rsi+PIA_C2]
+    mov [rdi+0x18c],r8d
+    shr eax,8
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+a_gm_ple_gate:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov eax,[rsi+PGA_COL]
+    shl rax,2
+    add rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x170],rax
+    mov eax,[rsi+PGA_LDX]
+    mov [rdi+0x17c],eax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x178],eax
+    add eax,255
+    shr eax,8
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
 a_gm_softcap:
     call a_x_scale
     mov eax,__float32__(1.0)
@@ -312,6 +364,13 @@ a_gm_rope:
     call a_x_rope
     mov r8d,4
 gm_rope_tail:
+    test dword [rsi+ATA_FLAGS],ATF_QALONE
+    jz .kv                              ; q alone: no warp for a KV head, and rows of q
+    mov eax,[rsi+ATA_NH]
+    mov [rcx+12*4],eax
+    imul eax,[rsi+ATA_HDIM]
+    mov [rdi+0x1a0],eax
+.kv:
     call gm_mask
     mov [rdi+0x1c4],eax
     mov eax,[rsi+ATA_FLAGS]
@@ -450,10 +509,13 @@ a_gm_attn1:
 ; a layer without v (ATF_VISK): its rows are q | k
 gm_ldq:                                 ; -> eax the elements that v doesn't take
     xor eax,eax
-    test dword [rsi+ATA_FLAGS],ATF_VISK
+    test dword [rsi+ATA_FLAGS],ATF_VISK | ATF_QALONE
     jz .r
     mov eax,[rsi+ATA_NKV]
     imul eax,[rsi+ATA_HDIM]
+    test dword [rsi+ATA_FLAGS],ATF_QALONE   ; (nor k)
+    jz .r
+    add eax,eax
 .r: ret
 
 a_gm_ropef:

@@ -171,6 +171,37 @@ cv_q51:
     add rsp,136
     ret
 
+; cv_bf16q(rdi = dst row, rsi = src row, rdx = cols): a BF16 row as a Q8_0 row by the float route
+cv_bf16q:
+    sub rsp,136
+    lea r8,[rdi+rdx]                    ; the scales after the K codes
+    shr rdx,5
+.b: pxor xmm7,xmm7                      ; max |w|
+    xor ecx,ecx
+.w: movdqu xmm1,[rsi+rcx]
+    pxor xmm0,xmm0
+    pxor xmm2,xmm2
+    punpcklwd xmm0,xmm1                 ; a BF16 is an f32's upper half
+    punpckhwd xmm2,xmm1
+    movups [rsp+rcx*2],xmm0
+    movups [rsp+rcx*2+16],xmm2
+    andps xmm0,[rel cv_q51.abs]
+    andps xmm2,[rel cv_q51.abs]
+    maxps xmm7,xmm0
+    maxps xmm7,xmm2
+    add ecx,16
+    cmp ecx,64
+    jb .w
+    mov r11,rsp
+    call q80_float
+    add rsi,64
+    add rdi,32
+    add r8,2
+    dec rdx
+    jnz .b
+    add rsp,136
+    ret
+
 ; q80_float(r11 = 32 weights f32, xmm7 = the largest of |w|, in any lane, rdi =
 ; their codes, r8 = their fp16 scale): the float route's Q8_0 block
 q80_float:

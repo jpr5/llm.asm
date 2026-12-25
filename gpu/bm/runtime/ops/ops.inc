@@ -163,6 +163,8 @@
 %define OP_ATTN_REL     44      ; attention without RoPE over q = A0 and the caches: a score plus sum_j A3[b][h][j] W0[d][j]
                                 ;  at distance d < M, 0 beyond; A1 a sink a head and row (ATA_*, ATA_RING)
 ; Gemma 4's norms between two matrix products (docs/EXACT.md "Gemma 4"), n(v) = rmsnorm(v):
+%define OP_PLE_IN       45      ; A2[B, K] = rmsnorm(A0) per group of PIA_N * (W PIA_C) + A1 * PIA_C2 (PIA_*)
+%define OP_PLE_GATE     46      ; A2[B, M] = gelu(A0[B, M]) * A1[b][PGA_COL + i] (PGA_*)
 %define OP_NORM_MIX     39      ; A3[B, K] = (A3 + t) * NXA_S[0], t = n(A0) * NXA_W1, or with A1:
                                 ;  n(n(A0) * NXA_W1 + n(A1) * NXA_W2) * NXA_WF; then, of the new
                                 ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
@@ -207,7 +209,10 @@
 %define OPA_WT2         296     ; u32
 %define OPA_ROWS        300     ; u32 runtime: B of the graph being recorded
 %define OPA_LANE        304     ; u32 runtime: the lane it was called in (OP_LANE)
+%define OPA_STATE       308     ; u32 runtime: what its kernels' state block is past OC_STATE (HEAD_STATE, for a
+                                ;  head's attention, which stands at the last row's position)
 %define OPA_SIZE        320
+%define HEAD_STATE      32      ; the dense families' second state block: the last row's, as one token's
 %define OPA_NACT        8       ; activation slots: IN, IN2, OUT, A3..A7
 
 %define NO_ACT          0xffffffff
@@ -236,6 +241,8 @@
 %define ATA_SINK        (OPA_AUX + 120) ; u64 ATTENTION: a sink a query head (f32 [heads]), a score
                                         ;  without a value; 0: none. Rows with PM_SINK alone take it
 %define ATA_RING        (OPA_AUX + 116) ; u32 OP_ATTN_REL: position p is in row p & (this - 1) of the caches
+%define ATA_KVOF        (OPA_AUX + 116) ; u32 ROPE_KV, ATTENTION, before their caches: these are another layer's, its
+                                        ;  number + 1 (0: this layer's)
 %define NRA_W           (OPA_AUX + 0)   ; OP_NORM: weights VA
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
@@ -261,7 +268,16 @@
                                         ; perm pairs, asks for halves instead)
 %define ATF_VNORM       64              ; ROPE_KV: v through an RMSNorm per head with weights 1
 %define ATF_VISK        128             ; ROPE_KV, Gemma 4's ATTENTION: no v rows: v is k before its norm and RoPE
+%define ATF_QALONE      256             ; ROPE_KV, ATTENTION (Gemma 4): the rows are q alone, K and V are in the caches already
 
+; OP_PLE_IN, OP_PLE_GATE: Gemma 4's per-layer inputs, PIA_N values a layer
+%define PIA_W           (OPA_AUX + 0)   ; f32 [PIA_N] VA
+%define PIA_EPS         (OPA_AUX + 8)   ; f32
+%define PIA_C           (OPA_AUX + 12)  ; f32
+%define PIA_C2          (OPA_AUX + 16)  ; f32
+%define PIA_N           (OPA_AUX + 20)  ; u32
+%define PGA_COL         (OPA_AUX + 0)   ; u32 A1's first column
+%define PGA_LDX         (OPA_AUX + 4)   ; u32 A1's row stride in floats
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA
 %define CVA_NQK         (OPA_AUX + 8)   ; u32 q/k heads

@@ -1175,6 +1175,8 @@ emit:
     lea rdx,[rel ops_ctx]
     mov rcx,r15
     mov r8,r14
+    mov eax,[r12+OPA_STATE]
+    add [rel ops_ctx+OC_STATE],rax
     call [rbx+PE_ARGS]
     mov rax,[rbx+PE_SHAPE]
     test rax,rax
@@ -1185,6 +1187,8 @@ emit:
     lea rcx,[rel ops_ctx]
     call rax
 .noted:
+    mov eax,[r12+OPA_STATE]
+    sub [rel ops_ctx+OC_STATE],rax
     mov dword [rel enc_row_cfg],0
     mov dword [rel enc_row_pf],0
     mov eax,[rel ops_short]             ; a further launch the row couldn't have: the
@@ -1495,6 +1499,8 @@ out_slots:
     db 1 << 2           ; CONV_RES
     db 1 << 2           ; HEADS
     db 1 << 2           ; ATTN_REL
+    db 1 << 2           ; PLE_IN
+    db 1 << 2           ; PLE_GATE
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

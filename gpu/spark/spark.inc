@@ -62,6 +62,7 @@
         .equ    HOW_ENGINE, HOW_FAST + HOW_OWN  // the engine's way
         .equ    HOW_NEXT, 64                    // (gpu/arm64: under test in fast mode, a prompt's attention with att.asm's kernels, its delta rule 32 tokens at a time)
         .equ    HOW_INT8, 128                   // (gpu/arm64: under test in fast mode, a prompt's matrices in 8 bits, fast.s)
+        .equ    HOW_AHEAD, 256                  // (gpu/arm64: under test, Nemotron's experts' rows fetched ahead into the L2 cache, moe.s)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

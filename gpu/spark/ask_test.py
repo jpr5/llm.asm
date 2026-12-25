@@ -165,6 +165,43 @@ def four(d, program, image, job=ask, args=(), names=None, runs=1, table=True):
     return rc if not left else -1, out, machines
 
 
+REAL = {"gemma-4-26b-a4b-it-ud-q4_k_m": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "nemotron-3.5-lightning-30b-a3b-q4_0": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+        "nemotron-3-nano-4b-q4_k_m": "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf"}
+
+
+def fifth(d, program, image, which, job=ask, args=(), names=None, runs=1):
+    """Gemma 4 26B-A4B and the Nemotrons, by a file with the real one's header and zeros, with as few layers as have each kind of
+    tensor once.  As second()"""
+    sys.path.append(os.path.join(ask.ROOT, "tests", "exact", "gpu"))
+    import test_real_files
+    model, questions = ask.recorded(which)
+    t.check("%s: %d questions, each prompt's ids the recorded ones" % (which, len(questions)), len(questions) == 4 and all(q["ids"] for q in questions))
+    with open(os.path.join(ask.ROOT, "tests", "exact", "gpu", "real_files.json")) as f:
+        head = json.load(f)[REAL[which]]
+    file = os.path.join(d, REAL[which])
+    test_real_files.write(file, head["keys"], head["tensors"])
+    vocab = next(x[1][1] for x in head["tensors"] if x[0] == "token_embd.weight")
+    flat = struct.pack("<d", math.log(1 / vocab))       # (a power of two)
+    zeros = [dict(q, lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
+    asked = [q for n in names for q in questions if q["name"] == n] if names else questions
+    left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
+    left = list(TOKENS or left)
+    keep, other = (ask.recorded, ask.build, ask.checksum, ask.available), ask.recorded()
+    ask.recorded = lambda w=None: (dict(model, bytes=os.path.getsize(file)), zeros) if w == which else other
+    ask.build, ask.checksum, ask.available = lambda folder: program, lambda path: model["sha256"], lambda: 110.0
+    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
+
+    def work(m, l):
+        if l["at"] == last:
+            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    machines = [e.Gpu(image, work) for _ in range(runs)]
+    rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
+    ask.recorded, ask.build, ask.checksum, ask.available = keep
+    print(out)
+    os.remove(file)
+    return rc if not left else -1, out, machines
+
+
 def main():
     model, questions = ask.recorded()                   # (it stops when an id differs from the record's)
     with open(os.path.join(ask.ROOT, "tests", "exact", "answers", "requests.json")) as f:
@@ -266,6 +303,11 @@ def main():
     t.check("Qwen4: every token right, twice, with its table", rc == 0 and out.count(": right") == 8, out)
     rc, out, _ = four(d, program, image, args=["--fast"], runs=2)
     t.check("Qwen4, --fast: the same", rc == 0 and out.count("every token exact mode's") == 4, out)
+    for which in REAL:
+        rc, out, _ = fifth(d, program, image, which)
+        t.check("%s: every token right, twice" % which, rc == 0 and out.count(": right") == 8, out)
+        rc, out, _ = fifth(d, program, image, which, args=["--fast"], runs=2)
+        t.check("%s, --fast: the same" % which, rc == 0 and out.count("every token exact mode's") == 4, out)
     rc, out, m = four(d, program, image, table=False)
     t.check("Qwen4 without its table: nothing is started", rc == -1 and "NOT RUN: another file" in out and not m[0].list, out)
     rc, out, _ = second(d, program, image)

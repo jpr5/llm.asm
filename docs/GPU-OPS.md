@@ -1387,8 +1387,8 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| Qwen3.6-35B-A3B | does not start: its Q6_K experts' kernels are SM86 code | under test: `TIE_EXACT=t` |
-| gpt-oss-20b, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| Nemotron 3.5 Lightning, Nemotron 3 Nano 4B, Gemma 4 26B-A4B | under test: `TIE_FAST=t` | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1408,9 +1408,19 @@ tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 <a id="mixtures-on-blackwell"></a>
 **Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
 Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for gpt-oss-20b, which starts with `TIE_FAST=t`
-alone.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
+alone.  So does Qwen3.6-35B-A3B's fast mode: upstream's kernels for Q6_K experts are SM86 code, so
+the layers that have such experts run them on exact mode's kernels.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
 no Blackwell card has run them.  The engine for a DGX Spark reads the same models with them in both
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
+
+**Nemotron and Gemma 4.** Three files have kernels here in both modes: Nemotron 3.5 Lightning's Q4_0 file, Nemotron 3
+Nano 4B's Q4_K_M (`nemo120_rows.inc`) and Gemma 4 26B-A4B's UD-Q4_K_M from Unsloth (`gemma120_rows.inc`).  No Blackwell
+card has run them, so they start with `TIE_EXACT=t` or `TIE_FAST=t` alone.  Lightning's Q8_0 file and Nemotron 3 Nano
+30B-A3B don't start: their experts are Q8_0 rows.  The engine for a DGX Spark reads the same three files.  The kernels pass on the emulator under Blackwell's distances, and
+`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh nmoe` (or `mamba`; `GEMMA=a4q` with `gemma`) compares this build's
+launches with the CPU engine there on small files.  Gemma's are for the types of Unsloth's UD-Q4_K_M file; a small file
+with Q5_0 and Q6_K experts is refused at the start.  Nemotron's fast mode takes a prompt's rows as packed FP16 from a kernel of its own
+(`gpu/arm64/f16p.asm`), because upstream's has no Blackwell form.
 
 **Exact mode** starts for the architectures that have run in it on such a card,
 `qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses
@@ -3850,8 +3860,8 @@ took at most 21,236 MiB.
 
 E2B and E4B are refused at the start, because no card has run them.  `TIE_FAST=t` and `TIE_EXACT=t` start them for a test.  On the
 emulator small files with their layers give the CPU engine's bytes in exact mode, and files with the
-real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack and the Blackwell build have
-none of these kernels, so Gemma 4 does not start there either.
+real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack has none of these kernels, so Gemma 4 does not start there either; on Blackwell
+26B-A4B is under test ([above](#mixtures-on-blackwell)), and the others don't start.
 
 Memory: a tieops without a GPU was given files with the models' shapes and
 an assumed Q4_K_M mix of types.  It asked for this much:
@@ -3957,7 +3967,7 @@ and the program's reserve: Meta's 4-bit file and its cache take 16.7 GB at 4,096
 tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24 GB.
 
 The container and the no-OS image take it.  The no-OS image ran on an A10G (g5.xlarge) and an L4
-(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have the kernels.
+(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have all its kernels.
 
 On an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver
 595.112.07, December 24, 2026), with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256

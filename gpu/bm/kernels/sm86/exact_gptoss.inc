@@ -547,9 +547,7 @@ align 256
     S_END_KERNEL
 %endmacro
 XNORM_QF k_x_norm_qf, 16
-%ifndef SASS_SM120                      ; (Nemotron's alone)
 XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
-%endif
 %ifndef X_NO_KEEP
 XNORM_QF k_x_norm_f, 16, 0, 0
 %endif
@@ -849,9 +847,7 @@ align 256
     S_END_KERNEL
 %endmacro
 XRDOTS2 k_x_go_rdots2, 1
-%ifndef SASS_SM120
 XRDOTS2 k_x_nm_rdots2, 0
-%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_moe_sumb: the routes' sum with each expert's bias (exact_moe.inc XMSUM)

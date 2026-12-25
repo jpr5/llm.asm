@@ -296,7 +296,7 @@ def play(folder, path, a):
     large = ask.mixture(model)
     SIZES = (512, 1792) if "ple" in model else (512, 4096)
     if a.next and large:
-        say("--next", "those kernels are for the two 4B files")
+        say("--next", "those kernels are for the two Qwen 4B files")
         return 8
     if (a.vllm or a.vllm_image) and not model["file"].startswith("Qwen3-4B"):
         say("vLLM", "its checkpoint is Qwen3-4B's, the file is another model's")

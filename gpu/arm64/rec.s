@@ -627,6 +627,29 @@ select:
         mov     x0, x20
         LEAVE
 
+// ops_serves(w0 = an op) -> w0 = 1: the pack has a row for it (a program's serves(op))
+        .globl  ops_serves
+ops_serves:
+        ENTER   OPA_SIZE
+        mov     x9, sp
+        mov     x10, #OPA_SIZE
+1:      stp     xzr, xzr, [x9], #16
+        subs    x10, x10, #16
+        b.ne    1b
+        str     w0, [sp, #OPA_OP]
+        mov     w9, #WT_NONE
+        str     w9, [sp, #OPA_WT]
+        LDRG    w9, ops_ctx + OC_B
+        str     w9, [sp, #OPA_ROWS]
+        mov     x0, sp
+        mov     w1, #0
+        mov     w2, #0
+        mov     x3, #0
+        bl      select
+        cmp     x0, #0
+        cset    w0, ne
+        LEAVE
+
 // row_base_match(x0 = call, x1 = row) -> w0: mode, weight type, layout, B
 // class, family and the condition on K fit
 row_base_match:

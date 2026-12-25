@@ -45,6 +45,7 @@ def main():
     ap.add_argument("--tol", type=float, default=0.005)
     ap.add_argument("--kl", type=float)
     ap.add_argument("--jobs", type=int, default=1, help="replay.py's")
+    ap.add_argument("--code", type=os.path.abspath, help="replay.py's, for a Blackwell build's TIEOPS (link120.sh)")
     a = ap.parse_args()
     bad = 0
     for case in a.cases:
@@ -58,7 +59,7 @@ def main():
             env = dict(os.environ, TIE_MAX_SEQ=os.environ.get("TIE_MAX_SEQ", "1024"), TIE_EXACT="0", TIE_FAST="t", TIE_CHUNK=chunk or "512")    # (t: rows under test too)
             subprocess.run([a.tieops, a.model, "ids", "ids", str(steps + 1)], cwd=d, env=env, check=True, capture_output=True)
             subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "xemu", "replay.py"), a.tieops, "trace.bin", "--ids", "ids",
-                            "--head-ctas", str(a.rows), "--jobs", str(a.jobs), "--stop-at-argmax", str(steps + 1), "--logits", "gpu"], cwd=d, check=True, stdout=subprocess.DEVNULL)
+                            "--head-ctas", str(a.rows), "--jobs", str(a.jobs), "--stop-at-argmax", str(steps + 1), "--logits", "gpu", *(["--code", a.code] if a.code else [])], cwd=d, check=True, stdout=subprocess.DEVNULL)
             if steps:
                 subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ref_steps.py"), a.model, "ids", str(steps), "ref"],
                                cwd=d, check=True)

@@ -37,7 +37,7 @@
       var opt = sel.options[sel.selectedIndex];
       if (!opt) return;
       var flags = opt.getAttribute('data-flags');
-      code.innerHTML = hl('docker run --rm -p 8080:8080 ' + (flags ? flags + ' ' : '') + 'ghcr.io/jpr5/tie:' + opt.value);
+      code.innerHTML = hl('docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ' + (flags ? flags + ' ' : '') + 'ghcr.io/jpr5/tie:' + opt.value);
     }
     sel.addEventListener('change', show);
     show();   // a browser may restore another choice on reload

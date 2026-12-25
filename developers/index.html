@@ -91,7 +91,7 @@
     <figure class="hero-term" aria-labelledby="term-cap">
       <div class="term">
         <p class="term-bar">you@laptop: ~</p>
-<pre tabindex="0"><code><span class="t-p">$</span> docker run --rm -p 8080:8080 \
+<pre tabindex="0"><code><span class="t-p">$</span> docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 \
     ghcr.io/jpr5/tie:server-qwen3-0.6b
 <span class="t-p">$</span> curl -s localhost:8080/v1/decide \
   -d '{"input": "My card was charged twice
@@ -310,7 +310,7 @@ scripts/tie verify --receipt answer.json --evidence evidence/</code></pre>
         <label class="check"><input type="checkbox" id="exact"> Exact mode</label>
       </div>
       <div class="cmd">
-        <pre tabindex="0"><code id="run-cmd">docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
+        <pre tabindex="0"><code id="run-cmd">docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
         <button class="copy" type="button" data-copy="run-cmd">Copy</button>
       </div>
       <div class="cmd cmd-second">

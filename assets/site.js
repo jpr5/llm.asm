@@ -8,7 +8,7 @@
   var run = document.getElementById("run-cmd");
   function buildCmd() {
     var opt = model.options[model.selectedIndex];
-    var parts = ["docker run --rm -p 8080:8080"];
+    var parts = ["docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1"];
     if (exact.checked) parts.push("-e TIE_EXACT=1");
     if (opt.dataset.flags) parts.push(opt.dataset.flags);
     parts.push("ghcr.io/jpr5/tie:" + opt.value);

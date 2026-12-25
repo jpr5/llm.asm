@@ -318,7 +318,7 @@ def build_moe(rng, q3m, fast=False, other=(), **more):
                       "attn_output.weight": g.T_Q4_K, "ffn_down_exps.weight": g.T_Q4_K,
                       "blk.0.ffn_down_exps.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K})
         return gm.build(rng, tpl, q3m=True, dim=1024 if fast else 512, layers=2, heads=8, kv_heads=1, head_dim=128, E=128 if fast else 8, used=8 if fast else 3,
-                        F=256, head=g.T_Q6_K, mtypes=types)
+                        F=256, head=g.T_Q6_K, mtypes=types, ctx=2048 if fast else 512)
     del types["token_embd.weight"]                      # (Q8_0)
     types.update({"ffn_down_exps.weight": g.T_Q5_K, "blk.1.ffn_down_exps.weight": g.T_Q6_K})
     if fast:

@@ -204,10 +204,10 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 				want = append(slices.Clone(want), "ple")
 			}
 		}
-		r.add(attest.CheckEventsAre(ev.Events, want) == nil, "events: %s", eventNames(ev.Events))
+		r.events(attest.CheckEventsAre(ev.Events, want), ev.Events)
 	} else {
 		r.add(err == nil && len(base) == sha512.Size384, "PCR %d base value given", ev.PCR)
-		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.events(attest.CheckEventNames(ev.Events), ev.Events)
 	}
 	replayed, err := attest.NitroReplay(base, ev.Events)
 	r.add(err == nil && bytes.Equal(replayed, value), "events replay to the signed PCR %d value", ev.PCR)

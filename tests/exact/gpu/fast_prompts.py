@@ -53,7 +53,7 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "ids"), "w") as f:
                 f.write(",".join(map(str, ids)))
-            env = dict(os.environ, TIE_MAX_SEQ="1024", TIE_EXACT="0", TIE_FAST="t", TIE_CHUNK=chunk or "512")    # (t: rows under test too)
+            env = dict(os.environ, TIE_MAX_SEQ=os.environ.get("TIE_MAX_SEQ", "1024"), TIE_EXACT="0", TIE_FAST="t", TIE_CHUNK=chunk or "512")    # (t: rows under test too)
             subprocess.run([a.tieops, a.model, "ids", "ids", str(steps + 1)], cwd=d, env=env, check=True, capture_output=True)
             subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "xemu", "replay.py"), a.tieops, "trace.bin", "--ids", "ids",
                             "--head-ctas", str(a.rows), "--stop-at-argmax", str(steps + 1), "--logits", "gpu"], cwd=d, check=True, stdout=subprocess.DEVNULL)

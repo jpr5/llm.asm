@@ -2984,7 +2984,9 @@ and 1,100 ids and, one token at a time, 40 and 600. On an L4 and an L40S
 (December 23): both models' for prompts of 7, 40, 600 and 1,200 ids, with the
 eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
 
-**Other groups, and one pass over the chunks: under test (`TIE_EXACT=t`).**
+**Other groups, and one pass over the chunks.** An L4 takes `k_x_attn_o_h64` and `k_x_attn_bk_h64`,
+which it has run (`x_newa_ran` in `exact_moe_args.inc`); the others, and all of them on other
+GPUs, are under test (`TIE_EXACT=t`).
 
 - `k_x_attn_o`, `k_x_attn_o_h64`: a prompt with any number of query heads a KV head. A CTA
   takes 32 tokens of one query head, a warp four tokens one after the other, and reads each K and
@@ -2999,7 +3001,7 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
   not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
   name one: on an A10G two CTAs met in one place, and the logits were wrong.
 
-An L4 (Google's g2-standard-4, December 24, 2026), exact mode, Q4_K_M files, official kernels /
+An L4 (Google's g2-standard-4, December 24, 2026), exact mode, Q4_K_M files, the kernels before /
 these, beside our fast mode:
 
 | prompt | SmolLM2-1.7B | fast | Llama-3.2-1B | fast |
@@ -3009,8 +3011,8 @@ these, beside our fast mode:
 | 7,000 | 34.4 / 2.37 s | | 1.83 / 1.31 s | |
 | 8,000 | 2.97 s (new) | 0.93 s | 2.34 / 1.65 s | 0.49 s |
 
-The logits after 1,700 and 7,000 tokens were the official kernels' bytes for both files, and the same on
-the A10G with its official kernels. SmolLM2's after 3, 20, 130 and 300 were the CPU engine's.
+The logits after 1,700 and 7,000 tokens were the bytes of the kernels before for both files, on that L4 and
+on an A10G. SmolLM2's after 3, 20, 130 and 300 were the CPU engine's.
 
 ### Two programs on one card
 

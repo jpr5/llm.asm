@@ -21,9 +21,9 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_at
 ; ---- exact (exact_rows.inc's and dense_rows.inc's of heads of 128)
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_b, 0, k_x_rope_b_h64, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_p, 0, k_x_rope_p_h64, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_b, 0, k_x_attn_bk_h64, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_b_na, 0, k_x_attn_bk_h64, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_b, 0, k_x_attn_b_h64, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_o, 0, k_x_attn_o_h64, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_o_na, 0, k_x_attn_o_h64, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_t, 0, k_x_attn_t_h64, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_c, 0, k_x_attn_c_h64, 248, 0x2400, 128, 1, a_h_attn_c, 0, 0, 0
 XROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_ca, 0, k_x_attn_ca_h64, 248, 0x2400, 128, 1, a_x_attn_ca, 0, 0, 0

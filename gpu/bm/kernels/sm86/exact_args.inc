@@ -22,7 +22,6 @@ section .data
 align 8
 x_kept:         dq 0                    ; k_x_attn_bk's memory, and its bytes for a SM
 x_kept_sm:      dd 0
-x_kept_z:       db 0                    ; its words are zeros
 section .text
 ; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
 ; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
@@ -122,28 +121,6 @@ pack_forms_alloc:
     call x_moe_alloc                    ; a file with experts: their h rows
     test rax,rax
     jnz .oom
-%endif
-%ifndef X_NO_KEEP
-    ; k_x_attn_bk's memory, for contexts of several chunks: 16 KB a chunk of 512 positions
-    ; (heads of 128, else half) for each SM, 64 of them at most.  Without it: two passes
-    mov eax,[rel ops_ctx+OC_SMS]
-    mov rcx,[rel g_max_seq]
-    add rcx,511
-    shr rcx,9
-    cmp rcx,64
-    jbe .k
-    mov ecx,64
-.k: shl ecx,14
-    cmp ecx,16384
-    jbe .none
-    mov [rel x_kept_sm],ecx
-    imul rcx,rax
-    jz .none
-    lea rdi,[rcx+4096]                  ; a word a place
-    xor esi,esi
-    call fam_alloc
-    mov [rel x_kept],rax
-.none:
 %endif
 %ifndef X_NO_Q35                        ; k_x_attn_p's chunks (exact_attnp.inc): a row of max K
     test dword [rel ops_mode],PM_XTEST  ; values, and an eighth more, a token and chunk
@@ -442,37 +419,60 @@ a_x_attn_o:                             ; 32 tokens of a query head a CTA, a war
     jmp x_keep
 a_x_attn_bk:                            ; a_x_attn_b, its chunks' outputs kept in x_kept
     call a_x_attn_b
-x_keep:                                 ; the memory, and after it a word a place: 0 before the first launch
+x_keep:                                 ; their memory: 16 KB a chunk of 512 positions (heads of 128, else half)
+    push rdi                            ; for each SM, 64 chunks at most, and after it a word a place, 0 before
+    push rsi                            ; the first launch.  Asked for with the first of these launches, when all that the
+    push rdx                            ; model needs is there.  Without it, or with one chunk: two passes
+    push rcx
+    push rdi
+    mov r8d,[rel ops_ctx+OC_SMS]
     mov rax,[rel x_kept]
     test rax,rax
+    jnz .is
+    cmp dword [rel x_kept_sm],0         ; (asked for before)
+    jne .none
+    mov rcx,[rel g_max_seq]
+    add rcx,511
+    shr rcx,9
+    cmp rcx,64
+    jbe .k
+    mov ecx,64
+.k: shl ecx,14
+    mov [rel x_kept_sm],ecx
+    cmp ecx,16384
+    jbe .none
+    mov edi,ecx
+    imul rdi,r8
+    add rdi,4096
+    xor esi,esi
+    call fam_alloc
+    mov [rel x_kept],rax
+    test rax,rax
     jz .none
-    mov [rdi+0x1d0],rax
-    mov r8d,[rel x_kept_sm]
-    mov [rdi+0x1d8],r8d
-    mov r9d,[rel ops_ctx+OC_SMS]
-    mov [rdi+0x1dc],r9d
-    cmp byte [rel x_kept_z],0
-    jne .r
-    mov byte [rel x_kept_z],1
-    push rdi
-    push rsi
-    push rdx
-    push rcx
-    sub rsp,8
-    imul r8,r9
-    lea rdi,[rax+r8]
+    mov r8d,[rel ops_ctx+OC_SMS]
+    mov edi,[rel x_kept_sm]
+    imul rdi,r8
+    add rdi,rax
     mov edx,4096
     call zero_dev
-    add rsp,8
+    mov r8d,[rel ops_ctx+OC_SMS]
+    mov rax,[rel x_kept]
+.is:
+    mov ecx,[rel x_kept_sm]
+    jmp .set
+.none:
+    xor eax,eax
+    xor ecx,ecx
+    xor r8d,r8d
+.set:
+    pop rdi
+    mov [rdi+0x1d0],rax
+    mov [rdi+0x1d8],ecx
+    mov [rdi+0x1dc],r8d
     pop rcx
     pop rdx
     pop rsi
     pop rdi
-.r: ret
-.none:                                  ; two passes
-    mov [rdi+0x1d0],rax
-    mov dword [rdi+0x1d8],0
-    mov dword [rdi+0x1dc],0
     ret
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call a_x_attn

@@ -71,6 +71,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On NVIDIA's L4, fast mode reads the prompts of 7B and 8B Q4_K_M files faster ([speeds](docs/GPU-OPS.md#l4-prompts)).  The answers are the same.
 - On NVIDIA's L40S, Qwen4-35B-A3B's prompts are read faster in fast mode, long ones most of all ([speeds](docs/GPU-OPS.md#qwen4-in-exact-mode)).
 - On NVIDIA's A10G, L4 and L40S, exact mode reads prompts and writes faster, with the same answers ([speeds](docs/GPU-OPS.md#exact-prompt-matrices-through-shared-memory)).
+- On NVIDIA's L4, exact mode reads long prompts much faster for models with attention heads of 64 values, SmolLM2-1.7B most of all, and Llama-3.2-1B.  The answers are the same ([speeds](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
 - On Apple GPUs, exact mode gives the CPU's bytes for extremely small numbers too.  It reads prompts slightly more slowly in exchange.
 
 **Fixed**

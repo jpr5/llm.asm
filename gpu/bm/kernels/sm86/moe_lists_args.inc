@@ -662,9 +662,9 @@ x_ml_glu:
     test dword [rel ops_mode],PM_FTEST  ; (ink_fast.inc's tiles)
     jnz .words
 %endif
-    mov dword [rel xm_rtile],32
-    mov dword [rel xm_placed],1
-    QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
+    mov dword [rel xm_rtile],64
+    mov dword [rel xm_placed],4
+    QNEW k_x_gl_nv, 254, 0x13000, 256, 26, 0
     jmp .kindr
 .q4:
     test dword [rel ops_mode],PM_FTEST
@@ -787,10 +787,13 @@ x_ml_glu:
     cmp dword [rel xm_placed],3
     je .tl
     cmp dword [rel xm_placed],1
+    je .plc
+    cmp dword [rel xm_placed],4
     jne .rt
+.plc:
     mov rax,[rel xm_places]
     mov [rdi+0x1c8],rax
-    cmp dword [rel xm_rtile],32         ; (k_x_gs_nv: 32 rows)
+    cmp dword [rel xm_placed],4         ; (k_x_gl_nv: 64 rows a CTA)
     je .pl
     mov dword [rdi+0x1d0],XGS_ROWS      ; groups of 64 rows a CTA
     add esi,XGS_ROWS-1
@@ -802,7 +805,7 @@ x_ml_glu:
 .pl:
     call ml_places
     mov r8d,eax
-    cmp dword [rel xm_rtile],32
+    cmp dword [rel xm_placed],4
     je .pg
     mov ecx,XGS_ROWS
     call ml_ahead

@@ -1558,7 +1558,7 @@ xm_xsum:        resq 1
 xm_cnt:         resq 1
 xm_tile:        resq 1                  ; the lists' GEMM: tokens a tile, rows a tile
 xm_rtile:       resq 1
-xm_placed:      resq 1                  ; .. 1: its CTAs are k_x_nm_tiles' places
+xm_placed:      resq 1                  ; .. 1, 4: its CTAs are k_x_nm_tiles' places
 xm_places:      resq 1
 xm_list:        resq 1
 xm_tiles:       resq 1                  ; their tiles' words, how many, and the experts they're of

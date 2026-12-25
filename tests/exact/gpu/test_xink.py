@@ -12,6 +12,7 @@ import numpy as np
 import xtest
 import xemu
 from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv
+from test_xattn import free, places
 from test_xmoe import lists, quant_rows, tiles
 from test_xnmoe import Watched
 
@@ -19,8 +20,8 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "tests", "exact", "ref"))
 import model as R  # noqa: E402
 
 F = np.float32
-MODS = ("exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr "
-        "exact_gptoss exact_mamba exact_gemms exact_gemmw gemma_tile exact_nmoe exact_ink exact_rope exact_attnb heads_fast gemma_kernels gemma_attn gemma_attnb gemma_fast muse_kernels ink_fast")
+MODS = ("exact_kernels exact_gemm exact_attn exact_attnc exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr "
+        "exact_gptoss exact_mamba exact_gemms exact_gemmw exact_gemmn gemma_tile exact_nmoe exact_ink exact_rope exact_attnb heads_fast gemma_kernels gemma_attn gemma_attnb gemma_fast muse_kernels ink_fast")
 
 
 class Ink(R.Inkling):
@@ -169,7 +170,7 @@ def t_attn(K, rng):
     """k_x_attn_i: the bias, the sinks, a window and a ring of its positions; past one chunk of 512."""
     ok, hd = True, 128
     for kvh, group, first, B, win, ring, ext in ((2, 2, 5, 3, 0, 64, 1024), (1, 3, 40, 5, 24, 64, 20), (1, 3, 700, 1, 0, 1024, 600), (2, 3, 1020, 6, 520, 1024, 1024),
-                                                 (1, 4, 510, 9, 0, 1024, 100), (1, 1, 1500, 2, 1100, 2048, 1024)):
+                                                 (1, 4, 510, 9, 0, 1024, 100), (1, 1, 1500, 2, 1100, 2048, 1024), (1, 3, 490, 30, 0, 1024, 400)):
         nh, n = kvh * group, first + B
         q = (rng.standard_normal((B, nh, hd)) * 1.5).astype(F)
         k, v = (rng.standard_normal((2, kvh, n, hd)) * 0.7).astype(F)
@@ -205,6 +206,14 @@ def t_attn(K, rng):
         K.launch("k_x_attn_iq", (kvh, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x16400)
         ok &= xtest.report(tag + ", by eight", mem.get(O, F, B * nh * hd), want.ravel())
         ok &= bool((mem.get(O + 4 * B * nh * hd, np.uint8, 4 * nh * hd) == 0xA5).all())
+        for how, sms in (("", 0), (", kept", 64)):              # and by k_x_attn_ic, 32 queries a CTA: in two passes, in one
+            size = -(-n // 512) * 128 * hd
+            at, words = places(mem, size, sms, []) if sms else (0, None)
+            O = mem.zeros(4 * (B + 1) * nh * hd, 0xA5)
+            p.q(0x160, O).d(0x1ac, ext).d(0x1b4, group | (32767 + group) // group << 16).q(0x1c8, mem.put(sink)).q(0x1d0, at).d(0x1d8, size).d(0x1dc, sms)
+            K.launch("k_x_attn_ic", (kvh, (B * group + 31) // 32, 1), 128, p.bytes(), mem, shmem=0x18000)
+            ok &= xtest.report(tag + ", 32 queries" + how, mem.get(O, F, B * nh * hd), want.ravel())
+            ok &= bool((mem.get(O + 4 * B * nh * hd, np.uint8, 4 * nh * hd) == 0xA5).all()) and (not sms or free(mem, at + size * sms, words))
     return ok
 
 
@@ -280,6 +289,7 @@ def t_gemm(K, rng):
                                           (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0)):
         c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
         ok &= run_gemm(K, c, "k_x_gs_nv", "gemm nv", add, tile=64, block=256, shmem=0x12000, rtile=32)
+        ok &= run_gemm(K, c, "k_x_gl_nv", "gemm nv, 64 rows", add, tile=64, block=256, shmem=0x13000, rtile=64, memory=Watched)
     return ok
 
 

@@ -47,7 +47,14 @@ extern gpu_report, gpu_said, gpu_certificates ; the family's (gpu/bm/gb20x)
 
 section .text
 global attest_efi_cfg, attest_efi_files, attest_http, attest_gpu
-global g_fw, g_fw_len
+global g_fw, g_fw_len, on_aws, attest_late
+
+; what late.asm and kernel.asm ask, as nitro.asm answers it: here the firmware reads the model, and all of the
+; files are measured before ExitBootServices
+on_aws:
+    xor     eax, eax
+attest_late:
+    ret
 
 ; attest_efi_cfg(rdi = LLM.CFG bytes, rsi = length): before cfg_parse changes them
 attest_efi_cfg:

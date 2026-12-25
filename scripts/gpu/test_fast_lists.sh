@@ -2,7 +2,8 @@
 # test_fast_lists.sh [q4idx] -- fast mode's logits for a small file of Qwen3.5-35B-A3B's shapes (synth-q35moe-f6.gguf), from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones (tests/exact/gpu/fast_prompts.py), after 600
 # equal tokens in one chunk.  The same few experts get them all, more than the 512 that one list of an expert's
-# tokens holds (gpu/bm/kernels/sm86/moe_args.inc mg6_proj).
+# tokens holds (gpu/bm/kernels/sm86/moe_args.inc mg6_proj).  Then Qwen3.6-35B-A3B's shapes (synth-q36moe-f4.gguf) after
+# 400 different tokens.
 # q4idx: for a small file of Qwen4-35B-A3B's shapes whose indexer keeps 16 cells, past the 19 positions where it keeps
 # every one: a chunk that crosses them, generated tokens that do, chunks of 8, a longer one; and not the logits of the
 # same file with every cell kept.  CASES: others.
@@ -15,7 +16,9 @@ cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 [ -x "$cpu" ] || { echo "test_fast_lists: no CPU engine at $cpu (make inference MODEL_ARCH=qwen35)"; exit 1; }
 mkdir -p "$out"
 case $fam in
-q35moe) python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35moe-f6.gguf > "$out/gguf.log" ;;
+q35moe)
+	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35moe-f6.gguf > "$out/gguf.log"
+	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q36moe-f4.gguf >> "$out/gguf.log" ;;
 q4idx) python3 - "$top" "$out" <<'P'
 import os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "tests/exact"))
@@ -45,4 +48,6 @@ if [ "$fam" = q4idx ]; then
 else
 	seq 600 | awk '{ printf "%s77", (NR > 1 ? "," : "") }' > "$out/ids"
 	TIE_MAX_SEQ=2048 check "$out/synth-q35moe-f6.gguf" "$out/ids:2048"
+	seq 400 | awk '{ printf "%s%d", (NR > 1 ? "," : ""), $1 * 37 % 250 + 3 }' > "$out/ids36"
+	TIE_MAX_SEQ=2048 check "$out/synth-q36moe-f4.gguf" "$out/ids36"
 fi

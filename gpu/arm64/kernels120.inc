@@ -314,7 +314,7 @@
         .equ    KR_k_gemm_q6_k_hmma_sm86, 128
         .equ    KS_k_gemm_q6_k_hmma_sm86, 0x4000
         .equ    KB_k_gemm_q6_k_hmma_sm86, 128
-        .equ    KR_k_h_attn_1bw, 128
+        .equ    KR_k_h_attn_1bw, 126
         .equ    KS_k_h_attn_1bw, 0x8000
         .equ    KB_k_h_attn_1bw, 512
         .equ    KR_k_h_attn_w, 128
@@ -395,13 +395,13 @@
         .equ    KR_k_x_attn_cw_h64, 248
         .equ    KS_k_x_attn_cw_h64, 0x2400
         .equ    KB_k_x_attn_cw_h64, 128
-        .equ    KR_k_x_attn_g128, 128
+        .equ    KR_k_x_attn_g128, 126
         .equ    KS_k_x_attn_g128, 0x10a00
         .equ    KB_k_x_attn_g128, 512
-        .equ    KR_k_x_attn_g256, 128
+        .equ    KR_k_x_attn_g256, 126
         .equ    KS_k_x_attn_g256, 0x18000
         .equ    KB_k_x_attn_g256, 512
-        .equ    KR_k_x_attn_g512, 128
+        .equ    KR_k_x_attn_g512, 126
         .equ    KS_k_x_attn_g512, 0x18000
         .equ    KB_k_x_attn_g512, 512
         .equ    KR_k_x_attn_gb256, 248
@@ -410,7 +410,7 @@
         .equ    KR_k_x_attn_gb512, 248
         .equ    KS_k_x_attn_gb512, 0x18000
         .equ    KB_k_x_attn_gb512, 128
-        .equ    KR_k_x_attn_gd128, 128
+        .equ    KR_k_x_attn_gd128, 126
         .equ    KS_k_x_attn_gd128, 0x10a00
         .equ    KB_k_x_attn_gd128, 512
         .equ    KR_k_x_attn_gd256, 200
@@ -524,6 +524,9 @@
         .equ    KR_k_x_delta35, 240
         .equ    KS_k_x_delta35, 0x400
         .equ    KB_k_x_delta35, 128
+        .equ    KR_k_x_delta35p, 252
+        .equ    KS_k_x_delta35p, 0x1800
+        .equ    KB_k_x_delta35p, 32
         .equ    KR_k_x_dot_f32f, 72
         .equ    KS_k_x_dot_f32f, 0x400
         .equ    KB_k_x_dot_f32f, 32

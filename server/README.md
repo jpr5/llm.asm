@@ -915,22 +915,29 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
 - A file already at `MODEL_PATH` must have that sha256, or the server exits
   with an error and leaves the file alone. After one check it writes
   `MODEL_PATH.sha256` (hash, size, modification time) and skips the check
-  while they match.
+  while they match. So whoever can write to the volume can put another model
+  there: give it to TIE's servers alone ([SECURITY.md](../docs/SECURITY.md#what-is-not-defended)).
 - Before a download, the disk must have room for all that is still missing, a PLE
   table included.  If not, the server says how much is needed and how much is free,
   and exits.
 - Then it downloads over HTTPS (`https://` only, where the address leads on to
   too; `HTTPS_PROXY` is honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
   request (up to 8 tries in a row, and again on the next start), checks the
-  size and sha256 and only then renames the file. A file that does not
-  check out is deleted. A transfer with no byte for two minutes is cut and
+  size and sha256 of what is on the disk and only then renames the file. A file that does not
+  check out is deleted; one that was continued from an earlier start's part is
+  downloaded once more first. A transfer with no byte for two minutes is cut and
   continued.
+- When several servers start on one volume, one downloads and the others wait for
+  the file. That needs file locks (`flock`), which nearly every volume has; the log
+  says when one has none.  Then let one server at a time download.
+- A link or anything else that isn't a file in the part's place stops the start;
+  nothing is written through links.
 - Once the file is the pinned one, its check file `MODEL_PATH.crc` is
-  written beside it (from the same read as the sha256 where the file was
-  already there), so every later start runs the [model check](#model-check-at-start)
+  written beside it, from the same read as the sha256, so every later start runs the [model check](#model-check-at-start)
   instead of trusting the marker alone.
-- Meanwhile the listen address answers `/healthz` with 200 and every other
-  path with 503 and the progress; `/readyz` turns 200 once the engine has
+- Until the server starts, the listen address answers `/healthz` with 200 and every other
+  path with 503 and the progress, also while it checks the files or
+  waits for another server's download; `/readyz` turns 200 once the engine has
   loaded the model. SIGTERM stops the download and keeps the part.
 
 - A Qwen4 model's PLE table is fetched the same way, after the model, with

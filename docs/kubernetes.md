@@ -84,8 +84,9 @@ Set `persistence.storageClass` where the cluster has no default class. A
 StatefulSet does not replace a pod that keeps failing when you upgrade it:
 after fixing the values, delete the pod (`kubectl -n tie delete pod tie-0`). To
 share one volume, give `persistence.existingClaim` (a Deployment then mounts
-it; use ReadWriteMany for more than one replica, with the file already in
-it, as two pods would download into the same place). Behind a proxy, add
+it; use ReadWriteMany for more than one replica. One pod downloads and the
+others wait for it, where the volume has file locks; where it has none, which the
+log says, put the file into it first). Behind a proxy, add
 `HTTPS_PROXY` to `env`.
 
 `modelFile` (`url`, `sha256`, `size`, `name`) makes the server download

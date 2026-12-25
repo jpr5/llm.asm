@@ -30,7 +30,7 @@ EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_a
 ROW OP_NORM, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_k64_o, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 ROW OP_QUANT, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_oss, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
 ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_k64_o, 0, k_x_last, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
-ROWF OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_PAIR2(FMT_F32|FMT_Q8E), PC_ANY, p_go_pair_o, OP_ATTENTION, k_h_attn_1bw, 128, 0x8000, 512, 1, a_attn_fused_bw, 0, 0, 0, PM_WINDOW | PM_SINK
+ROWF OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_PAIR2(FMT_F32|FMT_Q8E), PC_ANY, p_go_pair_o, OP_ATTENTION, k_h_attn_1bw, 126, 0x8000, 512, 1, a_attn_fused_bw, 0, 0, 0, PM_WINDOW | PM_SINK
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_b_o, 0, k_h_rope_b, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_2_o, 0, k_h_attn_w, 128, 0x4000, 64, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_4_o, 0, k_h_attn_w, 128, 0x6000, 128, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK

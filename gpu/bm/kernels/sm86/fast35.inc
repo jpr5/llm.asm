@@ -493,6 +493,155 @@ k_dot_q4kg_4:
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
+; k_dot_f32_4: an f32 chunk times f32 rows of 2,048 values (ssm_alpha and ssm_beta, a
+; router's rows), for k_gemv_f32_4w: a CTA has four rows by eight tokens, so the values
+; are loaded once for all of its products, and all rows go out in a few waves. The steps for a
+; row and a token are k_gemv_f32_4w's: thread t the values 512 i + 4 t .. + 3, two chains
+; over i, their sum, the lanes' sum, then (w0 + w1) + (w2 + w3) of the four warps.
+;   grid = (M / 4, ceil(B / 8)), block 128, regs 128, shmem 0x400; c0: [0x160] W  [0x168] X
+;   [0x170] Y  [0x178] u32 M (a multiple of 4)  [0x188] u32 B; rows of W and X 8,192 bytes apart
+; Registers: R0 lane, R1 warp, R2 the first row, R3 the first token, R4:R5 W, R6:R7 X,
+; R8 tokens from the first one, R12 + 4 r w, R28 + 4 t x, R60 + 2 (8 r + t) the two chains;
+; at the end R28 .. the sums, R60 .. what goes to the other lane. P0 .. P6 tokens 1 .. 7 are
+; there; at the end P0 .. P4 the lane's bits 16 .. 1. Scoreboards: 0 loads, 1 shuffles, 3 the store
+; ----------------------------------------------------------------------------
+align 256
+k_dot_f32_4:
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R3, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x188, CTRL_ALU(1)
+    S_MOV_I             R9, 32768, CTRL_ALU(1)
+    S_MOV_I             R10, 65536, CTRL_ALU(4)
+    S_SHL_I             R3, R3, 3, CTRL_WAIT(7, 1)
+    S_IMAD_WIDE_U32_R   R4, R2, R9, R4, CTRL_ALU(5)
+    S_ISUB_R            R8, R8, R3, CTRL_ALU(1)
+    S_SHF_R_U32_I       R11, R3, 3, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R6, R11, R10, R6, CTRL_ALU(1)
+    S_SHL_I             R2, R2, 2, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R4, R0, 16, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R0, 16, R6, CTRL_ALU(1)
+    S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(5)
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(1)
+    %assign _t 1
+    %rep 7
+    S_ISETP_U32_I       CMP_GT, (_t - 1), R8, _t, CTRL_ALU(1)
+    %assign _t (_t + 1)
+    %endrep
+    %assign _i 28
+    %rep 96
+    S_MOV_I             _i, 0, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _s 0
+    %rep 4
+    ; ---- values 512 s + 4 thread .. + 3 of four rows and eight tokens
+    %assign _r 0
+    %rep 4
+    S_LDG_E_128         (12 + 4 * _r), R4, (8192 * _r + 2048 * _s), CTRL_WR(0, 1)
+    %assign _r (_r + 1)
+    %endrep
+    S_LDG_E_128         R28, R6, (2048 * _s), CTRL_WR(0, 1)
+    %assign _t 1
+    %rep 7
+    S_LDG_E_128         (28 + 4 * _t), R6, (8192 * _t + 2048 * _s), CTRL_WR(0, (1 + _t / 7)), (_t - 1)
+    %assign _t (_t + 1)
+    %endrep
+    %assign _c 0
+    %rep 4
+    %assign _r 0
+    %rep 4
+    %assign _t 0
+    %rep 8
+    S_FFMA_R            (60 + 2 * (8 * _r + _t) + (_c & 1)), (12 + 4 * _r + _c), (28 + 4 * _t + _c), (60 + 2 * (8 * _r + _t) + (_c & 1)), CTRL_WAIT(((_c + _r + _t) == 0), 1)
+    %assign _t (_t + 1)
+    %endrep
+    %assign _r (_r + 1)
+    %endrep
+    %assign _c (_c + 1)
+    %endrep
+    %assign _s (_s + 1)
+    %endrep
+    ; ---- the chains' sums, then the lanes' by halves: lane i ends with sum i, 8 row + token
+    %assign _b 16
+    %rep 5
+    S_LOP3_I            R9, R0, _b, LOP3_AND, CTRL_ALU(6)
+    %if _b == 16
+    S_ISETP_U32_I       CMP_NE, P0, R9, 0, CTRL_ALU(1)
+    %elif _b == 8
+    S_ISETP_U32_I       CMP_NE, P1, R9, 0, CTRL_ALU(1)
+    %elif _b == 4
+    S_ISETP_U32_I       CMP_NE, P2, R9, 0, CTRL_ALU(1)
+    %elif _b == 2
+    S_ISETP_U32_I       CMP_NE, P3, R9, 0, CTRL_ALU(1)
+    %else
+    S_ISETP_U32_I       CMP_NE, P4, R9, 0, CTRL_YLD(13)
+    %endif
+    %assign _b (_b >> 1)
+    %endrep
+    %assign _i 0
+    %rep 32
+    S_FADD_R            (28 + _i), (60 + 2 * _i), (61 + 2 * _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _h 16
+    %assign _q 0
+    %rep 5
+    %assign _i 0
+    %rep _h
+    S_FSEL_R            (60 + _i), (28 + _i), (28 + _h + _i), _q, CTRL_ALU(1)
+    S_FSEL_R            (28 + _i), (28 + _h + _i), (28 + _i), _q, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _i 0
+    %rep _h
+    S_SHFL_BFLY         (60 + _i), (60 + _i), _h, CTRL_WR(1, (1 + (_i + 1) / _h))
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(2, 1)
+    %assign _i 0
+    %rep _h
+    S_FADD_R            (28 + _i), (28 + _i), (60 + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _h (_h >> 1)
+    %assign _q (_q + 1)
+    %endrep
+    ; ---- the four warps' sums
+    S_SHL_I             R10, R0, 4, CTRL_ALU(6)
+    S_IMAD_I            R11, R1, 4, R10, CTRL_ALU(6)
+    S_STS               R11, 0, R28, CTRL_RD(3, 4)
+    S_BAR_SYNC          CTRL_WAIT(8, 6)
+    S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_LDS_128           R12, R10, 0, CTRL_WR(0, 1)
+    S_LOP3_I            R20, R0, 7, LOP3_AND, CTRL_ALU(6)       ; the token, from the first one
+    S_ISETP_U32_R       CMP_GE, P0, R20, R8, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IADD3_R           R20, R20, R3, RZ, CTRL_ALU(1)
+    S_SHF_R_U32_I       R21, R0, 3, CTRL_ALU(1)
+    S_MOV_C0            R22, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x174, CTRL_ALU(4)
+    S_IADD3_R           R21, R21, R2, RZ, CTRL_ALU(6)
+    S_IMAD_R            R21, R20, R22, R21, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R21, 4, R4, CTRL_ALU(2)
+    S_FADD_R            R12, R12, R13, CTRL_WAIT(1, 1)
+    S_FADD_R            R14, R14, R15, CTRL_ALU(4)
+    S_FADD_R            R12, R12, R14, CTRL_ALU(6)
+    S_STG_E             R4, 0, R12, CTRL_ALU(5)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
 ; k_mv_q6kg_4: one token's product with the file's Q6_K blocks, for k_matvec_q6_k_q8_1: the
 ; same launch, lanes and steps, but a row's next four blocks (840 bytes) are asked for at
 ; once, and the four after them are on their way.

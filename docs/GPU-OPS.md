@@ -3640,6 +3640,14 @@ cards", below).  What differs from Qwen3:
   `k_x_moe_sum_r`, `gemma_moe.inc`).  Both outputs are normed, added, and normed
   again.
 
+- E2B and E4B, which no card has run yet, have per-layer inputs: `ple_in` makes 256 values a layer and token
+  of the embedding's projection and a row of their table, and at a layer's end `ple_gate`
+  lets some of them through to the stream.
+- The last layers of E2B and E4B, 20 of 35 and 18 of 42, have a `q` alone (flag 256) and read the caches of the last sliding and the
+  last global layer before them (`kvof`).  Nothing reads what they compute for a prompt's
+  earlier tokens.  So they are in the `head` graph, which runs once a prompt, for its last token.  There a layer's
+  attention stands at the prompt's last position (`HEAD_STATE`).
+
 Its rows are in `kernels/sm86/gemma_rows.inc`, before the dense ones, with their
 writers in `gemma_args.inc`.  The matrix products, norms and quantizers are the
 dense family's: the widths of the 12B and the 31B are multiples of 256.  In the
@@ -3655,6 +3663,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_norm_add`, `_b`, `k_x_softcap` | `gemma_kernels.inc` | both modes |
 | `k_x_embed_q4f`, `k_x_geglu`, `k_x_rope_g256`, `_g512` | `gemma_kernels.inc` | exact mode, KV in 32 bits |
 | `k_g_rope_256`, `_512` | `gemma_kernels.inc` | fast mode, KV in FP16 |
+| `k_x_gm_pin`, `k_x_gm_pgate` | `gemma_kernels.inc` | both modes, E2B's and E4B's per-layer inputs and their gate |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
 | `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
@@ -3839,8 +3848,9 @@ same machine and file, one after the other.  Each is the median of the runs afte
 llama.cpp's the best round but for the 12B on the L4, whose rounds are averaged on both sides, because that card slows down as it warms up.  On all three cards 26B-A4B
 took at most 21,236 MiB.
 
-Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
-KV layers).  The V100's pack and the Blackwell build have
+E2B and E4B are refused at the start, because no card has run them.  `TIE_FAST=t` and `TIE_EXACT=t` start them for a test.  On the
+emulator small files with their layers give the CPU engine's bytes in exact mode, and files with the
+real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack and the Blackwell build have
 none of these kernels, so Gemma 4 does not start there either.
 
 Memory: a tieops without a GPU was given files with the models' shapes and

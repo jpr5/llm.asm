@@ -10,7 +10,7 @@ front_test.py's to check. Here:
             tieops holds for the server's engine
   refused   what the program does not serve does not start, in either mode: exit 78 with the reason on the last
             line, and (--server) the Go server stops with it. The same files without TIE_FAST=t, whose widths no
-            card has run; per-layer embeddings and shared KV layers (E2B, E4B); and any Gemma 4
+            card has run, E2B's and E4B's layers among them; per-layer inputs of another width; and any Gemma 4
             on a V100 or a Blackwell card (build/tie-gpu70, build/tie-gpu120), whose packs have none of its kernels
 
 make test-gpu-gemma builds what it needs. Small files with random weights (tests/exact/gpu/gen_fam_gguf.py,
@@ -46,7 +46,7 @@ def main():
         print("%s  %s%s" % ("ok  " if ok else "FAIL", what, "  " + info if info else ""), flush=True)
 
     with tempfile.TemporaryDirectory() as td:
-        files = ["synth-gm-g16.gguf", "synth-gm-g8.gguf", "synth-gm-a4b.gguf"]
+        files = ["synth-gm-g16.gguf", "synth-gm-g8.gguf", "synth-gm-a4b.gguf", "synth-gm-e2b.gguf"]
         for name in files:
             subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", td, "--only", name],
                            check=True, stdout=subprocess.DEVNULL)
@@ -79,9 +79,10 @@ def main():
                 f.write(gt.build(np.random.default_rng(3), **kw))
             return p
         no, untested = "no graph program serves this model", "fast mode is switched off for this model"
-        exact = "exact mode was asked for"
-        cases = [("per-layer embeddings, shared KV layers", save("e2b.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
-                                                                 hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", no, exact),
+        exact, shape = "exact mode was asked for", "a tensor does not have the shape the model's keys give"
+        cases = [("per-layer inputs, layers that share caches", os.path.join(td, files[3]), "tie-gpu86", untested, exact),
+                 ("per-layer inputs of 64 values", save("e64.gguf", pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, no_v_global=False,
+                                                        hidden=[256] * 5 + [512] * 3, ple=64, shared=3), "tie-gpu86", shape, shape),
                  ("the 12B's shapes", os.path.join(td, files[0]), "tie-gpu86", untested, exact),
                  ("the 31B's shapes", os.path.join(td, files[1]), "tie-gpu86", untested, exact),
                  ("the 26B-A4B's shapes", os.path.join(td, files[2]), "tie-gpu86", untested, exact),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_q5conv.py -- the host's conversions of Q5_0, Q5_1, Q6_K and Q5_K rows to Q8_0 rows, and of Q5_1 rows to fast mode's order, as a GPU's weights load
+"""test_q5conv.py -- the host's conversions of Q5_0, Q5_1, Q6_K, Q5_K and BF16 rows to Q8_0 rows, and of Q5_1 rows to fast mode's order, as a GPU's weights load
 (gpu/bm/kernels/sm86/q5_conv.inc) against the loaders' reference (scripts/gguf_to_asmbin.py), byte for byte: random
 blocks, scales down to fp16's subnormals and to 0, whole ranges of d and m. x86-64; needs nasm, cc, python3 with numpy."""
 import ctypes
@@ -52,7 +52,7 @@ rows:
     pop rbp
     pop rbx
     ret
-fns: dd cv_q50 - fns, cv_q51 - fns, cv_q6k80 - fns, cv_q5k80 - fns, cv_q51r - fns
+fns: dd cv_q50 - fns, cv_q51 - fns, cv_q6k80 - fns, cv_q5k80 - fns, cv_q51r - fns, cv_bf16q - fns
 section .note.GNU-stack noalloc noexec nowrite progbits
 """
 
@@ -129,6 +129,17 @@ def main():
                 good = (out[:, :K // 32 * 34] == want).all() and (out[:, K // 32 * 34:] == 0xA5).all()
                 ok &= bool(good)
                 print("%s %s K=%d, %d rows (%.1f ns a weight)" % ("PASS" if good else "FAIL", name, K, M, t * 1e9 / (K * M)))
+        for K, M in ((256, 3000), (1536, 900)):
+            n = K // 32
+            w = (rng.standard_normal((M, K)) * np.repeat(np.exp2(rng.integers(-34, 8, (M, n)).astype(np.float64)), 32, 1)).astype("<f4")
+            w[::9, :32] = 0
+            src = np.ascontiguousarray((w.view("<u4") >> 16).astype("<u2"))
+            out = np.full((M, n * 34 + 16), 0xA5, np.uint8)
+            L.rows(out.ctypes.data, src.ctypes.data, K, 5, M, K * 2, n * 34 + 16)
+            want = g2a.f32_q8_rows((src.astype("<u4") << 16).view("<f4").reshape(M, K))
+            good = (out[:, :n * 34] == want).all() and (out[:, n * 34:] == 0xA5).all()
+            ok &= bool(good)
+            print("%s BF16 K=%d, %d rows" % ("PASS" if good else "FAIL", K, M))
     print("q5conv:", "ok" if ok else "FAIL")
     return 0 if ok else 1
 

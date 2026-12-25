@@ -591,6 +591,13 @@ x_ml_glu:
     je .grid
     mov rax,[rel xm_tiles]
     mov [rdi+0x1c8],rax
+    mov dword [rdi+0x1d0],XGS_ROWS      ; groups of 64 rows a CTA
+    add esi,XGS_ROWS-1
+    mov eax,esi
+    xor edx,edx
+    mov ecx,XGS_ROWS
+    div ecx
+    mov esi,eax
     call ml_tiles
     mov r8d,eax
     mov ecx,1

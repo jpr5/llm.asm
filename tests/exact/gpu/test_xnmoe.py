@@ -167,6 +167,11 @@ def t_gemm(K, L, rng):
                                           (64, 512, 20, 1, 1, 0, 1), (64, 640, 40, 1, 1, 0, 1), (64, 832, 5, 1, 1, 0, 0), (64, 1088, 5, 1, 1, 0, 0),
                                           (64, 3136, 17, 1, 1, 0, 0)):
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gd_q80", "gemms q80", add, tile=64, block=256, shmem=0x12000)
+    # several groups of 64 rows a CTA, and fewer in the last one: a chunk alone in its row, a short last chunk, whole ones
+    for rows, M, Kd, B, E, used, xmode, add in ((2, 192, 128, 5, 1, 1, 0, 0), (3, 192, 192, 20, 1, 1, 0, 1), (2, 128, 256, 66, 1, 1, 0, 0),
+                                                (3, 256, 448, 34, 3, 2, 0, 0), (4, 320, 512, 9, 4, 2, 1, 0), (2, 192, 1152, 40, 2, 1, 0, 1)):
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gd_q40", "gemms q40", add, tile=64, block=256, shmem=0x12000, rows=rows)
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, 1, 1, 0), "k_x_gd_q80", "gemms q80", add, tile=64, block=256, shmem=0x12000, rows=rows)
     return ok
 
 

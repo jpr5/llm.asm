@@ -102,8 +102,8 @@ def tiles(K, mem, cnt, longest, places):
     return T, np.array(want + [0xFFFFFFFF] * (places - len(want)) + [0xA5A5A5A5], np.uint32)
 
 
-def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400):
-    """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched"""
+def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rows=1):
+    """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched; rows: a CTA's groups of 64"""
     mem = xemu.Memory()
     ldy = c.M + 8
     y = np.full((c.B * c.used, ldy), 7.5, np.float32)
@@ -113,15 +113,16 @@ def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400):
     if c.E > 1:
         cnt, tab = lists(c, c.B)
         p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    grid = ((c.B + tile - 1) // tile, c.M // 64, c.E)
+    grid = ((c.B + tile - 1) // tile, (c.M // 64 + rows - 1) // rows, c.E)
+    p.d(0x1d0, rows)
     if c.E > 1 and kname.startswith("k_x_gd_"):             # (a CTA a tile of k_x_tiles', two places more)
         n = int(((cnt + 63) // 64).sum()) + 2
         T, _ = tiles(K, mem, np.asarray(cnt, np.uint32), c.B, n)
         p.q(0x1c8, T)
-        grid = (1, c.M // 64, n)
+        grid = (1, grid[1], n)
     K.launch(kname, grid, block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
-    ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
+    ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d groups of rows a CTA" % rows if rows > 1 else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
                       got[:, :c.M].ravel(), (c.y0 + c.want if add else c.want).ravel())
     if not (got[:, c.M:] == 7.5).all():
         print("FAIL %s: wrote past a row" % tag)

@@ -15,6 +15,10 @@
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots), [MAX_CHUNK][E]
 %define XM_LOGITS       (MAX_CHUNK * MOE_MAX_E * 4)
+; groups of 64 rows that a CTA of k_x_gd_q40 takes in turn
+%ifndef XGS_ROWS
+%define XGS_ROWS 2
+%endif
 ; the tiles of the lists (k_x_tiles, moe_lists_args.inc ml_tiles): MOE_SLOTS / 64 and an expert's one
 %define XM_TILES        8192
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)

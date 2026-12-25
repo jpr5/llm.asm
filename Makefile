@@ -4150,13 +4150,15 @@ test-gpu-v710:
 # cases (test_xmath, test_xrows, test_xattn, test_xmoe, test_x35) with every hazard
 # collected, each still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
-# pass alone (about a second). Then every exact row's register count against
+# pass alone; --part=attn, rows or q35: a third of the cases. Then every exact row's register count against
 # its kernel, and test_x35's and test_xmoe's binary64 kernels on TIE's emulator, whose
 # instructions upstream's does not have.
 EXACT_GPU_AUDIT_OPTS ?=
-.PHONY: test-exact-gpu-audit
-test-exact-gpu-audit:
+.PHONY: test-exact-gpu-audit test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit: test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit-cases:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+test-exact-gpu-audit-f64:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate

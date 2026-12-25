@@ -12,7 +12,8 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
 
-  audit_exact.py [--int-lat N] [--static-only | --only test_x35,..]
+  audit_exact.py [--int-lat N] [--static-only | --only test_x35,.. | --part NAME]
+--part: a share of the dynamic cases (PARTS below; gpu.yml runs each in a job of its own), after the static pass.
 Exit status 1 on any hazard site or a failed case."""
 import argparse
 import os
@@ -36,6 +37,10 @@ SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
 MADE = []
+# Shares of about the same length. A module of the whole run that is in none, or in two, stops every run
+PARTS = {"attn": ["test_xattn", "test_xmath", "test_xk64", "test_xmamba", "test_xnmoe"],
+         "rows": ["test_xrows", "test_xheads", "test_xgptoss"],
+         "q35": ["test_x35", "test_x4", "test_xmoe"]}
 
 
 def extend(cta):
@@ -196,6 +201,7 @@ def main():
     ap.add_argument("--int-lat", type=int, help="latency of every integer-pipe result (sm86_emu.INT_LAT)")
     ap.add_argument("--static-only", action="store_true")
     ap.add_argument("--only", default="", help="these test modules alone (comma-separated)")
+    ap.add_argument("--part", choices=sorted(PARTS), help="this share of the test modules alone")
     a = ap.parse_args()
     emu.MEM_READ_WINDOW = None
     emu.INT_LAT = a.int_lat
@@ -243,8 +249,12 @@ def main():
     import test_xgemma
     import test_gemma_fast
     import test_xmuse
-    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_xmuse):
-        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast, test_xmuse):
+    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_xmuse)
+    if sorted(sum(PARTS.values(), [])) != sorted(m.__name__ for m in mods if m not in (test_xgemma, test_gemma_fast, test_xmuse)):
+        sys.exit("audit_exact.py: PARTS are not the modules of the whole run, each once")
+    only = a.only.split(",") if a.only else PARTS[a.part] if a.part else []
+    for mod in mods:
+        if mod.__name__ not in only if only else mod in (test_xgemma, test_gemma_fast, test_xmuse):
             continue                    # (scripts/gpu/test_gemma.sh kernels, test_muse.sh kernels)
         sys.argv = [mod.__file__]
         # (k_x_gate35's, k_x_route's, k_x_gate_add's, k_x_ssm_dt's, k_x_nm_route's and some of Qwen4's binary64 instructions are xemu's alone:

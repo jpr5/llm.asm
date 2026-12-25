@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -220,6 +221,50 @@ func TestFetchHandler(t *testing.T) {
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "25.0%") {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
+	p.checking.Store(true)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "checking the model file") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
+// The listen address answers from the download until the server itself takes it, also
+// while the files are read again: a liveness probe must not end the container there
+func TestFetchModelAnswersUntilStopped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(path, fetchBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
+	ln.Close()
+	stop := fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
+	if stop == nil {
+		t.Fatal("no model")
+	}
+	for path, want := range map[string]struct {
+		code int
+		body string
+	}{"/healthz": {200, "ok"}, "/readyz": {503, "checking the model files"}, "/v1/models": {503, "checking the model files"}} {
+		r, err := http.Get("http://" + cfg.Listen + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != want.code || !strings.Contains(string(b), want.body) {
+			t.Errorf("%s: %d %s", path, r.StatusCode, b)
+		}
+	}
+	stop()
+	if ln, err = net.Listen("tcp", cfg.Listen); err != nil {
+		t.Fatal("the address is not free afterwards: ", err)
+	}
+	ln.Close()
 }
 
 // A part of the file can be on the disk from an earlier start, and the file itself

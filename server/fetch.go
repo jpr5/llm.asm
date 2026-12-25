@@ -89,6 +89,7 @@ func (s fetchSpec) what() string {
 type fetchProgress struct {
 	have, want atomic.Int64
 	what       atomic.Value // string: the file being fetched
+	checking   atomic.Bool  // not downloading (any more): reading the file to check it
 }
 
 func (p *fetchProgress) String() string {
@@ -151,7 +152,7 @@ func (s stoppable) Read(b []byte) (int, error) {
 }
 
 // present: is the pinned file there? An error when another one is.
-func present(ctx context.Context, s fetchSpec, log *slog.Logger) (bool, error) {
+func present(ctx context.Context, s fetchSpec, log *slog.Logger, p *fetchProgress) (bool, error) {
 	st, err := os.Stat(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -166,6 +167,7 @@ func present(ctx context.Context, s fetchSpec, log *slog.Logger) (bool, error) {
 	if s.Size > 0 && st.Size() != s.Size {
 		return false, fmt.Errorf("%s is not the pinned %s (%d bytes, expected %d): move it away or mount an empty volume", s.Path, s.what(), st.Size(), s.Size)
 	}
+	p.checking.Store(true) // (its check file is made here where there is none)
 	if readMarker(s.Path+".sha256") == markerLine(s.SHA256, st) {
 		log.Info(s.what()+" present", "path", s.Path, "sha256", s.SHA256)
 		return true, writeCheckFile(s.Path, nil, false, log)
@@ -253,11 +255,12 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 		return err
 	}
 	p.what.Store(s.what())
+	p.checking.Store(false)
 	p.have.Store(0)
 	p.want.Store(s.Size)
 	var f *os.File // the part, ours alone
 	for said := false; f == nil; {
-		if ok, err := present(ctx, s, log); ok || err != nil {
+		if ok, err := present(ctx, s, log, p); ok || err != nil {
 			return err
 		}
 		if !said {
@@ -296,6 +299,7 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 		if err = download(ctx, s, f, client, log, p); err == nil || ctx.Err() != nil || errors.Is(err, errFatal) || try == 8 {
 			return err
 		}
+		p.checking.Store(false)
 		log.Warn("download interrupted; trying again", "err", err, "try", try, "in", wait.String(), "have", p.String())
 		select {
 		case <-ctx.Done():
@@ -509,6 +513,7 @@ verify:
 	if st, err = f.Stat(); err != nil {
 		return err
 	}
+	p.checking.Store(true)
 	log.Info("checking what was downloaded", "path", part, "bytes", st.Size())
 	got, sc, n, err := sums(ctx, io.NewSectionReader(f, 0, 1<<62))
 	if err != nil {
@@ -542,7 +547,7 @@ verify:
 	return nil
 }
 
-// fetchHandler: what the listen address answers while the file downloads
+// fetchHandler: what the listen address answers while the files download and are checked
 func fetchHandler(p *fetchProgress) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -553,11 +558,14 @@ func fetchHandler(p *fetchProgress) http.Handler {
 		if what == "" {
 			what = "model file"
 		}
+		says := "downloading the " + what + ": " + p.String()
+		if p.checking.Load() {
+			says = "checking the " + what
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n",
-			strconv.Quote("downloading the "+what+": "+p.String()))
+		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n", strconv.Quote(says))
 	})
 }
 
@@ -590,8 +598,10 @@ func fetchSpecsFromEnv(c Config) ([]fetchSpec, error) {
 
 // fetchModel: ensureModel for each file while the listen address answers fetchHandler;
 // SIGTERM or SIGINT stops the download (the part stays for the next start).
-// False: a file is not there, the reason logged.
-func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) bool {
+// The address goes on answering until the caller calls what it gets back: the
+// files are read once more before the engine starts, which takes a while.
+// nil: a file is not there, the reason logged.
+func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
@@ -606,10 +616,10 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 		}
 	}()
 	var p fetchProgress
-	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, ctx, log)
+	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, context.Background(), log)
 	if ln, err := net.Listen("tcp", cfg.Listen); err != nil {
 		log.Error("listen", "err", err)
-		return false
+		return nil
 	} else {
 		go serve(hs, limitConns(ln, cfg.MaxConns))
 	}
@@ -629,12 +639,18 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 			break
 		}
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
-	hs.Shutdown(sctx)
-	scancel()
-	if err != nil {
-		log.Error("model files", "err", err)
-		return false
+	stop = func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		hs.Shutdown(sctx)
+		scancel()
+		hs.Close() // what is still open then: nobody is told "ok" by this one any more
 	}
-	return true
+	if err != nil {
+		stop()
+		log.Error("model files", "err", err)
+		return nil
+	}
+	p.what.Store("model files")
+	p.checking.Store(true)
+	return stop
 }

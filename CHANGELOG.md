@@ -76,7 +76,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do.  They're also at `public.ecr.aws/jpr5/tie`, under the same tags ([which image for which card](gpu/README.md#the-gpu-container)).
 - **An upgrade of a container downloads only what changed,** as long as the model is the same.  The model is a layer of its own, and from this release on that layer stays the same.  The upgrade to this release still downloads it once more.
 - The Helm chart takes a `strategy` for updates, and has example values for the V710 and for the GPU containers that download their model, which haven't run on a cluster yet.
-- An image that downloads its model says when the disk is too small for it, and how much is missing, before it downloads anything.  And it no longer follows an address that leads on to plain HTTP.
+- An image that downloads its model says when the disk is too small for it, and how much is missing, before it downloads anything.  And it no longer follows an address that leads on to plain HTTP.  It answers `/healthz` without a break until the server runs, also while it checks the file after the download.  Before, it was silent while it read the file again, and with a large model on a slow disk Kubernetes could take that for a hang.
 - The no-OS GPU image switches its machine off by itself with `TIE_OFF_AFTER=MINUTES` in the user data, so that a test machine doesn't run on ([docs](docs/BAREMETAL.md#settings-from-the-user-data)).
 
 **Proof of what runs, and of an answer**

@@ -253,16 +253,19 @@ case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0
 #    what attests on AWS), and the image.
 #    main and metadata are built again with ENGINE_LATE: a server asks the
 #    cloud for the user data first, so TIE_EXACT there reaches engine_init.
-make -s -C "$top" baremetal-gpu-objs > /dev/null
+cvm= cvmsrc=	# with a card in confidential mode: a confidential VM (the test's: sev_sim.asm)
+[ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || cvm=-cc cvmsrc="cvm hv_tdcall tdx sev"
+[ -z "$cvm" ] || [ -z "${GB20X_SIM:-}" ] || cvm=-ccsim cvmsrc="$cvmsrc sev_sim"
+make -s -C "$top" baremetal-gpu$cvm-objs > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
-plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile")"
+plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile") $cvmsrc"
 objs=
 for o in $plat; do
 	case $o in
 	main | metadata)
-		nasm -f elf64 -DENGINE_LATE -DBM_NITRO -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
+		nasm -f elf64 -DENGINE_LATE -DBM_NITRO ${cvm:+-DBM_CVM} $([ "$cvm" != -ccsim ] || echo -DBM_SEVSIM -DBM_SIM) -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
 		objs="$objs $out/$o.o" ;;
-	*) objs="$objs $top/build/x86/bm/platform-gpu/$o.o" ;;
+	*) objs="$objs $top/build/x86/bm/platform-gpu$cvm/$o.o" ;;
 	esac
 done
 if [ -n "${GB20X_CC:-}" ] && [ "$dir" = gb20x ]; then

@@ -40,6 +40,8 @@ CC = {
         ("    db ' FLUSH ',0\n", "    db ' FLUSH ',0,' SPDM  ',0,' MOVE  ',0\n"),
         ("    ; WPR2 down at both candidate offsets.\n", "    jnz .fail_wpr2\n    ; HWCFG2",
          "    call cc_mode                        ; (WPR2 can't be read in this mode)\n    test eax,eax\n    jz .fail_hwcfg2\n    ; HWCFG2"),
+        ("    cmp ebx,HWCFG2_TARGET_MASK\n    jne .fail_hwcfg2\n",
+         "    test ebx,ebx                        ; in this mode it reads 0 before the start, and not that pattern\n    jnz .fail_hwcfg2\n"),
         ("    mov byte [phase],6\n    call b6_lockdown\n",
          "    call cc_session\n    test eax,eax\n    jz x1\n    mov byte [phase],6\n    call b6_lockdown\n"),
         ("    call queue_pop\n", "    call cc_pop\n"),
@@ -53,6 +55,8 @@ CC = {
     "bmb_build.inc": (
         ("%if QUEUE_PREFILL\n    call build_sysinfo\n", "%if 0                                    ; after the session (cc_session)\n    call build_sysinfo\n"),
         ("    call queue_push\n", "    call cc_push\n"),
+        ("    mov byte [rdi+80],1                 ; bDmemStack\n",
+         "    mov byte [rdi+80],1                 ; bDmemStack\n    mov qword [rdi+32],CC_HEAD          ; queueElementHdrSize: with the tag\n"),
         ("    mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset\n",
          "    mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset\n    mov dword [rdi+56],GSP_DMA_COHERENT ; gspSpdmParams.target\n"
          "    mov dword [rdi],CC_SETTINGS         ; initParams.regkeys\n"
@@ -73,7 +77,7 @@ CC = {
         ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
     ),
     "bmb_gpu.inc": (("    cmp esi,[m2_tok_e]\n    je .hit\n", "    cmp esi,[m2_tok_e]\n    je .hit\n    cmp esi,[cc_tok_s]\n    je .hit\n    cmp esi,[cc_tok_a]\n    je .hit\n"),),
-    "bmb_sim_data.inc": (("sim_di:\n    dd 3,0\n", "sim_di:\n    dd 5,0\n    sim_di_entry CC_RM_SEC,5,'SEC2'\n    sim_di_entry SIM_CE,6,'CE2'\n"),),
+    "bmb_sim_data.inc": (("sim_hwcfg2: dd HWCFG2_TARGET_MASK\n", "sim_hwcfg2: dd 0\n"), ("sim_di:\n    dd 3,0\n", "sim_di:\n    dd 5,0\n    sim_di_entry CC_RM_SEC,5,'SEC2'\n    sim_di_entry SIM_CE,6,'CE2'\n"),),
     "bmb_sim.inc": (
         ("    sim_reg NV_PMC_BOOT_42,sim_h_boot\n", "    sim_reg NV_PMC_BOOT_42,sim_h_boot\n    sim_reg CC_REG_MODE,sim_h_ccmode\n"),
         ("    mov dword [sim_hwcfg2],HWCFG2_LOCKDOWN\n    mov dword [sim_state],2\n",

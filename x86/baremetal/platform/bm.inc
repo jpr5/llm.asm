@@ -22,7 +22,9 @@ default rel
 %endif
 %ifdef BM_CVM
 %define BM_ATTEST
+%ifndef BM_PAGER                        ; (a GPU's image reads the model by its parts)
 %define BM_COPY
+%endif
 %elifdef BM_NITRO
 %define BM_ATTEST
 %endif

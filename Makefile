@@ -3621,6 +3621,24 @@ $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform
 	$(BMX_NASM) -DBM_NITRO $< -o $@
 .PHONY: baremetal-gpu-objs
 baremetal-gpu-objs: $(BMX_GPU_OBJS)
+# The same for a confidential VM with a GPU in confidential mode (docs/GPU-CC.md, being
+# built): with what the confidential VM image has for encrypted and shared memory.
+BMX_GPU_CC_SRC := $(BMX_GPU_SRC) cvm hv_tdcall tdx sev
+BMX_GPU_CC_OBJS := $(foreach o,$(BMX_GPU_CC_SRC),$(BMX_BUILD)/platform-gpu-cc/$(o).o)
+$(BMX_BUILD)/platform-gpu-cc/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM $(BM_GPU_FLAGS) $< -o $@
+.PHONY: baremetal-gpu-cc-objs baremetal-gpu-ccsim-objs
+baremetal-gpu-cc-objs: $(BMX_GPU_CC_OBJS)
+# and for its test (make test-gpu-gb20x-cc), with sev_sim.asm: "encrypted" is a bit that the CPU ignores
+BMX_GPU_CCSIM_OBJS := $(foreach o,$(BMX_GPU_CC_SRC) sev_sim,$(BMX_BUILD)/platform-gpu-ccsim/$(o).o)
+$(BMX_BUILD)/platform-gpu-ccsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_CVM -DBM_SEVSIM -DBM_SIM $(BM_GPU_FLAGS) $< -o $@
+$(BMX_BUILD)/platform-gpu-ccsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+baremetal-gpu-ccsim-objs: $(BMX_GPU_CCSIM_OBJS)
 $(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \

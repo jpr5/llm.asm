@@ -411,6 +411,7 @@ cc_fb_page:
     mov [rdi],rbx                       ; to: the card's
     mov qword [rdi+8],4096
     mov dword [rdi+24],2
+    mov dword [rdi+28],2                ; as NVIDIA's driver calls the card's memory
     call .ask
     jz .no
 .read:
@@ -419,6 +420,7 @@ cc_fb_page:
     mov [rdi],rbx
     mov qword [rdi+8],4096
     mov dword [rdi+24],2
+    mov dword [rdi+28],2                ; as NVIDIA's driver calls the card's memory
     mov rax,[buf_dev+8*D13]
     mov [rdi+48],rax
     mov qword [rdi+56],4096
@@ -1797,6 +1799,9 @@ sim_cc_up:
     jne .bad
     cmp dword [rsi],CC_SETTINGS
     jne .bad
+    mov rax,[buf_host+8*D9]
+    cmp qword [rax+32],CC_HEAD          ; how long a page's head is
+    jne .bad
     mov rax,[buf_dev+8*D12]
     cmp [rsi+64],rax
     jne .bad
@@ -1898,6 +1903,7 @@ sim_cc_memory:
     mov rsi,[rbx]
     cmp rsi,[buf_dev+8*D13]
     jne .bad
+    mov rsi,[buf_host+8*D13]            ; (the same, where we see it)
     push rdi
     lea rdi,[sim_cc_buf]
     mov ecx,512
@@ -1929,6 +1935,7 @@ sim_cc_memory:
     mov rdi,[rbx+48]
     cmp rdi,[buf_dev+8*D13]
     jne .bad
+    mov rdi,[buf_host+8*D13]            ; (the same, where we see it)
     mov ecx,512
     rep movsq
     lea rdi,[rbx+32]

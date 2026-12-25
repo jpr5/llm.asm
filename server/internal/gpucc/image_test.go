@@ -290,9 +290,10 @@ func TestImage(t *testing.T) {
 		if fw == "" {
 			fw = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 		}
-		q := exec.Command("qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
+		q := exec.Command("qemu-system-x86_64", "-machine", "pc,accel=tcg", // as Google's: no MCFG table, the card behind a second root bridge
+			"-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
 			"-drive", "if=pflash,format=raw,readonly=on,file="+fw, "-drive", "if=none,id=d0,format=raw,file=fat:rw:"+disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-			"-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-device", "edu", "-serial", "file:"+serial, "-serial", "unix:"+sock)
+			"-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:"+serial, "-serial", "unix:"+sock)
 		if err := q.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -346,7 +347,7 @@ func TestImage(t *testing.T) {
 	if err != nil || n.card.Refused != "" {
 		t.Errorf("the card: %v %s", err, n.card.Refused)
 	}
-	has(text, "CC session open", "CC security engine: a page into the card's memory, and the same bytes back",
+	has(text, "sev_sim: ok", "IOMMU: device address != host address", "CC session open", "CC security engine: a page into the card's memory, and the same bytes back",
 		"CC copy channel: its queue in the card's memory; a page out, another in and out, the same bytes", "CC compute channel: its queue in the card's memory; the hello kernel ran there, 256 of 256",
 		"TIE: the card is ready in confidential mode, and the engine does not run in it yet", "gpu: nvidia-gb20x bring-up stopped")
 	if card.refused != nil || card.did['F'] != 1 || card.did['D'] != 4 || card.did['G'] != 2 {

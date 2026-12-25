@@ -19,16 +19,17 @@
 #               readings
 #   off         TIE_OFF_AFTER in the user data (gpu/vfio/off_test.py)
 # Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
-# dosfstools, gdisk, root and one free 1 GiB hugepage (reserved here if none is).
+# dosfstools, gdisk, and but for disk and off root and one free 1 GiB hugepage (reserved here if none is).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
 [ $# -gt 0 ] || set -- plain filters qwen4 pager disk off
+huge=
 for p in "$@"; do
-	case $p in plain | filters | qwen4 | pager | disk | off) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
+	case $p in plain | filters | qwen4 | pager) huge=1 ;; disk | off) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
 done
 hp=/sys/kernel/mm/hugepages/hugepages-1048576kB
-if [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; then
+if [ -n "$huge" ] && [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; then
 	sync
 	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
 	echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || :

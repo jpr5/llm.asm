@@ -955,6 +955,15 @@ model_load:
         ldr     x12, [x25, #ME_TYPE]            // rows in groups of 16 (types 8-11): whole ones
         cmp     x12, #8
         b.lo    152f
+        cbz     x11, 153f                       // (converted, then put in groups: pieces that stay in
+        mov     x9, #0x40000                    // the L2 cache on the way)
+        udiv    x9, x9, x28
+        cmp     x9, #16
+        mov     x13, #16
+        csel    x9, x9, x13, hs
+        cmp     x20, x9
+        csel    x20, x20, x9, lo
+153:
         and     x20, x20, #~15
 152:
         cbz     x11, 161f

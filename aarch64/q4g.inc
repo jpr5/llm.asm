@@ -437,8 +437,11 @@ q4g_rows:
 5:                                              // a super-block
         ldr     x17, [x29, #Q4G_W]
         add     x13, x17, #2048
-        .irp    o, 2304, 2368, 2432, 2496, 2560, 2624, 2688, 2752
-        prfm    pldl1keep, [x17, #\o]
+        .irp    o, 0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048
+        prfm    pldl1keep, [x17, #2304 + \o]   // the next one
+        prfm    pldl1keep, [x17, #2368 + \o]
+        prfm    pldl1keep, [x17, #2432 + \o]
+        prfm    pldl1keep, [x17, #2496 + \o]
         .endr
         Q4G_HDR
         // G

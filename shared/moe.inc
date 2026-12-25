@@ -74,6 +74,7 @@
 %define MJ_FDN          200
 %define MJ_GGU          208             ; rows in groups (types 9 Q8_0, 10 Q4_K; else 0): their
 %define MJ_GDN          216             ; kernels, gate | up and down
+%define MJ_SHB          224             ; rows of the shared expert per item of the gate | up job
 %define MJ_SIZE         256
 %define MOE_TG          9               ; the weight types from here on: rows in groups of 16
 %define MOE_GSX         (Q40S_X + MOE_BDIM + 64)  ; a slot (q40_slot, q4g_slot) for x
@@ -279,11 +280,19 @@ moe_ffn:
     call    moe_gslot
     pop     rax
     pop     rax
+    mov     [rbp + MJ_NEXP], rax        ; (and as many of the shared expert's: the pool gives
+    mov     qword [rbp + MJ_SHB], 32    ; every thread the same number of items)
+    mov     rsi, [rbp + MJ_FS]
+    add     rsi, 15
+    shr     rsi, 4                      ; and 2 Fs / 32
+    jmp     .nshr
 .nexp:
 %endif
     mov     [rbp + MJ_NEXP], rax
+    mov     qword [rbp + MJ_SHB], MOE_RB
     mov     rsi, [rbp + MJ_FS]
     shr     rsi, 1                      ; and 2 Fs / MOE_RB
+.nshr:
     add     rsi, rax
     lea     rdi, [rel moe_gu_range]
     call    tp_run
@@ -846,8 +855,14 @@ moe_gu_range:
     inc     rbx
     jmp     .lp
 .shared:
-    lea     r8, [rax*4]                 ; rows of buf_gate | buf_up
-    lea     r9, [r8 + MOE_RB]
+    mov     r8, rax                     ; rows of buf_gate | buf_up
+    imul    r8, [rbp + MJ_SHB]
+    mov     r9, r8
+    add     r9, [rbp + MJ_SHB]
+    mov     rax, [rbp + MJ_FS]
+    add     rax, rax
+    cmp     r9, rax
+    cmova   r9, rax
     mov     rdi, [rbp + MJ_SHGU]
     lea     rsi, [rel moe_xp + XP_XSH]
     lea     rax, [rel g_ctx]

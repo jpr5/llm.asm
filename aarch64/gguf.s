@@ -7642,10 +7642,49 @@ gg_mxg_rows:
         ret
         .size gg_mxg_rows, . - gg_mxg_rows
 
+        .ifndef A64_PORTABLE
+.macro  GP_Z    x, y                            // v<y> .. v<y + 15> = v<x> .. in the order 0, 8, 1, 9, .. by bytes
+        .irp    i, 0, 1, 2, 3, 4, 5, 6, 7
+        GP_Z1   (\y + 2 * \i), (\y + 2 * \i + 1), (\x + \i), (\x + \i + 8)
+        .endr
+.endm
+.macro  GP_Z1   a, b, c, d
+        .word   0x4E003800 | (\a) | (\c) << 5 | (\d) << 16 // zip1 v<a>.16b, v<c>.16b, v<d>.16b
+        .word   0x4E007800 | (\b) | (\c) << 5 | (\d) << 16 // zip2 v<b>.16b, ..
+.endm
+        .endif
 // q8g_put, q4g_put(x0 where row 0 of the engine's Q8_0 (Q4_K) rows would be, x1 r0,
 // x2 r1, x3 K, x4 the matrix): rows [r0, r1), whole groups of 16, into it in groups
-// (q40.inc, q4g.inc). Clobbers x0-x2, x5-x17.
+// (q40.inc, q4g.inc). Clobbers x0-x2, x5-x17, v0-v7, v16-v31.
         .ifndef A64_PORTABLE
+// 16 bytes at \o of four rows (x12-x15) to four vectors of four bytes of each, at x16 + 0, \d, ..
+.macro  GP_T4   o, d
+        ldr     q0, [x12, #\o]
+        ldr     q1, [x13, #\o]
+        ldr     q2, [x14, #\o]
+        ldr     q3, [x15, #\o]
+        zip1    v4.4s, v0.4s, v1.4s
+        zip2    v5.4s, v0.4s, v1.4s
+        zip1    v6.4s, v2.4s, v3.4s
+        zip2    v7.4s, v2.4s, v3.4s
+        zip1    v0.2d, v4.2d, v6.2d
+        zip2    v1.2d, v4.2d, v6.2d
+        zip1    v2.2d, v5.2d, v7.2d
+        zip2    v3.2d, v5.2d, v7.2d
+        str     q0, [x16]
+        str     q1, [x16, #\d]
+        str     q2, [x16, #2 * \d]
+        str     q3, [x16, #3 * \d]
+.endm
+// 16 bytes at \o of two rows (x12, x13) to two vectors of eight bytes of each
+.macro  GP_T2   o, d
+        ldr     q0, [x12, #\o]
+        ldr     q1, [x13, #\o]
+        zip1    v2.2d, v0.2d, v1.2d
+        zip2    v3.2d, v0.2d, v1.2d
+        str     q2, [x16]
+        str     q3, [x16, #\d]
+.endm
         .type q8g_put, %function
 q8g_put:
         add     x9, x3, x3, lsr #4              // bytes of a row
@@ -7656,58 +7695,53 @@ q8g_put:
         ldr     x5, [x5]
 1:
         cbz     x2, 9f
-        mov     x6, #0                          // row in the group
+        mov     x6, #0                          // the block's codes in a row
+        add     x8, x0, x3                      // its scale in row 0
 2:
-        mov     x7, x0                          // its codes
-        add     x8, x0, x3                      // its scales
-        add     x10, x4, #512
-        add     x10, x10, x6, lsl #1
-        lsr     x11, x3, #5                     // blocks
+        add     x12, x0, x6
+        mov     x17, x4
         cbz     x5, 4f
-        lsr     x12, x6, #1
-        add     x12, x4, x12, lsl #5
-        and     x13, x6, #1
-        add     x12, x12, x13, lsl #3
+        mov     x7, #8                          // pairs of rows
 3:
-        ldp     x13, x14, [x7]
-        ldp     x15, x16, [x7, #16]
-        add     x7, x7, #32
-        str     x13, [x12]
-        str     x15, [x12, #16]
-        str     x14, [x12, #256]
-        str     x16, [x12, #272]
-        add     x12, x12, #544
-        ldrh    w13, [x8], #2
-        strh    w13, [x10]
-        add     x10, x10, #544
-        subs    x11, x11, #1
+        add     x13, x12, x9
+        mov     x16, x17
+        GP_T2   0, 256
+        add     x16, x17, #16
+        GP_T2   16, 256
+        add     x17, x17, #32
+        add     x12, x13, x9
+        subs    x7, x7, #1
         b.ne    3b
         b       6f
 4:
-        lsr     x12, x6, #2
-        add     x12, x4, x12, lsl #5
-        and     x13, x6, #3
-        add     x12, x12, x13, lsl #2
+        mov     x7, #4                          // four rows at a time
 5:
-        .irp    z, 0, 1, 2, 3
-        ldr     w13, [x7, #4 * \z]
-        str     w13, [x12, #128 * \z]
-        ldr     w13, [x7, #4 * \z + 16]
-        str     w13, [x12, #128 * \z + 16]
-        .endr
-        add     x7, x7, #32
-        add     x12, x12, #544
-        ldrh    w13, [x8], #2
-        strh    w13, [x10]
-        add     x10, x10, #544
-        subs    x11, x11, #1
+        add     x13, x12, x9
+        add     x14, x13, x9
+        add     x15, x14, x9
+        mov     x16, x17
+        GP_T4   0, 128
+        add     x16, x17, #16
+        GP_T4   16, 128
+        add     x17, x17, #32
+        add     x12, x15, x9
+        subs    x7, x7, #1
         b.ne    5b
 6:
-        add     x0, x0, x9
-        add     x6, x6, #1
-        cmp     x6, #16
+        add     x4, x4, #512
+        mov     x7, #16
+        mov     x12, x8
+7:
+        ldrh    w13, [x12]
+        add     x12, x12, x9
+        strh    w13, [x4], #2
+        subs    x7, x7, #1
+        b.ne    7b
+        add     x8, x8, #2
+        add     x6, x6, #32
+        cmp     x6, x3
         b.lo    2b
-        add     x4, x4, x9, lsl #4
+        add     x0, x0, x9, lsl #4
         subs    x2, x2, #16
         b.hi    1b
 9:
@@ -7716,6 +7750,10 @@ q8g_put:
 
         .type q4g_put, %function
 q4g_put:
+        stp     d8, d9, [sp, #-64]!
+        stp     d10, d11, [sp, #16]
+        stp     d12, d13, [sp, #32]
+        stp     d14, d15, [sp, #48]
         lsr     x9, x3, #1
         add     x9, x9, x3, lsr #4              // bytes of a row
         madd    x0, x1, x9, x0
@@ -7725,63 +7763,79 @@ q4g_put:
         ldr     x5, [x5]
 1:
         cbz     x2, 9f
-        mov     x6, #0                          // row in the group
+        lsr     x11, x3, #8                     // super-blocks
+        mov     x6, x0                          // the super-block's codes, its header in row 0
+        add     x8, x0, x3, lsr #1
 2:
-        mov     x7, x0                          // its codes
-        add     x8, x0, x3, lsr #1              // its headers
-        mov     x10, x4                         // the super-block
-        lsr     x11, x3, #8
+        mov     x12, x6
+        mov     x17, x4
+        cbz     x5, 4f
+        mov     x7, #8
 3:
-        cbz     x5, 5f
-        lsr     x12, x6, #1
-        add     x12, x10, x12, lsl #4
-        and     x13, x6, #1
-        add     x12, x12, x13, lsl #3
-        mov     x14, #16
-4:
-        ldr     x13, [x7], #8
-        str     x13, [x12], #128
-        subs    x14, x14, #1
-        b.ne    4b
-        b       7f
-5:
-        lsr     x12, x6, #2
-        add     x12, x10, x12, lsl #4
-        and     x13, x6, #3
-        add     x12, x12, x13, lsl #2
-        mov     x14, #32
-6:
-        ldr     w13, [x7], #4
-        str     w13, [x12], #64
-        subs    x14, x14, #1
-        b.ne    6b
-7:
-        add     x12, x10, #2048
-        add     x15, x12, x6                    // the low, then the high bits of its scales and mins
-        mov     x14, #4
-8:
-        ldrb    w13, [x8, x14]
-        strb    w13, [x15], #16
-        add     x14, x14, #1
-        cmp     x14, #16
-        b.lo    8b
-        add     x15, x12, x6, lsl #1
-        ldrh    w13, [x8]
-        strh    w13, [x15, #192]
-        ldrh    w13, [x8, #2]
-        strh    w13, [x15, #224]
-        add     x8, x8, #16
-        add     x10, x10, #2304
-        subs    x11, x11, #1
+        add     x13, x12, x9
+        mov     x16, x17
+        .irp    o, 0, 16, 32, 48, 64, 80, 96, 112
+        GP_T2   \o, 128
+        add     x16, x16, #256
+        .endr
+        add     x17, x17, #16
+        add     x12, x13, x9
+        subs    x7, x7, #1
         b.ne    3b
-        add     x0, x0, x9
-        add     x6, x6, #1
-        cmp     x6, #16
-        b.lo    2b
-        add     x4, x4, x9, lsl #4
+        b       6f
+4:
+        mov     x7, #4
+5:
+        add     x13, x12, x9
+        add     x14, x13, x9
+        add     x15, x14, x9
+        mov     x16, x17
+        .irp    o, 0, 16, 32, 48, 64, 80, 96, 112
+        GP_T4   \o, 64
+        add     x16, x16, #256
+        .endr
+        add     x17, x17, #16
+        add     x12, x15, x9
+        subs    x7, x7, #1
+        b.ne    5b
+6:
+        // the 16 headers, byte k of each row into vector k (four rounds of zips): d and dmin
+        // (bytes 0-3), the scales' and mins' low bits (4-11), their high ones (12-15)
+        mov     x12, x8
+        .irp    r, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+        ldr     q\r, [x12]
+        add     x12, x12, x9
+        .endr
+        GP_Z    0, 16
+        GP_Z    16, 0
+        GP_Z    0, 16
+        GP_Z    16, 0
+        add     x12, x4, #2048
+        zip1    v16.16b, v0.16b, v1.16b
+        zip2    v17.16b, v0.16b, v1.16b
+        zip1    v18.16b, v2.16b, v3.16b
+        zip2    v19.16b, v2.16b, v3.16b
+        stp     q4, q5, [x12]
+        stp     q6, q7, [x12, #32]
+        stp     q8, q9, [x12, #64]
+        stp     q10, q11, [x12, #96]
+        stp     q12, q13, [x12, #128]
+        stp     q14, q15, [x12, #160]
+        stp     q16, q17, [x12, #192]
+        stp     q18, q19, [x12, #224]
+        add     x6, x6, #128
+        add     x8, x8, #16
+        add     x4, x4, #2304
+        subs    x11, x11, #1
+        b.ne    2b
+        add     x0, x0, x9, lsl #4
         subs    x2, x2, #16
         b.hi    1b
 9:
+        ldp     d10, d11, [sp, #16]
+        ldp     d12, d13, [sp, #32]
+        ldp     d14, d15, [sp, #48]
+        ldp     d8, d9, [sp], #64
         ret
         .size q4g_put, . - q4g_put
         .endif

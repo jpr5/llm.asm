@@ -43,6 +43,9 @@ type ImageCard struct {
 	queues  map[byte]*imageQueue // by the letter of its doorbell
 	Did     map[byte]int
 
+	waits *Card // the copy channel, at a semaphore
+	Turns int   // tokens by the short way
+
 	Launches, Slots int // chains started, launches in them
 }
 
@@ -250,12 +253,23 @@ func (c *ImageCard) work(q *imageQueue, kind Kind, area []byte) (_ []byte, err e
 		if shared || put >= entriesN {
 			return nil, errors.New("a pushbuffer in shared memory, or an end past the queue")
 		}
-		if !card.Run(append([]byte(nil), pb...), kind, c.out) {
-			return nil, errors.New("it waits for a semaphore that nobody writes")
+		if c.waits != nil && kind == Copy {
+			return nil, errors.New("a doorbell while the channel waits")
+		}
+		if !card.Run(append([]byte(nil), pb...), kind, c.out) { // for a launch that nobody has rung for yet
+			c.waits = card
+			return area, nil
 		}
 		if card.Refused != "" {
 			return nil, errors.New(card.Refused)
 		}
+	}
+	if w, q := c.waits, c.queues['D']; w != nil && kind == Compute && w.Again() {
+		if c.waits = nil; w.Refused != "" {
+			return nil, errors.New(w.Refused)
+		}
+		q.get = (q.get + 1) % entriesN
+		c.Turns++
 	}
 	return area, nil
 }

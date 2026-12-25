@@ -437,19 +437,31 @@ w_spend:
     xor eax,eax
     ret
 
+; w_due() -> CF = 1: it is time for new keys
+w_due:
+    mov rax,W_RENEW-1
+    cmp rax,[w_spent]
+    jb .r
+    mov eax,W_MESSAGES-1
+    cmp rax,[w_said]
+.r: ret
+
 ; w_renew() -> eax = 1: the copy channel has keys that are good for what comes. Between two calls of the
 ; engine's, when nothing is sealed that the card has not read: the firmware takes the channel off its engine, gives
 ; it the next keys and puts it back, and we make the same ones. The counts start again with them
 w_renew:
-    mov rax,W_RENEW
-    cmp [w_spent],rax
-    jae .now
-    mov eax,W_MESSAGES
-    cmp [w_said],rax
-    jae .now
+    call w_due
+    jc .now
     mov eax,1
     ret
 .now:
+    call w_long
+    cmp byte [cc_ahead],0
+    je .even
+    call cc_copy_run                    ; an entry that nobody has rung for would run when the channel comes back
+    test eax,eax
+    jz w_die
+.even:
     call w_flush
     test eax,eax
     jz .r
@@ -972,6 +984,363 @@ w_wait:
     pop r12
     pop rbx
     ret
+
+; ---------------------------------------------------------------------------
+; The short way for a token (docs/GPU-CC.md, "What crosses for one token"), with one copy
+; channel: both queues hold the same entry in every place, and nothing of them is written
+; again while tokens follow each other, so the security engine has no part in it. The copy channel's
+; entry takes the state block in, moves the compute channel's end on and says so; the CPU rings for the
+; launch, whose tail sets a word; the same entry has waited for that word, clears it, sends the block
+; out, moves its own channel's end on, and says so. That queue always ends one entry ahead, for which
+; nobody has rung: only the CPU does, for the next token.
+; ---------------------------------------------------------------------------
+%define CE_WORD 0x240                   ; clcab5.h SET_SEMAPHORE_A, B, PAYLOAD; and add one to it, 0 after the payload
+%define CE_ADD_ONE 0x40D800C
+; w_arm(rdi = a pushbuffer of ours, esi = words, rdx = the state block, one of w_back's ranges, rcx = the
+; 64-bit word that its launch sets to 1) -> eax = 1: from now on w_turn runs it
+w_arm:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx,rdi
+    mov r12d,esi
+    mov r13,rdx
+    mov r14,rcx
+    call w_long
+    mov eax,r13d
+    or eax,r14d
+    test eax,31
+    jnz .bad
+    test r12d,r12d
+    jz .bad
+    cmp r12d,65536
+    ja .bad
+    xor ecx,ecx
+    lea rdx,[w_backs]
+.b: cmp ecx,[w_nback]
+    jae .bad
+    cmp [rdx],r13
+    je .state
+    add rdx,16
+    inc ecx
+    jmp .b
+.state:
+    mov rax,[rdx+8]
+    test eax,31
+    jnz .bad
+    cmp rax,4096
+    ja .bad
+    mov [w_tn],eax
+    mov [w_tstate],r13
+    call w_renew
+    test eax,eax
+    jz .r
+    call w_sends
+    test eax,eax
+    jz .r
+    mov rdi,rbx
+    lea rsi,[r12*4]
+    call w_whole
+    test eax,eax
+    jz .r
+    xor eax,eax
+    call cc_page_fill
+    mov rdi,r14
+    lea rsi,[cc_page]
+    mov edx,32
+    call w_put
+    test eax,eax
+    jz .r
+    call w_flush
+    test eax,eax
+    jz .r
+    ; the copy channel's pushbuffer
+    mov eax,1
+    mov ecx,CE_MODE
+    call cc_c1
+    mov eax,S_ITAG
+    call m2_va
+    mov ecx,CE_ITAG
+    call cc_ca
+    mov eax,S_IN
+    call m2_va
+    mov rsi,r13
+    mov edx,[w_tn]
+    mov ecx,CE_SECURE
+    call w_copy
+    mov eax,P_NEXT
+    call .on
+    mov edi,S_TAKEN
+    call .say
+    mov edx,1
+    mov edi,CC_SEM_WAIT
+    call .word
+    xor edx,edx
+    mov edi,CC_SEM_RELEASE
+    call .word
+    xor eax,eax
+    mov ecx,CE_MODE
+    call cc_c1
+    mov eax,S_OTAG
+    call m2_va
+    mov ecx,CE_OTAG
+    call cc_ca
+    mov eax,S_OTAG+0x20
+    call m2_va
+    mov ecx,CE_OTAG+8
+    call cc_ca
+    mov eax,S_OUT
+    call m2_va
+    mov rsi,rax
+    mov rax,r13
+    mov edx,[w_tn]
+    mov ecx,CE_SECURE
+    call w_copy
+    xor eax,eax
+    call .on
+    mov edi,S_DONE
+    call .say
+    ; it, and both queues; the copy channel's ends one entry ahead
+    mov r15d,[cc_tails]
+    and r15d,15
+    shl r15d,10
+    add r15d,[m2_sfb_off]
+    add r15d,P_PB
+    mov eax,r15d
+    lea rsi,[cc_cpb]
+    mov edx,[cc_cpn]
+    lea edx,[rdx*4+15]
+    and edx,~15
+    call cc_sec_in
+    test eax,eax
+    jz .bad
+    mov eax,r15d
+    call m2_va
+    mov edx,[cc_cpn]
+    shl rdx,42
+    or rax,rdx
+    mov dword [cc_cpn],0
+    mov [cc_lasts],rax
+    mov ecx,P_RING
+    call .ring
+    jz .bad
+    mov rax,r12
+    shl rax,42
+    or rax,rbx
+    mov [cc_lasts+8],rax
+    mov ecx,P_NEXT+P_RING
+    call .ring
+    jz .bad
+    mov eax,[cc_tails]
+    inc eax
+    and eax,M2_RING-1
+    mov qword [cc_two],0
+    mov [cc_two+8],eax
+    mov [cc_two+12],eax
+    mov eax,[m2_sfb_off]
+    add eax,P_USERD+0x80
+    lea rsi,[cc_two]
+    mov edx,16
+    call cc_sec_in
+    test eax,eax
+    jz .bad
+    call cc_sec_run                     ; no doorbell
+    test eax,eax
+    jz .bad
+    mov dword [w_turns],0
+    mov byte [w_armed],1
+    mov eax,1
+    jmp .r
+.bad:
+    call w_die
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.on:                                    ; eax = 0 or P_NEXT: that channel's end, one entry on
+    add eax,[m2_sfb_off]
+    add eax,P_USERD+USERD_GPPUT
+    call m2_va
+    mov ecx,CE_WORD
+    call cc_ca
+    mov eax,M2_RING-1
+    mov ecx,CE_WORD+8
+    call cc_c1
+    mov eax,CE_ADD_ONE
+    mov ecx,CE_LAUNCH
+    jmp cc_c1
+.say:                                   ; edi = a place in shared memory: our number, there
+    mov eax,edi
+    call m2_va
+    mov rsi,rax
+    mov eax,S_NOTE
+    call m2_va
+    mov edx,4
+    mov ecx,CE_SHARED
+    jmp w_copy
+.word:                                  ; edx = value, edi = CC_SEM_...: on the launch's word
+    push rdi
+    push rdx
+    mov eax,r14d
+    mov ecx,NVC56F_SEM_ADDR_LO
+    call cc_h1
+    mov rax,r14
+    shr rax,32
+    mov ecx,NVC56F_SEM_ADDR_LO+4
+    call cc_h1
+    pop rax
+    mov ecx,NVC56F_SEM_ADDR_LO+8
+    call cc_h1
+    xor eax,eax
+    mov ecx,NVC56F_SEM_ADDR_LO+12
+    call cc_h1
+    pop rax
+    mov ecx,NVC56F_SEM_ADDR_LO+16
+    jmp cc_h1
+.ring:                                  ; rax = an entry, ecx = a queue's place -> ZF = 1: no room
+    push rcx
+    lea rdi,[cc_page]
+    mov ecx,M2_RING
+    rep stosq
+    pop rax
+    add eax,[m2_sfb_off]
+    lea rsi,[cc_page]
+    mov edx,M2_RING*8
+    call cc_sec_in
+    test eax,eax
+    ret
+
+; w_turn() -> eax = 1: the state block in, the launch, the state block back; 2: not laid out (any more); 0: over
+w_turn:
+    cmp byte [w_dead],0
+    jne w_die.r
+    cmp byte [w_armed],0
+    je .not
+    call w_due
+    jc .not                             ; (w_arm sees to the new keys)
+    push rbx
+    push r12
+    mov ebx,[w_tn]
+    mov r12,[w_tstate]
+    mov eax,ebx
+    call w_spend
+    jz .no
+    mov eax,ebx
+    call w_spend
+    jz .no
+    mov rsi,r12
+    lea rdi,[cc_page]
+    mov ecx,ebx
+    rep movsb
+    lea rdi,[cc_page]
+    mov esi,ebx
+    lea rdx,[cc_tag]
+    CC_CALL CC_COPY_SEAL
+    test rax,rax
+    js .bad
+    mov eax,S_IN
+    call m2_hp
+    mov rdi,rax
+    lea rsi,[cc_page]
+    mov ecx,ebx
+    rep movsb
+    mov eax,S_ITAG
+    call m2_hp
+    mov rdi,rax
+    lea rsi,[cc_tag]
+    movsq
+    movsq
+    inc dword [cc_cn]
+    mov eax,S_NOTE
+    call m2_hp
+    mov ecx,[cc_cn]
+    mov [rax],ecx
+    mfence
+    mov edi,M2_DOORBELL
+    mov esi,[cc_tok_a]
+    call gpu_wr32
+    test eax,eax
+    jz .bad
+    mov eax,S_TAKEN
+    mov edx,[cc_cn]
+    call cc_spin
+    test eax,eax
+    jz .untaken
+    mov edi,M2_DOORBELL
+    mov esi,[m2_tok_c]
+    call gpu_wr32
+    test eax,eax
+    jz .bad
+    mov dword [cc_patience],W_LAUNCH_MS
+    mov eax,S_DONE
+    mov edx,[cc_cn]
+    call cc_spin
+    mov dword [cc_patience],0
+    test eax,eax
+    jz .late
+    mov eax,S_OUT
+    call m2_hp
+    mov rsi,rax
+    lea rdi,[cc_page]
+    mov ecx,ebx
+    rep movsb
+    mov eax,S_OTAG
+    call m2_hp
+    mov rsi,rax
+    lea rdi,[cc_tag]
+    movsq
+    movsq
+    lea rdi,[cc_page]
+    mov esi,ebx
+    lea rdx,[cc_tag]
+    CC_CALL CC_COPY_UNSEAL
+    test rax,rax
+    js .open
+    lea rsi,[cc_page]
+    mov rdi,r12
+    mov ecx,ebx
+    rep movsb
+    inc dword [w_turns]
+    mov eax,1
+.r: pop r12
+    pop rbx
+    ret
+.not:
+    mov eax,2
+    ret
+.untaken:
+    say k_cc_copy_no
+    jmp .bad
+.open:
+    say k_cc_copy_bad
+    jmp .bad
+.late:
+    say k_cc_slow
+.bad:
+    call w_die
+.no:
+    xor eax,eax
+    jmp .r
+
+; w_long(): back to queues that are written entry by entry, from where the turns have come to. Keeps all but rcx, rdx
+w_long:
+    cmp byte [w_armed],0
+    je .r
+    mov byte [w_armed],0
+    mov byte [cc_ahead],1
+    mov ecx,[w_turns]
+    mov edx,[cc_tails]
+    add edx,ecx
+    and edx,M2_RING-1
+    mov [cc_tails],edx
+    add ecx,[cc_tails+4]
+    and ecx,M2_RING-1
+    mov [cc_tails+4],ecx
+.r: ret
 
 ; w_report(rdi = 32 bytes, rsi = room, rdx = its bytes) -> rax = bytes of the card's signed report over them,
 ; or less than 0. Between two launches: nothing else is under way

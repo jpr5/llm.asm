@@ -72,7 +72,7 @@ func TestImage(t *testing.T) {
 	build("")
 	ask := func(url string) {
 		c := http.Client{Timeout: 10 * time.Minute}
-		r, err := c.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one two three"}],"max_tokens":3,"temperature":0}`))
+		r, err := c.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one two three"}],"max_tokens":60,"temperature":0}`))
 		if err != nil {
 			t.Error(err)
 			return
@@ -105,7 +105,10 @@ func TestImage(t *testing.T) {
 	if card.Launches < 4 || card.Slots < 10*card.Launches/2 {
 		t.Errorf("%d chains, %d launches", card.Launches, card.Slots)
 	}
-	t.Logf("asked: %v; %d chains of %d launches", card.Did, card.Launches, card.Slots)
+	if card.Turns < 30 { // the first tokens go the long way, and so does one after each change of keys
+		t.Errorf("%d tokens the short way", card.Turns)
+	}
+	t.Logf("asked: %v; %d chains of %d launches, %d tokens the short way", card.Did, card.Launches, card.Slots, card.Turns)
 
 	if os.Getenv("TIE_CC_IMAGE") == "start" { // while working on it
 		t.Log(text[max(0, len(text)-3000):])
@@ -177,6 +180,7 @@ func TestImage(t *testing.T) {
 		})
 	}
 	// and once the engine is at work
+	ds, gs := 0, 0
 	for name, c := range map[string]struct {
 		change func(byte, []byte) []byte
 		spoil  func(byte, []byte)
@@ -185,6 +189,21 @@ func TestImage(t *testing.T) {
 		"a piece of the model":          {nil, when('B', 5, 40), "CC FAIL: the copy engine did not do what it was sent"},
 		"its tag":                       {nil, when('B', 6, 3), "CC FAIL: the copy engine did not do what it was sent"},
 		"what comes back from a launch": {nth('b', 1, 7), nil, "CC FAIL: a page from the copy engine does not verify"},
+		"a token to the card": {nil, func(what byte, b []byte) { // (nothing else is in that place after the start)
+			if what == 'D' {
+				if ds++; ds > 10 {
+					b[0xf000+9] ^= 1
+				}
+			}
+		}, "CC FAIL: the copy engine did not do what it was sent"},
+		"a token back": {func(what byte, b []byte) []byte {
+			if what == 'G' {
+				if gs++; gs > 6 {
+					b[0xe000+9] ^= 1
+				}
+			}
+			return b
+		}, nil, "CC FAIL: a page from the copy engine does not verify"},
 		"new keys that it doesn't give": {func(what byte, b []byte) []byte {
 			if what == 'N' {
 				return nil
@@ -194,12 +213,12 @@ func TestImage(t *testing.T) {
 	} {
 		aside(func() {
 			text := ""
-			if c.spoil != nil || strings.HasPrefix(name, "new keys") { // the model doesn't even load
+			if (c.spoil != nil || strings.HasPrefix(name, "new keys")) && !strings.HasPrefix(name, "a token") { // the model doesn't even load
 				text, _, _ = boot("[exit ", c.change, c.spoil)
 			} else {
 				text, _, _ = boot("http: listening on", c.change, c.spoil, func(url string) {
 					h := http.Client{Timeout: 5 * time.Minute}
-					if r, err := h.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one"}],"max_tokens":2}`)); err == nil {
+					if r, err := h.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one"}],"max_tokens":8}`)); err == nil {
 						r.Body.Close()
 						if r.StatusCode == 200 {
 							t.Errorf("%s changed: an answer all the same", name)

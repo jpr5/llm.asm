@@ -72,10 +72,12 @@ global gpu_family_gb20x
 %define HAL_SEND        48              ; engine wants there, and back
 %define HAL_BACK        56
 %define HAL_REPORT      64              ; the card's signed report
-%define HAL_ENTRIES     9
+%define HAL_ARM         72              ; a token's short way
+%define HAL_TURN        80
+%define HAL_ENTRIES     11
 extern attest_gpu                       ; x86/baremetal/platform/google.asm
 global gpu_report
-global cc_send, cc_back
+global cc_send, cc_back, cc_arm, cc_turn
 %else
 %define HAL_ENTRIES     6
 %endif
@@ -705,6 +707,10 @@ cc_send:
     jmp [g_hal+HAL_SEND]
 cc_back:
     jmp [g_hal+HAL_BACK]
+cc_arm:
+    jmp [g_hal+HAL_ARM]
+cc_turn:
+    jmp [g_hal+HAL_TURN]
 gpu_report:                             ; (32 bytes, room, its bytes) -> bytes, or less than 0
     jmp [g_hal+HAL_REPORT]
 %endif

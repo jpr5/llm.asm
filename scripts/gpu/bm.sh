@@ -136,13 +136,9 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 	printf ' -D%s_DRAFT=%s' "$1" "${_o:-0}"
 }
 blobsyms=$(opsyms BLOB "$ops/tops.elf")
-if [ "$dir" = cc ]; then
-	# the runtime's calls beyond bm_env (gpu/bm/cc/client.asm)
+if [ "$dir" = cc ] || [ -n "$ccimg" ]; then
+	# the runtime's calls beyond bm_env (gpu/bm/cc/client.asm; gpu/bm/gb20x/cc)
 	for _s in SEND:g_fam_send BACK:g_fam_back ARM:g_fam_arm TURN:g_fam_turn; do
-		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
-	done
-elif [ -n "$ccimg" ]; then
-	for _s in SEND:g_fam_send BACK:g_fam_back; do
 		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
 	done
 elif [ "$dir" = amd ]; then

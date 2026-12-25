@@ -564,6 +564,7 @@ cc_goodbye:
 %define S_TAG (CC_AREA+0x4100)          ; 128 tags, in turns
 %define S_NOTE (CC_AREA+0x4a00)         ; the copy channel: what it copies out when it is done,
 %define S_DONE (CC_AREA+0x4a40)         ; and where to
+%define S_TAKEN (CC_AREA+0x4b00)        ; the short way: the state block is in
 %define S_OTAG (CC_AREA+0x4a80)         ; its tag for a page out, and the IV that it writes too
 %define S_ITAG (CC_AREA+0x4ac0)
 %define S_DATA (CC_AREA+0x5000)
@@ -1344,6 +1345,7 @@ cc_copy_in:
 ; cc_queue(edi = 0 the copy channel, 1 the compute channel) -> eax = 1 with cc_cpb, its entry and the
 ; queue's new end given to the security engine, for the next cc_sec_run. The doorbell comes after that
 cc_queue:
+    call w_long
     push rbx
     push r12
     push r13
@@ -1373,6 +1375,7 @@ cc_queue:
     jmp cc_enter.in
 ; cc_enter(edi = 0 or 1, as above, rax = an entry): only the queue's part, for a pushbuffer that is there
 cc_enter:
+    call w_long
     push rbx
     push r12
     push r13
@@ -1452,6 +1455,7 @@ cc_copy_run:
     call gpu_wr32
     test eax,eax
     jz .r
+    mov byte [cc_ahead],0               ; (that entry had the place of the one ahead)
     mov eax,S_DONE
     mov edx,[cc_cn]
     call cc_spin

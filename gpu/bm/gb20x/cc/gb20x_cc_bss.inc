@@ -59,6 +59,12 @@ w_oused: resd 1
 w_ocount: resd 1
 w_nsend: resd 1
 w_nback: resd 1
+w_tn: resd 1                            ; the short way (w_arm): bytes of the state block
+w_turns: resd 1                         ; how many since it was laid out
+alignb 8
+w_tstate: resq 1                        ; where it is
+w_armed: resb 1
+cc_ahead: resb 1                        ; the copy channel's queue ends one entry past what has run
 w_dead: resb 1
 %ifdef BMB_SIM
 %if SIM_H != SC_H || SIM_CHID != SC_CHID || SIM_GPFIFO != SC_GPFIFO || SIM_ENTRIES != SC_ENTRIES || SIM_GET != SC_GET || SIM_USERD != SC_USERD

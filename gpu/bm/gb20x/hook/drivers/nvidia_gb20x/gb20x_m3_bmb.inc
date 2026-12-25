@@ -61,7 +61,7 @@ bm_engine_run:
 %endrep
 %endmacro
 %ifdef ST_TIE_CC
-    TIE_HAL w_alloc, w_dma, w_submit, w_wait, w_vram, tie_sm_count, w_send, w_back, w_report
+    TIE_HAL w_alloc, w_dma, w_submit, w_wait, w_vram, tie_sm_count, w_send, w_back, w_report, w_arm, w_turn
 %else
     TIE_HAL tie_alloc, tie_dma, tie_submit, tie_wait, tie_vram_free, tie_sm_count
 %endif

@@ -91,6 +91,7 @@ func step(iv *[12]byte, mask [12]byte) []byte {
 
 // Card executes pushbuffers.
 type Card struct {
+	Again   func() bool // after Run has returned false: from that semaphore on
 	Mem     func(va uint64, n int) (b []byte, shared bool)
 	Bell    uint64            // the doorbell's address for the GPU
 	Launch  func(desc uint64) // the compute channel's launch
@@ -131,8 +132,9 @@ const (
 
 // Run executes a pushbuffer. It returns false at a semaphore that is not
 // there yet, before anything of what follows; a caller runs it again.
-func (c *Card) Run(pb []byte, k Kind, s *Side) bool {
-	reg := map[uint32]uint32{}
+func (c *Card) Run(pb []byte, k Kind, s *Side) bool { return c.run(pb, k, s, map[uint32]uint32{}) }
+
+func (c *Card) run(pb []byte, k Kind, s *Side, reg map[uint32]uint32) bool {
 	addr := func(h uint32) uint64 { return uint64(reg[h])<<32 | uint64(reg[h+4]) }
 	sub := map[Kind]uint32{Security: 1, Copy: 4, Compute: 1}[k]
 	var signed []byte
@@ -185,6 +187,7 @@ func (c *Card) Run(pb []byte, k Kind, s *Side) bool {
 					le.PutUint64(b, v)
 				case 3 | 1<<24:
 					if int64(le.Uint64(b)-v) < 0 {
+						c.Again = func() bool { return c.run(pb, k, s, reg) }
 						return false
 					}
 				default:

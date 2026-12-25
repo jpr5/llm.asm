@@ -39,8 +39,8 @@ MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm
 MADE = []
 # test_xattn takes longer than all the others together: its heads of 64 (the groups named *_h64) are a share
 # of their own. A module of the whole run that is in none, or in two, stops every run
-PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35", "test_x4", "test_xmoe"],
-         "rest": ["test_xrows", "test_xheads", "test_xgptoss", "test_xmath", "test_xk64", "test_xmamba", "test_xnmoe"]}
+PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35"],
+         "rest": ["test_xrows", "test_xheads", "test_xmoe", "test_xk64", "test_xgptoss", "test_xmath", "test_xmamba", "test_xnmoe", "test_x4"]}
 
 
 def extend(cta):

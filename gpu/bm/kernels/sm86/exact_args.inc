@@ -224,6 +224,23 @@ a_x_norm_q:
     mov [rcx+18*4],eax                  ; block = 32 W
     ret
 
+%ifndef X_NO_KEEP
+; k_x_norm_f, _qf (exact_gptoss.inc): sixteen warps a row
+a_x_norm_f:
+    call a_x_norm
+    mov dword [rcx+18*4],(512 << 16) | X_QMD_VERSION
+    jmp x_norm_1n
+a_x_norm_qf:
+    call a_x_norm_q
+x_norm_1n:
+    mov eax,1
+    cvtsi2ss xmm0,eax
+    cvtsi2ss xmm1,dword [rsi+OPA_K]
+    divss xmm0,xmm1
+    movss [rdi+0x1b0],xmm0              ; fl(1 / n)
+    ret
+%endif
+
 a_x_quant:
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+0x160],rax
@@ -735,6 +752,13 @@ p_x_norm16:                             ; k_x_norm_16: whole 512s
     xor eax,eax
     test dword [rdi+OPA_K],511
     jz p_x_norm
+    ret
+%endif
+%ifndef X_NO_KEEP
+p_x_norm_f:                             ; k_x_norm_f, _qf: 96 blocks of 32 at most
+    xor eax,eax
+    cmp dword [rdi+OPA_K],3072
+    jbe p_x_norm
     ret
 %endif
 p_x_norm:

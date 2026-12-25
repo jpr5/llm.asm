@@ -214,15 +214,13 @@ k_x_quant:
     XDIV                R22, R23, R22, R32                     ; inv
 %endmacro
 
-align 256
-k_x_norm:
-    X_ENTRY
+%macro XNORM_ROW 0
     XNORM_INV 0
     ; y_i = fl(fl(x_i inv) g_i)
     S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(6)
-.y_lp:
+%%y_lp:
     S_ISETP_U32_I       CMP_EQ, P1, R30, 0, CTRL_YLD(13)
-    S_BRA               .y_done, PRED_P1, CTRL_ALU(5)
+    S_BRA               %%y_done, PRED_P1, CTRL_ALU(5)
     S_LDG_E             R10, R4, 0, CTRL_WR(0, 1)
     S_LDG_E             R11, R6, 0, CTRL_WR(0, 2)
     S_IMAD_WIDE_U32_I   R4, R31, 128, R4, CTRL_WAIT(1, 6)
@@ -232,9 +230,14 @@ k_x_norm:
     S_STG_E             R2, 0, R10, CTRL_RD(2, 2)
     S_IMAD_WIDE_U32_I   R2, R31, 128, R2, CTRL_WAIT(4, 6)
     S_IADD3_I           R30, R30, -1, RZ, CTRL_ALU(6)
-    S_BRA               .y_lp, PRED_PT, CTRL_ALU(5)
-.y_done:
+    S_BRA               %%y_lp, PRED_PT, CTRL_ALU(5)
+%%y_done:
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+align 256
+k_x_norm:
+    X_ENTRY
+    XNORM_ROW
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------

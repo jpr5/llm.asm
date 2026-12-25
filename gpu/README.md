@@ -379,6 +379,8 @@ hour ([prices](https://aws.amazon.com/ebs/pricing/)).  `tie start aws --gpu` ord
 | | disk of 300 MB/s | 600 MB/s | 1,000 MB/s, 4,000 IOPS |
 |---|---|---|---|
 | gpt-oss-20b (12.1 GB), g6e.xlarge | 60 s | 45 s | 45 s |
+| gpt-oss-20b, g6.xlarge | not run | 46 s | not run |
+| gpt-oss-20b, g5.xlarge | 65 s | 54 s, ordered with 437 MB/s | not run |
 | Qwen4-35B-A3B with its table (32.0 GB), g6.xlarge | 247 s | 166 s | not run |
 
 A file that doesn't fit in memory, like Qwen4's on a g6.xlarge, is read twice.

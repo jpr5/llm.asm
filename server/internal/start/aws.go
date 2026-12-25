@@ -27,11 +27,11 @@ func Family(size string) (family, card string, tested bool, err error) {
 	}
 	switch kind {
 	case "g5":
-		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", false, nil
+		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", n == "xlarge", nil
 	case "g6":
-		return "nvidia-ad10x", "NVIDIA L4, 24 GB", size == "g6.xlarge", nil
+		return "nvidia-ad10x", "NVIDIA L4, 24 GB", n == "xlarge", nil
 	case "g6e":
-		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", false, nil
+		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", n == "xlarge", nil
 	}
 	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
 }
@@ -129,7 +129,13 @@ func (w aws) quota(ctx context.Context, r *Runner, s *Server, code, kind, name s
 // registration or never.
 func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	var d struct {
-		Images []struct{ ImageID, Name, OwnerID, TpmSupport, State string }
+		Images []struct {
+			ImageID, Name, OwnerID, TpmSupport, State, RootDeviceName string
+			BlockDeviceMappings                                       []struct {
+				DeviceName string
+				Ebs        struct{ VolumeSize int }
+			}
+		}
 	}
 	args := []string{"ec2", "describe-images", "--output", "json"}
 	if strings.HasPrefix(s.Image, "ami-") {
@@ -150,14 +156,23 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	if d.Images[0].TpmSupport != "v2.0" {
 		return fmt.Errorf("the image %s has no TPM, so it can't prove anything.  TIE's images up to v0.8.6 have none: take a later release", s.Image)
 	}
-	s.ImageID = d.Images[0].ImageID
+	s.ImageID, s.Disk, s.DiskGB = d.Images[0].ImageID, d.Images[0].RootDeviceName, 0
+	for _, b := range d.Images[0].BlockDeviceMappings {
+		if b.DeviceName == s.Disk {
+			s.DiskGB = b.Ebs.VolumeSize
+		}
+	}
+	if s.Disk == "" || s.DiskGB == 0 {
+		return fmt.Errorf("AWS doesn't say what the root disk of the image %s is", s.Image)
+	}
 	return w.quota(ctx, r, s, "L-DB2E81BA", "G", "Running On-Demand G and VT instances", 4)
 }
 
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	if s.Kind == GPU {
-		if s.Size == "g6.xlarge" && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
-			return 0.8048 + 0.005 + 0.0011, "AWS's list price of December 2026, with the disk and the address"
+		p := map[string]float64{"g5.xlarge": 1.006, "g6.xlarge": 0.8048, "g6e.xlarge": 1.861}[s.Size]
+		if p > 0 && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
+			return p + 0.005 + float64(s.DiskGB)*0.08/730, "AWS's list price of December 2026, with the disk and the address"
 		}
 		return 0, ""
 	}
@@ -168,13 +183,25 @@ func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	return machine + address + disk, "AWS's list price of December 2026, with the disk and the address"
 }
 
+// Once is what a GPU image's disk costs when it is made, in dollars, for fetching it at
+// 300 MB/s. AWS bills the data in the snapshot, which is no more than the disk's size.
+func (s *Server) Once() float64 {
+	if s.Kind != GPU {
+		return 0
+	}
+	return 0.0036 * float64(s.DiskGB)
+}
+
 func (w aws) Create(s *Server, init string) ([][]string, error) {
 	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=Name,Value=" + s.Name + "}]"
 	vm := []string{"ec2", "run-instances", "--instance-type", s.Size, "--security-groups", s.Name, "--user-data", "file://" + init,
 		"--instance-initiated-shutdown-behavior", "terminate", "--metadata-options", "HttpTokens=required,HttpPutResponseHopLimit=1",
 		"--tag-specifications", "ResourceType=instance," + tags, "ResourceType=volume," + tags}
 	if s.Kind == GPU {
-		vm = append(vm, "--image-id", s.ImageID)
+		// A disk made from an image fetches each block from S3 when it is first read, at a
+		// few MB a second. At this rate AWS fetches all of it by itself, for a price (Once).
+		vm = append(vm, "--image-id", s.ImageID, "--block-device-mappings",
+			"DeviceName="+s.Disk+",Ebs={VolumeInitializationRate=300,VolumeType=gp3,DeleteOnTermination=true}")
 		if s.Zone != "" {
 			vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
 		}

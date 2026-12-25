@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ask.ROOT, "gpu", "arm64", "tests"))
 import engine_test as e     # noqa: E402
 
 VOCAB = 151936
+TOKENS = None       # what the model writes in second(), when a job asks other questions
 
 
 def second(d, program, image, job=ask, args=(), names=None, runs=1):
@@ -37,6 +38,7 @@ def second(d, program, image, job=ask, args=(), names=None, runs=1):
         f.truncate(len(head) + data)
     last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
     left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
+    left = TOKENS or left
 
     def work(m, l):
         if l["at"] == last:                             # (this family's block: the token four bytes on)
@@ -93,13 +95,17 @@ def main():
     rc, out, log, left = job([m])
     print(out)
     big = lambda m: {k for k, n in m.how.items() if n > 1 << 30}
-    t.check("its memory: pages of 2 MiB, in the GPU's L2 cache", big(m) == {(True, True)} and "GiB taken, in the GPU's L2 cache" in out, (m.how, out))
+    t.check("its memory: pages of 2 MiB, the GPU's own", big(m) == {(True, "own")} and "GiB taken, in the GPU's L2 cache, most of it the GPU's own" in out, (m.how, out))
+    t.check("which the CPU let go of before the GPU got it", len(m.given) > 5 and m.given == m.own, (len(m.own), len(m.given)))
     t.check("but not what the two sides wait for", m.how.get((False, False), 0) >= 0x40000, m.how)
     t.check("every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and "Paris" in out and
             "tokens/s" in out and "GiB taken" in out and not left, out)
     t.check("no path in the summary", d not in out + log and "[" not in out, out)
     rc, out, log, left = job([gpu(tokens)], real)
     t.check("the right tokens by other probabilities: said", rc == 1 and "THE RIGHT TOKENS, but other" in out and out.count("other probabilities than") == 8, out)
+    m = gpu(tokens)
+    rc, out, log, left = job([m], more=["--how", "3"])
+    t.check("--how 3: the same answers with all of it for both", rc == 0 and not m.wrong and big(m) == {(True, True)} and not m.own and "own" not in out, (m.how, out))
     for what, kw, more, want in (("--how 0", {}, ["--how", "0"], (False, False)), ("a GPU whose cache the CPU doesn't look into", {"coherent": 0}, [], (True, False))):
         m = gpu(tokens, **kw)
         rc, out, log, left = job([m], more=more)
@@ -126,7 +132,7 @@ def main():
     print(out)
     kinds = [{names[l["at"]] for l in x.list} for x in m]
     t.check("--fast: exact mode, then fast mode, the same scores", rc == 0 and not left and out.count("KL 0.0e+00, the same first choice; every token exact mode's") == 4 and
-            "k_x_attn_b" in kinds[0] and "k_x_attn_b" not in kinds[1] and "k_gemm_q4_k_hmma_64x128" in kinds[1] and "k_gemm_q4_k_hmma_64x128" not in kinds[0], (kinds, out))
+            "k_x_attn_b" in kinds[0] and "k_x_attn_b" not in kinds[1] and "k_gemm_q4_k_hmma_sm86" in kinds[1] and "k_gemm_q4_k_hmma_sm86" not in kinds[0], (kinds, out))
     t.check("and its files are gone", not [f for f in os.listdir(os.path.dirname(file)) if f.startswith("scores")])
     p1, turns = next(a for a, n in names.items() if n == "k_x_argmax_p1"), []
 
@@ -153,6 +159,10 @@ def main():
     rc, out, m = second(d, program, image, args=["--fast"], runs=2)
     t.check("Qwen3.5-4B, --fast: the same", rc == 0 and out.count("the same first choice; every token exact mode's") == 4 and
             any(names[l["at"]] == "q35_k_flash256_half" for l in m[1].list), out)
+    rc, out, m = second(d, program, image, args=["--fast", "--how", "243"], runs=2)
+    new = {names[l["at"]] for l in m[1].list}
+    t.check("Qwen3.5-4B, --fast --how 243: with the kernels under test", rc == 0 and "fast mode, --how 243:" in out and
+            {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128", "q35_k_delta_chunk_state"} <= new and not {n for n in new if "hmma_sm86" in n or "hmma_t" in n}, (new, out))
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

@@ -185,7 +185,7 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 		strings.Join(attest.BareMetalEvents, ", tie:"))
 
 	// PCR 4: what the firmware booted
-	checkBooted(r, "PCR 4", "sha256", booted(log, crypto.SHA256), exp)
+	checkBooted(r, ev, "PCR 4", "sha256", booted(log, crypto.SHA256), exp)
 
 	platform := ""
 	if ev.Platform != nil {
@@ -197,20 +197,24 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 
 // checkBooted holds the programs that ran (their Authenticode digests, as
 // register records them) to the images the client expects: every one of them.
-func checkBooted(r *Result, register, alg string, apps []string, exp Expect) {
+func checkBooted(r *Result, ev *attest.Evidence, register, alg string, apps []string, exp Expect) {
+	file := "BOOTX64.EFI"
+	if ev.Arch == "arm64" { // (its own word, for the name in the sentence alone)
+		file = "BOOTAA64.EFI"
+	}
 	switch {
 	case len(apps) == 0:
 		r.add(false, "%s records the boot image", register)
 	case len(exp.ImageDigests) == 0 && slices.ContainsFunc(apps, func(a string) bool { return a != apps[0] }):
 		r.add(false, "one program booted: %s records several (%s), and none is pinned", register, strings.Join(apps, ", "))
 	case len(exp.ImageDigests) == 0:
-		r.note("warn", "boot image %s not pinned (--efi BOOTX64.EFI or --image-digest)", strings.Join(apps, ", "))
+		r.note("warn", "boot image %s not pinned (--efi "+file+" or --image-digest)", strings.Join(apps, ", "))
 	default:
 		ok := true
 		for _, a := range apps {
 			ok = ok && slices.ContainsFunc(exp.ImageDigests, func(w string) bool { return strings.EqualFold(a, w) })
 		}
-		r.add(ok, "boot image is the expected BOOTX64.EFI (Authenticode %s %s)", alg, strings.Join(apps, ", "))
+		r.add(ok, "boot image is the expected "+file+" (Authenticode %s %s)", alg, strings.Join(apps, ", "))
 	}
 }
 

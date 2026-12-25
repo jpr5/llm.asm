@@ -140,6 +140,14 @@ tok_encode_bpe:
 ; by the same loop, and its tokens are copied to out_toks if they fit: the same
 ; ids as with room for every byte, since the merges never look at the room.
 ; TOK_TOO_LONG when they do not fit (or the piece is longer than tok_work).
+; A piece of BPE_TREE_MIN to BPE_TREE_MAX bytes takes its merges from a tree
+; (.tree): looking through all of it for each merge is the square of its length,
+; and a client chooses that.  Same merges in the same order, same tokens.
+%ifndef BPE_TREE_MIN
+%define BPE_TREE_MIN    64
+%endif
+%define BPE_TREE_MAX    0x100000        ; bytes: a request's body, by default
+%define BPE_TREE_TOP    0x111110        ; tok_tree's last value (tok_tree_at)
 tok_bpe_piece:
     push    rbx
     push    rbp
@@ -147,7 +155,7 @@ tok_bpe_piece:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 24
+    sub     rsp, 40
     mov     qword [rsp], 0              ; 0: merged in out_toks
     mov     [rsp + 8], rdx              ; out_toks
     mov     [rsp + 16], rcx             ; max_toks
@@ -187,6 +195,12 @@ tok_bpe_piece:
 
     ; Step 2: Greedy lowest-rank BPE merge loop
 .bpe_loop:
+%ifndef BARE_METAL
+    lea     rax, [rbx - BPE_TREE_MIN]
+    cmp     rax, BPE_TREE_MAX - BPE_TREE_MIN
+    jbe     .tree
+.scan_loop:
+%endif
     cmp     rbx, 2
     jb      .done
 
@@ -252,7 +266,125 @@ tok_bpe_piece:
     jmp     .shift_lp
 .shift_done:
     dec     rbx
+%ifndef BARE_METAL
+    cmp     rbx, 2
+    jae     .scan_loop
+    jmp     .done
+%else
     jmp     .bpe_loop
+%endif
+
+%ifndef BARE_METAL
+    ; Step 2 for a long piece.  A token stays at its first byte's place in toks,
+    ; and tok_links joins the ones that are left {u32 before, u32 after, -1:
+    ; none}.  tok_tree: for each place the rank of its token's merge with the
+    ; next one (HT_EMPTY_RANK: none), over it the lowest of each 16, and so on
+    ; up to one: the lowest rank of all, and the first of 16 that has it leads
+    ; to the leftmost pair.  A merge changes three places.
+.tree:
+    lea     rbp, [rel tok_tree]
+    lea     r12, [rel tok_links]
+    xor     ecx, ecx
+.t_link:
+    lea     eax, [rcx - 1]
+    mov     [r12 + rcx*8], eax
+    lea     eax, [rcx + 1]
+    mov     [r12 + rcx*8 + 4], eax
+    inc     ecx
+    cmp     ecx, ebx
+    jb      .t_link
+    mov     dword [r12 + rcx*8 - 4], -1
+    xor     edi, edi
+.t_leaf:
+    call    tok_bpe_rank
+    mov     [rbp + rdi*4], eax
+    inc     edi
+    cmp     edi, ebx
+    jb      .t_leaf
+    lea     r11, [rel tok_tree_at]
+.t_level:                               ; ebx = values on this level
+    mov     esi, [r11]
+    lea     rsi, [rbp + rsi*4]          ; this level
+    mov     edi, [r11 + 4]
+    lea     rdi, [rbp + rdi*4]          ; the one over it
+.t_pad:
+    test    ebx, 15
+    jz      .t_full
+    mov     dword [rsi + rbx*4], HT_EMPTY_RANK
+    inc     ebx
+    jmp     .t_pad
+.t_full:
+    shr     ebx, 4
+    xor     r10d, r10d
+.t_group:
+    call    tok_bpe_min16
+    mov     [rdi + r10*4], eax
+    add     rsi, 64
+    inc     r10d
+    cmp     r10d, ebx
+    jb      .t_group
+    add     r11, 4
+    lea     rax, [rel tok_tree_top]
+    cmp     r11, rax
+    jb      .t_level
+.t_loop:
+    mov     eax, [rbp + BPE_TREE_TOP*4]
+    cmp     eax, HT_EMPTY_RANK
+    je      .t_done
+    lea     r11, [rel tok_tree_top]
+    xor     edi, edi
+.t_down:                                ; the first of the 16 under it
+    sub     r11, 4
+    shl     edi, 4
+    mov     esi, [r11]
+    lea     rsi, [rbp + rsi*4]
+.t_find:
+    cmp     [rsi + rdi*4], eax
+    je      .t_found
+    inc     edi
+    jmp     .t_find
+.t_found:
+    lea     rcx, [rel tok_tree_at]
+    cmp     r11, rcx
+    ja      .t_down
+    mov     [rsp + 24], rdi             ; the place
+    call    tok_bpe_rank
+    mov     [r15 + rdi*4], edx          ; merged
+    mov     ecx, [r12 + rdi*8 + 4]      ; the right one goes
+    mov     eax, [r12 + rcx*8 + 4]
+    mov     [r12 + rdi*8 + 4], eax
+    cmp     eax, -1
+    je      .t_last
+    mov     [r12 + rax*8], edi
+.t_last:
+    mov     edi, ecx
+    mov     eax, HT_EMPTY_RANK
+    call    tok_bpe_set
+    mov     rdi, [rsp + 24]             ; it and the next one
+    call    tok_bpe_rank
+    call    tok_bpe_set
+    mov     rdi, [rsp + 24]             ; the one before and it
+    mov     edi, [r12 + rdi*8]
+    cmp     edi, -1
+    je      .t_loop
+    call    tok_bpe_rank
+    call    tok_bpe_set
+    jmp     .t_loop
+.t_done:
+    xor     ecx, ecx                    ; the tokens left, moved together (as .drop)
+    xor     edx, edx
+.t_out:
+    mov     eax, [r15 + rcx*4]
+    cmp     eax, -1
+    je      .t_next
+    mov     [r15 + rdx*4], eax
+    inc     edx
+.t_next:
+    mov     ecx, [r12 + rcx*8 + 4]
+    cmp     ecx, -1
+    jne     .t_out
+    jmp     .drop_done
+%endif
 
 .ret_zero:
     xor     eax, eax
@@ -289,7 +421,7 @@ tok_bpe_piece:
     mov     rax, TOK_TOO_LONG
 %endif
 .exit:
-    add     rsp, 24
+    add     rsp, 40
     pop     r15
     pop     r14
     pop     r13
@@ -297,6 +429,86 @@ tok_bpe_piece:
     pop     rbp
     pop     rbx
     ret
+
+%ifndef BARE_METAL
+; tok_bpe_piece's helpers for .tree, with its registers.
+; tok_bpe_rank(rdi = place) -> eax = the rank of the merge of the token there
+; with the next one, or HT_EMPTY_RANK; edx = its result.  Keeps rdi; clobbers
+; rcx, r8, r9.
+tok_bpe_rank:
+    mov     edx, [r12 + rdi*8 + 4]
+    cmp     edx, -1
+    je      .none
+    mov     ecx, [r15 + rdi*4]
+    shl     rcx, 32
+    mov     edx, [r15 + rdx*4]
+    or      rcx, rdx                    ; key
+    mov     rdx, FIB_MULT_64
+    imul    rdx, rcx
+    shr     rdx, HT_SHIFT
+.probe:
+    mov     r8, rdx
+    shl     r8, 4
+    mov     eax, [r13 + r8 + HT_RANK]
+    cmp     eax, HT_EMPTY_RANK
+    je      .none
+    cmp     [r13 + r8 + HT_KEY], rcx
+    je      .found
+    inc     rdx
+    and     rdx, r14
+    jmp     .probe
+.found:
+    mov     edx, [r13 + r8 + HT_MERGED]
+    ret
+.none:
+    mov     eax, HT_EMPTY_RANK
+    ret
+
+; tok_bpe_set(rdi = place, eax = its rank from now on): the tree over it.
+; Clobbers rax, rcx, rsi, rdi, r8, r10, r11.
+tok_bpe_set:
+    mov     [rbp + rdi*4], eax
+    lea     r11, [rel tok_tree_at]
+.up:
+    mov     esi, [r11]
+    shr     edi, 4
+    mov     r10d, edi
+    shl     r10, 6
+    lea     rsi, [rbp + rsi*4]
+    add     rsi, r10
+    call    tok_bpe_min16
+    add     r11, 4
+    mov     esi, [r11]
+    lea     rsi, [rbp + rsi*4]
+    cmp     [rsi + rdi*4], eax
+    je      .ret                        ; as before: so is all over it
+    mov     [rsi + rdi*4], eax
+    lea     rcx, [rel tok_tree_top]
+    cmp     r11, rcx
+    jb      .up
+.ret:
+    ret
+
+; tok_bpe_min16(rsi) -> eax: the lowest of 16 u32. Clobbers rcx, r8.
+tok_bpe_min16:
+    mov     eax, [rsi]
+    mov     ecx, 1
+.l:
+    mov     r8d, [rsi + rcx*4]
+    cmp     r8d, eax
+    cmovb   eax, r8d
+    inc     ecx
+    cmp     ecx, 16
+    jb      .l
+    ret
+
+; Where each level of tok_tree starts, in u32: 2^20, 2^16, 2^12, 2^8, 16, 1.
+section .rodata
+align 4
+tok_tree_at:    dd 0, 0x100000, 0x110000, 0x111000, 0x111100
+tok_tree_top:   dd BPE_TREE_TOP
+section .text
+%endif
 
 ; ----------------------------------------------------------------------------
 ; uint64 tok_build_chat_prompt(const char *prompt, uint32 *out_toks,
@@ -1706,6 +1918,9 @@ tpl_datebuf:    resb 16                 ; tpl_date
 %endif
 alignb 64
 tok_work:       resd TOK_WORK_SLOTS     ; tok_bpe_piece: a piece longer than its room
+tok_tree:       resd BPE_TREE_TOP + 1   ; tok_bpe_piece.tree
+alignb 8
+tok_links:      resq BPE_TREE_MAX
 %endif
 
 section .data

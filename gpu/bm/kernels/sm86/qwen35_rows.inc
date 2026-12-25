@@ -27,7 +27,7 @@ ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_qua
 %endif
 %ifndef SASS_SM120
 ; ... the next values on their way (fast35.inc): the same bytes
-TROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, k_quant_q8xs_a, 64, 0x400, 256, 1, q_quantxs, 0, 9, 4096
+ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, p_quanta, 0, k_quant_q8xs_a, 64, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 %endif
 ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_xs_batch, 48, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 ; embeddings (upstream's legacy launch: 32 threads, 64 registers)
@@ -56,7 +56,7 @@ ROW OP_MATMUL, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mvg, 0, q35_k
 ROW OP_MATMUL, WT_Q5_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mvg, 0, q35_k_mv_q5kg, 96, 0x400, 128, 1, q_mvg, 0, 9, 4096
 %ifndef SASS_SM120
 ; ... four blocks of a row at a time (fast35.inc): the same bytes
-TROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mv6, 0, k_mv_q6kg_4, 128, 0x400, 128, 1, q_q6mv, 0, 9, 4096
+ROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mv6, 0, k_mv_q6kg_4, 128, 0x400, 128, 1, q_q6mv, 0, 9, 4096
 %endif
 ROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_k256, 0, q35_k_matvec_q6_k_q8_1, 48, 0x400, 128, 1, q_q6mv, 0, 9, 4096
 ; projections: a chunk of 16 or more, the GGUF-block IMMA GEMMs (stream-K or tiles)
@@ -66,8 +66,8 @@ ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MA
 %ifndef SASS_SM120
 ; Ada: what those launch as whole tiles, on tiles of 128 rows (kq128.inc): the same bytes
 ; ... and what whole tiles of 128 rows would leave SMs idle for, split between the SMs by steps
-TROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, q_kg, 0, 17, 8192
-TROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, q_kg, 0, 17, 8192
+ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, q_kg, 0, 17, 8192
+ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, q_kg, 0, 17, 8192
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg_whole, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, q_kg_whole, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg_whole, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, q_kg_whole, 0, 17, 8192
 %endif
@@ -85,7 +85,7 @@ TROW OP_MATMUL, WT_IQ4_NL, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, k_
 %endif
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
-TROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
+ROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
 %ifdef SASS_SM120
 ; SM120: a chunk's Q4_K GEMM on the GGUF blocks, as upstream's Blackwell
 ; qwen35 does (sm120_args.inc), with the output's row stride (LDY)
@@ -95,7 +95,7 @@ ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q
 %endif
 %ifndef SASS_SM120
 ; ... a few rows (ssm_alpha, ssm_beta) for four tokens or more (fast35.inc): the same bytes
-TROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_dot4, 0, k_dot_q4kg_4, 128, 0x400, 128, 1, q_dot4, 0, 9, 4096
+ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_dot4, 0, k_dot_q4kg_4, 128, 0x400, 128, 1, q_dot4, 0, 9, 4096
 %endif
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_gemv_q4k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096

@@ -19,5 +19,3 @@ ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_glu,
 ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dn, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dn, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, q_kh_dn, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_whole, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh_whole, 0, 0, 0
-; Q8_0 rows, as the 64 x 128 kernel reads them (k_gemm_imma_64x128_q8_0), whose places these take on Ada
-TROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_kh8, 0, k_kq8_imma_128, 232, 0xD000, 256, 1, q_kh, 0, 0, 0

@@ -3,7 +3,7 @@
 A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
-CUDA.  All six steps ran on one Spark on December 23 and 24, 2026 (driver
+CUDA.  The first six steps ran on one Spark on December 23 and 24, 2026 (driver
 580.196.07): every number and every token right.  Step 4 ran with Qwen3-4B and
 with Qwen3.5-4B, steps 5 and 6 with Qwen3-4B only.
 
@@ -17,20 +17,22 @@ no setting changed, a summary without private data, the log in
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers.  With `--fast`: how far fast mode's scores are from exact mode's |
-| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode |
-| 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode against the kernels and tiles that the x86-64 engine takes on Blackwell; with `--next`: fast mode against its kernels under test; with `--own`: both, and with none of their memory [the GPU's own](#memory) |
+| 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM (with Qwen3-4B) one after the other, as the owner has them installed |
+| 7 | `python3 gpu/spark/gemm.py` | a prompt's matrix products one by one, without a model file: today's programs beside new ones on 8-bit tensor cores, which the engine doesn't use yet.  No Spark has run it |
 
 When step 6 ran on December 24, it had only TIE's exact mode to set beside llama.cpp
 and vLLM.  Those two may round as they like and exact mode may not, so that was no fair
 comparison.  A fair one sets TIE's fast mode beside them, and exact mode beside TIE's
-own fast mode, which says what exactness costs.  Step 6 does it so now.  No Spark has
-run fast mode yet, so there are no such numbers.
+own fast mode, which says what exactness costs.  Step 6 did it so later that day, with
+Qwen3-4B.  Its memory was for the CPU and the GPU both then.  With [the GPU's own](#memory),
+which is the engine's way now, only step 5 has run, with Qwen3-4B.
 
 | File | |
 |---|---|
 | `nvrm.s` | the client: opens the GPU, gives memory, submits, waits, writes launch descriptors |
 | `start.s` | how every program begins: free memory, time limit, the GPU; and how it says what stopped it |
-| `hello.s`, `steps.s` | the programs of steps 2 and 3 |
+| `hello.s`, `steps.s`, `gemm.s` | the programs of steps 2, 3 and 7 |
 | `job.py` | what their scripts share |
 | `tapes/` | step 3's launches: arguments, kernels, input, and the sum of the right bytes after each; written by `tape.py` |
 | `sm120.s` | kernels as bytes and the descriptor's fields, written by `gen.py` from the NASM sources (a Spark has no NASM) |
@@ -69,6 +71,11 @@ pages of 2 MiB (`HOW_HUGE`) and for memory in that cache (`HOW_L2`).  The engine
 asks for both: step 5 showed that reading a prompt is several times as fast then.
 Step 3 plays its tapes both ways, and on a Spark both gave the right bytes.
 
+Memory in that cache comes in two kinds.  In one the CPU's accesses look into the
+cache, so it is for both.  In the other they don't: it is the GPU's own (`HOW_OWN`),
+and the GPU reads it faster.  The engine has the weights, the attention cache and
+everything else there that the CPU leaves alone once the GPU works.
+
 What could go wrong with a cache is that one side reads old bytes.
 
 - **It has to be a chip where the CPU looks into the GPU's L2 cache.**  The driver
@@ -80,6 +87,14 @@ What could go wrong with a cache is that one side reads old bytes.
 - **What the GPU wrote is there for the CPU:** a graph's last launch ends with a
   barrier for system memory, and only then writes the number that the CPU waits for.
 - That number, the queue and the driver's error word are never in the L2 cache.
+- **The GPU's own memory is handed over once, and never back.**  The CPU writes the
+  weights and tables there.  At the next doorbell the client takes the CPU's rights to
+  that memory away (`own_given` in `nvrm.s`), and only then the GPU starts.  An access
+  by the CPU after that ends the program instead of giving it old bytes.  What the CPU
+  reads or writes between two graphs is memory for both: ids, the token, the scores,
+  descriptors, and recurrent states, which start from zero for each prompt.
+- **No old lines from before:** NVIDIA's driver drops such memory from the L2 cache
+  when a program gives it back, before the system can use the pages again.
 - **Step 3 is the test:** after every launch the CPU compares what the GPU wrote,
   and writes the input again for the next round.
 
@@ -88,7 +103,8 @@ When no pages of 2 MiB are free, a buffer gets small ones, and the log says so.
 The engine that reads a model on this client is [gpu/arm64](../arm64/README.md).
 
 `make test-spark-look test-spark-hello test-spark-steps test-spark-ask
-test-spark-pace test-spark-versus` runs the tests
+test-spark-pace test-spark-versus test-spark-gemm` runs the tests
 without a Spark.  They check every request to the driver byte for byte, the
 launch descriptor against the x86-64 engine's and every launch against its
-tape; whether the real GPU takes them, only a Spark says.
+tape.  A doorbell that rings while the CPU still has memory of the GPU's own is a
+failure.  Whether the real GPU takes them, only a Spark says.

@@ -58,9 +58,10 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | AMD SEV-SNP confidential VM | AMD | AWS, Azure, Google Cloud |
 | Intel TDX confidential VM | Intel | Azure, Google Cloud |
 | AWS Graviton | AWS | AWS |
+| Any EC2 instance with a NitroTPM, with the no-OS image | AWS | AWS |
 | Google Cloud's g4-standard-48, with an NVIDIA GPU | Google for the VM, NVIDIA for the GPU | Google Cloud |
 
-Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
+Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
@@ -82,7 +83,7 @@ tie verify --receipt answer.json --evidence evidence/
 
 `tie` comes from `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
 
-More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).
+More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).  Step by step, from the next release on: [an NVIDIA GPU server that proves its answers](docs/ATTESTED-GPU.md).
 
 ## Quick start
 

@@ -21,6 +21,11 @@ before a wait on its write scoreboard, a variable-latency op without a write
 scoreboard, a memory op's source register overwritten before its rd
 scoreboard (XEMU_MEM_WINDOW: N cycles), a wait on a scoreboard set less than 2 cycles
 before, and a predicate read too soon all fail.
+
+XEMU_SCHED=sm120: with Blackwell's distances as well (00-engine/PORTING_SM120.md, 3.2): a
+fixed-latency result is read by a tensor instruction 7 cycles after its producer or later, and
+one of the float pipe by an integer or conversion instruction after 5.  For kernels
+assembled with SM120's schedule in SM86's encoding (sm120()).
 """
 import os
 import re
@@ -88,8 +93,27 @@ LAT_PRED = 13           # predicate -> ALU guard or select (an A10G guarded an
 MEM_READ_WINDOW = int(os.environ.get("XEMU_MEM_WINDOW", 1 << 40))
 
 
+SM120 = os.environ.get("XEMU_SCHED") == "sm120"
+FLOAT = ("S_FFMA", "S_FMUL", "S_FADD", "S_FSUB", "S_HFMA2", "S_HADD2", "S_HMUL2")
+
+
 class Hazard(Exception):
     pass
+
+
+def sm120():
+    """source lines after which SM86's macros have SM120's schedule: the barriers, waits and
+    stalls that only an SM120 build has (sass_sm86.inc: RB120, WB120, PAD120, SASS_STALL)"""
+    return """%undef RB120
+%undef WB120
+%undef PAD120
+%undef SASS_STALL
+%define RB120(bar)  (bar)
+%define WB120(mask) (mask)
+%define PAD120(st, n) ((st) + (n))
+%define SASS_STALL(st, wr, rd) ((st) + ((((st) & 15) < 2) && ((((wr) & 7) != 7) || (((rd) & 7) != 7))) * (2 - ((st) & 15)))
+%define RUB 0
+"""
 
 
 COLLECT = bool(os.environ.get("XEMU_COLLECT"))   # report every hazard instead of stopping at the first
@@ -339,6 +363,7 @@ class Warp:
         # audit state
         self.cycle = 0
         self.ready = {}         # reg -> cycle its fixed-latency value is ready
+        self.made = {}          # reg -> cycle it was made, by the float pipe? (XEMU_SCHED=sm120)
         self.pend = {}          # reg -> write scoreboard of its pending variable-latency value
         self.rdpend = {}        # reg -> (rd scoreboard or None, until cycle) of a memory op reading it
         self.pready = {}        # pred -> cycle ready
@@ -352,7 +377,7 @@ class Warp:
         w.r = np.zeros((256, len(lanes)), U32)
         w.r[:nregs] = self.r[:nregs, lanes]
         w.p, w.pc, w.live, w.at_bar = self.p[:, lanes], self.pc[lanes], self.live[lanes], self.at_bar[lanes]
-        for d in ("ready", "pend", "rdpend", "pready", "sb_set"):
+        for d in ("ready", "made", "pend", "rdpend", "pready", "sb_set"):
             setattr(w, d, dict(getattr(self, d)))
         return w
 
@@ -372,10 +397,17 @@ def _rz(r):
     return r == 255
 
 
-# XEMU_POISON=1: a CTA's registers, predicates and shared memory start as noise
-# (a GPU's start as the slot's last CTA left them), not as zeros
-POISON = os.environ.get("XEMU_POISON") == "1"
+# A CTA's registers, predicates and shared memory start as noise (a GPU's start as
+# the slot's last CTA left them); XEMU_POISON=0: as zeros
+POISON = os.environ.get("XEMU_POISON", "1") != "0"
 POISON_RNG = np.random.default_rng(99)
+
+
+def noise(n):
+    """n words: random bits, one in eight an infinity or a NaN (0 times it is not 0)"""
+    w = np.frombuffer(POISON_RNG.bytes(4 * n), np.uint32).copy()
+    w[(w & 7) == 7] |= 0x7F800000
+    return w
 
 
 class Meta:
@@ -411,6 +443,13 @@ class Meta:
         self.full = n.startswith(("S_IMMA", "S_HMMA", "S_LDSM"))
         self.one = n.startswith("S_ATOMG")          # CTA after CTA
         self.fn = None if self.kind else cta.fn_of(n)
+        # SM120: how much later than LAT it reads a fixed-latency result of the float pipe, or of another
+        self.later = (0, 0)
+        if SM120 and "MMA" in n:
+            self.later = (7 - LAT, 7 - LAT)
+        elif SM120 and not self.var and not self.mem and not n.startswith(FLOAT + ("S_IMAD",)):
+            self.later = (5 - LAT, 0)
+        self.float = n.startswith(FLOAT)
 
 
 KIND = {"S_NOP": "nop", "S_CCTL_IVALL": "nop", "S_MEMBAR_ALL_GPU": "nop", "S_ERRBAR": "nop", "S_CGAERRBAR": "nop",
@@ -426,6 +465,7 @@ class Cta:
         self.audit = audit
         self.ids = [tuple(c) for c in ctaids]
         self.n = len(self.ids)
+        self.sms = {c: i for i, c in enumerate(self.ids)}       # those that run at once: a SM each
         self.shmem = shmem
         self.sm = np.zeros((self.n, (shmem + 15) & ~15), np.uint8)
         nw = (block + WARP - 1) // WARP
@@ -433,12 +473,10 @@ class Cta:
         for wp in self.warps:
             wp.at = entry
         if POISON:                          # what an earlier CTA left in the slot
-            for c in range(self.n):
-                sel = slice(WARP * c, WARP * c + WARP)
-                for wp in self.warps:
-                    wp.r[:255, sel] = POISON_RNG.integers(0, 1 << 32, (255, WARP), dtype=np.uint32)
-                    wp.p[:7, sel] = POISON_RNG.integers(0, 2, (7, WARP)).astype(bool)
-                self.sm[c, :shmem] = np.frombuffer(POISON_RNG.bytes(shmem), np.uint8)
+            for wp in self.warps:
+                wp.r[:255] = noise(255 * WARP * self.n).reshape(WARP * self.n, 255).T
+                wp.p[:7] = POISON_RNG.integers(0, 2, wp.p[:7].shape).astype(bool)
+            self.sm[:] = noise(self.sm.size // 4).view(np.uint8).reshape(self.sm.shape)
         self.steps = 0
         self.top = 256 if POISON else 0     # registers below it may be in use
         self.rngs = {}
@@ -461,6 +499,7 @@ class Cta:
         c.k, c.cbuf, c.mem, c.block, c.audit = self.k, self.cbuf, self.mem, self.block, self.audit
         c.shmem, c.steps, c.top = self.shmem, self.steps, self.top
         c.ids = [self.ids[i] for i in which]
+        c.sms = self.sms
         c.n = len(c.ids)
         c.rngs = {x: self.rngs[x] for x in c.ids if x in self.rngs}
         c.sm = self.sm[which]
@@ -678,7 +717,7 @@ class Cta:
             return [(a[1], 1)], [(a[2], 2)], None, None
         if n == "S_F2F_F64_F32":
             return [(a[1], 2)], [(a[2], 1)], None, None
-        if n == "S_ATOMG_E_INC_STRONG_GPU":
+        if n.startswith("S_ATOMG"):
             return [(a[1], 1)], [(a[2], 2), (a[3], 1)], None, None
         return [], [], None, None
 
@@ -719,6 +758,10 @@ class Cta:
                 raise Hazard("R%d read before a wait on scoreboard %d" % (r, w.pend[r]))
             if w.ready.get(r, -99) > cyc:
                 raise Hazard("R%d read %d cycle(s) early" % (r, w.ready[r] - cyc))
+            if SM120 and r in w.made:
+                at, by_float = w.made[r]
+                if cyc < at + LAT + m.later[not by_float]:
+                    raise Hazard("SM120: R%d read %d cycle(s) early" % (r, at + LAT + m.later[not by_float] - cyc))
         for r in m.dst:
             if r in w.pend:
                 raise Hazard("R%d overwritten before a wait on scoreboard %d" % (r, w.pend[r]))
@@ -740,8 +783,14 @@ class Cta:
             if m.var:
                 w.pend[r] = m.wr
                 w.ready.pop(r, None)
+                w.made.pop(r, None)
             else:
                 w.ready[r] = cyc + m.lat
+                if SM120:
+                    if m.lat == LAT_TC:
+                        w.made.pop(r, None)
+                    else:
+                        w.made[r] = cyc, m.float
         if m.pd is not None and m.pd != 7:
             w.pready[m.pd] = cyc
         if m.mem:
@@ -822,6 +871,8 @@ class Cta:
             v = self.ids_np[sr - 0x25]
         elif sr in (0x22, 0x23):
             v = self.Z
+        elif sr == 0x03:                    # SR_VIRTID: the SM in bits 16 .. 24
+            v = np.repeat(np.array([self.sms[c] << 16 | w.wid << 8 for c in self.ids], U32), WARP)
         else:
             raise NotImplementedError("S2R %#x" % sr)
         self.setr(w, a[1], v, g)
@@ -1215,6 +1266,8 @@ class Cta:
             self.mem.write(va, struct.pack("<I", new))
             if not _rz(a[1]):
                 w.r[a[1], lane] = old
+
+    xS_ATOMG_INC_GPU = xS_ATOMG_E_INC_STRONG_GPU
 
     # The tensor core's fragments, for lane 4 q + t of each CTA (q 0..7, t 0..3):
     # C and D hold rows q and q + 8, columns 2 t and 2 t + 1.

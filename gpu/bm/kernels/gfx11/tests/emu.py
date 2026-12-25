@@ -24,6 +24,7 @@ rounded, or off by one ulp with Emu(perturb=True) to check that a
 sequence's result does not depend on them), and gfx11's instruction
 hazards that need s_nop or s_delay_alu (none of the kernels rely on any).
 """
+import os
 import struct
 
 import numpy as np
@@ -95,12 +96,28 @@ def sext(v, bits):
     return v - (1 << bits) if v >> (bits - 1) else v
 
 
+# A group's registers and LDS start as noise (a GPU's start as the slot's last wave
+# left them), as the SASS emulator's do (scripts/gpu/xemu/xemu.py); XEMU_POISON=0: as zeros
+POISON = os.environ.get("XEMU_POISON", "1") != "0"
+RNG = np.random.default_rng(99)
+
+
+def noise(n):
+    """n words: random bits, one in eight an infinity or a NaN (0 times it is not 0)"""
+    w = np.frombuffer(RNG.bytes(4 * n), np.uint32).copy()
+    w[(w & 7) == 7] |= 0x7F800000
+    return w
+
+
 class Wave:
     def __init__(self, wid, nlanes):
         self.wid = wid
         self.v = np.zeros((256, 32), dtype=np.uint32)
         self.s = np.zeros(128, dtype=np.uint64)       # 32-bit values in u64
         self.scc = 0
+        if POISON:
+            self.v[:] = noise(256 * 32).reshape(256, 32)
+            self.s[:108] = noise(108)                 # s0 .. s105, vcc
         self.exec_valid = (1 << nlanes) - 1
         self.s[126] = self.exec_valid
         self.pc = 0                                   # record index
@@ -164,6 +181,8 @@ class Emu:
 
     def run_group(self, entry, karg, user, tg, gid, block, lds):
         self.lds = np.zeros(max(lds, 4) + 64, dtype=np.uint8)
+        if POISON:
+            self.lds[:] = noise(len(self.lds) // 4 + 1).view(np.uint8)[:len(self.lds)]
         self.lds_limit = lds
         self.lds_writer = {}                          # dword -> (wave, epoch)
         self.epoch = 0

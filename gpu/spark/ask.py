@@ -17,11 +17,12 @@ It builds TIE's engine (gpu/arm64) with the system's as and ld in
 mode, whose answers are the same bytes on every machine.  The questions and the
 right answers are the repository's (tests/exact/answers).  --how 0: without the
 GPU's L2 cache and in small pages, for the case that something is wrong with them.
---how 11: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
+--how 43: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
 --fast: each question once in exact mode, checked as always, and once in fast mode,
 which may round as it likes: how far its scores are from exact mode's after the prompt
 and after each written token, as long as both wrote the same.  The scores take some 100 MB
-in ~/tie-spark/build until the end.
+in ~/tie-spark/build until the end.  With --how 115 or 243: its kernels under test
+(gpu/spark/spark.inc, HOW_NEXT and HOW_INT8).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  It takes 5 to 7 GiB of memory and does not start with less than 16 GiB
@@ -34,6 +35,7 @@ Exit status: 0 every token is right, 1 not, 2 this can't run here.
 """
 import array
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -50,8 +52,11 @@ ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
 MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046}       # and the token that ends a turn
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
-EXACT, FAST = 3, 19                     # tie-nv's HOW (gpu/spark/spark.inc)
-NEAR = 0.01                             # fast mode after a prompt: at most this KL divergence from exact mode (docs/GPU-OPS.md has the cards')
+EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
+# Fast mode after a prompt: at most this KL divergence from exact mode.  Rounding moves a score by 0.1 to 0.3 on any
+# hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
+# apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
+NEAR = 0.05
 
 
 def recorded(which="qwen3-4b-q4_k_m"):
@@ -139,24 +144,27 @@ def answers(lines):
 
 
 def apart(a, b):
-    """Two rows of scores (f32) -> the KL divergence of B's choice from A's, both first choices"""
+    """Two rows of scores (f32) -> the KL divergence of B's choice from A's, both first choices, and how far apart the
+    log-probabilities of A's first ten choices are at most"""
     p, q = array.array("f", a), array.array("f", b)
     if not all(map(math.isfinite, q)):
-        return math.inf, p.index(max(p)), -1
+        return math.inf, p.index(max(p)), -1, math.inf
     mp, mq = max(p), max(q)
     x = [math.exp(v - mp) for v in p]
     lp, lq = math.log(math.fsum(x)), math.log(math.fsum(math.exp(v - mq) for v in q))
-    return max(0.0, math.fsum(e * ((u - mp - lp) - (v - mq - lq)) for e, u, v in zip(x, p, q)) / math.exp(lp)), p.index(mp), q.index(mq)
+    off = mp + lp - mq - lq
+    return (max(0.0, math.fsum(e * (u - v - off) for e, u, v in zip(x, p, q)) / math.exp(lp)), p.index(mp), q.index(mq),
+            max(abs(p[i] - q[i] - off) for i in heapq.nlargest(10, range(len(p)), p.__getitem__)))
 
 
-def beside(engine, path, folder, questions):
+def beside(engine, path, folder, questions, fast):
     """Exact mode, then fast mode: each question once, and the scores of both"""
     prompts, files, got = os.path.join(folder, "prompts"), [os.path.join(folder, n) for n in ("scores-exact", "scores-fast")], []
     try:
         with open(prompts, "w") as f:
             for q in questions:
                 f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
-        for how, words, file in ((EXACT, "exact mode", files[0]), (FAST, "fast mode", files[1])):
+        for how, words, file in ((EXACT, "exact mode", files[0]), (fast, "fast mode" + ("" if fast == FAST else ", --how %d" % fast), files[1])):
             say("")
             say(words + ":")
             lines = []
@@ -177,21 +185,22 @@ def beside(engine, path, folder, questions):
         far = 0
         with open(files[0], "rb") as x, open(files[1], "rb") as y:
             for q, (_, _, tokens, _) in zip(questions, wrote):
-                mine, same, first, worst = [int(t) for t in tokens.split()], True, None, []
+                mine, same, first, worst, wide = [int(t) for t in tokens.split()], True, None, [], []
                 for k, want in enumerate(q["want"]):
                     a, b = x.read(size), y.read(size)
                     if not same:
                         continue
-                    kl, one, two = apart(a, b)
-                    note("  %s, %d written: KL %.2e, first choice %d, exact mode's %d" % (q["name"], k, kl, two, one))
+                    kl, one, two, ten = apart(a, b)
+                    note("  %s, %d written: KL %.2e, first choice %d, exact mode's %d; the first ten at most %.3f apart" % (q["name"], k, kl, two, one, ten))
+                    wide.append(ten)
                     first = first or (kl, one == two)
                     worst.append(kl)
                     same = mine[k] == want
                 far += first[0] > NEAR or not first[1]
                 at = next((i for i, (a, b) in enumerate(zip(mine, q["want"])) if a != b), None)
-                say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens" % (
+                say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens, the first ten scores %.2f apart" % (
                     q["name"], first[0], "the same" if first[1] else "ANOTHER", "every token exact mode's" if at is None else
-                    "another token from the %s on" % ("first" if not at else "%d." % (at + 1)), max(worst), len(worst)))
+                    "another token from the %s on" % ("first" if not at else "%d." % (at + 1)), max(worst), len(worst), max(wide)))
         say("")
         pace = []
         for reads, wrote in got:
@@ -234,15 +243,15 @@ def judge(questions, lines, rounds=ROUNDS):
     n, us = max(s[:2] for s in speed)
     say("speed", "exact mode, first run: a prompt of %d tokens at %.0f tokens/s, answers at %.1f tokens/s" % (
         n, n * 1e6 / max(us, 1), sum(s[2] for s in speed) * 1e6 / max(sum(s[3] for s in speed), 1)))
-    m = re.search(r"^model: ready in (\d+) ms", text, re.M), re.search(r"^memory: (\d+) MiB.*, (not )?in the GPU's L2 cache", text, re.M)
+    m = re.search(r"^model: ready in (\d+) ms", text, re.M), re.search(r"^memory: (\d+) MiB.*, (not )?in the GPU's L2 cache(.*the GPU's own)?", text, re.M)
     if all(m):
-        say("memory", "%.1f GiB taken, %sin the GPU's L2 cache; the model was ready after %.1f s" % (
-            int(m[1].group(1)) / 1024, m[1].group(2) or "", int(m[0].group(1)) / 1000))
+        say("memory", "%.1f GiB taken, %sin the GPU's L2 cache%s; the model was ready after %.1f s" % (
+            int(m[1].group(1)) / 1024, m[1].group(2) or "", ", most of it the GPU's own" if m[1].group(3) else "", int(m[0].group(1)) / 1000))
     return worst
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(16), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(256), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
@@ -259,7 +268,7 @@ def play(folder, path, a):
     if not engine:
         return 1
     if a.fast:
-        return beside(engine, path, folder, questions)
+        return beside(engine, path, folder, questions, FAST if a.how is None else a.how | 16)
     prompts = os.path.join(folder, "prompts")
     with open(prompts, "w") as f:
         for q in questions * ROUNDS:

@@ -149,7 +149,13 @@
 %define OP_COPY         37      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
 %define OP_HC_CAT       38      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
                                 ;  (Qwen4's draft block: the token's embedding beside each stream)
-%define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
+; Gemma 4's norms between two matrix products (docs/EXACT.md "Gemma 4"), n(v) = rmsnorm(v):
+%define OP_NORM_MIX     39      ; A3[B, K] = (A3 + t) * NXA_S[0], t = n(A0) * NXA_W1, or with A1:
+                                ;  n(n(A0) * NXA_W1 + n(A1) * NXA_W2) * NXA_WF; then, of the new
+                                ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
+                                ;  n(A3) * NXA_WE, each where the call names it
+%define OP_LANE         40      ; no launch: the calls after it are in lane M (graph.asm "Lanes")
+%define OP_COUNT        48      ; (graph.asm out_slots: ops 0 .. 47)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
@@ -187,7 +193,8 @@
 %define OPA_W2          288     ; u64 W2 VA
 %define OPA_WT2         296     ; u32
 %define OPA_ROWS        300     ; u32 runtime: B of the graph being recorded
-%define OPA_SIZE        304
+%define OPA_LANE        304     ; u32 runtime: the lane it was called in (OP_LANE)
+%define OPA_SIZE        320
 %define OPA_NACT        8       ; activation slots: IN, IN2, OUT, A3..A7
 
 %define NO_ACT          0xffffffff
@@ -221,6 +228,13 @@
 %define NRF_LAST        1               ; only the last of the B rows
 %define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
 %define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
+%define NXA_C           (OPA_AUX + 12)  ; OP_NORM_MIX: f32, beside NRA_W and NRA_EPS
+%define NXA_S           (OPA_AUX + 16)  ;  VA of one f32 (0: none, times 1)
+%define NXA_W1          (OPA_AUX + 24)  ;  weights' VAs
+%define NXA_W2          (OPA_AUX + 32)
+%define NXA_WF          (OPA_AUX + 40)
+%define NXA_WR          (OPA_AUX + 48)
+%define NXA_WE          (OPA_AUX + 56)
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2
@@ -366,6 +380,8 @@
 %define PM_EXACT        2
 %define PM_XTEST        4
 %define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
+%define PM_GMF          0x10            ; beside PM_FAST: a Gemma file and a GPU that has run it with the
+%define PM_GMX          0x20            ; newer kernels (prog.asm gm_mode); beside PM_EXACT
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode

@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2 (December 24).  Google Cloud's container and AWS's `--gpu` are written and tested with stand-ins for the clouds' tools, not yet on the clouds.
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu` with Qwen3-4B on g5.xlarge, g6.xlarge and g6e.xlarge, in us-west-2 (December 24).  Google Cloud's container is written and tested with a stand-in for Google's tool, not yet on Google Cloud.
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -27,7 +27,7 @@ tie stop NAME                        # delete it
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  It never touches anything without that mark.
+**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -69,6 +69,10 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
 | aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
+| aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.01 an hour | us-west-2 |
+| aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.87 an hour | us-west-2 |
+
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  It needs an `aws` tool from May 2025 or later.
 
 ## Options
 
@@ -80,6 +84,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
+| `--wait` | aws: when your account's limit is used up, or AWS has no such machine free, ask again every 15 seconds until there is room.  Ctrl-C stops it and deletes what was made.  The machine costs money as soon as it starts, also if you have gone away by then |
 | `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
@@ -90,7 +95,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
 
-**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.
+**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
 
 ## An image of your own
 
@@ -99,6 +104,6 @@ scripts/tie build --row qwen3-4b-q4_k_m --form server --attest       # or a mode
 tie start azure --image REGISTRY/NAME@sha256:… --manifest BUILD.JSON [--server-sha256 HEX]
 ```
 
-The machine has to be able to pull the image without a login.
+The machine has to be able to pull the image without a login.  The first command only writes a file: `--push` puts the image into the registry that `REGISTRY`, `OWNER` and `IMAGE_NAME` name, or for a model of your own `--push REGISTRY/OWNER/NAME`.
 
 Without an operating system, `--image` is your cloud's name for the image (on Google Cloud `PROJECT/IMAGE`, on AWS the AMI's id), and `--expect IMAGE.img.expect.json` says what it has to be ([how to make that file](ATTESTATION.md#on-awss-gpu-instances)).

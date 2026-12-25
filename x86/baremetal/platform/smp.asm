@@ -32,18 +32,19 @@
 %define INIT_DELAY_US   10000
 %define SIPI_DELAY_US   200
 %define START_WAIT_US   200000
+%define LOOK_SPINS      4096            ; a waiting core looks at the watchdog this often
 
 extern acpi_find, plat_alloc, clock_delay_us, plat_clock_ns, kputs, kputu, kputx
 extern g_cfg, g_pml4, g_gdt_ptr, g_idt_ptr, cpu_regs_init, k_memcpy
-extern plat_stack_alloc, pt_set, tss_load, g_nx
+extern plat_stack_alloc, pt_set, tss_load, g_nx, wd_look
 
 section .text
 global cpu_discover, cpu_init, plat_ncpus, plat_cpu_start, plat_cpu_park, plat_cpu_self
 global plat_event_seq, plat_event_wait, plat_event_wake, plat_parallel_for
-global g_cpus, g_ncpus, g_tramp_page, g_x2apic, g_gs_ok
+global g_cpus, g_ncpus, g_tramp_page, g_x2apic, g_gs_ok, g_cpus_up
 %ifdef BM_CVM
 extern g_tdx, tdx_wake_cores, g_cvm_tdx
-global ap_entry64.mine, ap_entry64.lost, g_cpus_up
+global ap_entry64.mine, ap_entry64.lost
 %ifdef BM_TDXSIM
 extern tdx_sim_park
 global tramp_start
@@ -561,10 +562,17 @@ plat_cpu_park:
     mov     rsp, [rbx + CPU_KSTACK]
     mov     r12, [rbx + CPU_SEQ]
     mov     qword [rbx + CPU_STATE], CPU_PARKED
+    mov     r13d, LOOK_SPINS
 .wait:
     pause
     cmp     [rbx + CPU_SEQ], r12
-    je      .wait
+    jne     .job
+    dec     r13d
+    jnz     .wait
+    call    wd_look                     ; a core that waits watches the engine
+    mov     r13d, LOOK_SPINS
+    jmp     .wait
+.job:
     mov     rax, cr3                    ; drop translations other cores have changed
     mov     cr3, rax                    ; since (start page, freed stacks)
     xor     ebp, ebp
@@ -617,9 +625,15 @@ plat_event_seq:
 
 ; plat_event_wait(edi = sequence read earlier): returns once it has moved
 plat_event_wait:
-    cmp     [rel g_event_seq], edi
+    mov     esi, LOOK_SPINS
+.l: cmp     [rel g_event_seq], edi
     jne     .r
     pause
+    dec     esi
+    jnz     .l
+    sub     rsp, 8
+    call    wd_look                     ; a core that waits watches the engine (keeps edi)
+    add     rsp, 8
     jmp     plat_event_wait
 .r: ret
 

@@ -56,6 +56,31 @@
 %endmacro
 %endif
 
+%ifnmacro S_ATOMG_INC_GPU
+; S_ATOMG_INC_GPU Rd, Ra64, Rb, ctrl [, pred]  (ATOMG.E.INC.STRONG.GPU Rd, [Ra], Rb: Rd = [Ra];
+; [Ra] = Rd >= Rb ? 0 : Rd + 1). Upstream's S_ATOMG_E_INC_STRONG_GPU, with a uniform register for a
+; descriptor, is SM120's: an L4 stops at it with an Illegal Instruction Encoding. This is the form
+; without one, which an L4 has run. And X_FENCE_GPU: CGAERRBAR came after SM86 too
+%macro S_ATOMG_INC_GPU 4-5 PRED_PT
+%ifdef SASS_SM120
+    S_ATOMG_E_INC_STRONG_GPU %1, %2, %3, %4, %5
+%else
+    dq (0x03a8 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x00000000019ee1ff | (%4))
+%endif
+%endmacro
+; X_FENCE_GPU wait mask: the stores of before, seen by every SM's strong loads after it
+%macro X_FENCE_GPU 1
+    S_MEMBAR_ALL_GPU    CTRL_WAIT(%1, 6)
+    S_ERRBAR
+%ifdef SASS_SM120
+    S_CGAERRBAR         CTRL_ALU(6)
+%else
+    S_NOP               CTRL_ALU(6)
+%endif
+%endmacro
+%endif
+
 %ifnmacro S_PRMT_R
 ; S_PRMT_R Rd, Ra, Rsel, Rc, ctrl [, pred]  (PRMT Rd, Ra, Rsel, Rc: byte i of Rd is
 ; the byte of {Rc, Ra} that bits 0 .. 2 of Rsel's nibble i name, or, with the nibble's

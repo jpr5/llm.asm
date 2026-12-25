@@ -255,7 +255,8 @@ k_x_go_act:
 ; token's G, x rows [B G][n]; the weights are [G][n], codes, xs and xsum those of rows of G n
 ; values. x is silu(z) v ("SwiGLU"'s steps), v rows [0x1b8] [B G][n], z's [0x1c0] a token's
 ; u32 [0x1c8] floats apart; it goes to x's place first, which is not y's (.slow reads it). [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
-%macro XNORM_QF 2-3 0
+; codes 0: k_x_norm's row alone (k_x_norm_f, its bank and [0x1b0]; past its range warp 0 takes k_x_norm's steps)
+%macro XNORM_QF 2-4 0, 1
 align 256
 %1:
     X_ENTRY
@@ -459,6 +460,11 @@ align 256
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), R19, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 1)
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), XNF(1, _blk), CTRL_ALU(1)     ; y
+    %if %4 == 0
+    S_NOP               CTRL_ALU(5)
+    XNF_EACH            S_STG_E R2, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    %else
     ; m = max |y| as integers: a NaN or an infinity is the largest of them
     XNF_EACH            S_LOP3_I XNF(1, _blk), XNF(0, _blk), 0x7fffffff, (0xff ^ LOP3_AND), CTRL_ALU(1)   ; ~|y|
     %assign _d 16
@@ -526,13 +532,23 @@ align 256
     %assign _k (_k + 1)
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
+    %endif
 .slow:
     S_NOP               CTRL_WAIT(63, 6)
+    %if %4
     XNORM_Q             %3
+    %else
+    S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    XNORM_ROW
+    %endif
     S_END_KERNEL
 %endmacro
 XNORM_QF k_x_norm_qf, 16
 XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
+%ifndef X_NO_KEEP
+XNORM_QF k_x_norm_f, 16, 0, 0
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots: the router's logits l_be = fl(dot_f32(x_b, W_e) + bias_e):
@@ -730,8 +746,8 @@ XRGDOTS k_x_nm_rdots, 0
     %endrep
 %endmacro
 
-; XRG2 name, bias. bias 0 (k_x_nm_rdots2): the dots alone
-%macro XRG2 2
+; XRDOTS2 name, a bias (0: k_x_nm_rdots2, the dots alone)
+%macro XRDOTS2 2
 align 256
 %1:
     X_ENTRY
@@ -777,7 +793,7 @@ align 256
     %assign _s (_s + 1)
     %endrep
     %if _n < 15
-    S_BRA               .sum, PRED_P6, CTRL_ALU(5)
+    S_BRA               %%sum, PRED_P6, CTRL_ALU(5)
     %endif
     %if _n < 10
     XR2_PREDS           (_n + 6)
@@ -785,7 +801,7 @@ align 256
     %endif
     %assign _n (_n + 1)
     %endrep
-.sum:
+%%sum:
     S_NOP               CTRL_ALU(5)
     %assign _t 0
     %rep 5
@@ -828,8 +844,8 @@ align 256
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 %endmacro
-XRG2 k_x_go_rdots2, 1
-XRG2 k_x_nm_rdots2, 0
+XRDOTS2 k_x_go_rdots2, 1
+XRDOTS2 k_x_nm_rdots2, 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_moe_sumb: the routes' sum with each expert's bias (exact_moe.inc XMSUM)

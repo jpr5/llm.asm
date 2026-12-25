@@ -20,6 +20,7 @@ its probability as recorded.
 | encoder: launch slots, one hardware chain for a graph | `enc.s` | (a port of `encoders/qmd3.asm`) |
 | pack: arguments, conditions, weight conversion | `pack.s` | (a port of `gpu/bm/kernels/sm86`'s functions) |
 | pack, fast mode: arguments, conditions | `fast.s` | (a port of the same, and of `ops_pack.asm`) |
+| kernels of this engine alone: a prompt's rows into packed f16, a prompt's attention | `f16p.asm`, `att.asm` | |
 | pack: table, kernels, numbers of the op interface | `rows120.s`, `kernels120.inc`, `pack120.xz`, `ops.inc` | written by `gen.py` from the x86-64 engine's sources |
 | the driver's client | `gpu/spark/nvrm.s` | the Spark's jobs (`gpu/spark`) |
 | RoPE angles | `aarch64/math.s`, `arch.s` | the CPU engine |
@@ -33,15 +34,28 @@ Where memory is, is the client's business: `mem_new`, `mem_put`, `mem_stage`,
 reads.  A card with its own memory would need those functions once more, with a
 staging buffer and the copy engine; they are not written.
 
-It asks for memory in pages of 2 MiB that the GPU's L2 cache holds.  HOW says
-otherwise (`HOW_*` in `gpu/spark/spark.inc`): 0 is pages of 64 KiB, not in that
-cache.  8 more, so 11, takes the kernels under test: for Qwen3 a prompt attention that
+It asks for memory in pages of 2 MiB that the GPU's L2 cache holds, and what the
+CPU leaves alone once the GPU works is the GPU's own.  HOW says
+otherwise (`HOW_*` in `gpu/spark/spark.inc`; without it, 35): 3 is memory for both
+only, 0 pages of 64 KiB, not in that cache.  8 more, so 43, takes the kernels under test: for Qwen3 a prompt attention that
 reads the keys once (`new120_rows.inc`).  No Blackwell card has run it.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
-16 more, so 19, is fast mode, under test: no Spark has run it.  Its kernels are
-upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  They
+16 more, so 51, is fast mode, under test.  Its kernels are
+upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  For a Spark
+it takes smaller tiles of a prompt's matrices, and Qwen3's kernels for Qwen3.5's Q6_K
+matrices and for its Q4_K ones in a prompt, which are in memory twice then; 59 leaves that out, and then every launch is the x86-64 engine's.  They
 may round, so the answers can differ from exact mode's, and the program says so when it
 starts.  It takes Q4_K_M files; a matrix type that `fast.s` has no kernel for ends
 the program.
+
+Two more numbers are fast mode's kernels under test, which no Blackwell card has run:
+
+- 64 more, so 115: a prompt's attention with `att.asm`, whose groups of threads take 128
+  tokens and read each key and value once for all of them, and Qwen3.5's delta rule for 32
+  tokens at a time (upstream's kernels).
+- 128 more, so 243: with that, a prompt's Q4_K, Q5_K and Q6_K matrices in 8 bits, tiles of
+  128 rows by 128 tokens (`gpu/bm/kernels/sm86/kq128.inc`), and gate, up and SwiGLU in one
+  launch.  A chunk's rows are int8 then, with a scale for each 32 numbers.
+
 PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
 clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a
 table of it.  Without PROFILE no launch differs from the x86-64 engine's.
@@ -69,6 +83,6 @@ kernel on the SASS emulator.  All 151,936 scores after the prompt, and after eac
 written token where they can be compared, are the CPU engine's bytes, and so are
 the tokens.  About half an hour.  Then a small Qwen3.5: all 248,320 scores
 after the prompt and after each written token, and the log-probabilities.  Last, fast
-mode for both (`engine_test.py fast`): its scores are as near exact mode's as
+mode for both (`engine_test.py fast`), as it is and with its kernels under test: its scores are as near exact mode's as
 `tests/exact/gpu/fast_prompts.py` asks of the other cards' kernels.  The emulator runs
 the kernels' sm_86 form, so what Blackwell's own does shows on a Spark only.

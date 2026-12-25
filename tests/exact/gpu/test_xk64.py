@@ -10,7 +10,7 @@ import numpy as np
 
 import xtest
 import xemu
-from test_xmoe import quant_rows, lists
+from test_xmoe import quant_rows, lists, tiles
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n'
        '%include "exact_cv5.inc"\n%include "exact_rope.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n'
@@ -94,32 +94,36 @@ def run_gemv(K, c, kname, tag, add, rows=0):
                         mem.get(Y, np.float32, c.B * c.used * c.M), (c.y0 + c.want if add else c.want).ravel())
 
 
-def tiles(K, mem, cnt, longest, places):
-    """k_x_tiles: the words of the lists' tiles, on the device and here"""
-    T = mem.zeros(4 * places + 4, 0xA5)
-    K.launch("k_x_tiles", (1, 1, 1), 32, xemu.Params().q(0x160, mem.put(cnt)).q(0x168, T).d(0x180, len(cnt)).d(0x184, places).d(0x188, (longest + 63) // 64).bytes(), mem)
-    want = [e | t << 9 | int(n) << 16 for e, n in enumerate(cnt) for t in range((int(n) + 63) // 64)]
-    return T, np.array(want + [0xFFFFFFFF] * (places - len(want)) + [0xA5A5A5A5], np.uint32)
+def places(K, mem, cnt, longest, n):
+    """k_x_nm_tiles: the words of the lists' tiles, on the device and here"""
+    T = mem.zeros(4 * n + 4, 0xA5)
+    K.launch("k_x_nm_tiles", (1, 1, 1), 32, xemu.Params().q(0x160, mem.put(cnt)).q(0x168, T).d(0x180, len(cnt)).d(0x184, n).d(0x188, (longest + 63) // 64).bytes(), mem)
+    want = [e | t << 9 | int(c) << 16 for e, c in enumerate(cnt) for t in range((int(c) + 63) // 64)]
+    return T, np.array(want + [0xFFFFFFFF] * (n - len(want)) + [0xA5A5A5A5], np.uint32)
 
 
-def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rows=1):
-    """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched; rows: a CTA's groups of 64"""
+def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rtile=64, rows=1):
+    """a list-of-tokens GEMM in tiles of rtile rows by tile tokens on Case c against the reference, its rows' ends untouched; rows: a CTA's groups of 64"""
     mem = xemu.Memory()
     ldy = c.M + 8
     y = np.full((c.B * c.used, ldy), 7.5, np.float32)
     y[:, :c.M] = c.y0
     Y = mem.put(y)
     p = c.params(mem, Y, ldy, add)
+    grid = ((c.B + tile - 1) // tile, (c.M + rtile - 1) // rtile, c.E)
     if c.E > 1:
         cnt, tab = lists(c, c.B)
-        p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    grid = ((c.B + tile - 1) // tile, (c.M // 64 + rows - 1) // rows, c.E)
-    p.d(0x1d0, rows)
-    if c.E > 1 and kname.startswith("k_x_gd_"):             # (a CTA a tile of k_x_tiles', two places more)
-        n = int(((cnt + 63) // 64).sum()) + 2
-        T, _ = tiles(K, mem, np.asarray(cnt, np.uint32), c.B, n)
-        p.q(0x1c8, T)
-        grid = (1, grid[1], n)
+        words = tiles(cnt, 2) if rtile == 128 else cnt      # (the lists' tiles, a CTA each)
+        p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(words)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
+        if rtile == 128:
+            grid = (len(words), grid[1], 1)
+    if kname.startswith("k_x_gd_"):
+        grid = (grid[0], (grid[1] + rows - 1) // rows, grid[2])
+        p.d(0x1d0, rows)
+        if c.E > 1:                                         # (a CTA a tile of k_x_nm_tiles', two places more)
+            n = int(((cnt + 63) // 64).sum()) + 2
+            p.q(0x1c8, places(K, mem, np.asarray(cnt, np.uint32), c.B, n)[0])
+            grid = (1, grid[1], n)
     K.launch(kname, grid, block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
     ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d groups of rows a CTA" % rows if rows > 1 else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),

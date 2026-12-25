@@ -68,6 +68,20 @@
 %macro EROWF 20
     FROW_ %{1:19}, (PM_CERT | %20)
 %endmacro
+; GROW, GROWF; GXROW, GXROWF: a TROW, a TROWF; an XROW, an XROWF that the GPUs take which
+; have run it with this Gemma model (PM_GMF, PM_GMX: prog.asm gm_mode)
+%macro GROW 19
+    FROW_ %{1:19}, (PM_FTEST | PM_GMF)
+%endmacro
+%macro GROWF 20
+    FROW_ %{1:19}, (PM_FTEST | PM_GMF | %20)
+%endmacro
+%macro GXROW 19
+    FROW_ %{1:19}, (PM_XTEST | PM_GMX)
+%endmacro
+%macro GXROWF 20
+    FROW_ %{1:19}, (PM_XTEST | PM_GMX | %20)
+%endmacro
 ; MROW, MROWF: a TROW and an XROW in one, for a kernel that serves both modes
 %macro MROW 19
     FROW_ %{1:19}, (PM_FTEST | PM_XTEST)
@@ -90,3 +104,4 @@
 %define XGV_Q80     k_x_gr_q80
 %define XGV_MX      k_x_gr_mx
 %define XGV_REGS    88
+%define XGV_MANY    120             ; SMs from which on k_x_gr_mxs (three pieces on the way, 104) is faster

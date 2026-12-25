@@ -82,7 +82,7 @@ Tags follow the pattern `eval-<model>` / `server-<model>`, e.g.
 ```bash
 make image-eval   WEIGHTS=models/qwen3-1.7b-bf16 TAG=qwen3-1.7b                        # -> asm-llm:qwen3-1.7b-eval
 make image-server WEIGHTS=models/qwen3-1.7b-bf16 TAG=qwen3-1.7b MODEL_NAME=qwen3-1.7b
-make image-server-multi WEIGHTS=models/qwen3-4b-bf16 MODEL_NAME=qwen3-4b IMAGE=registry.example.com/llm.asm:server-qwen3-4b
+make image-server-multi WEIGHTS=models/qwen3-4b-bf16 MODEL_NAME=qwen3-4b IMAGE=registry.example.com/llm.asm:server-qwen3-4b PUSH=1
 docker buildx build --platform linux/amd64,linux/arm64 --target eval \
   --build-arg HF_DOWNLOAD=1 --build-arg HF_REPO=Qwen/Qwen3-1.7B \
   -t registry.example.com/llm.asm:eval-qwen3-1.7b --push .
@@ -134,13 +134,13 @@ multi-platform build needs a buildx builder that can export one, for example
 registry or to an OCI layout archive:
 
 ```bash
-make image-server-multi WEIGHTS=models/qwen3-0.6b-bf16 IMAGE=registry.example.com/asm-llm:1.0   # push
+make image-server-multi WEIGHTS=models/qwen3-0.6b-bf16 IMAGE=registry.example.com/asm-llm:1.0 PUSH=1
 make image-eval-multi   WEIGHTS=models/qwen3-0.6b-bf16 IMAGE=asm-llm:1.0-eval OCI_OUT=build/asm-llm-eval.oci.tar
 ```
 
 Variables: `IMAGE` (default `asm-llm`; the full `registry/name:tag` for the
 `-multi` targets), `TAG` (`latest`), `WEIGHTS`, `PLATFORM` (host platform),
-`PLATFORMS` (`linux/amd64,linux/arm64`), `OCI_OUT`, `FAST_Q8` (x86: 1 INT8
+`PLATFORMS` (`linux/amd64,linux/arm64`), `PUSH` (1: push), `OCI_OUT` (a file instead), `FAST_Q8` (x86: 1 INT8
 kernel, 0 FP32 activations), `Q8_VARIANT` (ARM fast kernel, `rt`), `HF_DOWNLOAD` (0), `ATTEST`
 (0; 1 builds the server with attestation, [ATTESTATION.md](../docs/ATTESTATION.md)), `DOCKER_FLAGS`
 (extra build flags). The same without make:

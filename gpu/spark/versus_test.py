@@ -126,10 +126,37 @@ def engine_part(d):
     t.check("TIE's engine: a recorded question, then prompts of 512 and 4,096 tokens and 128 after each, six times", rc == 0 and not left and
             "the recorded question got the recorded answer" in out and len(row) == 1 and all(float(x) > 0 for x in row[0]), out + log[-3000:])
     t.check("its memory as --how 3 has it", {k for k, n in m.how.items() if n > 1 << 30} == {(True, True)}, m.how)
+    machines = [gpu(tokens) for _ in range(5)]
+    rc, out, log, left = t.job(program, list(machines), versus, [file, "--next"], 0)
+    has = [[any(names[l["at"]] == n for l in x.list) for x in machines] for n in ("k_att128", "k_kq4_glu_128", "k_x_attn_p")]
+    t.check("--next: both modes once more with the kernels under test, exact mode's answers the same", rc == 0 and not left and
+            has == [[i == at for i in range(5)] for at in (2, 3, 4)] and "TIE exact, new " in out and "as without them" in out, (has, out))
+    other = [x + (x == 600) for x in tokens]
+    rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens), gpu(tokens), gpu(tokens), gpu(other)], versus, [file, "--next"], 0)
+    t.check("--next: another token in exact mode ends it", rc == 1 and "OTHER TOKENS or probabilities than without them" in out, out)
     tokens[-7] += 1
     rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens)], versus, [file, "--how", "3"], 0)
     t.check("another token in the last round: not measured", rc == 1 and "different answers" in out, out)
     ask.recorded, ask.build, ask.checksum, ask.available = keep
+    os.remove(file)
+    big = third(d, program, image)
+    t.check("without --how: the engine's own way", big == [{(True, "own")}] * 2, big)
+
+
+def third(d, program, image):
+    """Qwen3.5-4B, beside a llama.cpp that isn't there and without vLLM -> each engine's large memory"""
+    import ask_test
+    keep, versus.ROUNDS = versus.ROUNDS, 2
+    first = ask.recorded("qwen3.5-4b-q4_k_m")[1]
+    long = next(q["want"] for q in first if q["name"] == "long")
+    ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
+    rc, out, machines = ask_test.second(d, program, image, versus, (), None, 2)
+    ask_test.TOKENS = None
+    versus.ROUNDS = keep
+    t.check("Qwen3.5-4B: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
+    rc, out, _ = ask_test.second(d, program, image, versus, ["--vllm-image", "x"], None, 1)
+    t.check("Qwen3.5-4B with vLLM: refused, its checkpoint is another model's", rc == -1 and "another model's" in out and "nothing was started" in out, out)
+    return [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
 
 
 def main():

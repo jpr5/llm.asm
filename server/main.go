@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
@@ -49,8 +50,9 @@ type Config struct {
 	Slots              int
 	CtxLen             int
 	QueueSize          int
-	MaxConns           int // open connections (connlimit.go)
-	MaxPending         int // requests that may be read and parsed at once; 0: Workers*Slots+QueueSize
+	MaxConns           int            // open connections (connlimit.go)
+	TrustedProxies     []netip.Prefix // load balancers whose X-Forwarded-For names the client (client.go)
+	MaxPending         int            // requests that may be read and parsed at once; 0: Workers*Slots+QueueSize
 	RequestTimeout     time.Duration
 	ShutdownTimeout    time.Duration
 	StartupTimeout     time.Duration
@@ -196,6 +198,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
+	proxies := os.Getenv("TRUSTED_PROXIES")
+	fs.StringVar(&proxies, "trusted-proxies", proxies, "load balancers in front, as addresses or ranges with commas between them (10.0.0.0/8,192.0.2.7): their X-Forwarded-For says which client a request is from, for the turns that clients take when the queue is full. Without it all that comes from one address is one client (env TRUSTED_PROXIES)")
 	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
@@ -209,7 +213,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
-	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "Retry-After seconds on 503")
+	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "Retry-After seconds on 503 and 429")
 	flt(&c.DraftPMin, "draft-p-min", "DRAFT_P_MIN", 0.6, "the draft stops proposing at a token it gives a probability below this (0..1; 0 = always DRAFT_K tokens)")
 	flt(&c.DefaultTemperature, "default-temperature", "DEFAULT_TEMPERATURE", 0, "temperature when the request has none (0 = greedy, as the CLI)")
 	flt(&c.DefaultTopP, "default-top-p", "DEFAULT_TOP_P", 0.95, "top_p when the request has none (as the CLI)")
@@ -264,6 +268,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	}
 	if err := clearSwitches(); err != nil {
 		return c, false, err
+	}
+	var err error
+	if c.TrustedProxies, err = parseProxies(proxies); err != nil {
+		return c, false, fmt.Errorf("trusted-proxies (TRUSTED_PROXIES): %v", err)
 	}
 	c.MaxBodyBytes = int64(maxBody)
 	if c.ModelName == "" {

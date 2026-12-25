@@ -290,8 +290,8 @@ func TestReceiptHashHoldsNobody(t *testing.T) {
 	if n[503] != 3 {
 		t.Errorf("more waiters than places: %v", n)
 	}
-	if len(s.pending) != 0 {
-		t.Errorf("%d places held by requests that wait for the fingerprint", len(s.pending))
+	if s.pending.len() != 0 {
+		t.Errorf("%d places held by requests that wait for the fingerprint", s.pending.len())
 	}
 	if r, m := post(t, ts, `{"messages":[{"role":"user","content":"hi"}]}`); r.StatusCode != 200 {
 		t.Errorf("a request without a receipt: %d %v", r.StatusCode, m)

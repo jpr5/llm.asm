@@ -2,7 +2,10 @@
 // fast.s -- the pack's functions for fast mode in ARM64: what pack.s is for exact
 // mode.  The kernels are upstream's for Blackwell (gen.py takes them out of its
 // build); the writers are the x86-64 pack's, line for line: gpu/bm/kernels/sm86/
-// ops_pack.asm for Qwen3, qwen35_args.inc and sm120_args.inc for Qwen3.5.
+// ops_pack.asm for Qwen3, qwen35_args.inc and sm120_args.inc for Qwen3.5.  What is
+// this engine's alone, for a DGX Spark: the tiles of a prompt's matrices (TILES, turn)
+// and Qwen3's kernels for most of Qwen3.5's matrices (gen.py, MINE; below, "A Spark's").
+// HOW_NEW leaves it out: then every launch is the x86-64 engine's.
 //
 // A shape (x0 = descriptor, x1 = the call, w2 = rows, x3 = the context) goes last: it
 // sets the grid that follows from the rows, or takes a larger tile's kernel.
@@ -259,8 +262,9 @@ s_gy_b: strh    w2, [x0, #GRID_Y]
 s_gx_b: str     w2, [x0, #GRID_X]
         ret
 
-// a K-quant GEMM's tiles: 64 rows by 64 tokens, or by 128 for more than 64 tokens
-// where the small ones would be 160 x 128 or more
+// a K-quant GEMM's tiles: 64 rows by 64 tokens.  Blackwell has room for three of them on a
+// core, and for one of 64 by 128, which the x86-64 engine takes for more than 64 tokens where
+// the small ones would be 160 x 128 or more
         .globl  s_gemm_q4k, s_gemm_q6k
 .macro  TILES   small, large
         ENTER
@@ -270,6 +274,8 @@ s_gx_b: str     w2, [x0, #GRID_X]
         lsr     w21, w21, #6
         cmp     w2, #64
         b.ls    1f
+        LDRG    x9, g_new
+        cbz     x9, 1f
         mul     w9, w20, w21
         mov     w10, #(160 * 128)
         cmp     w9, w10
@@ -306,12 +312,69 @@ s_attn_f16p:
         add     w20, w20, #3
         lsr     w20, w20, #2
         b       2f
-1:      TAKE    k_causal_gqa_hmma_batch_f16_outf16, 128, 0x4000, 64
+1:      LDRG    x9, g_next
+        cbnz    x9, 3f
+        TAKE    k_causal_gqa_hmma_batch_f16_outf16, 128, 0x4000, 64
         add     w20, w20, #15
         lsr     w20, w20, #4
 2:      str     w21, [x19, #GRID_X]
         strh    w20, [x19, #GRID_Y]
         LEAVE
+3:      mov     x22, x1                         // under test: att.asm's, 128 tokens a CTA
+        TAKE    k_att128, 154, 0x4400, 256
+        mov     x1, x22
+        mov     x3, x19
+        LADR    x2, ops_ctx
+        add     x0, x19, #CBUF
+        bl      att128
+        OQ      0x160, OC_F16P
+        LEAVE
+        .globl  i_att
+i_att:  ENTER                                   // the same with f32 behind it
+        ldr     w20, [x1, #OPA_ROWS]
+        bl      att128
+        CQ      0x160, OPA_OUT_VA
+        LEAVE
+att128: mov     x15, x30
+        ldr     s0, [x1, #ATA_SCALE]
+        bl      att
+        str     xzr, [x0, #0x180]
+        ldr     w9, [x1, #ATA_NKV]
+        add     w9, w12, w9, lsl #1             // (its rows: q, k and v side by side)
+        mul     w9, w9, w14
+        str     w9, [x0, #0x190]
+        lsl     w9, w14, #1
+        str     w9, [x0, #0x198]
+        CD      0x19c, ATA_KVSTRIDE
+        ret     x15
+// att(x0 = constants, x1 = the call, x2 = the context, x3 = the slot, w20 = the rows, s0 = the scores' scale):
+// what att.asm's two kernels have in common, and the grid -> w12 = heads, w14 = a head's values
+att:    CQ      0x168, ATA_KCACHE
+        CQ      0x170, ATA_VCACHE
+        CQ      0x178, OPA_IN_VA
+        str     w20, [x0, #0x188]
+        ldr     w9, [x2, #OC_START]
+        str     w9, [x0, #0x18c]
+        ldr     w12, [x1, #ATA_NH]
+        ldr     w14, [x1, #ATA_HDIM]
+        mul     w9, w12, w14
+        str     w9, [x0, #0x194]
+        ldr     w10, [x1, #ATA_NKV]
+        udiv    w10, w12, w10
+        mov     w9, #65535
+        add     w9, w9, w10
+        udiv    w9, w9, w10
+        str     w9, [x0, #0x1a0]
+        IMM     w9, 0x3fb8aa3b                  // log2(e)
+        fmov    s1, w9
+        fmul    s0, s0, s1
+        str     s0, [x0, #0x1a4]
+        add     w9, w20, #127
+        lsr     w9, w9, #7
+        str     w9, [x0, #0x1a8]
+        mov     w10, #1
+        GRID    w12, w9, w10
+        ret
 
 // -------------------------------------------------------------- conditions --
         .globl  p_attn_pair, p_rope_plain, p_head_128, p_in_place
@@ -560,7 +623,36 @@ hmma:   str     x10, [x0, #0x160]
         lsr     w9, w9, #6
         mov     w11, #1
         GRID    w9, w10, w11
+        LDRG    x11, g_new
+        cbz     x11, turn
         ret
+// turn(x3 = slot, w9, w10 = its grid): the kernel that takes tokens in x and the weights' rows in y, where
+// there is one (gen.py, TURNED): the tiles that start together share the weights, not the tokens
+turn:   LDRG    x11, g_code
+        ldp     w12, w13, [x3, #(48 * 4)]
+        orr     x12, x12, x13, lsl #32
+        sub     x12, x12, x11                   // the row's kernel
+        LADR    x13, turns
+1:      ldp     w14, w17, [x13], #8
+        cbz     w17, 2f                         // (none: the launch stays as it is)
+        cmp     x12, x14
+        b.ne    1b
+        add     x11, x11, x17
+        lsr     x12, x11, #32
+        stp     w11, w12, [x3, #(48 * 4)]
+        lsr     x11, x11, #8                    // and what is fetched ahead
+        str     w11, [x3, #(8 * 4)]
+        lsr     x11, x11, #32
+        ldr     w12, [x3, #(9 * 4)]
+        bfi     w12, w11, #0, #9
+        str     w12, [x3, #(9 * 4)]
+        mov     w11, #1
+        GRID    w10, w9, w11
+2:      ret
+        .section .rodata
+        .balign 4
+turns:  .word   KO_q35_k_gemm_q5k_hmma_sm86, KO_q35_k_gemm_q5k_hmma_t, 0, 0
+        .text
         .globl  q_hmma120, q_glu_hmma120, q_glu_small
 q_hmma120:
         mov     x15, x30
@@ -621,6 +713,274 @@ glu_f32:                                        // out = up silu(gate), in place
         mov     w11, #1
         GRID    w9, w10, w11
 9:      LEAVE
+// ------------------------------------------------------------------ A Spark's --
+        .globl  q_norm81, a_f16p, q_gemm, q_glu_gemm
+q_norm81:                                       // a_norm_q81, also of a chunk's last row
+        mov     x14, x30
+        bl      a_norm_q81
+        ldr     w10, [x1, #NRA_FLAGS]
+        tst     w10, #NRF_LAST
+        b.eq    1f
+        ldr     x9, [x1, #OPA_IN_VA]
+        ldr     w11, [x1, #OPA_K]
+        ldr     w10, [x2, #OC_CHUNK]
+        sub     w10, w10, #1
+        mul     w10, w10, w11
+        add     x9, x9, x10, lsl #2
+        str     x9, [x0, #0x168]
+1:      ret     x14
+a_f16p:                                         // a chunk's rows into packed f16
+        OQ      0x160, OC_F16P
+        CQ      0x168, OPA_IN_VA
+        CD      0x170, OPA_K
+        ldr     w9, [x1, #OPA_ROWS]
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ret
+gemm:   OQ      0x170, OC_F16P                  // W, OUT, LDY from X9, X10, W11
+        str     x10, [x0, #0x160]
+        ldr     x10, [x2, #OC_STATE]            // (the dense kernels' part of the block: the rows)
+        add     x10, x10, #Q35_STATE
+        str     x10, [x0, #0x178]
+        str     w11, [x0, #0x190]
+        CD      0x180, OPA_M
+        CD      0x184, OPA_K
+        CD      0x188, OPA_WSTRIDE
+        mov     w10, #1                         // tokens in x
+        str     w10, [x0, #0x194]
+        ldr     w9, [x1, #OPA_M]
+        lsr     w9, w9, #6
+        ldr     w11, [x1, #OPA_ROWS]
+        add     w11, w11, #63
+        lsr     w11, w11, #6
+        GRID    w11, w9, w10
+        ret
+q_gemm:
+        mov     x15, x30
+        CD      0x18c, OPA_ADD
+        CQ      0x168, OPA_W
+        ldr     x10, [x1, #OPA_OUT_VA]
+        ldr     w11, [x1, #OPA_LDY]
+        ldr     w12, [x1, #OPA_M]
+        cmp     w11, #0
+        csel    w11, w12, w11, eq
+        bl      gemm
+        ret     x15
+q_glu_gemm:
+        ENTER
+        mov     x19, x1
+        CQ      0x168, OPA_W
+        ldr     x10, [x1, #OPA_A3_VA]
+        ldr     w11, [x1, #OPA_M]
+        bl      gemm
+        FNEW    k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 17, 16384
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        LADR    x2, ops_ctx
+        CQ      0x168, OPA_W1
+        ldr     x10, [x1, #OPA_OUT_VA]
+        ldr     w11, [x1, #OPA_M]
+        bl      gemm
+        b       glu_f32
+9:      LEAVE
+
+// ------------------------------------------------------------------ In 8 bits --
+// Under test (HOW_INT8): a prompt's matrices on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc), 128 rows by 128
+// tokens a tile.  A chunk's rows are int8 with a scale for each 32, made from f32, or by the SwiGLU's own GEMM
+        .globl  i_quant, i_gemm, i_glu, i_glu35, pi_gemm, pi_glu, pi_glu35
+// state8(x2 = the context) -> x9: the block whose number at 16 is the rows'
+state8: ldr     x9, [x2, #OC_STATE]
+        ldr     w10, [x2, #OC_FAM]
+        cmp     w10, #FAM_QWEN35
+        b.ne    1f
+        add     x9, x9, #Q35_STATE
+1:      ret
+i_quant:
+        mov     x15, x30
+        OQ      0x160, OC_Q8B
+        OQ      0x168, OC_Q8B_SC
+        CQ      0x170, OPA_IN_VA
+        bl      state8
+        str     x9, [x0, #0x178]
+        CD      0x180, OPA_K
+        OQ      0x188, OC_Q8B_SS
+        ldr     w9, [x1, #OPA_ROWS]
+        add     w9, w9, #127
+        and     w9, w9, #~127
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ret     x15
+// in8: what the GEMMs have in common
+in8:    mov     x15, x30
+        CQ      0x168, OPA_W
+        OQ      0x170, OC_Q8B
+        bl      state8
+        str     x9, [x0, #0x180]
+        CD      0x18c, OPA_K
+        CD      0x190, OPA_WSTRIDE
+        OQ      0x198, OC_Q8B_SS
+        str     wzr, [x0, #0x1a0]
+        ldr     w11, [x1, #OPA_ROWS]
+        add     w11, w11, #127
+        lsr     w11, w11, #7                    // tiles of tokens
+        ret     x15
+i_gemm:
+        ENTER
+        mov     x19, x1
+        mov     x20, x0
+        bl      in8
+        CQ      0x160, OPA_OUT_VA
+        OQ      0x178, OC_Q8B_SC
+        OQ      0x1a8, OC_FX
+        ldr     w12, [x1, #OPA_M]
+        ldr     w21, [x1, #OPA_LDY]
+        cmp     w21, #0
+        csel    w21, w12, w21, eq
+        str     w21, [x0, #0x188]
+        ldr     w9, [x1, #OPA_ADD]
+        and     w9, w9, #1
+        str     w9, [x0, #0x194]
+        mov     w9, #128
+        str     w9, [x0, #0x1b0]
+        lsr     w12, w12, #7                    // tiles of rows
+        str     w12, [x0, #0x1a4]
+        mov     w10, #1
+        GRID    w11, w12, w10
+        mul     w13, w11, w12
+        LDRG    w22, g_sms                     // a tile a core at a time.  If that would leave a core in thirty
+        add     w9, w13, w22                    // without work, the tiles are cut into one share a core
+        sub     w9, w9, #1
+        udiv    w9, w9, w22
+        mul     w9, w9, w22
+        mov     w10, #97
+        mul     w9, w9, w10
+        mov     w10, #100
+        mul     w10, w13, w10
+        cmp     w10, w9
+        b.hs    9f
+        ldr     w9, [x1, #OPA_K]
+        lsr     w9, w9, #6
+        mul     w9, w9, w13                     // (each share a step or more)
+        cmp     w22, w9
+        csel    w22, w22, w9, ls
+        str     w22, [x0, #0x1a0]
+        mov     w10, #1
+        GRID    w22, w10, w10
+        ldr     w9, [x1, #OPA_WT]               // and what joins the tiles that two shares have parts of
+        cmp     w9, #WT_Q5_K
+        b.eq    1f
+        FNEW    k_kq_fixup_128, 56, 0x400, 512, 9, 4096
+        b       2f
+1:      FNEW    k_kq_fixup_128w, 128, 0x400, 512, 9, 4096
+2:      cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        LADR    x2, ops_ctx
+        CQ      0x160, OPA_OUT_VA
+        OQ      0x168, OC_FX
+        bl      state8
+        str     x9, [x0, #0x170]
+        str     w21, [x0, #0x178]
+        ldr     w9, [x1, #OPA_K]
+        lsr     w9, w9, #6
+        str     w9, [x0, #0x17c]
+        ldr     w9, [x1, #OPA_M]
+        lsr     w9, w9, #7
+        str     w9, [x0, #0x180]
+        str     w22, [x0, #0x184]
+        mov     w10, #1
+        GRID    w22, w10, w10
+9:      LEAVE
+i_glu35:                                        // gate and up are two matrices, up some rows after the gate
+        ldr     x12, [x1, #OPA_W]
+        ldr     x13, [x1, #OPA_W1]
+        sub     x13, x13, x12
+        ldr     w9, [x1, #OPA_WSTRIDE]
+        udiv    x13, x13, x9
+        ldr     w12, [x1, #OPA_M]
+        b       glu8
+i_glu:  ldr     w12, [x4, #OPA_M]               // one matrix, the SwiGLU after it the call's second
+        mov     w13, w12
+glu8:   mov     x14, x30                        // w12 = values a row, w13 = rows from the gate's to up's
+        bl      in8
+        str     w12, [x0, #0x188]
+        mov     w9, #64
+        str     w9, [x0, #0x1b0]
+        sub     w13, w13, #64
+        str     w13, [x0, #0x1b4]
+        lsr     w12, w12, #6
+        str     w12, [x0, #0x1a4]
+        mov     w10, #1
+        GRID    w11, w12, w10
+        LADR    x10, g_q8c                      // from one set of rows into the other, which is the one from here on
+        ldp     x11, x12, [x10]
+        ldr     x13, [x10, #16]
+        str     x11, [x0, #0x160]
+        str     x12, [x0, #0x178]
+        str     x13, [x0, #0x1b8]
+        ldp     x16, x17, [x2, #OC_Q8B]
+        stp     x16, x17, [x10]
+        ldr     x16, [x2, #OC_Q8B_SS]
+        str     x16, [x10, #16]
+        stp     x11, x12, [x2, #OC_Q8B]
+        str     x13, [x2, #OC_Q8B_SS]
+        ret     x14
+pi_gemm:
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #127
+        b.ne    no
+        cbz     w9, no
+        ldr     w9, [x0, #OPA_K]
+        cbz     w9, no
+        tst     w9, #255
+        b.ne    no
+        b       yes
+pi_glu35:
+        LDRG    x9, g_glu8
+        cbz     x9, no
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #255
+        b.ne    no
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #255
+        b.ne    no
+        ldr     x10, [x0, #OPA_W]
+        ldr     x11, [x0, #OPA_W1]
+        cmp     x11, x10
+        b.ls    no
+        sub     x11, x11, x10
+        ldr     w9, [x0, #OPA_WSTRIDE]
+        cbz     w9, no
+        udiv    x12, x11, x9
+        msub    x11, x12, x9, x11
+        cbnz    x11, no
+        lsr     x12, x12, #20
+        cbnz    x12, no
+        b       p_glu_same
+pi_glu: cbz     x2, no                          // the product of gate and up in one, and the SwiGLU in place after it
+        LDRG    x9, g_glu8
+        cbz     x9, no
+        ldr     w9, [x0, #OPA_ADD]
+        tbnz    w9, #0, no
+        ldr     w9, [x0, #OPA_OUT]
+        ldr     w10, [x2, #OPA_IN]
+        ldr     w11, [x2, #OPA_OUT]
+        cmp     w9, w10
+        ccmp    w9, w11, #0, eq
+        b.ne    no
+        ldr     w9, [x2, #OPA_M]
+        tst     w9, #255
+        b.ne    no
+        cbz     w9, no
+        ldr     w10, [x0, #OPA_M]
+        cmp     w10, w9, lsl #1
+        b.ne    no
+        b       pi_gemm
+
+        .ltorg
 half:   str     x12, [x0, #0x160]
         CQ      0x168, OPA_IN_VA
         str     x13, [x0, #0x170]
@@ -682,6 +1042,15 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         ENTER
         mov     x19, x1
         mov     x20, x3
+        LDRG    x21, g_wy
+        cbz     x21, 1f
+        ldr     w9, [x1, #OPA_ROWS]
+        cmp     w9, #32
+        b.ls    1f
+        ldr     w9, [x1, #DTA_NV]
+        cmp     w9, #WY_HEADS
+        b.ls    delta_wy
+1:
         CQ      0x160, OPA_A3_VA + 8
         CQ      0x168, OPA_A3_VA + 16
         CQ      0x170, OPA_W
@@ -719,6 +1088,74 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         mov     w10, #1
         GRID    w9, w10, w10
         LEAVE
+
+// delta_wy: under test (HOW_NEXT), the rule for 32 tokens at a time, as products of matrices (upstream's
+// kernels_sm120_prefill.asm, "Chunkwise WY"): the gates, a record for each head and 32 tokens, then the states
+// through the records.  x21: the gates' logarithms, 2,048 bytes a head, and the records behind them
+        .equ    WY_HEADS, 64
+        .equ    WY_RECORD, 34832
+        .globl  WY_ROOM
+        .equ    WY_ROOM, WY_HEADS * (2048 + 16 * WY_RECORD)
+delta_wy:
+        ldr     w22, [x1, #DTA_NV]
+        ldr     w23, [x1, #OPA_ROWS]
+        add     w24, w23, #31
+        lsr     w24, w24, #5                    // records a head
+        mov     x0, x20
+        TAKE    q35_k_delta_gates_log_precompute, 32, 0x400, 128
+        mov     x1, x19
+        mov     x3, x20
+        add     x0, x3, #CBUF
+        CQ      0x160, OPA_A3_VA + 8
+        CQ      0x168, OPA_A3_VA + 16
+        CQ      0x170, OPA_W
+        CQ      0x178, OPA_W2
+        mul     w9, w22, w23
+        str     w9, [x0, #0x180]
+        sub     w10, w22, #1
+        str     w10, [x0, #0x184]
+        str     x21, [x0, #0x188]
+        str     xzr, [x0, #0x190]
+        BLOCKS  w9, 7
+        LDRG    w25, enc_row_cfg
+        mov     w9, #26                         // 100 KiB of shared memory
+        STRG    w9, enc_row_cfg
+        add     x0, x20, #SLOT
+        TAKE    q35_k_delta_chunk_prep, 96, 0xab00, 128
+        STRG    w25, enc_row_cfg
+        mov     x1, x19
+        add     x3, x20, #SLOT
+        add     x0, x3, #CBUF
+        CQ      0x160, OPA_IN_VA
+        CQ      0x168, OPA_IN2_VA
+        CQ      0x170, OPA_A3_VA
+        str     x21, [x0, #0x178]
+        CQ      0x180, OPA_A3_VA + 16
+        add     x21, x21, x22, lsl #11
+        str     x21, [x0, #0x188]
+        CD      0x190, DTA_NQK
+        str     w22, [x0, #0x194]
+        lsl     w25, w22, #7
+        str     w25, [x0, #0x198]
+        str     w24, [x0, #0x19c]
+        str     w23, [x0, #0x1a0]
+        mov     w10, #1
+        GRID    w22, w24, w10
+        FNEW    q35_k_delta_chunk_state, 120, 0x8000, 128, 26, 4096
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        str     x21, [x0, #0x160]
+        CQ      0x168, DTA_STATE
+        CQ      0x170, OPA_OUT_VA
+        str     w25, [x0, #0x178]
+        str     w24, [x0, #0x17c]
+        str     w23, [x0, #0x180]
+        mov     w9, #8
+        mov     w10, #1
+        GRID    w22, w9, w10
+9:      LEAVE
 
         .globl  q_gnorm
 q_gnorm:
@@ -804,6 +1241,11 @@ q_attn_pf:
         GRID    w12, w13, w10
         ret     x15
 q_flash:
+        LDRG    x9, g_next
+        ldr     w10, [x1, #OPA_ROWS]
+        cmp     w10, #32
+        ccmp    x9, #0, #4, hi
+        b.ne    flash_att
         mov     x15, x30
         bl      gated
         str     w13, [x0, #0x1a0]
@@ -820,6 +1262,37 @@ q_flash:
         mov     w10, #4
         GRID    w12, w13, w10
         ret     x15
+flash_att:                                      // under test: att.asm's, 128 tokens a CTA
+        ENTER
+        mov     x19, x1
+        mov     x21, x3
+        mov     w20, w10
+        LDRG    w22, enc_row_cfg
+        mov     w9, #17
+        STRG    w9, enc_row_cfg
+        mov     x0, x3
+        TAKE    k_att256, 250, 0x8400, 256
+        STRG    w22, enc_row_cfg
+        mov     x1, x19
+        mov     x3, x21
+        LADR    x2, ops_ctx
+        add     x0, x3, #CBUF
+        ldr     w9, [x1, #ATA_HDIM]
+        ucvtf   s1, w9
+        fsqrt   s1, s1
+        fmov    s0, #1.0
+        fdiv    s0, s0, s1
+        bl      att
+        CQ      0x160, OPA_OUT_VA
+        CQ      0x180, OPA_IN2_VA
+        ldr     w9, [x0, #0x194]
+        str     w9, [x0, #0x190]
+        lsl     w10, w14, #1
+        str     w10, [x0, #0x19c]
+        ldr     w9, [x1, #ATA_NKV]
+        mul     w9, w9, w10
+        str     w9, [x0, #0x198]
+        LEAVE
 q_stripes:                                      // one token far into the context: eight parts, then what adds them up
         ENTER
         mov     x20, x3
@@ -978,6 +1451,11 @@ p_qgate:
         cset    w0, ne
         ret
 p_flash:                                        // a chunk that starts and ends at a multiple of 16
+        LDRG    x9, g_next                      // (att.asm's: any of more than 32 tokens)
+        ldr     w10, [x0, #OPA_ROWS]
+        cmp     w10, #32
+        ccmp    x9, #0, #4, hi
+        b.ne    p_hd256
         ldr     w9, [x1, #OC_START]
         ldr     w10, [x0, #OPA_ROWS]
         orr     w9, w9, w10

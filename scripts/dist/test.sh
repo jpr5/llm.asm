@@ -25,6 +25,7 @@
 #   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
 #   site-images.sh the list committed to a local stand-in of gh-pages
+#   check-guide.py  a guide that promises an image the release doesn't make
 #   check-release.sh  the description and topics on GitHub against
 #                  repository.json, the changelog entry of a tag, and
 #                  exact-support.tsv
@@ -48,7 +49,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/dist-test.XXXXXX")
 trap 'rm -rf "${T:?}"' EXIT
 unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST_URL \
 	CERT_IDENTITY_REGEXP CERT_ISSUER COSIGN_PUBKEY COSIGN_KEY VERIFY_WAIT VERIFY_BACKOFF \
-	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
+	DIGEST FORCE_TAG OCI_OUT PUSH DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
 	RAW_ARCH ATTEST CVM_ROWS TIE EXPECT AMI_OWNER TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
@@ -90,6 +91,7 @@ export PROJECT=tie OWNER=jpr5 VERSION=0.5.0 SOURCE_URL=https://github.com/jpr5/l
 export COPYRIGHT_NOTICE='Copyright (c) 2026 Test' MIRRORS=public.ecr.aws/alias/tie
 export STUB="$T/stub"
 mkdir -p "$STUB" "$T/bin"
+MAKE=$(command -v make)
 PATH="$T/bin:$PATH"; export PATH
 
 # --- stand-ins -------------------------------------------------------------
@@ -479,12 +481,34 @@ image_json() {  # image_json REVISION RUNLABEL
 	printf '{"linux/amd64":{"os":"linux","architecture":"amd64","config":{"Labels":%s}},"linux/arm64":{"os":"linux","architecture":"arm64","config":{"Labels":%s}},"unknown/unknown":{"os":"unknown","architecture":"unknown","config":{}}}\n' "$_l" "$_l" > "$STUB/docker.image.json"
 	echo "$OLD" > "$STUB/docker.digest"
 }
-bp() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" "$ROW" server; }
+bp() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" --push "$ROW" server; }
+bf() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" "$ROW" server; }
+
+# without --push nothing leaves the machine, and the registry isn't even asked
+reset; image_json "0000000000000000000000000000000000000000" ""
+bf
+check "build-push without --push: built" rc_is 0
+check "build-push without --push: into a file" calls_have "OCI_OUT=$WORK/server.oci.tar"
+check "build-push without --push: make isn't told to push" calls_lack "PUSH=1"
+check "build-push without --push: the registry isn't asked" calls_lack "imagetools"
+check "build-push without --push: says so" out_has "not pushed"
+bf OCI_OUT="$T/other.tar"
+check "build-push OCI_OUT: the file's name" calls_have "OCI_OUT=$T/other.tar"
+reset; bp OCI_OUT="$T/other.tar"
+check "build-push --push with OCI_OUT: refused" rc_not0
+check "build-push --push with OCI_OUT: no build" calls_lack "make -C"
+for t in image-server-multi image-eval-multi; do
+	runs env -u MAKEFLAGS "$MAKE" -n -C "$SRC" "$t" IMAGE=registry.invalid/x:y
+	check "make $t: without PUSH=1 or OCI_OUT nothing is pushed" sh -c "grep -q 'buildx build' '$T/out' && ! grep -q -- '--push' '$T/out'"
+	runs env -u MAKEFLAGS "$MAKE" -n -C "$SRC" "$t" IMAGE=registry.invalid/x:y PUSH=1
+	check "make $t PUSH=1: pushed" out_has "--push"
+done
 
 reset
 bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com
 check "build-push: no tag: built" rc_is 0
 check "build-push: no tag: make ran" calls_have "make -C"
+check "build-push --push: make pushes" calls_have "PUSH=1"
 check "build-push: digest of the build recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "sha256:$(printf '%064d' 7)" ]
 check "build-push: model.json written" [ -s "$WORK/server.model.json" ]
 check "build-push: the run's label set" grep -q "^label io.github.jpr5.tie.build.run=$RUNURL\$" "$STUB/labels"
@@ -590,7 +614,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
 	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
 	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
-	check "publish-aws: no TPM for the CPU image" sh -c "! grep -q 'register-image.*--tpm-support' '$STUB/calls'"
+	check "publish-aws: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
 	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
 	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"
@@ -1015,6 +1039,7 @@ CFG
 		sh "$R/scripts/gpu/firmware.sh" install "$GI@@1M" >/dev/null
 		(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
 		echo '{"stub":"img.json"}' > "$GI.json"
+		echo '{"stub":"expect"}' > "$GI.expect.json"
 	}
 	reset; gpuimg
 	runs sh "$R/scripts/gpu/firmware.sh" check "$GI@@1M"
@@ -1027,10 +1052,15 @@ CFG
 	check "raw-image GPU: .gz beside the GPU image" grep -q "  tie-$GR-v0.5.0-amd64-nvidia-ga10x.img.gz\$" "$GI.gz.sha256"
 	runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU sign" calls_have "sign-blob --yes --bundle $GI.gz.sigstore.json $GI.gz"
+	check "raw-image GPU sign: what it has to prove too" [ -s "$GI.expect.json.sigstore.json" ]
 	rm -f "$STUB/gh.release"; : > "$STUB/calls"
 	runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU upload" rc_is 0
 	check "raw-image GPU upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $GI.gz $GI.gz.sha256 $GI.sha256"
+	check "raw-image GPU upload: what it has to prove, signed" calls_have " $GI.expect.json $GI.gz.sigstore.json $GI.sigstore.json $GI.expect.json.sigstore.json"
+	mv "$GI.expect.json" "$T/ge.json"; : > "$STUB/calls"; runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU upload: not without what it has to prove" sh -c "[ $_rc -ne 0 ] && ! grep -q 'release upload' '$STUB/calls'"
+	mv "$T/ge.json" "$GI.expect.json"; : > "$STUB/calls"
 	runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: registered" rc_is 0
 	check "publish-aws GPU: AMI named ROW-vVERSION-amd64-FAMILY" calls_have "--name tie-$GR-v0.5.0-amd64-nvidia-ga10x "
@@ -1205,14 +1235,14 @@ reset; runs sh "$D/fetch-weights.sh" "$FR"
 check "fetch-weights fetch: nothing to download" rc_is 0
 check "fetch-weights fetch: no download" calls_lack "curl"
 check "fetch-weights fetch: no WEIGHTS" sh -c "! grep -q '^WEIGHTS=' '$T/out'"
-reset; runs sh "$D/build-push.sh" --dry-run "$FR" server
+reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push fetch: planned" rc_is 0
 check "build-push fetch: the image without its model" out_has "SERVER_TARGET=server-fetch"
 check "build-push fetch: the pinned URL baked in" out_has "MODEL_URL=https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
 check "build-push fetch: its sha256 and size" sh -c "grep -q 'MODEL_SHA256=ac0e2c11' '$T/out' && grep -q 'MODEL_SIZE=22134528992' '$T/out'"
 check "build-push fetch: the label of the model's sha256" out_has "model.sha256=ac0e2c11"
 check "build-push fetch: no weights staged" sh -c "! grep -q '^+ stage' '$T/out'"
-reset; runs sh "$D/build-push.sh" --dry-run "$FR" eval
+reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" eval
 check "build-push fetch: no eval image" rc_not0
 reset; runs sh "$D/licenses.sh" --dry-run "$FR" server /x
 check "licenses fetch: says the file is downloaded" out_has "Model file: not in this image"
@@ -1221,7 +1251,7 @@ check "licenses fetch: no PLE table where the row has none" sh -c "! grep -q 'PL
 
 # a fetch row with a second file, a Qwen4 model's PLE table
 QR=qwen4-35b-a3b-ud-q4_k_m; QP="$D/pins/$QR.tsv"
-reset; runs sh "$D/build-push.sh" --dry-run "$QR" server
+reset; runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "build-push ple: planned" rc_is 0
 check "build-push ple: the model's URL" out_has "MODEL_URL=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
 check "build-push ple: the model's file name, without its folder" out_has "MODEL_FILE=Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
@@ -1230,7 +1260,7 @@ check "build-push ple: its file name, sha256 and size" sh -c "grep -q 'PLE_FILE=
 check "build-push ple: the label of the table's sha256" out_has "model.ple.sha256=419b9385"
 check "build-push ple: the x86 engine's Qwen3.5 build" out_has "MODEL_ARCH=qwen35"
 check "build-push ple: an 8,192-token context" out_has "CTX_LEN=8192"
-reset; runs sh "$D/build-push.sh" --dry-run "$FR" server
+reset; runs sh "$D/build-push.sh" --dry-run --push "$FR" server
 check "build-push ple: nothing of it in another fetch row" sh -c "! grep -q 'PLE_' '$T/out'"
 check "build-push fetch: the server's default context" out_has "CTX_LEN=2048"
 reset; runs sh "$D/licenses.sh" "$QR" server "$T/lic-q4"
@@ -1239,19 +1269,19 @@ check "licenses ple: the model" grep -q '^Model weights: Qwen/Qwen4-35B-A3B (Ali
 check "licenses ple: the table, its commit and sha256" sh -c "grep -q '^PLE table: not in this image' '$T/lic-q4/NOTICE.TXT' && grep -q 'revision 3260a77d6f04ad2a5b227b1915b6a1d148140fad' '$T/lic-q4/NOTICE.TXT' && grep -q 'sha256 419b9385' '$T/lic-q4/NOTICE.TXT'"
 grep 'ple$' "$QP" > "$T/pleline"
 reset; cat "$T/pleline" >> "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins ple: two tables: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; sed 's/11520258240/-/' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins ple: no size: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; sed 's,UD-Q4_K_M/Qwen4,../Qwen4,' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins ple: a path out of the repository: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; sed 's,UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001,../Qwen4-35B-A3B-UD-Q4_K_M-00001,' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
-runs sh "$D/build-push.sh" --dry-run "$QR" server
+runs sh "$D/build-push.sh" --dry-run --push "$QR" server
 check "pins fetch: a path out of the repository: refused" rc_not0
 git -C "$R" checkout -q -- scripts/dist/pins
 reset; { pin "$GREPO" "$GC" "$GFILE"; cat "$T/pleline"; } > "$GP"
@@ -1277,7 +1307,7 @@ check "build-push nemotron: the licence label names NVIDIA's licence" out_has "o
 # --- build-push.sh: a Kev row names both revisions -----------------------------
 reset; ROW=kev-4b-q8_0; WORK="$R/build/dist/$ROW"
 printf 'm' > "$T/kev.asmbin"; printf 'h' > "$T/kev.asmbin.kev"
-runs env WEIGHTS="$T/kev.asmbin" MODEL_REVISION="$BASEC" EXTRA_REVISION="$KEVC" sh "$D/build-push.sh" "$ROW" server
+runs env WEIGHTS="$T/kev.asmbin" MODEL_REVISION="$BASEC" EXTRA_REVISION="$KEVC" sh "$D/build-push.sh" --push "$ROW" server
 check "build-push kev: built" rc_is 0
 check "build-push kev: base revision label" grep -qx "label io.github.jpr5.tie.model.upstream=Qwen/Qwen3.5-4B-Base@$BASEC" "$STUB/labels"
 check "build-push kev: Kev revision label" grep -qx "label io.github.jpr5.tie.model.upstream.extra=jaredpalmer/kev-4b@$KEVC" "$STUB/labels"
@@ -1294,7 +1324,7 @@ check "kev notice: the datasets of the card" sh -c "for d in Yelp/yelp_review_fu
 check "kev notice: CC BY credits" sh -c "grep -q 'BANKING77: Casanueva et al.' '$NT' && grep -q 'CodeReviewer: Li et al.' '$NT' && grep -q 'FlakeFlagger: Alshammari, Morris, Hilton and Bell' '$NT' && grep -q 'Aegis 2.0 (now Nemotron Content Safety Dataset V2): Ghosh et al.' '$NT'"
 check "kev notice: the Apache text beside it" [ -s "$WORK/licenses-server/APACHE-2.0.TXT" ]
 check "kev notice: no field left unfilled" sh -c "! grep -q '@[A-Z_]*@' '$NT'"
-runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" "$ROW" eval
+runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" --push "$ROW" eval
 check "build-push kev: no eval image" rc_not0
 
 # --- public-amis.sh: order and quota ------------------------------------------------
@@ -1806,6 +1836,35 @@ check "tie-program NO_IMAGES=1: builds" rc_is 0
 
 # --- parts.py ---------------------------------------------------------------
 if python3 "$SRC/scripts/dist/parts_test.py" > "$T/out" 2>&1; then check "parts.py: parts_test.py" true; else cat "$T/out"; check "parts.py: parts_test.py" false; fi
+
+# --- check-guide.py ---------------------------------------------------------
+cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m" \
+	ATTEST_ROWS=qwen3-0.6b-q8_0 AMI_ROLE=arn:aws:iam::111122223333:role/x "$@"; }
+G="$SRC/scripts/dist/check-guide.py"
+cg python3 "$G"
+check "check-guide: settings that make every image" rc_is 0
+cg ATTEST_ROWS= python3 "$G"
+check "check-guide: without DIST_ATTEST_ROWS it stops" rc_is 1
+check "check-guide: and says why" out_has "DIST_ATTEST_ROWS is not set"
+cg AMI_ROLE= python3 "$G"
+check "check-guide: without the AMIs' role it stops" rc_is 1
+cg GPU_ROWS=qwen3-4b-q4_k_m python3 "$G"
+check "check-guide: a row not in DIST_GPU_ROWS stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no GPU image of qwen3.5-4b-q4_k_m: it is not in' '$T/out'"
+cg ROWS=qwen3-0.6b-q8_0 python3 "$G"
+check "check-guide: no image for the replay stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no image server-qwen3-4b-q4_k_m' '$T/out'"
+sed 's/gpu-nvidia-ga10x,//' "$SRC/scripts/dist/models.tsv" > "$T/fewer.tsv"
+cg MODELS_TSV="$T/fewer.tsv" python3 "$G"
+check "check-guide: a family that the row lost stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no form gpu-nvidia-ga10x' '$T/out'"
+echo 'Nothing here.' > "$T/guide.md"
+cg python3 "$G" --guide "$T/guide.md"
+check "check-guide: a guide it can't read stops" rc_is 1
+im() { for x in "$@"; do printf '{"model":"%s","kind":"gpu","cloud":"aws","family":"%s","image":"x"}\n' "${x%:*}" "${x#*:}"; done | jq -s '{images: .}' > "$T/images.json"; }
+im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x qwen3.5-4b:nvidia-ad10x
+cg python3 "$G" --images "$T/images.json"
+check "check-guide --images: all of them are in tie" rc_is 0
+im qwen3-4b:nvidia-ga10x qwen3-4b:nvidia-ad10x qwen3.5-4b:nvidia-ga10x
+cg python3 "$G" --images "$T/images.json"
+check "check-guide --images: one that failed stops" sh -c "[ $_rc -eq 1 ] && grep -q 'no image of qwen3.5-4b-q4_k_m for nvidia-ad10x' '$T/out'"
 
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d

@@ -71,6 +71,7 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-baremetal-echo-x86             # bm_test.py echo --arch x86
     make test-baremetal-tcp-x86              # tcp_test.py --arch x86
     make test-baremetal-sec-x86              # sec_test.py --arch x86
+    make test-baremetal-wd-x86               # the watchdog: wd_test.py --arch x86
     make test-baremetal-console-x86          # bm_test.py console --arch x86, against build/asm-llm
     make test-baremetal-server-x86           # bm_test.py server --arch x86, against server/ + build/asm-llm
     make test-baremetal-models-x86           # Q4_K and Q4_0 models, console
@@ -85,7 +86,7 @@ The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `LLM.CFG` is read by the same parser with the same keys
 ([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
 `mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
-`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`,
+`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`, `watchdog`,
 `sleep_button`, `metadata`, `metadata_addr`, `power` (here `off` or
 `pm1:HEXPORT` instead of ARM's GED / PL061 addresses), plus two
 of this platform:
@@ -640,7 +641,8 @@ on D2as_v7.
 Azure confidential VM (AMD SEV-SNP or [Intel TDX](#intel-tdx-on-azure), with the
 paravisor): VMBus past the paravisor and host-visible memory (`cvm.asm`), and measured boot with
 `GET /v1/attestation` ([ATTESTATION.md](ATTESTATION.md#the-bare-metal-image)).
-The default images are built without it, byte for byte the same. Outside an
+The default images are built without it; they attest on AWS alone, with NitroTPM
+([ATTESTATION.md](ATTESTATION.md#on-awss-cpu-instances)). Outside an
 isolated guest its CVM paths stay dormant and it boots as the default image.
 What else it does differently:
 
@@ -1130,8 +1132,9 @@ was printed and that QEMU exited by itself after the power-off):
 
 - Hardware: c7i.large and c7a.large on AWS (phase 6), Standard_D2ls_v7, D2s_v7 and D2as_v7 on
   Azure (phase 8), 2 cores each, and N2, C3, C4, N4 and C4D with 2 or 4 on
-  Google Cloud (phase 7); the rest is TCG. Cores beyond 4, x2APIC, the ACPI
-  S5 fallback and the reboot path have not run.
+  Google Cloud (phase 7); the rest is TCG. Cores beyond 4, x2APIC and the ACPI
+  S5 fallback have not run.  The restart by the firmware ran on a c7i.large
+  ([Watchdog](BAREMETAL.md#watchdog)).
 - Azure: accelerated networking stays off in the rig; with it on, the
   host offers a MANA or Mellanox function beside netvsc, which this image
   leaves unused (`netvsc: the host has a VF ...` on the console), but that

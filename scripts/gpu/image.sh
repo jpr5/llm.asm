@@ -23,6 +23,8 @@
 #                       (4000 MiB; a multiple of 64 KiB) it goes on the
 #                       disk in parts of that length
 #   MODEL_NAME=NAME     name= in LLM.CFG (default: the file's name)
+#   PLE=FILE            a Qwen4 model's second GGUF, its PLE table: \PLE.GGUF, in
+#                       parts too, with \PLE.CRC and ple= in LLM.CFG
 #   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional); no
 #                       OUT.img.expect.json without a BUILD.JSON in it
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
@@ -78,6 +80,7 @@ cfg=$tmp/LLM.CFG
 {
 	echo "mode=server"
 	echo "model=MODEL.GGUF"
+	[ -z "${PLE:-}" ] || echo "ple=PLE.GGUF"
 	echo "port=$HTTP_PORT"
 	echo "name=$name"
 	for kv in $EXTRA_CFG; do echo "$kv"; done
@@ -98,10 +101,31 @@ else
 fi
 wsha=$(sha "$WEIGHTS")
 sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" >> "$cfg"
+extra=0 plejson=
+if [ -n "${PLE:-}" ]; then
+	command -v go >/dev/null 2>&1 || die "PLE= needs go (tie-crc)"
+	"$top/build/tie-crc" write --part "$split" -o "$tmp/PLE.CRC" "$PLE"
+	plesha=$(sha "$PLE") extra=$(( $(size "$PLE") + $(size "$tmp/PLE.CRC") ))
+	KEY=ple sh "$top/scripts/dist/receipt-cfg.sh" "$tmp/PLE.CRC" "$plesha" "" "" >> "$cfg"
+	plejson=",\"ple_file\":\"PLE.GGUF\",\"ple_bytes\":$(size "$PLE"),\"ple_sha256\":\"$plesha\""
+fi
 
-EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) + extra )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
 	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
 sh "$top/scripts/gpu/firmware.sh" install "$img@@1M"
+if [ -n "${PLE:-}" ]; then
+	export MTOOLS_SKIP_CHECK=1
+	mcopy -i "$img@@1M" "$tmp/PLE.CRC" ::/PLE.CRC
+	left=$(size "$PLE") n=1 at=0
+	while [ "$left" -gt 0 ]; do
+		part=$split; [ "$left" -gt "$part" ] || part=$left
+		dst=PLE.GGUF; [ "$n" -eq 1 ] || dst=PLE.GGUF.$n
+		tail -c "+$((at + 1))" "$PLE" | head -c "$part" > "$tmp/ple.part"
+		mcopy -i "$img@@1M" "$tmp/ple.part" "::/$dst"
+		rm "$tmp/ple.part"
+		at=$((at + part)) left=$((left - part)) n=$((n + 1))
+	done
+fi
 
 # what tie verify --expect compares. A token is no part of it: that image proves nothing
 # anybody else could check.
@@ -131,8 +155,8 @@ if [ "$nparts" -gt 1 ]; then
 	done
 	parts=",\"model_parts\":[$parts]"
 fi
-printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s"%s,"name":"%s","token_baked":%s%s}\n' \
+printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s"%s%s,"name":"%s","token_baked":%s%s}\n' \
 	"$(basename "$img")" "$(size "$img")" "$isha" "$fam" "$(sha "$efi")" "$version" "$(sha "$gsp")" \
-	"$bytes" "$wsha" "$parts" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
+	"$bytes" "$wsha" "$parts" "$plejson" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
 	"${msha:+,\"build_manifest_sha256\":\"$msha\"}" > "$img.json"
 echo "$img: $(size "$img") bytes, sha256 $isha ($fam, EFI sha256 $(sha "$efi"))"

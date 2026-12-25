@@ -245,7 +245,7 @@ k_x_nm_act2:
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
-; k_x_tiles: the tiles of 64 tokens that the experts' lists (k_x_bucket) fill, one after
+; k_x_nm_tiles: the tiles of 64 tokens that the experts' lists (k_x_bucket) fill, one after
 ; another: u32 expert | tile << 9 | the list's tokens << 16; all ones past the last one.
 ; The GEMMs over the lists (exact_gemms.inc's deep ones) have a CTA for each, not for each
 ; expert and the longest list it could have.
@@ -256,7 +256,7 @@ k_x_nm_act2:
 ; lanes below, R56 + k of all lanes (k its 32)
 ; ----------------------------------------------------------------------------
 align 256
-k_x_tiles:
+k_x_nm_tiles:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_MOV_C0            R20, 0x180, CTRL_ALU(1)

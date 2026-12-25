@@ -218,7 +218,8 @@ func fakeTool() {
 		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
 	case is("ec2 describe-images"):
 		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
-		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm)}}})
+		say(m{"Images": []m{{"ImageId": "ami-77", "Name": "tie-x", "TpmSupport": string(tpm), "RootDeviceName": "/dev/xvda",
+			"BlockDeviceMappings": []m{{"DeviceName": "/dev/sdb", "Ebs": m{"VolumeSize": 500}}, {"DeviceName": "/dev/xvda", "Ebs": m{"VolumeSize": 13}}}}}})
 	case is("service-quotas get-service-quota"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		say(m{"Quota": m{"Value": len(b) * 8}})
@@ -312,14 +313,15 @@ func newWorld(t *testing.T, h http.Handler) *world {
 	t.Cleanup(ts.Close)
 	plain := httptest.NewServer(h)
 	t.Cleanup(plain.Close)
-	old, oldPoll, oldUp, oldLook := serverURL, pollEvery, upWithin, lookAfter
+	old, oldPoll, oldUp, oldLook, oldFull := serverURL, pollEvery, upWithin, lookAfter, fullEvery
+	fullEvery = time.Millisecond
 	serverURL, pollEvery, upWithin, lookAfter = func(s *start.Server) string {
 		if s != nil && s.Kind != start.Container {
 			return plain.URL
 		}
 		return ts.URL
 	}, 10*time.Millisecond, time.Second, 50*time.Millisecond
-	t.Cleanup(func() { serverURL, pollEvery, upWithin, lookAfter = old, oldPoll, oldUp, oldLook })
+	t.Cleanup(func() { serverURL, pollEvery, upWithin, lookAfter, fullEvery = old, oldPoll, oldUp, oldLook, oldFull })
 	return w
 }
 
@@ -433,6 +435,62 @@ func TestStartAsksFirst(t *testing.T) {
 	w := newWorld(t, up)
 	if ok, _, errs := w.run(cmdStart, "", w.own("azure", "--yes")...); ok || !strings.Contains(errs, "--yes needs --account") || w.log() != "" {
 		t.Errorf("--yes without an account: %v\n%s", ok, errs)
+	}
+}
+
+// With --wait a full account is asked again, and nothing else is.
+func TestStartWaitsForRoom(t *testing.T) {
+	const limit = "An error occurred (VcpuLimitExceeded) when calling the RunInstances operation"
+	for _, c := range []struct {
+		what, fail string
+		wait       bool
+		tries      int
+		want, not  string
+	}{
+		{"the limit", "once: " + limit, true, 2, "already use up its limit\n\nNo machine runs yet.  Asking again every 1ms.", "It did not work"},
+		{"no such machine free", "once: InsufficientInstanceCapacity", true, 2, "AWS has no such machine free\n\nNo machine runs yet", "It did not work"},
+		{"without --wait", "once: " + limit, false, 1, "With --wait, start asks again until there is room", "Asking again"},
+		{"another reason", "UnauthorizedOperation", true, 1, "UnauthorizedOperation", "Asking again"},
+	} {
+		w := newWorld(t, up)
+		w.write("fail", "ec2 run-instances|"+c.fail)
+		args := w.own("aws", "--yes", "--account", accounts["aws"], "--name", "tie-w")
+		if c.wait {
+			args = append(args, "--wait")
+		}
+		_, _, errs := w.run(cmdStart, "", args...) // "up" is no TIE server, so in the end all of it goes again
+		if n := strings.Count(w.log(), "aws ec2 run-instances"); n != c.tries || w.things() != "" {
+			t.Errorf("%s: %d tries, left %q\n%s", c.what, n, w.things(), errs)
+		}
+		if wants(t, c.what, errs, c.want); strings.Contains(errs, c.not) && c.tries == 1 {
+			t.Errorf("%s: %q\n%s", c.what, c.not, errs)
+		}
+	}
+	w := newWorld(t, up)
+	if ok, _, errs := w.run(cmdStart, "", w.own("google", "--wait")...); ok || !strings.Contains(errs, "--wait is for aws") {
+		t.Errorf("google: %v\n%s", ok, errs)
+	}
+
+	// Ctrl-C while it waits: it stops, and the security group goes too
+	if runtime.GOOS == "windows" { // it can't send itself Ctrl-C
+		return
+	}
+	w = newWorld(t, up)
+	fullEvery = time.Hour
+	w.write("fail", "ec2 run-instances|"+limit)
+	go func() {
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if b, _ := os.ReadFile(filepath.Join(w.dir, "log")); strings.Contains(string(b), "run-instances") {
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		p, _ := os.FindProcess(os.Getpid())
+		p.Signal(os.Interrupt)
+	}()
+	ok, _, errs := w.run(cmdStart, "", w.own("aws", "--yes", "--account", accounts["aws"], "--name", "tie-w", "--wait")...)
+	if ok || w.things() != "" || !strings.Contains(errs, "Nothing of it is left") {
+		t.Errorf("Ctrl-C: %v, left %q\n%s", ok, w.things(), errs)
 	}
 }
 
@@ -567,6 +625,11 @@ func TestStartSaysWhatToDo(t *testing.T) {
 	}{
 		{"not signed in", "azure", "account show|ERROR: Please run 'az login' to setup account.", nil, `Run "az login"`},
 		{"signed out", "google", "projects describe|Please run: $ gcloud auth login", nil, `Run "gcloud auth login"`},
+		{"no such project", "google", "projects describe|ERROR: (gcloud.projects.describe) [me@example.com] does not have permission to access projects instance [test-project] (or it may not exist)", nil,
+			"there is no project test-project, or me@example.com may not see it"},
+		{"no such zone", "google", "compute machine-types describe|ERROR: Could not fetch resource:\n - Invalid value for field 'zone': 'us-central1-z'. Unknown zone.", []string{"--zone", "us-central1-z"},
+			"there is no n2d-standard-2 in us-central1-z: give another --zone"},
+		{"several lines", "google", "compute regions describe|ERROR: Could not fetch resource:\n - Try again", nil, "Could not fetch resource: - Try again"},
 		{"signed out", "aws", "sts|Unable to locate credentials", nil, `Run "aws login"`},
 		{"another account", "aws", "", []string{"--account", "999"}, "signed in to the account 111122223333, not 999"},
 		{"no such subscription", "azure", "", []string{"--account", "nope"}, "'nope' not found"},
@@ -642,9 +705,11 @@ func TestStartNoOS(t *testing.T) {
 		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
 			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
 		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
-		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "$0.81"},
-			[]string{"--image-id ami-77", "--instance-type g6.xlarge", "HttpTokens=required"}},
-		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.xlarge"}},
+		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "$0.81", "once about $0.05, for AWS to fetch the image's disk quickly (13 GB)"},
+			[]string{"--image-id ami-77", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
+		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G, 24 GB, no operating system.  It is not a confidential VM\n", "$1.01"}, []string{"g5.xlarge"}},
+		{"g6e.xlarge", "aws", fast, []string{"--gpu", "g6e.xlarge", "--dry-run"}, true, []string{"NVIDIA L40S, 48 GB, no operating system.  It is not a confidential VM\n", "$1.87"}, []string{"g6e.xlarge"}},
+		{"g5.2xlarge", "aws", fast, []string{"--gpu", "g5.2xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.2xlarge"}},
 		{"four GPUs", "aws", fast, []string{"--gpu", "g6.12xlarge", "--dry-run"}, false, []string{"with one GPU"}, nil},
 		{"on azure", "azure", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"--gpu is for aws"}, nil},
 		{"both", "aws", fast, []string{"--gpu", "g6.xlarge", "--no-os"}, false, []string{"leave out --no-os"}, nil},
@@ -679,6 +744,13 @@ func TestStartNoOS(t *testing.T) {
 	w.write("quota", "")
 	if ok, _, errs := w.run(cmdStart, "", args(w)...); ok || !strings.Contains(errs, "may have 0 vCPUs of G machines") {
 		t.Errorf("no quota: %v\n%s", ok, errs)
+	}
+	w = newWorld(t, healthy)
+	w.write("tpm", "v2.0")
+	w.write("fail", "ec2 run-instances|Parameter validation failed:\nUnknown parameter in BlockDeviceMappings[0].Ebs: \"VolumeInitializationRate\", must be one of: DeleteOnTermination, Iops")
+	real := append(slices.DeleteFunc(args(w), func(s string) bool { return s == "--dry-run" }), "--yes", "--account", "111122223333")
+	if ok, _, errs := w.run(cmdStart, "", real...); ok || w.things() != "" || !strings.Contains(errs, "this aws command-line tool is too old") {
+		t.Errorf("an old tool: %v, left %q\n%s", ok, w.things(), errs)
 	}
 	w = newWorld(t, healthy)
 	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--plain-http", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {

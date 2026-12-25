@@ -13,7 +13,7 @@ import numpy as np
 import xtest
 import xemu
 from test_x35 import noise
-from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv, tiles
+from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv, places
 from test_xmoe import fma32, quant_rows
 
 F = np.float32
@@ -72,7 +72,7 @@ def t_tiles(K, L, rng):
         cnt = cnt.astype(np.uint32)
         mem = xemu.Memory()
         n = int(((cnt + 63) // 64).sum()) + extra
-        T, want = tiles(K, mem, cnt, longest, n)
+        T, want = places(K, mem, cnt, longest, n)
         ok &= xtest.report("tiles E=%d longest=%d places=%d" % (E, longest, n), mem.get(T, np.uint32, n + 1).astype(np.float64), want.astype(np.float64))
     return ok
 

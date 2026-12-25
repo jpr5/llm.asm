@@ -52,6 +52,9 @@ type Server struct {
 	TDX     string `json:"tdx_measurement,omitempty"`
 	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
+	// Disk is that AMI's root disk, and DiskGB its size
+	Disk   string `json:"disk,omitempty"`
+	DiskGB int    `json:"disk_gb,omitempty"`
 	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
 	// Azure's vmId, an AWS instance's id, on Google Cloud PROJECTNUMBER/ZONE/INSTANCEID
 	Machine string `json:"machine,omitempty"`
@@ -179,7 +182,7 @@ type ToolError struct {
 }
 
 func (e *ToolError) Error() string {
-	said := strings.TrimSpace(e.Said)
+	said := strings.Join(strings.Fields(e.Said), " ") // gcloud's errors have several lines
 	if errors.Is(e.Err, context.Canceled) {
 		said = "interrupted"
 	} else if said == "" {
@@ -245,6 +248,28 @@ func said(err error, texts ...string) bool {
 		}
 	}
 	return false
+}
+
+// Full says why AWS has no room for a machine just now, where the same command can work
+// later; empty: it failed for another reason. A limit that is too small for the machine
+// at all is found before (aws.quota).
+func Full(err error) string {
+	switch {
+	case said(err, "VcpuLimitExceeded", "InstanceLimitExceeded"):
+		return "the machines that run in your account already use up its limit"
+	case said(err, "InsufficientInstanceCapacity"):
+		return "AWS has no such machine free"
+	}
+	return ""
+}
+
+// Explain says what to do about a tool that is too old for a command.
+func Explain(err error) error {
+	if said(err, "VolumeInitializationRate") && said(err, "Unknown parameter", "Unknown options", "Parameter validation failed") {
+		return errors.New("this aws command-line tool is too old: it can't ask for the image's disk to be fetched quickly, and without that a large model can take most of an hour to load.  " +
+			"Update it (https://aws.amazon.com/cli/), then try again")
+	}
+	return err
 }
 
 // Later reports whether the cloud asked for the same command once more: Azure does when

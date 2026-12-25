@@ -16,9 +16,11 @@ import re
 import sys
 
 KINDS = """frame to the card, frame from the card, export secret, encrypted (key, IV, extra data, plain, tag), decrypted (the same),
-a channel's keys, register written, register read, start parameters, message to the security processor"""
+a channel's keys, register written, register read, start parameters, message to the security processor, tag of the encrypted text
+before, head of a message as it goes into the queue, head of one out of it, a signature (key, methods and nonce, signature)"""
 
 NV_TIE_C = r'''/* nv-tie.c -- TIE's recorder (gpu/cc/record/record.py). Not NVIDIA's. */
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/proc_fs.h>
 #include <linux/spinlock.h>
@@ -29,7 +31,9 @@ NV_TIE_C = r'''/* nv-tie.c -- TIE's recorder (gpu/cc/record/record.py). Not NVID
 #define ROOM (256ul << 20)
 void tie_record(unsigned kind, const void *a, unsigned long na, const void *b, unsigned long nb,
 		const void *c, unsigned long nc, const void *d, unsigned long nd, const void *e, unsigned long ne);
-int tie_record_init(void);
+void tie_record_init(void);
+void tie_record_show(void);
+void tie_record_exit(void);
 
 static u8 *room;
 static size_t used;
@@ -43,10 +47,8 @@ void tie_record(unsigned kind, const void *a, unsigned long na, const void *b, u
 	struct { u32 kind, n; u64 ns; } h = {kind, sum, ktime_get_ns()};
 	int i;
 
-	if (!room)
-		return;
 	spin_lock_irqsave(&lock, flags);
-	if (sum < ROOM && used + sizeof(h) + sum <= ROOM) {
+	if (room && sum < ROOM && used + sizeof(h) + sum <= ROOM) {
 		memcpy(room + used, &h, sizeof(h));
 		used += sizeof(h);
 		for (i = 0; i < 5; i++) {
@@ -65,12 +67,30 @@ static ssize_t tie_read(struct file *f, char __user *to, size_t n, loff_t *at)
 
 static const struct proc_ops ops = { .proc_read = tie_read, .proc_lseek = default_llseek };
 
-int tie_record_init(void)
+void tie_record_init(void)
 {
 	room = vzalloc(ROOM);
+}
+
+/* when the module is up: what fails before that leaves no file behind */
+void tie_record_show(void)
+{
 	if (!room || !proc_create("driver/nvidia-tie", 0400, NULL, &ops))
 		pr_err("nv-tie: no recording\n");
-	return 0;
+}
+
+/* the end of the GPU's firmware is in it too: a reader has a few seconds for that */
+void tie_record_exit(void)
+{
+	u8 *r = room;
+	unsigned long flags;
+
+	msleep(5000);
+	remove_proc_entry("driver/nvidia-tie", NULL);
+	spin_lock_irqsave(&lock, flags);
+	room = NULL;
+	spin_unlock_irqrestore(&lock, flags);
+	vfree(r);
 }
 '''
 
@@ -111,7 +131,14 @@ PLACES = [
      "if (pKernelGsp->pGspFmcArgumentsCached != NULL) " + call(9, ("pKernelGsp->pGspFmcArgumentsCached", "sizeof(GSP_FMC_BOOT_PARAMS)"),
                                                                ("pKernelGsp->pWprMeta", "sizeof(*pKernelGsp->pWprMeta)"))),
     (G + "fsp/kern_fsp.c", "kfspSendAndReadMessage_IMPL", r"NV_STATUS\s+status[^;]*;", "after", call(10, ("&nvdmType", "4"), ("pPayload", "size"))),
+    (G + "gsp/message_queue_cpu.c", None, r"pCQE->checkSum = _checkSum32\(pSrc, [^;]*queueElementSizeMin\);", "after",
+     call(12, ("pSrc", "64"))),
+    (G + "gsp/message_queue_cpu.c", None, r"// Retry if sequence number is wrong\.", "before", call(13, ("pMQI->pCmdQueueElement", "64"))),
+    (G + "conf_compute/ccsl.c", "ccslSign_IMPL", r"return NV_OK;", "before",
+     call(14, ("pCtx->keyIn", "CC_AES_256_GCM_KEY_SIZE_BYTES"), ("inputBuffer", "bufferSize"), ("pCtx->nonce", "CC_HMAC_NONCE_SIZE_BYTES"), ("authTagBuffer", "32"))),
     ("kernel-open/nvidia/nv.c", "nvidia_init_module", r"rc = nv_procfs_init\(\);", "before", "tie_record_init();"),
+    ("kernel-open/nvidia/nv.c", "nvidia_init_module", r"__nv_init_sp = sp;", "after", "tie_record_show();"),
+    ("kernel-open/nvidia/nv.c", "nvidia_exit_module", r"nv_memdbg_exit\(\);", "before", "tie_record_exit();"),
 ]
 
 
@@ -143,7 +170,7 @@ def main():
         s = {"before": s[:i] + what + "\n    " + s[i:], "after": s[:j] + " " + what + "\n    " + s[j:], "replace": s[:i] + what + s[j:]}[how]
         if path not in seen:
             seen.add(path)
-            decl = "extern int tie_record_init(void);\n" if path.endswith("nv.c") else DECL
+            decl = "extern void tie_record_init(void);\nextern void tie_record_show(void);\nextern void tie_record_exit(void);\n" if path.endswith("nv.c") else DECL
             k = re.search(r"^#include .*\n", s, re.M).end()    # the first: a later one may stand under an #if
             s = s[:k] + decl + s[k:]
         open(p, "w", encoding="utf-8", errors="surrogateescape").write(s)

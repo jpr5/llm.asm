@@ -8,10 +8,13 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdsa"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 
 	"llm-asm/server/internal/gpucc"
@@ -31,6 +34,9 @@ const (
 	Start       = 9  // the firmware's start parameters, then its layout
 	ToFSP       = 10 // a message to the GPU's security processor: type, message
 	Tag         = 11 // of the encrypted text before
+	Sent        = 12 // the first 64 bytes of a message as it goes into the firmware's queue
+	Received    = 13 // the same of one out of it
+	Signed      = 14 // the security engine's: key, methods, nonce, signature
 )
 
 // Record is one of them.
@@ -189,6 +195,123 @@ func messages(rs []Record, w io.Writer) error {
 	return nil
 }
 
+// heads holds the message queue's pages against ours: the driver's text goes
+// through our own queue, and what stands in front of it has to be the same.
+func heads(rs []Record, w io.Writer) error {
+	i := slices.IndexFunc(rs, func(r Record) bool { return r.Kind == Secret })
+	if i < 0 || !slices.ContainsFunc(rs, func(r Record) bool { return r.Kind == Sent }) {
+		return nil
+	}
+	c, err := gpucc.NewCardKeys(slices.Clone(rs[i].Data))
+	if err != nil {
+		return err
+	}
+	key := c.Named("cpu_gsp_locked_rpc")
+	var to *gpucc.Queue
+	var plain []byte
+	sent, got, tails, head := 0, 0, 0, 0
+	for i, r := range rs {
+		switch {
+		case r.Kind == Encrypted && bytes.HasPrefix(r.Data, key):
+			plain = r.Data[48+le.Uint32(r.Data[44:]):]
+		case r.Kind == Sent && len(r.Data) == 64 && plain != nil:
+			layout := gpucc.Queue595
+			if le.Uint32(r.Data) == 0xc0000001 {
+				layout = gpucc.Queue610
+			}
+			if to == nil {
+				if to, _, err = c.Queues(layout); err != nil {
+					return err
+				}
+				if head = 48; layout == gpucc.Queue610 {
+					head = 56
+				}
+			}
+			n := min(int(le.Uint32(plain[8:])), len(plain))
+			ours, err := to.Seal(plain[:n])
+			if err != nil {
+				return fmt.Errorf("record %d: %w", i, err)
+			}
+			a, b := slices.Clone(ours[:head]), slices.Clone(r.Data[:head])
+			if len(bytes.Trim(plain[n:], "\x00")) > 0 { // what is left over from an earlier message: another tag, and so another check sum
+				tails++
+				tag, sum := 0, 32
+				if head == 56 {
+					tag, sum = 24, 8
+				}
+				for _, x := range [][]byte{a, b} {
+					clear(x[tag : tag+16])
+					clear(x[sum : sum+4])
+				}
+			}
+			if !bytes.Equal(a, b) || len(ours) != head+len(plain) {
+				return fmt.Errorf("record %d: message %d to the firmware has another head:\n  the driver's %x\n  ours         %x", i, sent, b, a)
+			}
+			sent++
+		case r.Kind == Received:
+			if got == 0 {
+				fmt.Fprintf(w, "the first message from the firmware starts with %x\n", r.Data)
+			}
+			got++
+		}
+	}
+	fmt.Fprintf(w, "the queue: %d messages to the firmware have our head (%d bytes; %d with something behind the text), %d came from it\n", sent, head, tails, got)
+	return nil
+}
+
+// signatures checks those of the security engine, and that each has the next nonce.
+func signatures(rs []Record, w io.Writer) error {
+	i := slices.IndexFunc(rs, func(r Record) bool { return r.Kind == Secret })
+	if i < 0 {
+		return nil
+	}
+	c, err := gpucc.NewCardKeys(slices.Clone(rs[i].Data))
+	if err != nil {
+		return err
+	}
+	last, count := map[string]uint64{}, map[string]int{}
+	for i, r := range rs {
+		if r.Kind != Signed {
+			continue
+		}
+		if len(r.Data) < 32+8+32+32 {
+			return fmt.Errorf("record %d is too short", i)
+		}
+		name := ""
+		for _, n := range []string{"cpu_sec2_hmac_user", "cpu_sec2_hmac_kernel", "cpu_sec2_hmac_scrubber"} {
+			if bytes.Equal(c.Named(n), r.Data[:32]) {
+				name = n
+			}
+		}
+		if name == "" {
+			return fmt.Errorf("record %d: a signature with a key that we don't make", i)
+		}
+		n := len(r.Data) - 64
+		methods, nonce := r.Data[32:n], r.Data[n:n+32]
+		m := hmac.New(sha256.New, r.Data[:32])
+		m.Write(r.Data[32 : n+32])
+		if !bytes.Equal(m.Sum(nil), r.Data[n+32:]) {
+			return fmt.Errorf("record %d: %s: another signature than ours", i, name)
+		}
+		channel := fmt.Sprintf("%s, channel %d", name, le.Uint64(nonce[24:]))
+		if at := le.Uint64(nonce); at != last[channel]+1 {
+			return fmt.Errorf("record %d: %s: nonce %d after %d", i, channel, at, last[channel])
+		}
+		last[channel]++
+		if count[channel]++; count[channel] <= 3 {
+			fmt.Fprintf(w, "  %s:", channel)
+			for ; len(methods) >= 8; methods = methods[8:] {
+				fmt.Fprintf(w, " %x=%x", le.Uint32(methods), le.Uint32(methods[4:]))
+			}
+			fmt.Fprintln(w)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(count)) {
+		fmt.Fprintf(w, "%s: %d signatures\n", k, count[k])
+	}
+	return nil
+}
+
 // call names a message of the firmware's queue: its function, and for a command
 // or a new object which.
 func call(queue string, m []byte) string {
@@ -236,5 +359,5 @@ func Check(rs []Record, trust func([][]byte) (*ecdsa.PublicKey, error), w io.Wri
 			fmt.Fprintf(w, "  to the security processor: type 0x%x, %x\n", le.Uint32(r.Data), r.Data[4:])
 		}
 	}
-	return errors.Join(start(rs, w), session(rs, trust, w), messages(rs, w))
+	return errors.Join(start(rs, w), session(rs, trust, w), messages(rs, w), heads(rs, w), signatures(rs, w))
 }

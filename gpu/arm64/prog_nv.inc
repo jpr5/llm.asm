@@ -262,12 +262,17 @@ do_op:
 20:     ldr     w9, [x20, #OPA_OP]
         cmp     w9, #OP_LAST_ROW                // reads the prompt's rows, also from a head
         b.eq    201f
-        cmp     w9, #OP_NORM                    // and so does a head's norm of a chunk's last row
+        cmp     w9, #OP_HC_PRE                  // and so does a head's norm of a chunk's last row,
+        b.ne    202f                            // Qwen4's streams' too
+        ldr     w10, [x20, #HCA_FLAGS]
+        tbz     w10, #0, 21f
+        b       203f
+202:    cmp     w9, #OP_NORM
         b.ne    21f
         ldr     w10, [x20, #NRA_FLAGS]
         tst     w10, #NRF_LAST
         b.eq    21f
-        LDRG    x10, g_chunk
+203:    LDRG    x10, g_chunk
         cbz     x10, 21f
 201:    ldr     w0, [x20, #OPA_IN]
         LADR    x1, g_acth
@@ -496,7 +501,23 @@ place:
         b.hs    9f
         lsr     w10, w10, w11
         tbz     w10, #0, 9f
-1:      bl      layout_of
+1:      cmp     w0, #WT_IQ4_NL                  // Qwen4's table: it stays in its file's mapping
+        b.eq    6f
+        LDRG    x11, g_prog
+        ldr     w11, [x11, #PH_LAY]
+        cmp     w11, #LAY_GGUF
+        b.ne    11f
+        LADR    x9, gguf_blocks                 // types that no row converts: read as the file has them
+12:     ldrh    w10, [x9]
+        cbz     w10, 11f
+        cmp     w10, w0
+        b.eq    13f
+        add     x9, x9, #6
+        b       12b
+13:     ldrh    w10, [x9, #4]
+        ldrh    w9, [x9, #2]
+        b       7f
+11:     bl      layout_of
         cbz     x0, 9f
         ldp     w9, w10, [x0, #PL_BLK_ELEMS]
         LDRG    x11, g_prog
@@ -523,6 +544,20 @@ place:
         str     x10, [x21, #NT_VA]              // an offset, until there is memory
         add     x10, x10, x9
         SETG    x10, g_wbytes
+        b       8f
+6:      ldr     x13, [x19, #TR_NE0]             // blocks of 32 values, 18 bytes
+        tst     x13, #31
+        b.ne    9f
+        lsr     x14, x13, #5
+        mov     x9, #18
+        mul     x14, x14, x9
+        mov     w9, #LAY_HOST
+        stp     w14, w9, [x21, #NT_STRIDE]
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_FILE]
+        ldr     x10, [x19, #TR_OFF]
+        add     x9, x9, x10
+        str     x9, [x21, #NT_VA]
         b       8f
 7:      ldr     x13, [x19, #TR_NE0]             // the file's data as it is, whole
         udiv    x14, x13, x9
@@ -802,6 +837,8 @@ alt_rows:
         b.eq    7f
         cmp     w10, #WT_Q5_K
         b.eq    7f
+        cmp     w10, #WT_BF16
+        b.eq    7f
         cmp     w10, #WT_Q4_K
         b.ne    8f
         lsr     x9, x9, #8
@@ -903,9 +940,11 @@ load:
         ldr     w22, [x1, #NT_STRIDE]
         cbz     w22, 5f
         ldr     x9, [x1, #NT_VA]
+        ldr     w10, [x1, #NT_LAY]
+        cmp     w10, #LAY_HOST
+        b.eq    5f
         add     x9, x9, x28
         str     x9, [x1, #NT_VA]
-        ldr     w10, [x1, #NT_LAY]
         cmp     w10, #LAY_GGUF
         b.eq    5f
         mov     x23, x9                         // to
@@ -1492,6 +1531,10 @@ buffers:
         mov     x21, x0
         ALLOC   x21
         bl      moe_room
+        LDRG    x9, g_q4                        // a chunk's rows of the n-gram table
+        cbz     x9, 76f
+        ALLOC2  #(CHUNK * 32 * 128 * 4)
+        bl      ple_room
 76:
         ALLOC2  #STATE_BYTES
         str     x0, [x20, #OC_STATE]
@@ -1567,6 +1610,17 @@ nv_setup:
         cmp     x0, x27
         csel    x0, x0, x27, lo
         str     x0, [x20, #M_CTX]
+        LDRG    x9, g_q4                        // Qwen4: as long as every position is attended, whole tiles of 32
+        cbz     x9, 32f
+        LADR    x0, s_top
+        bl      gguf_meta_at
+        add     w0, w0, #3
+        and     w0, w0, #~31
+        ldr     x9, [x20, #M_CTX]
+        cmp     x9, x0
+        csel    x9, x9, x0, ls
+        str     x9, [x20, #M_CTX]
+32:
 
         mov     x21, #0                         // the program's tensors in the file
 4:      ldr     w9, [x19, #PH_NTE]
@@ -1808,6 +1862,10 @@ nv_prefill:
         mov     w1, w22
         mov     w2, w21
         bl      set_state
+        ldr     x0, [x24, #OC_IDS]
+        mov     w1, w22
+        mov     w2, w21
+        bl      ple_stage                       // (Qwen4's rows of the n-gram table)
         mov     x9, #1
         SETG    x9, g_chunk
         mov     w0, #0
@@ -1855,6 +1913,11 @@ nv_step:
         mov     w1, w22
         mov     w2, #1
         bl      set_state
+        LADR    x0, g_token
+        str     w19, [x0]
+        mov     w1, w22
+        mov     w2, #1
+        bl      ple_stage
         LADR    x0, g_dec
         bl      run_graph
         add     x22, x22, #1
@@ -1939,6 +2002,10 @@ n_up0:  .ascii  "ffn_up.weight"
 n_gate0: .ascii "gate.weight"
 n_down: .ascii  "ffn_down.weight"
 s_nextn: .asciz "nextn_predict_layers"
+s_top:  .asciz  "attention.indexer.top_k"
+        .balign 2
+gguf_blocks:                                    // type, values and bytes of a block
+        .hword  WT_IQ4_XS, 256, 136, WT_BF16, 1, 2, 1, 1, 2, 0  // (1: f16)
 s_full: .asciz  "the context is full"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
 
@@ -1960,6 +2027,9 @@ g_mode: .skip   8
 g_big:  .skip   8                               // the largest activation's bytes, and where it is
 g_bigva: .skip  8
 g_pos:  .skip   8
+        .globl  g_q4
+g_q4:   .skip   8                               // 1: the file is a Qwen4
+g_token: .skip  8
 g_place: .skip  8                               // 1: derive makes some rows where they are
 g_mine: .skip   8                               // 1: mine_rows made some
         .globl  g_q8c, g_glu8, g_wy

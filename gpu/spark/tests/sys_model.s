@@ -34,8 +34,8 @@ sys_call:
         b.eq    2f
         cmp     x8, #SYS_read
         b.ne    0f
-2:      cmp     x9, #1000                       // the model's start there
-        b.hs    1f
+2:      cmp     x9, #1000                       // the model's start there (-1: memory without a file)
+        b.ge    1f
 0:      svc     #0
         ret
 

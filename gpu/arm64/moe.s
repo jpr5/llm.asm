@@ -287,6 +287,9 @@ row_bytes:
         cmp     w10, #WT_Q6_K
         mov     w11, #210
         b.eq    2f
+        cmp     w10, #WT_IQ4_XS
+        mov     w11, #136
+        b.eq    2f
         lsr     w11, w9, #4                     // Q8_0: K codes, K / 32 f16
         cmp     w10, #WT_MXFP4
         b.ne    1f
@@ -599,9 +602,11 @@ gv_grid:
 // gu_lists(x24 = gate or up, w25 = its place in a slot) -> x0 = its bank, or 0
 gu_lists:
         stp     x29, x30, [sp, #-16]!
-        ldr     w26, [x19, #OPA_M]
-        ldr     w27, [x19, #OPA_K]
         ldr     w28, [x19, #OPA_WT]
+        cmp     w28, #WT_IQ4_XS
+        b.eq    gu_iq4
+gu_q8:  ldr     w26, [x19, #OPA_M]
+        ldr     w27, [x19, #OPA_K]
         bl      gm_lists
         cbz     x0, 9f
         ldr     x9, [x20, #OC_Q8E]
@@ -618,6 +623,77 @@ gu_lists:
         str     w9, [x0, #0x1bc]                // the input row is the token's
 9:      ldp     x29, x30, [sp], #16
         ret
+// IQ4_XS: so many experts' Q8_0 rows at a time as fit, then their products
+gu_iq4: str     x24, [sp, #-16]!
+        STRG    wzr, xm_first
+        ldr     w9, [x19, #OPA_K]
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        ldr     w10, [x19, #OPA_M]
+        mul     w9, w9, w10
+        mov     w10, #XM_CV
+        udiv    w9, w10, w9
+        STRG    w9, xm_pass
+1:      ldr     w9, [x19, #MOA_NEXP]
+        LDRG    w10, xm_first
+        subs    w9, w9, w10
+        b.ls    8f
+        LDRG    w10, xm_pass
+        cmp     w9, w10
+        csel    w9, w9, w10, ls
+        STRG    w9, xm_count
+        QNEW    k_x_cvg_iq4xs
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        XM      x9, xm_cv
+        str     x9, [x0, #0x160]
+        ldr     w9, [x19, #OPA_K]
+        str     w9, [x0, #0x170]
+        mov     w10, #WT_IQ4_XS
+        bl      row_bytes
+        str     w9, [x0, #0x174]
+        ldr     w12, [x19, #OPA_M]
+        mul     w9, w9, w12
+        str     w9, [x0, #0x180]                // an expert's bytes
+        LDRG    w10, xm_first
+        ldr     x11, [sp]
+        umaddl  x9, w9, w10, x11
+        str     x9, [x0, #0x168]
+        ldr     w9, [x19, #OPA_K]
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        str     w9, [x0, #0x178]
+        LDRG    w9, xm_count
+        mul     w9, w9, w12
+        str     w9, [x0, #0x17c]
+        add     w9, w9, #15
+        lsr     w9, w9, #4
+        mov     w10, #1
+        GRID    w9, w10, w10
+        XM      x24, xm_cv
+        mov     w28, #WT_Q8_0
+        str     xzr, [sp, #8]
+        stp     x29, x30, [sp, #-16]!
+        bl      gu_q8_call
+        ldp     x29, x30, [sp], #16
+        cbz     x0, 9f
+        LDRG    w9, xm_first
+        LDRG    w10, xm_count
+        add     w9, w9, w10
+        STRG    w9, xm_first
+        b       1b
+8:      STRG    wzr, xm_first                   // (every expert again, for what follows)
+        ldr     w9, [x19, #MOA_NEXP]
+        STRG    w9, xm_count
+        mov     x0, #1
+9:      add     sp, sp, #16
+        ldp     x29, x30, [sp], #16
+        ret
+gu_q8_call:
+        stp     x29, x30, [sp, #-16]!
+        b       gu_q8
+
 // down_lists(x24 = the matrix, w28 = its rows' type) -> x0 = 0: no room
 down_lists:
         stp     x29, x30, [sp, #-16]!
@@ -988,11 +1064,13 @@ p_xmg_few:
         ldr     w9, [x0, #OPA_ROWS]
         cmp     w9, #FEW
         b.hs    no
-p_xmg:                                          // gate and up in Q4_K, down in Q4_K, Q5_K or Q6_K
+p_xmg:                                          // gate and up in Q4_K or IQ4_XS, down in Q4_K, Q5_K or Q6_K
         ldr     w9, [x0, #OPA_WT]
         ldr     w10, [x0, #OPA_WT1]
+        cmp     w9, w10
+        b.ne    no
         cmp     w9, #WT_Q4_K
-        ccmp    w10, #WT_Q4_K, #0, eq
+        ccmp    w9, #WT_IQ4_XS, #4, ne
         b.ne    no
         ldr     w9, [x0, #OPA_WT2]
         cmp     w9, #WT_Q4_K
@@ -1041,6 +1119,23 @@ p_xmg_grp:                                      // a chunk; Q5_K and Q6_K from a
         mov     x10, #XM_CV
         cmp     x9, x10
         b.hi    no
+        b       p_xmg
+        .globl  p_x4_mg_grp, p_x4_mg_gr
+p_x4_mg_grp:                                    // IQ4_XS gates: from as many routes on as there are experts
+        ldr     w9, [x0, #OPA_ROWS]
+        ldr     w10, [x0, #MOA_USED]
+        mul     w9, w9, w10
+        ldr     w10, [x0, #MOA_NEXP]
+        cmp     w9, w10
+        b.lo    no
+        b       p_xmg_grp
+p_x4_mg_gr:                                     // or else
+        mov     x15, x30
+        mov     x14, x0
+        bl      p_x4_mg_grp
+        mov     x30, x15
+        cbnz    w0, no
+        mov     x0, x14
         b       p_xmg
 p_x35_ip:                                       // the matrix is its own source
         ldr     x9, [x0, #OPA_W]

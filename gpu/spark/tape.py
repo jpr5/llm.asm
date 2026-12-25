@@ -98,9 +98,20 @@ class Coarse:
 def model(name, path, other=()):
     """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3).  gptoss: MXFP4 experts in
     layers with a window and without; -e: an odd scale here and there, groups of four, 32 experts; -q8: Q8_0 experts"""
-    if name.startswith("qwen35moe"):            # alpha and beta in f32; -f4: in Q8_0, and the real files' 256 experts, eight a token
-        big = name.endswith("-f4")
-        blob = fam.build_moe(np.random.default_rng(7), False, big, **{} if big else {"ab": g.T_F32})
+    if name.startswith("qwen4"):                # the golden suite's, in the types of Unsloth's UD-IQ4_XS; its n-gram table: PATH.ple
+        case = {"qwen4": "qwen4-ud"}.get(name, name)
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "models_test.py"), "--lib-dir", d, "--save", d, "--only", case],
+                           check=True, stdout=subprocess.DEVNULL)
+            for end in ("", ".ple"):
+                shutil.copyfile(os.path.join(d, case + ".gguf" + end), path + end)
+        return os.path.getsize(path)
+    if name.startswith("qwen35moe"):            # alpha and beta in f32; -f4: in Q8_0, and the real files' 256 experts, eight a
+        q4, q5, q6 = g.T_Q4_K, g.T_Q5_K, g.T_Q6_K       # token; -q4: the other matrices as in a Q4_K_M file, not Q8_0
+        types = {"attn_qkv.weight": q5, "attn_gate.weight": q4, "ssm_out.weight": q5, "attn_q.weight": q4, "attn_k.weight": q4, "attn_v.weight": q6,
+                 "attn_output.weight": q4, "ffn_gate_shexp.weight": q4, "ffn_up_shexp.weight": q4, "ffn_down_shexp.weight": q6, "token_embd.weight": q4}
+        blob = fam.build_moe(np.random.default_rng(7), False, name.endswith("-f4"), types if name.endswith("-q4") else (),
+                             **{"ab": g.T_F32} if name == "qwen35moe" else {})
         with open(path, "wb") as f:
             f.write(blob)
         return len(blob)
@@ -191,7 +202,7 @@ def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False, fast=F
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     p = subprocess.run([engine, model_file, "ids", "ids", str(steps)], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq), **{"TIE_FAST": "t"} if fast and new else {}))
+                       env=dict(os.environ, **{"TIE_PLE": model_file + ".ple"} if os.path.exists(model_file + ".ple") else {}, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq), **{"TIE_FAST": "t"} if fast and new else {}))
     if p.returncode:
         raise SystemExit("tape.py: %s: %s" % (engine, p.stdout.decode()[-600:]))
     t = Trace(engine, os.path.join(d, "trace.bin"))

@@ -4,7 +4,7 @@ Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
     python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next]
 
-The file is one of ask.py's five (it names the links, sizes and SHA-256s); nothing
+The file is one of ask.py's six (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
@@ -218,7 +218,7 @@ def play(folder, path, a):
 def runs(engine, path, prompts, profile, questions, clocks, ways):
     def go(how, *more):
         lines, t0 = [], time.time()
-        status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *more], LIMIT, lines)
+        status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *ask.rest(path, *more)], LIMIT, lines)
         got = right(questions, lines, how) if status == 0 else None
         if status == 0 and not got:
             say("  OTHER TOKENS or probabilities than the recorded ones")

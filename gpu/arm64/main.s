@@ -1,7 +1,7 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE|- [TABLE]]]]]
 //
 // PROMPTS: a text file, a line for each: how many tokens to write, then the
 // prompt's ids.  Every prompt is a new conversation; what is written is the token
@@ -20,6 +20,7 @@
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
+// TABLE: Qwen4's second file, its n-gram table.  The CPU reads a token's 16 rows of it where they are.
 //
 // It says, for the log too ('#'): the memory it took, each prompt's time, the
 // tokens and their time, and each one's log-probability as docs/EXACT.md defines
@@ -60,6 +61,8 @@ program35:      .incbin "qwen35.opb"
 program_oss:    .incbin "gptoss.opb"
         .balign 16
 program35moe:   .incbin "qwen35moe.opb"
+        .balign 16
+program4:       .incbin "qwen4.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -71,7 +74,11 @@ _start:
         cmp     x9, #5
         b.lo    usage
         add     x28, sp, #16                    // x28: the arguments
-        ldr     x0, [x28]
+        cmp     x9, #10
+        b.lo    1f
+        ldr     x0, [x28, #64]                  // (the reader maps it beside the model)
+        stg     x0, g_plepath
+1:      ldr     x0, [x28]
         bl      gguf_load
         la      x9, g_m                         // free memory: what every program here leaves, three times the
         ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes), and
@@ -145,7 +152,16 @@ _start:
         mov     w0, #3
         mov     x9, #1
         stg     x9, g_moe
-27:     ldg     x9, g_round
+27:     cmp     x9, #8                          // "qwen4exp"
+        b.ne    28f
+        la      x24, program4
+        mov     w0, #4
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_q4
+        ldg     x9, g_round
+        cbnz    x9, no_fast
+28:     ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
         b       25f
@@ -174,8 +190,11 @@ _start:
         ldr     x9, [sp]
         cmp     x9, #9
         b.lo    31f
-        mov     x0, #-100
         ldr     x1, [x28, #56]
+        ldrh    w9, [x1]
+        cmp     w9, #'-'
+        b.eq    31f
+        mov     x0, #-100
         mov     x2, #0x241
         mov     x3, #0644
         os      SYS_openat
@@ -196,6 +215,8 @@ _start:
         la      x10, program35moe
         cmp     x24, x9
         ccmp    x24, x10, #4, ne
+        la      x9, program4
+        ccmp    x24, x9, #4, ne
         b.ne    33f
         bl      pickable
 33:
@@ -236,6 +257,10 @@ _start:
 36:     ldr     x9, [sp]
         cmp     x9, #9
         b.lo    32f
+        ldr     x9, [x28, #56]
+        ldrh    w9, [x9]
+        cmp     w9, #'-'
+        b.eq    32f
         mov     w0, #FLOOR
         bl      nv_floor
 32:
@@ -321,7 +346,7 @@ _start:
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE|- [TABLE]]]]]\n"
         mov     w0, #1
         b       quit
 
@@ -526,10 +551,14 @@ no_ids: la      x0, s_ids
 no_scores:
         la      x0, s_scores
         bl      die
+no_fast:
+        la      x0, s_fast
+        bl      die
 
         .section .rodata
 s_types:        .ascii  "tokenizer.ggml.token_type"
 s_types_end:
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
+s_fast:         .asciz  "Qwen4 has no fast mode here yet"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

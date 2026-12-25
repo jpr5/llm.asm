@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """versus.py -- TIE, llama.cpp and vLLM one after the other on a DGX Spark, with
-one of ask.py's five files, as its owner has them installed.
+one of ask.py's files (not Qwen4's, whose context is too short), as its owner has them installed.
 
 llama.cpp and vLLM may round as they like, so TIE's fast mode, which may too, is what
 stands beside them.  TIE's exact mode, whose answers are the same bytes on every
@@ -293,6 +293,9 @@ def play(folder, path, a):
     if not ask.read_questions(path, questions):
         return 8
     large = ask.mixture(model)
+    if "ple" in model:
+        say("the file", "Qwen4's context is 2,048 tokens here, and this reads 4,096")
+        return 8
     if a.next and large:
         say("--next", "those kernels are for the two 4B files")
         return 8
@@ -350,7 +353,7 @@ def play(folder, path, a):
 
 
 JOB = ("TIE on a DGX Spark: beside llama.cpp and vLLM", "versus",
-       "Measures TIE's fast and exact mode, llama.cpp and vLLM with one of five models on a DGX Spark, one after the other.", play,
+       "Measures TIE's fast and exact mode, llama.cpp and vLLM with one of ask.py's models on a DGX Spark, one after the other.", play,
        {0: "MEASURED", 1: "NOT MEASURED: TIE's part did not end well", 3: "NOT RUN: too little free memory", 6: "NOT RUN: another file",
         8: "NOT RUN: something is missing, and nothing was started", 7: "MEASURED, but not all of them"},
        ask.FILES, options)

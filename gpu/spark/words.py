@@ -1,6 +1,6 @@
-"""words.py -- the recorded questions as gpt-oss-20b reads them, in token ids, made
-with the vocabulary in the model's own file (ask.py; the record has the ids' SHA-256,
-so a wrong one is found before anything runs).
+"""words.py -- the recorded questions as gpt-oss-20b and Qwen4 read them, in token ids,
+made with the vocabulary in the model's own file (ask.py; the record has the ids'
+SHA-256, so a wrong one is found before anything runs).
 
 The questions are ASCII, and so are the patterns here: the file's pre-tokenizer
 ("gpt-4o") knows every letter of Unicode, this one refuses what is not ASCII.
@@ -109,6 +109,22 @@ def harmony(messages, date):
 
 def digest(ids):
     return hashlib.sha256(struct.pack("<%dI" % len(ids), *ids)).hexdigest()
+
+
+def qwen4(path, others):
+    """OTHERS: name -> its question's ids for Qwen3.5, whose vocabulary is the same one -> for Qwen4, thinking off: a turn
+    ahead that says so, and <think></think> without line ends, before earlier answers too"""
+    w = Words(path)
+    start, end, think, done, line, who = (w.id[x] for x in (b"<|im_start|>", b"<|im_end|>", b"<think>", b"</think>", w.letter[10], b"assistant"))
+    out = {}
+    for name, ids in others.items():
+        got, turn = [start, *w.ids("system\nReasoning effort is set to off."), end, line], [start, who, line]
+        for i in range(len(ids) - 4):                   # (the last four: <think>, an empty line, </think>, an empty line)
+            got.append(ids[i])
+            if got[-3:] == turn:
+                got += [think, done]
+        out[name] = got
+    return out
 
 
 def prompts(path, names):

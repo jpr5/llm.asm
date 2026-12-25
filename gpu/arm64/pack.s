@@ -92,6 +92,7 @@ a_x_quant:
         ret
 
 // the matrix products' common part
+        .globl  mm_common
 mm_common:
         CQ      0x160, OPA_OUT_VA
         CQ      0x168, OPA_W
@@ -546,6 +547,7 @@ a_x35_conv:
         mov     w11, #1
         GRID    w9, w11, w11
 9:      LEAVE
+        .globl  conv_bank
 conv_bank:
         OA      0x160, IN
         CQ      0x168, OPA_W

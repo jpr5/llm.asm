@@ -35,10 +35,9 @@ NASM = os.environ.get("NASM", "nasm")
 FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Qwen3 and Qwen3.5 ones
 # family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
 # are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
-OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35"}
-QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
-PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe"]
-CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe"]        # the bits of chips.s
+OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg"}
+PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4"]
+CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
 # fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
 # one is left out: a file that needs it is refused
@@ -52,7 +51,7 @@ FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q
                      k_gemv_q5k_b4 k_gemv_q5k_b2 k_gemv_q6k_1w k_gemv_q6k_b4 k_gemv_q6k_b2 k_swiglu_batch_f32 k_conv4_l2_fused
                      k_delta_gates_precompute k_delta128_prefill k_delta_gates_log_precompute k_delta_chunk_prep k_delta_chunk_state k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
                      k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
-                     k_attn_gate_256_half""".split()}
+                     k_attn_gate_256_half k_hc_broadcast k_vram_copy_128""".split()}
 # Qwen3.5's Q5_K prompt GEMM once more as KERNEL_t, with the grid's x and y in each other's place: x counts the tiles of
 # tokens then, so tiles that start one after the other read the same weights (fast.s, turn)
 TURNED = ("k_gemm_q5k_hmma_sm86",)
@@ -273,7 +272,7 @@ def pack():
             pass
         elif mode & PM_FAST and not exact and (pred or "").endswith(("_o", "p_oss")):        # gpt-oss's (moe120_rows.inc)
             pass
-        elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in OTHERS or (pred or "").startswith("p_x4_") or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
+        elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in OTHERS or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:
             raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)
@@ -305,7 +304,7 @@ def pack():
     k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
     # what the writers start themselves (QNEW): registers, shared memory, block, as the row or the x86-64 writer has them
-    for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc"):
+    for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc"):
         with open(os.path.join(PACK, name)) as f:
             for n, *v in re.findall(r"^\s*QNEW (k_x_\w+), *(\d+), *(\w+), *(\d+), *\d+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])

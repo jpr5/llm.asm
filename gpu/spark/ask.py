@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ask.py -- four questions to a model on a DGX Spark's GPU, each answer checked token by
 token against the recorded one: Qwen3-4B, Qwen3.5-4B, or a mixture of experts, gpt-oss-20b,
-Qwen3.6-35B-A3B or Qwen3.5-35B-A3B.
+Qwen3.6-35B-A3B, Qwen3.5-35B-A3B or Qwen4-35B-A3B.
 
     python3 gpu/spark/ask.py /path/to/Qwen3-4B-Q4_K_M.gguf
     python3 gpu/spark/ask.py /path/to/Qwen3.5-4B-Q4_K_M.gguf [--how 0]
@@ -18,6 +18,9 @@ It downloads nothing: the file is yours, from huggingface.co, one of
   Qwen3.6-35B-A3B-UD-Q4_K_M.gguf, 22,134,528,992 bytes
   unsloth/Qwen3.5-35B-A3B-GGUF, commit bc014a17be43adabd7066b7a86075ff935c6a4e2,
   Qwen3.5-35B-A3B-Q4_K_M.gguf, 22,016,023,168 bytes
+  unsloth/Qwen4-35B-A3B-GGUF, commit 3260a77d6f04ad2a5b227b1915b6a1d148140fad, two
+  files in UD-IQ4_XS, 20,516,282,464 and 11,520,258,240 bytes: name the first, the
+  second (its n-gram table) lies beside it
 Its SHA-256 is checked before the GPU is opened, and any other file is refused.
 
 It builds TIE's engine (gpu/arm64) with the system's as and ld in
@@ -59,7 +62,7 @@ from look import note, say
 ROOT = os.path.dirname(os.path.dirname(job.HERE))
 ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
 MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046, "gpt-oss-20b-mxfp4": 200002, "qwen3.6-35b-a3b-ud-q4_k_m": 248046,
-          "qwen3.5-35b-a3b-q4_k_m": 248046}             # and the token that ends a turn
+          "qwen3.5-35b-a3b-q4_k_m": 248046, "qwen4-35b-a3b-ud-iq4_xs": 248046}             # and the token that ends a turn
 QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
@@ -68,6 +71,9 @@ EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
 # hardware, and where two choices are as good as equal that alone gives up to 0.05: after the long prompt they are 0.1
 # apart, and there x86's fast mode is 0.018 from exact mode, an engine that shares no program with this one
 NEAR = 0.05
+# Qwen4 turns small roundings into larger differences than the others do, in every engine: 3.5 at one position is the
+# largest that docs/QWEN4.md has, for llama.cpp on a CPU.  Its fast mode is measured here, and has to stay below that
+NEAR4 = 3.5
 
 
 def recorded(which="qwen3-4b-q4_k_m"):
@@ -78,13 +84,13 @@ def recorded(which="qwen3-4b-q4_k_m"):
     with open(os.path.join(job.HERE, "ask.json")) as f:
         known = json.load(f)                            # (all of Qwen3.5's and Qwen3.6's read the same ids)
     ids = known.get("qwen3.5-4b-q4_k_m" if which.startswith(("qwen3.5-", "qwen3.6-")) else which) or dict.fromkeys(QUESTIONS)
-    out = []
+    out, four = [], which.startswith("qwen4-")
     for name, i in ids.items():
         a = rec["answers"][name]
         if i and words.digest(i) != a["prompt_sha256"]:
             raise SystemExit("ask.json: '%s' is not the recorded question" % name)
         out.append({"name": name, "ids": i, "sha": a["prompt_sha256"], "want": a["output"] + ([MODELS[which]] if a["finish_reason"] == "stop" else []), "n": len(a["output"]),
-                    "text": a["text"], "lnp": a["logprobs_sha256"]})
+                    "text": a["text"], "lnp": a["logprobs_sha256"], "like": known["qwen3.5-4b-q4_k_m"][name] if four else None})
     return rec["model"], out
 
 
@@ -92,7 +98,8 @@ def read_questions(path, questions):
     """The ids that the record doesn't have, from the file's own vocabulary -> they are what was recorded"""
     names = [q["name"] for q in questions if not q["ids"]]
     try:
-        made = words.prompts(path, names) if names else {}
+        like = {q["name"]: q["like"] for q in questions if q.get("like")}
+        made = words.qwen4(path, like) if like else words.prompts(path, names) if names else {}
     except (ValueError, KeyError, struct.error) as e:
         say("the questions", "the file's vocabulary could not be read: %r" % e)
         return False
@@ -124,7 +131,21 @@ def checksum(path):
             h.update(b)
 
 
+def second_file(path):
+    """Qwen4's n-gram table, a file of its own beside the model's; None for the others"""
+    folder, name = os.path.split(path)
+    return os.path.join(folder, name.replace("-00001-of-00002", "-00002-of-00002")) if "-00001-of-00002" in name else None
+
+
+def rest(path, *profile):
+    """The engine's last arguments: a file for its profile, Qwen4's second file"""
+    two = second_file(path)
+    return [*(profile or "-"), two] if two else [*profile]
+
+
 def right_file(path, model):
+    if "ple" in model and not right_file(second_file(path) or "", model["ple"]):
+        return False
     try:
         size = os.path.getsize(path)
         if size == model["bytes"]:
@@ -187,7 +208,7 @@ def apart(a, b):
             max(abs(p[i] - q[i] - off) for i in heapq.nlargest(10, range(len(p)), p.__getitem__)))
 
 
-def beside(engine, path, folder, questions, fast):
+def beside(engine, path, folder, questions, fast, near=NEAR):
     """Exact mode, then fast mode: each question once, and the scores of both"""
     prompts, files, got = os.path.join(folder, "prompts"), [os.path.join(folder, n) for n in ("scores-exact", "scores-fast")], []
     try:
@@ -198,7 +219,7 @@ def beside(engine, path, folder, questions, fast):
             say("")
             say(words + ":")
             lines = []
-            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how)], LIMIT, lines)
+            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how), *rest(path)], LIMIT, lines)
             if status:
                 return status
             if how == EXACT:
@@ -226,7 +247,7 @@ def beside(engine, path, folder, questions, fast):
                     first = first or (kl, one == two)
                     worst.append(kl)
                     same = mine[k] == want
-                far += first[0] > NEAR or not first[1]
+                far += first[0] > near or near == NEAR and not first[1]
                 at = next((i for i, (a, b) in enumerate(zip(mine, q["want"])) if a != b), None)
                 say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens, the first ten scores %.2f apart" % (
                     q["name"], first[0], "the same" if first[1] else "ANOTHER", "every token exact mode's" if at is None else
@@ -311,22 +332,23 @@ def play(folder, path, a):
     if not engine:
         return 1
     if a.fast:
-        return beside(engine, path, folder, questions, FAST if a.how is None else a.how | 16)
+        return beside(engine, path, folder, questions, FAST if a.how is None else a.how | 16, NEAR4 if "ple" in model else NEAR)
     prompts = os.path.join(folder, "prompts")
     with open(prompts, "w") as f:
         for q in questions * ROUNDS:
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     lines = []
-    status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), "-", "-", "-" if a.how is None else str(a.how)], LIMIT, lines)
+    status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), "-", "-", "-" if a.how is None else str(a.how), *rest(path)], LIMIT, lines)
     os.remove(prompts)
     return judge(questions, lines) if status == 0 else status
 
 
 FILES = ("unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes), Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888), "
-         "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (22,134,528,992) or Qwen3.5-35B-A3B-Q4_K_M.gguf (22,016,023,168), or ggml-org's "
+         "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (22,134,528,992), Qwen3.5-35B-A3B-Q4_K_M.gguf (22,016,023,168) or "
+         "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf (20,516,282,464, its second file beside it), or ggml-org's "
          "gpt-oss-20b-MXFP4.gguf (12,109,566,624)")
 JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
-       "Runs one of five models on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
+       "Runs one of six models on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
         3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file",
         7: "FAST MODE IS FURTHER from exact mode than on the other cards", 8: "NOT RUN: the questions could not be made from the file"},

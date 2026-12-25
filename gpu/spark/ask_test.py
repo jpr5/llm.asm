@@ -122,6 +122,48 @@ def third(d, program, image):
     t.check("other ids than the recorded ones: nothing is started", rc == -1 and "NOT RUN: the questions" in out and "'capital' is not" in out and not m[0].list, out)
 
 
+def four(d, program, image, job=ask, args=(), names=None, runs=1, table=True):
+    """Qwen4, by a small file of its kind and its table, as second(): the questions' ids are Qwen3.5's, turned"""
+    which, file = "qwen4-35b-a3b-ud-iq4_xs", os.path.join(d, "Qwen4-00001-of-00002.gguf")
+    model, questions = ask.recorded(which)
+    e.tape.model("qwen4", file)
+    os.rename(file + ".ple", ask.second_file(file))
+    if not table:
+        os.remove(ask.second_file(file))
+    key = b"qwen4exp.attention.indexer.top_k" + struct.pack("<I", 4)
+    with open(file, "r+b") as f:                        # (the small file's context would be 64)
+        b = f.read(1 << 24)
+        f.seek(b.index(key + struct.pack("<I", 64)) + len(key))
+        f.write(struct.pack("<I", 2048))
+    made = ask.words.qwen4(file, {q["name"]: q["like"] for q in questions})
+    t.check("Qwen4: as many ids as recorded, but for the small vocabulary's first turn", {len(made[n]) - len(made["capital"]) for n in made} == {0, 36, 5, 1647}, {n: len(i) for n, i in made.items()})
+    types = e.tape.g.vocabulary(e.tape.np.random.default_rng(11), q35=True)[1]
+    known = max(i for i, x in enumerate(types) if x != 5) + 1           # (the ones after are unused: no probability)
+    flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / known))[0]))
+    zeros = lambda: [dict(q, ids=None, sha=ask.words.digest(made[q["name"]]), lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
+    asked = [q for n in names for q in questions if q["name"] == n] if names else questions
+    left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
+    keep, other = (ask.recorded, ask.build, ask.checksum, ask.available), ask.recorded()
+    size = lambda p: os.path.getsize(p) if os.path.exists(p) else 1
+    facts = dict(model, bytes=size(file), ple=dict(model["ple"], bytes=size(ask.second_file(file))))
+    ask.recorded = lambda w=None: (facts, zeros()) if w == which else other
+    ask.build, ask.available = lambda folder: program, lambda: 110.0
+    ask.checksum = lambda path: (model["ple"] if path == ask.second_file(file) else model)["sha256"]
+    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
+
+    def work(m, l):
+        if l["at"] == last:
+            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    machines = [e.Gpu(image, work) for _ in range(runs)]
+    rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
+    ask.recorded, ask.build, ask.checksum, ask.available = keep
+    print(out)
+    for f in (file, ask.second_file(file)):
+        if os.path.exists(f):
+            os.remove(f)
+    return rc if not left else -1, out, machines
+
+
 def main():
     model, questions = ask.recorded()                   # (it stops when an id differs from the record's)
     with open(os.path.join(ask.ROOT, "tests", "exact", "answers", "requests.json")) as f:
@@ -219,6 +261,12 @@ def main():
     ask.available = free
     os.remove(file)
     third(d, program, image)
+    rc, out, _ = four(d, program, image)
+    t.check("Qwen4: every token right, twice, with its table", rc == 0 and out.count(": right") == 8, out)
+    rc, out, _ = four(d, program, image, args=["--fast"], runs=2)
+    t.check("Qwen4, --fast: the same", rc == 0 and out.count("every token exact mode's") == 4, out)
+    rc, out, m = four(d, program, image, table=False)
+    t.check("Qwen4 without its table: nothing is started", rc == -1 and "NOT RUN: another file" in out and not m[0].list, out)
     rc, out, _ = second(d, program, image)
     t.check("Qwen3.5-4B: every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out, out)
     rc, out, m = second(d, program, image, args=["--fast"], runs=2)

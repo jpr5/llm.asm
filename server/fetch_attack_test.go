@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -197,6 +198,104 @@ func TestFetchMarkedButTooLong(t *testing.T) {
 	s := fetchSpec{URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
 	if err := fetchWithin(t, s, nil); err == nil || !strings.Contains(err.Error(), "not the pinned") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// stages notes what the listen address says at each line of the log
+type stages struct {
+	slog.Handler
+	h    http.Handler
+	said map[string]string
+}
+
+func (l stages) Handle(_ context.Context, r slog.Record) error {
+	w := httptest.NewRecorder()
+	l.h.ServeHTTP(w, httptest.NewRequest("GET", "/readyz", nil))
+	h := httptest.NewRecorder()
+	l.h.ServeHTTP(h, httptest.NewRequest("GET", "/healthz", nil))
+	l.said[r.Message] = fmt.Sprintf("%d %s%d %s", h.Code, h.Body, w.Code, w.Body)
+	return nil
+}
+
+// Whoever asks is told that the file is being checked, whenever it is being read, and that
+// it's being downloaded while another server does that; and /healthz says ok, and only that
+func TestFetchSaysWhatItDoes(t *testing.T) {
+	old := partPoll
+	partPoll = 20 * time.Millisecond
+	defer func() { partPoll = old }()
+	srv, _, _ := fileServer(t, fetchBody, 0, false)
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+	run := func(before func(), during func(string)) map[string]string {
+		t.Helper()
+		before()
+		var p fetchProgress
+		l := stages{quietLog().Handler(), fetchHandler(&p), map[string]string{}}
+		if err := ensureModel(context.Background(), s, srv.Client(), slog.New(hook{l, during}), &p); err != nil {
+			t.Fatal(err)
+		}
+		return l.said
+	}
+	const checking, downloading = `200 ok
+503 {"error":{"message":"checking the model file"`, `200 ok
+503 {"error":{"message":"downloading the model file: `
+	want := func(said map[string]string, line, what string) {
+		t.Helper()
+		if !strings.HasPrefix(said[line], what) {
+			t.Errorf("at %q: %q, want %q", line, said[line], what)
+		}
+	}
+	nothing := func(string) {}
+	said := run(func() {}, nothing)
+	want(said, "downloading the model file", downloading)
+	want(said, "checking what was downloaded", checking)
+	want(said, "model file downloaded and checked", checking)
+	want(run(func() { os.Remove(path + ".sha256") }, nothing), "model file present: checking its sha256", checking)
+	want(run(func() { os.Remove(path + modelcrc.Suffix) }, nothing), "model check file written", checking)
+
+	os.Remove(path)
+	other, err := openPart(s, quietLog())
+	if other == nil {
+		t.Fatal(err)
+	}
+	other.Write(fetchBody[:len(fetchBody)/4])
+	said = run(func() {}, func(line string) {
+		if strings.HasPrefix(line, "another server") {
+			other.Close() // it has died
+		}
+	})
+	want(said, "another server is downloading the model file into this volume: waiting for it", downloading+"425000 of 1700000")
+	want(said, "checking what was downloaded", checking)
+	isThePinnedFile(t, path)
+}
+
+type hook struct {
+	stages
+	during func(string)
+}
+
+func (h hook) Handle(ctx context.Context, r slog.Record) error {
+	h.during(r.Message)
+	return h.stages.Handle(ctx, r)
+}
+func (h hook) Enabled(context.Context, slog.Level) bool { return true }
+
+// A start that fails doesn't leave an address behind that says ok
+func TestFetchFailedIsNotHealthy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path, []byte("another file"), 0o644)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
+	ln.Close()
+	if fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Path: path}}, nil, quietLog()) != nil {
+		t.Fatal("took another file")
+	}
+	if c, err := net.Dial("tcp", cfg.Listen); err == nil {
+		c.Close()
+		t.Fatal("still answers")
 	}
 }
 

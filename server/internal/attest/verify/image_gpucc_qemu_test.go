@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/gpucc/gpucctest"
@@ -65,7 +66,8 @@ func TestGPUCCImage(t *testing.T) {
 	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
 	defer os.RemoveAll(short)
 	mu := new(sync.Mutex)
-	emulator(t, tpm, mu, filepath.Join(short, "tpm"))
+	hostile := &changedTPM{TPM: tpm}
+	emulator(t, hostile, mu, filepath.Join(short, "tpm"))
 
 	// the disk
 	bm := filepath.Join(top, "build/gpu/bm/nvidia-gb20x")
@@ -166,9 +168,73 @@ func TestGPUCCImage(t *testing.T) {
 	wantNone(t, Verify(get("nonce="+nonce), exp)) // nothing of the receipt stays
 	ask("POST", "/v1/chat/completions", request, 200)
 
-	// a card that no longer answers: an error, and the server goes on
+	// a TPM whose lengths are wrong, the host's, in the answers that evidence takes: an error, or
+	// evidence for tie verify to judge (it may be right: not every byte of an answer goes into it). The server goes on
+	for _, command := range []tpm2.TPMCC{tpm2.TPMCCPCRRead, tpm2.TPMCCQuote} {
+		for name, change := range map[string]func(r []byte) []byte{
+			"a length of 65535":           func(r []byte) []byte { return put16(r, 14, 0xFFFF) },
+			"a length of 65535, later on": func(r []byte) []byte { return put16(r, 18, 0xFFFF) },
+			"parameters of 4 GB":          func(r []byte) []byte { return put16(put16(r, 10, 0xFFFF), 12, 0xFFFF) },
+			"nothing after the code":      func(r []byte) []byte { return put16(r[:10:10], 4, 10) },
+			"one byte after the code":     func(r []byte) []byte { return put16(append(r[:10:10], 0xFF), 4, 11) },
+			"cut in the middle":           func(r []byte) []byte { n := max(10, len(r)/2); return put16(r[:n:n], 4, uint16(n)) },
+			"all ones":                    func(r []byte) []byte { return append(r[:10:10], bytes.Repeat([]byte{0xFF}, len(r)-10)...) },
+		} {
+			mu.Lock()
+			hostile.command, hostile.change, hostile.did = command, change, 0
+			mu.Unlock()
+			r, err := (&http.Client{Timeout: 5 * time.Minute}).Get(m.URL + "/v1/attestation?nonce=" + nonce)
+			if err != nil {
+				t.Fatalf("%v, %s: %v", command, name, err)
+			}
+			io.Copy(io.Discard, r.Body)
+			r.Body.Close()
+			if r.StatusCode != 200 && r.StatusCode != 500 {
+				t.Errorf("%v, %s: %s", command, name, r.Status)
+			}
+			mu.Lock()
+			if hostile.did == 0 {
+				t.Errorf("%v, %s: never asked", command, name)
+			}
+			t.Logf("%v, %s: %s", command, name, r.Status)
+			mu.Unlock()
+		}
+		ask("POST", "/v1/chat/completions", request, 200)
+	}
+	mu.Lock()
+	hostile.change = nil
+	mu.Unlock()
+	wantNone(t, Verify(get("nonce="+nonce), exp)) // and an honest one gives evidence again
+
+	// a card that no longer answers: an error, no evidence after it either (the counts on both sides may
+	// differ by then), and the server goes on
 	card.S.Refused = "the test says so"
 	ask("GET", "/v1/attestation?nonce="+nonce, "", 500)
 	ask("POST", "/v1/chat/completions", request, 200)
 	card.S.Refused = ""
+	ask("GET", "/v1/attestation?nonce="+nonce, "", 500)
+}
+
+// changedTPM changes a TPM's good answers to one command.
+type changedTPM struct {
+	transport.TPM
+	command tpm2.TPMCC
+	change  func([]byte) []byte
+	did     int
+}
+
+func (c *changedTPM) Send(b []byte) ([]byte, error) {
+	r, err := c.TPM.Send(b)
+	if err == nil && c.change != nil && len(r) > 10 && binary.BigEndian.Uint32(r[6:]) == 0 && tpm2.TPMCC(binary.BigEndian.Uint32(b[6:])) == c.command {
+		r = c.change(bytes.Clone(r))
+		c.did++
+	}
+	return r, err
+}
+
+func put16(b []byte, at int, v uint16) []byte {
+	if at+2 <= len(b) {
+		binary.BigEndian.PutUint16(b[at:], v)
+	}
+	return b
 }

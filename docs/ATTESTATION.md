@@ -1330,6 +1330,7 @@ tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform google-v
 - **`--fetch-certs` is needed**: the image doesn't fetch the certificates between its key and Google's root, so `tie` gets them from Google.  It also gets NVIDIA's reference values for the GPU's report.
 - **The image has no TLS.**  Who answered your question shows only with a receipt, and nothing is secret on the way.
 - A request for evidence holds up the others while the GPU and the TPM sign.
+- If the GPU once doesn't answer a request for its report, there is no more evidence until the image starts again.  Chats go on.
 - Anywhere but on Google Cloud, and without a virtual TPM, the image measures nothing, and `/v1/attestation` is a 404.
 
 **Tested** with `make test-gpu-gb20x-cc`, under QEMU: a simulated GPU, the TCG's reference TPM, and test certificates in place of Google's and NVIDIA's.  Evidence for a nonce and for a receipt passes.  `TestGoogleImage`

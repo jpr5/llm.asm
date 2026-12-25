@@ -17,7 +17,7 @@ func FetchGoogleCA(address string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if h := u.Hostname(); u.Scheme != "http" && u.Scheme != "https" || !strings.HasSuffix(h, ".storage.googleapis.com") && h != "pki.goog" {
+	if h := u.Hostname(); u.Scheme != "http" && u.Scheme != "https" || u.Port() != "" || u.User != nil || !strings.HasSuffix(h, ".storage.googleapis.com") && h != "pki.goog" {
 		return nil, fmt.Errorf("%s: not an address of Google's CA", address)
 	}
 	c := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

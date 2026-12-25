@@ -477,7 +477,7 @@ x_ml_glu:
     QNEW k_x_ge_q40, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvnv:
-    QNEW k_x_gr_nv, 88, 0x400, 128, 0, 0
+    QNEW k_x_ge_nv, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
     call x_many
@@ -507,11 +507,14 @@ x_ml_glu:
 .gvr:
     pop rax
     ret
-; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's warps take as many as
+; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's and _nv's warps take as many as
 ; a_xwv_even gives them, over all routes
 .gvgrid:
+    cmp dword [rbx+OPA_WT2],WT_NVFP4
+    je .gvev
     cmp dword [rbx+OPA_WT2],WT_Q4_0
     jne .gv16
+.gvev:
     mov r9d,ecx
     mov r10d,ecx
     imul r10d,[rbx+MOA_USED]
@@ -601,6 +604,10 @@ x_ml_glu:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
 .nv:
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_FTEST  ; (ink_fast.inc's tiles)
+    jnz .words
+%endif
     mov dword [rel xm_rtile],32
     QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
     jmp .kindr
@@ -643,9 +650,14 @@ x_ml_glu:
     jmp .kindr
 %ifndef SASS_SM120
 .fast:
+    cmp r8d,WT_NVFP4
+    je .nvf
     cmp r8d,WT_Q4_K
     je .q4f
     QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+.nvf:
+    QNEW k_g_ink_tile, 252, 0xc000, 256, 26, 0
     jmp .kindr
 .q4f:
     QNEW k_gm_tile_q4kg, 252, 0xf000, 256, 26, 0

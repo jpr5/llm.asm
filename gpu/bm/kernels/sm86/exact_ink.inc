@@ -1026,7 +1026,7 @@ k_x_ink_heads:
 XATTN k_x_attn_i, 0, 128, 2
 
 ; ----------------------------------------------------------------------------
-; k_x_ink_route (exact_nmoe.inc's XNMR), k_x_gr_nv: a token's products with NVFP4 rows (exact_gemvr.inc)
+; k_x_ink_route (exact_nmoe.inc's XNMR), k_x_ge_nv: a token's products with NVFP4 rows (exact_gemvr.inc)
 ; k_x_ink_act: h = fl(a b) for each route's rows, quantized to FMT_Q8E for the down rows: with g and u its
 ; gate's and up's value times the expert's scale (S, or none), a = softcap(g, beta) times the sigmoid of g
 ; (Qwen3.5's attention gate), b = softcap(u, beta'). A warp a 32-block; k_x_go_act's bank and grid:
@@ -1036,7 +1036,7 @@ XATTN k_x_attn_i, 0, 128, 2
 ;   [0x1b0] u32 used  [0x1b8] f32 beta', fl(1 / beta')
 ; ----------------------------------------------------------------------------
 XNMR k_x_ink_route, 1
-XGVR k_x_gr_nv, 8, 2
+XGVR k_x_ge_nv, 8, 2, 1
 ; XIACT name, fast: the kernel. fast (k_g_ink_act): the caps and the sigmoid by EX2 and RCP
 %macro XIACT 2
 align 256

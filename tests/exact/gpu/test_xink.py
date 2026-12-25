@@ -12,14 +12,14 @@ import numpy as np
 import xtest
 import xemu
 from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv
-from test_xmoe import quant_rows
+from test_xmoe import lists, quant_rows, tiles
 
 sys.path.insert(0, os.path.join(xtest.ROOT, "tests", "exact", "ref"))
 import model as R  # noqa: E402
 
 F = np.float32
 MODS = ("exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr "
-        "exact_gptoss exact_mamba exact_gemms exact_nmoe exact_ink exact_rope exact_attnb heads_fast gemma_kernels gemma_attn gemma_attnb gemma_fast muse_kernels ink_fast")
+        "exact_gptoss exact_mamba exact_gemms exact_gemmw gemma_tile exact_nmoe exact_ink exact_rope exact_attnb heads_fast gemma_kernels gemma_attn gemma_attnb gemma_fast muse_kernels ink_fast")
 
 
 class Ink(R.Inkling):
@@ -84,7 +84,7 @@ def t_mix(K, rng):
 def t_ctl(K, rng):
     """a token on the kernels of one, and tiles: a full one, one with a token, two"""
     ok = True
-    for dim, rank, B, T in ((2304, 64, 1, 1), (256, 16, 1, 1), (512, 80, 1, 1), (2304, 64, 1, 8), (256, 16, 9, 8), (512, 80, 8, 8), (768, 32, 3, 8)):
+    for dim, rank, B, T in ((2304, 64, 1, 1), (256, 16, 1, 1), (1536, 48, 1, 1), (512, 80, 1, 1), (2304, 64, 1, 8), (256, 16, 9, 8), (512, 80, 8, 8), (768, 32, 3, 8)):
         ink = Ink(dim)
         y, m = (rng.standard_normal((2, B, dim)) * 3).astype(F)
         D = (rng.standard_normal((rank, 2 * dim)) * 0.1).astype(F)
@@ -99,6 +99,15 @@ def t_ctl(K, rng):
         K.launch("k_x_ink_up%d" % T, (dim // 128, tiles, 1), 128, p.bytes(), mem)
         ok &= xtest.report("control K=%d R=%d B=%d, by %d" % (dim, rank, B, T), mem.get(O, F, B * dim), want.ravel())
         ok &= bool((mem.get(O + 4 * B * dim, np.uint8, 64) == 0xA5).all() and (mem.get(U + 4 * B * rank, np.uint8, 64) == 0xA5).all())
+        if T == 1 and rank <= 64:                               # fast mode's pair, near them
+            O, U = mem.zeros(4 * dim + 64, 0xA5), mem.zeros(4 * rank + 64, 0xA5)
+            p.q(0x160, O).q(0x1b0, U)
+            K.launch("k_g_ink_dn1", (rank // 2, 1, 1), 128, p.bytes(), mem)
+            K.launch("k_g_ink_up1", (dim // 32, 1, 1), 128, p.bytes(), mem)
+            err = float(np.abs(mem.get(O, F, dim).astype(np.float64) - want[0]).max())
+            good = err < 1e-4 and bool((mem.get(O + 4 * dim, np.uint8, 64) == 0xA5).all() and (mem.get(U + 4 * rank, np.uint8, 64) == 0xA5).all())
+            print("%s fast control K=%d R=%d: %.1e" % ("PASS" if good else "FAIL", dim, rank, err))
+            ok &= good
     return ok
 
 
@@ -202,7 +211,8 @@ def t_fattn(K, rng):
     """k_g_attn_i, fast mode's for a chunk, against binary64: within what halves cost, nothing written past the chunk"""
     ok, hd = True, 128
     for kvh, group, first, B, win, ring, ext in ((2, 3, 0, 40, 0, 64, 1024), (1, 3, 70, 33, 24, 128, 20), (1, 3, 700, 9, 0, 1024, 600), (2, 3, 250, 64, 100, 256, 1024),
-                                                 (1, 2, 5, 16, 0, 64, 9), (2, 1, 40, 35, 50, 128, 50)):
+                                                 (1, 2, 5, 16, 0, 64, 9), (2, 1, 40, 35, 50, 128, 50),
+                                                 (2, 3, 0, 1, 0, 64, 1024), (4, 3, 37, 1, 0, 64, 20), (2, 4, 300, 1, 100, 256, 1024), (1, 8, 130, 1, 0, 256, 90)):
         nh, n = kvh * group, first + B
         q = (rng.standard_normal((B, nh, hd)) * 1.5).astype(F)
         k, v = (rng.standard_normal((2, kvh, n, hd)) * 0.7).astype(F)
@@ -229,10 +239,14 @@ def t_fattn(K, rng):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(C[0])).q(0x178, mem.put(C[1])).q(0x180, mem.put(st)).d(0x188, nh * hd)
              .d(0x18c, nh * hd).d(0x190, ring * hd * 4).d(0x194, bits(scale)).d(0x198, group).d(0x19c, B).d(0x1a4, win or 0x7fffffff).d(0x1a8, ring - 1)
              .d(0x1ac, 16).q(0x1b0, mem.put(sink)).q(0x1b8, mem.put(tab)).q(0x1c0, mem.put(r)).d(0x1cc, ext).d(0x1d0, nh))
-        K.launch("k_g_attn_i", (kvh, (B + 31) // 32, 1), 64 * group, p.bytes(), mem, shmem=0xb000)
+        if B == 1:
+            p.d(0x1d4, (65535 + group) // group)
+            K.launch("k_g_attn1_i", (nh, 1, 1), 512, p.bytes(), mem, shmem=0x2100)
+        else:
+            K.launch("k_g_attn_i", (kvh, (B + 31) // 32, 1), 64 * group, p.bytes(), mem, shmem=0xb000)
         got = mem.get(O, F, B * nh * hd).astype(np.float64)
         err = float(np.max(np.abs(got - want.ravel()))) / float(np.sqrt(np.mean(want ** 2))) if np.isfinite(got).all() else float("inf")
-        good = err < 1.5e-2 and bool((mem.get(O + 4 * B * nh * hd, np.uint8, 4 * nh * hd) == 0xA5).all())
+        good = err < (1.5e-2 if B > 1 else 1e-4) and bool((mem.get(O + 4 * B * nh * hd, np.uint8, 4 * nh * hd) == 0xA5).all())
         print("%s fast attn kvh=%d group=%d pos=%d B=%d win=%d ext=%d: max |d| / rms %.2e" % ("PASS" if good else "FAIL", kvh, group, first, B, win, ext, err))
         ok &= good
     return ok
@@ -254,7 +268,7 @@ def nv_rows(rng, n, Kd):
 def t_gemv(K, rng):
     ok = True
     for M, Kd, B, E, used, xmode, add in GEMV_CASES + [(6, 2304, 1, 3, 2, 0, 0), (5, 1152, 1, 2, 2, 1, 0)]:
-        ok &= run_gemv(K, Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4), "k_x_gr_nv", "gemv nv", add)
+        ok &= run_gemv(K, Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4), "k_x_ge_nv", "gemv nv", add, 1 + M % 7)
     return ok
 
 
@@ -265,6 +279,32 @@ def t_gemm(K, rng):
                                           (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0)):
         c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
         ok &= run_gemm(K, c, "k_x_gs_nv", "gemm nv", add, tile=64, block=256, shmem=0x12000, rtile=32)
+    return ok
+
+
+def t_tile(K, rng):
+    """fast mode's prompt tile near the reference: one to five chunks of 64, rows of part of a tile, warps without a token"""
+    ok = True
+    for M, Kd, B, E, used, xmode, add in ((128, 128, 5, 1, 1, 0, 0), (32, 64, 3, 1, 1, 0, 1), (192, 192, 70, 1, 1, 0, 1), (64, 320, 34, 1, 1, 0, 0),
+                                          (128, 256, 66, 3, 2, 0, 0), (96, 448, 40, 5, 4, 1, 0), (160, 2304, 17, 2, 1, 0, 0)):
+        c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
+        mem, ldy, n = xemu.Memory(), M + 8, B * used
+        y = np.full((n, ldy), 7.5, F)
+        y[:, :M] = c.y0
+        Y = mem.put(y)
+        p, nt = c.params(mem, Y, ldy, add), (B + 63) // 64
+        if E > 1:
+            cnt, tab = lists(c, B)
+            w = tiles(cnt, 2)
+            p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(w)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * c.dev.shape[1])
+            nt = len(w)
+        K.launch("k_g_ink_tile", (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0xc000)
+        got = mem.get(Y, F, n * ldy).reshape(n, ldy)
+        want = (c.y0 + c.want if add else c.want).astype(np.float64)
+        err = np.abs(got[:, :M] - want).max() / np.sqrt((want * want).mean())
+        good = bool(err < 4e-3 and (got[:, M:] == 7.5).all())
+        print("%s fast tile M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d: %.1e" % ("PASS" if good else "FAIL", M, Kd, B, E, used, xmode, add, err), flush=True)
+        ok &= good
     return ok
 
 
@@ -336,7 +376,7 @@ def t_act(K, rng):
 
 
 F64 = ("mix", "route")                               # binary64 kernels (xemu alone runs them)
-GROUPS = {"mix": t_mix, "ctl": t_ctl, "conv": t_conv, "heads": t_heads, "attn": t_attn, "fattn": t_fattn, "gemv": t_gemv, "gemm": t_gemm, "route": t_route, "act": t_act}
+GROUPS = {"mix": t_mix, "ctl": t_ctl, "conv": t_conv, "heads": t_heads, "attn": t_attn, "fattn": t_fattn, "gemv": t_gemv, "gemm": t_gemm, "tile": t_tile, "route": t_route, "act": t_act}
 
 
 def main(names=()):

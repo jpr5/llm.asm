@@ -130,6 +130,16 @@ p_ink_gr:                               ; (this row is before every family's)
     test dword [rdi+OPA_K],63
     setz al
 .r: ret
+p_ink_norm1:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'inkl'
+    je p_x_norm_f
+    ret
+p_ink_gate1:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'inkl'
+    je p_x_glu
+    ret
 
 ; ---- res_mix: the row's state and the mixes, one launch
 p_ink_mix:                              ; with W0, or for the state alone
@@ -228,6 +238,35 @@ p_ink_ctl:
     test ecx,15
     setz al
 .r: ret
+; k_g_ink_dn1, _up1: rows of 2304 and 64 values at most
+p_ink_ctlf:
+    call p_ink_ctl
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_K],2 * 2304
+    ja .r
+    cmp dword [rdi+OPA_M],64
+    setbe al
+.r: ret
+a_ink_ctlf:
+    push rbx
+    mov rbx,rsi
+    call a_ink_ctl.bank
+    mov eax,[rbx+OPA_M]
+    shr eax,1
+    GRID eax,1,1
+    QNEW k_g_ink_up1, 104, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    call a_ink_ctl.bank
+    mov eax,[rbx+OPA_K]
+    shr eax,6                           ; K / 32
+    QG rcx, eax, 1, 1
+.r: pop rbx
+    ret
 a_ink_ctl:                              ; k_x_ink_dn*, then k_x_ink_up*
     push rbx
     mov rbx,rsi
@@ -510,6 +549,20 @@ a_ink_attnf:
     add r8d,31
     shr r8d,5
     GRID eax,r8w,1
+    ret
+; k_g_attn1_i: a workgroup a query head
+a_ink_attn1:
+    call a_ink_attnf
+    mov dword [rcx+18*4],(512 << 16) | X_QMD_VERSION
+    push rdx
+    mov r8d,[rdi+0x198]                 ; the group
+    lea eax,[r8+65535]
+    xor edx,edx
+    div r8d
+    pop rdx
+    mov [rdi+0x1d4],eax
+    mov eax,[rsi+ATA_NH]
+    GRID eax,1,1
     ret
 ; k_x_attn_iq: a group of four query heads or fewer, caches of whole eights of rows and 64 chunks at most
 p_ink_attq:

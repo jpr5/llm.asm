@@ -7,8 +7,8 @@
 // slot, or a token), and the engine has a counter of its own that moves inside
 // a long step (engine_beats: a layer). The cores that wait for work (smp.s:
 // parked, or in plat_event_wait) call wd_look, and one of them at a time
-// compares: neither counter has moved for watchdog= seconds, or the loop has
-// not turned for LOOP_TIMES as long while the engine still counts -> the
+// compares: neither counter has moved for watchdog= seconds (TIE_WATCHDOG= in
+// the user data wins), or the loop has not turned for LOOP_TIMES as long while the engine still counts -> the
 // machine is restarted. The generic timer's event stream (EVENT_STREAM) ends
 // their WFE often enough.
 //
@@ -51,7 +51,7 @@
         .equ    WDS_LEFT,       2               // stands still, and stays so
 
         .text
-        .global wd_efi, wd_start, wd_stop, wd_look, wd_json, wd_fault, g_wd_beat
+        .global wd_parse, wd_efi, wd_start, wd_stop, wd_look, wd_json, wd_fault, g_wd_beat
 
 // wd_efi(): before ExitBootServices: what the last start left behind is read
 // and deleted
@@ -129,26 +129,24 @@ wd_start:
         bl      kputu
         KPUTS   "\n"
 1:      mov     x19, #WD_DEFAULT
-        LDG     x9, g_cfg + CFG_WATCHDOG
+        LDG     x0, g_cfg + CFG_WATCHDOG
+        cbz     x0, 3f
+        bl      k_strlen
+        mov     x1, x0
+        LDG     x0, g_cfg + CFG_WATCHDOG
+        bl      wd_parse
+        tbnz    x0, #63, 2f
+        mov     x19, x0
+        b       3f
+2:      KPUTS   "watchdog: watchdog= in LLM.CFG is not 0 to 86400: the default is kept\n"
+3:      LDG     x9, g_md_wd_set                 // the cloud's user data wins
         cbz     x9, 5f
-        mov     x10, #0                         // the value
-        mov     x11, #0                         // digits
-        mov     x12, #10
-        ldr     x13, =WD_LONGEST
-2:      ldrb    w14, [x9, x11]
-        cbz     w14, 3f
-        sub     w14, w14, #'0'
-        cmp     w14, #9
-        b.hi    4f
-        madd    x10, x10, x12, x14
-        cmp     x10, x13
-        b.hi    4f
-        add     x11, x11, #1
-        b       2b
-3:      cbz     x11, 4f
-        mov     x19, x10
+        LDG     x9, g_md_wd
+        tbnz    x9, #63, 4f
+        mov     x19, x9
+        KPUTS   "watchdog: TIE_WATCHDOG in the user data decides\n"
         b       5f
-4:      KPUTS   "watchdog: watchdog= in LLM.CFG is not 0 to 86400: the default is kept\n"
+4:      KPUTS   "watchdog: TIE_WATCHDOG in the user data is not 0 to 86400: ignored\n"
 5:      cbz     x19, 7f
         ADRL    x0, wd_idle                     // with one engine thread no other core has
         mov     x1, #0                          // been started yet
@@ -175,11 +173,35 @@ wd_start:
         mov     x9, #1
         stlr    x9, [x10]
         b       9f
-7:      KPUTS   "watchdog: off (watchdog=0)\n"
+7:      KPUTS   "watchdog: off (set to 0)\n"
         b       9f
 8:      KPUTS   "watchdog: off: this machine has one core, and another one has to watch it\n"
 9:      LEAVE
         .size wd_start, . - wd_start
+        .ltorg
+
+// wd_parse(x0 = text, x1 = length) -> x0 = 0 to WD_LONGEST, or -1. Leaf;
+// clobbers x9 to x13.
+wd_parse:
+        mov     x9, #0                          // the value
+        mov     x10, #0
+        mov     x11, #10
+        ldr     x12, =WD_LONGEST
+        cbz     x1, 2f
+1:      ldrb    w13, [x0, x10]
+        sub     w13, w13, #'0'
+        cmp     w13, #9
+        b.hi    2f
+        madd    x9, x9, x11, x13
+        cmp     x9, x12
+        b.hi    2f
+        add     x10, x10, #1
+        cmp     x10, x1
+        b.lo    1b
+        mov     x0, x9
+        ret
+2:      mov     x0, #-1
+        ret
         .ltorg
 
 // " on YYYY-MM-DD at HH:MM:SS UTC", when the machine had a clock

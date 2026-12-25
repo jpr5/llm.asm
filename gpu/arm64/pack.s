@@ -975,7 +975,7 @@ p_x_rope_r:                                     // the first 96 of 128, nothing 
 // Qwen3.5.  Its alpha and beta (at most 64 rows) are f32 dot products in exact
 // mode, whatever the file's type; of the proven rows Q8_0's alone does that
         .equ    X35_ABM, 64
-        .globl  p_x_norm_l, p_x35_mv, p_x35_mm, p_x35_dot, p_x35_conv, p_x35_delta, p_x35_gnorm, p_x35_rope
+        .globl  p_x_norm_l, p_x35_mv, p_x35_mm, p_x35_dot, p_x35_dotf, p_x35_conv, p_x35_delta, p_x35_gnorm, p_x35_rope
         .globl  p_x35_att, p_x35_att_any, p_x35_att_t, p_x35_att_b, p_x35_att_c, p_x35_glu1, p_x35_glub
 p_x_norm_l:
         ldr     w9, [x0, #OPA_K]
@@ -1007,6 +1007,8 @@ p_x35_dot:
         tst     w9, #255
         cset    w0, eq
         ret
+p_x35_dotf:                             // (k_x_dot_q8f and k_x_dot_f32f: no Blackwell chip has run them)
+        b       no
 p_x35_conv:
         ldr     w10, [x0, #OPA_M]
         tst     w10, #127

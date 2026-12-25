@@ -215,7 +215,7 @@ def run_case(args, mport, case):
     return fails
 
 
-# The TCP per-peer cap from the user data and from LLM.CFG: (name, LLM.CFG
+# The TCP per-peer cap and the watchdog from the user data and from LLM.CFG: (name, LLM.CFG
 # lines, user data or None (no metadata lookup), console lines, the cap
 # /readyz reports, its body, what to try: a cap N held from this host (every
 # connection through QEMU's user network comes from one address) or "off")
@@ -229,6 +229,14 @@ TCP_CASES = [
       "tcp: per-peer cap 8 connections"], "8", b"ready\n", None),
     ("tcp_userdata_wins", "metadata=gcp\nallow_unprotected_tcp=1\n", b"TIE_ALLOW_UNPROTECTED_TCP=0\n",
      ["tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
+    ("wd_userdata_7", "metadata=aws\nwatchdog=300\n", b"TIE_TOKEN=tok-1\nTIE_WATCHDOG=7 \r\n",
+     ["watchdog: TIE_WATCHDOG in the user data decides",
+      "watchdog: the machine restarts when the engine stands still for 7 s"], "16", b"ready\n", None),
+    ("wd_userdata_off", "metadata=gcp\n", b"TIE_WATCHDOG=0\n",
+     ["watchdog: off (set to 0)"], "16", b"ready\n", None),
+    ("wd_userdata_invalid", "metadata=aws\nwatchdog=300\n", b"TIE_WATCHDOG=2m\n",
+     ["watchdog: TIE_WATCHDOG in the user data is not 0 to 86400: ignored",
+      "stands still for 300 s"], "16", b"ready\n", None),
     ("tcp_cfg_invalid", "tcp_peer_conns=0\n", None,
      ["tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept",
       "tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
@@ -258,7 +266,7 @@ def run_tcp(args, mport, case):
     cfg = "mode=server\nport=8080\nmodel=LLM.CFG\n" + cfg_extra
     if "metadata=" in cfg_extra:
         cfg += "metadata_addr=10.0.2.2:%d\n" % mport
-    m = bm_test.Machine(args, cfg, 1, None, "virt", net_port=port, tcp_peer_conns=None)
+    m = bm_test.Machine(args, cfg, 2 if name.startswith("wd_") else 1, None, "virt", net_port=port, tcp_peer_conns=None)
 
     def check(ok, what):
         nonlocal fails
@@ -267,7 +275,8 @@ def run_tcp(args, mport, case):
 
     idle = []
     try:
-        con = m.wait_for(b"http: listening").decode("latin1")
+        m.wait_for(b"http: listening")
+        con = m.wait_for(said[-1].encode()).decode("latin1")    # (the watchdog's come after it)
         for line in said:
             check(line in con, "console: %r" % line)
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)

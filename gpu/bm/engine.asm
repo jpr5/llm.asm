@@ -368,6 +368,10 @@ engine_init:
     jne .probe
     mov dword [r13+rax],PM_FAST | PM_FTEST
 .probe:
+    lea rax,[rel GPU_FAMILY]            ; the probe asks which GPU it is, too (prog.asm, q36_ran)
+    call [rax+GF_SM_COUNT]
+    mov rcx,[rbx+BT_SMS]
+    mov [r13+rcx],eax
     mov rax,[rel g_ple]                 ; Qwen4's second file, in host memory
     mov rcx,[rbx+BT_PLE]
     mov [r13+rcx],rax

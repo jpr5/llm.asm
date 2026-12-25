@@ -9,8 +9,8 @@
 #   qwen2    synth-q2-g4.gguf (Q4_K_M, biases) and synth-q2-h64.gguf (Qwen2.5-0.5B's Q8_0 file, heads of 64)
 #   phi3     synth-phi3-g4.gguf (Q5_K attn_qkv, Q6_K ffn_down)
 #   granite  synth-gr-g4.gguf
-# Prompts: 3 tokens and a generated one (the GEMVs), 40 (the GEMMs), 72 (their tiles of 64 x 128) and 72 in chunks
-# of 40, a second chunk past the first's keys.
+# Prompts: 3 tokens and a generated one (the GEMVs), 40 (the GEMMs), 140 (two of their tiles of 64 x 128) and 140 in
+# chunks of 72, a second chunk past the first's keys. (The phi3 file has 1,024 tokens.)
 # CARD=l4 or l40s: as that card (default: an A10G); its choice of tiles goes by the number of SMs.
 # CPU_ENGINE=FILE: the CPU engine (default build/asm-llm, make inference); GGUF_DIR: where gen_gguf.py's files are
 # (default build/gguf, written if missing). Needs nasm, GNU ld, python3 with numpy, cc.
@@ -23,7 +23,7 @@ cpu=${CPU_ENGINE:-$top/build/asm-llm}
 mkdir -p "$out"
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
-for n in 3 40 72; do seq -s , 300 7 $((300 + 7 * (n - 1))) > "$out/ids$n"; done
+for n in 3 40 140; do seq -s , 300 5 $((300 + 5 * (n - 1))) > "$out/ids$n"; done
 rc=0
 for f in ${*:-qwen3 llama mistral qwen2 phi3 granite}; do
 	case $f in
@@ -43,7 +43,7 @@ for f in ${*:-qwen3 llama mistral qwen2 phi3 granite}; do
 			python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only $m.gguf > /dev/null
 		fi
 		python3 "$top/tests/exact/gpu/fast_prompts.py" "$out/tieops-trace" "$cpu" "$d/$m.gguf" --kl 1e-3 \
-			"$out/ids3+1" "$out/ids40" "$out/ids72" "$out/ids72:40" || rc=1
+			"$out/ids3+1" "$out/ids40" "$out/ids140" "$out/ids140:72" || rc=1
 	done
 done
 [ $rc = 0 ] && echo "test_fast_dense: fast mode's logits close to the CPU's"

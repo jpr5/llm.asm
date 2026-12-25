@@ -195,6 +195,15 @@ p_x35_dot:
     setz al
 .r: ret
 
+p_x35_dotf:                             ; and of rows of 512 k values, where x_newn says so
+    call x_newn
+    jz .no
+    test dword [rdi+OPA_K],511
+    jz p_x35_dot
+.no:
+    xor eax,eax
+    ret
+
 a_x35_dot:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
@@ -220,7 +229,9 @@ a_x35_dot:
 
 %ifndef SASS_SM120
 p_x35_dot4:
-    xor eax,eax
+    call x35_new
+    mov eax,0
+    jz .r
     cmp dword [rdi+OPA_ROWS],4
     jb .r
     test dword [rdi+OPA_M],3
@@ -495,7 +506,9 @@ p_x35_att_b:                            ; at most 65,536 positions
 
 %ifndef SASS_SM120
 p_x35_att_q:                            ; groups of 2 to 8, a cache of whole groups of 4
-    mov eax,[rdi+ATA_KVSTRIDE]          ; positions, at most 32,768
+    call x35_new                        ; positions, at most 32,768
+    jz .no
+    mov eax,[rdi+ATA_KVSTRIDE]
     test eax,4 * 1024 - 1
     jnz .no
     cmp eax,32768 * 1024

@@ -9,7 +9,7 @@
 ; a long step (engine_beats: a layer, on the CPU; a prompt chunk, on a GPU).
 ; The cores that wait for work (smp.asm: parked, or in plat_event_wait) call
 ; wd_look, and one of them at a time compares: neither counter has moved for
-; watchdog= seconds, or the loop has not turned for LOOP_TIMES as long while
+; watchdog= seconds (TIE_WATCHDOG= in the user data wins), or the loop has not turned for LOOP_TIMES as long while
 ; the engine still counts -> the machine is restarted.
 ;
 ; Only http.asm's loop arms it, so loading, the model check and the engine's
@@ -52,13 +52,13 @@
 
 extern g_cfg, g_tsc_hz, g_efi_systab, g_cpus_up, kputs, kputu, kputx, kwrite, k_strlen
 extern plat_unix_time, plat_date, plat_reset, plat_reset_raw, mmu_fw_exec, clock_delay_us, engine_beats
-extern efi_puts, ob_s, ob_u
+extern efi_puts, ob_s, ob_u, g_md_wd, g_md_wd_set
 %ifdef BM_CVM
 extern g_tdx
 %endif
 
 section .text
-global wd_efi, wd_start, wd_stop, wd_look, wd_json, wd_fault, g_wd_beat
+global wd_parse, wd_efi, wd_start, wd_stop, wd_look, wd_json, wd_fault, g_wd_beat
 
 ; wd_efi(): before ExitBootServices: what the last start left behind is read
 ; and deleted. Firmware calls: 32 bytes of shadow space, rsp aligned.
@@ -129,28 +129,28 @@ wd_start:
     mov     ebx, WD_DEFAULT
     mov     rdi, [rel g_cfg + CFG_WATCHDOG]
     test    rdi, rdi
-    jz      .have
-    xor     eax, eax
-    xor     ecx, ecx
-.d: movzx   edx, byte [rdi + rcx]
-    test    edx, edx
-    jz      .end
-    sub     edx, '0'
-    cmp     edx, 9
-    ja      .bad
-    imul    eax, eax, 10
-    add     eax, edx
-    cmp     eax, WD_LONGEST
-    ja      .bad
-    inc     ecx
-    jmp     .d
-.end:
-    test    ecx, ecx
-    jz      .bad
-    mov     ebx, eax
-    jmp     .have
+    jz      .user
+    call    k_strlen
+    mov     rsi, rax
+    mov     rdi, [rel g_cfg + CFG_WATCHDOG]
+    call    wd_parse
+    test    rax, rax
+    js      .bad
+    mov     rbx, rax
+    jmp     .user
 .bad:
     KPUTS   `watchdog: watchdog= in LLM.CFG is not 0 to 86400: the default is kept\n`
+.user:                                  ; the cloud's user data wins
+    cmp     qword [rel g_md_wd_set], 0
+    je      .have
+    mov     rax, [rel g_md_wd]
+    test    rax, rax
+    js      .ubad
+    mov     rbx, rax
+    KPUTS   `watchdog: TIE_WATCHDOG in the user data decides\n`
+    jmp     .have
+.ubad:
+    KPUTS   `watchdog: TIE_WATCHDOG in the user data is not 0 to 86400: ignored\n`
 .have:
     test    ebx, ebx
     jz      .off
@@ -173,11 +173,34 @@ wd_start:
     mov     qword [rel g_wd_armed], 1
     jmp     .r
 .off:
-    KPUTS   `watchdog: off (watchdog=0)\n`
+    KPUTS   `watchdog: off (set to 0)\n`
     jmp     .r
 .alone:
     KPUTS   `watchdog: off: this machine has one core, and another one has to watch it\n`
 .r: pop     rbx
+    ret
+
+; wd_parse(rdi = text, rsi = length) -> rax = 0 to WD_LONGEST, or -1. Clobbers
+; rcx, rdx.
+wd_parse:
+    xor     eax, eax
+    xor     ecx, ecx
+    test    rsi, rsi
+    jz      .bad
+.d: movzx   edx, byte [rdi + rcx]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .bad
+    imul    eax, eax, 10
+    add     eax, edx
+    cmp     eax, WD_LONGEST
+    ja      .bad
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .d
+    ret
+.bad:
+    mov     rax, -1
     ret
 
 ; " on YYYY-MM-DD at HH:MM:SS UTC", when the machine had a clock

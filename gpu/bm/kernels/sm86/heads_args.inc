@@ -117,9 +117,9 @@ p_h_att_o:                              ; any number of heads, at most 72 chunks
     xor eax,eax
 .r: ret
 
-p_h_att_ca:                             ; one token, any number of heads (k_x_attn_ca_h64)
+p_h_att_d:                             ; one token, any number of heads (k_x_attn_d_h64)
     call p_h_att
-    jmp x_ca_fits
+    jmp x_d_fits
 
 p_h_att_bw:                             ; the same with a window or sinks: groups of 8 too
     call p_h_att

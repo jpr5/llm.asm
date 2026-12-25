@@ -13,6 +13,9 @@ pack_code_start:
 %include "exact_gemm.inc"
 %include "exact_attn.inc"
 %include "exact_attnb.inc"
+%ifndef X_NO_KEEP
+%include "exact_attnd.inc"
+%endif
 %include "exact_attnp.inc"
 %include "exact_cv.inc"
 %include "exact_cv5.inc"
@@ -43,8 +46,11 @@ pack_code_start:
 %include "gemma_fast.inc"
 %include "gemma_moe.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
+%include "gemma_mix.inc"                ; Gemma 4's norms in one launch, and its router
+%include "gemma_route.inc"
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %include "exact_gemmw.inc"              ; ... in tiles of 128 rows
+%include "gemma_tile.inc"               ; ... in one pass, for fast mode
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
 %include "exact_dot4.inc"               ; ... and its alpha and beta for a prompt

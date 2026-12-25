@@ -191,6 +191,24 @@ def t_norm(K, L, rng, fast="k_x_norm_qf", shmem=0x3400, regs=80,
     return ok
 
 
+def t_normf(K, L, rng):
+    """k_x_norm_f: k_x_norm's bytes, in and out of its range"""
+    ok = True
+    for n, eps in ((32, 0.0), (96, 1e-5), (576, 1e-6), (2048, 1e-5), (2816, 1e-6), (3072, 0.0)):
+        x, g, out = norm_rows(rng, n), (rng.standard_normal(n) * 0.5 + 1).astype(np.float32), {}
+        for name, block in (("k_x_norm", 32), ("k_x_norm_f", 512)):
+            mem = xemu.Memory()
+            Y = mem.zeros(4 * len(x) * n + 256, 0xA5)
+            p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(x)).q(0x170, mem.put(g)).d(0x178, n).f(0x17c, eps).d(0x180, n)
+                 .d(0x184, n).d(0x188, 0).f(0x1b0, np.float32(1) / np.float32(n)))
+            K.launch(name, (len(x), 1, 1), block, p.bytes(), mem, shmem=0x3400, regs=80)
+            out[name] = mem.read(Y, 4 * len(x) * n + 256)
+        same = out["k_x_norm"] == out["k_x_norm_f"]
+        print("%s normf n=%d: k_x_norm's bytes" % ("PASS" if same else "FAIL", n))
+        ok &= same
+    return ok
+
+
 def t_bias(K, L, rng):
     ok = True
     for Kd, B, add in [(2880, 2, 1), (96, 3, 0)]:
@@ -203,7 +221,7 @@ def t_bias(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemms": t_gemms, "gemmw": t_gemmw, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "bias": t_bias}
+GROUPS = {"gemm": t_gemm, "gemms": t_gemms, "gemmw": t_gemmw, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "normf": t_normf, "bias": t_bias}
 
 
 def main():

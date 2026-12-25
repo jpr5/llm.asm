@@ -116,7 +116,7 @@ image, where nothing else runs, removes this layer
 
 ```bash
 scripts/tie build FILE.gguf --name NAME ... --attest          # a model of your own
-scripts/tie build --row ROW --form server --attest            # a row of models.tsv
+scripts/tie build --row ROW --form server --attest            # a row of models.tsv, into a file (--push: a registry)
 make image-server ATTEST=1 ...                                # the Dockerfile directly
 make build/server/server-attest-linux-amd64                   # the server binary alone
 ```
@@ -1135,7 +1135,8 @@ too. On Azure:
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
-  `TIE_ALLOW_UNPROTECTED_TCP`). The token decides who may call the API, not
+  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`), so a changed value doesn't show in
+  `tie verify`. The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
   user data could read it anyway, as it can read the plain HTTP the image
   serves. The launch measurement is the paravisor's and checked
@@ -1175,6 +1176,8 @@ The no-OS GPU image ([gpu/README.md](../gpu/README.md#the-bare-metal-gpu-image-b
 (A10G), g6 (L4) and g6e (L40S).  It ran on all three ([Tested](#tested)).  Only our own code and
 NVIDIA's firmware start there: no operating system and no NVIDIA driver (`x86/baremetal/platform/nitro.asm`).
 
+**Step by step**, from the start to the replay on a CPU: [ATTESTED-GPU.md](ATTESTED-GPU.md).
+
 **What it shows.**  AWS vouches that the instance started this image, with this model, these settings and this GPU firmware.  With a receipt, that it gave
 this answer to this request.
 
@@ -1184,7 +1187,7 @@ this answer to this request.
 - **Nothing is hidden from AWS.**  The instance's memory and the GPU's are not encrypted against it.
 - **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat and the token, and use the server with it.  Changing an answer shows, with a
   receipt.
-- The user data and its token are not measured, as [above](#the-bare-metal-image).  A `token=` in `LLM.CFG` is, so somebody who has your evidence
+- The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others), as [above](#the-bare-metal-image): `tie verify` doesn't show them.  A `token=` in `LLM.CFG` is, so somebody who has your evidence
   could try out a weak one.  Give the token in the user data.
 
 It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` takes it only with `--attest-platform nitrotpm`.
@@ -1232,7 +1235,7 @@ answer to this request.
 - **No chip maker signs.**  Neither Intel, AMD nor Arm has a part in it.  If AWS lies, or somebody has AWS's hypervisor in his hands, the evidence is worth nothing.
 - **Nothing is hidden from AWS.**  The instance's memory is not encrypted against it.  Where that matters, use a confidential VM: there AMD or Intel signs.
 - **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.
-- The user data and its token are not measured.
+- The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others): `tie verify` doesn't show them.
 
 `tie verify` takes it only with `--attest-platform nitrotpm`, and says whose word it is.
 
@@ -1358,9 +1361,11 @@ them with the quote:
   model and the GPU firmware given. Five answers were the ones recorded from the CPU engine, and each receipt got
   evidence that passed. Refused: another boot file, another model, no `--attest-platform`, no token, and from the saved
   files a changed answer, another request, and evidence for a nonce alone. A changed image was not started on AWS.
-- The same checks with larger models, December 24, 2026: gpt-oss-20b and Muse Glimmer 1.5 30B, each on
-  a g5.xlarge and a g6.xlarge, and Gemma 4 26B-A4B on a g6.xlarge.  Muse Glimmer and Gemma are larger than the memory that's free
-  there.  All of it passed.  The images' receipts replayed on the CPU engine, and the CPU engine's on the images.
+- The same checks with larger models, December 24, 2026: gpt-oss-20b, Muse Glimmer 1.5 30B and Gemma 4 26B-A4B,
+  each on a g5.xlarge and a g6.xlarge, and Muse Glimmer on a g6e.xlarge.  Muse Glimmer and Gemma are larger than the memory that's
+  free in the first two.  All of it passed.  The images' receipts replayed on the CPU engine, and the CPU engine's on the images.
+- Qwen4-35B-A3B on a g6.xlarge, the same day: a fifth event, `ple`, is its second file.  The evidence for five receipts passed from
+  the saved files, and a changed answer was refused.
 - The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
   December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of
   2.5 GB in 8 GB of memory, serving 56, 50 and 58 seconds after the instance was asked for.  `tie verify` on a Mac passed with

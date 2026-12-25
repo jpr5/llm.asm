@@ -129,7 +129,9 @@ name: Release images
 # Before anything is built, the plan job stops a tag whose version has no
 # entry in CHANGELOG.md, or while the repository's description and topics on
 # GitHub are not those of scripts/dist/repository.json
-# (scripts/dist/check-release.sh; docs/DISTRIBUTION.md, "Before the tag").
+# (scripts/dist/check-release.sh; docs/DISTRIBUTION.md, "Before the tag"), or when
+# docs/ATTESTED-GPU.md promises an image that the variables don't make
+# (scripts/dist/check-guide.py; the `tie` job looks again, at what was built).
 #
 # A fork has none of the variables, so every job is skipped there.
 # The actions are pinned to commit ids; the comment beside each is its tag.
@@ -286,6 +288,17 @@ jobs:
           else
             sh scripts/dist/check-release.sh || echo "::warning::a release would stop here: see this step's log"
           fi
+      - name: Every image that docs/ATTESTED-GPU.md has its reader use
+        env:
+          ROWS: ${{ inputs.rows || vars.DIST_ROWS }}
+          GPU_ROWS: ${{ inputs.gpu_rows || vars.DIST_GPU_ROWS }}
+          ATTEST_ROWS: ${{ inputs.attest_rows || vars.DIST_ATTEST_ROWS }}
+          AMI_ROLE: ${{ vars.DIST_AMI_ROLE_ARN }}
+        run: |
+          python3 scripts/dist/check-guide.py || {
+            [ "$GITHUB_REF_TYPE" != tag ] || { echo "::error::a guide promises an image that this release doesn't publish: see this step's log (docs/DISTRIBUTION.md, \"Before the tag\")"; exit 1; }
+            echo "::warning::a release would stop here: see this step's log"
+          }
       - name: Rows and kinds to build
         id: matrix
         env:
@@ -511,14 +524,16 @@ jobs:
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
           if [ "$ATTEST" = 1 ]; then set -- --attest; else set --; fi
-          python3 scripts/tie build --row "$ROW" --form "$KIND" "$@"
+          python3 scripts/tie build --row "$ROW" --form "$KIND" --push "$@"
 
       - name: The image as it was built before (dry run, compare_ref)
         if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
         run: |
           git fetch --depth 1 origin "$COMPARE_REF"
           git worktree add ../before FETCH_HEAD
-          (cd ../before && IMAGE_NAME="$IMAGE_NAME-before" sh scripts/dist/build-push.sh "$ROW" "$KIND")
+          # (older ones push without being told to)
+          if grep -q -- '^#   --push ' ../before/scripts/dist/build-push.sh; then set -- --push; else set --; fi
+          (cd ../before && IMAGE_NAME="$IMAGE_NAME-before" sh scripts/dist/build-push.sh "$@" "$ROW" "$KIND")
 
       - name: What differs, file by file (dry run, compare_ref)
         if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
@@ -697,7 +712,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends python3-numpy
           eval "$(sh scripts/dist/fetch-weights.sh "$ROW" | grep -E '^(WEIGHTS|EXTRA_REVISION)=' | sed 's/^/export /')"
-          python3 scripts/tie build --row "$ROW" --form server
+          python3 scripts/tie build --row "$ROW" --form server --push
           # the docker daemon will not pull from the runner's plain-HTTP registry: crane does
           crane pull --platform "linux/${{ matrix.arch }}" "$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION" /tmp/img.tar
           docker load -i /tmp/img.tar && rm -f /tmp/img.tar
@@ -2165,6 +2180,15 @@ jobs:
           fi
           sh scripts/dist/tie-program.sh "$@"
           build/dist/tie/tie-linux-amd64 version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The GPU images that docs/ATTESTED-GPU.md names are in it
+        if: github.ref_type == 'tag'
+        env:
+          WITHOUT_GPU: ${{ vars.DIST_PUBLISH_WITHOUT_GPU }}
+        run: |
+          python3 scripts/dist/check-guide.py --images build/dist/tie/images.json || {
+            [ "$WITHOUT_GPU" = "$GITHUB_REF_NAME" ] || { echo "::error::tie doesn't know a GPU image that docs/ATTESTED-GPU.md names: run the failed gpu jobs again, then this one"; exit 1; }
+            echo "::warning::$GITHUB_REF_NAME goes out without its GPU images (DIST_PUBLISH_WITHOUT_GPU): docs/ATTESTED-GPU.md doesn't work with it"
+          }
       - name: Sign, check and attach
         if: github.ref_type == 'tag'
         env:

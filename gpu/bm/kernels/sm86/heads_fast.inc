@@ -1234,7 +1234,7 @@ align 256
     S_NOP               CTRL_WAIT(3, 2)
     S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)
     S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(1)
-    %if %3 == 1
+    %if %3
     HF_SPLIT_WHO
     %else
     S_IMAD_R            R3, R2, R22, RZ, CTRL_ALU(6)
@@ -1248,12 +1248,12 @@ align 256
     S_MOV_C0            R11, 0x19c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R25, 1, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R25, 1, R10, CTRL_ALU(1)
-    %if %3 == 1
+    %if %3
     S_ISETP_U32_I       CMP_EQ, P4, R122, 0, CTRL_ALU(1)       ; the KV head's first CTA
     %else
     S_ISETP_U32_R       CMP_EQ, P4, R2, R26, CTRL_ALU(1)       ; the group's first head
     %endif
-    %if %3 == 1
+    %if %3
     HF_SPLIT_SETUP
     %else
     S_ISETP_U32_I       CMP_GE, P0, R1, 2, CTRL_ALU(1)
@@ -1268,7 +1268,7 @@ align 256
     S_MOV_C0            R23, 0x174, CTRL_ALU(6)
     S_SEL_R             R20, R20, R22, P1, CTRL_ALU(1)
     S_SEL_R             R21, R21, R23, P1, CTRL_ALU(1)
-    %if %3 == 1
+    %if %3
     S_SEL_R             R27, R50, R3, P1, CTRL_ALU(1)          ; the head's row there
     %else
     S_SEL_R             R27, R2, R3, P1, CTRL_ALU(1)           ; the head's row there
@@ -1323,7 +1323,7 @@ align 256
     %assign _j (_j + 1)
     %endrep
     S_NOP               CTRL_ALU(4)
-    %if %3 == 1
+    %if %3
     S_STS_64            R51, 0, R42, CTRL_RD(2, 1), PRED_P2
     S_STS_64            R51, 128, R44, CTRL_RD(2, 2), PRED_P2
     %else
@@ -1375,16 +1375,9 @@ align 256
     S_BAR_SYNC          CTRL_ALU(6)
     ; ---- a lane's values 2 lane, + 1 of q; the rows of warp, warp + 16, ..
     S_IMAD_I            R19, R0, 8, RZ, CTRL_ALU(1)
-    %if %3 == 1
+    %if %3
     S_BRA               .split, PRED_P5, CTRL_ALU(5)
     S_IADD3_R           R5, R1, R52, RZ, CTRL_ALU(6)           ; the warp's first
-    %elif %3 == 2
-    S_MOV_C0            R20, 0x1f0, CTRL_ALU(1)
-    S_IADD3_I           R21, R4, 1, RZ, CTRL_ALU(6)
-    S_ISETP_U32_R       CMP_GE, P0, R20, R21, CTRL_ALU(1)
-    S_ISUB_R            R21, R21, R20, CTRL_YLD(13)
-    S_SEL_R             R21, RZ, R21, P0, CTRL_ALU(6)
-    S_IADD3_R           R5, R1, R21, RZ, CTRL_ALU(6)           ; the warp's first
     %endif
     %if %3
     S_IMAD_I            R26, R5, 128, RZ, CTRL_ALU(6)
@@ -1514,7 +1507,7 @@ align 256
     S_IMAD_WIDE_U32_I   R10, R6, 8192, R10, CTRL_ALU(1)
     S_IADD3_I           R5, R5, 64, RZ, CTRL_ALU(5)
     S_BRA               .lp, PRED_PT, CTRL_ALU(5)
-%if %3 == 1
+%if %3
     HF_SPLIT
 %else
 .joined:
@@ -1543,18 +1536,6 @@ align 256
     %assign _j (_j + 1)
     %endrep
     S_FMUL_I            R14, R14, (HF_LOG2E | 0x80000000), CTRL_ALU(6)
-    %if %3 == 2
-    S_MOV_C0            R62, 0x1f8, CTRL_ALU(1)
-    S_MOV_C0            R63, 0x1fc, CTRL_ALU(1)
-    S_MOV_I             R60, 0xff800000, CTRL_ALU(5)
-    S_LOP3_R            R61, R62, R63, LOP3_OR, CTRL_ALU(6)
-    S_ISETP_U32_I       CMP_NE, P0, R61, 0, CTRL_YLD(13)
-    S_IMAD_WIDE_U32_I   R62, R2, 4, R62, CTRL_ALU(6)
-    S_LDG_E             R60, R62, 0, CTRL_WR(1, 2), PRED_P0
-    S_NOP               CTRL_WAIT(2, 6)
-    S_FFMA_R            R60, R60, R18, R14, CTRL_ALU(6)
-    S_MUFU              MUFU_EX2, R60, R60, CTRL_WR(0, 1)
-    %endif
     %assign _j 0
     %rep 16
     S_FFMA_R            (20 + 2 * _j), (20 + 2 * _j), R18, R14, CTRL_ALU(1)
@@ -1574,9 +1555,6 @@ align 256
     S_FFMA_R            R15, (20 + 2 * _j), (21 + 2 * _j), R15, CTRL_ALU(6)    ; L
     %assign _j (_j + 1)
     %endrep
-    %if %3 == 2
-    S_FADD_R            R15, R15, R60, CTRL_ALU(6)             ; + the sink
-    %endif
     S_MUFU              MUFU_RCP, R15, R15, CTRL_WR(0, 1)
     %assign _j 0
     %rep 4
@@ -1610,7 +1588,6 @@ align 256
 HF_ATTN1 k_h_attn_1, 0
 HF_ATTN1 k_h_attn_1b, 1
 HF_ATTN1 k_h_attn_1bw, 1, 1
-HF_ATTN1 k_h_attn_1bo, 1, 2               ; k_h_attn_1bw as it was: the GPUs that have not run it yet
 
 ; ----------------------------------------------------------------------------
 ; A chunk's RoPE and KV store (exact_rope.inc's kernels, the caches FP16):

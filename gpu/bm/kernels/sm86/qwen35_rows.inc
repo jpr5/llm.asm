@@ -85,7 +85,7 @@ TROW OP_MATMUL, WT_IQ4_NL, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, k_
 %endif
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
-TROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
+ROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
 %ifdef SASS_SM120
 ; SM120: a chunk's Q4_K GEMM on the GGUF blocks, as upstream's Blackwell
 ; qwen35 does (sm120_args.inc), with the output's row stride (LDY)

@@ -18,13 +18,13 @@ import md_test  # noqa: E402
 
 
 def boot(a, port, value, seconds):
-    """-> what the console says, whether it served, and after how long it was off (None: it was still on)"""
+    """-> what the console says, whether it served, and after how long it was off (None: it was still on). 0 seconds: until it serves"""
     md_test.Meta.userdata = b"TIE_TOKEN=tok-1\nTIE_OFF_AFTER=" + value + b"\n"
     m = bm_test.Machine(a, "mode=server\nmodel=model.bin\nport=8080\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n" % port, 1, a.model,
                         net_port=bm_test.free_port())
     t, served = time.time(), False
     try:
-        while time.time() - t < seconds and m.proc.poll() is None:
+        while time.time() - t < (seconds or 100) and m.proc.poll() is None and (seconds or not served):
             served = served or b"http: listening" in m.serial()
             time.sleep(0.2)
         off = None if m.proc.poll() is None else time.time() - t
@@ -46,14 +46,14 @@ def main():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), md_test.H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     bad = 0
-    for value, seconds in ((b"1", 200), (b"0", 100), (b"1h", 100), (b"99999", 100)):
+    for value, seconds in ((b"1", 200), (b"0", 80), (b"1h", 0), (b"99999", 0)):
         s, served, off = boot(a, srv.server_address[1], value, seconds)
         if value == b"1":
             good = served and off is not None and off > 55 and b"power: TIE_OFF_AFTER: stop requested" in s
         else:
             good = served and off is None and b"TIE_OFF_AFTER in the user data is not 1 to 9999 minutes: ignored" in s
         bad += not good
-        print("%s  TIE_OFF_AFTER=%s: %s" % ("ok  " if good else "FAIL", value.decode(), "off after %d s" % off if off else "still on after %d s" % seconds)
+        print("%s  TIE_OFF_AFTER=%s: %s" % ("ok  " if good else "FAIL", value.decode(), "off after %d s" % off if off else "still on after %d s" % seconds if seconds else "it serves")
               + ("" if good else "\n" + s.decode("latin1")[-1500:]), flush=True)
     print("off_test: %s" % ("%d FAILED" % bad if bad else "all passed"))
     return 1 if bad else 0

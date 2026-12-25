@@ -975,6 +975,9 @@ CFG
 	check "machines: Azure, by the community gallery's name" grep -qxF "qwen3-0.6b:no-os:azure::/CommunityGalleries/pub-name/Images/tie-$ROW-amd64-attest/Versions/0.5.0=$AF" "$T/out"
 	check "machines: Google Cloud, as PROJECT/IMAGE" grep -qxF "qwen3-0.6b:no-os:google::p/tie-qwen3-0-6b-q8-0-v0-5-0-amd64-attest=$AF" "$T/out"
 	check "machines: the GPU image, by its AMI" grep -qxF "qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ad10x:111122223333=$GF" "$T/out"
+	mkdir -p "$T/ex2/g"; echo '{}' > "$T/ex2/g/tie-gpt-oss-20b-mxfp4-v0.5.0-amd64-nvidia-ga10x.img.expect.json"
+	runs env AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex2"
+	check "machines: a larger model's GPU image, once DIST_GPU_DISK_ROWS has it" out_has "^gpt-oss-20b:gpu:aws:nvidia-ga10x:tie-gpt-oss-20b-mxfp4-v0.5.0-amd64-nvidia-ga10x:111122223333="
 	runs sh "$D/machines.sh" "$T/ex" "$T/none"
 	check "machines: no cloud made an image: none named" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
 	runs env VERSION=0.6.0 AMI_OWNER=111122223333 sh "$D/machines.sh" "$T/ex" "$T/na"
@@ -1861,7 +1864,7 @@ if python3 "$SRC/scripts/dist/parts_test.py" > "$T/out" 2>&1; then check "parts.
 if python3 "$SRC/scripts/dist/rehearse_test.py" > "$T/out" 2>&1; then check "rehearse.py: rehearse_test.py" true; else cat "$T/out"; check "rehearse.py: rehearse_test.py" false; fi
 
 # --- check-guide.py ---------------------------------------------------------
-cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m" \
+cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0" \
 	ATTEST_ROWS=qwen3-0.6b-q8_0 AMI_ROLE=arn:aws:iam::111122223333:role/x "$@"; }
 G="$SRC/scripts/dist/check-guide.py"
 cg python3 "$G"
@@ -1869,6 +1872,8 @@ check "check-guide: settings that make every image" rc_is 0
 cg ATTEST_ROWS= python3 "$G"
 check "check-guide: without DIST_ATTEST_ROWS it stops" rc_is 1
 check "check-guide: and says why" out_has "DIST_ATTEST_ROWS is not set"
+cg GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4" python3 "$G"
+check "check-guide: a GPU container that gpu/README.md names and no row makes stops" sh -c "[ $_rc -eq 1 ] && grep -q 'not in DIST_GPU_ROWS: gemma-4-26b.*qwen4-35b-a3b-ud-iq4_xs\$' '$T/out'"
 cg AMI_ROLE= python3 "$G"
 check "check-guide: without the AMIs' role it stops" rc_is 1
 cg GPU_ROWS=qwen3-4b-q4_k_m python3 "$G"

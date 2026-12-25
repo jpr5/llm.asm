@@ -908,7 +908,7 @@ Every flag has an environment variable; the flag wins.
 ### Model file downloaded at start
 
 An image too large to carry its model (the `server-fetch` target of the
-Dockerfile, a `fetch` row of `scripts/dist/models.tsv`) has `MODEL_URL`,
+Dockerfile, or a GPU container of `scripts/gpu/container.sh`; a `fetch` row of `scripts/dist/models.tsv`) has `MODEL_URL`,
 `MODEL_SHA256` and `MODEL_SIZE` set. Before the engine starts, the server
 makes `MODEL_PATH` hold exactly that file (`fetch.go`):
 
@@ -916,8 +916,11 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
   with an error and leaves the file alone. After one check it writes
   `MODEL_PATH.sha256` (hash, size, modification time) and skips the check
   while they match.
-- Otherwise it downloads over HTTPS (`https://` only; `HTTPS_PROXY` is
-  honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
+- Before a download, the disk must have room for all that is still missing, a PLE
+  table included.  If not, the server says how much is needed and how much is free,
+  and exits.
+- Then it downloads over HTTPS (`https://` only, where the address leads on to
+  too; `HTTPS_PROXY` is honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
   request (up to 8 tries in a row, and again on the next start), checks the
   size and sha256 and only then renames the file. A file that does not
   check out is deleted. A transfer with no byte for two minutes is cut and

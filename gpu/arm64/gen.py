@@ -51,7 +51,7 @@ FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q
         "qwen35": """k_q8_planar k_quant_q8_1_vec k_embed_q4k k_embed_q5k k_embed_q6k k_rmsnorm_256 k_norm_quant256 k_gemv_q8_planar
                      k_matvec_q6_k_q8_1 k_gemm_q4k_hmma_sm86 k_gemm_q5k_hmma_sm86 k_gemm_q6k_hmma_sm86 k_gemv_q4k_1w k_gemv_q5k_1w
                      k_gemv_q5k_b4 k_gemv_q5k_b2 k_gemv_q6k_1w k_gemv_q6k_b4 k_gemv_q6k_b2 k_swiglu_batch_f32 k_conv4_l2_fused
-                     k_delta_gates_precompute k_delta128_prefill k_delta128_prefill_c4 k_delta128_prefill_c2 k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
+                     k_delta_gates_precompute k_delta128_prefill k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
                      k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
                      k_attn_gate_256_half""".split()}
 # Qwen3.5's Q5_K prompt GEMM once more as KERNEL_t, with the grid's x and y in each other's place: x counts the tiles of
@@ -71,6 +71,11 @@ MINE = ((2, ANY, 1, 0x21, "k_rmsnorm_q8_1", 40, 0x400, 1024, "q_norm81", 0, ANY,
         (3, 14, 4, 1, "k_gemm_q6_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
         (13, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_glu_gemm", "p_glu_same", 5, 2),
         (9, 12, 0, 0, "k_x_cv_q4kg", 72, 0x400, 32, "a_x35_cv", 0, 5, 1))
+# Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
+# q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
+# k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
+TILES = """k_quant_q8_xs_batch k_swiglu_quant_q8_xs_batch k_kq4_imma_128 k_kq4_glu_128 k_kq4g_imma_128 k_kq5g_imma_128 k_kq6_imma_128
+           k_kq6_glu_128 k_kq6g_imma_128 k_kq_fixup_128 k_kq_fixup_128w k_kq_fixup_128e""".split()
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
 FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
 UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
@@ -178,6 +183,26 @@ def fast_kernels():
     return out
 
 
+def tiles():
+    """TILES' bytes, by name"""
+    out, dense = {}, os.path.join(ROOT, "00-engine/kernels/sm86/dense/")
+    for names, more, tail in ((TILES, [], ""), (["k_kq4_imma_128"], ["-DRUB=(1 << 59)"], "r")):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "t.asm"), "w") as f:
+                f.write("section .rodata\nalign 256\n%macro S_PAD_256 0\nalign 256\n%endmacro\n" + "".join('%%include "%s"\n' % n for n in (
+                    "sass_sm86.inc", "q4k/sass_q4k_ext.inc", "q4k/kernels_kq_imma_sm86.inc", "kq128.inc")))
+            subprocess.run([NASM, "-f", "elf64", "-DSASS_SM120", "-DF32_ZERO=0", *more, "-I" + dense, "-I" + PACK + "/", "-o", os.path.join(d, "t.o"),
+                            os.path.join(d, "t.asm")], check=True, cwd=d)
+            x = Obj(os.path.join(d, "t.o"))
+        if any(s.startswith(".rela") for s in x.name):
+            raise SystemExit("gen.py: the int8 kernels have relocations")
+        for n in names:
+            sec, v = x.index(n)
+            end = min([a for (s, a), k in x.at.items() if s == sec and a > v and any(k_.startswith("k_") for k_ in k)] + [x.sec[sec][5]])
+            out[n + tail] = x.data(sec)[v:end]
+    return out
+
+
 def pack():
     """-> rows120.s, the kernels' image"""
     with tempfile.TemporaryDirectory() as d:
@@ -193,6 +218,10 @@ def pack():
     kernels = {n: v - a for (s, v), names in x.at.items() if s == sec and a <= v < b for n in names if n.startswith("k_")}
     fast = fast_kernels()
     for n, b in fast.items():               # after exact mode's, which stay where they are
+        image += bytes(-len(image) % 256)
+        kernels[n] = len(image)
+        image += b
+    for n, b in tiles().items():
         image += bytes(-len(image) % 256)
         kernels[n] = len(image)
         image += b

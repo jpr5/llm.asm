@@ -114,10 +114,6 @@ def main():
            for m in machines]
     t.check("Qwen3.5-4B, --tiles: Qwen3's kernels and its own, in turn", rc == 0 and new[0][0] > 0 and new == [[new[0][0], 0], [0, new[0][0]]] * 3 and
             out.count("  9216 x 2560 ") >= 4, (new, out))
-    rc, out, machines = ask_test.second(d, program, image, pace, ["--delta"], pace.NAMES, 6)
-    new = [sorted({(names[l["at"]][len("q35_k_delta128_prefill"):], l["grid"][0]) for l in m.list if names[l["at"]].startswith("q35_k_delta128_prefill")}) for m in machines]
-    t.check("Qwen3.5-4B, --delta: parts of eight, four and two columns", rc == 0 and new[:5] == [[("", 128)], [("_c4", 256)], [("_c2", 512)], [("", 128)], [("", 128)]] and
-            "fast mode alone" in out, (new, out))
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

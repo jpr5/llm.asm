@@ -500,7 +500,7 @@ def emulator():
 
     def work(m, l):
         name = l["name"] = name_at[l["at"]]
-        a = at.get(name)
+        a = at.get(name[:-1] if name == "k_kq4_imma_128r" else name)     # (gen.py: marked operands, the same results)
         if name == "k_f16p":                        # this engine's own
             a, s, e = 0, name, None
             if s not in images:
@@ -521,7 +521,7 @@ def emulator():
         k, grid, t0 = images[s], l["grid"], time.time()
         k.syms = {"e": a - s if e else 0}
         ctas = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_matvec_", "k_gemm_", "q35_k_gem", "q35_k_matvec_")) and len(ctas) > 16 else 1
+        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_matvec_", "k_gemm_", "k_kq", "q35_k_gem", "q35_k_matvec_")) and len(ctas) > 16 else 1
 
         def some(c):
             k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), Mem(m), shmem=max(l["shared"], 0x400), ctas=c, audit=False)
@@ -690,37 +690,6 @@ def turned(a, work):
             continue
         check("%s with x and y in each other's place: the same %d numbers" % (name, tokens * rows), got[0] == got[1] and len(set(got[0][::4])) > 9 and
               all(any(got[0][(t * rows + r) * 4:][:4]) for t in range(0, tokens, 7) for r in range(0, rows, 9)))
-    deltas(xemu, o, rnd)
-
-
-def deltas(xemu, o, rnd):
-    """A prompt's delta rule in parts of eight, four and two columns (HOW_DELTA): the same outputs and states"""
-    d = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
-    src = {}
-    for n in ("kernels.asm", "kernels_prefill.asm", "kernels_sm120_prefill.asm"):
-        with open(os.path.join(d, n)) as f:
-            src[n] = f.read()
-    numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", src["kernels.asm"] + src["kernels_prefill.asm"], re.M))
-    one, two = src["kernels_prefill.asm"], src["kernels_sm120_prefill.asm"]
-    four = one[one.index("%macro DELTA_READ 3"):one.index("DELTA_PREFILL k_delta128_prefill, 8")] + "DELTA_PREFILL k_c4, 4\n"
-    two = two[two.index("%macro DELTA_READ_C2 3"):]
-    two = two[:two.index("FINISH\n", two.index("KERNEL k_delta128_prefill_c2")) + 7]
-    keys, heads, tokens, got = 2, 4, 5, []
-    rows = [struct.pack("<%df" % n, *(rnd.gauss(0, m) for _ in range(n))) for n, m in (
-        (tokens * keys * 128, 0.1), (tokens * keys * 128, 0.1), (tokens * heads * 128, 1), (heads * 128 * 128, 0.5))]
-    gates = [struct.pack("<%df" % (tokens * heads), *(rnd.random() for _ in range(tokens * heads))) for _ in range(2)]
-    for code, part in ((one_kernel(o, "q35_k_delta128_prefill"), 8), (four, 4), (two, 2)):
-        if part < 8:
-            code = xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + code, extra_inc=[d + "/"])[0]
-        mem = xemu.Memory()
-        at = [0x10000000 + (i << 24) for i in range(7)]         # q, k, v, g, beta, the state, the output
-        for va, b in zip(at, (*rows[:3], *gates, rows[3], bytes(tokens * heads * 512))):
-            mem.write(va, b)
-        args = struct.pack("<7QIIII", *at, keys, heads, heads * 128, tokens)
-        xemu.Kernels(code, {"e": 0}).launch("e", (heads * 32 // part, 1, 1), 128, args, mem, audit=False)
-        got.append((bytes(mem.read(at[5], heads << 16)), bytes(mem.read(at[6], tokens * heads * 512))))
-    check("the delta rule in parts of eight, four and two columns: the same %d outputs and %d values of state" % (tokens * heads * 128, heads << 14),
-          got[0] == got[1] == got[2] and got[0][0] != rows[3] and any(got[0][1]))
 
 
 def main():

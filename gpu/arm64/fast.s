@@ -805,14 +805,6 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         add     x0, x3, #SLOT                   // the row's second slot
         IMM     w1, KO_q35_k_delta128_prefill
         mov     w2, #128
-        LDRG    x9, g_delta                     // under test: 4 or 2 columns a warp, not 8
-        cbz     x9, 1f
-        mov     w2, #116
-        IMM     w1, KO_q35_k_delta128_prefill_c4
-        IMM     w10, KO_q35_k_delta128_prefill_c2
-        cmp     x9, #1
-        csel    w1, w1, w10, eq
-1:
         mov     w3, #0x400
         mov     w4, #128
         bl      ops_qmd
@@ -832,9 +824,7 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         str     w9, [x0, #0x19c]
         lsl     w10, w9, #7
         str     w10, [x0, #0x1a0]
-        LDRG    x10, g_delta
-        add     w10, w10, #2
-        lsl     w9, w9, w10
+        lsl     w9, w9, #2
         mov     w10, #1
         GRID    w9, w10, w10
         LEAVE

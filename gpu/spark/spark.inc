@@ -60,8 +60,6 @@
         .equ    HOW_ROUND, 16                   // (gpu/arm64: fast mode, which may round as it likes, in place of exact mode)
         .equ    HOW_OWN, 32                     // with both: what mem_new gives in pages of 2 MiB is the GPU's own (nvrm.s, "The GPU's own memory")
         .equ    HOW_ENGINE, HOW_FAST + HOW_OWN  // the engine's way
-        .equ    HOW_DELTA, 192                  // (gpu/arm64: under test for Qwen3.5 in fast mode, a prompt's delta rule in smaller parts:
-                                                // 64: four columns of the state a warp, 128: two; without it eight)
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

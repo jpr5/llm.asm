@@ -4062,6 +4062,10 @@ test-spark-pace:
 # Beside llama.cpp and vLLM (gpu/spark/versus.py), with stand-ins for all three
 test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
+# A prompt's matrix products one by one (gpu/spark/gemm.py): small ones, today's
+# kernels and the int8 ones on the SASS emulator, against sums in binary64
+test-spark-gemm:
+	$(PYTHON) -B gpu/spark/gemm_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py turned
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
@@ -4145,6 +4149,7 @@ test-gpu-gated:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_kq128.py
 # Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
 # replace, bit for bit, and the static pass
 .PHONY: test-gpu-fast35

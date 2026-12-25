@@ -298,13 +298,16 @@ def t_tile(K, rng):
             w = tiles(cnt, 2)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(w)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * c.dev.shape[1])
             nt = len(w)
-        K.launch("k_g_ink_tile", (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0x18000)
-        got = mem.get(Y, F, n * ldy).reshape(n, ldy)
-        want = (c.y0 + c.want if add else c.want).astype(np.float64)
-        err = np.abs(got[:, :M] - want).max() / np.sqrt((want * want).mean())
-        good = bool(err < 4e-3 and (got[:, M:] == 7.5).all())
-        print("%s fast tile M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d: %.1e" % ("PASS" if good else "FAIL", M, Kd, B, E, used, xmode, add, err), flush=True)
-        ok &= good
+        for name, sm, most in (("k_g_ink_tile", 0x18000, 4e-3), ("k_g_ink_tile8", 0xf000, 5e-2)):
+            Y = mem.put(y)
+            p.q(0x160, Y)
+            K.launch(name, (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=sm)
+            got = mem.get(Y, F, n * ldy).reshape(n, ldy)
+            want = (c.y0 + c.want if add else c.want).astype(np.float64)
+            err = np.abs(got[:, :M] - want).max() / np.sqrt((want * want).mean())
+            good = bool(err < most and (got[:, M:] == 7.5).all())
+            print("%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d: %.1e" % ("PASS" if good else "FAIL", name, M, Kd, B, E, used, xmode, add, err), flush=True)
+            ok &= good
     return ok
 
 

@@ -263,8 +263,8 @@ own row count beside the chunk's B; and Q8_0 in `qwen3.ops`.
 CPU engines' worker protocol (aarch64/DESIGN.md, "Worker mode") on stdin and
 stdout, so TIE's Go server (`server/`) runs it as it runs `asm-llm`:
 `ENGINE_PATH=tie-metal`, `MODEL_PATH=MODEL.gguf`, `SLOTS=1`, `WORKERS=1`
-(`-t` and `--fast`, which the server passes, are accepted and change
-nothing). `gpu/metal/worker.s`:
+(`-t`, which the server passes, is accepted and changes nothing).
+`gpu/metal/worker.s`:
 
 - READY: 36 bytes, one slot; the server renders the Qwen3 template itself
   and sends TOKENS and TEXT segments (CHAT works too).
@@ -273,7 +273,8 @@ nothing). `gpu/metal/worker.s`:
   completes; with a temperature the CPU engine's `sample_top_p` picks from
   the logits where the GPU left them (shared memory), one step at a time.
   Stops at EOS, `max_tokens` or the context; CANCEL and end of input are
-  polled between tokens, as the CPU engine does.
+  polled between tokens, as the CPU engine does. With PROMPT the prompt's ids
+  come back first, for [receipts](#receipts).
 - SCORE (`/v1/decide`): the prefix once, each group's own tokens after it,
   each candidate's first token from the group's logits and one pass per
   further token; ln p as the CPU engine computes it (`rs_prep` / `rs_lp`:
@@ -309,6 +310,19 @@ bool and a four-option question. The same SCORE frame on the CPU engine
 against -28.69 / -31.36 / -38.70). `server/integration_worker_test.go`
 (written for the NVIDIA worker) expects `/v1/decide` to be refused, which
 tie-metal serves, so it stops at that check.
+
+### Receipts
+
+In exact mode (`TIE_EXACT=1`) a request can ask for a [replay receipt](RECEIPTS.md) (`"receipt": true`), as on the
+other engines. The bytes are the CPU engine's, so the receipt is too: it says nothing of a Mac, replays on a
+CPU, and a CPU's receipt replays here. `tie replay ANSWER REQUEST --engine build/metal/tie-metal --model MODEL.gguf`
+needs no server; for that, the engine takes `--kv f32`, exact mode's KV cache, and refuses every other format.
+
+Run on the M5 Max on December 24, 2026 (`scripts/metal/test_receipt.sh`), with small files of random weights of Qwen3, Qwen3.5,
+Qwen3.5's mixture of experts and Qwen4: byte for byte the ARM64 engine's receipts, and replays in both directions.
+
+`scripts/metal/build.sh null` builds the engine without a GPU: its own worker, loader and tokenizer, with made-up
+tokens (`gpu/metal/tests/null.s`). GitHub's Macs can test the protocol with it.
 
 ## Correctness
 
@@ -848,8 +862,9 @@ with a model an answer in fast mode and exact mode's
 [reference answers](EXACT.md#reference-answers). Run on the M5 Max on December 23,
 2026: Qwen3-0.6B, Qwen3-4B and Qwen3.5-4B Q4_K_M gave all five.
 
-`tie-serve` passes the PLE table to the engine as `TIE_PLE` (its own
-`TIE_PLE`, else `model/ple/`, else `model/ple.path`), says so and stops when
+`tie-serve` names a Qwen4 model's PLE table to the server as `PLE_PATH` (its own
+`PLE_PATH`, or `TIE_PLE`, the older name; else the file in `model/ple/`, else the one that
+`model/ple.path` names), and the server hands it to the engine.  It says so and stops when
 a linked file is not there (a drive not attached), and runs the server with
 the model's own context (`CTX_LEN=auto`, up to 65,536 tokens) unless
 `CTX_LEN` says otherwise. The worker's READY carries the file's template as
@@ -873,6 +888,13 @@ upstream pins it) are two files. With both in one directory D:
 
     make metal-macos MODEL=D/Qwen4-...-Q4_K_M.gguf PLE=D/Qwen4-...-PLE.gguf LINK=1
     build/metal/tie-macos/bin/tie-serve         # 127.0.0.1:8080, fast mode
+
+or with the [download](#the-download), without a build:
+
+    PLE_PATH=D/Qwen4-...-PLE.gguf tie-serve D/Qwen4-...-Q4_K_M.gguf
+
+**Up to v0.8.6, set `PLE_PATH` yourself, always.**  `tie-serve` doesn't find the table in the
+package there, and the server stops with "needs its PLE table".
 
 then any OpenAI client on `http://127.0.0.1:8080/v1/chat/completions`
 (model id: the file name without `.gguf`). Drop `LINK=1` to copy both files

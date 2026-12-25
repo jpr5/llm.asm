@@ -15,7 +15,6 @@
         .include "kernels120.inc"
         .include "pack.inc"
 
-        .equ    Q35_STATE, 64
 
         .text
 // ------------------------------------------------------------------ writers --

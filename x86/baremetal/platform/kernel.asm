@@ -23,7 +23,7 @@
 
 extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main, power_init
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
-extern clock_delay_us, g_tsc_hz, acpi_google
+extern clock_delay_us, g_tsc_hz, acpi_google, wd_fault
 extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top, g_cpus, g_arena_end
 extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_arena
 %ifdef BM_CVMPROBE
@@ -37,8 +37,12 @@ extern tdx_sim_kernel, tdx_sim_late
 %endif
 %endif
 
+%ifdef BM_PAGER
+extern pg_open, pg_fault
+%endif
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
+global plat_reset, plat_reset_raw
 global cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
 
 ; ----------------------------------------------------------------------------
@@ -102,6 +106,9 @@ kernel_main:
     call    cpu_init
 %ifdef BM_CVMPROBE
     call    cvm_probe_late              ; before power_init brings VMBus up
+%endif
+%ifdef BM_PAGER
+    call    pg_open                     ; a model that is not all in memory (pager.asm)
 %endif
     call    power_init                  ; the stop signal (power.asm)
     mov     edi, BOOT_PLATFORM
@@ -325,6 +332,39 @@ isr_common:
     push    rbx
     push    rax
     mov     rbx, rsp                    ; frame
+%ifdef BM_PAGER
+    cmp     qword [rbx + FR_VEC], 14    ; a page of the model that is not in memory: brought
+    jne     .report                     ; in (pager.asm), and on with what touched it
+    sub     rsp, 512 + 16
+    and     rsp, -16
+    fxsave64 [rsp]
+    cld
+    mov     rdi, cr2
+    mov     rsi, [rbx + FR_ERR]
+    call    pg_fault
+    fxrstor64 [rsp]
+    test    eax, eax
+    jz      .report
+    mov     rsp, rbx
+    pop     rax
+    pop     rbx
+    pop     rcx
+    pop     rdx
+    pop     rsi
+    pop     rdi
+    pop     rbp
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    pop     r12
+    pop     r13
+    pop     r14
+    pop     r15
+    add     rsp, 16                     ; vector, error code
+    iretq
+.report:
+%endif
     and     rsp, -16
     KPUTS   `\n*** exception: vector `
     mov     rdi, [rbx + FR_VEC]
@@ -553,6 +593,7 @@ plat_free:
 plat_exit:
     and     rsp, -16
     mov     rbx, rdi
+    call    wd_fault                    ; not timed any more (or a fault in its restart)
     KPUTS   `\n[exit `
     mov     rdi, rbx
     call    kputu
@@ -565,21 +606,7 @@ plat_exit:
     je      .halt
     cmp     byte [rax], 'r'
     jne     .off
-%ifdef BM_CVM
-    cmp     qword [rel g_tdx], 0        ; a TDX guest: not through the firmware, whose
-    jne     .cf9                        ; own port I/O may count on its #VE handler
-%endif
-    call    mmu_fw_exec                 ; the firmware's code may run now
-    xor     edi, edi                    ; EfiResetCold
-    call    efi_reset
-%ifdef BM_CVM
-.cf9:
-%endif
-    mov     dx, 0xCF9
-    mov     al, 0x06
-    OUTB
-    lidt    [rel null_idt]
-    int3                                ; no IDT: triple fault, reset
+    jmp     plat_reset
 .off:
     test    rbx, rbx
     jz      .now
@@ -615,6 +642,24 @@ plat_exit:
     cli
     hlt
     jmp     .halt
+
+; plat_reset(): a cold restart. plat_reset_raw(): the same without the firmware
+; (watchdog.asm, when its code hangs or faults).
+plat_reset:
+    and     rsp, -16
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: not through the firmware, whose
+    jne     plat_reset_raw              ; own port I/O may count on its #VE handler
+%endif
+    call    mmu_fw_exec                 ; the firmware's code may run now
+    xor     edi, edi                    ; EfiResetCold
+    call    efi_reset
+plat_reset_raw:
+    mov     dx, 0xCF9
+    mov     al, 0x06
+    OUTB
+    lidt    [rel null_idt]
+    int3                                ; no IDT: triple fault, reset
 
 ; efi_reset(edi = EFI_RESET_TYPE): RuntimeServices->ResetSystem, if it returns
 efi_reset:

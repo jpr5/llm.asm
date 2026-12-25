@@ -12,7 +12,8 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
 
-  audit_exact.py [--int-lat N] [--static-only | --only test_x35,..]
+  audit_exact.py [--int-lat N] [--static-only | --only test_x35,.. | --part NAME]
+--part: a share of the dynamic cases (PARTS below; gpu.yml runs each in a job of its own), after the static pass.
 Exit status 1 on any hazard site or a failed case."""
 import argparse
 import os
@@ -30,12 +31,15 @@ from sm86_macros import ctrl_fields  # noqa: E402
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
-       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n'
-       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_dot4.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "gemma_tile.inc"\n'
+       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_dot4.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_nmoe.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
 MADE = []
+# test_xattn and test_x35 take as long as all the others together. A module of the whole run that is in none, or in two, stops every run
+PARTS = {"attn": ["test_xattn"], "q35": ["test_x35"], "rows": ["test_xrows", "test_xheads", "test_xgptoss"],
+         "rest": ["test_xmath", "test_xk64", "test_xmamba", "test_xnmoe", "test_x4", "test_xmoe"]}
 
 
 def extend(cta):
@@ -196,6 +200,7 @@ def main():
     ap.add_argument("--int-lat", type=int, help="latency of every integer-pipe result (sm86_emu.INT_LAT)")
     ap.add_argument("--static-only", action="store_true")
     ap.add_argument("--only", default="", help="these test modules alone (comma-separated)")
+    ap.add_argument("--part", choices=sorted(PARTS), help="this share of the test modules alone")
     a = ap.parse_args()
     emu.MEM_READ_WINDOW = None
     emu.INT_LAT = a.int_lat
@@ -242,9 +247,15 @@ def main():
     import test_xheads
     import test_xgemma
     import test_gemma_fast
+    import test_gemma_tile
     import test_xmuse
-    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_xmuse):
-        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast, test_xmuse):
+    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
+    own = (test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
+    if sorted(sum(PARTS.values(), [])) != sorted(m.__name__ for m in mods if m not in own):
+        sys.exit("audit_exact.py: PARTS are not the modules of the whole run, each once")
+    only = a.only.split(",") if a.only else PARTS[a.part] if a.part else []
+    for mod in mods:
+        if mod.__name__ not in only if only else mod in own:
             continue                    # (scripts/gpu/test_gemma.sh kernels, test_muse.sh kernels)
         sys.argv = [mod.__file__]
         # (k_x_gate35's, k_x_route's, k_x_gate_add's, k_x_ssm_dt's, k_x_nm_route's and some of Qwen4's binary64 instructions are xemu's alone:
@@ -270,7 +281,7 @@ def main():
     ok &= not hz
     # the instructions of each kernel of the full image that no case ran
     # (padding and S_END_KERNEL's tail aside)
-    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_", "k_g_")) and "." not in n):
+    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_", "k_g_", "k_gm_t")) and "." not in n):
         pcs = [pc for pc in k.code if top(k, pc) == kn and k.code[pc].name not in ("?", "S_END_KERNEL")]
         miss = [pc for pc in pcs if (kn, pc - k.syms[kn]) not in ran]
         movs_miss = [pc for pc in miss if k.code[pc].name == "S_MOV_C0"]

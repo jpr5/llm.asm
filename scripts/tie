@@ -37,14 +37,16 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       Azure's Radeon PRO V710 on TIE's own driver, AMD's firmware in the image;
       Qwen3-4B and Qwen3-8B (docs/GPU-AMD.md). Else the same GGUFs as
       the disk; the model is one file in the image (no parts, no FAT32 limit).
-      --ple FILE: a Qwen4 model's second file, its PLE table (container only)
+      --ple FILE: a Qwen4 model's second file, its PLE table
       --skip-reference: no reference answer (no docker at hand)
 
-  scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest]
+  scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest] [--push]
                     (WEIGHTS=FILE, RAW_ARCH, STEPS)
       a row of scripts/dist/models.tsv, as the release workflow builds it;
       --form gpu --gpu FAMILY[,FAMILY]: its no-OS GPU disk images;
-      --form container --gpu FAMILY[,FAMILY]: its GPU container images
+      --form container --gpu FAMILY[,FAMILY]: its GPU container images;
+      --push: the server or eval image to the release's registry (the release
+      workflow), else into a file, build/dist/ROW/FORM.oci.tar
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
                       | --model FILE) [--manifest BUILD.JSON]
@@ -1123,8 +1125,6 @@ def gpu_check(report, disk=True, fams=()):
                       % (arch, " and ".join(GPU_RAN[arch].values())))
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
-    if disk and arch == "muse-glimmer":
-        raise Refused("the no-OS GPU image does not write Muse Glimmer's chat template: --form container does")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
     b27 = False                                 # the 27B's shape: not on every card, nor in both modes on each
@@ -1142,10 +1142,6 @@ def gpu_check(report, disk=True, fams=()):
                           "(but with TIE_FAST=t, for a test): the CPU images run it" % why)
         else:
             engine += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
-    if disk and arch == "qwen4exp":
-        raise Refused("a Qwen4 model needs its PLE table, a second file the no-OS disk has no place for: --form container")
-    if disk and arch == "gpt-oss":
-        raise Refused("the no-OS GPU image does not have gpt-oss's chat template: --form container")
     bad = sorted(set(report["tensor_types"]) - types)
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
@@ -1238,7 +1234,7 @@ def gpu_firmware_pin():
     return fw
 
 
-def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
+def build_gpu(rowname, fams, weights, m, out, env, model_name, engine, ple=None):
     """The no-OS GPU disk image of each family: the EFI first (its sha256
     goes into the manifest), then the licences with that manifest, then the
     disk (scripts/gpu/image.sh)."""
@@ -1262,7 +1258,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
         run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
         img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam))
         e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi,
-                 REVISION=m["engine"]["revision"])
+                 REVISION=m["engine"]["revision"], **({"PLE": os.path.abspath(ple)} if ple else {}))
         say("+ sh scripts/gpu/image.sh %s %s" % (fam, img))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "image.sh"), fam, img], env=e).returncode:
             raise Refused("scripts/gpu/image.sh %s failed" % fam)
@@ -1371,6 +1367,10 @@ def build_row(a):
         raise Refused("--form %s needs --gpu FAMILY[,FAMILY] (%s)" % (form, ", ".join(GPU_FAMILIES)))
     if fams and form not in ("gpu", "container"):
         raise Refused("for a row, --gpu goes with --form gpu (disk) or --form container")
+    if a.push:
+        raise Refused("--push takes no name with --row: REGISTRY, OWNER and IMAGE_NAME say where (docs/DISTRIBUTION.md)")
+    if a.push is not None and form not in ("server", "eval"):
+        raise Refused("--push is for a row's server and eval images")
     gpu_form = form if fams else None
     form = "gpu" if fams else form
     if form == "gpu" and row["kind"] == "fetch":
@@ -1439,7 +1439,7 @@ def build_row(a):
     if a.dry_run:
         env["DRY_RUN"] = "1"
     if form in ("server", "eval"):
-        run_dist("build-push.sh", [row["row"], form], env)
+        run_dist("build-push.sh", (["--push"] if a.push is not None else []) + [row["row"], form], env)
     else:
         run_dist("raw-image.sh", [row["row"]], env)
     return 0
@@ -1511,12 +1511,15 @@ def build_user(a):
     for n in report["notes"]:
         say("# note: " + n)
     engine = gpu_check(report, disk=not gpu_container, fams=fams) if fams else None
+    if fams and not gpu_container:
+        say("# note: a machine that starts the image from a disk that isn't NVMe needs about %.0f GB of memory, for the whole model"
+            % (report["bytes"] / 1e9 + 1.5))
     if GPU_AMD in fams and gpu_v710(report, g):
         raise Refused(gpu_v710(report, g))
     arch = report["architecture"]
-    if a.ple and not (gpu_container and arch == "qwen4exp"):
-        raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
-    if gpu_container and arch == "qwen4exp" and not (a.ple and os.path.isfile(a.ple)):
+    if a.ple and not (fams and arch == "qwen4exp"):
+        raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY")
+    if fams and arch == "qwen4exp" and not (a.ple and os.path.isfile(a.ple)):
         raise Refused("a Qwen4 model needs its PLE table: --ple FILE")
     weights = os.path.join(out, name + ".gguf")
     if fixed is not None:
@@ -1540,6 +1543,8 @@ def build_user(a):
             raise Refused("--raw %s needs linux/%s in --platforms" % (r, r))
     if not platforms and not fams:
         raise Refused("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
+    if a.push == "":
+        raise Refused("--push REGISTRY/OWNER/NAME, e.g. ghcr.io/me/mymodel")
     if not platforms and (a.eval or a.attest or a.push):
         raise Refused("--eval, --attest and --push are for the container images (--platforms)")
     # a GPU image is a raw image (licenses.sh: the raw form's notice)
@@ -1604,7 +1609,7 @@ def build_user(a):
         if not a.push:
             e["OCI_OUT"] = os.path.join(out, "%s-%s.oci.tar" % (name, form))
             e["FORCE_TAG"] = "1"
-        run_dist("build-push.sh", [name, form], e)
+        run_dist("build-push.sh", (["--push"] if a.push else []) + [name, form], e)
         tag = "%s/%s/%s:%s-%s-v%s" % (env["REGISTRY"] if "REGISTRY" in env else "ghcr.io", env["OWNER"],
                                       env.get("IMAGE_NAME") or env["PROJECT"], form, name, env["VERSION"])
         results[form] = ("%s (docker load -i; tag %s)" % (e["OCI_OUT"], tag)) if e.get("OCI_OUT") else "pushed as " + tag
@@ -1619,12 +1624,10 @@ def build_user(a):
             e2.pop("STEPS", None)
             run_dist("publish-aws.sh", [name], e2)
     gpus = []
-    if fams and gpu_container:
+    if fams:
         if a.ple:
             m["model"]["ple"] = {"file": os.path.basename(a.ple), "sha256": sha256_of(a.ple), "bytes": os.path.getsize(a.ple)}
-        gpus = build_gpu_container(name, fams, weights, m, out, env, name, engine, a.ple)
-    elif fams:
-        gpus = build_gpu(name, fams, weights, m, out, env, name, engine)
+        gpus = (build_gpu_container if gpu_container else build_gpu)(name, fams, weights, m, out, env, name, engine, a.ple)
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():
@@ -2349,8 +2352,9 @@ def local_server(a):
         addr = "127.0.0.1:%d" % k.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH")}
     env["NO_API_KEY"] = "1"                     # ours alone, on a loopback port, for one request
+    log = tempfile.TemporaryFile()              # not a pipe: the server writes a line for every /readyz below, and would wait for a reader
     p = subprocess.Popen([server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact",
-                          "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=log)
     url = "http://" + addr
     while p.poll() is None:
         try:
@@ -2358,7 +2362,8 @@ def local_server(a):
             return p, url
         except OSError:
             time.sleep(0.1)
-    raise Refused("the server stopped: " + p.stderr.read().decode("utf-8", "replace").strip()[-600:])
+    log.seek(0)
+    raise Refused("the server stopped: " + log.read().decode("utf-8", "replace").strip()[-600:])
 
 
 def replay(a):
@@ -2474,7 +2479,7 @@ def main(argv):
     b.add_argument("--row", help="a row of scripts/dist/models.tsv (the release)")
     b.add_argument("--form", choices=["server", "eval", "raw", "gpu", "container"], default="server")
     b.add_argument("--gpu", default="", help="the no-OS GPU image for these GPU families: " + ", ".join(GPU_FAMILIES))
-    b.add_argument("--ple", metavar="FILE", help="a Qwen4 model's PLE table, its second GGUF (GPU container)")
+    b.add_argument("--ple", metavar="FILE", help="a Qwen4 model's PLE table, its second GGUF (with --gpu)")
     b.add_argument("--skip-reference", action="store_true", help="no reference answer (no docker for the engine)")
     b.add_argument("--dry-run", action="store_true")
     b.add_argument("--name")
@@ -2487,7 +2492,8 @@ def main(argv):
     b.add_argument("--eval", action="store_true")
     b.add_argument("--raw", default="")
     b.add_argument("--ami", action="store_true")
-    b.add_argument("--push")
+    b.add_argument("--push", nargs="?", const="", metavar="REGISTRY/OWNER/NAME",
+                   help="push the images there, not into files; with --row (server, eval) to the release's registry: without a name")
     b.add_argument("--out")
     b.add_argument("--attest", action="store_true",
                    help="build the server with attestation (docs/ATTESTATION.md); off: none in the image")

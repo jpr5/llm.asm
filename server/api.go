@@ -36,7 +36,7 @@ type Server struct {
 	draining atomic.Bool
 	kev      *KevHead      // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
 	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
-	pending  chan struct{} // places for requests being read and parsed (admit.go)
+	pending  *places       // for requests being read and parsed (admit.go)
 	receipts *receiptFacts // what every receipt says about this server (receipt.go)
 	evidence turns         // whose turn it is for evidence (auth.go)
 	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
@@ -48,7 +48,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
-		pending: make(chan struct{}, pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
+		pending: newPlaces(pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -325,7 +325,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, e *apiError) {
 		info.errCode = e.code
 	}
 	s.metrics.Request(e.status)
-	if e.status == http.StatusServiceUnavailable {
+	if e.status == http.StatusServiceUnavailable || e.status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", strconv.Itoa(s.cfg.RetryAfter))
 	}
 	writeError(w, e.status, e.typ, e.code, e.param, e.msg)
@@ -845,6 +845,11 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 // decodeRaw is decodeBody that also returns the body as received.
 func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byte, bool) {
 	raw, err := s.readBody(w, r)
+	if errors.Is(err, errOverShare) {
+		w.Header().Set("Connection", "close")
+		s.fail(w, r, errOthersWait)
+		return nil, false
+	}
 	var se *shapeError
 	if errors.As(err, &se) {
 		s.fail(w, r, badRequest("", "body_too_complex", "request body too complex: %s", se.msg))
@@ -880,10 +885,12 @@ func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byt
 func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request, info *logInfo) (release func()) {
 	admitted(r)
 	tq := time.Now()
-	release, err := s.queue.Acquire(ctx)
+	release, err := s.queue.AcquireFor(ctx, s.clientOf(r))
 	info.queueWait = time.Since(tq)
 	if err != nil {
 		switch {
+		case errors.Is(err, errOverShare):
+			s.fail(w, r, errOthersWait)
 		case errors.Is(err, errQueueFull):
 			s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "queue_full", "", "too many requests waiting; retry later"})
 		case errors.Is(err, context.DeadlineExceeded):

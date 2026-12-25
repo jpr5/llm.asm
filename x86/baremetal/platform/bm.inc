@@ -12,9 +12,17 @@ bits 64
 default rel
 
 ; An image that attests: the confidential VM image (attest.asm), or with NitroTPM on
-; AWS (nitro.asm)
+; AWS (nitro.asm: BM_NITRO_CPU the CPU engine's image, BM_NITRO a GPU's). BM_COPY: the
+; model is read whole into memory before the engine's load step, which gets it from there
+%ifdef BM_NITRO_CPU
+%define BM_NITRO
+%define BM_COPY
+%elifdef BM_NITRO
+%define BM_PAGER                        ; a model larger than the memory (pager.asm), a second file (ple.asm)
+%endif
 %ifdef BM_CVM
 %define BM_ATTEST
+%define BM_COPY
 %elifdef BM_NITRO
 %define BM_ATTEST
 %endif
@@ -160,11 +168,15 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define CFG_MODEL_CRC   240             ; what a replay receipt says of the image (receipt.asm)
 %define CFG_VERSION     248
 %define CFG_COMMIT      256
+%define CFG_PLE         264             ; the GPU images: ple=, a Qwen4 model's second file (ple.asm),
+%define CFG_PLE_SHA     272             ; and ple_sha256=, ple_crc= for the receipts
+%define CFG_PLE_CRC     280
+%define CFG_WATCHDOG    288             ; watchdog=N: seconds without a step (watchdog.asm)
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    264             ; test image only: selftest.asm
-%define CFG_COUNT       34
+%define CFG_SELFTEST    296             ; test image only: selftest.asm
+%define CFG_COUNT       38
 %else
-%define CFG_COUNT       33
+%define CFG_COUNT       37
 %endif
 %define CFG_BUF_SIZE    4096
 
@@ -209,7 +221,9 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define ENV_FREE        72
 %define ENV_ERRMSG      80
 %define ENV_SLOTS       88              ; slots= (requests at once), 0 = engine default
-%define ENV_SIZE        96
+%define ENV_PLE         96              ; a second file in memory (ple.asm), or 0, and its bytes
+%define ENV_PLE_LEN     104
+%define ENV_SIZE        112
 %define LOAD_ALLOC_ZERO 2               ; ENV_ALLOC's flags: filled with zeros
 %define LOAD_DONE       0
 %define LOAD_WHOLE      1
@@ -253,7 +267,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define GR_BUILD        152             ; build(ctx, dst, end) -> rax = end of the payload, 0: too long
 %define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED and HIDDEN frames
 %define GR_WSTOP        168             ; out: u32 the stop of the engine's DONE frame
-%define GR_DAY          172             ; out: u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; 0: none
+%define GR_DAY          172             ; u32 the date the prompt carries (gpt-oss, Muse Glimmer), days since 1970; in: 0: today, out: 0: none
 %define GR_SIZE         176
 %define GK_SCORE        3
 %define GK_POINT        4

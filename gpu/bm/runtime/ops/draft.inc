@@ -76,6 +76,7 @@ dr_t1:          resd 1
 dr_on:          resd 1                  ; 1: this run drafts
 dr_noting:      resd 1                  ; 1: the recurrent states of the ops recorded are noted
 dr_n:           resd 1                  ; notes
+dr_full:        resd 1                  ; 1: there were more than DR_NOTES
 dr_have:        resd 1                  ; 1 + the place of the streams whose next token the draft block has not read; 0 none
 dr_feed:        resd 1                  ; 1 + the place of the streams before those, when it has not read them either
 dr_ftok:        resd 1                  ; their next token
@@ -298,8 +299,8 @@ dr_note_state:
     test rdx,rdx
     jz .r
     mov ecx,[rel dr_n]
-    cmp ecx,DR_NOTES
-    jae .r
+    cmp ecx,DR_NOTES                    ; no room to note it: what the second token does to it
+    jae .full                           ; could not be taken back (dr_lanes: no drafting)
     imul ecx,ecx,24
     lea r8,[rel dr_note]
     add r8,rcx
@@ -326,6 +327,9 @@ dr_note_state:
     sub r11,r10
     mov [r8+16],r11
     inc dword [rel dr_n]
+    jmp .r
+.full:
+    mov dword [rel dr_full],1
 .r: pop rdx
     pop rcx
     pop rax
@@ -360,6 +364,7 @@ dr_record:
     mov [rel dr_logits],rax
 .have:
     mov dword [rel dr_n],0
+    mov dword [rel dr_full],0
     call dr_lanes
     test rax,rax
     jnz .bad
@@ -472,6 +477,8 @@ dr_lanes:
     mov dword [rel dr_noting],0
     test rax,rax
     jnz .r
+    cmp dword [rel dr_full],0
+    jne .full
     mov r12d,[rel g_dr_pair+4]          ; its launches so far (the encoder's GRA_N)
     call dr_lane2
     call .lane
@@ -500,7 +507,9 @@ dr_lanes:
     call enc_end_lanes
     test rax,rax
     jz .ok
+.full:
     mov dword [rel ops_err],13
+    mov rax,-1
     jmp .r
 .ok:
     xor eax,eax

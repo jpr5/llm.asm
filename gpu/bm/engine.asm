@@ -183,7 +183,7 @@ extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> ra
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step
+global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 global engine_frame, engine_front
 global g_exact_ask, g_ple, g_ctx, g_full
 
@@ -237,6 +237,13 @@ engine_init:
     mov [rel g_gguf_len],rax
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
+    mov rax,[rbx+ENV_PLE]               ; the no-OS image's second file (the container's worker
+    test rax,rax                        ; sets g_ple itself)
+    jz .one_file
+    mov [rel g_ple],rax
+    mov rax,[rbx+ENV_PLE_LEN]
+    mov [rel g_ple+8],rax
+.one_file:
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
     ; (0: the whole prompt, the default; the model engines chunk it at 512
     ; themselves). The k_rmsnorm_256 race that made long calls wrong is
@@ -361,6 +368,10 @@ engine_init:
     jne .probe
     mov dword [r13+rax],PM_FAST | PM_FTEST
 .probe:
+    lea rax,[rel GPU_FAMILY]            ; the probe asks which GPU it is, too (prog.asm, q36_ran)
+    call [rax+GF_SM_COUNT]
+    mov rcx,[rbx+BT_SMS]
+    mov [r13+rcx],eax
     mov rax,[rel g_ple]                 ; Qwen4's second file, in host memory
     mov rcx,[rbx+BT_PLE]
     mov [r13+rcx],rax
@@ -785,6 +796,7 @@ hook_emit:
 ; keeps the network served; a cancel it reports is taken at the next token
 hook_poll:
     HSAVE
+    inc qword [rel g_chunks]
     mov rdx,[rel g_req]
     test rdx,rdx
     jz .r
@@ -959,6 +971,12 @@ engine_slots:
     mov eax,1
     ret
 
+; engine_beats() -> rax = a number that moves while a step is under way: the
+; prompt chunks run (another core asks, watchdog.asm)
+engine_beats:
+    mov rax,[rel g_chunks]
+    ret
+
 engine_cancel:
     mov byte [rel g_cancel],1
     ret
@@ -993,19 +1011,19 @@ engine_start:
     mov rdx,[rel g_ids]
     mov r8,[rbx+GR_FLAGS]
     and r8d,GRF_THINK
+    mov r9d,[rbx+GR_DAY]
     mov rax,[rel g_fe]
     call [rax+FE_CHAT]
     test rax,rax
     js .not
     mov [rel g_n],rax
-    mov rdi,rbx
-    call gen_begin
-    ; SentencePiece writes a space in front of a reply (Mistral): dropped, as
-    ; llama.cpp's detokenizer and the Go server do
     mov rcx,[rel g_fe]
     mov rcx,[rcx+FE_DATA]
-    cmp dword [rcx+FI_KIND],7
-    sete [rel g_trim]
+    mov ecx,[rcx+FI_DAY]                ; (for the receipt)
+    mov [rbx+GR_DAY],ecx
+    mov rdi,rbx
+    call gen_begin
+    mov byte [rel g_filter],1
     jmp .r
 .not:
     cmp rax,-1
@@ -1076,7 +1094,7 @@ gen_begin:
     mov dword [rbx+GR_DONE],0
     mov dword [rbx+GR_STATUS],GEN_OK
     mov qword [rbx+GR_ERRMSG],0
-    mov byte [rel g_trim],0
+    mov byte [rel g_filter],0
     ; the prompt's ids first, for who asks (PROMPT)
     test qword [rbx+GR_FLAGS],GRF_PROMPT
     jz .no_ids
@@ -1189,15 +1207,11 @@ engine_step:
     mov edi,r13d                        ; the token's bytes to the client
     call [rax+FE_PIECE]
     mov rsi,rax
-    cmp byte [rel g_trim],0
-    je .send
-    mov byte [rel g_trim],0
-    test rdx,rdx
-    jz .send
-    cmp byte [rsi],' '
-    jne .send
-    inc rsi
-    dec rdx
+    cmp byte [rel g_filter],0           ; a conversation's (engine_start): what its template
+    je .send                            ; shows of the reply, as the Go server
+    mov ecx,r13d
+    mov rax,[rel g_fe]
+    call [rax+FE_REPLY]
 .send:
     mov rdi,[rbx+GR_CTX]
     mov ecx,r13d                        ; (and its id)
@@ -1441,6 +1455,7 @@ g_ngen:         resq 1
 g_max:          resq 1                  ; the request's tokens at most
 g_decode_ns:    resq 1
 g_chunk:        resq 1
+g_chunks:       resq 1                  ; hook_poll calls (engine_beats)
 g_vocab:        resq 1
 g_lhost:        resq 1                  ; the logits' copy (coherent), or 0: no sampling
 g_probs:        resq 1
@@ -1452,7 +1467,7 @@ g_bt:           resq 1                  ; the loaded blob's offsets (BT_*)
 g_blob_mem:     resq 1                  ; the model engine's allocation
 g_tok:          resd 1
 g_sample:       resb 1
-g_trim:         resb 1                  ; the reply's first piece loses its leading space
+g_filter:       resb 1                  ; the reply goes through FE_REPLY
 g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 3 fast with the rows

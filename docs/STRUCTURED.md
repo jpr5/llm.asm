@@ -181,6 +181,9 @@ its bytes in turn.
 The limits bound the work: compiling any schema the limits let through
 takes a few milliseconds, its memory is the slot's arena, and no schema
 makes the compiler recurse more than 64 schemas or 32 pattern groups deep.
+The compiler also counts its steps and refuses a schema with `schema too
+complex` after four million, far more than any schema within the limits
+needs: a mistake in it ends in a 400 and doesn't hold up the engine.
 A mask costs at most one walk of the vocabulary's bytes, which is what a
 string with a pattern that takes nearly any text asks for (the plain-string
 shortcut does not apply there).

@@ -7,30 +7,52 @@ import (
 	"sync"
 )
 
-var errQueueFull = errors.New("queue full")
+var (
+	errQueueFull = errors.New("queue full")
+	// errOverShare: others wait, and this client has more in work than they do.
+	errOverShare = errors.New("over this client's share of the queue")
+)
 
 // Queue admits up to slots requests to the engines at a time (one per
-// worker or slot) and keeps at most max waiting requests in FIFO order.
+// worker or slot) and keeps at most max waiting requests.
 // With a capacity function the number admitted follows it: the slots the
 // running engines report, which can be fewer than configured.
+//
+// Clients take turns (who: client.go). The next request to run is of the client with the
+// fewest running; among those, of the one whose turn it is; and a client's own run in the
+// order they came. When the queue is full, a client that has fewer requests in work than
+// another takes the place of that one's newest waiting request. One client alone, or all
+// behind one address, sees a plain queue: first come, first served, and full is full.
 type Queue struct {
 	mu       sync.Mutex
 	busy     int
 	slots    int
 	capacity func() int // nil: slots
 	max      int
-	waiters  list.List // of *waiter
+	waiters  list.List // of *waiter, oldest first
+	clients  map[string]*share
+	turn     uint64 // of the request that ran last
+}
+
+// share is what one client has in the queue.
+type share struct {
+	running, waiting int
+	turn             uint64 // of its next request: a client that comes back doesn't pass those that waited
 }
 
 type waiter struct {
-	ch      chan struct{}
-	granted bool
+	ch  chan struct{} // closed when it runs, or has to go
+	who string
+	err error // why it has to go
+	out bool  // no longer in the queue
 }
 
 func NewQueue(max int) *Queue { return NewQueueSlots(max, 1) }
 
 // NewQueueSlots: a queue in front of slots workers.
-func NewQueueSlots(waiting, slots int) *Queue { return &Queue{max: waiting, slots: max(1, slots)} }
+func NewQueueSlots(waiting, slots int) *Queue {
+	return &Queue{max: waiting, slots: max(1, slots), clients: map[string]*share{}}
+}
 
 // limit is the number of requests that may run; q.mu held.
 func (q *Queue) limit() int {
@@ -40,62 +62,166 @@ func (q *Queue) limit() int {
 	return q.slots
 }
 
-// Acquire blocks until the caller owns the engine, the queue is full
-// (errQueueFull, immediately) or ctx ends (ctx.Err()). On success the caller
-// must call the returned release exactly once.
-func (q *Queue) Acquire(ctx context.Context) (func(), error) {
+// Acquire is AcquireFor for a client without a name.
+func (q *Queue) Acquire(ctx context.Context) (func(), error) { return q.AcquireFor(ctx, "") }
+
+// AcquireFor blocks until the caller owns the engine, the queue is full (errQueueFull,
+// immediately), another client needs the place more (errOverShare, at once or while it
+// waits) or ctx ends (ctx.Err()). On success the caller must call the returned release
+// exactly once.
+func (q *Queue) AcquireFor(ctx context.Context, who string) (func(), error) {
 	q.mu.Lock()
 	if q.busy < q.limit() && q.waiters.Len() == 0 {
-		q.busy++
+		q.run(q.share(who))
 		q.mu.Unlock()
-		return q.releaseOnce(), nil
+		return q.releaseOnce(who), nil
 	}
-	if q.waiters.Len() >= q.max {
+	if q.waiters.Len() >= q.max && !q.makeRoom(who) {
+		err := errQueueFull
+		if q.most(who) {
+			err = errOverShare
+		}
 		q.mu.Unlock()
-		return nil, errQueueFull
+		return nil, err
 	}
-	w := &waiter{ch: make(chan struct{})}
+	w := &waiter{ch: make(chan struct{}), who: who}
 	e := q.waiters.PushBack(w)
+	q.share(who).waiting++
 	q.mu.Unlock()
 	select {
 	case <-w.ch:
-		return q.releaseOnce(), nil
+		if w.err != nil {
+			return nil, w.err
+		}
+		return q.releaseOnce(who), nil
 	case <-ctx.Done():
 		q.mu.Lock()
-		if w.granted { // handed over just as ctx ended: pass it on
+		if w.out && w.err == nil { // handed over just as ctx ended: pass it on
 			q.mu.Unlock()
-			q.release()
+			q.release(who)
 		} else {
-			q.waiters.Remove(e)
+			if !w.out {
+				q.leave(e)
+				q.forget()
+			}
 			q.mu.Unlock()
 		}
 		return nil, ctx.Err()
 	}
 }
 
-func (q *Queue) releaseOnce() func() {
-	var once sync.Once
-	return func() { once.Do(q.release) }
+// share is the client's, made when it has none; q.mu held.
+func (q *Queue) share(who string) *share {
+	s := q.clients[who]
+	if s == nil {
+		s = &share{}
+		q.clients[who] = s
+	}
+	if s.running+s.waiting == 0 {
+		s.turn = max(s.turn, q.turn)
+	}
+	return s
 }
 
-func (q *Queue) release() {
+// run counts one more running request of the client; q.mu held.
+func (q *Queue) run(s *share) {
+	q.busy++
+	s.running++
+	q.turn = max(q.turn, s.turn)
+	s.turn++
+	q.forget()
+}
+
+// forget drops clients that have nothing here and whose turn has come round; q.mu held. When
+// nobody waits, no turn counts any more. Nor do they once maxRemembered clients have come.
+func (q *Queue) forget() {
+	all := q.waiters.Len() == 0 || len(q.clients) > maxRemembered
+	for who, s := range q.clients {
+		if s.running+s.waiting == 0 && (all || s.turn <= q.turn) {
+			delete(q.clients, who)
+		}
+	}
+}
+
+const maxRemembered = 1024
+
+// leave takes a waiter out of the queue; q.mu held.
+func (q *Queue) leave(e *list.Element) *waiter {
+	w := q.waiters.Remove(e).(*waiter)
+	w.out = true
+	q.clients[w.who].waiting--
+	return w
+}
+
+// makeRoom sends the newest waiting request of the client away that has the most in work,
+// if it has at least two more than who: then both are closer afterwards; q.mu held.
+func (q *Queue) makeRoom(who string) bool {
+	have := 0
+	if s := q.clients[who]; s != nil {
+		have = s.running + s.waiting
+	}
+	var victim *list.Element
+	most := have + 1
+	for e := q.waiters.Back(); e != nil; e = e.Prev() {
+		if s := q.clients[e.Value.(*waiter).who]; s.running+s.waiting > most {
+			victim, most = e, s.running+s.waiting
+		}
+	}
+	if victim == nil {
+		return false
+	}
+	w := q.leave(victim)
+	w.err = errOverShare
+	close(w.ch)
+	return true
+}
+
+// most: others are here, and none has more in work than who; q.mu held.
+func (q *Queue) most(who string) bool {
+	mine := q.clients[who]
+	if mine == nil {
+		return false
+	}
+	others := false
+	for c, s := range q.clients {
+		if n := s.running + s.waiting; c != who && n > 0 {
+			if n >= mine.running+mine.waiting {
+				return false
+			}
+			others = true
+		}
+	}
+	return others
+}
+
+func (q *Queue) releaseOnce(who string) func() {
+	var once sync.Once
+	return func() { once.Do(func() { q.release(who) }) }
+}
+
+func (q *Queue) release(who string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.busy--
+	q.clients[who].running--
 	q.grant()
+	q.forget()
 }
 
-// grant admits waiters, oldest first, while there is room; q.mu held.
+// grant admits waiters while there is room; q.mu held.
 func (q *Queue) grant() {
-	for q.busy < q.limit() {
-		e := q.waiters.Front()
-		if e == nil {
-			return
+	for q.busy < q.limit() && q.waiters.Len() > 0 {
+		next := q.waiters.Front()
+		best := q.clients[next.Value.(*waiter).who]
+		for e := next.Next(); e != nil; e = e.Next() {
+			s := q.clients[e.Value.(*waiter).who]
+			if s.running < best.running || s.running == best.running && s.turn < best.turn {
+				next, best = e, s
+			}
 		}
-		w := q.waiters.Remove(e).(*waiter)
-		w.granted = true
+		w := q.leave(next)
+		q.run(best)
 		close(w.ch)
-		q.busy++
 	}
 }
 

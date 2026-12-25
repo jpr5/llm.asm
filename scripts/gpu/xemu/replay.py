@@ -55,6 +55,15 @@ IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_cod
           "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
           "ma_k_gemv_f32_4w": "ma_sass_moe_end", "kq128_start": "kq128_end"}
 
+CODE_ROOM = 16384 + 4096        # what the encoder leaves behind each (gpu/bm/runtime/ops/encoders/qmd3.asm)
+
+
+def image_in(size, images):
+    """the one of images, [(what, bytes)], that an allocation of that size holds: the encoder's own size for it, in
+    whole pages; else (another engine's allocation) the image that fills it best; None if none fits"""
+    own = [m for m in images if (m[1] + CODE_ROOM + 4095) & -4096 == size]
+    return own[0] if own else min((m for m in images if 0 <= size - m[1] < 0x100000), key=lambda m: size - m[1], default=None)
+
 
 def is_argmax(name):
     """the first launch of an argmax (the dense image's, exact mode's, upstream qwen35's)"""
@@ -312,20 +321,7 @@ def main():
         return None
 
     def image_of(al):
-        best = None
-        for st, en in IMAGES.items():
-            if st in symd:
-                size = symd[en] - symd[st]
-                if al[1] >= size and al[1] - size < 0x100000 and (best is None or size > best[1]):
-                    best = (st, size)
-        # an allocation is its image's size rounded up: the image that fills it
-        # best when two would fit
-        for st, en in IMAGES.items():
-            if st in symd and best is not None:
-                size = symd[en] - symd[st]
-                if al[1] >= size and al[1] - size < al[1] - best[1]:
-                    best = (st, size)
-        return best
+        return image_in(al[1], [(st, symd[en] - symd[st]) for st, en in IMAGES.items() if st in symd])
 
     def name_at(pa):
         al = alloc_of(pa)

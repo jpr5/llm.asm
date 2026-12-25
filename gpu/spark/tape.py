@@ -165,7 +165,7 @@ class Trace:
         """(allocation, offset, bytes, name) of the kernel that a descriptor starts"""
         i, off = self.where(struct.unpack_from("<I", q, 192)[0] | (struct.unpack_from("<I", q, 196)[0] & 0x1FFFF) << 32)
         n = self.allocs[i][1]
-        base, _ = min((m for m in self.images if 0 <= n - m[1] < 0x100000), key=lambda m: n - m[1])
+        base, _ = replay.image_in(n, self.images)
         # to the next kernel: nm also lists NASM's local labels (k_x_norm_q.yq_lp, ..@1617.ss16), and those are inside one
         end = next(a for a, s in self.syms if a > base + off and "." not in s)
         # (a kernel may share its address with its image's label)
@@ -300,7 +300,7 @@ def part(tape, title, t86, t120, scores):
             scores.append(np.frombuffer(replay.DevMemory.read(mem, lva, 4 * m), np.float32).copy())
             mem.quiet = False
         if i not in kern:
-            base = min((m for m in t86.images if 0 <= a86[i][1] - m[1] < 0x100000), key=lambda m: a86[i][1] - m[1])
+            base = replay.image_in(a86[i][1], t86.images)
             d = next(x for x in t86.steps if x[0] == "D" and x[1] == a86[i][0])
             kern[i] = xemu.Kernels(d[2][:base[1]], {})
         mem.out = []

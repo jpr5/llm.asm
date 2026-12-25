@@ -47,6 +47,59 @@ k_x_norm4:
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
+; k_x_norm4f: k_x_norm4's bytes for rows of 2,048 values: a lane's 64 values and their 64
+; weights loaded at once and kept, for the sum and for the products.
+;   grid, block and c0 as k_x_norm4's (n = 2048), regs 200
+; ----------------------------------------------------------------------------
+align 256
+k_x_norm4f:
+    X_ENTRY
+    XNORM_PRO 0
+    S_LOP3_I            R30, R27, 3, LOP3_AND, CTRL_ALU(6)     ; the stream
+    S_IMAD_R            R30, R30, R24, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R30, 4, R6, CTRL_ALU(6)
+    %assign _j 0
+    %rep 64
+    S_LDG_E             (64 + _j), R4, (128 * _j), CTRL_WR((_j >> 5), 1)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep 64
+    S_LDG_E             (128 + _j), R6, (128 * _j), CTRL_WR((2 + (_j >> 5)), 1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(3, 6)
+    %assign _j 0
+    %rep 64
+    S_FFMA_R            R20, (64 + _j), (64 + _j), R20, CTRL_ALU(4)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    XNORM_TREE
+    S_NOP               CTRL_WAIT(12, 6)
+    ; y_i = fl(fl(x_i inv) g_i)
+    %assign _j 0
+    %rep 64
+    S_FMUL_R            (64 + _j), (64 + _j), R22, CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 64
+    S_FMUL_R            (64 + _j), (64 + _j), (128 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 64
+    S_STG_E             R2, (128 * _j), (64 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
 ; k_x_hc_act: out[b][i] = silu(fl(in[b][i] f)), i < M.
 ;   grid = (ceil(M / 256), B), block 256, regs 64
 ;   c0[0x160] in  [0x168] out  [0x170] u32 M  [0x174] u32 in's row stride

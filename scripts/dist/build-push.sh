@@ -1,6 +1,8 @@
 #!/bin/sh
-# build-push.sh [--dry-run] ROW KIND -- build one multi-arch image of one model
-# row and push it to the canonical registry under its version tag.
+# build-push.sh [--dry-run] [--push] ROW KIND -- build one multi-arch image of one
+# model row, into a file, or with --push to the canonical registry under its version tag.
+#   --push push it (the release workflow). Without it nothing leaves this machine:
+#          the image is an OCI archive (OCI_OUT)
 #   ROW    a row of scripts/dist/models.tsv, e.g. qwen3-0.6b-q8_0
 #   KIND   server or eval
 #   WEIGHTS=FILE   the model file that goes into the image as it is: an
@@ -25,12 +27,13 @@
 # It wraps `make image-<KIND>-multi` (docker buildx) and adds: the licence
 # texts and the notice (/licenses), OCI labels (source, revision, version,
 # licenses, model name and the sha256 of the weights), a provenance and an
-# SBOM attestation made by buildx. The digest pushed is written to
+# SBOM attestation made by buildx. The image's digest is written to
 # build/dist/ROW/KIND.digest for sign.sh, mirror.sh, verify.sh and promote.sh.
 #
 # Only the version tag (KIND-ROW-vVERSION) is pushed, and never over an
 # existing one. The moving tags are set by promote.sh, after signing.
-#   OCI_OUT=file.tar   write an OCI layout archive instead of pushing
+#   OCI_OUT=file.tar   the archive's name without --push (default:
+#                      build/dist/ROW/KIND.oci.tar; docker load -i takes it)
 #   BUILD_PLATFORMS=linux/ARCH   build only these of the row's platforms (a
 #                      test build on one architecture's runner); never on a tag
 #   FORCE_TAG=1        push although the version tag exists
@@ -50,9 +53,11 @@
 #      the release workflow sets this ref's exact identity).
 # Any other existing version tag is refused, as before.
 # Needs docker with buildx and a builder that can export a multi-platform
-# image (docker buildx create --use), and a login on $REGISTRY.
+# image (docker buildx create --use), and for --push a login on $REGISTRY.
 . "$(dirname "$0")/config.sh"
-[ $# -eq 2 ] || die "usage: build-push.sh [--dry-run] ROW KIND   (WEIGHTS=file)"
+PUSH=
+[ "${1:-}" != --push ] || { PUSH=1; shift; }
+[ $# -eq 2 ] || die "usage: build-push.sh [--dry-run] [--push] ROW KIND   (WEIGHTS=file)"
 row "$1"; KIND=$2
 case $KIND in server|eval) ;; *) die "KIND is server or eval" ;; esac
 : "${ATTEST:=0}"
@@ -85,7 +90,12 @@ else
 		[ "$(sha256_of "$WEIGHTS")" = "$PIN_SHA" ] || die "WEIGHTS=$WEIGHTS is not the file $DIST/pins/$ROW.tsv pins"
 	fi
 fi
-: "${OCI_OUT:=}"
+if [ -n "$PUSH" ]; then
+	[ -z "${OCI_OUT:-}" ] || die "--push pushes the image, OCI_OUT=$OCI_OUT writes it to a file: one of the two"
+	OCI_OUT=
+else
+	: "${OCI_OUT:=$WORK/$KIND.oci.tar}"
+fi
 : "${MODEL_REVISION:=$R_REVISION}"
 case "$MODEL_REVISION$EXTRA_REVISION" in *[!0-9a-f]*) die "MODEL_REVISION and EXTRA_REVISION are commit ids" ;; esac
 IMAGE="$IMAGE_REPO:$T_VERSION"
@@ -200,7 +210,7 @@ print("run" if run and runs == {run} else "labels")' "$LABEL_NS" "$REVISION" "$V
 }
 
 # 3. never move a version tag; take up this release's own one (see the header)
-if [ -z "$OCI_OUT" ] && [ -z "${FORCE_TAG:-}" ]; then
+if [ -n "$PUSH" ] && [ -z "${FORCE_TAG:-}" ]; then
 	if [ -n "$DRY_RUN" ]; then
 		say "+ docker buildx imagetools inspect $IMAGE   # no such tag: build and push. This release's own image (header): no build, take up its digest. Any other: refuse"
 	elif tag_there "$IMAGE"; then
@@ -280,10 +290,10 @@ fi
 set -- make -C "$REPO" "image-$KIND-multi" "IMAGE=$IMAGE" "WEIGHTS=$STAGE" "MODEL_NAME=$R_MODEL" \
 	"PLATFORMS=$PLATS" "DOCKER_FLAGS=$FLAGS" "ATTEST=$ATTEST"
 [ "$R_KIND" = fetch ] && set -- "$@" SERVER_TARGET=server-fetch
-[ -n "$OCI_OUT" ] && set -- "$@" "OCI_OUT=$OCI_OUT"
+if [ -n "$PUSH" ]; then set -- "$@" PUSH=1; else set -- "$@" "OCI_OUT=$OCI_OUT"; fi
 run "$@"
 
-# 5. the digest of what was pushed
+# 5. the digest of what was built
 if [ -n "$DRY_RUN" ]; then
 	say "+ read containerimage.digest from $META into $WORK/$KIND.digest"
 	exit 0
@@ -294,4 +304,4 @@ except ValueError: print("")' "$META")
 case $DIGEST in sha256:*) ;; *) die "no containerimage.digest in $META" ;; esac
 printf '%s\n' "$DIGEST" > "$WORK/$KIND.digest"
 model_json
-if [ -n "$OCI_OUT" ]; then say "$OCI_OUT: $DIGEST (not pushed)"; else say "$IMAGE_REPO@$DIGEST pushed as $T_VERSION"; fi
+if [ -z "$PUSH" ]; then say "$OCI_OUT: $DIGEST (not pushed; docker load -i takes it, --push pushes)"; else say "$IMAGE_REPO@$DIGEST pushed as $T_VERSION"; fi

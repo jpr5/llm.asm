@@ -56,7 +56,7 @@ SNAP=$(aws ec2 create-snapshot --volume-id "$VOL" --description "llm.asm bare me
 put snapshot "$SNAP"
 aws ec2 wait snapshot-completed --snapshot-ids "$SNAP"
 AMI=$(aws ec2 register-image --name "llm-asm-baremetal-$RUN" --architecture arm64 --boot-mode uefi \
-      --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
+      --ena-support --virtualization-type hvm --tpm-support v2.0 --root-device-name /dev/xvda \
       --block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAP,VolumeType=gp3,DeleteOnTermination=true}" \
       --query ImageId --output text)
 put ami "$AMI"

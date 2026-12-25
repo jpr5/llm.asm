@@ -43,6 +43,7 @@ type fakeEngine struct {
 	dim       int
 	started   chan struct{} // closed on first Generate, if set
 	once      sync.Once
+	hold      chan struct{} // Generate waits until it is closed, if set
 }
 
 func newFake(tokens ...string) *fakeEngine {
@@ -67,6 +68,12 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 	f.mu.Unlock()
 	if f.started != nil {
 		f.once.Do(func() { close(f.started) })
+	}
+	if f.hold != nil {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+		}
 	}
 	if f.err != nil {
 		return nil, f.err

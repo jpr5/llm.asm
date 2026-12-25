@@ -34,7 +34,9 @@
         .equ    CFG_DEFAULT, 9                  // the split of a core's memory: 32 KiB shared, 96 KiB cache
         .equ    CFG_BATCH, 17                   // 64 KiB shared
         .equ    PF_DECODE, 8192                 // how much of a kernel is fetched ahead
-        .equ    PF_BATCH, 16384
+        .equ    PF_BATCH, 16384                 // (the most: ops_qmd)
+        .equ    CODE_ROOM, PF_BATCH + 4096      // behind the kernels: the GPU fetches ahead past the last ones' ends, and
+                                                // stops with Xid 31 where nothing is mapped (a DGX Spark did)
         .equ    LAST_BAR, 0x44010000            // a graph's last launch: all of it is in system memory, for the CPU
         .equ    REL_STAMP, 1 << 23              // release four words: a number, the GPU's time in ns
         .equ    PR_SIZE, 160                    // a profile's record (gpu/spark/pace.py reads them)
@@ -76,7 +78,7 @@ enc_code:
         ENTER
         mov     x19, x0
         mov     x20, x1
-        mov     x0, x1
+        add     x0, x1, #CODE_ROOM
         bl      mem_both
         cbz     x0, 9f
         STRG    x0, g_code
@@ -158,7 +160,10 @@ ops_qmd:
         mov     w9, #PF_DECODE
         mov     w10, #PF_BATCH
         csel    w9, w10, w9, eq
-1:      mov     x0, x19
+1:      mov     w10, #PF_BATCH                  // (never past the room behind the kernels)
+        cmp     w9, w10
+        csel    w9, w9, w10, ls
+        mov     x0, x19
         mov     x1, x23
         mov     x2, x9
         mov     x3, x26

@@ -81,7 +81,7 @@ XROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm_f, 0, 
 %endif
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 %ifndef SASS_SM120
-XROW OP_NORM,   WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm16, 0, k_x_norm_16, 80, 0x400, 32, 1, a_x_norm, 0, 0, 0
+EROW OP_NORM,   WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm16, 0, k_x_norm_16, 80, 0x400, 32, 1, a_x_norm, 0, 0, 0
 %endif
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 EROW OP_QUANT,  WT_NONE, LA, ANY, F35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0

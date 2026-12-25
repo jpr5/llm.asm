@@ -11,7 +11,8 @@
 //              (argmax feeds the next step, steps queued three deep) or
 //              sampled (the CPU engine's sample_top_p on the logits where
 //              the GPU left them); TOKEN frames as ids arrive; CANCEL and EOF
-//              polled between tokens; DONE
+//              polled between tokens; DONE. With PROMPT the prompt's ids come
+//              back first (replay receipts, docs/RECEIPTS.md)
 //   SCORE      per candidate the sum of its tokens' ln p, as the CPU engine
 //              computes them (rs_prep / rs_lp: softmax_avx2, argmax_f32,
 //              log_f64); SCORED frames, DONE
@@ -36,6 +37,8 @@
 .equ FR_DONE,       0x83
 .equ FR_ERROR,      0x84
 .equ FR_SCORED,     0x85
+.equ FR_PROMPT,     0x89            // the prompt's token ids (the flag PROMPT)
+.equ PROMPT_IDS,    2000            // the most ids in one PROMPT frame, as the CPU engines'
 .equ MAXREQ,        (1 << 20)
 .equ PMAX,          65536           // prompt tokens (the larger of 8192 and the context)
 .equ MAXMARKS,      1024
@@ -251,6 +254,29 @@ w_token:
         add     x2, x12, #8
         bl      w_send
         ldp     x29, x30, [sp], #16
+        ret
+
+// w_prompt(w0 = count): the first w0 ids of g_toks, the prompt as the model
+// reads it, in PROMPT frames of at most PROMPT_IDS ids (u32 each)
+w_prompt:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        LADR    x19, g_toks
+        mov     w20, w0
+1:      cbz     w20, 2f
+        mov     w9, #PROMPT_IDS
+        cmp     w20, w9
+        csel    w9, w20, w9, lo
+        sub     w20, w20, w9
+        mov     x1, x19
+        lsl     x2, x9, #2
+        add     x19, x19, x2
+        mov     w0, #FR_PROMPT
+        bl      w_send
+        b       1b
+2:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
         ret
 
 // ----------------------------------------------------------------------------
@@ -750,7 +776,7 @@ w_generate:
         cmp     w20, #32
         b.lo    .Lg_e5fix
         ldr     w21, [x19]                      // flags
-        tst     w21, #~0x3f
+        tst     w21, #~0x7f
         b.ne    .Lg_e5flags
         tst     w21, #(8 | 16 | 32)
         b.ne    .Lg_e5unsup
@@ -809,7 +835,10 @@ w_generate:
         ldr     x25, [x9, #M_CTX]               // context
         cmp     x24, x25
         b.hi    .Lg_e8
-        // the prompt
+        tbz     w21, #6, 3f                     // PROMPT: its ids, before anything else
+        mov     w0, w24
+        bl      w_prompt
+3:      // the prompt
         bl      now_ns
         mov     x26, x0
         mov     x0, #0

@@ -47,6 +47,16 @@ func TestCloudNitroTPMBareMetal(t *testing.T) {
 	onlyFail(t, check(func(_ *attest.Evidence, e *Expect) { e.Now = recorded.Add(4 * time.Hour) }), "has expired")
 	mustFail(t, check(func(ev *attest.Evidence, _ *Expect) { ev.Events[3].SHA256 = other[:64] }), "events replay to the signed PCR 15")
 	mustFail(t, check(func(ev *attest.Evidence, _ *Expect) { ev.Kind = "" }), "it holds the nonce")
+	// a measurement of a later release: not verified, and what to do about it; one that is known but
+	// in the wrong place is said as before
+	r = check(func(ev *attest.Evidence, _ *Expect) { ev.Events[3].Name = "next\x1b[2J" })
+	mustFail(t, r, `this version of tie doesn't know "next\x1b[2J"`)
+	mustFail(t, r, "Update tie")
+	hasCheck(t, r, "ok", "events replay to the signed PCR 15")
+	mustFail(t, check(func(ev *attest.Evidence, _ *Expect) {
+		ev.Events = append(ev.Events, attest.Event{Name: "next", SHA256: other[:64]})
+	}), "Update tie")
+	mustFail(t, check(func(ev *attest.Evidence, _ *Expect) { ev.Events[3].Name = "ple" }), "events: config, manifest, model, ple")
 
 	for _, name := range []string{"capital", "sampled"} {
 		answer, request := read(name+"-answer.json"), read(name+"-request.json")

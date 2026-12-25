@@ -159,7 +159,7 @@ global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
-global g_arch_buf, ops_why, s_untested, s_fast_off, g_max_seq
+global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -468,7 +468,9 @@ ops_probe:
 ; 27B files); in exact mode also more than four, a number of value heads that is no
 ; power of two, or ssm_alpha not Q8_0. 3: such a file that has run on this GPU
 ; (q35_ran), so ours or no engine's. 2: F32 ssm_alpha alone, in fast mode. 0: none of
-; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know
+; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know.
+; A mixture of experts with F32 ssm_alpha is Qwen3.6-35B-A3B's kind: 0 on the GPUs that have
+; run it (q36_sms), in either mode
 q35_untried:
     push rbx
     push r12
@@ -508,12 +510,16 @@ q35_untried:
 .t: lea rdi,[rel s_k_nextn]
     call meta_value
     jc .nomtp
+    mov [rel g_q35_mtp],eax
     test eax,eax
     jnz .new
 .nomtp:
     lea ecx,[r12-1]
     test ecx,r12d
     jnz .new
+    call q36_ran
+    test eax,eax
+    jnz .r
     test dword [rel ops_mode],PM_EXACT
     jnz .exact
     cmp r13d,WT_F32
@@ -546,6 +552,26 @@ q35_untried:
     pop r12
     pop rbx
     ret
+
+; q36_ran(r13d = ssm_alpha's type) -> eax 1: a mixture of experts with F32 ssm_alpha, on a GPU
+; that has run Qwen3.6-35B-A3B
+q36_ran:
+    xor eax,eax
+    cmp r13d,WT_F32
+    jne .r
+    mov rcx,[rel g_arch]
+    cmp byte [rcx+6],'m'
+    jne .r
+    mov edx,[rel gpu_sm_count]
+    lea rcx,[rel q36_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp edx,[rcx]
+    je .y
+    add rcx,4
+    jmp .l
+.y: inc eax
+.r: ret
 
 ; q35_ran(r12d = query heads a KV head, r13d = ssm_alpha's type) -> eax 1: this shape has
 ; run on this GPU in the mode asked for: Qwen3.8-27B's (6 query heads a KV head, 3 value
@@ -1472,6 +1498,7 @@ prog_str:
 %define E_DRAFT  0x27
 %define E_META_MAX 0x24
 %define E_META_SUM 0x25
+%define E_SERVES 0x28
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -1539,6 +1566,8 @@ eval:
     je .count
     cmp eax,E_ENDS
     je .ends
+    cmp eax,E_SERVES
+    je .serves
     cmp eax,E_DRAFT
     je .draft
     cmp eax,0x1d
@@ -1796,6 +1825,29 @@ eval:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     setnz al
+    PUSHV rax
+    jmp .l
+.serves:                                ; 1 when the pack has a row for the op
+    mov r14d,[rbx]
+    add rbx,4
+    sub rsp,OPA_SIZE
+    mov rdi,rsp
+    xor eax,eax
+    mov ecx,OPA_SIZE
+    rep stosb
+    mov [rsp+OPA_OP],r14d
+    mov dword [rsp+OPA_WT],WT_NONE
+    mov eax,[rel ops_ctx+OC_B]
+    mov [rsp+OPA_ROWS],eax
+    push qword [rel ops_why]            ; (a predicate may leave its reason)
+    lea rdi,[rsp+8]
+    mov esi,[rel ops_mode]
+    call ops_row_in
+    pop qword [rel ops_why]
+    add rsp,OPA_SIZE
+    test rax,rax
+    setnz al
+    movzx eax,al
     PUSHV rax
     jmp .l
 .draft:                                 ; 1 while the draft block is recorded (draft.inc)
@@ -3118,7 +3170,16 @@ size_context:
     call say_dec
     lea rdi,[rel s_ctx_top_of]
     call say
-.r: pop r12
+.r:
+%ifdef OPS_DRAFT
+    cmp dword [rel g_rows_fit],0
+    je .rf
+    sub rsp,8
+    call rows_fit
+    add rsp,8
+.rf:
+%endif
+    pop r12
     pop rbx
     ret
 
@@ -3244,7 +3305,11 @@ rows_bytes:
     cmova r15,rax
     jmp .a
 .d: lea rax,[r15+r14*2]
-    lea rax,[rax*2+16384]
+    mov rcx,[rel g_arch]                ; (Gemma has two forms, one of them twice)
+    cmp dword [rcx],'gemm'
+    jne .g
+    add rax,r15
+.g: lea rax,[rax*2+16384]
     mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
     sub ecx,MAX_CHUNK
     imul rax,rcx
@@ -3256,19 +3321,122 @@ rows_bytes:
     ret
 %endif
 
+%ifdef OPS_DRAFT
+; gm_mode(): PM_GMF, or PM_GMX in exact mode, for a Gemma file on a GPU that has run it with the
+; newer kernels (gemma_rows.inc GROW, GXROW), the larger chunks and the branches side by side
+gm_mode:
+    mov rcx,[rel g_arch]
+    cmp dword [rcx],'gemm'
+    jne .r
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .r
+    mov edx,[rel gpu_sm_count]
+    lea rcx,[rel gm_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp eax,[rcx]
+    jne .n
+    cmp edx,[rcx+4]
+    je .y
+.n: add rcx,8
+    jmp .l
+.y: mov eax,PM_GMF
+    test dword [rel ops_mode],PM_EXACT
+    jz .set
+    mov eax,PM_GMX
+.set:
+    or [rel ops_mode],eax
+.r: ret
+
+; rows_fit(rbx = positions, r12 = the program): OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
+; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK
+rows_fit:
+    push r13
+    push r14
+    sub rsp,8
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r13,rax
+    call der_bytes
+    add r13,rax
+    call alt_bytes
+    add r13,rax
+    call ctx_bytes
+    add r13,rax
+    mov rcx,[rel g_env]
+    mov r14,[rcx+QE_VRAM_FREE]
+    sub r14,r13
+    jbe .r
+    mov dword [rel ops_ctx+OC_MAX_CHUNK],BIG_CHUNK
+.t: call rows_bytes                     ; (0 for MAX_CHUNK)
+    cmp rax,r14
+    jbe .ok
+    shr dword [rel ops_ctx+OC_MAX_CHUNK],1
+    jmp .t
+.ok:
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rel g_chunk_max],rax
+    cmp eax,MAX_CHUNK
+    je .r
+    lea rdi,[rel s_chunks]
+    call say
+    mov rdi,[rel g_chunk_max]
+    call say_dec
+    lea rdi,[rel s_chunks_of]
+    call say
+.r: add rsp,8
+    pop r14
+    pop r13
+    ret
+%endif
+
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
-; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 in fast mode on the sm86
+; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
-; of what a chunk reads, and more tokens read them only once too
+; of what a chunk reads, and more tokens read them only once too. So for Gemma 4's file with
+; experts (128), on the GPUs of gm_mode. For Qwen3.5's mixtures too, if
+; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; TIE_CHUNK's, fit or not
 rows_max:
+%ifdef OPS_DRAFT
+    call gm_mode
+%endif
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .set
     mov rcx,[rel g_arch]
+    mov rdx,'qwen35mo'
+    cmp [rcx],rdx
+    jne .q4
+    cmp dword [rel g_rows_fit],0        ; (a second start: g_chunk_max is the first's)
+    jne .set
+    mov rcx,[rel g_chunk_max]
+    test rcx,rcx
+    jnz .asked
+    mov dword [rel g_rows_fit],1
+    jmp .set
+.asked:
+    cmp rcx,rax
+    jbe .set
+    lea eax,[rcx+63]
+    and eax,-64
+    jmp .set
+.q4:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
+    je .big
+    cmp dword [rcx],'gemm'
     jne .set
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
+    jz .set
+    lea rdi,[rel s_k_expert_count]
+    call meta_value
+    mov ecx,0
+    cmovc eax,ecx
+    test eax,eax
+    mov eax,MAX_CHUNK
+    jz .set                             ; (no experts)
+.big:
     mov eax,BIG_CHUNK
 .set:
 %endif
@@ -4022,7 +4190,9 @@ alloc_forms:
     test r12d,FMT_F16P
     jz .q8
     mov rdi,[rel g_maxk]
-    imul rdi,rdi,MAX_CHUNK * 2
+    mov eax,[rbx+OC_MAX_CHUNK]
+    imul rdi,rax
+    add rdi,rdi
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -4032,21 +4202,26 @@ alloc_forms:
     test r12d,FMT_Q8
     jz .q8x
     mov rdi,[rel g_maxk]
-    imul rdi,rdi,MAX_CHUNK
+    mov eax,[rbx+OC_MAX_CHUNK]
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8B],rax
     mov rdi,[rel g_maxk]
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,3
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8B_SC],rax
     mov rdi,[rel g_maxk]                ; the IMMA GEMMs' activation scales and
-    imul rdi,rdi,MAX_CHUNK / 4          ; block sums, 16 bytes per 64 (PX_SS)
+    mov eax,[rbx+OC_MAX_CHUNK]          ; block sums, 16 bytes per 64 (PX_SS)
+    shr eax,2
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -6007,12 +6182,21 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
+s_chunks:       db "ops: prompts go in chunks of up to ", 0
+s_chunks_of:    db " tokens", 10, 0
+align 4
+q36_sms:        dd 80, 0                ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
 s_k_nh:         db "@attention.head_count", 0
 s_k_nkv:        db "@attention.head_count_kv", 0
 s_k_hv:         db "@ssm.time_step_rank", 0
+s_k_expert_count: db "@expert_count", 0
+s_k_dim:        db "@embedding_length", 0
+align 4
+; the width of a Gemma model, SMs (A10G 80, L4 58)
+gm_sms:         dd 2816, 58,  2816, 80,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha
@@ -6049,6 +6233,7 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
+g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
@@ -6099,6 +6284,7 @@ rope_host:      resd MAX_CHUNK * MAX_ROPE
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
+g_q35_mtp:      resd 1                  ; a Qwen3.5 file's MTP blocks (q35_untried)
 alignb 8
 g_mgname:       resb MG_NAME + 8        ; mark_groups' other names
 alignb 8

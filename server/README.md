@@ -566,8 +566,42 @@ checked without building anything: at most 64 levels of nesting,
 all numbers; beyond them the answer is 400 `body_too_complex`. With 1 MiB
 bodies no request the API accepts comes near these, and the memory that
 requests not yet admitted can take stays bounded however many connections
-send them. When `GOMEMLIMIT` is unset and the container has a memory
+send them. When no place is left and one client holds at least two more than
+another, that other one gets its newest whose body is still on its way
+([Clients take turns](#clients-take-turns)). When `GOMEMLIMIT` is unset and the container has a memory
 limit (cgroup), the Go heap gets a soft limit of a quarter of it.
+
+### Clients take turns
+
+There is one token for everybody, so the server tells clients apart by the
+client certificate, where `TLS_CLIENT_CA` asks for one, or by address (an IPv6
+address by its /64).  What counts is a client's requests in work: those that
+run and those that wait.
+
+- The next request to run is of the client with the fewest running; among
+  those, clients take turns.  A client's own requests run in the order they
+  came.
+- When the queue is full, a client gets the place of the newest waiting
+  request of the one that has the most in work, if that one has at least two
+  more.  The request that has to go is answered 429 `rate_limited` with
+  `Retry-After`, before any of its answer was sent.  So is a new one of the
+  client that has the most.  A request that runs is never stopped.
+- One client alone sees a plain queue: first come, first served, and 503 when
+  it is full.  There is nothing to set, and no fixed number of requests for each
+  client: whoever is alone can use all of it.
+
+**Behind a load balancer** all requests come from its address, so all are one
+client, and the queue is a plain one.  Set `TRUSTED_PROXIES` to the
+addresses or ranges of your load balancer, and the server takes the client
+from the `X-Forwarded-For` that it adds: the last address there that is
+not in `TRUSTED_PROXIES`.  On AWS that's the VPC's range, on Google Cloud
+the load balancer's own address too, since it adds that at the end.  Leave
+it unset when clients reach the server directly: the header isn't
+looked at then, because anybody can write one.
+
+Somebody with many addresses is many clients, and people behind one address
+are one.  The no-OS images have a plain queue, but one address can only have 16
+connections there, fewer than the running and waiting requests they take by default.
 
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
 it exits; `/readyz` fails while it is down and requests get 503.  The one
@@ -854,7 +888,8 @@ Every flag has an environment variable; the flag wins.
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
 | `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |
 | `-default-top-p` | `DEFAULT_TOP_P` | 0.95 | |
-| `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 |
+| `-retry-after` | `RETRY_AFTER` | 1 | seconds, on 503 and 429 |
+| `-trusted-proxies` | `TRUSTED_PROXIES` | empty | load balancers in front, as addresses or ranges with commas between them: their `X-Forwarded-For` says which client a request is from ([Clients take turns](#clients-take-turns)) |
 | `-log-format` | `LOG_FORMAT` | `text` | `text` or `json` (stderr) |
 | `-tls-cert` | `TLS_CERT` | empty | certificate file (PEM, leaf first, then intermediates); with `-tls-key` the server serves HTTPS, see [TLS](#tls) |
 | `-tls-key` | `TLS_KEY` | empty | private key file (PEM) |

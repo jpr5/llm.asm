@@ -2,6 +2,7 @@
 // x2 the context, x3 the descriptor.
         .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
 
+        .equ    Q35_STATE, 64
 .macro  CQ      off, field                      // a pointer from the call
         ldr     x9, [x1, #\field]
         str     x9, [x0, #\off]

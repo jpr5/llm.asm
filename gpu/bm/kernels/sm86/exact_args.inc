@@ -94,24 +94,33 @@ pack_forms_alloc:
     ret
 %endif
 .q8e:
-    ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK
+    ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]; Gemma's
+    ; twice (its experts' branch has the second half: runtime/ops/graph.asm "Lanes")
+%ifdef OPS_DRAFT
+    cmp dword [rel g_arch_buf],'gemm'
+    jne .q8e1
+    add r12d,r12d
+.q8e1:
+%endif
+    mov edi,[rbx+OC_MAX_CHUNK]
+    imul rdi,r12
     mov [rel x_q8e_n],edi
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8E],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov edi,[rbx+OC_MAX_CHUNK]
+    shr edi,3
+    imul rdi,r12
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8E_XS],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov edi,[rbx+OC_MAX_CHUNK]
+    shr edi,3
+    imul rdi,r12
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -748,10 +757,27 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
 .r: ret
 
 %ifndef SASS_SM120
-p_x_norm16:                             ; k_x_norm_16: whole 512s
+; x35_new() -> ZF clear: this GPU has given the CPU engine's bytes with exact mode's newer
+; Qwen3.5 kernels (k_x_norm_16, k_x_dot_q4kg_4, k_x_attn35_q): an L40S, or rows under test
+; were asked for. Keeps the registers but eax
+x35_new:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    call kh_sm89
+    test eax,eax
+    jz .r
     xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],142
+    sete al
+    test eax,eax
+.r: ret
+p_x_norm16:                             ; k_x_norm_16: whole 512s
+    call x35_new
+    jz .no
     test dword [rdi+OPA_K],511
     jz p_x_norm
+.no:
+    xor eax,eax
     ret
 %endif
 %ifndef X_NO_KEEP
@@ -1078,5 +1104,6 @@ pack_derive_alt:
 section .bss
 g_dname:        resb 128
 alignb 4
+global x_q8e_n                          ; (graph.asm: lane 2's half)
 x_q8e_n:        resd 1                  ; bytes of FMT_Q8E's int8 rows
 section .text

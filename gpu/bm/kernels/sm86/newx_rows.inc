@@ -17,13 +17,13 @@ EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY,
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_few_ne, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
 ; (a few tokens' IQ4_XS experts: no Q8_0 rows made first)
 EROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg_gr_ne, 0, k_x_gr_iq4xs, 112, 0x400, 128, 1, x_mgr, 0, 0, 0
-; ---- a prompt's chunk: tiles of 128 rows that load whole cache lines (exact_gemml.inc), under test
+; ---- a prompt's chunk: tiles of 128 rows that load whole cache lines (exact_gemml.inc)
 %ifndef XGL_OFF                         ; (to compare them on a card)
-XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_l, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgl, 0, 26, 0
-XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_l, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgl, 0, 26, 0
-XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgl, 0, 26, 0
-XROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_x35_glubl, 0, 26, 0
-XROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_x35_glubq8l, 0, 26, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_l_n, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgw, 0, 26, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_l_n, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgw, 0, 26, 0
+EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
+EROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l_n, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_x35_glubl, 0, 26, 0
+EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_x35_glubq8l, 0, 26, 0
 %endif
 ; ... of 128 rows (exact_gemmw.inc) where the SMs are done sooner with them, under test; and of 64
 XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_w, 0, k_x_gw_q4k, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0

@@ -194,7 +194,9 @@ a_xwv:
 
 ; a_xwv for a kernel whose warps take c0[0x1bc] rows (exact_gemvr.inc): as many as spread M rows
 ; over the warps that all SMs hold at once, 20 each, in as many waves as leave a warp 8 at most
-XGE_WARPS           equ 20
+%ifndef XGE_WARPS
+%define XGE_WARPS       20
+%endif
 XGE_ROWS            equ 8
 a_xwv_even:
     call a_xwv

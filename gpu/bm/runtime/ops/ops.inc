@@ -434,11 +434,11 @@
 ; The run-time context the pack's functions see (rdx / rcx above).
 ; ---------------------------------------------------------------------------
 %define OC_STATE        0       ; u64 state block VA (its layout: pack_state)
-%define OC_IDS          8       ; u64 prompt ids VA (u32 [MAX_CHUNK])
+%define OC_IDS          8       ; u64 prompt ids VA (u32 [OC_MAX_CHUNK])
 %define OC_Q81          16      ; u64 Q8_1 scratch: int8 [max K]
 %define OC_Q81_DS       24      ; u64 {d, s} per 32
-%define OC_F16P         32      ; u64 packed FP16 scratch [MAX_CHUNK][max K]
-%define OC_Q8B          40      ; u64 batched int8 [MAX_CHUNK][max K]
+%define OC_F16P         32      ; u64 packed FP16 scratch [OC_MAX_CHUNK][max K]
+%define OC_Q8B          40      ; u64 batched int8 [OC_MAX_CHUNK][max K]
 %define OC_Q8B_SC       48      ; u64 batched scales
 %define OC_Q8B_SS       56      ; u64 batched per-32 sums
 %define OC_FX           64      ; u64 stream-K partial tiles
@@ -460,7 +460,7 @@
 %define OC_Q8X_SC       144     ; u64 its scales
 %define OC_Q8X_SS       152     ; u64 its per-256 sums
 %define OC_KQ_FX        160     ; u64 stream-K partial tiles (GGUF-block GEMMs)
-%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
+%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [OC_MAX_CHUNK][max K]
 %define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
 %define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
 %define OC_SEQ          192     ; u32 positions of the context

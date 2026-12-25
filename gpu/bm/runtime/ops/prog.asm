@@ -4036,7 +4036,9 @@ alloc_forms:
     test r12d,FMT_F16P
     jz .q8
     mov rdi,[rel g_maxk]
-    imul rdi,rdi,MAX_CHUNK * 2
+    mov eax,[rbx+OC_MAX_CHUNK]
+    add eax,eax
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -4046,21 +4048,26 @@ alloc_forms:
     test r12d,FMT_Q8
     jz .q8x
     mov rdi,[rel g_maxk]
-    imul rdi,rdi,MAX_CHUNK
+    mov eax,[rbx+OC_MAX_CHUNK]
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8B],rax
     mov rdi,[rel g_maxk]
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,3
+    imul rdi,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8B_SC],rax
     mov rdi,[rel g_maxk]                ; the IMMA GEMMs' activation scales and
-    imul rdi,rdi,MAX_CHUNK / 4          ; block sums, 16 bytes per 64 (PX_SS)
+    mov eax,[rbx+OC_MAX_CHUNK]
+    shr eax,2
+    imul rdi,rax                        ; block sums, 16 bytes per 64 (PX_SS)
     xor esi,esi
     call fam_alloc
     test rax,rax

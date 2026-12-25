@@ -236,6 +236,19 @@
     S_NOP               CTRL_WAIT(8, 2)
 %endmacro
 
+; XGS_MOVE r, plus: the four places at R(r) .. go to the other half of shared memory: + R161, or -
+%macro XGS_MOVE 2
+    %assign _j 0
+    %rep 4
+    %if %2
+    S_IADD3_R           (%1 + _j), (%1 + _j), 161, RZ, CTRL_ALU((1 + 5 * (_j / 3)))
+    %else
+    S_ISUB_R            (%1 + _j), (%1 + _j), 161, CTRL_ALU((1 + 5 * (_j / 3)))
+    %endif
+    %assign _j (_j + 1)
+    %endrep
+%endmacro
+
 ; XGS_LDS set, p, half, bases: block p's operands. Set 0: A R32, scales R60, B R56, xs
 ; R128; set 1: R208, R216, R220, R224
 %macro XGS_LDS 4
@@ -363,6 +376,9 @@
     %endrep
 %endmacro
 
+; deep 2 (Q8_0 and Q4_0 rows): the weights one chunk ahead, and the loop short: one body for both
+; halves of shared memory, whose places move by R161, and four blocks a turn. The body of the
+; others is 19 KB, more than a warp scheduler's instruction cache holds.
 ; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0), deep:
 ; the weights two chunks ahead, and with lists a grid of (1, M / 64, the places of [0x1c8]) (k_x_tiles)
 %macro XGSM 3
@@ -615,7 +631,7 @@ align 256
     %assign _r (_r + 1)
     %endrep
     %endif
-    %if %3
+    %if %3 == 1
     S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(1)
     S_IADD3_I           161, R31, -8, RZ, CTRL_ALU(6)
     XGS_LOADW           %2, R31, 0, 0
@@ -631,6 +647,43 @@ align 256
     XGS_LOAD            %2, 160
     %endif
     S_BAR_SYNC          CTRL_ALU(6)
+    %if %3 == 2
+    S_MOV_I             161, XGS_HALF, CTRL_ALU(6)
+    XGS_MOVE            22, 1
+.chunk:
+    S_ISETP_S32_I       CMP_LT, P4, R31, 4, CTRL_ALU(1)        ; the row's last groups
+    S_ISETP_S32_I       CMP_LE, P5, R31, 4, CTRL_ALU(1)        ; no chunk after this one
+    S_IADD3_I           160, R31, -8, RZ, CTRL_YLD(12)
+    S_BRA               .part0, PRED_P4, CTRL_ALU(5)
+    S_BRA               .last, PRED_P5, CTRL_ALU(5)
+    XGS_PUT             %2, 0, -1
+    XGS_LOAD            %2, 160
+.last:
+    S_BRA               .idle, PRED_P6, CTRL_ALU(5)
+    S_MOV_I             162, 0, CTRL_ALU(6)
+.four:
+    XGS_STEPS           0, 4, 0, R26, 0
+    S_IADD3_I           R26, R26, 8192, RZ, CTRL_ALU(1)
+    S_IADD3_I           R27, R27, 1024, RZ, CTRL_ALU(1)
+    S_IADD3_I           R28, R28, 8192, RZ, CTRL_ALU(1)
+    S_IADD3_I           R29, R29, 1024, RZ, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P5, 162, 0, CTRL_ALU(1)
+    S_MOV_I             162, 1, CTRL_YLD(12)
+    S_BRA               .four, PRED_P5, CTRL_ALU(5)
+    S_IADD3_I           R26, R26, -16384, RZ, CTRL_ALU(1)
+    S_IADD3_I           R27, R27, -2048, RZ, CTRL_ALU(1)
+    S_IADD3_I           R28, R28, -16384, RZ, CTRL_ALU(1)
+    S_IADD3_I           R29, R29, -2048, RZ, CTRL_ALU(1)
+.idle:
+    S_ISETP_S32_I       CMP_EQ, P5, R31, 4, CTRL_ALU(1)
+    S_IADD3_I           R31, R31, -4, RZ, CTRL_YLD(13)
+    S_BRA               .fold, PRED_P5, CTRL_ALU(5)
+    XGS_MOVE            26, 1
+    XGS_MOVE            22, 0
+    S_ISUB_R            161, RZ, 161, CTRL_ALU(6)
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_BRA               .chunk, PRED_PT, CTRL_ALU(5)
+    %else
     %assign _h 0
     %rep 2
 .half %+ _h:
@@ -639,7 +692,7 @@ align 256
     S_IADD3_I           160, R31, -8, RZ, CTRL_YLD(12)
     S_BRA               .part %+ _h, PRED_P4, CTRL_ALU(5)
     S_BRA               .last %+ _h, PRED_P5, CTRL_ALU(5)
-    %if %3
+    %if %3 == 1
     S_IADD3_I           161, R31, -12, RZ, CTRL_ALU(1)
     XGS_PUT             %2, (1 - _h), (1 - _h)
     XGS_LOADW           %2, 161, (1 - _h), 1
@@ -661,6 +714,7 @@ align 256
     %endif
     %assign _h (_h + 1)
     %endrep
+    %endif
     %if %2 < 2 || %2 == 4
     ; ---- one to three groups: a whole four of blocks, then the two past the last one
 .part1:
@@ -827,8 +881,11 @@ align 256
 %ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGSM k_x_gs_mx, 1, 0
 XGSM k_x_gs_q4kg, 3, 0
-XGSM k_x_gd_q40, 4, 1
-XGSM k_x_gd_q80, 0, 1
+%ifndef XGS_DEEP
+%define XGS_DEEP 2
+%endif
+XGSM k_x_gd_q40, 4, XGS_DEEP
+XGSM k_x_gd_q80, 0, XGS_DEEP
 %endif
 XGSM k_x_gs_q80, 0, 0
 XGSM k_x_gs_q4k, 2, 0

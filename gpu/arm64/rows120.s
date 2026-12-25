@@ -280,6 +280,16 @@ pack_table:
         .word   32, 0x400, 32, 1
         .quad   a_x35_dot, 0, p_x35_dot
         .word   0, 0x1, 0x3, 2, 0, 0
+        .word   3, 0x0, 0x1, 0x1, 0x6, 0
+        .quad   KO_k_x_dot_f32f
+        .word   72, 0x400, 32, 1
+        .quad   a_x35_dot, 0, p_x35_dotf
+        .word   0, 0x1, 0x3, 2, 0, 0
+        .word   3, 0x0, 0x1, 0x1, 0x6, 0
+        .quad   KO_k_x_dot_f32g
+        .word   32, 0x400, 32, 1
+        .quad   a_x35_dot, 0, p_x35_dot
+        .word   0, 0x1, 0x3, 2, 0, 0
         .word   3, 0xc, 0x1, 0x1, 0x6, 0
         .quad   KO_k_x_dot_q4kg
         .word   48, 0x400, 32, 1

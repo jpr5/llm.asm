@@ -30,6 +30,7 @@
 #                  repository.json, the changelog entry of a tag, and
 #                  exact-support.tsv
 #   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
+#   rehearse_test.py   what a dry run hands from job to job (rehearse.py)
 #   release_test.py    when the release workflow publishes, and what its plan job plans
 #   ATTEST=1       the raw image for confidential VMs: raw-image.sh, fetch-raw.sh,
 #                  publish-*.sh, prune-gcp.sh, quota-gcp.sh, boot-*.sh, machines.sh
@@ -1836,6 +1837,9 @@ check "tie-program NO_IMAGES=1: builds" rc_is 0
 
 # --- parts.py ---------------------------------------------------------------
 if python3 "$SRC/scripts/dist/parts_test.py" > "$T/out" 2>&1; then check "parts.py: parts_test.py" true; else cat "$T/out"; check "parts.py: parts_test.py" false; fi
+
+# --- rehearse.py ------------------------------------------------------------
+if python3 "$SRC/scripts/dist/rehearse_test.py" > "$T/out" 2>&1; then check "rehearse.py: rehearse_test.py" true; else cat "$T/out"; check "rehearse.py: rehearse_test.py" false; fi
 
 # --- check-guide.py ---------------------------------------------------------
 cg() { runs env MODELS_TSV="$SRC/scripts/dist/models.tsv" ROWS="qwen3-0.6b-q8_0 qwen3-4b-q4_k_m" GPU_ROWS="qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m" \

@@ -845,6 +845,7 @@ the queries and keys, `k_x_ipool` the key of each block of four cells, `k_x_isco
 stood side by side: `k_x_attn35_l` in exact mode, `k_q4_attn_l2` (`heads_long256.inc`) in fast mode.  One token's cells are shared
 out to several CTAs, a prompt's token has one CTA for each four query heads.  An attention row that reads
 every cell refuses a call that needs the lists (`q4_lists`), so a shape without a row for them stops there too.
+With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`): it reads the keys that one writes.
 `make test-gpu-prompts-q4idx` and `make test-exact-gpu-prompts-q4idx` run small files past the limit on the emulator.
 
 A prompt goes through in chunks of up to 2,048 tokens in fast mode (`rows_max` in

@@ -386,7 +386,7 @@ jobs:
       fail-fast: false
       matrix:
         # (tokens:chunk+generated/every Nth draft wrong: tests/exact/gpu/test_draft.py; each takes long)
-        case: ["3+3", "5:4+4/2", "5:4+4/2,second", "3+3,fast"]
+        case: ["3+3", "5:4+4/2", "5:4+4/2,second", "3+3,fast", "14+6/2,idx", "17+4,idx,second"]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain

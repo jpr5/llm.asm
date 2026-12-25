@@ -23,7 +23,7 @@
 %ifndef XGS_ROWS
 %define XGS_ROWS 2
 %endif
-; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_tiles): MOE_SLOTS / 64
+; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_places): MOE_SLOTS / 64
 ; and an expert's one
 %ifdef SASS_SM120                      ; (sm120_absent.inc)
 %define XM_PLACES       0

@@ -25,6 +25,7 @@
 ;   0x4800  codes    [p][wn][lane] 16 bytes: an IMMA's B
 ;   0x8800  xs       [p][wn][t] f32 of the lane's four output tokens
 ; ============================================================================
+%include "moe_ahead.inc"
 %define XGS_HALF    0x9000
 %define XGS_WS      0x4000
 %define XGS_B       0x4800
@@ -434,6 +435,7 @@
 ; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0), deep:
 ; the weights two chunks ahead, and with lists a grid of (1, M / 64, the places of [0x1c8]) (k_x_nm_tiles)
 %macro XGSM 3
+%assign _ah ((%3 == 2) * (%2 == 4))                    ; (moe_ahead.inc: R244, R246:R247, scoreboard 4)
 align 256
 %1:
     X_ENTRY
@@ -464,6 +466,9 @@ align 256
     S_MOV_C0            R60, 0x178, CTRL_ALU(1)
     S_MOV_C0            R61, 0x17c, CTRL_ALU(6)
     S_NOP               CTRL_WAIT(15, 1)
+    %if _ah
+    AH_PLACE            244, SR_CTAID_Y, SR_CTAID_Z, 0x1c8, 4
+    %endif
     %if %3 == 2
     ; the CTA's groups of 64 rows: [0x1d0] of them (0: one), or fewer at the end; R170 the first, R175 those after it
     S_MOV_C0            R62, 0x1d0, CTRL_ALU(1)
@@ -479,6 +484,10 @@ align 256
     %endif
     %if %3
     ; with lists the CTA's place in k_x_nm_tiles' (exact_nmoe.inc): expert, tile and tokens
+    %if _ah
+    AH_START            244, R40, 4
+    AH_STEP             244, 246, 2, 4
+    %endif
     S_MOV_C0            R54, 0x1c8, CTRL_ALU(1)
     S_MOV_C0            R55, 0x1cc, CTRL_ALU(1)
     S_LOP3_R            R62, R50, R51, LOP3_OR, CTRL_ALU(6)
@@ -785,6 +794,9 @@ align 256
     XGS_NEXT
     XGS_LOAD            %2, 160, 1
 .last:
+    %if _ah
+    AH_STEP             244, 246, 1, 4
+    %endif
     S_ISETP_S32_I       CMP_LT, P4, R31, 4, CTRL_YLD(13)       ; the row's last groups
     S_BRA               .idle, PRED_P6, CTRL_ALU(5)
     S_BRA               .part, PRED_P4, CTRL_ALU(5)

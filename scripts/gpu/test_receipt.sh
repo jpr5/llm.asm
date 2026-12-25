@@ -17,16 +17,20 @@
 #               file and in parts
 #   disk        gpu/vfio/pager_test.py: the disk changes between the pager's two
 #               readings
+#   aws         the same three on a machine that says it is AWS's, where the image
+#               reads the model's files after ExitBootServices
+#               (x86/baremetal/platform/late.asm): whole, in parts, with a second
+#               file, larger than the memory, and with a disk that changes
 #   off         TIE_OFF_AFTER in the user data (gpu/vfio/off_test.py)
 # Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
 # dosfstools, gdisk, and but for disk and off root and one free 1 GiB hugepage (reserved here if none is).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
-[ $# -gt 0 ] || set -- plain filters qwen4 pager disk off
+[ $# -gt 0 ] || set -- plain filters qwen4 pager disk aws off
 huge=
 for p in "$@"; do
-	case $p in plain | filters | qwen4 | pager) huge=1 ;; disk | off) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
+	case $p in plain | filters | qwen4 | pager | aws) huge=1 ;; disk | off) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
 done
 hp=/sys/kernel/mm/hugepages/hugepages-1048576kB
 if [ -n "$huge" ] && [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; then
@@ -89,6 +93,27 @@ disk() {
 	make -s -B baremetal-gpu-objs BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=4000"
 	sh scripts/gpu/vfio.sh null
 	python3 gpu/vfio/pager_test.py --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
+	unset IMAGE_MIB
+	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
+}
+
+aws() {
+	export IMAGE_MIB=600
+	sh scripts/gpu/vfio.sh null
+	image synth-phi3-g4 --oem AMAZON --part 0
+	image synth-phi3-g4 --oem AMAZON --part 1048576
+	mkdir -p "$m/lib"
+	[ -f "$m/qwen4-ud.gguf" ] || python3 tests/exact/models_test.py --lib-dir "$m/lib" --save "$m" --only qwen4-ud > /dev/null
+	BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/vfio.sh null
+	image qwen4-ud --oem AMAZON --ple "$m/qwen4-ud.gguf.ple" --part 4194304
+	make -s -B baremetal-gpu-objs BM_GPU_FLAGS=-DPG_TEST_FRAMES=4
+	BM_FAMFLAGS="-DNULL_SMS=58 -DNULL_ADA" sh scripts/gpu/vfio.sh null
+	image qwen4-ud --oem AMAZON --ple "$m/qwen4-ud.gguf.ple" --part 0
+	sh scripts/gpu/vfio.sh null
+	image synth-ll-g4u --oem AMAZON --part 2621440
+	make -s -B baremetal-gpu-objs BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=4000"
+	sh scripts/gpu/vfio.sh null
+	python3 gpu/vfio/pager_test.py --oem AMAZON --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
 	unset IMAGE_MIB
 	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
 }

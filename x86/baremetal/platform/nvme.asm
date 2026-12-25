@@ -1,8 +1,9 @@
 ; ============================================================================
 ; nvme.asm -- reads from the disk the image was started from, after
 ; ExitBootServices: an NVMe controller (what EC2 gives an EBS volume as).
-; For pager.asm alone, which has a model that does not fit in memory. The disk
-; is not trusted: pager.asm checks every byte this file brings.
+; For late.asm, which reads the model's files for the first time, and pager.asm, which has a
+; model that does not fit in memory. The disk is not trusted: the first reading is what
+; is measured, and pager.asm compares every later one with it.
 ;
 ;   nvme_efi_note(rdi = the boot volume's handle) -> rax = 0, or -1: it is on no
 ;             NVMe disk. Before ExitBootServices: which controller and
@@ -11,6 +12,9 @@
 ;   nvme_read(rdi = byte on the volume, rsi = bytes, rdx = where) -> rax = 0
 ;             or -1. Whole blocks to a 4 KiB aligned place in RAM (which is mapped
 ;             to itself), QD commands at a time, by polling, no interrupts
+;   nvme_ahead(the same) -> rax = 0: asked for, and nvme_wait says how it went; or -1: not asked
+;             for (more than QD commands take, or as nvme_read). Nothing else is read in between
+;   nvme_wait() -> rax = 0 or -1: what nvme_ahead asked for is there. 0 when that was nothing
 ;
 ; NVM Express Base Specification 1.4. No writes: the one I/O command here is Read.
 ; ============================================================================
@@ -49,7 +53,7 @@
 extern g_efi_systab, pci_at, pci_bar, pci_enable, plat_map_mmio, plat_alloc, plat_clock_ns, kputs, kputu
 
 section .text
-global nvme_efi_note, nvme_open, nvme_read
+global nvme_efi_note, nvme_open, nvme_read, nvme_ahead, nvme_wait
 
 nvme_efi_note:
     push    rbx
@@ -136,6 +140,9 @@ nvme_efi_note:
     ret
 
 nvme_open:
+    xor     eax, eax
+    cmp     qword [rel g_nv_open], 0    ; (it is already)
+    jne     .there
     push    rbx
     push    r12
     push    r13
@@ -327,6 +334,7 @@ nvme_open:
 .r: pop     r13
     pop     r12
     pop     rbx
+.there:
     ret
 
 ; refused(eax = a command's status), kept in ebx: says it
@@ -487,9 +495,115 @@ nvme_read:
     push    r14
     push    r15
     sub     rsp, 8
+    cmp     dword [rel g_nv_ahead], 0   ; (nobody does: the lists are in use)
+    jne     .no
+    call    asked
+    jnz     .no
+    xor     r14d, r14d                  ; reads under way
+    xor     ebx, ebx                    ; one failed
+.more:
+    test    r12, r12
+    jz      .drain
+    cmp     r14d, [rel g_nv_qd]
+    jae     .one
+    call    submit
+    inc     r14d
+    jmp     .more
+.drain:
+    test    r14d, r14d
+    jz      .done
+.one:
+    ; a list is free again when all before it are done: they are waited for in one go
+    call    answer
+    dec     r14d
+    test    eax, eax
+    jz      .fine
+    or      ebx, 1
+    cmp     eax, -1                     ; no answer: nothing more to wait for
+    je      .dead
+    xor     r12d, r12d
+.fine:
+    test    r14d, r14d
+    jnz     .one
+    jmp     .more
+.done:
+    test    ebx, ebx
+    jnz     .no
+    xor     eax, eax
+    jmp     .r
+.dead:
+    mov     qword [rel g_nv_open], 0    ; (it may still write where it was told to)
+.no:
     mov     rax, -1
-    cmp     qword [rel g_nv_open], 0
+.r: add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+nvme_ahead:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    cmp     dword [rel g_nv_ahead], 0
+    jne     .no
+    mov     eax, [rel g_nv_piece]       ; all of it at once, or not at all
+    imul    eax, [rel g_nv_qd]
+    cmp     rsi, rax
+    ja      .no
+    call    asked
+    jnz     .no
+.more:
+    test    r12, r12
+    jz      .ok
+    call    submit
+    inc     dword [rel g_nv_ahead]
+    jmp     .more
+.ok:
+    xor     eax, eax
+    jmp     .r
+.no:
+    mov     rax, -1
+.r: add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+nvme_wait:
+    push    rbx
+    xor     ebx, ebx
+.l: cmp     dword [rel g_nv_ahead], 0
     je      .r
+    lea     r8, [rel g_nv_q + Q_SIZE]
+    call    answer
+    dec     dword [rel g_nv_ahead]
+    test    eax, eax
+    jz      .l
+    or      rbx, -1
+    cmp     eax, -1
+    jne     .l
+    mov     qword [rel g_nv_open], 0    ; no answer (as above)
+    mov     dword [rel g_nv_ahead], 0
+.r: mov     rax, rbx
+    pop     rbx
+    ret
+
+; asked(rdi = byte on the volume, rsi = bytes, rdx = where) -> ZF set when it can be read: rbp =
+; first block, r12 = bytes, r13 = where, r15 = 0, the first list, r8 = the queue
+asked:
+    cmp     qword [rel g_nv_open], 0
+    je      .no
     mov     r12, rsi                    ; bytes left to ask for
     mov     r13, rdx                    ; where
     mov     ecx, [rel g_nv_shift]
@@ -514,15 +628,16 @@ nvme_read:
     jc      .no
     cmp     rax, [rel g_nv_blocks]
     ja      .no
-    xor     r14d, r14d                  ; reads under way
     xor     r15d, r15d                  ; the list the next one takes
-    xor     ebx, ebx                    ; one failed
     lea     r8, [rel g_nv_q + Q_SIZE]
-.more:
-    test    r12, r12
-    jz      .drain
-    cmp     r14d, [rel g_nv_qd]
-    jae     .one
+    xor     eax, eax
+    ret
+.no:
+    or      eax, 1
+    ret
+
+; submit(as asked left it): one Read of the next piece, and past it
+submit:
     mov     eax, [rel g_nv_piece]
     cmp     rax, r12
     cmova   rax, r12
@@ -566,45 +681,9 @@ nvme_read:
     mov     [r9 + 48], eax
     add     r13, r10
     sub     r12, r10
-    inc     r14d
     inc     r15d
     and     r15d, QD - 1
-    call    ring
-    jmp     .more
-.drain:
-    test    r14d, r14d
-    jz      .done
-.one:
-    ; a list is free again when all before it are done: they are waited for in one go
-    call    answer
-    dec     r14d
-    test    eax, eax
-    jz      .fine
-    or      ebx, 1
-    cmp     eax, -1                     ; no answer: nothing more to wait for
-    je      .dead
-    xor     r12d, r12d
-.fine:
-    test    r14d, r14d
-    jnz     .one
-    jmp     .more
-.done:
-    test    ebx, ebx
-    jnz     .no
-    xor     eax, eax
-    jmp     .r
-.dead:
-    mov     qword [rel g_nv_open], 0    ; (it may still write where it was told to)
-.no:
-    mov     rax, -1
-.r: add     rsp, 8
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
+    jmp     ring
 
 section .rodata
 align 4
@@ -637,5 +716,6 @@ g_nv_q:         resb 2 * Q_SIZE
 g_nv_ns:        resd 1
 g_nv_stride:    resd 1
 g_nv_qd:        resd 1                  ; reads under way at once
+g_nv_ahead:     resd 1                  ; reads of nvme_ahead that nvme_wait has not seen the end of
 g_nv_piece:     resd 1                  ; bytes of a read at most
 g_nv_shift:     resd 1                  ; log2 of a block's bytes

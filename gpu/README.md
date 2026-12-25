@@ -293,6 +293,9 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
   `scripts/tie build` also makes a no-OS image of it
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
+- On AWS the no-OS image reads the model with its own disk driver, 16 requests at a time, after the firmware's
+  services have ended (`x86/baremetal/platform/late.asm`).  Elsewhere, and on a volume that isn't FAT32 with clusters of
+  4 KiB or more, the firmware reads it.
 - The no-OS image takes a model file larger than the machine's memory, where it starts from
   an NVMe disk, as on AWS.  It reads the file once and hashes it, and keeps what fits above
   4 GB of memory.  The rest is read again when the GPU gets it, and each piece of 2 MiB has to

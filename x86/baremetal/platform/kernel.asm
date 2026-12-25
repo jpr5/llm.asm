@@ -38,7 +38,8 @@ extern tdx_sim_kernel, tdx_sim_late
 %endif
 
 %ifdef BM_PAGER
-extern pg_open, pg_fault
+extern pg_open, pg_fault, late_read
+extern attest_late
 %endif
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
@@ -108,6 +109,8 @@ kernel_main:
     call    cvm_probe_late              ; before power_init brings VMBus up
 %endif
 %ifdef BM_PAGER
+    call    late_read                   ; the model's files, where they are not in memory yet (late.asm),
+    call    attest_late                 ; and what was read into the TPM (nitro.asm), before anything looks at it
     call    pg_open                     ; a model that is not all in memory (pager.asm)
 %endif
     call    power_init                  ; the stop signal (power.asm)

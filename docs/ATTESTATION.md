@@ -1201,6 +1201,11 @@ It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` ta
 
 - **Measured from memory.**  The image hashes the bytes that it then uses.  PCR 15 becomes SHA-384(PCR || SHA-384(the file's SHA-256)), the
   rule of the [server](#aws-graviton-nitrotpm).
+- **Measured before anything looks at it.**  The image reads the model with its own disk driver, after the firmware's services have ended
+  (`x86/baremetal/platform/late.asm`).  It compares the model with its check file, hashes it, and extends PCR 15 itself (`TPM2_PCR_Event`).  Only then does it look into the
+  file, start the network and touch the GPU.  So a model file made to break the image can't write the measurement of another one.  If PCR 15 isn't zero before,
+  or the TPM refuses one of the events, there's no evidence, and `/v1/attestation` is a 404.  The firmware's event log doesn't have these events.  The evidence lists them, and `tie verify`
+  replays them to PCR 15.
 - **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  It can't be added to an AMI that exists.  Without it, and
   outside AWS, the image measures nothing, and `/v1/attestation` is a 404.
 - **Receipts need exact mode**: `TIE_EXACT=1` in the user data.
@@ -1219,7 +1224,7 @@ prints one for the files of an image.  There is none for an image with its token
 
 **Tested** with `make test-baremetal-nitro-x86`: the platform of the GPU image with a test engine in place of the GPU's, a software TPM that answers
 AWS's command, and a test root in place of AWS's.  Evidence and receipts pass.  A changed image, model, GPU firmware or `LLM.CFG` starts and
-serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
+serves, and fails exactly its own check.  A TPM that refuses an event, answers in another form, or has something in PCR 15 already leaves the start without evidence.  What ran on AWS is [below](#tested).
 
 ### On AWS's CPU instances
 

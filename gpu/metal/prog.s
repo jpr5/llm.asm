@@ -397,6 +397,12 @@ eval:
         b.eq    .Lmetaarr
         cmp     w0, #0x25
         b.eq    .Lmetaarr
+.ifdef NVOPS
+        cmp     w0, #0x28
+        b.eq    .Lserves
+        cmp     w0, #0x23
+        b.eq    .Lring
+.endif
         cmp     w0, #0x26
         b.eq    .Lends
         cmp     w0, #0x27
@@ -576,6 +582,28 @@ eval:
         ldr     x0, [sp, #312]
         bl      array_ends
         b       .Lpush
+.ifdef NVOPS
+.Lserves:                                       // serves(op): the pack has a row for it
+        ldr     w0, [x19], #4
+        bl      ops_serves
+        b       .Lpush
+.Lring:                                         // ring(w): the rows of a cache read through a window of w positions (0: all);
+        sub     x21, x21, #1                    // a chunk's rows are all written before its first is read
+        ldr     x1, [x20, x21, lsl #3]
+        LADR    x0, g_m
+        ldr     x0, [x0, #M_CTX]
+        cbz     x1, .Lpush
+        add     x1, x1, #(CHUNK - 2)            // w - 1 + the chunk, up to a power of two
+        clz     x2, x1
+        neg     x2, x2                          // (64 less the zeros in front; no bit: 1)
+        mov     x3, #1
+        lsl     x3, x3, x2
+        cmp     x1, #0
+        csinc   x3, x3, xzr, ne
+        cmp     x3, x0
+        csel    x0, x3, x0, lo
+        b       .Lpush
+.endif
 .Lmetaarr:                                      // metamax(key), metasum(key): of an array of u32 or i32
         str     w0, [sp, #308]
         ldr     w0, [x19], #4
@@ -1841,6 +1869,11 @@ xrope_tables:
         mov     x1, x20
         fmov    s0, w9                          // theta
         bl      init_rope_freqs
+.ifdef NVOPS
+        LADR    x0, g_xinv
+        mov     x1, x20
+        bl      rope_divs                       // (a table's own divisors: gpu/arm64/prog_nv.inc)
+.endif
         str     wzr, [sp, #64]
         bl      yarn_keys
         cbz     w0, 3f

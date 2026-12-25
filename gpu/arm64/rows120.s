@@ -155,6 +155,86 @@ pack_table:
         .word   128, 0xc000, 256, 1
         .quad   a_gm_attnf, 0, p_nh_attf
         .word   0, 0xffffffff, 0x2, 1, 26, 0
+        .word   1, 0x8, 0x0, 0x1, 0x1, 0
+        .quad   KO_k_x_embed_q80
+        .word   72, 0x400, 256, 1
+        .quad   a_x_embed, 0, p_gm_k256
+        .word   0, 0x0, 0x3, 1, 0, 0
+        .word   2, 0xffffffff, 0x1, 0x1, 0x1, 0
+        .quad   KO_k_x_norm
+        .word   56, 0x400, 32, 1
+        .quad   a_x_norm, 0, p_gm_norm
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   9, 0xffffffff, 0x1, 0x40, 0x1, 0
+        .quad   KO_k_x_quant
+        .word   56, 0x400, 256, 1
+        .quad   a_x_quant, 0, p_gm_q8e
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   27, 0xffffffff, 0x1, 0x40, 0x1, 0
+        .quad   KO_k_x_geglu
+        .word   56, 0x400, 256, 1
+        .quad   a_x_swiglu, 0, p_gm_glu
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   3, 0x8, 0x40, 0x1, 0x1, 0
+        .quad   KO_k_x_gr_q80
+        .word   88, 0x400, 128, 1
+        .quad   a_xwv, 0, p_gr_few_g
+        .word   0, 0x0, 0x3, 1, 0, 0
+        .word   3, 0x8, 0x40, 0x1, 0x1, 0
+        .quad   KO_k_x_gs_q80
+        .word   240, 0x12000, 256, 1
+        .quad   a_xgs, 0, p_h_gs_g
+        .word   0, 0x0, 0x2, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x4100, 0x1, 0
+        .quad   KO_k_x_norm_mix2
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mixn2
+        .word   2, 0xffffffff, 0x2, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x4100, 0x1, 0
+        .quad   KO_k_x_norm_mix1
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mixn1
+        .word   2, 0xffffffff, 0x2, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x41, 0x1, 0
+        .quad   KO_k_x_norm_mix2
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mix2
+        .word   0, 0xffffffff, 0x2, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x41, 0x1, 0
+        .quad   KO_k_x_norm_mix1
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mix1
+        .word   0, 0xffffffff, 0x2, 1, 26, 0
+        .word   4, 0xffffffff, 0x1, 0x1, 0x101, 0
+        .quad   KO_k_g_rope_256
+        .word   136, 0x400, 32, 1
+        .quad   a_gm_ropef, 0, p_gm_rope_256_r
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   4, 0xffffffff, 0x1, 0x1, 0x101, 0
+        .quad   KO_k_g_rope_512
+        .word   136, 0x400, 32, 1
+        .quad   a_gm_ropef, 0, p_gm_rope_512_r
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x101, 0
+        .quad   KO_k_g_attn1_256
+        .word   112, 0x4100, 512, 1
+        .quad   a_gm_attnf1, 0, p_gm_attf_256
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x101, 0
+        .quad   KO_k_g_attn1_512
+        .word   112, 0x8100, 512, 1
+        .quad   a_gm_attnf1, 0, p_gm_attf_512
+        .word   0, 0xffffffff, 0x1, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x101, 0
+        .quad   KO_k_g_attn_256
+        .word   128, 0x10000, 256, 1
+        .quad   a_gm_attnf, 0, p_gm_attf_256
+        .word   0, 0xffffffff, 0x2, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x101, 0
+        .quad   KO_k_g_attn_512
+        .word   128, 0x18000, 256, 1
+        .quad   a_gm_attnf, 0, p_gm_attf_512
+        .word   0, 0xffffffff, 0x2, 1, 26, 0
         .word   13, 0xc, 0x1, 0x1, 0x1, 0
         .quad   KO_q35_k_gemv_q4k_1w
         .word   48, 0x400, 128, 1
@@ -600,6 +680,156 @@ pack_table:
         .word   72, 0x400, 256, 1
         .quad   a_h_embed, 0, p_nh_k64
         .word   0, 0x0, 0x3, 1, 0, 0
+        .word   18, 0xffffffff, 0x1, 0x1, 0x7, 0
+        .quad   KO_k_x_norm_add
+        .word   72, 0x400, 512, 1
+        .quad   a_gm_norm_add, 0, p_gm_few_r
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   18, 0xffffffff, 0x1, 0x1, 0x7, 0
+        .quad   KO_k_x_norm_add_b
+        .word   72, 0x400, 128, 1
+        .quad   a_gm_norm_add, 0, p_gm_k32_r
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   29, 0xffffffff, 0x1, 0x1, 0x7, 0
+        .quad   KO_k_x_norm_mul
+        .word   72, 0x400, 128, 1
+        .quad   a_gm_norm_mul, 0, p_gm_k32
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   19, 0xffffffff, 0x1, 0x1, 0x7, 0
+        .quad   KO_k_x_softcap
+        .word   48, 0x400, 256, 1
+        .quad   a_gm_softcap, 0, 0
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   14, 0x0, 0x1, 0x1, 0x7, 0
+        .quad   KO_k_x_rdots_1
+        .word   136, 0x400, 64, 1
+        .quad   a_gm_route_1, 0, p_gm_route_1_g
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   14, 0x0, 0x1, 0x1, 0x7, 0
+        .quad   KO_k_x_rdots_c
+        .word   240, 0x400, 128, 1
+        .quad   a_gm_route_c, 0, p_gm_route_c_g
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   15, 0xc, 0x40, 0x1, 0x407, 0
+        .quad   KO_k_x_gr_q4kg
+        .word   96, 0x400, 128, 1
+        .quad   x_ml_few, 0, p_ml_few_g
+        .word   0, 0x1, 0x3, 1, 0, 0
+        .word   15, 0xc, 0x40, 0x1, 0x407, 0
+        .quad   KO_k_x_bucket
+        .word   48, 0x400, 128, 1
+        .quad   x_ml_glu, 0, p_ml_glu_g
+        .word   0, 0x1, 0x3, 1, 0, 0
+        .word   15, 0x8, 0x40, 0x1, 0x407, 0
+        .quad   KO_k_x_gr_q80
+        .word   88, 0x400, 128, 1
+        .quad   x_ml_few, 0, p_ml_few_g
+        .word   0, 0x0, 0x3, 1, 0, 0
+        .word   15, 0x8, 0x40, 0x1, 0x407, 0
+        .quad   KO_k_x_bucket
+        .word   48, 0x400, 128, 1
+        .quad   x_ml_glu, 0, p_ml_glu_g
+        .word   0, 0x0, 0x3, 1, 0, 0
+        .word   39, 0xffffffff, 0x1, 0x4100, 0x7, 0
+        .quad   KO_k_x_norm_mix2
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mixn2
+        .word   2, 0xffffffff, 0x1, 1, 0, 0
+        .word   39, 0xffffffff, 0x1, 0x4100, 0x7, 0
+        .quad   KO_k_x_norm_mix1
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mixn1
+        .word   2, 0xffffffff, 0x1, 1, 0, 0
+        .word   39, 0xffffffff, 0x1, 0x41, 0x7, 0
+        .quad   KO_k_x_norm_mix2
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mix2
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   39, 0xffffffff, 0x1, 0x41, 0x7, 0
+        .quad   KO_k_x_norm_mix1
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mix1
+        .word   0, 0xffffffff, 0x1, 1, 0, 0
+        .word   39, 0xffffffff, 0x1, 0x4100, 0x6, 0
+        .quad   KO_k_x_norm_mix2
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mixn2
+        .word   2, 0xffffffff, 0x3, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x4100, 0x6, 0
+        .quad   KO_k_x_norm_mix1
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mixn1
+        .word   2, 0xffffffff, 0x3, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x41, 0x6, 0
+        .quad   KO_k_x_norm_mix2
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mix2
+        .word   0, 0xffffffff, 0x3, 1, 26, 0
+        .word   39, 0xffffffff, 0x1, 0x41, 0x6, 0
+        .quad   KO_k_x_norm_mix1
+        .word   104, 0x6400, 512, 1
+        .quad   a_gm_mix, 0, p_gm_mix1
+        .word   0, 0xffffffff, 0x3, 1, 26, 0
+        .word   3, 0x8, 0x40, 0x1, 0x7, 0
+        .quad   KO_k_x_gr_q80
+        .word   88, 0x400, 128, 1
+        .quad   a_xwv, 0, p_gm_gr
+        .word   0, 0x0, 0x1, 1, 0, 0
+        .word   3, 0x8, 0x40, 0x1, 0x6, 0
+        .quad   KO_k_x_gr_q80
+        .word   88, 0x400, 128, 1
+        .quad   a_xwv, 0, p_gr_few_g
+        .word   0, 0x0, 0x3, 1, 0, 0
+        .word   3, 0x8, 0x40, 0x1, 0x6, 0
+        .quad   KO_k_x_gs_q80
+        .word   240, 0x12000, 256, 1
+        .quad   a_xgs, 0, p_h_gs_g
+        .word   0, 0x0, 0x2, 1, 26, 0
+        .word   27, 0xffffffff, 0x1, 0x40, 0x6, 0
+        .quad   KO_k_x_geglu
+        .word   56, 0x400, 256, 1
+        .quad   a_x_swiglu, 0, p_x_glu
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   4, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_rope_g256
+        .word   136, 0x400, 32, 1
+        .quad   a_gm_rope, 0, p_gm_rope_256_r
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   4, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_rope_g512
+        .word   136, 0x400, 32, 1
+        .quad   a_gm_rope, 0, p_gm_rope_512_r
+        .word   0, 0xffffffff, 0x3, 1, 0, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_attn_gd256
+        .word   200, 0x6000, 64, 1
+        .quad   a_gm_attn1, 0, p_gm_att1_256
+        .word   0, 0xffffffff, 0x1, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_attn_gd512_8
+        .word   128, 0xd800, 256, 1
+        .quad   a_gm_attn1, 0, p_gm_att1_512_8
+        .word   0, 0xffffffff, 0x1, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_attn_gb256
+        .word   248, 0x14000, 128, 1
+        .quad   a_gm_attnb, 0, p_gm_attb_256
+        .word   0, 0xffffffff, 0x3, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_attn_g256
+        .word   128, 0x18000, 512, 1
+        .quad   a_gm_attn, 0, p_gm_att_256
+        .word   0, 0xffffffff, 0x3, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_attn_gb512
+        .word   248, 0x18000, 128, 1
+        .quad   a_gm_attnb, 0, p_gm_attb_512
+        .word   0, 0xffffffff, 0x3, 1, 26, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x106, 0
+        .quad   KO_k_x_attn_g512
+        .word   128, 0x18000, 512, 1
+        .quad   a_gm_attn, 0, p_gm_att_512
+        .word   0, 0xffffffff, 0x3, 1, 26, 0
         .word   3, 0x8, 0x40, 0x1, 0x6, 0
         .quad   KO_k_x_gr_q80
         .word   88, 0x400, 128, 1
@@ -1274,6 +1504,10 @@ pack_layouts:
         .quad   cv_mxfp4
         .word   6, 32, 22, 34, 16, 8
         .quad   cv_q50
+        .word   7, 32, 24, 34, 16, 8
+        .quad   cv_q51
+        .word   140, 256, 144, 144, 16, 12
+        .quad   cv_q4kb
 pack_layouts_end:
 pack_hold_ops:  .word 0x48002064
         .section .note.GNU-stack, "", %progbits

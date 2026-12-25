@@ -121,6 +121,11 @@ def model(name, path, other=()):
         with open(path, "wb") as f:
             f.write(blob)
         return len(blob)
+    if name == "gemma4":                        # Gemma 4 26B-A4B in the types of Unsloth's UD-Q4_K_M
+        blob = fam.build_gemma_ud(np.random.default_rng(134))
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
     if name.startswith("gptoss"):
         blob = fam.build_gptoss(np.random.default_rng(7), name == "gptoss-e", name == "gptoss-q8")
         with open(path, "wb") as f:

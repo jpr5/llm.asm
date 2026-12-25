@@ -309,7 +309,11 @@ do_op:
         SETG    x0, g_logits
         ldr     w0, [x20, #OPA_M]
         SETG    x0, g_nlogits
-23:     mov     x0, x20
+23:     mov     w0, #0
+        ldr     w9, [x20, #OPA_OP]              // (lanes order the launches of a card's engine; here they are in one line)
+        cmp     w9, #OP_LANE
+        b.eq    25f
+        mov     x0, x20
         bl      ops_record
 25:     cbz     w0, 26f
         mov     x0, #1
@@ -562,7 +566,21 @@ place:
         udiv    x9, x9, x0
         mul     x9, x9, x0
         str     x9, [x19, #TR_NE1]
-15:     ldr     w0, [x19, #TR_TYPE]
+15:     mov     w0, w20                         // a stack of experts: the layout for its type there, if there is one
+        bl      tx_kind
+        cmp     w0, #3
+        b.ne    17f
+        ldr     w0, [x19, #TR_TYPE]
+        orr     w0, w0, #WT_EXPERTS
+        bl      layout_of
+        cbz     x0, 17f
+        ldr     w9, [x19, #TR_TYPE]
+        add     w9, w9, #(WT_EXPERTS + 1)
+        str     w9, [x21, #NT_FTYPE]
+        ldr     w9, [x0, #PL_AS]
+        str     w9, [x19, #TR_TYPE]
+        b       16f
+17:     ldr     w0, [x19, #TR_TYPE]
         bl      layout_of
         cbz     x0, 9f
         ldr     w9, [x0, #PL_AS]                // rows of another type from here on
@@ -586,7 +604,12 @@ place:
         sub     x12, x12, #1
         add     x14, x14, x12
         bic     x14, x14, x12
-        mov     w9, #LAY_PACK
+        ldr     w9, [x21, #NT_FTYPE]            // (Q4_K experts: rows of the file's blocks)
+        cmp     w9, #(WT_EXPERTS + WT_Q4_K + 1)
+        cset    w9, eq
+        .if     LAY_GGUF - 1 | LAY_PACK
+        .error  "LAY_PACK is 0, LAY_GGUF 1"
+        .endif
         stp     w14, w9, [x21, #NT_STRIDE]
         ldr     x9, [x19, #TR_NE1]
         mul     x9, x14, x9
@@ -630,9 +653,8 @@ place:
 9:      mov     w0, #1
         UNFRAME
 
-// pad_rows(w0 = a tensor's declaration) -> x0 = what its rows are padded to a multiple of (perm pad), or 0
-pad_rows:
-        stp     x29, x30, [sp, #-16]!
+// tx_kind(w0 = a tensor's declaration) -> w0: its rows' order (perm), 0: the file's; x10 = its record
+tx_kind:
         LDRG    x9, g_prog
         ldr     w10, [x9, #PH_EXT]
         cbz     w10, 8f
@@ -644,9 +666,18 @@ pad_rows:
         cbz     w10, 8f
         add     x10, x9, x10
         add     x10, x10, w0, uxtw #4
-        ldp     w11, w0, [x10]
-        cmp     w11, #4
+        ldr     w0, [x10]
+        ret
+8:      mov     w0, #0
+        ret
+
+// pad_rows(w0 = a tensor's declaration) -> x0 = what its rows are padded to a multiple of (perm pad), or 0
+pad_rows:
+        stp     x29, x30, [sp, #-16]!
+        bl      tx_kind
+        cmp     w0, #4
         b.ne    8f
+        ldr     w0, [x10, #4]
         bl      eval
         b       9f
 8:      mov     x0, #0
@@ -1062,7 +1093,9 @@ load:
         b.eq    5f
         add     x9, x9, x28
         str     x9, [x1, #NT_VA]
+        ldr     w11, [x1, #NT_FTYPE]
         cmp     w10, #LAY_GGUF
+        ccmp    w11, #0, #0, eq
         b.eq    5f
         mov     x23, x9                         // to
         ldr     x24, [x19, #TR_OFF]             // from
@@ -1131,6 +1164,9 @@ rope_turns:
         b.lo    8f
         ldr     w10, [x10, #EXT_RX]
         cbz     w10, 8f
+        LDRG    x11, g_ro
+        mov     w12, #12
+        madd    w10, w11, w12, w10
         ldr     w0, [x9, w10, uxtw]
         cmn     w0, #1
         b.eq    8f
@@ -1139,6 +1175,54 @@ rope_turns:
 8:      mov     w0, #1
 9:      ldp     x29, x30, [sp], #16
         ret
+
+// rope_divs(x0 = binary64 inverse frequencies, x1 = dims): each over its divisor, where the table names a tensor of them
+rope_divs:
+        stp     x29, x30, [sp, #-32]!
+        stp     x0, x1, [sp, #16]
+        LDRG    x9, g_prog
+        ldr     w10, [x9, #PH_EXT]
+        cbz     w10, 9f
+        add     x10, x9, x10
+        ldr     w11, [x10]
+        cmp     w11, #2
+        b.lo    9f
+        ldr     w10, [x10, #EXT_RX]
+        cbz     w10, 9f
+        LDRG    x11, g_ro
+        mov     w12, #12
+        madd    w10, w11, w12, w10
+        add     x10, x9, x10
+        ldr     w0, [x10, #4]
+        cmn     w0, #1
+        b.eq    9f
+        SETG    xzr, g_L
+        bl      tref_rec
+        cbz     x0, 9f                          // (an optional tensor that the file lacks)
+        ldr     w9, [x0, #TR_TYPE]
+        cbnz    w9, 8f                          // f32, one a frequency
+        ldr     x9, [x0, #TR_NE0]
+        ldr     x10, [sp, #24]
+        cmp     x9, x10, lsr #1
+        b.lo    8f
+        lsr     x10, x10, #1
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_FILE]
+        ldr     x11, [x0, #TR_OFF]
+        add     x9, x9, x11
+        ldr     x0, [sp, #16]
+1:      cbz     x10, 9f
+        ldr     s1, [x9], #4
+        fcvt    d1, s1
+        ldr     d0, [x0]
+        fdiv    d0, d0, d1
+        str     d0, [x0], #8
+        sub     x10, x10, #1
+        b       1b
+9:      ldp     x29, x30, [sp], #32
+        ret
+8:      LADR    x0, s_limits
+        bl      die
 
 // mine_rows(): fast mode, a Qwen3.5 file: its matrices once more in the dense pack's rows, for Qwen3's kernels
 // (gen.py, MINE).  Q6_K ones for everything but an embedding, made here from the file; Q4_K ones for a prompt
@@ -1537,25 +1621,25 @@ buffers:
         add     x22, x19, x9
         mov     x9, #12
         madd    x22, x21, x9, x22
-        ldr     w0, [x22]
-        bl      eval
-        add     x23, x0, #255
-        and     x23, x23, #~255
+        mov     x23, #256                       // (a layer's slot: how many times 256 bytes it starts at)
         mov     x24, #0                         // layer
-        mov     x25, #0                         // slots
+        mov     x25, #0                         // so many bytes so far, over 256
 61:     LADR    x9, g_m
         ldr     x9, [x9, #M_NL]
         cmp     x24, x9
         b.hs    64f
         mov     w26, #-1
+        SETG    x24, g_L
         ldr     w0, [x22, #4]
         cmn     w0, #1
         b.eq    62f
-        SETG    x24, g_L
         bl      eval
         cbz     x0, 63f
 62:     mov     w26, w25
-        add     x25, x25, #1
+        ldr     w0, [x22]
+        bl      eval
+        add     x0, x0, #255
+        add     x25, x25, x0, lsr #8
 63:     LADR    x9, g_stslot
         lsl     x10, x21, #7
         add     x10, x10, x24
@@ -1579,11 +1663,16 @@ buffers:
         add     x21, x21, #1
         b       6b
         // the RoPE table: cos [context][dims / 2], then sin; or a run's rows alone
-7:      ldr     w9, [x19, #PH_NRO]
-        cmp     w9, #1
-        b.ne    9f
-        ldr     w9, [x19, #PH_RO]
+7:      SETG    xzr, g_ro
+        ldr     w9, [x19, #PH_NRO]
+        cbz     w9, 9f
+        cmp     w9, #MAX_RO
+        b.hi    9f
+700:    ldr     w9, [x19, #PH_RO]
         add     x22, x19, x9                    // {kind, theta, dims}
+        LDRG    x9, g_ro
+        mov     x10, #12
+        madd    x22, x9, x10, x22
         ldr     w0, [x22, #4]
         bl      eval
         mov     w23, w0
@@ -1605,8 +1694,7 @@ buffers:
         LADR    x9, g_rocs
         stp     x0, x0, [x9]
         b       701f
-70:
-        LADR    x9, g_m
+70:     LADR    x9, g_m
         ldr     x9, [x9, #M_CTX]
         mul     x24, x9, x0                     // values in both halves
         lsl     x25, x24, #2
@@ -1614,6 +1702,8 @@ buffers:
         SETG    x0, prog_xcs
         add     x1, x0, x24, lsl #1
         LADR    x9, g_rocs
+        LDRG    x10, g_ro
+        add     x9, x9, x10, lsl #4
         stp     x0, x1, [x9]
         mov     x22, x0
         bl      rope_turns
@@ -1625,7 +1715,13 @@ buffers:
 703:    str     s0, [x22], #4
         subs    x24, x24, #1
         b.ne    703b
-701:    // the scratch forms, the state block with the prompt's ids, the argmax's scratch
+701:    LDRG    x9, g_ro                        // the next one
+        add     x9, x9, #1
+        SETG    x9, g_ro
+        ldr     w10, [x19, #PH_NRO]
+        cmp     x9, x10
+        b.lo    700b
+704:    // the scratch forms, the state block with the prompt's ids, the argmax's scratch
         ldr     w0, [x19, #PH_SCRATCH]
         cmn     w0, #1
         b.eq    71f
@@ -1775,6 +1871,8 @@ nv_setup:
         LDRG    x10, g_moe                      // "qwen3", "qwen35", the mixtures' and Nemotron's alone)
         cbnz    x10, 31f
         LDRG    x10, g_nemo
+        cbnz    x10, 31f
+        LDRG    x10, g_gemma
         cbnz    x10, 31f
         ldr     w11, [x19, #PH_FID]
         ldr     x10, [x20, #(M_ARCH + 8)]
@@ -2213,6 +2311,8 @@ g_nvt:  .skip   8192 * NT_SIZE
 g_acts2: .skip  MAX_AC * 16
 g_views: .skip  MAX_VIEWS * 16
 g_rocs: .skip   MAX_RO * 16
+        .balign 8
+g_ro:   .skip   8                               // the RoPE table being made
 g_prep: .skip   G_REC
 g_dec:  .skip   G_REC
 g_pf:   .skip   G_REC

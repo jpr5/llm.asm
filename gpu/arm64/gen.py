@@ -36,11 +36,8 @@ FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Q
 # family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
 # are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
 OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg"}
-# rows whose writers this engine hasn't got yet: Gemma 4's (gemma120_rows.inc)
-LATER = {"a_gm_norm_add", "a_gm_norm_mul", "a_gm_softcap", "a_gm_route_1", "a_gm_route_c", "a_gm_mix", "a_gm_rope", "a_gm_attnb"}
-LATER_IF = ("p_ml_few_g", "p_ml_glu_g", "p_gm_", "p_gr_few_g", "p_h_gs_g")
-PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh"]
-CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh"]        # the bits of chips.s
+PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]
+CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
 # fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
 # one is left out: a file that needs it is refused
@@ -96,6 +93,24 @@ NEMO = ((2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_nh_norm", ANY, 
         (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_nh", ANY, 3),
         (3, 8, 0x40, 1, "k_x_gd_q80", 254, 0x12000, 256, "a_xgs", "p_nh_gs", 0, 2),
         (5, ANY, 1, 1, "k_g_attn_128", 128, 0xC000, 256, "a_gm_attnf", "p_nh_attf", ANY, 2))
+# And for Gemma 4 26B-A4B in Unsloth's types: all but RoPE and attention, which are the x86-64 engine's on the FP16 cache.
+# MINE's columns, the op that a row does as well; the last four rows of the attention: what takes a window, too (PM_WINDOW)
+GEMMA = (*((*r, 0, 1, 1) for r in (
+             (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_gm_k256", 0, 3),
+             (2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_gm_norm", ANY, 3),
+             (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_gm_q8e", ANY, 3),
+             (27, ANY, 1, 0x40, "k_x_geglu", 56, 0x400, 256, "a_x_swiglu", "p_gm_glu", ANY, 3),
+             (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_gr_few_g", 0, 3),
+             (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_h_gs_g", 0, 2))),
+         *((39, ANY, 1, 0x4100 if fuse else 0x41, "k_x_norm_mix%d" % n, 104, 0x6400, 512, "a_gm_mix", "p_gm_mix%s%d" % ("n" if fuse else "", n), ANY, 2, fuse, 1, 1)
+           for fuse in (2, 0) for n in (2, 1)),
+         *((*r, 0, 1, 0x101) for r in (
+             (4, ANY, 1, 1, "k_g_rope_256", 136, 0x400, 32, "a_gm_ropef", "p_gm_rope_256_r", ANY, 3),
+             (4, ANY, 1, 1, "k_g_rope_512", 136, 0x400, 32, "a_gm_ropef", "p_gm_rope_512_r", ANY, 3),
+             (5, ANY, 1, 1, "k_g_attn1_256", 112, 0x4100, 512, "a_gm_attnf1", "p_gm_attf_256", ANY, 1),
+             (5, ANY, 1, 1, "k_g_attn1_512", 112, 0x8100, 512, "a_gm_attnf1", "p_gm_attf_512", ANY, 1),
+             (5, ANY, 1, 1, "k_g_attn_256", 128, 0x10000, 256, "a_gm_attnf", "p_gm_attf_256", ANY, 2),
+             (5, ANY, 1, 1, "k_g_attn_512", 128, 0x18000, 256, "a_gm_attnf", "p_gm_attf_512", ANY, 2))))
 # Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
 # q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
 # k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
@@ -272,8 +287,6 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
-        if args in LATER or (pred or "").startswith(LATER_IF) or kernel == "k_x_geglu":
-            continue
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]
         if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
@@ -298,10 +311,10 @@ def pack():
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
     ahead = []
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO):
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
         fuse, fam, mode = (*more, FTEST)[:3] if more else (0, 2, 1)
-        split = 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_")) else 0
-        (rows if mode == 1 and fam == 2 else first if mode == 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+        split = 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_", "k_g_attn1_512", "k_x_norm_mix")) else 0
+        (rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
                     "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, 0" % (
                         op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam, split))
     hsec, h = x.index("pack_hold_ops")
@@ -312,8 +325,6 @@ def pack():
          "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *first, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
-        if rel[r + 24] in ("cv_q51", "cv_q4kb"):            # nothing here has such rows
-            continue
         o.append("        .word   %d, %d, %d, %d, %d, %d\n        .quad   %s" % (*struct.unpack_from("<6I", table, r), rel[r + 24]))
     o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
           '        .section .note.GNU-stack, "", %progbits']

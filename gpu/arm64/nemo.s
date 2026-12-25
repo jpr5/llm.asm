@@ -171,8 +171,16 @@ a_gm_attn1:                                     // a CTA a KV head and chunk of 
         ldr     w9, [x1, #ATA_NKV]
         mov     w10, #1
         GRID    w9, w20, w10
+        ldr     w9, [x21, #ATA_HDIM]
+        cmp     w9, #256
+        b.hi    3f
+        b.eq    2f
         QNEW    k_x_attn_gm128
-        cbz     x0, 9f
+        b       4f
+2:      QNEW    k_x_attn_gm256
+        b       4f
+3:      QNEW    k_x_attn_gm512
+4:      cbz     x0, 9f
         mov     x3, x0
         mov     x9, #0
 1:      add     x10, x22, x9                    // the same bank

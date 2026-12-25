@@ -21,7 +21,7 @@
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
-// A mixture of experts, or a Nemotron, that this chip has no row for in gpu/chips.tsv starts only when it's
+// A mixture of experts, a Nemotron or a Gemma 4 that this chip has no row for in gpu/chips.tsv starts only when it's
 // asked for: TIE_EXACT=t in the environment, for fast mode TIE_FAST=t.
 // TABLE: Qwen4's second file, its n-gram table.  The CPU reads a token's 16 rows of it where they are.
 //
@@ -70,6 +70,8 @@ program4:       .incbin "qwen4.opb"
 program_nm:     .incbin "nemotronmoe.opb"
         .balign 16
 program_nh:     .incbin "nemotronh.opb"
+        .balign 16
+program_gm:     .incbin "gemma4.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -148,6 +150,19 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
+        la      x10, g_m                        // (or "gemma4")
+        ldr     x10, [x10, #M_ARCH]
+        ldrb    w10, [x10]
+        cmp     w10, #'g'
+        b.ne    292f
+        la      x24, program_gm
+        mov     w0, #7
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_gemma
+        stg     xzr, g_next                     // (as for the Nemotrons, below)
+        stg     xzr, g_int8
+        b       292f
 21:     cmp     x9, #7                          // "gpt-oss"
         b.ne    26f
         la      x24, program_oss
@@ -419,7 +434,7 @@ proven:
 6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
 
-// allowed(w0 = the family's bit): a mixture of experts, or a Nemotron, that no chip of this kind has run right
+// allowed(w0 = the family's bit): a mixture of experts, a Nemotron or a Gemma 4 that no chip of this kind has run right
 // starts only with TIE_EXACT=t, in fast mode with TIE_FAST=t; else the program ends here
 allowed:
         enter

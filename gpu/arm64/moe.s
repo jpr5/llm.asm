@@ -316,9 +316,12 @@ row_bytes:
         mov     x19, x1
         mov     x20, x2
         ldr     w21, [x1, #OPA_M]
-        lsl     w22, w21, #1
         ldr     x9, [x1, #OPA_W1]
+        ldr     w10, [x1, #MOA_FLAGS]           // (or both in one matrix)
+        and     w10, w10, #MOF_FUSED
+        orr     x9, x9, x10
         cmp     x9, #0
+        lsl     w22, w21, #1
         csel    w21, w22, w21, ne
         ldr     w22, [x1, #OPA_ROWS]
         ldr     w9, [x1, #MOA_USED]
@@ -346,9 +349,10 @@ x_ml_few:
         ldr     w10, [x19, #OPA_WT]
         bl      row_bytes
         str     w9, [x0, #0x190]
-        ldr     w10, [x19, #OPA_M]
+        mov     w10, w21
         ldr     x11, [x19, #OPA_W1]             // up's, from row M on
         cbz     x11, 1f
+        ldr     w10, [x19, #OPA_M]
         str     x11, [x0, #0x1c0]
         str     w10, [x0, #0x1b8]
 1:      mul     w9, w9, w10
@@ -414,6 +418,8 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         cbz     w9, 4f                          // (silu)
         cmp     w9, #MOA_ACT_RELU2
         b.eq    42f
+        cmp     w9, #MOA_ACT_GELU
+        b.eq    45f
         QNEW    k_x_go_act
         b       44f
 42:     ldr     w9, [x19, #MOA_SUM]
@@ -473,8 +479,10 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         mov     w9, w12
 47:     GRID    w9, w10, w11
         b       41f
+45:     QNEW    k_x_geglu, 0, 64                // gelu(gate), the same bank
+        b       48f
 4:      QNEW    k_x_swiglu, 0, 64               // (as the x86-64 pack has it here)
-        cbz     x0, 9f
+48:     cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
         mov     x1, x19
@@ -622,9 +630,16 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
 7:      ldr     w9, [x19, #MOA_SUM]             // the sum, by ascending expert, with down's biases
         cmp     w9, #2                          // (it comes later: a_addsum)
         b.eq    9f
+        cmp     w9, #1
+        b.eq    73f
         ldr     x9, [x19, #MOA_BD]
         cbz     x9, 71f
         QNEW    k_x_moe_sumb
+        b       72f
+73:     QNEW    k_x_moe_sum_r                   // by rank, a scale an expert
+        cbz     x0, 9f
+        ldr     x9, [x19, #MOA_DS]
+        str     x9, [x0, #(CBUF + 0x198)]
         b       72f
 71:     QNEW    k_x_moe_sum
 72:     cbz     x0, 9f
@@ -724,6 +739,9 @@ gu_lists:
         cmp     w28, #WT_IQ4_XS
         b.eq    gu_iq4
 gu_q8:  ldr     w26, [x19, #OPA_M]
+        ldr     x9, [x19, #OPA_W1]              // (one matrix: a slot's rows)
+        cmp     x9, #0
+        csel    w26, w21, w26, eq
         ldr     w27, [x19, #OPA_K]
         bl      gm_lists
         cbz     x0, 9f

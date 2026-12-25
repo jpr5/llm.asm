@@ -690,6 +690,9 @@ P_NEWA p_h_att_b
 P_NEWA p_h_att_o
 P_NEWA p_x_att_b
 P_NEWA p_x_att_o
+P_NEWA p_x_att_d
+P_NEWA p_h_att_d
+P_NEWA p_x_norm_f
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs

@@ -303,7 +303,7 @@ a_x4_delta:
     add eax,31
     shr eax,5
     GRID eax,1,1
-    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    call x35_delta_new                  ; -> r11d CTAs a value head
     test rax,rax
     jz .r
     mov rcx,rax
@@ -330,6 +330,7 @@ a_x4_delta:
     mov [rdi+0x1a0],eax
     mov eax,[rbx+DTA_NV]
     mov [rdi+0x19c],eax
+    imul eax,r11d
     QG rcx, eax, 1, 1
 .r: pop rbx
     ret
@@ -733,6 +734,25 @@ a_x4_mg:
 %ifndef SASS_SM120
 ; ---- the indexer (exact_q4i.inc): four heads of 128, blocks of four cells
 extern g_angles_va
+%ifdef OPS_DRAFT
+extern dr_lane
+%endif
+; q4_angles() -> rax: the angles of the call's rows, then of the block that they find begun: of two tokens side by
+; side each has rows of its own (prog.asm rope_angles)
+q4_angles:
+    mov rax,[rel g_angles_va]
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_lane],0
+    je .r
+    push rcx
+    mov ecx,[rel dr_lane]
+    lea ecx,[rcx*2+1]                   ; rows 3 and 4, 5 and 6
+    shl ecx,8                           ; (64 values: p_x4_idx)
+    add rax,rcx
+    pop rcx
+%endif
+.r: ret
+
 p_x4_idx:
     xor eax,eax
     cmp dword [rdi+QSA_KPOOL],4
@@ -801,7 +821,7 @@ a_x4_idx:
     mov [rdi+0x170],rax
     mov rax,[rbx+QSA_RAW]
     mov [rdi+0x178],rax
-    mov rax,[rel g_angles_va]
+    call q4_angles
     mov [rdi+0x180],rax
     mov [rdi+0x188],r14
     mov dword [rdi+0x190],4
@@ -820,8 +840,10 @@ a_x4_idx:
     mov [rdi+0x168],rcx
     mov rcx,[rbx+OPA_W1]
     mov [rdi+0x170],rcx
-    mov rcx,[rel g_angles_va]
-    mov [rdi+0x178],rcx
+    push rax
+    call q4_angles
+    mov [rdi+0x178],rax
+    pop rax
     mov [rdi+0x180],r14
     mov ecx,[rbx+OPA_ROWS]
     mov [rdi+0x188],ecx

@@ -836,6 +836,23 @@ p_gw_fit:
     pop rcx
     pop rax
     ret
+; p_l: exact_gemml.inc's tiles of 128 rows, whose time is about that of a tile of 64: rows of whole
+; chunks of %2 values; p_l_n: on the GPUs that have run them (x_new)
+%macro P_GL 2
+%1_l:
+    test dword [rdi+OPA_K],%2 - 1
+    jz %1
+    xor eax,eax
+    ret
+%endmacro
+P_GL p_x_mm, 256
+P_GL p_x35_mm, 256
+P_GL p_x35_glub, 256
+P_GL p_h_gs, 128
+P_NEW p_x_mm_l
+P_NEW p_x35_mm_l
+P_NEW p_x35_glub_l
+P_NEW p_h_gs_l
 %macro P_GW 1
 %1_w:
     call p_gw_fit

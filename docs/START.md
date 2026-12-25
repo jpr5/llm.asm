@@ -69,11 +69,11 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 |---|---|---|---|
 | azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
-| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.82 an hour | us-west-2 |
-| aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.02 an hour | us-west-2 |
-| aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.88 an hour | us-west-2 |
+| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.84 an hour | us-west-2 |
+| aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.03 an hour | us-west-2 |
+| aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.89 an hour | us-west-2 |
 
-With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk reads 300 MB/s, as fast as AWS fetches the image, for about $0.01 an hour, which is in the price above.  It needs an `aws` tool from May 2025 or later.
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk is ordered with 600 MB/s, for about $0.03 an hour, which is in the price above.  A g5.xlarge or g5.2xlarge can't read more than 437 MB/s, so it gets that, for $0.02.  The small machines (`xlarge`, and `2xlarge` of g5, g6 and g6e) read that fast only in bursts, half an hour a day by AWS's word, and then 87 to 250 MB/s.  That's enough for a start; a machine that you restart many times a day may start slower ([AWS's table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)).  It needs an `aws` tool from May 2025 or later.
 
 ## Options
 

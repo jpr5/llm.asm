@@ -287,6 +287,11 @@ of its own with a limit on time and, on Linux, memory, never in an image
   slots (Qwen3.5, 4-bit weights, ARM without i8mm, the x86 AVX1 build, and
   every GPU image) the image runs one request at a time and a long one delays those behind it
   (not the health routes).
+- **The volume of a downloaded model.** A container that downloads its model checks
+  it once and notes that beside it, so that later starts don't read it all for
+  that again. Whoever can write to the volume can put another model and another note
+  there. Give the volume to TIE's servers alone. A receipt has the SHA-256 of the
+  file that is there, so another model shows in it.
 - **The layer-2 segment.** An attacker on the same segment, which a cloud
   VPC does not give to other tenants, can still answer DHCP and ARP first
   when it sees the image's requests, and can forge the metadata service's
@@ -495,6 +500,9 @@ didn't cover:
 | `tie build --push`: the check that no registry leads to a server on your own computer didn't know `[::1]` without a port, `LOCALHOST.`, `x.localhost` and `0.0.0.0` (not in a release).  Test: `TestRegistryLeadsNowhereElse` | `server/internal/imagebuild/registry.go` | fixed |
 | an NVFP4 tensor (Inkling 2) near the end of its file: the check that a file is whole didn't know this type's size, so the loader read the host's memory past the file and crashed (GPU containers and no-OS GPU images, not in a release).  Test: `make test-gpu-hostile-files`, which now attacks Inkling too, and moves a tensor of each type past the end | `gpu/bm/gguf_whole.inc` | fixed |
 | an Inkling 2 file whose tokenizer has fewer tokens than the model was taken by the GPU engine; every other family's is refused.  Test: the same, `fewer tokens than the embedding has rows` | `gpu/bm/runtime/ops/families/inkling.asm` | fixed (refused, as on CPUs) |
+| several containers that start on one volume and go on with one download wrote into the same file, and each checked what it had been sent, not what was on the disk: the first one done said "downloaded and checked", and its engine loaded a damaged file (releases since v0.6.0).  Test: `TestFetchTwoStartsOnOneVolume`, `TestFetchChecksTheDisk` | `server/fetch.go` | fixed (one downloads, the others wait, and the disk is what's checked) |
+| links in that volume: the download, its marker and its check file were written through them, over whatever file the server may write; a pipe in their place held the start for good (the same releases).  Whoever can write to the volume is trusted, but not with other files.  Test: `TestFetchWritesThroughNoLink`, `TestFetchNoFiles` | `server/fetch.go`, `server/internal/modelcrc` | fixed |
+| an address with a signature (`MODEL_URL`) was told whole, signature included, to the host that its server leads on to, in `Referer` (the same releases).  A login in it wasn't, and the server's own token never is.  Test: `TestFetchTellsTheHostNothing` | `server/fetch.go` | fixed |
 
 Looked at in the same review, and attacked by the same tests, without a hole found: the GGUF loader of both CPU engines
 for every family but Gemma 4 above, Inkling 2's and Qwen4's among them, with its tokenizers, merges and list of templates

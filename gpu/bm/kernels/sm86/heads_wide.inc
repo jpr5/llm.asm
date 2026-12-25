@@ -644,7 +644,7 @@ HW_ATTN k_h_attn_qw16, 1, 1
 ; [position][KV head][256]. A warp has 16 queries of a head and a tile is 16 keys, so that a lane has 128
 ; of the output's values as above; the output is times the sigmoid of the gate.
 ;
-;   grid = (KV heads x parts, ceil(B / (16 blocks))), block 128, shared 0xC000, regs 248
+;   grid = (KV heads x parts, ceil(B / (16 blocks))), block 128, shared 0xC000, regs 252
 ;   c0[0x160] o f32 [token][head][256]  [0x168] q, turned, the same  [0x170] K  [0x178] V  [0x180] q and the gate
 ;   [token][head][2][256]  [0x188] u32 q's row (values)  [0x190] u32 a cache's row (bytes)  [0x194] f32 scale
 ;   [0x198] group  [0x19c] B  [0x1a0], [0x1a4], [0x1a8] k_h_attn_q's  [0x1ac] u32 the first position

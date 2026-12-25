@@ -18,4 +18,6 @@ EROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_nh_x_mv
 EROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_nh_x_mm, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_nh_gs, 0, k_x_gd_q80, 254, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_nh_gs, 0, k_x_gd_q80, 254, 0x12000, 256, 1, a_xgs, 0, 26, 0
+; ... a longer prompt's in fast mode on Ada, on tiles of 128 rows (kq128.inc), split between the SMs
+ROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_nh80, 0, k_k80_imma_128, 232, 0xD000, 256, 1, q_nh80, 0, 0, 0
 ROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_nh_few, 0, k_x_gd_q80, 254, 0x12000, 256, 1, a_xgs, 0, 26, 0

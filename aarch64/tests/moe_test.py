@@ -105,7 +105,7 @@ def main():
             ref.route_log = []
             want[tuple(p)] = ref.logits(p)
             routes[tuple(p)] = np.stack(ref.route_log, 1)          # [tokens, layers, k]
-        same = {}
+        bytes_ = {}
         for b, rp in bins:
             tight = 0
             for p in prompts:
@@ -140,7 +140,7 @@ def main():
                 l, out = logits(b, model, LONG, t, rp)
                 seen.add((l.tobytes(), out))
             check(len(seen) == 1, "threads %s %s: the same bytes at 1, 3, 8, 17" % (name, tag(b)))
-            same.setdefault("threads", []).append(seen)
+            bytes_.setdefault("threads", []).append(seen)
             if a.hashes is not None:
                 lb, ob = next(iter(seen))
                 hashes["%s %s" % (name, tag(b))] = hashlib.sha256(lb + b"\0" + ob).hexdigest()
@@ -154,14 +154,14 @@ def main():
                             rp).stdout
                     alike = open(d + "/c", "rb").read() == open(d + "/o", "rb").read()
                     strip = lambda s: b"\n".join(l for l in s.split(b"\n") if not l.startswith(b"[asm-llm]"))
-                    same.setdefault("modes", []).append((open(d + "/c", "rb").read(), strip(x)))
+                    bytes_.setdefault("modes", []).append((open(d + "/c", "rb").read(), strip(x)))
                     if a.hashes is not None:
                         hashes["%s %s chat" % (name, tag(b))] = hashlib.sha256(
                             open(d + "/c", "rb").read() + b"\0" + strip(x)).hexdigest()
                 check(alike and strip(x) == strip(y), "modes %s %s: chunked prompt == one token at a time (logits, text)"
                       % (name, tag(b)))
         if a.same:
-            for what, got in same.items():
+            for what, got in bytes_.items():
                 check(all(g == got[0] for g in got), "same %s: %s, %d binaries, the same bytes" % (name, what, len(got)))
     for name, line in files["bad"].items():
         for b, rp in bins:

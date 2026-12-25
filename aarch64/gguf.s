@@ -733,11 +733,12 @@ MR_FOUR    .req    x21
         .endif
 .endm
 .macro  MR_RULE_MX
-        .ifdef  A64_PORTABLE
+        ADDR    x9, g_xgrp
+        ldr     x9, [x9]
+        cmp     x9, #0
         mov     x9, #6                          // 6: MXFP4 rows, never repacked
-        .else
-        mov     x9, #10                         // 10: the same in groups of 16 (q40.inc)
-        .endif
+        mov     x10, #10                        // 10: the same in groups of 16 (q40.inc)
+        csel    x9, x9, x10, eq
         str     x9, [sp, #PL_FMT]
 .endm
 .macro  MR_RULE_Q4                              // runs 0 .. mr_n - 1 at sp: what the engine has them as
@@ -4561,11 +4562,12 @@ gg_tname:
         mov     x3, \rows
         bl      gg_tensor
         stp     x0, \rows, [sp, #PL_RUNS + \seg * 32]
-        .ifdef  A64_PORTABLE
+        ADDR    x9, g_xgrp
+        ldr     x9, [x9]
+        cmp     x9, #0
         mov     x9, #MF_GG_MXFP4
-        .else
-        mov     x9, #MF_GG_MXG
-        .endif
+        mov     x10, #MF_GG_MXG
+        csel    x9, x9, x10, eq
         str     x9, [sp, #PL_RUNS + \seg * 32 + 16]
 .endm
 

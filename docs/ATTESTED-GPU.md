@@ -31,9 +31,9 @@ AWS vouches that this machine started this image, with nothing else in it, and t
 
 | `--gpu` | card | price | image |
 |---|---|---|---|
-| `g6.xlarge` | L4 | $0.81 an hour | `tie-ROW-vVERSION-amd64-nvidia-ad10x` |
-| `g6e.xlarge` | L40S | $1.87 an hour | the same |
-| `g5.xlarge` | A10G | $1.01 an hour | `tie-ROW-vVERSION-amd64-nvidia-ga10x` |
+| `g6.xlarge` | L4 | $0.82 an hour | `tie-ROW-vVERSION-amd64-nvidia-ad10x` |
+| `g6e.xlarge` | L40S | $1.88 an hour | the same |
+| `g5.xlarge` | A10G | $1.02 an hour | `tie-ROW-vVERSION-amd64-nvidia-ga10x` |
 
 ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the image: `tie` knows its release's images, and what each has to prove.
 

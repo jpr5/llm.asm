@@ -1,0 +1,106 @@
+{
+ "family": "nemotronmoe",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+  "revision": "75d8aba6a80eb9481ae3802f39ed8abb06d6e2e0",
+  "file": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+  "bytes": 18898091616,
+  "sha256": "b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 28,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "Paris is the capital of France.",
+   "text_sha256": "557be7eca214f1889cdb6dfa348eb7c937648c9d6be72bfc1b8204adf7552a43",
+   "prompt_sha256": "b2e3705697d212dc6d9bc42154a272a8ce8987ad0ad8d12099ad4984659e137d",
+   "logprobs_sha256": "5bceeb7d3ea3d0e05dc579e5bdbafc655636d63d402271ff564f34968fa868e7",
+   "output": [42572, 1395, 1278, 8961, 1307, 5498, 1046]
+  },
+  "turns": {
+   "prompt_tokens": 60,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "16f922bd134f39f648d946630f06a289a30b7c22491491b2de4aca1f619861b5",
+   "logprobs_sha256": "b17236259afe738070aa463248b3617bef84e3eced594cc28440498acf426671",
+   "output": [1049, 1051, 1046]
+  },
+  "code": {
+   "prompt_tokens": 31,
+   "output_tokens": 15,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "60cfbaed5203f1e56d58974860ac322c48c3bf54a90715afc6220b2415773b8d",
+   "logprobs_sha256": "2e00eedac204db3faf85b165d17a31b296d2adc5ff82b3fce3ed7f134b47a631",
+   "output": [1975, 29896, 1010, 3149, 1284, 4790, 3640, 1293, 1850, 2460, 1867, 1032, 1049, 1010, 1975]
+  },
+  "sampled": {
+   "prompt_tokens": 35,
+   "output_tokens": 37,
+   "finish_reason": "stop",
+   "text": "The crab waddled into the café, his claws clacking loudly against the floor. He immediately demanded a table by the window so he could watch the tide come in.",
+   "text_sha256": "13ddd52a5b6875f4b875d80e88b20facf187a3600b0b11182eded04d3532fc1a",
+   "prompt_sha256": "b5e01d56ece0dd88d50c14ab0b404d8af792b97a0b53fd092617edabe878e525",
+   "logprobs_sha256": "9ba32358555a0fd7d83d1cd898c0e2134667321b8b69872dec0fbac815570680",
+   "output": [1784, 1272, 5988, 1285, 2603, 1970, 2203, 1278, 35858, 1044, 1794, 99249, 1573, 1663, 1302, 76659, 3675, 1278, 11237, 1046, 2182, 10912, 35513, 1261, 4234, 1536, 1278, 7404, 1878, 1514, 2481, 9951, 1278, 70227, 3930, 1294, 1046]
+  },
+  "long": {
+   "prompt_tokens": 1674,
+   "output_tokens": 4,
+   "finish_reason": "stop",
+   "text": "Section 20",
+   "text_sha256": "c121348c30d8a85518681c21e6cc5aca4f1200fc8bbcfc2507eee922f18347b6",
+   "prompt_sha256": "802eb6c60e38451bc0ea59a49fa2e9d758e5e04f790d577435938155dfba7d6b",
+   "logprobs_sha256": "d3fc2b2ef788c46df89b57129412d5c20d672049e0b9b76f9b7618d9f039e157",
+   "output": [18654, 1032, 1050, 1048]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS r6id.2xlarge: x86-64 · Intel (fam 6 model 106) · avx2 avx512 avx512vnni · kernel vnni (features)",
+   "commit": "f75930ce",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "AWS r8gd.2xlarge: arm64, Neoverse V2: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "f75930ce",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.xlarge: L40S, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "bd3148c4",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6.xlarge: L4, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "00753390",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.xlarge: A10G, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "185db3c8",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

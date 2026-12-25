@@ -1,10 +1,12 @@
 ; ============================================================================
 ; kernels/sm86/exact_q5r.inc - Q5_0 rows in five bits a weight for one token's
-; products (exact_gemvr.inc fm 5), made at load from the Q8_0 rows that prompts
-; read (q5_conv.inc: codes q in -16 .. 15). A row: K / 2 bytes, a 32-block's 16
-; {low nibble of q_i, of q_(i + 16)}; then a u32 a block, bit 8 i + w the sign of
-; q_(4 w + i); then K / 32 fp16 scales. 22 bytes for 32 weights, as in the file.
-; A lane a 32-block.
+; products (exact_gemvr.inc fm 6), made at load from the Q8_0 rows that prompts
+; read (q5_conv.inc: codes q in -16 .. 15). A row: chunks of 32 blocks, 704 bytes
+; each, the last one of the n that are left, 22 n. A chunk: 16 bytes a block, {low
+; nibble of q_i, of q_(i + 16)}; then a u32 a block, bit 8 i + w the sign of
+; q_(4 w + i); then the n fp16 scales. 22 bytes for 32 weights, as in the file. Rows
+; start at multiples of 64, so what a warp asks for at once (a chunk) lies in eleven
+; pieces of 64 bytes. A lane a 32-block.
 ;   grid = (ceil(K / 8192), rows), block 256, regs 48
 ;   c0[0x160] rows made  [0x168] Q8_0 rows  [0x170] u32 K  [0x174] u32 Q8_0 row
 ;   stride  [0x178] u32 the made rows'
@@ -34,13 +36,18 @@ k_x_cv_q5r:
     S_LDG_E_128         R20, R12, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R24, R12, 16, CTRL_WR(0, 1)
     S_LDG_E_U16         R28, R14, 0, CTRL_WR(0, 2)
-    S_SHF_R_U32_I       R15, R3, 1, CTRL_WAIT(1, 6)            ; K / 2
-    S_IMAD_I            R16, R11, 4, R15, CTRL_ALU(1)          ; the signs
-    S_SHF_R_U32_I       R17, R3, 3, CTRL_ALU(6)
-    S_IADD3_R           R17, R17, R15, RZ, CTRL_ALU(6)         ; 5 K / 8
-    S_IMAD_I            R18, R11, 2, R17, CTRL_ALU(6)          ; the scale
-    S_IMAD_WIDE_U32_I   R10, R11, 16, R8, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R12, R16, 1, R8, CTRL_ALU(6)
+    S_LOP3_I            R16, R11, 31, LOP3_AND, CTRL_WAIT(1, 6)        ; l, of the chunk
+    S_ISUB_R            R17, R11, R16, CTRL_ALU(6)             ; its first block
+    S_ISUB_R            R18, R10, R17, CTRL_ALU(6)
+    S_IMIN_S32_I        R18, R18, 32, CTRL_ALU(6)              ; n
+    S_IMAD_I            R17, R17, 22, RZ, CTRL_ALU(6)          ; the chunk
+    S_IMAD_I            R19, R18, 16, R17, CTRL_ALU(1)         ; the signs
+    S_IMAD_I            R18, R18, 20, R17, CTRL_ALU(1)         ; the scales
+    S_IMAD_I            R17, R16, 16, R17, CTRL_ALU(5)
+    S_IMAD_I            R19, R16, 4, R19, CTRL_ALU(1)
+    S_IMAD_I            R18, R16, 2, R18, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R10, R17, 1, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R19, 1, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R14, R18, 1, R8, CTRL_ALU(6)
     S_MOV_I             R36, 0, CTRL_ALU(6)
     %assign _w 0

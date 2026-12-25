@@ -444,6 +444,12 @@
         .equ    KR_k_x_gate_fma, 104
         .equ    KS_k_x_gate_fma, 0x400
         .equ    KB_k_x_gate_fma, 256
+        .equ    KR_k_x_gd_q40, 254
+        .equ    KS_k_x_gd_q40, 0x12000
+        .equ    KB_k_x_gd_q40, 256
+        .equ    KR_k_x_ge_q40, 88
+        .equ    KS_k_x_ge_q40, 0x400
+        .equ    KB_k_x_ge_q40, 128
         .equ    KR_k_x_geglu, 64
         .equ    KS_k_x_geglu, 0x400
         .equ    KB_k_x_geglu, 256
@@ -504,9 +510,6 @@
         .equ    KR_k_x_gt_mx, 248
         .equ    KS_k_x_gt_mx, 0x400
         .equ    KB_k_x_gt_mx, 128
-        .equ    KR_k_x_gt_q40, 248
-        .equ    KS_k_x_gt_q40, 0x400
-        .equ    KB_k_x_gt_q40, 128
         .equ    KR_k_x_gt_q80, 248
         .equ    KS_k_x_gt_q80, 0x400
         .equ    KB_k_x_gt_q80, 128
@@ -576,6 +579,12 @@
         .equ    KR_k_x_nm_act, 64
         .equ    KS_k_x_nm_act, 0x400
         .equ    KB_k_x_nm_act, 256
+        .equ    KR_k_x_nm_act2, 64
+        .equ    KS_k_x_nm_act2, 0x400
+        .equ    KB_k_x_nm_act2, 256
+        .equ    KR_k_x_nm_tiles, 80
+        .equ    KS_k_x_nm_tiles, 0x400
+        .equ    KB_k_x_nm_tiles, 32
         .equ    KR_k_x_norm, 56
         .equ    KS_k_x_norm, 0x400
         .equ    KB_k_x_norm, 32

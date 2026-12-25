@@ -2,9 +2,9 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next | --ahead]
 
-The file is one of ask.py's six (it names the links, sizes and SHA-256s); nothing
+The file is one of ask.py's nine (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
@@ -15,7 +15,8 @@ is, and with all its memory for the CPU and the GPU both, none of it the GPU's o
 clock on fast mode and the fastest of the others.  --tiles: fast mode as it is
 against the kernels and tiles that the x86-64 engine takes on Blackwell (HOW 59, as in job 10), in
 turn, then a clock on both.  --next: fast mode as it is against its kernels under test, in the same way:
-a prompt's attention, then its matrices too.
+a prompt's attention, then its matrices too.  --ahead, Nemotron 3.5 Lightning's alone: exact and
+fast mode, each as it is and with its experts' rows fetched ahead into the L2 cache, under test.
 Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
 probabilities; fast mode may write others, and it is said whether it did.  The first run
@@ -24,7 +25,7 @@ that does not end well, or writes anything else, ends the job.
 No root, nothing installed, no setting changed, no network.  It asks nvidia-smi
 ten times a second for the GPU's clocks, power and temperature.  About 5 GiB of
 memory with the small files, and it does not start with less than 15 GiB free (with
-gpt-oss-20b 31, with the 35Bs 50), nor while another program computes on the GPU.  It is over
+gpt-oss-20b 31, with Gemma 40, with Lightning 44, with the 35Bs 50), nor while another program computes on the GPU.  It is over
 within 6 minutes (usually 2), with a mixture, whose file is read anew for each run, within 20.  The log
 goes to ~/tie-spark/logs.
 
@@ -56,6 +57,7 @@ OWN = ((51, "fast mode"), (19, "fast mode, its memory for both"), (35, "exact mo
 TILES = ((51, "fast mode"), (59, "fast mode with the x86-64 engine's kernels and tiles"), (51, "fast mode, again"), (59, "the x86-64 engine's, again"))
 NEXT = ((51, "fast mode"), (115, "a prompt's attention with the kernels under test"), (243, "and its matrices in 8 bits"),
         (51, "fast mode, again"), (115, "the attention, again"), (243, "and the matrices, again"))
+AHEAD = ((35, "exact mode"), (291, "exact mode, its experts' rows fetched ahead"), (51, "fast mode"), (307, "fast mode, its experts' rows fetched ahead"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
 LATE = []           # launches whose time was not there: the next one's holds both
@@ -141,7 +143,7 @@ def graphs(path):
                 LATE.append(k)
             # one token's matrices: rows, values a row, bytes a row.  Fast mode's have them 16 bytes earlier
             rows, width, stride = struct.unpack_from("<III", b, at + 48 + (0x18 if k.startswith(("k_matvec_", "q35_k_gemv_")) else 0x28))
-            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_"))
+            one, many = k.startswith(("k_x_mv_", "k_x_gr_", "k_x_ge_q80", "k_matvec_", "q35_k_gemv_")), k.startswith(("k_x_mm_", "k_x_gs_", "k_x_gd_q80"))
             g["launches"].append((k, end - last, (x, y, z), rows * stride * (x if many else 1) if one or many else 0, (rows, width) if one else None))
             if not one and ("_gemm_" in k or many):         # a chunk's: the fast ones have the tokens' tiles in x, but Qwen3.5's own in y
                 f = struct.unpack_from("<4I", b, at + 48 + 0x18)
@@ -193,9 +195,12 @@ def play(folder, path, a):
         return 6
     if ask.mixture(model):
         if a.kernels or a.tiles or a.next:
-            say("the kernels", "those under test and the tiles are for the two 4B files")
+            say("the kernels", "those under test and the tiles are for the two Qwen 4B files")
             return 8
         LIMIT, WHOLE = 150, 1200
+    if a.ahead and "Lightning" not in model["file"]:
+        say("--ahead", "that is for Nemotron 3.5 Lightning alone")
+        return 8
     if not ask.read_questions(path, questions):
         return 8
     engine = ask.build(folder)
@@ -207,7 +212,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else TILES if a.tiles else NEXT if a.next else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else AHEAD if a.ahead else TILES if a.tiles else NEXT if a.next else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -273,6 +278,7 @@ def options(ap):
     one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
     one.add_argument("--tiles", action="store_true", help="fast mode against the x86-64 engine's kernels and tiles")
     one.add_argument("--next", action="store_true", help="fast mode against its kernels under test")
+    one.add_argument("--ahead", action="store_true", help="both modes, and with the experts' rows fetched ahead (Nemotron 3.5 Lightning)")
     one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 
 

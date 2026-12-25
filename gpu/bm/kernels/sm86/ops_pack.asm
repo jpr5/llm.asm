@@ -117,6 +117,8 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "nemotron_rows.inc"
 %else
 %include "moe120_rows.inc"
+%include "nemo120_rows.inc"
+%include "gemma120_rows.inc"
 %include "new120_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
@@ -202,22 +204,23 @@ pack_layouts:
     dq cv_q5k
     dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
     dq cv_q8
-%ifdef SASS_SM120
-    dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): an odd number of blocks is refused
-    dq cv_mxfp4
-%else
     dd WT_Q4_0, 64, 36, 36, 16, 0       ; codes, then K/32 fp16 (nmoe_args.inc): two blocks at once,
     dq cv_q40                           ; so a row of an odd number of them is refused
     dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): the same
     dq cv_mxfp4
+%ifndef SASS_SM120
     dd WT_NVFP4, 64, 36, 36, 16, 0      ; nibbles, then scale bytes (ink_args.inc)
     dq cv_nvfp4
+%endif
     dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
     dq cv_q50
     dd WT_Q5_1, 32, 24, 34, 16, WT_Q8_0 ; (rounded: the float route)
     dq cv_q51
+    dd WT_BF16, 32, 64, 34, 16, WT_Q8_0 ; (the float route)
+    dq cv_bf16q
     dd WT_EXPERTS | WT_Q4_K, 256, 144, 144, 16, WT_Q4_K   ; the file's blocks (k_x_gm_q4kg)
     dq cv_q4kb
+%ifndef SASS_SM120
     dd WT_EXPERTS | WT_Q5_1, 64, 48, 48, 16, WT_Q5_1      ; the file's weights, for k_gm_tile_q51 (gemma_tile.inc)
     dq cv_q51r
     dd WT_EXPERTS | WT_Q6_K, 256, 210, 272, 16, WT_Q8_0  ; the others as Q8_0 rows
@@ -1573,10 +1576,19 @@ pack_ctx_max:
     jc .any
     mov eax,eax
     add rax,3                           ; kpool 4 (families/qwen4.asm)
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .past                           ; past them: exact_q4i.inc, heads_long256.inc, which no card has run
+%endif
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     and eax,-32
     ret
+%ifndef SASS_SM120
+.past:
+    mov eax,32768
+    ret
+%endif
 .any:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -1635,6 +1647,11 @@ pack_derive:
 %include "heads_args.inc"
 %include "moe_lists_args.inc"
 %include "gptoss_args.inc"
+%include "gemma_args.inc"
+%include "muse_args.inc"
+%include "mamba_args.inc"
+%include "nmoe_args.inc"
+%include "q5r_args.inc"
 %include "moe120_args.inc"
 %endif
 %include "kq128_args.inc"

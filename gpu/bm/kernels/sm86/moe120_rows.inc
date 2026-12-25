@@ -40,5 +40,11 @@ ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_a
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_few, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_grp, 0, k_x_bucket, 48, 0x400, 128, 1, x_mg_grp, 0, 0, 0
 EROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
+; ... and in fast mode for the layers whose down matrices are Q6_K (Qwen3.6-35B-A3B): upstream's kernels for
+; those are SM86 code, and these work on 8-bit numbers already
+ROW OP_QUANT, WT_NONE, LA, ANY, FAM_QWEN35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
+ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg6_few, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
+ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg6_grp, 0, k_x_bucket, 48, 0x400, 128, 1, x_mg_grp, 0, 0, 0
+ROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg6, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
 ; Qwen4's, whose gates and ups are IQ4_XS as well: a route a row of tiles where there are fewer routes than experts
 EROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg_gr, 0, k_x_gr_iq4xs, 112, 0x400, 128, 1, x_mgr, 0, 0, 0

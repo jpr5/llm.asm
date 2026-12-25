@@ -925,12 +925,12 @@ align 256
 XGVR k_x_gr_q80, 0, 2
 XGVR k_x_gr_q4k, 2, 2
 XGVR k_x_gr_q6k, 4, 2
-%ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGVR k_x_gr_q50, 6, 2, 1
 XGVR k_x_ge_q80, 0, 2, 1
 XGVR k_x_ge_q40, 7, 2, 1
 XGVR k_x_ge_q4k, 2, 2, 1
 XGVR k_x_ge_q6k, 4, 2, 1
+%ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGVR k_x_gr_q80s, 0, 3
 %endif
 XGVR k_x_gr_q4kg, 3, 2

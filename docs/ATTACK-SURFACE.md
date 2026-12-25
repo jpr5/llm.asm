@@ -164,7 +164,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 |---|---|---|---|
 | `server/main.go` `server/tls.go` `server/connlimit.go` | 1 3 | the server's port, and its own health check | `TestConnectionFlood` `TestConnectionLimitKeepsWork` `TestProbeTLS` |
 | `server/engine.go` | 4 5 | runs the engine and reads its frames | `FuzzEngineFrames` `TestSupervisorRestartsCrashedWorker` |
-| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchURLNotLogged` |
+| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchRefusesWrongSizeAnd404` `TestFetchLeavesPlainHTTPAlone` `TestFetchURLNotLogged` |
 | `server/attest_google.go` `server/internal/attest/azure.go` | 6 10 | ask the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` `TestAttestGoogleConfig` |
 | `server/cmd/tie/main.go` | 5 6 10 | asks a server for evidence; no redirects | `TestClientFollowsNoRedirect` `TestPrintable` |
 | `server/cmd/tie/replay.go` | 5 10 | asks a server, or starts one on a loopback port | `TestReplayStartsAServer` `TestReplayHTTPS` |

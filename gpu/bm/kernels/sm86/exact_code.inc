@@ -41,6 +41,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "heads_long.inc"
 %include "heads_long256.inc"
+%include "heads_wide.inc"
 %ifndef SASS_SM120
 %include "exact_scanp.inc"             ; ... its scan of a chunk, in stages
 %endif
@@ -57,6 +58,7 @@ pack_code_start:
 %include "gemma_tile.inc"               ; ... in one pass, for fast mode
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
+%include "exact_q4i.inc"                ; Qwen4's indexer (exact_q4_rows.inc)
 %include "exact_dot4.inc"               ; ... and its alpha and beta for a prompt
 %include "exact_mamba.inc"              ; Mamba-2 (mamba_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
@@ -68,6 +70,20 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "exact_gptoss.inc"
 %include "exact_gemms.inc"
+%include "exact_q5r.inc"                ; Nemotron (nemo120_rows.inc)
+%include "exact_scanp.inc"
+%include "exact_mamba.inc"
+%include "exact_nmoe.inc"
+%include "gemma_kernels.inc"            ; Gemma 4 (gemma120_rows.inc)
+%include "gemma_attn.inc"               ; ... and Nemotron's attention, 16 query heads a KV head
+%include "gemma_attnb.inc"
+%include "gemma_moe.inc"
+%include "gemma_mix.inc"
+%include "gemma_fast.inc"
+%include "muse_kernels.inc"
+%include "gemma_route.inc"              ; ... its router
+align 256
+%include "../../../arm64/f16p.asm"     ; ... rows into packed f16
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

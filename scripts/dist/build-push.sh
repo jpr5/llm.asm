@@ -149,9 +149,7 @@ model_json() {
 		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$MODEL_REVISION" "$R_EXTRA" "$EXTRA_REVISION" "$VERSION" "$REVISION" "$LICENSES" \
 		"$_ple" "${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
 }
-WLIC=Apache-2.0
-case $R_MODEL in nemotron-3-nano-*) WLIC=LicenseRef-NVIDIA-Nemotron-Open-Model-License ;; esac
-[ "$R_KIND" != user ] || WLIC=LicenseRef-Weights     # /licenses/WEIGHTS-LICENSE.TXT, the owner's
+WLIC=$(weights_license)
 LICENSES="MIT AND $WLIC"
 [ "$KIND" = server ] && LICENSES="MIT AND $WLIC AND BSD-3-Clause"
 RUN_URL=""

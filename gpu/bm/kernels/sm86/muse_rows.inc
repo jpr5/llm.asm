@@ -23,6 +23,9 @@ EROW OP_SGATE, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_x_glu, 0
 ; ---- fast: the FP16 cache
 ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_rope, 0, k_g_rope_pn, 72, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_attf, 0, k_g_attn1_128, 112, 0x2100, 512, 1, a_gm_attnf1, 0, 26, 0, PM_WINDOW
+; ... a group's heads together (heads_wide.inc)
+TROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hw_w_16, 0, k_h_attn_qw16, 232, 0xC000, 128, 1, a_hw_attn_w16, 0, 26, 0, PM_WINDOW
+TROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hw_w, 0, k_h_attn_qw, 232, 0xC000, 128, 1, a_hw_attn_w, 0, 26, 0, PM_WINDOW
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_attf, 0, k_g_attn_128, 128, 0xC000, 256, 1, a_gm_attnf, 0, 26, 0, PM_WINDOW
 ; the gate: f32 in place; a chunk's as the prompt GEMMs' form
 ROW OP_SGATE, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_mu_gate_q8, 0, k_g_sgate_q8, 40, 0x400, 256, 1, a_mu_gate_q8, s_gx_bpad, 0, 0

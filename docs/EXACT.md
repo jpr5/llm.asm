@@ -471,6 +471,14 @@ The engine sends logits' log-probabilities (above) and hidden vectors (the resid
 - **`/v1/decide`**: an option's log-probability is the sum of its tokens' `ln p` in order (the engine's). `m` the largest, the choice the first that has it; `K` the sum of `exp(lp_i - m)` in order; `p_i = exp(lp_i - m) / K`; `option_mass = min(1, exp(m) * K)`.
 - **`/v1/systemone`** (Kev): with the head's matrices as binary32 values, `q_i = b_i + (fma chain over j of W_ij v_j, from 0)` for the `<decide>` token's vector, `k` likewise for each option's; the option's logit `z = (fma chain over i of k_i q_i, from 0) * scale`; `p_i = exp((z_i - max z) / T)` over their sum in order. The score is the `fma` chain of `i * p_i`. A choice's confidence: `p` over its sum again, `(max p - 1/K) / (1 - 1/K)`. A score's: `max(0, 1 - E / D)`, `E` the `fma` chain of `p_i * |i - mode|`, `D` the mean of `|i - (K-1)/2|`; 1 for one option. Those numbers are given with 4 decimals, the exact binary64 value rounded to nearest, ties to even.
 
+### How numbers are written
+
+An answer's numbers are part of its bytes: the values of `/v1/embeddings` (binary32), the scores, probabilities and log-probabilities (binary64), and a receipt's `temperature` and `top_p` (binary32). Each is written in the fewest decimal digits that read back as the same number. Where several texts have that many digits, it's the one nearest to the number, and of two equally near the one whose last digit is even: 2^-12 as a binary32 is `0.00024414062`. (At a power of two the nearest may not read back; then it's the nearest that does.) Every release has written them so, containers and no-OS images alike.
+
+The binary32 values have an exponent (`6.1035156e-05`) below 1e-4 and from 1e6, the binary64 ones in JSON below 1e-6 and from 1e21; `/v1/systemone` writes them as Python does.
+
+The server does this itself (`server/internal/decimal`), because Go's own choice between two equally near texts isn't fixed: Go 1.26 writes 2^-12 with a 3 at the end, and no other binary32 value differently (all were compared). The no-OS images have it in `platform/fmt.s` and `fmt.asm`. `make test-decimal` holds the server to the text of every binary32 value, `make test-fmt-a64` and `test-fmt-x86` the images to the server.
+
 ## Golden suite
 
 `tests/exact/` holds the contract's executable form and the checks that hold every kernel family to it.

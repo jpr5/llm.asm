@@ -1197,12 +1197,12 @@ XGSM k_x_gs_mx, 1, 0
 XGSM k_x_gs_q4kg, 3, 0
 %ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGSM k_x_gs_nv, 5, 0
+%endif
 %ifndef XGS_DEEP
 %define XGS_DEEP 2
 %endif
 XGSM k_x_gd_q40, 4, XGS_DEEP
 XGSM k_x_gd_q80, 0, XGS_DEEP
-%endif
 XGSM k_x_gs_q80, 0, 0
 XGSM k_x_gs_q4k, 2, 0
 

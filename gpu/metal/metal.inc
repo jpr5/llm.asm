@@ -30,6 +30,7 @@
 .equ WT_Q6_K,   14
 .equ WT_IQ4_NL, 20
 .equ WT_BF16,   30
+.equ WT_MXFP4,  39
 
 // ---- kernels (order of kernel_names in mtl.s) ------------------------------
 .equ K_EMBED,    0
@@ -119,7 +120,21 @@
 .equ K_XQ_PREP,  112
 .equ K_XQ_SCORE, 113
 .equ EXIT_REFUSED, 78                      // EX_CONFIG
-.equ NKERNELS,   114
+.equ K_MOE_MGU_MX, 114  // the grouped experts of MXFP4 rows; K_MOE_MDN_MX = this + 4, as K_MOE_MDN and K_MOE_MGU
+.equ K_OROPE,    115    // gpt-oss: heads of 64, biases, a window, a sink a head
+.equ K_OFA,      116
+.equ K_OATTN,    117
+.equ K_MOE_MDN_MX, 118
+.equ K_OATTNRED, 119
+.equ K_XOROPE,   120    // ... and in exact mode
+.equ K_XOATTN,   121
+.equ K_OBIAS,    122    // ADD_BIAS, both modes
+.equ K_OGU,      123    // one token's experts of MXFP4 rows
+.equ K_ODOWN,    124
+.equ K_MOE_GATH, 125    // the grouped experts' input rows in order
+.equ K_MOE_ROUTET, 126  // a prompt's router, up to 64 experts
+.equ K_OBIAS1,   127    // ADD_BIAS of one row, fast mode, with its sums of squares
+.equ NKERNELS,   128
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -497,7 +512,8 @@
 .equ XMR_LDX, 48
 .equ XMR_LDRT, 52
 .equ XMR_EPS, 56
-.equ XMR_SIZE, 64
+.equ XMR_BR, 64
+.equ XMR_SIZE, 72
 .equ XME_WG, 0          // xm_gu, xm_h, xm_down, xm_comb
 .equ XME_WU, 8
 .equ XME_WD, 16
@@ -522,7 +538,11 @@
 .equ XME_LDU, 116
 .equ XME_LDD, 120
 .equ XME_ADD, 124
-.equ XME_SIZE, 128
+.equ XME_BG, 128
+.equ XME_BU, 136
+.equ XME_BD, 144
+.equ XME_ACT, 152
+.equ XME_SIZE, 160
 .equ XGA_X, 0           // xg_add
 .equ XGA_G, 8
 .equ XGA_W, 16
@@ -552,6 +572,7 @@
 .equ MR_E, 20
 .equ MR_USED, 24
 .equ MR_LDRT, 32
+.equ MR_BR, 40
 .equ MR_IN, 48
 .equ MR_SIZE, 96
 .equ MG_WG, 0
@@ -574,7 +595,12 @@
 .equ MG_LDD, 100
 .equ MG_ADD, 104
 .equ MG_IN, 112
-.equ MG_SIZE, 160
+.equ MG_BG, 168
+.equ MG_BU, 176
+.equ MG_BD, 184
+.equ MG_ACT, 192
+.equ MG_SSQ, 200
+.equ MG_SIZE, 208
 .equ MX_WG, 0            // MoeXArgs (the grouped experts)
 .equ MX_WU, 8
 .equ MX_WD, 16
@@ -598,8 +624,15 @@
 .equ MX_TGU, 120
 .equ MX_TD, 124
 .equ MX_IN, 128
-.equ MX_SIZE, 184
-.equ MX_NT, 32           // entries a tile (kernels.metal MX_NT)
+.equ MX_BG, 184
+.equ MX_BU, 192
+.equ MX_BD, 200
+.equ MX_ACT, 208
+.equ MX_SIZE, 216
+.ifndef MX_NTL
+.equ MX_NTL, 6           // log2 of the entries a tile (kernels.metal MX_NT)
+.endif
+.equ MX_NT, (1 << MX_NTL)
 .ifndef MX_MINB
 .equ MX_MINB, 32         // prompt rows from which MOE_GLU groups by expert
 .endif
@@ -704,3 +737,59 @@
 .equ XS_LDG, 32
 .equ XS_LDH, 36
 .equ XS_SIZE, 40
+// gpt-oss: OrArgs and XorArgs (one layout), OaArgs, XoaArgs, XobArgs
+.equ OR_QKV, 0
+.equ OR_BQ, 8
+.equ OR_BK, 16
+.equ OR_BV, 24
+.equ OR_KC, 32
+.equ OR_VC, 40
+.equ OR_CS, 48
+.equ OR_SP, 56
+.equ OR_NH, 60
+.equ OR_NKV, 64
+.equ OR_CTX, 68
+.equ OR_B, 72
+.equ OR_LD, 76
+.equ OR_SCALE, 80
+.equ OR_SIZE, 88
+.equ OA_Q, 0
+.equ OA_KC, 8
+.equ OA_VC, 16
+.equ OA_O, 24
+.equ OA_SNK, 32
+.equ OA_PART, 40
+.equ OA_SP, 48
+.equ OA_NH, 52
+.equ OA_NKV, 56
+.equ OA_CTX, 60
+.equ OA_B, 64
+.equ OA_LDQ, 68
+.equ OA_LDO, 72
+.equ OA_WIN, 76
+.equ OA_C0, 80
+.equ OA_NCH, 84
+.equ OA_SIZE, 88
+.equ XO_Q, 0
+.equ XO_KC, 8
+.equ XO_VC, 16
+.equ XO_O, 24
+.equ XO_SNK, 32
+.equ XO_SP, 40
+.equ XO_NH, 44
+.equ XO_NKV, 48
+.equ XO_CTX, 52
+.equ XO_LDQ, 56
+.equ XO_LDO, 60
+.equ XO_WIN, 64
+.equ XO_SIZE, 72
+.equ OB_X, 0
+.equ OB_W, 8
+.equ OB_Y, 16
+.equ OB_K, 24
+.equ OB_B, 28
+.equ OB_LDX, 32
+.equ OB_LDY, 36
+.equ OB_ADD, 40
+.equ OB_SSQ, 48
+.equ OB_SIZE, 56

@@ -63,8 +63,12 @@
 ;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
 ;                               addto hc_cat norm_mix lane res_mix res_ctl conv_res heads
-;                               attn_rel;
+;                               attn_rel ple_in ple_gate;
 ;                               the keys below)
+;
+;   rope_kv's and attention's kvof=E, written before kcache: the caches are those of layer
+;   E - 1 (0: the layer's own). In the head graph after a chunk both stand at the chunk's last
+;   position.
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
 ;   own among them (0: all). An expression, so any layers may have one:
@@ -82,7 +86,8 @@
 ; architecture's in quotes: count("tokenizer.ggml.tokens")), ends(key, key) (the
 ; largest sum of two such arrays' entries of one index; 2^63 when an entry of
 ; the second is 0 or the arrays are not of one length),
-; metamax(@key) / metasum(@key) (a per-layer key's largest value and its sum),
+; metamax(@key) / metasum(@key) (a per-layer key's largest value and its sum; of a key with one
+; value for all layers that value, for both),
 ; serves(OP) (1 when the pack has a row for OP in this run's mode on this GPU, whatever the
 ; shapes, else 0: a graph can take one op for several where a kernel for them all has run),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
@@ -213,6 +218,8 @@
  %define OPG_KK_%1_window       1
  %define OPG_KO_%1_sink         168
  %define OPG_KK_%1_sink         6
+ %define OPG_KO_%1_kvof         164
+ %define OPG_KK_%1_kvof         1
 %endmacro
 OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
@@ -415,6 +422,20 @@ OPG_HCKEYS hc_cat
 %define OPG_KK_heads_max 2
 %define OPG_KO_heads_eps 88
 %define OPG_KK_heads_eps 2
+%define OPG_KO_ple_in_weight 48
+%define OPG_KK_ple_in_weight 6
+%define OPG_KO_ple_in_eps 56
+%define OPG_KK_ple_in_eps 2
+%define OPG_KO_ple_in_c 60
+%define OPG_KK_ple_in_c 2
+%define OPG_KO_ple_in_c2 64
+%define OPG_KK_ple_in_c2 2
+%define OPG_KO_ple_in_n 68
+%define OPG_KK_ple_in_n 1
+%define OPG_KO_ple_gate_col 48
+%define OPG_KK_ple_gate_col 1
+%define OPG_KO_ple_gate_ldx 52
+%define OPG_KK_ple_gate_ldx 1
 %define OPG_KO_attn_rel_kcache 64
 %define OPG_KK_attn_rel_kcache 8
 %define OPG_KO_attn_rel_vcache 72
@@ -2312,6 +2333,8 @@ OPG_HCKEYS hc_cat
  %unmacro conv_res 1+
  %unmacro heads 1+
  %unmacro attn_rel 1+
+ %unmacro ple_in 1+
+ %unmacro ple_gate 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2582,6 +2605,14 @@ OPG_HCKEYS hc_cat
 %macro attn_rel 1+
  OPG_STMT %1
  OPG_OP attn_rel, 44
+%endmacro
+%macro ple_in 1+
+ OPG_STMT %1
+ OPG_OP ple_in, 45
+%endmacro
+%macro ple_gate 1+
+ OPG_STMT %1
+ OPG_OP ple_gate, 46
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

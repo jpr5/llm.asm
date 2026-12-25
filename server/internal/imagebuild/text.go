@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 // Text as scripts/tie writes it, so that both programs print the same lines and
@@ -79,7 +81,7 @@ func repr(v any) string {
 	case int64, uint64:
 		return fmt.Sprint(x)
 	case float64:
-		return strconv.FormatFloat(x, 'g', -1, 64)
+		return decimal.Format(x, 'g', 64)
 	}
 	return "a list"
 }

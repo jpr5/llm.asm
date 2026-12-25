@@ -31,6 +31,10 @@ func TestRegistryLeadsNowhereElse(t *testing.T) {
 		{"registry.example", "http://127.0.0.1:9000/x", false},
 		{"registry.example", "http://localhost/x", false},
 		{"registry.example", "https://[::1]:9000/x", false},
+		{"registry.example", "https://[::1]/x", false},
+		{"registry.example", "https://LOCALHOST./x", false},
+		{"registry.example", "https://a.localhost/x", false},
+		{"registry.example", "https://0.0.0.0/x", false},
 		{"127.0.0.1:5000", "http://127.0.0.1:9000/x", true},
 		{"127.0.0.1:5000", "http://cdn.example/x", false},
 	} {

@@ -21,6 +21,12 @@
 ; Registers: heads_long.inc's R0 .. R18, R2 the KV head's part; R20 .. R51 four rows' values (HS_TURN's R36 ..
 ; R43), R52 .. R71 scores, weights, R72 .. R75; q, o, three sets of rows as below
 ; ============================================================================
+;
+; k_q4_attn_l2: the same over the cells that Qwen4's indexer chose (exact_q4i.inc), as if they stood side by side, for one token or
+; for a chunk: grid y is the token, whose positions one CTA takes (S 1) when there are more.  Four rows are a block of the list.
+;   [0x180] state: +4 the first token's position  [0x1b0] u64 lists [token][row] u32  [0x1b8] u32 row
+;   [0x1bc] u32 the cells chosen at most  [0x1c0] u32 bytes of a token's q's and o's (its q's and gates: twice as many)
+; R240 .. R242 the next blocks, each on its set's scoreboard, R243 the token, R244:R245 its list, R246, R247
 %define H2_ML       0x4500
 %define H2_P        0x4000
 %define H2_Q(g, v)  (76 + 8 * (g) + (v))
@@ -55,6 +61,40 @@
     %endrep
     S_NOP               CTRL_ALU(1)
 %endmacro
+; H2_BLOCK d, dst, board: the list's block for the four rows from R5 + d on, if there are any
+%macro H2_BLOCK 3
+    S_IADD3_I           R36, R5, (%1), RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I       R37, R36, 2, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P0, R36, R4, CTRL_YLD(13)
+    S_IMAD_WIDE_U32_I   246, R37, 4, 244, CTRL_ALU(6)
+    S_LDG_E             %2, 246, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P0
+%endmacro
+; H2_LLOAD set, d, block: H2_LOAD's four rows, from the caches' block; waits until the addresses are read
+%macro H2_LLOAD 3
+    %assign _j 0
+    %rep 4
+    S_IADD3_I           (36 + _j), R5, (%2 + _j), RZ, CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R42, %3, (4 * h2_rb), R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R40, %3, (4 * h2_rb), R10, CTRL_ALU(5)
+    %assign _j 0
+    %rep 4
+    %if _j & 1
+    %define _pr PRED_P6
+    %else
+    S_ISETP_U32_R       CMP_LT, P0, (36 + _j), R4, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P6, (37 + _j), R4, CTRL_YLD(13)
+    %define _pr PRED_P0
+    %endif
+    S_LDG_E_128         H2_K(%1, _j), R42, (h2_rb * _j), CTRL_WR_RD_WAIT((1 + (%1)), 5, 0, 1), _pr
+    S_LDG_E_128         H2_V(%1, _j), R40, (h2_rb * _j), CTRL_WR_RD_WAIT((1 + (%1)), 5, 0, 1), _pr
+    %undef _pr
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(32, 1)
+%endmacro
 ; H2_WIDEN first: four rows' FP16 values from R(first) into R20 .. [row][value]
 %macro H2_WIDEN 1
     %assign _j 0
@@ -70,8 +110,16 @@
 %macro H2_STEP 1
     S_ISETP_U32_R       CMP_LT, P0, R5, R4, CTRL_YLD(13)
     S_BRA               .sums, PRED_NP0, CTRL_ALU(5)
+%if h2_list
+    S_NOP               CTRL_WAIT((2 << (%1)), 1)              ; (the block too)
+    H2_LLOAD            ((%1 + 2) % 3), 64, (240 + (%1))
+    H2_BLOCK            128, (240 + (%1 + 2) % 3), (1 + (%1 + 2) % 3)
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(32, 1)
+%else
     H2_LOAD             ((%1 + 2) % 3), 64
     S_NOP               CTRL_WAIT((2 << (%1)), 1)
+%endif
     H2_WIDEN            H2_K(%1, 0)
     %assign _v 0
     %rep 8
@@ -145,8 +193,12 @@
     %assign _r (_r + 1)
     %endrep
     S_IADD3_I           R5, R5, 32, RZ, CTRL_WAIT(32, 1)
+%if h2_list
+    S_NOP               CTRL_ALU(5)
+%else
     S_IMAD_WIDE_U32_I   R8, R6, (32 * h2_rb), R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R6, (32 * h2_rb), R10, CTRL_ALU(5)
+%endif
 %endmacro
 
 ; H2_JOIN n, o's first: HL_JOIN's, eight values a lane
@@ -168,8 +220,9 @@
     S_NOP               CTRL_ALU(5)
 %endmacro
 
-%macro H2_ATTN 2                        ; name, KV heads
+%macro H2_ATTN 3                        ; name, KV heads, 1: over a list
 %assign h2_rb (512 * %2)
+%assign h2_list %3
 align 256
 %1:
     X_ENTRY
@@ -198,6 +251,25 @@ align 256
     S_IMAD_R            R26, R25, R16, RZ, CTRL_ALU(6)
     S_ISUB_R            R3, R2, R26, CTRL_ALU(1)               ; s
     S_MOV_R             R2, R25, CTRL_ALU(5)
+%if h2_list
+    S_S2R               243, SR_CTAID_Y, CTRL_WR(0, 1)
+    S_MOV_C0            R27, 0x1b8, CTRL_ALU(1)
+    S_MOV_C0            244, 0x1b0, CTRL_ALU(1)
+    S_MOV_C0            245, 0x1b4, CTRL_ALU(1)
+    S_MOV_C0            246, 0x1bc, CTRL_ALU(1)
+    S_MOV_C0            247, 0x1c0, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_IMAD_R            R27, 243, R27, RZ, CTRL_ALU(1)
+    S_IMAD_R            247, 243, 247, RZ, CTRL_ALU(1)
+    S_IADD3_R           R4, R4, 243, RZ, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   244, R27, 4, 244, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R20, 247, 1, R20, CTRL_ALU(1)
+    S_IADD3_I           R27, R4, 1, RZ, CTRL_ALU(6)
+    S_LOP3_I            R27, R27, 3, LOP3_AND, CTRL_ALU(6)
+    S_IADD3_R           246, 246, R27, RZ, CTRL_ALU(6)
+    S_IADD3_I           246, 246, -1, RZ, CTRL_ALU(6)
+    S_IMIN_U32_R        R4, R4, 246, CTRL_ALU(6)              ; (one is added below)
+%endif
     ; ---- the CTA's positions: n = 32 ceil(ceil(positions / 32) / S) from s n on
     S_IADD3_I           R4, R4, 1, RZ, CTRL_ALU(6)             ; the token's own row is there
     S_IADD3_I           R26, R4, 31, RZ, CTRL_ALU(6)
@@ -218,7 +290,11 @@ align 256
     S_SEL_R             R24, R2, R24, P0, CTRL_ALU(6)          ; the KV head
     S_IMAD_I            R24, R24, 512, RZ, CTRL_ALU(6)
     S_IMAD_I            R24, R0, 16, R24, CTRL_ALU(6)
+%if h2_list
+    S_MOV_R             R27, R24, CTRL_ALU(6)
+%else
     S_IMAD_I            R27, R5, h2_rb, R24, CTRL_ALU(6)
+%endif
     S_IMAD_WIDE_U32_I   R8, R27, 1, R8, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R10, R27, 1, R10, CTRL_ALU(1)
     ; ---- the q's, scaled; none: zeros
@@ -244,8 +320,26 @@ align 256
     S_MOV_I             (140 + _j), 0, CTRL_ALU(1)             ; (a row that is not there: finite values)
     %assign _j (_j + 1)
     %endrep
+%if h2_list
+    S_NOP               CTRL_WAIT(1, 1)                        ; (the q's are there)
+    H2_BLOCK            0, 242, 0
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(33, 1)
+    H2_LLOAD            0, 0, 242
+    H2_BLOCK            32, 242, 0
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(33, 1)
+    H2_LLOAD            1, 32, 242
+    H2_BLOCK            64, 240, 1
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(32, 1)
+    H2_BLOCK            96, 241, 2
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(32, 1)
+%else
     H2_LOAD             0, 0
     H2_LOAD             1, 32
+%endif
     S_NOP               CTRL_WAIT(1, 1)
     %assign _j 0
     %rep 32
@@ -329,6 +423,11 @@ align 256
     S_MOV_C0            R63, 0x18c, CTRL_ALU(1)
     S_IMAD_I            R64, R2, 2048, RZ, CTRL_ALU(6)
     S_IMAD_I            R64, R0, 32, R64, CTRL_ALU(6)
+%if h2_list
+    S_MOV_C0            247, 0x1c0, CTRL_ALU(6)
+    S_IMAD_R            247, 243, 247, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R62, 247, 2, R62, CTRL_ALU(6)
+%endif
     S_IMAD_WIDE_U32_I   R62, R64, 1, R62, CTRL_WAIT(32, 6)
     S_LDG_E_128         R76, R62, 1024, CTRL_WR(5, 1)
     S_LDG_E_128         R80, R62, 1040, CTRL_WR(5, 1)
@@ -443,6 +542,9 @@ align 256
     %assign _v (_v + 1)
     %endrep
     S_IMAD_I            R20, R0, 32, R20, CTRL_ALU(6)
+%if h2_list
+    S_IMAD_WIDE_U32_I   R8, 247, 1, R8, CTRL_ALU(6)
+%endif
     S_IMAD_WIDE_U32_I   R8, R20, 1, R8, CTRL_ALU(1)
     %assign _v 0
     %rep 8
@@ -477,5 +579,6 @@ align 256
     S_END_KERNEL
 %endmacro
 
-H2_ATTN k_h_attn_l256_2, 2
-H2_ATTN k_h_attn_l256_4, 4
+H2_ATTN k_h_attn_l256_2, 2, 0
+H2_ATTN k_h_attn_l256_4, 4, 0
+H2_ATTN k_q4_attn_l2, 2, 1

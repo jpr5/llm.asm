@@ -93,11 +93,12 @@ class Publish(unittest.TestCase):
     def setUp(self):
         self.needs, self.cond = publish_job()
 
-    def publishes(self, tag="v0.9.0", gpu_rows=True, v710_rows=True, attest_rows=True, **results):
+    def publishes(self, tag="v0.9.0", gpu_rows=True, disks=True, v710_rows=True, attest_rows=True, **results):
         n = {"cancelled": False, "github.ref_type": "tag", "github.ref_name": tag,
              "vars.DIST_AMI_ROLE_ARN": "x", "vars.DIST_AZURE_CLIENT_ID": "x", "vars.DIST_GCP_WIF_PROVIDER": "x",
              "vars.DIST_PUBLISH_WITHOUT_GPU": results.pop("without_gpu", ""),
-             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows else "[]",
+             "needs.plan.outputs.gpu": '[{"row":"r"}]' if gpu_rows and disks else "[]",
+             "needs.plan.outputs.gpu_rows": "r" if gpu_rows else "",
              "needs.plan.outputs.v710_rows": "r" if gpu_rows and v710_rows else "",
              "needs.plan.outputs.attest": "m=r" if attest_rows else ""}
         n.update({"needs.%s.result" % j: "success" for j in self.needs})
@@ -133,6 +134,11 @@ class Publish(unittest.TestCase):
         self.assertTrue(self.publishes(gpu_rows=False, gpu="skipped", gpu_container="skipped", gpu_container_amd="skipped"))
         self.assertTrue(self.publishes(v710_rows=False, gpu_container_amd="skipped"))
 
+    def test_containers_without_disk_images(self):
+        self.assertTrue(self.publishes(disks=False, gpu="skipped"))
+        self.assertFalse(self.publishes(disks=False, gpu="skipped", gpu_container="skipped"))
+        self.assertFalse(self.publishes(disks=False, gpu="skipped", gpu_container="failure"))
+
     def test_tie_goes_with_the_attesting_images(self):
         self.assertFalse(self.publishes(tie="skipped"))
         self.assertTrue(self.publishes(attest_rows=False, tie="skipped"))
@@ -155,17 +161,17 @@ class Publish(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
-    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", fails=False):
+    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", fails=False):
         with open(WORKFLOW, encoding="utf-8") as f:
             prog = re.search(r"<<'PY'\n(          import csv, json, sys\n.*?)\n          PY\n", f.read(), re.S).group(1)
         with tempfile.TemporaryDirectory() as d:
             os.symlink(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.join(d, "scripts"))
-            p = subprocess.run([sys.executable, "-c", textwrap.dedent(prog), rows, kinds, gpu, attest, cvm], cwd=d, capture_output=True, text=True)
+            p = subprocess.run([sys.executable, "-c", textwrap.dedent(prog), rows, kinds, gpu, attest, cvm, disks], cwd=d, capture_output=True, text=True)
             self.assertEqual(p.returncode != 0, fails, p.stderr)
             if fails:
                 return p.stderr
             out = {}
-            for f in ("matrix.json", "raw.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt"):
+            for f in ("matrix.json", "raw.json", "boot.json", "boot_clouds.json", "attest.txt", "cvm.txt", "public.txt", "gpu.json"):
                 with open(os.path.join(d, f), encoding="utf-8") as h:
                     out[f[:f.index(".")]] = json.load(h) if f.endswith(".json") else h.read()
             return out
@@ -188,6 +194,18 @@ class Plan(unittest.TestCase):
         self.assertEqual(b["cvm"], "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m qwen3-0.6b-q8_0")
         self.assertEqual((b["boot"], b["public"]), (a["boot"], a["public"]))      # AWS has none of them
         self.assertEqual(b["boot_clouds"], a["boot"] + new[:2])                   # one of each boot file, the largest
+
+    def test_gpu_rows(self):
+        small, large = "qwen3-4b-q4_k_m", "gpt-oss-20b-mxfp4"
+        both = lambda *r: [{"row": x, "family": f} for x in r for f in ("nvidia-ga10x", "nvidia-ad10x")]
+        self.assertEqual(self.plan(self.R, gpu=small)["gpu"], both(small))
+        self.assertEqual(self.plan(self.R, gpu=small + " " + large + " qwen3.8-27b-q4_k_m")["gpu"], both(small))       # its container downloads the model
+        self.assertEqual(self.plan(self.R, gpu=large)["gpu"], [])
+        self.assertEqual(self.plan(self.R, gpu=small + " " + large, disks=large)["gpu"], both(small, large))
+        self.assertIn("not in DIST_GPU_ROWS", self.plan(self.R, gpu=small, disks=large, fails=True))
+        self.assertIn("lists no form gpu-FAMILY", self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m", fails=True))
+        self.assertIn("lists no GPU", self.plan(self.R, gpu="qwen3-0.6b-q8_0", fails=True))
+        self.assertIn("on hold", self.plan(self.R, gpu="muse-glimmer-1.5-30b-q4_k", fails=True))
 
     def test_without_raw_images(self):
         self.assertEqual(self.plan(self.R, kinds="server", attest="qwen3-4b-q4_k_m", cvm="yes")["raw"], [])

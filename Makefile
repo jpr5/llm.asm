@@ -3336,6 +3336,11 @@ $(BM_BUILD)/fmt_drv.o: $(BM_DIR)/tests/fmt_drv.s
 $(BM_BUILD)/fmt_drv: $(BM_BUILD)/fmt_drv.o $(BM_BUILD)/platform/fmt.o
 	$(A64_LD) -static $^ -o $@
 
+# The text of the numbers in answers (server/internal/decimal; docs/EXACT.md, "How numbers are written"): every float32
+.PHONY: test-decimal
+test-decimal:
+	cd server && DECIMAL_ALL=1 $(GO) test -count=1 -v -timeout 60m ./internal/decimal
+
 test-fmt-a64: $(BM_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
 	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BM_BUILD)/fmt_drv --run "$(A64_RUN)" --n $(FMT_N) --go $(GO)
@@ -4209,6 +4214,11 @@ test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xheads.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmamba.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xnmoe.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgemma.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_gemma_fast.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmuse.py
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)
@@ -4383,6 +4393,11 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q4
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
+# (past the positions where its indexer keeps every cell: the kernels each, then whole prompts and generated tokens)
+.PHONY: test-exact-gpu-prompts-q4idx
+test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
+	$(PYTHON) tests/exact/gpu/test_x4i.py
+	sh scripts/gpu/test_exact_prompts.sh q4idx
 # Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
 # CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
@@ -4480,6 +4495,11 @@ test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
 .PHONY: test-gpu-prompts-q35moe
 test-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_fast_lists.sh
+# ... and of Qwen4's, past the positions where its indexer keeps every cell
+.PHONY: test-gpu-prompts-q4idx
+test-gpu-prompts-q4idx: $(Q35_TARGET)
+	$(PYTHON) tests/exact/gpu/test_xheads.py list256
+	sh scripts/gpu/test_fast_lists.sh q4idx
 # The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
 # without a switch for tests, only those that a card has run start
 .PHONY: test-gpu-mamba-server
@@ -4549,6 +4569,10 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# gpt-oss in fast mode on small files against its float64 reference
+.PHONY: test-metal-gptoss
+test-metal-gptoss: metal
+	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
 # Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
 # on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
 # back there. -null: without a GPU, as CI does it

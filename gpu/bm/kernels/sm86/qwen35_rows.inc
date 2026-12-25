@@ -162,6 +162,9 @@ ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_hk, 0, q3
 ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
 ; Qwen3 attention (qwen3moe, moe_args.inc): the multi-arch engine's kernels on
 ; q | k | v rows, the decode step's RoPE and attention in one launch
+%ifndef SASS_SM120
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_q3, OP_ATTENTION, k_h_attn_l, 208, 0x5900, 256, 1, a_hl, 0, 0, 0
+%endif
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_pair, OP_ATTENTION, ma_k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, q_q3_attn1, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, q_q3_rope, s_gy_b, 0, 0
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_causal_gqa_batch_f16_outf32, 64, 0x4000, 256, 1, q_q3_attn, s_q3_attn, 0, 0

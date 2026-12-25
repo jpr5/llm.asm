@@ -6,12 +6,11 @@
 ; rows: some of those have no predicate of their own. Kernels: heads_fast.inc,
 ; exact_heads.inc; argument writers and predicates: heads_args.inc
 ; ============================================================================
-; ---- fast: one token after HL_MIN positions or more (heads_long.inc; pack_regime): the RoPE and the KV
-; store as a prompt's chunk has them, then the attention that shares the positions out
-TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair, OP_ATTENTION, k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, a_hl_rope, 0, 0, 0
-TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair_b, OP_ATTENTION, k_qk_norm_rope_kv_batch_bias_f16, 48, 0x400, 32, 1, a_hl_rope_b, 0, 0, 0
-TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair_64, OP_ATTENTION, k_h_rope, 64, 0x400, 32, 1, a_hl_rope_64, 0, 0, 0
-TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair_64b, OP_ATTENTION, k_h_rope_b, 64, 0x400, 32, 1, a_hl_rope_64b, 0, 0, 0
+; ---- fast: one token after a long prompt, whose positions several CTAs share (heads_long.inc; p_hl, pack_regime)
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair, OP_ATTENTION, k_h_attn_l, 208, 0x5900, 256, 1, a_hl, 0, 0, 0
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair_b, OP_ATTENTION, k_h_attn_l, 208, 0x5900, 256, 1, a_hl, 0, 0, 0
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair_64, OP_ATTENTION, k_h_attn_l_h64, 208, 0x5900, 256, 1, a_hl, 0, 0, 0
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_pair_64b, OP_ATTENTION, k_h_attn_l_h64, 208, 0x5900, 256, 1, a_hl, 0, 0, 0
 ; ---- fast: one token's RoPE, KV store and attention, without and with biases
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_pair, OP_ATTENTION, k_h_attn_1, 72, 0x1400, 512, 1, a_attn_fused, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_pair_b, OP_ATTENTION, k_h_attn_1b, 72, 0x1400, 512, 1, a_attn_fused_bias, 0, 0, 0

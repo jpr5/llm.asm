@@ -4320,6 +4320,12 @@ test-gpu-iq4:
 test-gpu-iq4xs:
 	$(PYTHON) tests/exact/gpu/test_iq4xs.py
 	$(PYTHON) tests/exact/gpu/test_moe_ahead.py
+# One token's products on an L4 with the experts' rows loaded whole: upstream's kernels with those loads against
+# themselves without, then a few tokens written as on that card
+.PHONY: test-gpu-row-ahead
+test-gpu-row-ahead:
+	$(PYTHON) tests/exact/gpu/test_row_ahead.py
+	sh scripts/gpu/test_row_ahead.sh
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc

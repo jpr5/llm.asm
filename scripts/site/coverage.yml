@@ -69,7 +69,6 @@ grids:
         notes: {nvidia: "26B, and 31B on the L40S"}
       - name: Nemotron 3.5 Lightning 30B
         cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
-        notes: {nvidia: "A10G and L40S"}
       - name: Nemotron 3, Granite 4.0-H
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3-Next, Kev

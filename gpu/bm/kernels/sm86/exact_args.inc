@@ -233,6 +233,23 @@ a_x_norm_q:
     mov [rcx+18*4],eax                  ; block = 32 W
     ret
 
+%ifndef X_NO_KEEP
+; k_x_norm_f, _qf (exact_gptoss.inc): sixteen warps a row
+a_x_norm_f:
+    call a_x_norm
+    mov dword [rcx+18*4],(512 << 16) | X_QMD_VERSION
+    jmp x_norm_1n
+a_x_norm_qf:
+    call a_x_norm_q
+x_norm_1n:
+    mov eax,1
+    cvtsi2ss xmm0,eax
+    cvtsi2ss xmm1,dword [rsi+OPA_K]
+    divss xmm0,xmm1
+    movss [rdi+0x1b0],xmm0              ; fl(1 / n)
+    ret
+%endif
+
 a_x_quant:
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+0x160],rax
@@ -531,8 +548,8 @@ p_x_att_p:                              ; p_x_att_b, a cache of whole tiles of 3
 ; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing
 ; reads those between a norm's readers and the output projection's quant)
 %ifndef X_NO_KEEP
-; ... groups of any size, heads of 64 or 128 (k_x_attn_ca*, k_x_attn_ma*): one or two CTAs a KV head
-a_x_attn_ca:
+; ... groups of any size, heads of 64 or 128 (exact_attnd.inc's k_x_attn_d*, k_x_attn_ma*): one or two CTAs a KV head
+a_x_attn_d:
     call a_x_attn
     push rbx
     push r12
@@ -555,7 +572,7 @@ a_x_attn_ca:
     add ebx,ebx
     mov dword [rdi+0x1b4],1
     shr dword [rdi+0x190],1
-.g: mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+.g: mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
     GRID ebx,r8w,1
     imul r8d,ebx
     imul r8,r13
@@ -740,10 +757,34 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
 .r: ret
 
 %ifndef SASS_SM120
-p_x_norm16:                             ; k_x_norm_16: whole 512s
+; x35_new() -> ZF clear: this GPU has given the CPU engine's bytes with exact mode's newer
+; Qwen3.5 kernels (k_x_norm_16, k_x_dot_q4kg_4, k_x_attn35_q): an L40S, or rows under test
+; were asked for. Keeps the registers but eax
+x35_new:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    call kh_sm89
+    test eax,eax
+    jz .r
     xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],142
+    sete al
+    test eax,eax
+.r: ret
+p_x_norm16:                             ; k_x_norm_16: whole 512s
+    call x35_new
+    jz .no
     test dword [rdi+OPA_K],511
     jz p_x_norm
+.no:
+    xor eax,eax
+    ret
+%endif
+%ifndef X_NO_KEEP
+p_x_norm_f:                             ; k_x_norm_f, _qf: 96 blocks of 32 at most
+    xor eax,eax
+    cmp dword [rdi+OPA_K],3072
+    jbe p_x_norm
     ret
 %endif
 p_x_norm:
@@ -824,9 +865,9 @@ p_x_att_o:                              ; p_x_att, at most 80 chunks: an output 
     xor eax,eax
     ret
 
-p_x_att_ca:                             ; one token, any group: a cache of whole tiles of 32
+p_x_att_d:                             ; one token, any group: a cache of whole tiles of 32
     call p_x_att                        ; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows
-x_ca_fits:                              ; (eax: 0 refuses)
+x_d_fits:                              ; (eax: 0 refuses)
     test eax,eax
     jz .r
     push rdx

@@ -685,8 +685,8 @@ kg_split:
 
 ; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another
 ; split rounds the sums in another order, so without the rows under test only the kind of file
-; takes it whose logits were compared with it: the 27B's (5,120 values in a row) on Ada, on
-; another GPU only Qwen3.8's, which has an MTP block (Qwen3.5-27B and 3.6-27B don't)
+; takes it whose logits were compared with it: the 27B's (5,120 values in a row) on the L4 (58
+; SMs), on another GPU only Qwen3.8's, which has an MTP block (Qwen3.5-27B and 3.6-27B don't)
 extern g_q35_mtp
 p_kg:
     xor eax,eax
@@ -694,7 +694,9 @@ p_kg:
     jz .r
     test dword [rel ops_mode],PM_FTEST
     jnz .any
-    call kh_sm89
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],58
+    sete al
     or eax,[rel g_q35_mtp]
     jz .r
     xor eax,eax

@@ -57,6 +57,33 @@ ml_slot:
     add eax,eax
 .r: ret
 
+%ifndef SASS_SM120
+; ml_tiles() -> ZF clear: fast mode's tiles for a prompt's experts (gemma_tile.inc): under test, or
+; Gemma's file on a GPU that has run them. Keeps the registers
+ml_tiles:
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    test dword [rel ops_mode],PM_GMF
+    jz .r
+    push rax
+    push rcx
+    lea rcx,[rel ml_tiles_ran]
+.l: mov eax,[rcx]
+    add rcx,4
+    test eax,eax
+    jz .d
+    cmp eax,[rel ops_ctx+OC_SMS]
+    jne .l
+    test eax,eax                        ; (not 0)
+.d: pop rcx
+    pop rax
+.r: ret
+section .data
+align 4
+ml_tiles_ran:   dd 58, 0                ; SMs: L4 58, A10G 80, L40S 142
+section .text
+%endif
+
 p_ml_glu:
     call ml_slot
     mov ecx,[rdi+OPA_M]
@@ -420,7 +447,7 @@ x_ml_glu:
 %ifndef SASS_SM120
     cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)
     je .t64
-    test dword [rel ops_mode],PM_FTEST
+    call ml_tiles
     jnz .words
 .t64:
 %endif
@@ -457,8 +484,8 @@ x_ml_glu:
     test rax,rax
     jz .kindr
 %ifndef SASS_SM120
-    test dword [rel ops_mode],PM_FTEST
-    jnz .fast
+    test dword [rel ops_mode],PM_NEW
+    jz .fast
 %endif
     cmp r8d,WT_Q4_K
     je .q4w
@@ -580,11 +607,9 @@ p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gi
     ret
 x_many:                                 ; -> eax 1: k_x_gr_mxs
     xor eax,eax
-    test dword [rel ops_mode],XGV_MXS
-    jz .r
     cmp dword [rel ops_ctx+OC_SMS],XGV_MANY
     setae al
-.r: ret
+    ret
 
 x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)
     push rbx

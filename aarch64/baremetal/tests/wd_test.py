@@ -230,7 +230,7 @@ def t_limit(b):
 
 def t_off(b):
     b.serving(1)
-    check(b"watchdog: off (watchdog=0)" in b.m.serial(), "no line at the start")
+    check(b"watchdog: off (set to 0)" in b.m.serial(), "no line at the start")
     check(b.boot()["seconds"] == 0, "boot does not say off")
     b.hang()
     time.sleep(12)

@@ -251,8 +251,10 @@ k_x_go_act:
     S_NOP               CTRL_WAIT(1, 1)
 %endmacro
 
+; XNORM_F name, codes: 0: k_x_norm's row alone (k_x_norm_f, its bank and [0x1b0]; past its range warp 0 takes k_x_norm's steps)
+%macro XNORM_F 2
 align 256
-k_x_norm_qf:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R15, SR_CTAID_X, CTRL_WR(1, 1)
@@ -400,6 +402,11 @@ k_x_norm_qf:
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), R19, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 1)
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), XNF(1, _blk), CTRL_ALU(1)     ; y
+    %if %2 == 0
+    S_NOP               CTRL_ALU(5)
+    XNF_EACH            S_STG_E R2, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    %else
     ; m = max |y| as integers: a NaN or an infinity is the largest of them
     XNF_EACH            S_LOP3_I XNF(1, _blk), XNF(0, _blk), 0x7fffffff, (0xff ^ LOP3_AND), CTRL_ALU(1)   ; ~|y|
     %assign _d 16
@@ -467,10 +474,22 @@ k_x_norm_qf:
     %assign _k (_k + 1)
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
+    %endif
 .slow:
     S_NOP               CTRL_WAIT(63, 6)
+    %if %2
     XNORM_Q
+    %else
+    S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    XNORM_ROW
+    %endif
     S_END_KERNEL
+%endmacro
+XNORM_F k_x_norm_qf, 1
+%ifndef X_NO_KEEP
+XNORM_F k_x_norm_f, 0
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots: the router's logits l_be = fl(dot_f32(x_b, W_e) + bias_e):

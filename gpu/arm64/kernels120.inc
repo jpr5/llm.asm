@@ -142,18 +142,35 @@
         .equ    KO_q35_k_conv4_l2_fused, 0x120500
         .equ    KO_q35_k_delta_gates_precompute, 0x121000
         .equ    KO_q35_k_delta128_prefill, 0x121500
-        .equ    KO_q35_k_delta128_prefill_c4, 0x124700
-        .equ    KO_q35_k_delta128_prefill_c2, 0x126400
-        .equ    KO_q35_k_delta128_fast, 0x127500
-        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x128000
-        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x128500
-        .equ    KO_q35_k_flash256_half, 0x129300
-        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x12c300
-        .equ    KO_q35_k_attn_gate_256_stripes, 0x12eb00
-        .equ    KO_q35_k_attn_merge_stripes, 0x12f600
-        .equ    KO_q35_k_attn_gate_256_half, 0x130100
-        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x131100
-        .equ    KO_k_f16p, 0x133700
+        .equ    KO_q35_k_delta_gates_log_precompute, 0x124700
+        .equ    KO_q35_k_delta_chunk_prep, 0x124d00
+        .equ    KO_q35_k_delta_chunk_state, 0x12cf00
+        .equ    KO_q35_k_delta128_fast, 0x12e500
+        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x12f000
+        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x12f500
+        .equ    KO_q35_k_flash256_half, 0x130300
+        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x133300
+        .equ    KO_q35_k_attn_gate_256_stripes, 0x135b00
+        .equ    KO_q35_k_attn_merge_stripes, 0x136600
+        .equ    KO_q35_k_attn_gate_256_half, 0x137100
+        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x138100
+        .equ    KO_k_f16p, 0x13a700
+        .equ    KO_k_att128, 0x13ab00
+        .equ    KO_k_att256, 0x13ec00
+        .equ    KO_k_att128f, 0x147b00
+        .equ    KO_k_quant_q8_xs_batch, 0x14b900
+        .equ    KO_k_swiglu_quant_q8_xs_batch, 0x14c100
+        .equ    KO_k_kq4_imma_128, 0x14cb00
+        .equ    KO_k_kq4_glu_128, 0x154700
+        .equ    KO_k_kq4g_imma_128, 0x15dd00
+        .equ    KO_k_kq5g_imma_128, 0x165f00
+        .equ    KO_k_kq6_imma_128, 0x16e800
+        .equ    KO_k_kq6_glu_128, 0x178f00
+        .equ    KO_k_kq6g_imma_128, 0x185000
+        .equ    KO_k_kq_fixup_128, 0x18fc00
+        .equ    KO_k_kq_fixup_128w, 0x190e00
+        .equ    KO_k_kq_fixup_128e, 0x192500
+        .equ    KO_k_kq4_imma_128r, 0x193c00
 // Their registers, shared memory and block
         .equ    KR_k_causal_gqa_batch_f16_outf16, 64
         .equ    KS_k_causal_gqa_batch_f16_outf16, 0x4000

@@ -5,6 +5,56 @@
         .balign 8
         .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops
 pack_table:
+        .word   9, 0xffffffff, 0x1, 0x18, 0x8, 0
+        .quad   KO_k_quant_q8_xs_batch
+        .word   48, 0x400, 256, 1
+        .quad   i_quant, 0, 0
+        .word   0, 0xffffffff, 0x2, 0, 0, 0
+        .word   3, 0xc, 0x10, 0x1800, 0x8, 0
+        .quad   KO_k_kq4_glu_128
+        .word   232, 0xd000, 256, 1
+        .quad   i_glu, 0, pi_glu
+        .word   6, 0x0, 0x2, 1, 0, 0
+        .word   3, 0xe, 0x10, 0x1800, 0x8, 0
+        .quad   KO_k_kq6_glu_128
+        .word   248, 0xd400, 256, 1
+        .quad   i_glu, 0, pi_glu
+        .word   6, 0x0, 0x2, 1, 0, 0
+        .word   13, 0xc, 0x10, 0x18, 0x8, 0
+        .quad   KO_k_kq4_glu_128
+        .word   232, 0xd000, 256, 1
+        .quad   i_glu35, 0, pi_glu35
+        .word   0, 0x5, 0x2, 2, 0, 0
+        .word   3, 0xc, 0x10, 0x1, 0x8, 0
+        .quad   KO_k_kq4_imma_128
+        .word   232, 0xd000, 256, 1
+        .quad   i_gemm, 0, pi_gemm
+        .word   0, 0x0, 0x2, 1, 0, 0
+        .word   3, 0xe, 0x10, 0x1, 0x8, 0
+        .quad   KO_k_kq6_imma_128
+        .word   248, 0xd400, 256, 1
+        .quad   i_gemm, 0, pi_gemm
+        .word   0, 0x0, 0x2, 1, 0, 0
+        .word   3, 0xc, 0x10, 0x1, 0x8, 0
+        .quad   KO_k_kq4_imma_128
+        .word   232, 0xd000, 256, 1
+        .quad   i_gemm, 0, pi_gemm
+        .word   0, 0x5, 0x2, 2, 0, 0
+        .word   3, 0xe, 0x10, 0x1, 0x8, 0
+        .quad   KO_k_kq6_imma_128
+        .word   248, 0xd400, 256, 1
+        .quad   i_gemm, 0, pi_gemm
+        .word   0, 0x5, 0x2, 2, 0, 0
+        .word   3, 0xd, 0x10, 0x1, 0x8, 0
+        .quad   KO_k_kq5g_imma_128
+        .word   248, 0xd000, 256, 1
+        .quad   i_gemm, 0, pi_gemm
+        .word   0, 0x1, 0x2, 2, 0, 0
+        .word   5, 0xffffffff, 0x1, 0x1, 0x8, 0
+        .quad   KO_k_att128f
+        .word   154, 0x4400, 256, 1
+        .quad   i_att, 0, p_head_128
+        .word   0, 0xffffffff, 0x2, 1, 0, 0
         .word   13, 0xc, 0x1, 0x1, 0x1, 0
         .quad   KO_q35_k_gemv_q4k_1w
         .word   48, 0x400, 128, 1

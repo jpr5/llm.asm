@@ -24,7 +24,7 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	// could carry anything from before this start.
 	base, err := hex.DecodeString(ev.PCRBase)
 	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
-	r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	r.events(attest.CheckEventNames(ev.Events), ev.Events)
 	value, err := attest.Replay(make([]byte, 32), ev.Events)
 	if !r.add(err == nil, "events replay") {
 		return

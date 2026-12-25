@@ -574,7 +574,8 @@
 .equ MR_LDRT, 32
 .equ MR_BR, 40
 .equ MR_IN, 48
-.equ MR_SIZE, 96
+.equ MR_XH, 104
+.equ MR_SIZE, 112
 .equ MG_WG, 0
 .equ MG_WU, 8
 .equ MG_WD, 16

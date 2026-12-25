@@ -1704,6 +1704,18 @@ args_moeroute:
         cmp     w2, #4096
         b.hi    8f
         bl      moe_in
+        str     xzr, [x23, #MR_XH]              // gpt-oss, one token: the router leaves x (a deferred
+        ldr     w0, [x23, #(MR_IN + MI_MODE)]   // norm) as half values in the activation's own row,
+        cmp     w0, #2                          // and the experts read that
+        b.ne    2f
+        ldr     x0, [x23, #MR_BR]
+        cbz     x0, 2f
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MR_XH]
+        mov     w0, #FMT_MH
+        str     w0, [x24, #AR_FMT]
+2:
         mov     w0, #MR_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #1024

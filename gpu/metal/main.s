@@ -588,7 +588,7 @@ tps:
 // ----------------------------------------------------------------------------
 // run_bench(x0 = PP, x1 = TG, x2 = R): llama-bench's two tests. pp: a prompt
 // of PP tokens from an empty cache; tg: TG tokens one at a time from an
-// empty cache, queued INFLIGHT deep. One warm-up round, then R timed rounds;
+// empty cache, queued INFLIGHT deep. One warm-up round (tg: one token), then R timed rounds;
 // each round and the means are printed.
 // ----------------------------------------------------------------------------
 run_bench:
@@ -690,9 +690,11 @@ run_bench:
         str     xzr, [x0, g_gpu_ns@PAGEOFF]
         bl      now_ns
         mov     x25, x0
+        cmp     x24, #0                         // the warm-up writes one token, as llama-bench's: a
+        csinc   x23, x20, xzr, ge               // GPU short of power is slower after some tenths of a second
         mov     x27, #0                         // queued
         mov     x28, #0                         // completed
-13:     cmp     x27, x20
+13:     cmp     x27, x23
         b.hs    15f
         sub     x0, x27, x28
         cmp     x0, #INFLIGHT

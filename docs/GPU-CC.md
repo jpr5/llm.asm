@@ -328,7 +328,7 @@ What each platform shows today:
 | `sev-snp` (AWS, Google) | none | the firmware's launch measurement | no | no | there is no register to put it in |
 | `google-vtpm`: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | PCRs 0-9 and 11-15, the boot log, the GPU's report | Google's virtual TPM has them (PCRs 4, 8, 9), signed by Google, not by AMD | no | the sealed disk |
 | `nitrotpm` (AWS Graviton, a Linux image) | none | PCRs, 4, 7 and 12 to pin | only as one signed file | no | |
-| our bare-metal image | none: it has no NVIDIA driver | the whole image in PCR 4 | yes, there is no Linux | does not apply | |
+| our bare-metal image | RTX PRO 6000, g4-standard-48 ([being built](#without-nvidias-driver)) | the whole image in PCR 4, the GPU's session in PCR 15, the GPU's report | yes, there is no Linux | does not apply | |
 
 **We build for the G4 first**, with the weaker claim, as for AWS Graviton: Google vouches for
 the VM. The full chain, with Intel or AMD vouching, would need Google's
@@ -599,7 +599,8 @@ What stays open:
 - **Without the pins the gap is wide open.** The report then says only that somebody has a genuine GPU.
 - **Google** could give false PCR values, and with them any program.
 - That the driver and the engine behave so is read from NVIDIA's source and ours. **We have not tried a false or a distant GPU against them.**
-- We know of nothing in the report that names the VM, so no verifier can close the gap from the GPU's side.
+- We know of nothing in the report that names the VM, so no verifier can close the gap from the GPU's side.  From the VM's side it can be: [our no-OS image](#the-evidence-of-this-image)
+  has the GPU's signature under the key exchange measured.  NVIDIA's driver, which makes the exchange under Linux, keeps it to itself.
 
 ### Try to break it
 
@@ -715,7 +716,8 @@ NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.
 | our driver: the start, the session with the card, its keys | works |
 | our driver: messages to the firmware and back, encrypted; first objects made | works |
 | our driver: its page tables, the three channels, a launch | not yet: so far on the simulated card only |
-| our engine: a model loaded, a request answered | not yet: on the simulated card, which computes nothing |
+| our engine: a model loaded, a request answered; new keys on the way; a token by the short way | not yet: on the simulated card, which computes nothing |
+| [the evidence of the image](#the-evidence-of-this-image): the GPU's report beside Google's word on the start | not yet: on the simulated card, with the reference TPM |
 
 The session, the keys and the encrypted messages are here twice, in Go and as one object file for the image, each a check of the other.
 
@@ -837,12 +839,56 @@ After the first error nothing more is sent.
 On the simulated GPU, `make test-gpu-gb20x-cc`, the image loads a small model and answers a request.  The simulated GPU reads the page tables that the driver wrote and translates every
 address by them, checks every signature and every tag, and stops at what a real one wouldn't allow.  It doesn't compute: whether an answer is right, only a card can show.
 
+**New keys.**  After 23.3 billion blocks and messages, about 370 GB, or half of the messages that a count has room for, the driver asks the firmware for the
+copy channel's next keys (0x20800b07) and makes the same ones itself.  It does so when nothing is under way: before a call of the engine's, and after each GB of a long one.  If the firmware refuses, nothing more goes to the card.  In the test
+new keys come after every 8 MB.
+
+**The short way for a token**, as [above](#what-crosses-for-one-token), but with one copy channel instead of two and without a doorbell for the GPU: the CPU rings twice, first for the state block
+and then, when the GPU says that the block is in, for the launch.  The security engine has no part in it.  Any other call of the engine's goes back to the long way, and so does the token at which new keys are due.
+
+### The evidence of this image
+
+The image answers `GET /v1/attestation` ([how to check it](ATTESTATION.md#the-no-os-image-with-a-gpu-in-confidential-mode)).  Two sign: Google's virtual TPM for what the VM started, and the GPU for its own
+firmware.  Neither says anything about the other, so the image ties them together:
+
+```
+the firmware measures  the image                                        -> PCR 4 -+
+the image measures     LLM.CFG, manifest, model, GPU firmware  -+                 |
+the GPU signs          this start's key exchange (its session) -+-> PCR 15 -------+-> Google's TPM signs PCRs and nonce
+                              ^                                       |
+                       the same key signs the GPU's report over the nonce and PCR 15
+```
+
+- The key exchange holds random numbers and one-time keys of both sides, so no two starts have the same.  The image checks NVIDIA's signature chain and this signature
+  before anything else goes to the GPU, and puts the SHA-256 of all that was signed into PCR 15.  The evidence has the bytes.
+- The GPU makes the key that signs at each of its own starts.  The same key has to be under the key exchange and under the report.
+- The report's nonce is a hash of the client's nonce and PCR 15, so it is for this session too.
+
+What somebody who runs or reaches the machine could swap, and whether `tie verify` notices:
+
+| swapped | noticed |
+|---|---|
+| the boot file, `LLM.CFG`, the model, the GPU's firmware file | **yes**: PCR 4 and 15, against the files you give |
+| the report of another genuine GPU, made for the same nonce | **yes**: another key than the one under the key exchange |
+| the report or the session of another start, or of another VM with the same image and model | **yes**: PCR 15 is another |
+| all of the evidence, by that of another VM with the same image | only with `--machine-id`: Google's certificate names the project, the zone and the VM.  Without it a warning says so |
+| the GPU, by another genuine one, before the start | no.  The evidence shows which GPU it is: its certificate has a digest that stays the same |
+| the wire: the GPU is somewhere else, and somebody passes the messages on | no.  Whoever passes them on has neither the keys nor the text; that person can stop them, and sees sizes and times |
+| old contents of the VM's memory, put back | no.  AMD SEV as the G4 has it encrypts memory but doesn't check it |
+| **the session's keys, read out of the VM** | **no.**  SEV without SEV-ES leaves the CPU's registers open to the host at every exit, and the keys are in registers while the image encrypts.  A host that wants to can take them.  This is the weakest place, and it belongs to the machine: SEV-SNP or Intel TDX with such a GPU would close it |
+| Google's word | no.  Google makes the TPM's signature and could write any PCR |
+
+So the evidence is good against everybody but the host itself, which on a G4 is Google.  The claim stays the one of [`google-vtpm`](ATTESTATION.md#google-cloud-with-an-nvidia-gpu), but one gap is
+closed: under Linux [the relay gap](#the-relay-gap) rests on the pinned image alone, and here the verifier sees for itself that the GPU in the report has the other end of the session.
+
+**The firmware for it.**  NVIDIA publishes reference values for driver 595.112.07 and 610.57.04, and none for 610.43.02, which our other images have.  So the image for confidential mode
+has 610.57.04 (`gpu/firmware-cc.pins`).  By NVIDIA's source, nothing that our driver uses is different: the messages, the commands and their layouts, the registers, the heap's size and the checks
+are the same.  What changed for us is the firmware file and its length, the two stages of this mode, and the version's name.  The new release also sets a longer time limit for answers on the PCI bus on
+cards for servers; we don't.  The recording on a card was of 610.43.02, and no card has started with the new one from us yet.
+
 **What is still missing**
 
 - All of that on a card, and answers held against the CPU engine's.
-- New keys.  The copy channel's are good for some 370 GB.  Then the driver stops and says so; the machine has to be started again.
-- The short way for a token ([above](#go-and-the-assembly-worker)): here each token takes the long one.
-- The GPU's report as evidence.
 - The image as something to download.  The platform is there: with AMD SEV, which a G4 has, the image's memory is encrypted and only the driver's buffers are shared.  `GB20X_CC=1 sh scripts/gpu/bm.sh nvidia-gb20x` builds it.
 
 ## Before this is more than a proof

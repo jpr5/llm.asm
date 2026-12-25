@@ -2657,7 +2657,7 @@ plain file's.
 <a id="qwen38-27b"></a>
 Qwen3.8-27B on the cards (Thu Dec 24, 2026; NVIDIA 595.112.07; sessions q38-card on
 an L4, g2-standard-4, tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge, and for
-speed tie-q38-a10gc, tie-q38-l4b, tie-q38-l4c and tie-q38-l40sb, g5.xlarge, g6.xlarge and g6e.xlarge),
+speed tie-q38-a10gc, tie-q38-l4b, tie-q38-l4c and tie-q38-l40se, g5.xlarge, g6.xlarge and g6e.xlarge),
 LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes.
 
 Exact mode, on the L40S: the CPU engine's bytes in the logits after prompts of 1,536
@@ -2669,10 +2669,10 @@ most likely token is the same everywhere.  KL divergence / largest difference:
 
 | after | A10G | L4 | L40S |
 |---|---|---|---|
-| a prompt of 1,536 tokens | 6.0e-6 / 0.23 | 2.0e-5 / 0.19 | 6.4e-6 / 0.20 |
-| a prompt of 1,520 tokens | 6.9e-4 / 0.27 | 5.5e-4 / 0.27 | 1.6e-3 / 0.27 |
-| 8 tokens written after it | 2.3e-4 / 0.32 | 1.1e-4 / 0.31 | 8.2e-5 / 0.29 |
-| 16 tokens written after it | 1.1e-5 / 0.25 | 1.9e-5 / 0.20 | 6.9e-6 / 0.18 |
+| a prompt of 1,536 tokens | 6.0e-6 / 0.23 | 2.0e-5 / 0.19 | 2.3e-6 / 0.22 |
+| a prompt of 1,520 tokens | 6.9e-4 / 0.27 | 5.5e-4 / 0.27 | 6.6e-4 / 0.24 |
+| 8 tokens written after it | 2.3e-4 / 0.32 | 1.1e-4 / 0.31 | 4.3e-5 / 0.55 |
+| 16 tokens written after it | 1.1e-5 / 0.25 | 1.9e-5 / 0.20 | 7.8e-6 / 0.26 |
 
 The five requests gave the CPU engine's text on the L40S.  On the A10G and the L4 the
 sampled one left it after 195 characters.
@@ -2710,23 +2710,24 @@ off / on (`tieops lbench`, `llama-bench`):
 
 | | 512-token prompt | 4,096-token prompt | 128 tokens written |
 |---|---|---|---|
-| L40S | 2,836 | 2,717 | 40.3 |
-| L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
+| L40S | 3,201 | 2,978 | 41.4 |
+| L40S, llama.cpp | - / 2,987 | - / 2,887 | - / 41.2 |
 | A10G | 1,352 | 1,295 | 28.8 |
 | A10G, llama.cpp | - / 1,091 | - / 1,234 | - / 28.5 |
 | L4 | 900 | 861 | 15.1 |
 | L4, llama.cpp | 828 / 786 | 796 / 859 | 14.9 / 15.0 |
 
-What exactness costs, on the L40S (session tie-q38-l40sc, both modes one after the other):
+What exactness costs, on the L40S (session tie-q38-l40se):
 
 | | 512-token prompt | 4,096-token prompt | 128 tokens written |
 |---|---|---|---|
-| exact mode, tok/s | 1,809 | 1,490 | 32.9 |
-| of fast mode's | 64% | 55% | 82% |
+| exact mode, tok/s | 1,889 | 1,670 | 32.9 |
+| of fast mode's | 59% | 56% | 79% |
 
 Its matrices take `k_x_gs_*` and `k_x_gr_*`
-([below](#exact-gemvs-that-read-a-row-in-one-piece)).  Of a 512-token chunk of the long
-prompt they take 61%, the attention 20% and the delta rule 9%.
+([below](#exact-gemvs-that-read-a-row-in-one-piece)).  On the L40S a chunk's attention, `ssm_alpha` and
+`ssm_beta`, and norms of 512 k values take `k_x_attn35_q`, `k_x_dot_q4kg_4` and `k_x_norm_16`
+(`x35_new` in `exact_args.inc`); elsewhere `TIE_EXACT=t` takes them.
 
 Of a 512-token chunk of the long prompt on the L4, the matrix products take 85% in
 fast mode, the delta rule 6% and the attention 6%.
@@ -2740,14 +2741,14 @@ rows itself, into the scratch that gate and up have otherwise.  They serve what 
 bit (`make test-gpu-kq128`), and the 27B's logits on the L4 and the L40S too.  Dense files take
 them on Ada alone.
 
-On the GPUs in `f35_ran` (`qwen35_args.inc`: the A10G and L4), Qwen3.5 files take the kernels of
+On the GPUs in `f35_ran` (`qwen35_args.inc`: the A10G, L4 and L40S), Qwen3.5 files take the kernels of
 `kernels/sm86/fast35.inc` too, which give the bytes of the ones that they replace (`make
 test-gpu-fast35`): `k_delta128_h` (a chunk's delta rule), `k_dot_q4kg_4` (`ssm_alpha`
 and `ssm_beta` for four tokens or more), `k_mv_q6kg_4` (a token's Q6_K products) and
 `k_quant_q8xs_a` (a chunk's int8 rows).  There a 27B file's Q4_K and Q6_K products that
 whole tiles of 128 x 128 would leave SMs idle for are split between all of them
 (`kg_split` in `kq128_args.inc`, `k_kq_fixup_128w` and `_128e`): on the L4 all three
-files above, on the A10G Qwen3.8-27B alone, which is told from the two others by its MTP
+files above, on the A10G and the L40S Qwen3.8-27B alone, which is told from the two others by its MTP
 block.  That rounds [in another order](#fast-split-products), so files whose logits were
 not compared with it on that card keep upstream's split.  Elsewhere `TIE_FAST=t` takes
 all of them.
@@ -2982,7 +2983,7 @@ which thread holds what:
   test), and the merge comes after the last chunk. Its tiles take turns as
   `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
   on its way as well before the warps need it. It takes a context that is a multiple of 32.
-- `k_x_attn35_q` (`exact_attn35q.inc`, under test: no card has run it) takes a prompt's
+- `k_x_attn35_q` (`exact_attn35q.inc`; an L40S has run it) takes a prompt's
   chunk with heads of 256 for groups of 2 to 8.  A warp has eight queries, one after
   another through the tokens' heads, so a group of 6 has no head twice, and each query
   ends at its own position.  K and V rows come straight from the cache, four at a time

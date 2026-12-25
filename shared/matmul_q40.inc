@@ -126,7 +126,7 @@ Q40_KIND 0
 %if Q40_Q8
 %assign q40z 0
 %rep 8
-    vmovdqa32 zmm20, [%3 + 64 * q40z]
+    vmovdqu32 zmm20, [%3 + 64 * q40z]     ; (a group of K % 128 != 0 may start off a line)
 %assign q40t 0
 %rep %1
 %assign q40T 16 + q40t

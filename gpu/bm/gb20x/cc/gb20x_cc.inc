@@ -2,8 +2,8 @@
 ; gpu/bm/gb20x/cc/gb20x_cc.inc -- upstream's Blackwell driver on a card in
 ; confidential mode (docs/GPU-CC.md, "Without NVIDIA's driver"). Included into
 ; the build's copy of bmb.asm by scripts/gpu/bmb_gb20x.py --cc, which also leads
-; its places of call here. BEING BUILT: no card has seen it, and the queue of
-; the compute channel has still to move into the card.
+; its places of call here. BEING BUILT: no card has seen it, and the engine
+; doesn't run on these channels yet.
 ;
 ;   cc_mode      before anything: is the card in that mode, and not in the one
 ;                for developers?
@@ -17,6 +17,8 @@
 ;                the other channels run on; cc_sec_in, cc_sec_run
 ;   cc_copy_open a copy channel with keys, its queue in the card's memory: the way
 ;                out, and the fast way in
+;   cc_compute   the compute channel, its queue there too, and upstream's hello kernel
+;                on it. Upstream's own two channels are not opened in this mode
 ;
 ; The cryptography is behind ST_TIE_CC in the system table that TIE's family
 ; adapter makes (gpu/bm/gb20x/cc/glue.asm, gpu/cc/session). From NVIDIA's open
@@ -479,6 +481,13 @@ cc_fb_page:
 %define P_USERD 0x11000
 %define P_PB 0x12000                    ; 16 pushbuffers of 1 KiB, in turns
 %define F_AINST 0x20000
+%define P_NEXT 0x6000                   ; from the copy channel's queue, end and pushbuffers to the compute channel's
+%define P_SEM 0x1c000                   ; semaphores: +0 the channel's own, +0x20 a launch's
+%define P_CODE 0x1d000
+%define P_QMD 0x1e000                   ; as upstream's A_QMD: v03, constants at +0x100, v05 at +0x500
+%define P_OUT 0x1f000
+%define CC_SEM_RELEASE 0x01100001       ; clc96f.h: after idle, 64 bits
+%define CC_SEM_WAIT 0x01000003          ; until it is that or more
 %define F_SINST 0x18000                 ; in the slab: instance block and RAMFC, the method buffer at +0x1000
 %if CC_AREA < A_OUT2+0x1000 || CC_AREA+CC_AREA_BYTES > A_CTX || F_SINST < F_EINST+0x1000+M2_MTHD || F_AINST < F_SINST+0x1000+M2_MTHD || F_AINST+0x1000+M2_MTHD > F_PT
 %error the security engine's memory overlaps something
@@ -1143,12 +1152,21 @@ cc_copy_open:
 .d: ret
 
 ; words for the pushbuffer: cc_c1(ecx = method, eax = value); cc_ca(ecx, rax = an address)
+; cc_g1: the same on the compute channel; cc_h1: a method of the channel itself
+cc_h1:
+    xor r8d,r8d
+    jmp cc_c1.w
+cc_g1:
+    mov r8d,1 << 13
+    jmp cc_c1.w
 cc_c1:
-    lea rdi,[cc_cpb]
+    mov r8d,4 << 13
+.w: lea rdi,[cc_cpb]
     mov edx,[cc_cpn]
     lea rdi,[rdi+rdx*4]
     shr ecx,2
-    or ecx,(1 << 29) | (1 << 16) | (4 << 13)
+    or ecx,(1 << 29) | (1 << 16)
+    or ecx,r8d
     mov [rdi],ecx
     mov [rdi+4],eax
     add dword [cc_cpn],2
@@ -1225,11 +1243,74 @@ cc_copy_in:
     pop rbx
     ret
 
+; cc_queue(edi = 0 the copy channel, 1 the compute channel) -> eax = 1 with cc_cpb, its entry and the
+; queue's new end given to the security engine, for the next cc_sec_run. The doorbell comes after that
+cc_queue:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14d,edi
+    imul r13d,edi,P_NEXT
+    add r13d,[m2_sfb_off]               ; the channel's part
+    lea rax,[cc_tails]
+    mov ebx,[rax+r14*4]
+    mov r12d,ebx
+    and r12d,15
+    shl r12d,10
+    lea r12d,[r12+r13+P_PB]
+    mov eax,r12d
+    lea rsi,[cc_cpb]
+    mov edx,[cc_cpn]
+    lea edx,[rdx*4+15]
+    and edx,~15
+    call cc_sec_in
+    test eax,eax
+    jz .r
+    mov eax,r12d
+    call m2_va
+    mov edx,[cc_cpn]
+    shl rdx,42
+    or rax,rdx
+    mov dword [cc_cpn],0
+    mov qword [cc_two+8],0              ; 16 bytes at a time: two entries
+    mov [cc_two],rax
+    lea rcx,[cc_lasts]
+    test ebx,1
+    jz .even
+    mov rdx,[rcx+r14*8]
+    mov [cc_two],rdx
+    mov [cc_two+8],rax
+.even:
+    mov [rcx+r14*8],rax
+    mov ecx,ebx
+    and ecx,~1
+    lea eax,[r13+rcx*8+P_RING]
+    lea rsi,[cc_two]
+    mov edx,16
+    call cc_sec_in
+    test eax,eax
+    jz .r
+    inc ebx
+    and ebx,M2_RING-1
+    lea rax,[cc_tails]
+    mov [rax+r14*4],ebx
+    mov qword [cc_two],0                ; the 16 bytes around GET and PUT
+    mov [cc_two+8],ebx
+    mov [cc_two+12],ebx
+    lea eax,[r13+P_USERD+0x80]
+    lea rsi,[cc_two]
+    mov edx,16
+    call cc_sec_in
+.r: pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; cc_copy_run() -> eax = 1 when the copy channel has done cc_cpb. The pushbuffer, its entry and the
 ; queue's new end go in by the security engine first; only then the doorbell, as the card reads ahead
 cc_copy_run:
-    push rbx
-    push r12
     inc dword [cc_cn]                   ; at the end it copies our number to where we look
     mov eax,S_NOTE
     call m2_hp
@@ -1249,55 +1330,8 @@ cc_copy_run:
     mov eax,CE_SHARED
     mov ecx,CE_LAUNCH
     call cc_c1
-    mov ebx,[cc_ctail]
-    mov r12d,ebx
-    and r12d,15
-    shl r12d,10
-    add r12d,P_PB
-    add r12d,[m2_sfb_off]
-    mov eax,r12d
-    lea rsi,[cc_cpb]
-    mov edx,[cc_cpn]
-    lea edx,[rdx*4+15]
-    and edx,~15
-    call cc_sec_in
-    test eax,eax
-    jz .r
-    mov eax,r12d
-    call m2_va
-    mov edx,[cc_cpn]
-    shl rdx,42
-    or rax,rdx
-    mov dword [cc_cpn],0
-    mov qword [cc_two+8],0              ; 16 bytes at a time: two entries
-    mov [cc_two],rax
-    test ebx,1
-    jz .even
-    mov rdx,[cc_clast]
-    mov [cc_two],rdx
-    mov [cc_two+8],rax
-.even:
-    mov [cc_clast],rax
-    mov ecx,ebx
-    and ecx,~1
-    mov eax,[m2_sfb_off]
-    lea eax,[rax+rcx*8+P_RING]
-    lea rsi,[cc_two]
-    mov edx,16
-    call cc_sec_in
-    test eax,eax
-    jz .r
-    inc ebx
-    and ebx,M2_RING-1
-    mov [cc_ctail],ebx
-    mov qword [cc_two],0                ; the 16 bytes around GET and PUT
-    mov [cc_two+8],ebx
-    mov [cc_two+12],ebx
-    mov eax,[m2_sfb_off]
-    add eax,P_USERD+0x80
-    lea rsi,[cc_two]
-    mov edx,16
-    call cc_sec_in
+    xor edi,edi
+    call cc_queue
     test eax,eax
     jz .r
     call cc_sec_run
@@ -1315,9 +1349,7 @@ cc_copy_run:
     jnz .r
     say k_cc_copy_no
     xor eax,eax
-.r: pop r12
-    pop rbx
-    ret
+.r: ret
 %if USERD_GPGET != 0x88 || USERD_GPPUT != 0x8c
 %error GET and PUT are not where cc_copy_run puts them
 %endif
@@ -1349,6 +1381,312 @@ cc_copy_got:
     xor eax,eax
     ret
 
+; cc_sem(eax = a place from m2_sfb_off on, edx = value, ecx = CC_SEM_...): for either channel's pushbuffer
+cc_sem:
+    push rbx
+    push r12
+    mov ebx,edx
+    mov r12d,ecx
+    add eax,[m2_sfb_off]
+    call m2_va
+    push rax
+    mov ecx,NVC56F_SEM_ADDR_LO
+    call cc_h1
+    pop rax
+    shr rax,32
+    mov ecx,NVC56F_SEM_ADDR_LO+4
+    call cc_h1
+    mov eax,ebx
+    mov ecx,NVC56F_SEM_ADDR_LO+8
+    call cc_h1
+    xor eax,eax
+    mov ecx,NVC56F_SEM_ADDR_LO+12
+    call cc_h1
+    mov eax,r12d
+    mov ecx,NVC56F_SEM_ADDR_LO+16
+    call cc_h1
+    pop r12
+    pop rbx
+    ret
+
+; cc_page_in(eax = a page from m2_sfb_off on) -> eax = 1 with cc_page given to the security engine
+cc_page_in:
+    add eax,[m2_sfb_off]
+    lea rsi,[cc_page]
+    mov edx,4096
+    jmp cc_sec_in
+cc_page_fill:                           ; eax in every word of cc_page
+    lea rdi,[cc_page]
+    mov ecx,1024
+    rep stosd
+    ret
+
+; cc_go() -> eax = 1: what cc_queue has put into the compute channel's queue runs
+cc_go:
+    call cc_sec_run
+    test eax,eax
+    jz .r
+    mov edi,M2_DOORBELL
+    mov esi,[m2_tok_c]
+    call gpu_wr32
+.r: ret
+
+; cc_answer(eax = a semaphore's place, edx = value, r12d = a page's place) -> eax = 1 with that page of
+; the card's in cc_page, copied out once the semaphore has the value
+cc_answer:
+    mov ecx,CC_SEM_WAIT
+    call cc_sem
+    mov eax,r12d
+    call cc_copy_out
+    call cc_copy_run
+    test eax,eax
+    jz .r
+    jmp cc_copy_got
+.r: ret
+
+; cc_compute() -> eax = 1 with the compute channel open and 256 of 256 right answers from a launch
+cc_compute:
+    push rbx
+    push r12
+    push r13
+    mov byte [m2_step],0x50             ; an empty queue, no semaphore
+    xor eax,eax
+    call cc_page_fill
+    mov eax,P_RING+P_NEXT
+    call cc_page_in
+    test eax,eax
+    jz .no
+    mov eax,P_USERD+P_NEXT
+    call cc_page_in
+    test eax,eax
+    jz .no
+    mov eax,P_SEM
+    call cc_page_in
+    test eax,eax
+    jz .no
+    call cc_sec_run
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x51
+    mov eax,[m2_sfb_off]
+    add eax,P_RING+P_NEXT
+    mov ecx,M2_ENG_GR
+    mov edx,F_CINST
+    call cc_ch_fill
+    mov dword [rbx+CH_FLAGS],0          ; no keys: it can't touch shared memory
+    mov dword [rbx+CH_CTXSHARE],M2_H_CTXS
+    lea rdi,[rbx+CH_USERD]
+    mov eax,[m2_sfb_off]
+    add eax,P_USERD+P_NEXT
+    mov edx,0x200
+    call m2_fdesc
+    mov edi,M2_H_TSG
+    mov esi,M2_H_CCH
+    mov edx,M2_CL_GPFIFO
+    mov ecx,CH_BYTES
+    call m_alloc
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x52
+    call m_clear
+    mov edi,M2_H_CCH
+    mov esi,M2_H_CMP
+    mov edx,M2_CL_COMPUTE
+    xor ecx,ecx
+    call m_alloc
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x53             ; its context, as upstream's steps 15 and 16
+    mov esi,M2_H_CCH
+    lea rdi,[m2_user_rows]
+    mov ecx,3
+    mov edx,1
+    call m2_promote
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x54
+    mov esi,M2_H_CCH
+    lea rdi,[m2_user_rows]
+    mov ecx,11
+    mov edx,2
+    call m2_promote
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x55
+    mov edi,M2_H_TSG
+    call cc_sched
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x56
+    mov edi,M2_H_CCH
+    mov ecx,[m_rl_gr]
+    call cc_token
+    test eax,eax
+    jz .no
+    mov [m2_tok_c],eax
+
+    mov byte [m2_step],0x57             ; the engine's object and windows, and that it runs
+    mov eax,M2_CL_COMPUTE
+    mov ecx,NVC7C0_SET_OBJECT
+    call cc_g1
+    mov eax,GPU_LOCAL_MEM_WINDOW >> 32
+    mov ecx,NVC7C0_SET_SHADER_LOCAL_MEM_WIN_A
+    call cc_g1
+    mov eax,GPU_LOCAL_MEM_WINDOW & 0xffffffff
+    mov ecx,NVC7C0_SET_SHADER_LOCAL_MEM_WIN_A+4
+    call cc_g1
+    mov eax,GPU_SHARED_MEM_WINDOW >> 32
+    mov ecx,NVC7C0_SET_SHADER_SHARED_MEM_WIN_A
+    call cc_g1
+    mov eax,GPU_SHARED_MEM_WINDOW & 0xffffffff
+    mov ecx,NVC7C0_SET_SHADER_SHARED_MEM_WIN_A+4
+    call cc_g1
+    mov eax,P_SEM
+    mov edx,1
+    mov ecx,CC_SEM_RELEASE
+    call cc_sem
+    mov edi,1
+    call cc_queue
+    test eax,eax
+    jz .no
+    call cc_go
+    test eax,eax
+    jz .no
+    mov eax,P_SEM
+    mov edx,1
+    mov r12d,P_SEM
+    call cc_answer
+    test eax,eax
+    jz .no
+    cmp qword [cc_page],1
+    jne .wrong
+
+    mov byte [m2_step],0x58             ; the kernel, its descriptor, and a place for the answers
+    xor eax,eax
+    call cc_page_fill
+    lea rdi,[cc_page]
+    lea rsi,[sass_hello_kernel]
+    mov ecx,M2_HELLO_BYTES
+    rep movsb
+    mov eax,P_CODE
+    call cc_page_in
+    test eax,eax
+    jz .no
+    mov eax,0xeeeeeeee
+    call cc_page_fill
+    mov eax,P_OUT
+    call cc_page_in
+    test eax,eax
+    jz .no
+    xor eax,eax
+    call cc_page_fill
+    call cc_descriptor
+    mov eax,P_QMD
+    call cc_page_in
+    test eax,eax
+    jz .no
+    call cc_sec_run
+    test eax,eax
+    jz .no
+    mov byte [m2_step],0x59
+    mov eax,NVC7C0_INV_ALL_CACHES_VAL
+    mov ecx,NVC7C0_INV_SHADER_CACHES_NO_WFI
+    call cc_g1
+    mov eax,[m2_sfb_off]
+    add eax,P_QMD+M2_QMD5
+    call m2_va
+    shr rax,8
+    mov ecx,NVC7C0_SEND_PCAS_A
+    call cc_g1
+    mov eax,NVC7C0_PCAS_PREFETCH_SCHEDULE
+    mov ecx,NVC7C0_SEND_SIGNALING_PCAS2_B
+    call cc_g1
+    mov edi,1
+    call cc_queue
+    test eax,eax
+    jz .no
+    call cc_go
+    test eax,eax
+    jz .no
+    mov eax,P_SEM+0x20
+    mov edx,1
+    mov r12d,P_OUT
+    call cc_answer
+    test eax,eax
+    jz .no
+    lea rsi,[cc_page]
+    xor ecx,ecx
+.v: lea eax,[rcx+rcx*2+0x1000]
+    cmp [rsi+rcx*4],eax
+    jne .wrong
+    inc ecx
+    cmp ecx,256
+    jb .v
+    say k_cc_compute_ok
+    mov eax,1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.wrong:
+    say k_cc_compute_bad
+.no:
+    xor eax,eax
+    jmp .r
+
+; the hello kernel's descriptor in cc_page: upstream's m2_fill_qmd, with our addresses and an
+; answer in the card's own memory
+cc_descriptor:
+    push rbx
+    lea rbx,[cc_page]
+    call m2_fill_qmd
+    mov dword [rbx+11*4],QMD_DW11_FLAGS
+    mov dword [rbx+18*4],(256 << 16) | 0x30
+    mov eax,[m2_sfb_off]
+    add eax,P_QMD+M2_CBUF
+    call m2_va
+    mov [rbx+32*4],eax
+    shr rax,32
+    and eax,0x1ffff
+    or eax,0x30 << 19
+    mov [rbx+33*4],eax
+    mov eax,[m2_sfb_off]
+    add eax,P_CODE
+    call m2_va
+    mov [rbx+48*4],eax
+    mov rdx,rax
+    shr rdx,32
+    and edx,0x1ffff
+    mov [rbx+49*4],edx
+    shr rax,8
+    mov [rbx+8*4],eax
+    shr rax,32
+    and eax,0x1ff
+    and dword [rbx+51*4],~0x1ff
+    or [rbx+51*4],eax
+    mov eax,[m2_sfb_off]
+    add eax,P_OUT
+    call m2_va
+    mov [rbx+M2_CBUF+0x160],rax
+    mov dword [rbx+M2_CBUF+0x168],0x1000
+    mov eax,[m2_sfb_off]
+    add eax,P_SEM+0x20
+    call m2_va
+    mov [rbx+24*4],eax
+    shr rax,32
+    and eax,0xff
+    or eax,QMD_REL0_FLAGS_64B
+    mov [rbx+25*4],eax
+    mov dword [rbx+26*4],1
+    mov dword [rbx+27*4],0
+    mov rdi,rbx
+    lea rsi,[rbx+M2_QMD5]
+    call m2_qmd_to_v5
+    pop rbx
+    ret
+
+k_cc_compute_ok: db 'CC compute channel: its queue in the card',39,'s memory; the hello kernel ran there, 256 of 256 answers right.',10,0
+k_cc_compute_bad: db 'CC FAIL: a wrong answer from the compute channel.',10,0
 k_cc_copy_ok:   db 'CC copy channel: its queue in the card',39,'s memory; a page out, another in and out, the same bytes.',10,0
 k_cc_copy_none: db 'CC FAIL: no copy engine that encrypts.',10,0
 k_cc_copy_no:   db 'CC FAIL: the copy engine did not do what it was sent.',10,0
@@ -1692,6 +2030,8 @@ sim_cc_cchan:
     jne sim_cc_chan.no
     cmp dword [sim_body+M_ALLOC_HDR+CH_FLAGS],CC_SECURE
     jne sim_cc_chan.no
+    mov dl,'Q'
+.mem:
     cmp dword [sim_body+M_ALLOC_HDR+CH_IFLAGS],M2_UP_IFLAGS
     jne sim_cc_chan.no
     cmp dword [sim_body+M_ALLOC_HDR+CH_USERD+16],M2_ADDR_FBMEM
@@ -1711,33 +2051,50 @@ sim_cc_cchan:
     sub rax,[m2_fb]
     mov [sim_cc_buf],rax                ; where in the arena, as the queue's address will be there
     mov rax,[sim_body+M_ALLOC_HDR+CH_GPFIFO]
-    mov rdx,M2_AVA
-    sub rax,rdx
+    mov rcx,M2_AVA
+    sub rax,rcx
     mov [sim_cc_buf+8],rax
     lea rsi,[sim_cc_buf]
     lea rdi,[sim_cc_buf]
     mov ecx,16
-    mov al,'Q'
+    mov al,dl
     call sim_go
     cmp eax,1
     jne sim_cc_chan.no
     test eax,eax
     ret
 
+; the compute channel: as that one, but with no keys, and in upstream's group
+sim_cc_gchan:
+    cmp dword [sim_body+M_ALLOC_HDR+CH_FLAGS],0
+    jne sim_cc_chan.no
+    cmp dword [sim_body+M_ALLOC_HDR+CH_CTXSHARE],M2_H_CTXS
+    jne sim_cc_chan.no
+    mov dl,'U'
+    jmp sim_cc_cchan.mem
+
+; the compute channel's doorbell
+sim_cc_gdb:
+    mov r13d,M2_H_CCH
+    mov r14b,'G'
+    jmp sim_cc_cdb.go
 ; its doorbell: the Go program has the queue
 sim_cc_cdb:
+    mov r13d,CC_H_ACH
+    mov r14b,'D'
+.go:
     movzx eax,si
     mov edx,SIM_CHID
     call sim_m2_ch
     test rax,rax
     jz .bad
-    cmp dword [rax+SIM_H],CC_H_ACH
+    cmp [rax+SIM_H],r13d
     jne .bad
     mov r12,[m2_host]
     lea rsi,[r12+CC_AREA]
     lea rdi,[sim_cc_buf]
     mov ecx,CC_AREA_BYTES
-    mov al,'D'
+    mov al,r14b
     call sim_go
     cmp eax,CC_AREA_BYTES
     jne .r

@@ -34,11 +34,9 @@ type imageCard struct {
 	sec     *gpucctest.Side                  // the security engine's channel
 	own     []byte                           // the card's memory that it writes to
 	ownVA   uint64
-	refused error           // by one of its engines
-	out     *gpucctest.Side // the copy channel's
-	ring    uint64          // its queue and its end pointer, in own
-	end     uint64
-	get     uint32
+	refused error                // by one of its engines
+	out     *gpucctest.Side      // the copy channel's
+	queues  map[byte]*imageQueue // by the letter of its doorbell
 	did     map[byte]int
 }
 
@@ -82,19 +80,24 @@ func (c *imageCard) answer(what byte, b []byte) ([]byte, error) {
 		}
 		b, c.refused = c.security(b)
 		return b, nil
-	case 'Q': // both as offsets in the arena, whose card's part is mapped to itself
+	case 'Q', 'U': // both as offsets in the arena, whose card's part is mapped to itself
 		at := c.ownVA - arenaVA
-		c.end, c.ring = binary.LittleEndian.Uint64(b)-at, binary.LittleEndian.Uint64(b[8:])-at
-		if c.ownVA == 0 || c.end > ownN-0x200 || c.ring > ownN-8*entriesN {
+		q := &imageQueue{end: binary.LittleEndian.Uint64(b) - at, ring: binary.LittleEndian.Uint64(b[8:]) - at}
+		if c.ownVA == 0 || q.end > ownN-0x200 || q.ring > ownN-8*entriesN {
 			return nil, errors.New("a queue outside")
 		}
-		c.out = c.f.Copy()
+		if what == 'Q' {
+			c.out = c.f.Copy()
+			c.queues = map[byte]*imageQueue{'D': q}
+		} else {
+			c.queues['G'] = q
+		}
 		return []byte{1}, nil
-	case 'D':
+	case 'D', 'G':
 		if c.refused != nil {
 			return nil, nil
 		}
-		b, c.refused = c.copies(b)
+		b, c.refused = c.work(c.queues[what], map[byte]gpucctest.Kind{'D': gpucctest.Copy, 'G': gpucctest.Compute}[what], b)
 		return b, nil
 	}
 	return nil, errors.New("no such letter")
@@ -129,10 +132,50 @@ func (c *imageCard) security(b []byte) (area []byte, err error) {
 	return area, nil
 }
 
-// copies runs what the copy channel's queue has, up to its end; the shared part
-// comes and goes as for security.
-func (c *imageCard) copies(area []byte) (_ []byte, err error) {
-	if c.out == nil || len(area) != areaN {
+// imageQueue is a channel's queue in the card's memory: where it is there, and
+// where its end pointer is.
+type imageQueue struct {
+	ring, end uint64
+	get       uint32
+}
+
+// launch does what upstream's hello kernel does, by the descriptor: a v05 one
+// for SM120, its constants, its threads, and the semaphore at the end.
+func launch(card *gpucctest.Card, desc uint64) {
+	at := func(va uint64, n int) []byte {
+		b, shared := card.Mem(va, n)
+		if shared {
+			card.Fatal("%#x: a launch that reads shared memory", va)
+		}
+		return b
+	}
+	d := at(desc, 384)
+	bits := func(hi, lo int) (v uint64) {
+		for i := hi; i >= lo; i-- {
+			v = v<<1 | uint64(d[i/8]>>(i%8)&1)
+		}
+		return
+	}
+	if bits(471, 468) != 5 || bits(455, 448) != 0xa4 || bits(153, 151) != 2 || bits(1856, 1856) != 1 {
+		card.Fatal("not a launch descriptor for this card")
+	}
+	at(bits(1076, 1024)<<4, 128) // the program
+	args := at(bits(1394, 1344)<<6+0x160, 12)
+	n := int(bits(1103, 1088) * bits(1279, 1248))
+	out := at(binary.LittleEndian.Uint64(args), 4*n)
+	for i := range n {
+		binary.LittleEndian.PutUint32(out[4*i:], uint32(3*i)+binary.LittleEndian.Uint32(args[8:]))
+	}
+	if bits(288, 288) != 1 || bits(300, 300) != 1 {
+		card.Fatal("no 64-bit semaphore at the end")
+	}
+	binary.LittleEndian.PutUint64(at(bits(536, 480), 8), bits(607, 544))
+}
+
+// work runs what a queue has, up to its end; the shared part comes and goes as
+// for security.
+func (c *imageCard) work(q *imageQueue, kind gpucctest.Kind, area []byte) (_ []byte, err error) {
+	if q == nil || len(area) != areaN {
 		return nil, errors.New("a doorbell before the channel")
 	}
 	defer func() {
@@ -141,13 +184,16 @@ func (c *imageCard) copies(area []byte) (_ []byte, err error) {
 		}
 	}()
 	card := c.engine(area)
-	for put := binary.LittleEndian.Uint32(c.own[c.end+0x8c:]); c.get != put; c.get = (c.get + 1) % entriesN {
-		e := binary.LittleEndian.Uint64(c.own[c.ring+8*uint64(c.get):])
+	card.Launch = func(desc uint64) { launch(card, desc) }
+	for put := binary.LittleEndian.Uint32(c.own[q.end+0x8c:]); q.get != put; q.get = (q.get + 1) % entriesN {
+		e := binary.LittleEndian.Uint64(c.own[q.ring+8*uint64(q.get):])
 		pb, shared := card.Mem(e&(1<<40-1), int(e>>42)*4)
 		if shared || put >= entriesN {
 			return nil, errors.New("a pushbuffer in shared memory, or an end past the queue")
 		}
-		card.Run(append([]byte(nil), pb...), gpucctest.Copy, c.out)
+		if !card.Run(append([]byte(nil), pb...), kind, c.out) {
+			return nil, errors.New("it waits for a semaphore that nobody writes")
+		}
 		if card.Refused != "" {
 			return nil, errors.New(card.Refused)
 		}
@@ -296,16 +342,17 @@ func TestImage(t *testing.T) {
 	}
 
 	build("")
-	text, card, err := boot("ops: qwen3", nil, nil)
+	text, card, err := boot("[exit ", nil, nil)
 	if err != nil || n.card.Refused != "" {
 		t.Errorf("the card: %v %s", err, n.card.Refused)
 	}
 	has(text, "CC session open", "CC security engine: a page into the card's memory, and the same bytes back",
-		"CC copy channel: its queue in the card's memory; a page out, another in and out, the same bytes", "M2 ok: compute and copy channels", "gpu: nvidia-gb20x ready: GSP-RM up")
-	if card.refused != nil || card.did['P'] != 4 || card.did['F'] != 1 || card.did['D'] != 2 {
+		"CC copy channel: its queue in the card's memory; a page out, another in and out, the same bytes", "CC compute channel: its queue in the card's memory; the hello kernel ran there, 256 of 256",
+		"TIE: the card is ready in confidential mode, and the engine does not run in it yet", "gpu: nvidia-gb20x bring-up stopped")
+	if card.refused != nil || card.did['F'] != 1 || card.did['D'] != 4 || card.did['G'] != 2 {
 		t.Errorf("the security engine: %v, asked %d times", card.refused, card.did['P'])
 	}
-	if card.did['S'] < 6 || card.did['R'] < 20 || card.did['O'] < 20 || card.did['E'] < card.did['O'] {
+	if card.did['S'] < 6 || card.did['R'] < 20 || card.did['O'] < 10 || card.did['E'] < card.did['O'] {
 		t.Errorf("the card was asked too little: %v", card.did)
 	}
 	t.Logf("asked: %v", card.did)
@@ -351,12 +398,13 @@ func TestImage(t *testing.T) {
 		"the page that came through it":       {nth('F', 1, 100), nil, "CC FAIL: the firmware did not move a page"},
 		"what it reads":                       {nil, in(0x5000 + 77), "CC FAIL: the security engine did not do what it was sent"},
 		"a page from the copy engine":         {nth('D', 1, 0xe000+9), nil, "CC FAIL: a page from the copy engine does not verify"},
+		"the answers of a launch":             {nth('D', 4, 0xe000+9), nil, "CC FAIL: a page from the copy engine does not verify"},
 		"a page to the copy engine":           {nil, when('D', 2, 0xf000+9), "CC FAIL: the copy engine did not do what it was sent"},
 		"where it writes to, a signed method": {nil, in(0x2000 + 28), "CC FAIL: the security engine did not do what it was sent"},
 	} {
 		text, _, _ := boot("[exit ", c.change, c.spoil)
 		has(text, c.line, "gpu: nvidia-gb20x bring-up stopped")
-		if strings.Contains(text, "ready: GSP-RM up") {
+		if strings.Contains(text, "TIE: the card is ready") {
 			t.Errorf("%s changed: it went on", name)
 		}
 	}

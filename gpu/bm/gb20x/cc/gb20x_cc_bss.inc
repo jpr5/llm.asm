@@ -27,9 +27,9 @@ cc_rl_s: resd 1                         ; its runlist
 alignb 8
 cc_cpb: resd 256                        ; a pushbuffer for the copy channel
 cc_two: resq 2                          ; what the security engine writes at a time
-cc_clast: resq 1                        ; the queue's last entry
+cc_lasts: resq 2                        ; each queue's last entry
 cc_cpn: resd 1                          ; words in cc_cpb
-cc_ctail: resd 1
+cc_tails: resd 2                        ; and its end: the copy channel's, the compute channel's
 cc_cn: resd 1                           ; answers asked for
 cc_ce: resd 1                           ; the engine
 cc_tok_a: resd 1

@@ -28,6 +28,10 @@ m3b_net_stop:
 bm_engine_run:
     cmp byte [m2_ok],0
     je .skip
+%ifdef ST_TIE_CC                        ; a card in confidential mode (cc/): the calls below are for the
+    lea rdi,[tie_k_no_cc]               ; ordinary channels, and not for those yet
+    jmp puts
+%endif
     call tie_boost
     call eh_init
     test eax,eax
@@ -159,6 +163,9 @@ tie_sm_count:
     ret
 
 %macro M3B_DATA 0
+%ifdef ST_TIE_CC
+tie_k_no_cc: db 'TIE: the card is ready in confidential mode, and the engine does not run in it yet.',13,10,0
+%endif
 tie_k_no_hal: db 'TIE: the engine HAL did not start, why ',0
 tie_k_nl: db 13,10,0
 %endmacro

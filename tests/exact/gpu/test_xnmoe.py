@@ -3,7 +3,7 @@
 sm86/exact_nmoe.inc) on the emulator against the contract's reference, byte
 for byte: the sigmoid router with a choice bias (tests/exact/ref/model.py
 Hybrid.experts) and relu(up)^2 quantized; and the list GEMM on Q4_0 rows (exact_gemmt.inc
-k_x_gt_q40), the experts' in Nemotron 3.5 Lightning's Q4_0 file.
+k_x_gd_q40), the experts' in Nemotron 3.5 Lightning's Q4_0 file.
 test_xnmoe.py [GROUP ...]  (default: all)"""
 import ctypes
 import sys
@@ -110,9 +110,6 @@ def q40_rows(rng, n, Kd):
 
 def t_gemm(K, L, rng):
     ok = True
-    for M, Kd, B, E, used, xmode, add in ((64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 576, 9, 5, 4, 0, 0),
-                                          (64, 320, 11, 3, 2, 1, 0), (64, 2688, 1, 2, 1, 0, 0), (64, 1856, 2, 2, 1, 1, 0)):
-        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gt_q40", "gemm q40", add)
     for M, Kd, B, E, used, xmode, add in ((64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 256, 66, 1, 1, 0, 0),
                                           (64, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 640, 40, 3, 2, 0, 1), (64, 1856, 2, 2, 1, 1, 0),
                                           (64, 2688, 17, 2, 1, 0, 0), (64, 768, 20, 1, 1, 0, 0), (64, 832, 5, 1, 1, 0, 0), (64, 1088, 5, 1, 1, 0, 0)):

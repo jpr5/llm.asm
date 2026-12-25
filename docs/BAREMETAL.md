@@ -742,8 +742,14 @@ decides nothing but the count.  `TIE_WATCHDOG=` in the user data isn't measured
 either, so `tie verify` doesn't show what it was set to.  Whoever changes it can
 only make the machine restart or stand still, which the cloud can do anyway.
 
-The restart itself, and the variable, have run under QEMU only, not yet on a
-cloud's machines.
+**Tested.**  Under QEMU on both platforms, with an engine made to hang
+(`make test-baremetal-wd-a64`, `test-baremetal-wd-x86`), and the GPU image
+without a GPU (`test-baremetal-wd-gpu`).  On AWS on Dec 24, 2026, on a c7g.large
+(Graviton3) and a c7i.large (Intel), with a CPU image built to hang on a request
+and `TIE_WATCHDOG=20`: it restarted and served again, three times in a row, and
+stayed down after the fourth hang.  A restart by the owner started the count anew.
+`tie verify` passed before and after, with the same PCRs.  Azure, Google Cloud,
+confidential VMs and machines with a GPU haven't restarted this way yet.
 
 ## Engine interface
 

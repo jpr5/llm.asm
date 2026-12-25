@@ -121,11 +121,11 @@ ltensor sde      "blk.%d.ffn_down_exps.scale" optional  types f32  shape k=nexp
 
 ; what the kernels and the buffers below take: the loop between groups, one shape of
 ; heads for all layers, a bit of swa for each, the first layer a sliding one
-check dim > 0 && dim <= 8192 && dim % 128 == 0 && hd == 128 && nkv > 0 && nh % nkv == 0 && nh / nkv <= 8 && nh <= 64 && nh % 8 == 0 && nkv % 2 == 0 && nrel == 16 && \
+check dim > 0 && dim <= 8192 && dim % 256 == 0 && hd == 128 && nkv > 0 && nh % nkv == 0 && nh / nkv <= 8 && nh <= 64 && nh % 8 == 0 && nkv % 2 == 0 && nrel == 16 && \
       metasum(@attention.head_count) == nh * nlayer && metasum(@attention.head_count_kv) == nkv * nlayer && \
       nlayer <= 64 && count(@attention.sliding_window_pattern) == nlayer && swa % 2 == 1 && win > 0 && win <= 32768 && ext > 0 && \
       bs > 0 && np > 0 && np <= 16 && ls > 0 && ls < le && le <= nlayer && ls % bs == 0 && le % bs == 0 && nvis <= 128 && slots <= 32 && \
-      rank > 0 && rank <= 256 && rank % 4 == 0 && floor > 0 && clip > 0.0 && rclip > 0.0 && scap > 0.0 && beta > 0.0 && beta2 > 0.0 && \
+      rank > 0 && rank <= 256 && rank % 16 == 0 && floor > 0 && clip > 0.0 && rclip > 0.0 && scap > 0.0 && beta > 0.0 && beta2 > 0.0 && \
       vocab > 0 && vocab <= padded && meta_or(@rope.dimension_count, 0) == 0 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 256 && \
       nexp % 8 == 0 && eff > 0 && eff <= 4096 && eff % 64 == 0
 

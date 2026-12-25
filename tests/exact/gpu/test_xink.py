@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_xink.py -- Inkling 2's own steps in exact mode (gpu/bm/kernels/sm86/exact_ink.inc) on the
-emulator against the contract's reference (tests/exact/ref/model.py, Inkling), byte for byte: the mix
-of a row's states, RMSNorm without weights, a later pass's control, the convolutions, the heads' clips.
+emulator against the contract's reference (tests/exact/ref/model.py, Inkling), byte for byte: a
+row's states and their mixes, a later pass's control, the convolutions, the heads' clips.
 test_xink.py [GROUP ...]  (default: all)"""
 import ctypes
 import os
@@ -35,44 +35,42 @@ def bits(x):
 
 
 def t_mix(K, rng):
+    """the row's new state (or the ones that are there), up to four queries at once, or the state alone"""
     ok = True
-    for dim, n, B, extra in ((256, 1, 2, 0), (256, 5, 3, 1), (2304, 5, 1, 0), (128, 40, 2, 3), (384, 3, 4, 2)):
+    for dim, n, B, extra, new, nq in ((256, 1, 2, 0, 0, 1), (256, 5, 3, 1, 1, 4), (2304, 5, 1, 0, 1, 3), (128, 40, 2, 3, 0, 2), (384, 3, 4, 2, 1, 1),
+                                      (640, 7, 1, 0, 1, 2), (2304, 2, 2, 1, 0, 4), (2304, 4, 2, 2, 1, 0), (128, 1, 3, 1, 1, 1)):
         ink = Ink(dim)
         S = rng.standard_normal((B, n + extra, dim)).astype(F)
-        q = (rng.standard_normal(dim) * 2).astype(F)
+        q = (rng.standard_normal((max(nq, 1), dim)) * 2).astype(F)
         if n == 5:
-            S[1 % B, 2] = q * 40                                 # the others below 2^-64
-        want = np.stack([ink.mix(list(S[b, :n]), [q])[0] for b in range(B)])
-        mem = xemu.Memory()
-        O = mem.zeros(4 * B * (dim + 8), 0xA5)
-        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(S)).q(0x170, mem.put(q)).d(0x178, dim).d(0x17c, n)
-             .d(0x180, (n + extra) * dim).d(0x184, dim + 8).d(0x188, bits(ink.isd)))
-        K.launch("k_x_ink_mix", (B, 1, 1), 32, p.bytes(), mem)
-        got = mem.get(O, F, B * (dim + 8)).reshape(B, -1)
-        ok &= xtest.report("mix K=%d n=%d B=%d" % (dim, n, B), got[:, :dim].ravel(), want.ravel())
-        ok &= bool(np.all(got[:, dim:].view(np.uint32) == 0xA5A5A5A5))
-    return ok
-
-
-def t_unit(K, rng):
-    ok = True
-    for dim, B in ((128, 3), (2304, 2), (640, 1)):
-        ink = Ink(dim)
+            S[1 % B, 2] = q[0] * 40                              # the others below 2^-64
         x = (rng.standard_normal((B, dim)) * np.exp2(rng.integers(-20, 20, (B, 1)))).astype(F)
-        want = np.stack([ink.unit(r) for r in x])
+        full = S.copy()
+        if new:
+            full[:, n - 1] = [ink.unit(r) for r in x]
+        want = np.stack([ink.mix(list(full[b, :n]), q) for b in range(B)])
         mem = xemu.Memory()
-        O = mem.zeros(4 * B * 3 * dim, 0xA5)
-        p = xemu.Params().q(0x160, O + 4 * dim).q(0x168, mem.put(x)).d(0x178, dim).d(0x17c, bits(1e-6)).d(0x180, dim).d(0x184, 3 * dim).d(0x188, 0)
-        K.launch("k_x_ink_unit", (B, 1, 1), 32, p.bytes(), mem)
-        got = mem.get(O, F, B * 3 * dim).reshape(B, 3, dim)
-        ok &= xtest.report("unit K=%d B=%d" % (dim, B), got[:, 1].ravel(), want.ravel())
-        ok &= bool(np.all(got[:, 0::2].view(np.uint32) == 0xA5A5A5A5))
+        O = [mem.zeros(4 * B * dim, 0xA5) for _ in range(4)]
+        SP = mem.put(S)
+        p = (xemu.Params().q(0x160, SP).q(0x168, mem.put(x) if new else 0).q(0x170, mem.put(q) if nq else 0).d(0x178, dim).d(0x17c, n)
+             .d(0x180, (n + extra) * dim).d(0x184, nq).d(0x188, bits(ink.isd)).d(0x18c, bits(1e-6)).d(0x190, 4 * dim))
+        for i in range(4):
+            p.q(0x198 + 8 * i, O[i])
+        K.launch("k_x_ink_mix", (B, max(nq, 1), 1), 512, p.bytes(), mem)
+        tag = "mix K=%d n=%d B=%d new=%d queries=%d" % (dim, n, B, new, nq)
+        for i in range(4):
+            got = mem.get(O[i], F, B * dim)
+            if i < nq:
+                ok &= xtest.report(tag + ", %d" % i, got, want[:, i].ravel())
+            else:
+                ok &= bool(np.all(got.view(np.uint32) == 0xA5A5A5A5))
+        ok &= xtest.report(tag + " states", mem.get(SP, F, B * (n + extra) * dim), full.ravel())
     return ok
 
 
 def t_ctl(K, rng):
     ok = True
-    for dim, rank, B in ((128, 4, 1), (256, 16, 3), (2304, 64, 1), (384, 20, 2)):
+    for dim, rank, B in ((256, 16, 3), (2304, 64, 1), (512, 80, 2)):
         ink = Ink(dim)
         y, m = (rng.standard_normal((2, B, dim)) * 3).astype(F)
         D = (rng.standard_normal((rank, 2 * dim)) * 0.1).astype(F)
@@ -102,9 +100,10 @@ def t_conv(K, rng):
         if add:
             want = out + want
         p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(W)).q(0x170, ST).q(0x178, O).q(0x180, mem.put(T) if dyn else 0).d(0x188, C)
-             .d(0x18c, C).d(0x190, B).d(0x194, bits(ink.c9 if dyn else ink.c5)).d(0x198, C).d(0x19c, C // 32).d(0x1a0, 128).d(0x1a4, add))
+             .d(0x18c, C).d(0x190, B).d(0x194, bits(ink.c9 if dyn else ink.c5)).d(0x198, C).d(0x19c, C // 32).d(0x1a0, 128).d(0x1a4, add).d(0x1a8, int(B == 1)))
         K.launch("k_x_ink_conv", ((C + 255) // 256, B, 1), 256, p.bytes(), mem)
-        K.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        if B > 1:
+            K.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
         tag = "conv C=%d taps=%d B=%d add=%d" % (C, dyn, B, add)
         ok &= xtest.report(tag, mem.get(O, F, B * C), want.ravel())
         ok &= xtest.report(tag + " state", mem.get(ST, F, 3 * C), h.ravel())
@@ -259,7 +258,7 @@ def t_act(K, rng):
 
 
 F64 = ("mix", "route")                               # binary64 kernels (xemu alone runs them)
-GROUPS = {"mix": t_mix, "unit": t_unit, "ctl": t_ctl, "conv": t_conv, "heads": t_heads, "attn": t_attn, "gemv": t_gemv, "gemm": t_gemm, "route": t_route, "act": t_act}
+GROUPS = {"mix": t_mix, "ctl": t_ctl, "conv": t_conv, "heads": t_heads, "attn": t_attn, "gemv": t_gemv, "gemm": t_gemm, "route": t_route, "act": t_act}
 
 
 def main(names=()):

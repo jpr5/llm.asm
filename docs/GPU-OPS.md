@@ -586,7 +586,7 @@ prompts of 1 to 20 tokens, in chunks of 4 and 8 too, and generated tokens, past 
 distance and `log_scale_floor`.  `make test-gpu-prompts-ink` holds fast mode's logits close to the CPU's, on a file
 that uses all its experts.  In the others a rounding can pick another expert.  `make test-gpu-ink-server` starts the
 container's engine with a small file, and records the graphs of the real model's shape in both modes, with
-contexts of 4,096 and 32,768.  A generated token takes about 2,000 launches.
+contexts of 4,096 and 32,768.  A generated token takes about 1,550 launches.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 

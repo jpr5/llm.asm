@@ -123,125 +123,85 @@ a_ink_dots:
     GRID r8d,ax,1
     ret
 
-; ---- res_mix: the row's state (k_x_ink_unit), then a launch a query (k_x_ink_mix)
-p_ink_unit:                             ; with a new state
-    xor eax,eax
-    cmp dword [rdi+OPA_IN],NO_ACT
-    je .r
-    cmp qword [rdi+OPA_W],0
-    jne p_ink_mix
-    test dword [rdi+OPA_K],127
-    setz al
-.r: ret
-p_ink_mix:
+; ---- res_mix: the row's state and the mixes, one launch
+p_ink_mix:                              ; with W0, or for the state alone
     xor eax,eax
     test dword [rdi+OPA_K],127
     jnz .r
-    mov ecx,[rdi+OPA_M]
-    dec ecx
-    cmp ecx,3
-    ja .r
     mov ecx,[rdi+RXA_N]
     dec ecx
     cmp ecx,63
+    ja .r
+    mov ecx,[rdi+OPA_IN]
+    cmp qword [rdi+OPA_W],0
+    je .alone
+    cmp dword [rdi+OPA_WT],WT_F32
+    jne .r
+    mov ecx,[rdi+OPA_M]
+    dec ecx
+    cmp ecx,3
     setbe al
 .r: ret
-
-a_ink_unit:
-    push rbx
-    push r12
-    push r13
-    mov rbx,rsi
-    mov eax,[rbx+RXA_FIRST]
-    add eax,[rbx+RXA_N]
-    dec eax
-    mov ecx,[rbx+OPA_K]
-    imul rax,rcx
-    shl rax,2
-    add rax,[rbx+OPA_IN2_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rbx+OPA_IN_VA]
-    mov [rdi+0x168],rax
-    mov [rdi+0x178],ecx
-    mov [rdi+0x180],ecx
-    imul ecx,[rbx+RXA_SLOTS]
-    mov [rdi+0x184],ecx
-    mov eax,[rbx+RXA_EPS]
-    mov [rdi+0x17c],eax
-    mov dword [rdi+0x188],0
-    lea rcx,[rdi-256]
-    mov eax,[rbx+OPA_ROWS]
-    GRID eax,1,1
-    xor r12d,r12d
-    cmp qword [rbx+OPA_W],0
-    je .r
-.q: QNEW k_x_ink_mix, 104, 0x400, 32, 0, 0
-    test rax,rax
-    jz .r
-    mov rcx,rax
-    lea rdi,[rax+256]
-    call .bank
-    inc r12d
-    cmp r12d,[rbx+OPA_M]
-    jb .q
-.r: pop r13
-    pop r12
-    pop rbx
+.alone:
+    cmp ecx,NO_ACT
+    setne al
     ret
-.bank:                                  ; query r12's (rdi, rcx: the bank and QMD)
-    mov rax,[rbx+OPA_OUT_VA]
-    test r12d,r12d
-    jz .o
-    mov rax,[rbx+OPA_A3_VA+r12*8-8]
-.o: mov [rdi+0x160],rax
-    mov eax,[rbx+RXA_FIRST]
-    mov edx,[rbx+OPA_K]
-    imul rax,rdx
+a_ink_mix:
+    mov eax,[rsi+RXA_FIRST]
+    mov r8d,[rsi+OPA_K]
+    imul rax,r8
     shl rax,2
-    add rax,[rbx+OPA_IN2_VA]
+    add rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]             ; (0: none)
     mov [rdi+0x168],rax
-    mov eax,[rbx+OPA_WSTRIDE]
-    imul rax,r12
-    add rax,[rbx+OPA_W]
-    mov [rdi+0x170],rax
-    mov [rdi+0x178],edx
-    mov [rdi+0x184],edx
-    cvtsi2ss xmm0,edx
+    mov [rdi+0x178],r8d
+    cvtsi2ss xmm0,r8d
     sqrtss xmm0,xmm0
     mov eax,__float32__(1.0)
     movd xmm1,eax
     divss xmm1,xmm0
     movd [rdi+0x188],xmm1               ; fl(1 / fl(sqrt K))
-    imul edx,[rbx+RXA_SLOTS]
-    mov [rdi+0x180],edx
-    mov eax,[rbx+RXA_N]
+    mov eax,[rsi+RXA_N]
     mov [rdi+0x17c],eax
-    mov eax,[rbx+OPA_ROWS]
-    GRID eax,1,1
+    mov eax,[rsi+RXA_EPS]
+    mov [rdi+0x18c],eax
+    imul r8d,[rsi+RXA_SLOTS]
+    mov [rdi+0x180],r8d
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x190],eax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x198],rax
+    %assign _i 0
+    %rep 3
+    mov rax,[rsi+OPA_A3_VA+8*_i]
+    mov [rdi+0x1a0+8*_i],rax
+    %assign _i _i+1
+    %endrep
+    xor r8d,r8d
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x170],rax
+    test rax,rax
+    jz .m
+    mov r8d,[rsi+OPA_M]
+.m: mov [rdi+0x184],r8d
+    cmp r8d,1
+    adc r8d,0                           ; (the state alone: one)
+    mov eax,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
     ret
-a_ink_mix:                              ; the states as they are: the first query's launch is the row's
-    push rbx
-    push r12
-    push r13
-    mov rbx,rsi
-    xor r12d,r12d
-    call a_ink_unit.bank
-    mov r12d,1
-    cmp r12d,[rbx+OPA_M]
-    jb a_ink_unit.q
-    jmp a_ink_unit.r
 
 ; ---- res_ctl
 p_ink_ctl:
     xor eax,eax
-    test dword [rdi+OPA_K],255          ; (W0's rows: 2 K)
+    test dword [rdi+OPA_K],511          ; (W0's rows: 2 K)
     jnz .r
     mov ecx,[rdi+OPA_M]
     test ecx,ecx
     jz .r
     cmp ecx,256
     ja .r
-    test ecx,3
+    test ecx,15
     setz al
 .r: ret
 a_ink_ctl:
@@ -291,6 +251,8 @@ a_ink_conv:
     shr eax,8
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
+    cmp r8d,1                           ; one row: the same launch leaves the state
+    je .r
     QNEW k_x_cstate_ssm, 40, 0x400, 256, 0, 0
     test rax,rax
     jz .r
@@ -334,6 +296,10 @@ a_ink_conv:
     mov eax,[rbx+OPA_ADD]
     and eax,1
     mov [rdi+0x1a4],eax
+    xor eax,eax
+    cmp dword [rbx+OPA_ROWS],1
+    sete al
+    mov [rdi+0x1a8],eax
     ret
 
 ; ink_ring(eax = a cache's rows) -> eax the power of two from it on (rows of a cache that

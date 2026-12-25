@@ -8,9 +8,8 @@
 ; ink_args.inc. They keep the contract's steps, so a row serves both modes; no card
 ; has run them (TIE_FAST=t, TIE_EXACT=t)
 ; ============================================================================
-MROW OP_RES_MIX, WT_ANY, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_unit, 0, k_x_ink_unit, 56, 0x400, 32, 1, a_ink_unit, 0, 0, 0
-MROW OP_RES_MIX, WT_F32, LA, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_ink_mix, 0, k_x_ink_mix, 104, 0x400, 32, 1, a_ink_mix, 0, 0, 0
-MROW OP_RES_CTL, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_ctl, 0, k_x_ink_ctl, 64, 0x400, 256, 1, a_ink_ctl, 0, 0, 0
+MROW OP_RES_MIX, WT_ANY, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_mix, 0, k_x_ink_mix, 104, 0x400, 512, 1, a_ink_mix, 0, 0, 0
+MROW OP_RES_CTL, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_ctl, 0, k_x_ink_ctl, 232, 0x400, 256, 1, a_ink_ctl, 0, 0, 0
 MROW OP_CONV_RES, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_conv, 0, k_x_ink_conv, 72, 0x400, 256, 1, a_ink_conv, 0, 0, 0
 MROW OP_HEADS, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_heads, 0, k_x_ink_heads, 56, 0x400, 32, 1, a_ink_heads, 0, 0, 0
 MROW OP_ATTN_REL, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_att, 0, k_x_attn_i, 128, 0x8000, 128, 1, a_ink_attn, 0, 0, 0

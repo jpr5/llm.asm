@@ -633,6 +633,11 @@ func cmdVerify(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if *save != "" { // before anything else can fail
+		if err := saveEvidence(*save, raw, nonce, exp); err != nil {
+			return false, fmt.Errorf("--save: %v", err)
+		}
+	}
 	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
 		return false, err
 	}

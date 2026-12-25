@@ -65,6 +65,7 @@ CC = {
          "    mov rax,[buf_dev+8*D12]\n    mov [rdi+64],rax                    ; gspSpdmParams.payloadBufferOffset\n"
          "    mov dword [rdi+72],CC_FRAME         ; gspSpdmParams.payloadBufferSize\n"),
     ),
+    "bmb_rm.inc": (("    call m_clear\n    mov edx,STATIC_BYTES\n", "    call cc_guest\n    call m_clear\n    mov edx,STATIC_BYTES\n"),),
     "bmb_m2.inc": (
         ("    cmp byte [rcx+30],0                         ; bProtected\n    jne .next\n",
          "    cmp byte [rcx+30],0                         ; bProtected: in this mode that is what nobody else reads\n    je .next\n"),
@@ -114,6 +115,8 @@ CC = {
         (".falcon_os:\n", ".ccmb:\n    call sim_cc_mb0\n    jmp .out\n.ccmb1:\n    mov dword [sim_mb0],MAILBOX0_UNLOADED\n    jmp .out\n.falcon_os:\n"),
         ("    cmp eax,M_CMD_DI\n    je .di\n", "    cmp eax,M_CMD_DI\n    je .di\n    cmp eax,CC_CMD_MEMORY\n    je .ccmem\n    cmp eax,CC_CMD_SPDM\n    je .ccspdm\n"),
         (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.ccspdm:\n    call sim_cc_spdm\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
+        ("    cmp eax,RPC_FN_FREE\n    je .free\n", "    cmp eax,RPC_FN_FREE\n    je .free\n    cmp eax,CC_FN_GUEST\n    je .guest\n"),
+        (".free_echo:\n", ".guest:\n    cmp dword [sim_body+24],'610.'\n    jne .free_echo\n    mov ecx,CC_FN_GUEST\n    jmp .echo\n.free_echo:\n"),
         ("    call queue_pop\n", "    call sim_cc_pop\n", 2),
         ("    call queue_push\n", "    call sim_cc_push\n"),
         ("%define SIM_MAXCH 4\n", "%define SIM_MAXCH 8\n"),

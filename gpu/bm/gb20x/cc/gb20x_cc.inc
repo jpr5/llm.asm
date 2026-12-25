@@ -495,6 +495,36 @@ cc_tabs_get:
     mov eax,1
     ret
 
+; cc_guest: the first call of NVIDIA's driver once the firmware serves calls: whose messages these are. They
+; are those of the release that the firmware is from, and the card's report names it as the driver's
+; version: by it NVIDIA's reference values are found. Without it there is no version in the report, so an
+; answer that isn't there stops nothing else
+cc_guest:
+    call m_clear
+    lea rdi,[m_tx]
+    mov dword [rdi],0x2e                ; vgpu_version.h, of that release
+    mov dword [rdi+4],0x0d
+    mov eax,256
+    mov [rdi+8],eax
+    mov [rdi+12],eax
+    mov [rdi+16],eax
+    add rdi,24
+    lea rsi,[cc_release]
+    mov ecx,cc_release_end-cc_release
+    rep movsb
+    mov dword [m_tx+24+2*256],'TIE'
+    mov edx,CC_GUEST_BYTES
+    mov ecx,CC_FN_GUEST
+    mov byte [m_rpc_anylen],1
+    call m_rpc
+    mov byte [m_rpc_anylen],0
+    test eax,eax
+    jnz .r
+    say k_cc_guest
+.r: ret
+cc_release: db FW_NAME,0
+cc_release_end:
+
 ; cc_clear() -> eax = 1: the slab's part for the channels' instance blocks and method buffers is
 ; zeros, by the firmware
 cc_clear:
@@ -1945,6 +1975,7 @@ k_cc_compute_ok: db 'CC compute channel: its queue in the card',39,'s memory; th
 k_cc_compute_bad: db 'CC FAIL: a wrong answer from the compute channel.',10,0
 k_cc_copy_ok:   db 'CC copy channel: its queue in the card',39,'s memory; a page out, another in and out, the same bytes.',10,0
 k_cc_copy_none: db 'CC FAIL: no copy engine that encrypts.',10,0
+k_cc_guest:     db 'CC: the firmware does not take our version: its report will not name one.',10,0
 k_cc_tell:      db 'CC: channel ',0
 k_cc_tell_at:   db ', its runlist at ',0
 k_cc_tell_ch:   db ', state ',0

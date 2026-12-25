@@ -495,6 +495,22 @@ cc_tabs_get:
     mov eax,1
     ret
 
+; cc_names: the firmware gives the part of it that signs reports what belongs in there: the driver's version, the
+; VBIOS's, the board's names. Without it a report is good, but NVIDIA's reference values for it can't be found
+cc_names:
+    call m_clear
+    mov byte [m_tx+M_CTL_HDR+4],CC_SPDM_NAMES
+    mov edx,CC_CMD_SPDM
+    mov ecx,CC_SPDM_PARAMS
+    call m_ctl
+    test eax,eax
+    jz .no
+    cmp dword [rx_wire+48+M_CTL_HDR+CC_SPDM_STATUS],0
+    je .r
+.no:
+    say k_cc_names
+.r: ret
+
 ; cc_guest: the first call of NVIDIA's driver once the firmware serves calls: whose messages these are. They
 ; are those of the release that the firmware is from, and the card's report names it as the driver's
 ; version: by it NVIDIA's reference values are found. Without it there is no version in the report, so an
@@ -1975,6 +1991,7 @@ k_cc_compute_ok: db 'CC compute channel: its queue in the card',39,'s memory; th
 k_cc_compute_bad: db 'CC FAIL: a wrong answer from the compute channel.',10,0
 k_cc_copy_ok:   db 'CC copy channel: its queue in the card',39,'s memory; a page out, another in and out, the same bytes.',10,0
 k_cc_copy_none: db 'CC FAIL: no copy engine that encrypts.',10,0
+k_cc_names:     db 'CC: the firmware does not name driver, VBIOS and board in its reports.',10,0
 k_cc_guest:     db 'CC: the firmware does not take our version: its report will not name one.',10,0
 k_cc_tell:      db 'CC: channel ',0
 k_cc_tell_at:   db ', its runlist at ',0
@@ -2166,8 +2183,15 @@ sim_cc_push:                            ; as queue_push
 sim_cc_spdm:
     cmp byte [sim_body+M_CTL_HDR],0
     jne .bad
+    cmp dword [sim_body+M_CTL_HDR+4],CC_SPDM_NAMES
+    jne .frame
+    or byte [sim_cc_got],16
+    ret
+.frame:
     cmp dword [sim_body+M_CTL_HDR+4],CC_SPDM_CTRL
     jne .bad
+    test byte [sim_cc_got],16           ; (a real one would leave the names out)
+    jz .bad
     mov rsi,[buf_host+8*D12]
     mov ecx,CC_FRAME
     mov rdi,rsi

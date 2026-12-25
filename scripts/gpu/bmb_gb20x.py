@@ -87,7 +87,7 @@ CC = {
         ("\nbar1_phys:\n", "\nbar1_phys:                               ; BAR 1 is closed; the console isn't there\n    mov byte [lg_live],1\n    ret\n"),
         ("    mov byte [m2_step],0x11\n", "    call cc_sec_open\n    test eax,eax\n    jz .fail\n    call cc_copy_open\n    test eax,eax\n    jz .fail\n    mov byte [m2_step],0x11\n"),
         ("    mov byte [m2_step],0x13\n", "    call cc_compute                             ; and not upstream's two, whose queues are in system memory\n"
-         "    test eax,eax\n    jz .fail\n    mov byte [m2_ok],1\n    jmp .out\n    mov byte [m2_step],0x13\n"),
+         "    test eax,eax\n    jz .fail\n    call cc_names\n    mov byte [m2_ok],1\n    jmp .out\n    mov byte [m2_step],0x13\n"),
         ("\nm2_sfb_reg:\n", "\nm2_sfb_reg:                              ; in this mode the fault buffers are the firmware's\n    ret\n"),
     ),
     "gb20x_eh.inc": (("    cmp byte [rax+30],0\n    jne .next\n", "    cmp byte [rax+30],0                 ; protected, as in m2_fb_pick\n    je .next\n"),),

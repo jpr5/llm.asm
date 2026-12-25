@@ -79,6 +79,6 @@ sim_ser_on: resb 1
 sim_ask: resb 22
 alignb 16
 sim_cc_buf: resb 65536+16
-sim_cc_got: resb 1                      ; 1 ready for clients, 2 the masks given, 4 the security engine's context, 8 which copy engines
+sim_cc_got: resb 1                      ; 1 ready for clients, 2 the masks given, 4 the security engine's context, 8 which copy engines, 16 the names for reports
 sim_cc_mb1: resd 1
 %endif

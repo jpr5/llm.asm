@@ -41,6 +41,7 @@
 %define CC_CMD_SPDM 0x20800ad9          ; ctrl2080spdm.h INTERNAL_SPDM_PARTITION: a frame of the session, once the
 %define CC_SPDM_PARAMS 192              ; firmware serves calls: an index; at +4 the command; at +164 its answer,
 %define CC_SPDM_STATUS 168              ; with a status
+%define CC_SPDM_NAMES 4                 ; RM_GSP_SPDM_CMD_ID_CC_INIT_RM_DATA: no frame, and nothing else in it
 %define CC_SPDM_CTRL 3                  ; RM_GSP_SPDM_CMD_ID_CC_CTRL
 %define CC_SLAB 0x30000                 ; the slab up to here is the channels'
 %define CC_CMD_READY 0x20800ae7         ; CONF_COMPUTE_SET_GPU_STATE: take clients' work

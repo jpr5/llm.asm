@@ -707,8 +707,9 @@ GF_ATTN k_g_attn_512, 512
 ; R63 K rows, R64..R79 V rows; R80.. temps. A lane has values 8 lane + 0 .. 7
 ; of a row, and of its second half.
 ; ink 1 (k_g_attn1_i, ink_fast.inc; head_dim 128): the cache is f32, a lane has 4 values of a row; and
-; GF_ATTN's bias by distance and sinks, in its bank's places. [0x1d4] 65536 / group, rounded up; regs 136.
-; R112 .. R115 B's values at the lane's j, R116 r_j, R118:R119 B's rows at j, R120 how many, R104 .. R111 temps
+; GF_ATTN's bias by distance and sinks, in its bank's places. [0x1d4] 65536 / group, rounded up; regs 120
+; (512 threads can have 128 at most). R104, 106 .. 110 B's values at the lane's j, R27 r_j, R24:R25 B's rows at j,
+; R3 how many
 ; ----------------------------------------------------------------------------
 %macro GF_ATTN1 2-3 0
 %assign _ink %3
@@ -781,18 +782,18 @@ align 256
     S_MOV_C0            R21, 0x1b4, CTRL_ALU(1)
     S_MOV_C0            R22, 0x1c0, CTRL_ALU(1)
     S_MOV_C0            R23, 0x1c4, CTRL_ALU(1)
-    S_MOV_C0            R118, 0x1b8, CTRL_ALU(1)
-    S_MOV_C0            R119, 0x1bc, CTRL_ALU(1)
-    S_MOV_C0            R120, 0x1cc, CTRL_ALU(1)
-    S_MOV_I             R116, 0, CTRL_ALU(1)
+    S_MOV_I             R27, 0, CTRL_ALU(1)
     S_LOP3_I            R26, R0, 15, LOP3_AND, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_LT, P0, R0, 16, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P1, R1, 0, CTRL_ALU(4)
     S_IMAD_I            R25, R2, 16, R26, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R118, R26, 4, R118, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R20, R2, 4, R20, CTRL_ALU(5)
-    S_IMAD_WIDE_U32_I   R22, R25, 4, R22, CTRL_YLD(12)
-    S_LDG_E             R116, R22, 0, CTRL_WR(1, 1), PRED_P0
+    S_IMAD_WIDE_U32_I   R20, R2, 4, R20, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R22, R25, 4, R22, CTRL_ALU(1)
+    S_MOV_C0            R24, 0x1b8, CTRL_ALU(1)
+    S_MOV_C0            R25, 0x1bc, CTRL_ALU(1)
+    S_MOV_C0            R3, 0x1cc, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R24, R26, 4, R24, CTRL_YLD(13)
+    S_LDG_E             R27, R22, 0, CTRL_WR(1, 1), PRED_P0
     S_LDG_E             R44, R20, 0, CTRL_WR(1, 1), PRED_P1
     S_MOV_I             R45, XF_ONE, CTRL_ALU(2), PRED_P1
     S_NOP               CTRL_WAIT(2, 1)
@@ -852,15 +853,15 @@ align 256
     ; B's values; the predicates are used up when the rows' loads are out, and set again after these
     %assign _r 0
     %rep 4
-    S_MOV_I             (112 + _r), 0, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   (104 + 2 * _r), (100 + _r), 64, R118, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   (104 + 2 * _r), (100 + _r), 64, R24, CTRL_ALU(1)
     %assign _r (_r + 1)
     %endrep
     S_NOP               CTRL_ALU(4)
     %assign _r 0
     %rep 4
-    S_ISETP_U32_R       CMP_LT, P4, (100 + _r), R120, CTRL_YLD(13)
-    S_LDG_E             (112 + _r), (104 + 2 * _r), 0, CTRL_WR(0, 1), PRED_P4
+    S_ISETP_U32_R       CMP_LT, P4, (100 + _r), R3, CTRL_YLD(13)
+    S_LDG_E             (104 + 2 * _r), (104 + 2 * _r), 0, CTRL_WR(0, 1), PRED_P4
+    S_MOV_I             (104 + 2 * _r), 0, CTRL_ALU(1), PRED_NP4
     %assign _r (_r + 1)
     %endrep
     %endif
@@ -879,7 +880,7 @@ align 256
     %assign _r 0
     %rep _nr
     %if _w == 4
-    S_FFMA_R            (100 + _r), R116, (112 + _r), (100 + _r), CTRL_ALU(1)
+    S_FFMA_R            (100 + _r), R27, (104 + 2 * _r), (100 + _r), CTRL_ALU(1)
     %else
     S_FFMA_R            (100 + _r), (12 + _w), (48 + 4 * _r + _w), (100 + _r), CTRL_ALU(1)
     %endif

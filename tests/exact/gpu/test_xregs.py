@@ -24,7 +24,7 @@ SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_
 
 def main():
     k = xtest.kernels(SRC)
-    rows, carve = {}, []
+    rows, carve, wide = {}, [], []
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
             + open(os.path.join(d, "exact_q4_rows.inc")).readlines() \
@@ -36,19 +36,25 @@ def main():
                 # a graph of one token gives a launch 32 KiB of shared memory unless its row names a carveout: more never starts
                 if f[3] != "MANY" and int(f[12], 0) > 0x8000 and f[17] == "0":
                     carve.append(f[10])
+                if (int(f[11]) + 7 & ~7) * int(f[13]) > 65536:              # an SM's registers: such a launch ends the channel
+                    wide.append(f[10])
     for path in sorted(glob.glob(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "*_args.inc"))):
         for line in open(path):
-            m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_[xhg]_\w+)\s*,\s*(\d+)", line)
+            m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_[xhg]_\w+)\s*,\s*(\d+)\s*,\s*\w+\s*,\s*(\d+)?", line)
             if m:
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
+                if (int(m[2]) + 7 & ~7) * int(m[3] or 0) > 65536:
+                    wide.append(m[1])
     xgv = dict(re.findall(r"^%define (XGV_\w+)\s+(\w+)", open(os.path.join(d, "tie_rows.inc")).read(), re.M))
     for n in ("XGV_Q80", "XGV_MX"):     # the experts' GEMVs, by name in tie_rows.inc
         rows[xgv[n]] = min(rows.get(xgv[n], 1 << 16), int(xgv["XGV_REGS"]))
     rows["k_x_argmax_p2"] = 24          # a_argmax's second launch (ops_pack.asm)
     starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
-    ok = not carve
+    ok = not carve and not wide
     for name in carve:
         print("FAIL %-16s more than 32 KiB of shared memory without a carveout" % name)
+    for name in wide:
+        print("FAIL %-16s more registers than an SM has" % name)
     for name, count in sorted(rows.items()):
         a = k.syms[name]
         b = min([o for o, n in starts if o > a] + [max(k.code) + 16])

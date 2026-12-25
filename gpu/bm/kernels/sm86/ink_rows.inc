@@ -16,7 +16,7 @@ MROW OP_RES_CTL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_ct
 MROW OP_CONV_RES, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_conv, 0, k_x_ink_conv, 72, 0x400, 256, 1, a_ink_conv, 0, 0, 0
 MROW OP_HEADS, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_heads, 0, k_x_ink_heads, 56, 0x400, 32, 1, a_ink_heads, 0, 0, 0
 ; (fast mode, ink_fast.inc: a token's in sixteen warps a head, a prompt's chunk in tiles on HMMA)
-TROW OP_ATTN_REL, WT_F32, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_att, 0, k_g_attn1_i, 136, 0x2100, 512, 1, a_ink_attn1, 0, 0, 0
+TROW OP_ATTN_REL, WT_F32, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_att, 0, k_g_attn1_i, 120, 0x2100, 512, 1, a_ink_attn1, 0, 0, 0
 TROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_attf, 0, k_g_attn_i, 232, 0xb000, 192, 1, a_ink_attnf, 0, 26, 0
 ; (a chunk's exact attention, four query heads a warp: muse_attn.inc)
 MROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_attq, 0, k_x_attn_iq, 252, 0x16400, 256, 1, a_ink_attq, 0, 26, 0

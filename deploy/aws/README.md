@@ -112,7 +112,7 @@ aws ecr create-repository --repository-name $REPO --region $REGION --profile <PR
 aws ecr get-login-password --region $REGION --profile <PROFILE> \
   | docker login --username AWS --password-stdin $ACCOUNT.dkr.ecr.$REGION.amazonaws.com
 make image-server-multi WEIGHTS=models/qwen3-0.6b-bf16 \
-  IMAGE=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com/$REPO:$TAG
+  IMAGE=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com/$REPO:$TAG PUSH=1
 ```
 
 (one tag covering linux/amd64 and linux/arm64; `PLATFORMS=linux/arm64` or

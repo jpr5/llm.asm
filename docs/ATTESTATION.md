@@ -116,7 +116,7 @@ image, where nothing else runs, removes this layer
 
 ```bash
 scripts/tie build FILE.gguf --name NAME ... --attest          # a model of your own
-scripts/tie build --row ROW --form server --attest            # a row of models.tsv
+scripts/tie build --row ROW --form server --attest            # a row of models.tsv, into a file (--push: a registry)
 make image-server ATTEST=1 ...                                # the Dockerfile directly
 make build/server/server-attest-linux-amd64                   # the server binary alone
 ```

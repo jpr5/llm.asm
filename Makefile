@@ -2306,8 +2306,9 @@ test-structured-perf: $(TARGET)
 #   make image-eval / image-server     one platform, PLATFORM (default: the host's),
 #                                      loaded into the local image store as IMAGE:TAG-eval|-server
 #   make image-eval-multi / image-server-multi IMAGE=registry/name:tag
-#                                      one multi-arch tag (PLATFORMS) pushed with buildx;
-#                                      OCI_OUT=file.tar writes an OCI layout archive instead
+#                                      one multi-arch tag (PLATFORMS), with buildx:
+#                                      PUSH=1 pushes it, OCI_OUT=file.tar writes an OCI
+#                                      layout archive; without either nothing is built
 #   make image-test                    worker + server tests inside a PLATFORM build
 # ATTEST=1: the server image's front end built with -tags attest
 # (attestation, docs/ATTESTATION.md); default 0, none in the image.
@@ -2321,6 +2322,7 @@ DOCKER_FLAGS ?=
 PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
+PUSH         ?=
 ATTEST       ?= 0
 # server-fetch: the image without its model, which downloads it on first start
 SERVER_TARGET ?= server
@@ -2331,7 +2333,7 @@ IMAGE_BUILD_ARGS = --build-arg FAST_Q8=$(FAST_Q8) --build-arg A64_EXACT=$(A64_EX
                 $(if $(wildcard $(WEIGHTS)),--build-context hf-weights=$(WEIGHTS)) $(DOCKER_FLAGS)
 IMAGE_ARGS    = --platform $(PLATFORM) $(IMAGE_BUILD_ARGS)
 MULTI_ARGS    = --platform $(PLATFORMS) $(IMAGE_BUILD_ARGS) \
-                $(if $(OCI_OUT),--output type=oci$(comma)dest=$(OCI_OUT),--push)
+                $(if $(OCI_OUT),--output type=oci$(comma)dest=$(OCI_OUT),$(if $(filter 1,$(PUSH)),--push))
 
 .PHONY: image-eval-multi image-server-multi image-multi-check
 
@@ -2342,6 +2344,7 @@ image-server:
 	$(DOCKER) build $(IMAGE_ARGS) --target $(SERVER_TARGET) -t $(IMAGE):$(TAG)-server .
 
 image-multi-check:
+	@test -n "$(OCI_OUT)" || test "$(PUSH)" = 1 || { echo "a multi-arch image goes to a registry (PUSH=1) or into a file (OCI_OUT=file.tar): say which"; exit 1; }
 	@test -n "$(OCI_OUT)" || case "$(IMAGE)" in */*:*) ;; *) \
 		echo "pushing a multi-arch image needs IMAGE=registry/name:tag (or OCI_OUT=file.tar)"; exit 1;; esac
 
@@ -4107,9 +4110,10 @@ test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
-# Needs root and a 1 GiB hugepage.
+# Needs root and a 1 GiB hugepage. RECEIPT_PART="plain filters ...": these parts only.
+RECEIPT_PART ?=
 test-gpu-receipt:
-	sh scripts/gpu/test_receipt.sh
+	sh scripts/gpu/test_receipt.sh $(RECEIPT_PART)
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
@@ -4153,13 +4157,15 @@ test-gpu-v710:
 # cases (test_xmath, test_xrows, test_xattn, test_xmoe, test_x35) with every hazard
 # collected, each still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
-# pass alone (about a second). Then every exact row's register count against
+# pass alone; --part=attn, q35, rows or rest: a share of the cases. Then every exact row's register count against
 # its kernel, and test_x35's and test_xmoe's binary64 kernels on TIE's emulator, whose
 # instructions upstream's does not have.
 EXACT_GPU_AUDIT_OPTS ?=
-.PHONY: test-exact-gpu-audit
-test-exact-gpu-audit:
+.PHONY: test-exact-gpu-audit test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit: test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit-cases:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+test-exact-gpu-audit-f64:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate

@@ -37,7 +37,7 @@ extern enc_maybe_split, enc_init, enc_upload_code, enc_begin, enc_slot, enc_end,
 extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
-global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
+global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_short, ops_reset_acts, ops_reset
 global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
 ; Lanes (OPS_LANES: the sm86 pack's engines).  The calls between two OP_LANEs are in one
@@ -1169,6 +1169,7 @@ emit:
     test rax,rax
     jnz .bad
     ; the row's constant bank and grid
+    mov dword [rel ops_short],0
     lea rdi,[r15+256]
     mov rsi,r12
     lea rdx,[rel ops_ctx]
@@ -1186,6 +1187,9 @@ emit:
 .noted:
     mov dword [rel enc_row_cfg],0
     mov dword [rel enc_row_pf],0
+    mov eax,[rel ops_short]             ; a further launch the row couldn't have: the
+    test eax,eax                        ; graph would go on without it
+    jnz .short
     ; forms: what the row wrote to OUT (and a fused pair's second OUT)
     mov rdi,r12
     mov esi,[rbx+PE_OUT_FMT]
@@ -1203,6 +1207,9 @@ emit:
     call enc_maybe_split                ; the GPU may start on what is recorded
     xor eax,eax
     jmp .ret
+.short:
+    mov [rel ops_err],eax
+    jmp .fail
 .full:
     mov dword [rel ops_err],5
     jmp .fail
@@ -1524,3 +1531,4 @@ g_own_q8s:      resd 1
 g_own_q8x:      resd 1
 g_own_q8e:      resd 1
 ops_err:        resd 1
+ops_short:      resd 1                  ; the call being emitted lacks a launch: why (q_new)

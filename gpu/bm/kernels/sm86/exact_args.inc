@@ -717,11 +717,18 @@ p_x_dump:
 
 ; Every file's embedding row has this one, so on SM120 (Blackwell) it is where
 ; exact mode refuses an architecture that has not run in it on such a card:
-; all but qwen3 and qwen35 (TIE_EXACT=t takes them all)
+; all but qwen3 and qwen35 and the mixtures of experts on the cards of x_ran120
+; (exact_moe_args.inc; TIE_EXACT=t takes them all)
 p_x_k256:
     xor eax,eax
 %ifdef SASS_SM120
     test dword [rel ops_mode],PM_XTEST
+    jnz .k
+    push rdx
+    call x_ran_here
+    pop rdx
+    test eax,eax
+    mov eax,0
     jnz .k
     cmp dword [rel g_arch_buf],'qwen'
     jne .no

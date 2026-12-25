@@ -138,7 +138,9 @@ GLU_TWO WT_IQ4_NL, k_iq4nl_mv, 96, k_gemm_iq4nl_imma_64x128
 ; the shared expert's gate | up on Q8_0 copies: one token (K 2048, the Q8_1
 ; row), a chunk of 16 or more (IMMA GEMMs), other rows (two GEMVs)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_sgu1, 0, q35_k_shared_gu_q8_dp4a, 48, 0x400, 128, 1, q_sgu1, 0, 9, 4096
+%ifndef SM86ONLY_q35_k_swiglu_quant_q8_xs_batch      ; (its second launch: Blackwell takes the next row)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_sgu_kq, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_sgu_kq, 0, 17, 8192
+%endif
 ROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_sgu_many, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_sgu_two, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_sgu_small, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_sgu_small, 0, 9, 4096
 ; mixture of experts (moe_args.inc): the router and top-k into the routes,

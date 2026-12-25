@@ -80,6 +80,12 @@ gh_setup:
     mov     rax, [rel g_gh_c]
     shl     rax, 2
     add     rbx, rax                    ; ones
+    add     rbx, 63
+    and     rbx, -64
+    mov     [rel gh_nmg], rbx
+    xor     edi, edi
+    call    nmg_room                    ; nemoe.inc's, for Q4_0 rows in groups
+    add     rbx, rax
     mov     rdi, rbx
     mov     [rel gh_bytes], rbx
     call    sys_mmap_anon
@@ -87,6 +93,11 @@ gh_setup:
     js      .oom
     mov     [rel gh_mem], rax
     mov     [rel gh_state], rax
+    mov     rdi, [rel gh_nmg]
+    add     rdi, rax
+    push    rax
+    call    nmg_room
+    pop     rax
     mov     rcx, [rel g_gh_nssm]
     imul    rcx, [rel g_gh_h]
     imul    rcx, [rel g_gh_p]
@@ -554,6 +565,7 @@ section .bss
 alignb 8
 gh_mem:         resq 1
 gh_bytes:       resq 1
+gh_nmg:         resq 1                  ; bytes before nmg_room's
 gh_zbytes:      resq 1
 gh_szp:         resq 1
 gh_state:       resq 1

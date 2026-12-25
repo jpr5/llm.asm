@@ -558,8 +558,8 @@ headers alone, both modes: NVIDIA's 4B, 3.5 Lightning in Q4_0 and Q8_0, a 3 Nano
 
 ### Inkling 2 on sm86
 
-`inkling.asm` runs `inkling2_loop` files ([MODELS.md](MODELS.md#inkling-2-gguf)).  **No card has run
-it**, so it starts with `TIE_FAST=t` or `TIE_EXACT=t` alone, and `tie build` has no GPU form for it.
+`inkling.asm` runs `inkling2_loop` files ([MODELS.md](MODELS.md#inkling-2-gguf)).  It is
+under test: it starts with `TIE_FAST=t` or `TIE_EXACT=t` alone, and `tie build` has no GPU form for it.
 docs/EXACT.md "Inkling 2" has the steps.
 
 Layers 6 to 17 of Inkling 2 Mini run three times: 48 visits of 24 layers (`visits`).  Each visit has KV
@@ -587,6 +587,26 @@ distance and `log_scale_floor`.  `make test-gpu-prompts-ink` holds fast mode's l
 that uses all its experts.  In the others a rounding can pick another expert.  `make test-gpu-ink-server` starts the
 container's engine with a small file, and records the graphs of the real model's shape in both modes, with
 contexts of 4,096 and 32,768.  A generated token takes about 1,550 launches.
+
+On an L4 (driver 595.112.07, December 24, 2026) with Unsloth's UD-Q4_K_M file ([MODELS.md](MODELS.md#inkling-2-gguf)):
+
+- Exact mode: the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 1,520 tokens, after 8 and 16
+  tokens more, and at 1,536 places of six other chats, one token at a time and 16 at a time.  Three greedy answers of 57,
+  200 and 200 tokens are the CPU's.
+- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off): 0.0021 at 3,840
+  places of the model's own answers, exact mode 0.0021, llama.cpp with its default settings 0.0021.  At 1,536 places of
+  documents in a question: 0.066, 0.079 and 0.078.  Seven questions through the server got correct answers.
+
+| Tokens a second | prompt of 512 | prompt of 2,048 | writing |
+| --- | --- | --- | --- |
+| fast mode | 921 | 568 | 34.1 |
+| exact mode | 910 | 556 | 31.6 |
+| llama.cpp v1.2.0 | 1,332 | 1,337 | 48.6 |
+
+In a prompt of 2,048 tokens `k_x_attn_i` takes 55% of fast mode's time, `k_x_gs_nv` 23% and `k_x_ink_ctl` 10%.  For a
+generated token the Q8_0 matrices take 30%, `k_x_ink_ctl` 25% and `k_x_gr_nv` 23%.
+
+Not run on a card: the A10G, the L40S, prompts past 2,048 tokens, exact mode through the server.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 

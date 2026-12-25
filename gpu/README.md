@@ -255,7 +255,7 @@ server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
 (how to make it faster: "A large model on AWS", below).
-On December 24, 2026 the no-OS images of four larger models ran on AWS in exact mode, with
+On December 24, 2026 the no-OS images of five larger models ran on AWS in exact mode, with
 [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances): the CPU engine's five answers each, with
 evidence for every receipt, and the CPU engine's receipts replayed on the image.  "Fast" where fast mode ran too.
 
@@ -264,6 +264,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 | gpt-oss-20b | exact | exact, fast | exact |
 | Muse Glimmer 1.5 30B | exact, fast | exact | exact |
 | Gemma 4 26B-A4B | exact | exact, fast | exact |
+| Qwen3.8-27B | not run | not run | exact, fast |
 | Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and

@@ -29,6 +29,34 @@ p_nm_route:
     setz al
 .r: ret
 
+p_ink_route_c:                          ; k_x_rdots_c for a chunk of Inkling 2's
+    test dword [rdi+MOA_FLAGS],MOF_TINY
+    jz .no
+    cmp dword [rdi+OPA_ROWS],8
+    jbe .no
+    test dword [rdi+OPA_M],15
+    jnz .no
+    test dword [rdi+OPA_K],255
+    jz p_nm_route
+.no:
+    xor eax,eax
+    ret
+a_ink_route_c:
+    push rsi
+    push rcx
+    sub rsp,8
+    call a_nm_route
+    add rsp,8
+    pop rcx
+    pop rsi
+    mov eax,[rsi+OPA_M]
+    shr eax,4
+    mov r8d,[rsi+OPA_ROWS]
+    add r8d,31
+    shr r8d,5
+    QG rcx, eax, r8d, 1
+    ret
+
 a_nm_route:
     push rbx
     mov rbx,rsi
@@ -55,6 +83,11 @@ a_nm_route:
     QNEW k_x_nm_route, 136, 0x400, 32, 0, 0
     jmp .new
 .tiny:
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .xtiny
+    QNEW k_g_ink_route, 136, 0x400, 32, 0, 0
+    jmp .new
+.xtiny:
     QNEW k_x_ink_route, 136, 0x400, 32, 0, 0
 .new:
     test rax,rax

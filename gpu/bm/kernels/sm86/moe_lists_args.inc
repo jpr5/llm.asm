@@ -233,6 +233,11 @@ x_ml_glu:
     QNEW k_x_nm_act, 64, 0x400, 256, 0, 0
     jmp .bank
 .situ:
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .situx
+    QNEW k_g_ink_act, 64, 0x400, 256, 0, 0
+    jmp .bank
+.situx:
     QNEW k_x_ink_act, 64, 0x400, 256, 0, 0
     jmp .bank
 .oai:

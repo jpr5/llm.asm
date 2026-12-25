@@ -3368,9 +3368,12 @@ rows_bytes:
     cmova r15,rax
     jmp .a
 .d: lea rax,[r15+r14*2]
-    mov rcx,[rel g_arch]                ; (Gemma has two forms, one of them twice)
+    mov rcx,[rel g_arch]                ; (Gemma and Inkling have two forms, one of them twice)
+    cmp dword [rcx],'inkl'
+    je .two
     cmp dword [rcx],'gemm'
     jne .g
+.two:
     add rax,r15
 .g: lea rax,[rax*2+16384]
     mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
@@ -3458,7 +3461,7 @@ rows_fit:
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too. So for Gemma 4's file with
-; experts (128), on the GPUs of gm_mode. For Qwen3.5's mixtures too, if
+; experts (128), on the GPUs of gm_mode, and for Inkling 2's under test. For Qwen3.5's mixtures too, if
 ; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
@@ -3488,6 +3491,9 @@ rows_max:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
+    mov rdx,'inkling2'                  ; (its 128 experts: under test)
+    cmp [rcx],rdx
+    je .ink
     cmp dword [rcx],'gemm'
     jne .set
     test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
@@ -3499,6 +3505,10 @@ rows_max:
     test eax,eax
     mov eax,MAX_CHUNK
     jz .set                             ; (no experts)
+    jmp .big
+.ink:
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jz .set
 .big:
     mov eax,BIG_CHUNK
 .set:

@@ -146,6 +146,20 @@ p_ink_mix:                              ; with W0, or for the state alone
     cmp ecx,NO_ACT
     setne al
     ret
+p_ink_mixf:                             ; k_g_ink_mix: what its registers hold
+    call p_ink_mix
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_K],2304
+    ja .r
+    xor ecx,ecx
+    cmp dword [rdi+OPA_IN],NO_ACT
+    sete cl
+    add ecx,[rdi+RXA_N]
+    cmp ecx,6
+    setbe al
+.r: ret
 a_ink_mix:
     mov eax,[rsi+RXA_FIRST]
     mov r8d,[rsi+OPA_K]
@@ -196,6 +210,8 @@ p_ink_ctl:
     xor eax,eax
     test dword [rdi+OPA_K],511          ; (W0's rows: 2 K)
     jnz .r
+    cmp dword [rdi+OPA_A3],NO_ACT       ; (u's rows)
+    je .r
     mov ecx,[rdi+OPA_M]
     test ecx,ecx
     jz .r
@@ -204,31 +220,67 @@ p_ink_ctl:
     test ecx,15
     setz al
 .r: ret
-a_ink_ctl:
-    mov rax,[rsi+OPA_OUT_VA]
+a_ink_ctl:                              ; k_x_ink_dn*, then k_x_ink_up*
+    push rbx
+    mov rbx,rsi
+    call .bank
+    mov eax,[rbx+OPA_M]
+    mov r8d,[rbx+OPA_ROWS]
+    cmp r8d,1
+    jne .tiles
+    shr eax,2                           ; four rows of W0 a workgroup
+    GRID eax,1,1
+    QNEW k_x_ink_up1, 232, 0x400, 128, 0, 0
+    jmp .up
+.tiles:
+    shr eax,3                           ; eight, for eight tokens
+    add r8d,7
+    shr r8d,3
+    GRID eax,r8w,1
+    QNEW k_x_ink_up8, 104, 0x400, 128, 0, 0
+.up:
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    call .bank
+    mov eax,[rbx+OPA_K]
+    shr eax,8                           ; K / 128
+    mov r8d,[rbx+OPA_ROWS]
+    cmp r8d,1
+    je .g
+    add r8d,7
+    shr r8d,3
+.g: QG rcx, eax, r8d, 1
+.r: pop rbx
+    ret
+.bank:
+    mov rax,[rbx+OPA_OUT_VA]
     mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_IN_VA]
+    mov rax,[rbx+OPA_IN_VA]
     mov [rdi+0x168],rax
-    mov rax,[rsi+OPA_IN2_VA]
+    mov rax,[rbx+OPA_IN2_VA]
     mov [rdi+0x170],rax
-    mov rax,[rsi+OPA_W]
+    mov rax,[rbx+OPA_W]
     mov [rdi+0x178],rax
-    mov rax,[rsi+OPA_W1]
+    mov rax,[rbx+OPA_W1]
     mov [rdi+0x180],rax
-    mov rax,[rsi+OPA_W2]
+    mov rax,[rbx+OPA_W2]
     mov [rdi+0x188],rax
-    mov eax,[rsi+OPA_K]
+    mov eax,[rbx+OPA_K]
     shr eax,1
     mov [rdi+0x190],eax
     mov [rdi+0x198],eax
     mov [rdi+0x19c],eax
     mov [rdi+0x1a0],eax
-    mov eax,[rsi+OPA_M]
+    mov eax,[rbx+OPA_M]
     mov [rdi+0x194],eax
-    mov eax,[rsi+RCA_EPS]
+    mov eax,[rbx+RCA_EPS]
     mov [rdi+0x1a4],eax
-    mov eax,[rsi+OPA_ROWS]
-    GRID eax,1,1
+    mov eax,[rbx+OPA_ROWS]
+    mov [rdi+0x1a8],eax
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rdi+0x1b0],rax
     ret
 
 ; ---- conv_res, then the state it leaves (k_x_cstate_ssm)
@@ -401,6 +453,81 @@ p_ink_att:
     mov eax,1
 .r: ret
 .n: xor eax,eax
+    ret
+; k_g_attn_i: a group of three query heads or fewer (its shared memory), a chunk worth a tile
+p_ink_attf:
+    call p_ink_att
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],8
+    jb .r
+    mov ecx,[rdi+ATA_NKV]
+    imul ecx,ecx,3
+    cmp [rdi+ATA_NH],ecx
+    setbe al
+.r: ret
+a_ink_attnf:
+    call a_x_attn
+    mov eax,[rdi+0x18c]                 ; the q rows alone
+    mov [rdi+0x188],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    mov eax,[rsi+ATA_WINDOW]
+    mov r8d,0x7fffffff
+    test eax,eax
+    cmovz eax,r8d
+    mov [rdi+0x1a4],eax
+    mov eax,[rsi+ATA_RING]
+    call ink_ring
+    dec eax
+    mov [rdi+0x1a8],eax
+    mov dword [rdi+0x1ac],16            ; a workgroup a KV head
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x1b0],rax
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x1b8],rax
+    mov rax,[rsi+OPA_A3_VA]
+    mov [rdi+0x1c0],rax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x1cc],eax
+    mov eax,[rsi+ATA_NH]
+    mov [rdi+0x1d0],eax
+    mov eax,[rdi+0x198]                 ; block: a warp a query head and 64 of its values
+    shl eax,6+16
+    or eax,X_QMD_VERSION
+    mov [rcx+18*4],eax
+    mov eax,[rsi+ATA_NKV]
+    mov r8d,[rsi+OPA_ROWS]
+    add r8d,31
+    shr r8d,5
+    GRID eax,r8w,1
+    ret
+; k_x_attn_iq: a group of four query heads or fewer, caches of whole eights of rows and 64 chunks at most
+p_ink_attq:
+    call p_ink_att
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+ATA_KVSTRIDE],8 * 512 - 1
+    jnz .r
+    cmp dword [rdi+ATA_KVSTRIDE],64 * 512 * 512
+    ja .r
+    mov ecx,[rdi+ATA_NKV]
+    shl ecx,2
+    cmp [rdi+ATA_NH],ecx
+    setbe al
+.r: ret
+a_ink_attq:
+    call a_ink_attnf
+    mov eax,[rdi+0x198]
+    mov [rdi+0x1ac],eax                 ; the group
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    mov eax,[rsi+ATA_NKV]
+    mov r8d,[rsi+OPA_ROWS]
+    add r8d,7
+    shr r8d,3
+    GRID eax,r8w,1
     ret
 a_ink_attn:
     call a_x_attn

@@ -71,6 +71,92 @@ p_k256:                                 ; K % 256 == 0, one matrix
     setz al
 .r: ret
 
+%ifndef SASS_SM120
+p_mv6:                                  ; k_mv_q6kg_4: K % 1024 == 0, whole rows of blocks
+    call f35_new
+    jz .no
+    mov eax,[rdi+OPA_K]
+    test eax,1023
+    jnz .no
+    shr eax,8
+    imul eax,eax,210
+    cmp eax,[rdi+OPA_WSTRIDE]
+    je p_k256
+.no:
+    xor eax,eax
+    ret
+
+p_dot4:                                 ; k_dot_q4kg_4: four tokens or more, up to 256 rows
+    call f35_new
+    jz .no
+    cmp dword [rdi+OPA_ROWS],4
+    jb .no
+    cmp dword [rdi+OPA_ADD],0
+    jne .no
+    cmp dword [rdi+OPA_M1],0
+    jne .no
+    test dword [rdi+OPA_K],255
+    jnz .no
+    cmp dword [rdi+OPA_M],256
+    ja .no
+    test dword [rdi+OPA_M],3
+    jz p_ldy_m
+.no:
+    xor eax,eax
+    ret
+
+; delta_kernel() -> rsi = the chunk's delta rule, given the gates
+delta_kernel:
+    lea rsi,[rel k_delta128_h]
+    call f35_new
+    jnz .r
+    lea rsi,[rel q35_k_delta128_prefill]
+.r: ret
+
+; f35_new() -> ZF clear: this GPU has run fast35.inc's kernels and the products that
+; stream-K splits (kq128_args.inc p_kg), or rows under test were asked for. Keeps the registers
+f35_new:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    call kh_sm89
+    lea rcx,[rel f35_ran]
+.l: cmp dword [rcx],-1
+    je .r                               ; (ZF)
+    cmp eax,[rcx]
+    jne .n
+    mov edx,[rel ops_ctx+OC_SMS]
+    cmp edx,[rcx+4]
+    jne .n
+    or edx,1
+    jmp .r
+.n: add rcx,8
+    jmp .l
+.r: pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+section .data
+align 4
+f35_ran:        dd 1, 58,  -1           ; 1: Ada, SMs (L4 58, L40S 142; family.asm)
+section .text
+p_quanta:                               ; k_quant_q8xs_a
+    xor eax,eax
+    call f35_new
+    setnz al
+    ret
+%endif
+
 p_mvg:                                  ; kq_mv_gguf
     xor eax,eax
     cmp dword [rdi+OPA_M1],0
@@ -734,6 +820,19 @@ q_gemv_common:
     ret
 q_gemv_q4k:
     jmp q_gemv_common
+%ifndef SASS_SM120
+q_dot4:                                 ; four rows by four tokens a warp
+    call q_gemv_common
+    mov edx,[rsi+OPA_ROWS]
+    mov [rdi+QA(0x28)],edx
+    add edx,3
+    shr edx,2
+    mov eax,[rsi+OPA_M]
+    add eax,15
+    shr eax,4
+    QGRID eax, edx, 1
+    ret
+%endif
 ; Q5_K / Q6_K: B = 4 or 2 (and 256 rows or more) take the batched kernels,
 ; grid (rows/4, 1)
 q_gemv_q5k:
@@ -1445,7 +1544,11 @@ q_delta_pf:
     mov dword [r13+14*4],1
 .chunk:
     lea rdi,[r13+QSLOT]
+%ifdef SASS_SM120
     lea rsi,[rel q35_k_delta128_prefill]
+%else
+    call delta_kernel
+%endif
     mov edx,128
     mov ecx,0x400
     mov r8d,128

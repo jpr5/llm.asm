@@ -29,7 +29,7 @@ extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_che
 
 %define RC_KEPT         1024            ; a power of two
 
-%ifdef BM_NITRO
+%ifdef BM_PAGER
 extern g_ple_mem, g_ple_state, g_ple_check
 %endif
 
@@ -51,7 +51,7 @@ rc_unavailable:
     call    .named
     test    eax, eax
     jz      .no
-%ifdef BM_NITRO
+%ifdef BM_PAGER
     cmp     qword [g_ple_mem], 0        ; a Qwen4 model: its second file too
     je      .yes
     cmp     qword [g_ple_state], VF_ON
@@ -270,7 +270,7 @@ rc_write:
     S       ',"sha256":'
     mov     rdi, [g_cfg + CFG_MODEL_SHA]
     call    zjson
-%ifdef BM_NITRO
+%ifdef BM_PAGER
     cmp     qword [g_ple_mem], 0
     je      .one
     S       ',"ple_sha256":'

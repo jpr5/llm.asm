@@ -68,15 +68,27 @@
 %macro EROWF 20
     FROW_ %{1:19}, (PM_CERT | %20)
 %endmacro
+; MROW, MROWF: a TROW and an XROW in one, for a kernel that serves both modes
+%macro MROW 19
+    FROW_ %{1:19}, (PM_FTEST | PM_XTEST)
+%endmacro
+%macro MROWF 20
+    FROW_ %{1:19}, (PM_FTEST | PM_XTEST | %20)
+%endmacro
 %macro BROWF 20
     FROW_ %{1:19}, (PM_BOTH | %20)
 %endmacro
 
 ; the modes that take a kernel no card has run where an argument writer chooses it, as XROW's
-; rows do (one that some GPUs have run: x_new, exact_moe_args.inc)
+; rows do (one that some GPUs have run: x_new, x_newe, exact_moe_args.inc)
 %define PM_NEW      PM_XTEST
+
+; a prompt GEMM's tiles of so many values or fewer are never split between CTAs (kq_ctas)
+%define KQ_FEW      512
 
 ; the GEMVs on rows of 64 k values (exact_gemvr.inc) and their registers
 %define XGV_Q80     k_x_gr_q80
 %define XGV_MX      k_x_gr_mx
 %define XGV_REGS    88
+%define XGV_MANY    120             ; SMs from which on k_x_gr_mxs (three pieces on the way, 104) is faster
+%define XGV_MXS     (PM_FTEST | PM_XTEST)   ; the modes that take it: no GPU of so many SMs has given a model's answers with it yet

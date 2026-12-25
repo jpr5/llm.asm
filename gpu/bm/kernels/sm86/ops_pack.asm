@@ -104,6 +104,7 @@ pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 %ifndef SASS_SM120                      ; (not run on such a card)
+%include "q5r_rows.inc"
 %include "newx_rows.inc"
 %include "heads_rows.inc"
 %include "mamba_rows.inc"
@@ -177,6 +178,9 @@ ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_
 %include "exact_q4_rows.inc"
 %include "exact_q35_rows.inc"
 %include "dense_rows.inc"
+%ifdef OPS_DRAFT
+%include "draft_rows.inc"
+%endif
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -721,7 +725,11 @@ a_last_row:
     add eax,255
     shr eax,8
     GRID eax,1,1
-    ret
+    cmp dword [rdx+OC_FAM],FAM_QWEN35   ; its state block holds the dense kernels' (B at +16)
+    jne .r
+    mov ecx,0x170
+    jmp q3_state
+.r: ret
 
 ; ---------------------------------------------------------------------------
 ; Shapes: (rdi = QMD in the chain, rsi = OPA, edx = B, rcx = OPS context),
@@ -1269,8 +1277,12 @@ q_new:
 ; CTAs, the tiles past the whole rounds are split over all of them, and the fixup
 ; adds the partial tile of every CTA between a tile's first and last, also of
 ; those that wrote none, which is an earlier launch's. Whole tiles then. Keeps
-; every register but eax, ecx, r9 - r11
+; every register but eax, ecx, r9 - r11. And none at all of a tile of KQ_FEW values or less
+; (whole tiles then): a last wave of such tiles is over at once, and on an L40S 384 tiles of
+; 256 values took 2.1 ms split over 256 CTAs, the partial tiles' sums and all
 kq_ctas:
+    cmp dword [rbx+OPA_K],KQ_FEW
+    jbe .none
     cmp r14d,esi
     jae .lone
     test r14d,r14d
@@ -1287,6 +1299,7 @@ kq_ctas:
     jz .r
     cmp eax,r14d
     jae .r
+.none:
     xor r14d,r14d
     ret
 .lone:
@@ -1583,6 +1596,9 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "exact_q4_args.inc"
+%ifdef OPS_DRAFT
+%include "draft_args.inc"
+%endif
 %include "dense_args.inc"
 %include "q5_conv.inc"
 %ifndef SASS_SM120
@@ -1590,6 +1606,7 @@ pack_derive:
 %include "gemma_args.inc"
 %include "moe_lists_args.inc"
 %include "mamba_args.inc"
+%include "q5r_args.inc"
 %include "nmoe_args.inc"
 %include "gptoss_args.inc"
 %include "muse_args.inc"

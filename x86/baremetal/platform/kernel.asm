@@ -37,7 +37,7 @@ extern tdx_sim_kernel, tdx_sim_late
 %endif
 %endif
 
-%ifdef BM_NITRO
+%ifdef BM_PAGER
 extern pg_open, pg_fault
 %endif
 section .text
@@ -106,7 +106,7 @@ kernel_main:
 %ifdef BM_CVMPROBE
     call    cvm_probe_late              ; before power_init brings VMBus up
 %endif
-%ifdef BM_NITRO
+%ifdef BM_PAGER
     call    pg_open                     ; a model that is not all in memory (pager.asm)
 %endif
     call    power_init                  ; the stop signal (power.asm)
@@ -331,7 +331,7 @@ isr_common:
     push    rbx
     push    rax
     mov     rbx, rsp                    ; frame
-%ifdef BM_NITRO
+%ifdef BM_PAGER
     cmp     qword [rbx + FR_VEC], 14    ; a page of the model that is not in memory: brought
     jne     .report                     ; in (pager.asm), and on with what touched it
     sub     rsp, 512 + 16

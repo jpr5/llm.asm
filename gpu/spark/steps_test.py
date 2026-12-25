@@ -72,9 +72,15 @@ def emulator():
     seg = [struct.unpack_from("<IIQQQQQQ", elf, off + i * size) for i in range(num)]
     images = {}
 
-    class Mem:
+    class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
         def __init__(self, m):
-            self.read, self.write = m.rd, m.wr
+            self.m = m
+
+        def read(self, va, n):
+            return bytes(self.m.rd(va, n))
+
+        def write(self, va, data):
+            self.m.wr(va, data)
 
     def work(m, name, const, block, grid, shared):
         a = at[name]

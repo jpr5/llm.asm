@@ -372,10 +372,17 @@ def _rz(r):
     return r == 255
 
 
-# XEMU_POISON=1: a CTA's registers, predicates and shared memory start as noise
-# (a GPU's start as the slot's last CTA left them), not as zeros
-POISON = os.environ.get("XEMU_POISON") == "1"
+# A CTA's registers, predicates and shared memory start as noise (a GPU's start as
+# the slot's last CTA left them); XEMU_POISON=0: as zeros
+POISON = os.environ.get("XEMU_POISON", "1") != "0"
 POISON_RNG = np.random.default_rng(99)
+
+
+def noise(n):
+    """n words: random bits, one in eight an infinity or a NaN (0 times it is not 0)"""
+    w = np.frombuffer(POISON_RNG.bytes(4 * n), np.uint32).copy()
+    w[(w & 7) == 7] |= 0x7F800000
+    return w
 
 
 class Meta:
@@ -433,12 +440,10 @@ class Cta:
         for wp in self.warps:
             wp.at = entry
         if POISON:                          # what an earlier CTA left in the slot
-            for c in range(self.n):
-                sel = slice(WARP * c, WARP * c + WARP)
-                for wp in self.warps:
-                    wp.r[:255, sel] = POISON_RNG.integers(0, 1 << 32, (255, WARP), dtype=np.uint32)
-                    wp.p[:7, sel] = POISON_RNG.integers(0, 2, (7, WARP)).astype(bool)
-                self.sm[c, :shmem] = np.frombuffer(POISON_RNG.bytes(shmem), np.uint8)
+            for wp in self.warps:
+                wp.r[:255] = noise(255 * WARP * self.n).reshape(WARP * self.n, 255).T
+                wp.p[:7] = POISON_RNG.integers(0, 2, wp.p[:7].shape).astype(bool)
+            self.sm[:] = noise(self.sm.size // 4).view(np.uint8).reshape(self.sm.shape)
         self.steps = 0
         self.top = 256 if POISON else 0     # registers below it may be in use
         self.rngs = {}
@@ -678,7 +683,7 @@ class Cta:
             return [(a[1], 1)], [(a[2], 2)], None, None
         if n == "S_F2F_F64_F32":
             return [(a[1], 2)], [(a[2], 1)], None, None
-        if n == "S_ATOMG_E_INC_STRONG_GPU":
+        if n.startswith("S_ATOMG"):
             return [(a[1], 1)], [(a[2], 2), (a[3], 1)], None, None
         return [], [], None, None
 
@@ -1215,6 +1220,8 @@ class Cta:
             self.mem.write(va, struct.pack("<I", new))
             if not _rz(a[1]):
                 w.r[a[1], lane] = old
+
+    xS_ATOMG_INC_GPU = xS_ATOMG_E_INC_STRONG_GPU
 
     # The tensor core's fragments, for lane 4 q + t of each CTA (q 0..7, t 0..3):
     # C and D hold rows q and q + 8, columns 2 t and 2 t + 1.

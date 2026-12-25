@@ -10,9 +10,11 @@
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
 // HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).  Without
-// it: pages of 2 MiB, in the GPU's L2 cache where the driver says that the CPU's
-// accesses look into it.  0: pages of 64 KiB, not in that cache.  8 more: with
-// the kernels under test (new120_rows.inc).
+// it (35): pages of 2 MiB in the GPU's L2 cache, what the CPU leaves alone as the
+// GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
+// accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
+// that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
+// with a prompt's matrices cut otherwise (fast.s).
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -41,8 +43,9 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
-        .globl  g_new
+        .globl  g_new, g_round
 g_new:          .skip   8                       // 1: with the kernels under test
+g_round:        .skip   8                       // 1: fast mode
 
         .section .rodata
         .balign 16
@@ -87,7 +90,7 @@ _start:
         csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
-        mov     w0, #HOW_FAST
+        mov     w0, #HOW_ENGINE
         ldr     x9, [sp]
         cmp     x9, #8
         b.lo    23f
@@ -100,6 +103,8 @@ _start:
 23:     stg     w0, g_mem_how
         ubfx    x9, x0, #3, #1                  // HOW_NEW
         stg     x9, g_new
+        ubfx    x9, x0, #4, #1                  // HOW_ROUND
+        stg     x9, g_round
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -111,7 +116,12 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
-21:     bl      proven
+21:     ldg     x9, g_round
+        cbz     x9, 24f
+        puts    "mode: fast, under test: its answers may differ from exact mode's\n"
+        b       25f
+24:     bl      proven
+25:
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -182,7 +192,11 @@ _start:
         ccmp    w9, #0, #4, eq
         b.eq    34f
         tbz     w9, #1, 34f
-        puts    ", in the GPU's L2 cache\n"
+        puts    ", in the GPU's L2 cache"
+        ldg     w9, g_mem_how
+        tbz     w9, #5, 37f
+        puts    ", what the CPU leaves alone is the GPU's own"
+37:     puts    "\n"
         b       35f
 34:     puts    ", not in the GPU's L2 cache\n"
 35:     ldg     w9, g_mem_how

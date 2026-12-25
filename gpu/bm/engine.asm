@@ -159,6 +159,7 @@ extern cc_send, cc_back, cc_arm, cc_turn ; op runtime alone, whose calls these a
 %define BT_PLE          72
 %define BT_PLE_SIZE     80
 %define BT_FAILED       88              ; a u32: not 0 when a graph could not be made or run
+%define BT_DRAFT        96              ; the op runtime's ops_draft; 0: it has none
 %define BH_NRELOC       32
 %define BH_BASE         40
 %define BH_SIZE         64
@@ -373,6 +374,12 @@ engine_init:
     mov rax,[rel g_ple+8]
     mov rcx,[rbx+BT_PLE_SIZE]
     mov [r13+rcx],rax
+    mov rcx,[rbx+BT_DRAFT]              ; tokens drafted with the model's own layer
+    test rcx,rcx
+    jz .no_draft
+    mov eax,[rel g_draft_ask]
+    mov [r13+rcx],eax
+.no_draft:
 %ifdef BLOB_FAM_SEND
     lea rax,[rel cc_send]
     mov [r13+BLOB_FAM_SEND],rax
@@ -1404,7 +1411,7 @@ blob120:        incbin BLOB120_FILE
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
     dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
-    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED
+    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
@@ -1413,7 +1420,7 @@ bt_ops120:      BT_OPS BLOB120
 %endif
 %ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
-                dq 0, 0, 0, 0, 0, 0, 0
+                dq 0, 0, 0, 0, 0, 0, 0, 0
 %endif
 
 section .bss
@@ -1453,6 +1460,8 @@ g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 3 fast with the rows
                                         ; that no card has run (TIE_FAST=t), 0 none
+global g_draft_ask
+g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1)
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens
 g_pack:         resb 1                  ; the kernel pack the GPU takes (PACK_*)

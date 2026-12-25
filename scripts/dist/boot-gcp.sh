@@ -10,6 +10,9 @@
 #   MACHINE_TYPE   default: the row's type in raw-sizes.tsv, else
 #                  c4a-standard-2 (Axion, gVNIC) for arm64,
 #                  n2-standard-2 (Intel, virtio-net) for amd64
+#   ATTEST=1       amd64: IMAGE is one for confidential VMs. It gets one (Intel TDX,
+#                  default type c3-standard-4, as tie start has it), and has to
+#                  prove what it runs: TIE=the program tie, EXPECT=its IMG.expect.json
 #   NETWORK        default "default"
 #   EXTERNAL_IP=1  give the instance an external address and open port 8080
 #                  to MYIP only; otherwise (default) the port is reached
@@ -38,6 +41,9 @@ need_var GCP_PROJECT "the Google Cloud project id"
 : "${EXTERNAL_IP:=}"
 : "${TUNNEL_PORT:=18080}"
 : "${FIREWALL_TAG:=}"
+cvm_check
+CVM=""
+if [ "$ATTEST" = 1 ]; then : "${MACHINE_TYPE:=c3-standard-4}"; CVM="--confidential-compute-type=TDX --maintenance-policy=TERMINATE"; fi
 [ -n "${MACHINE_TYPE:-}" ] || ! raw_size gcp || MACHINE_TYPE=$SIZE   # the row's size (raw-sizes.tsv)
 case $RAW_ARCH in
 arm64) : "${MACHINE_TYPE:=c4a-standard-2}" ;;
@@ -95,9 +101,10 @@ DISK_GB=$(g compute images describe "$IMAGE" --format='value(diskSizeGb)' 2>/dev
 case $DISK_GB in ''|*[!0-9]*) DISK_GB=10 ;; esac
 [ "$DISK_GB" -ge 10 ] || DISK_GB=10
 T0=$(date +%s)
+# shellcheck disable=SC2086
 g compute instances create "$N" --zone "$ZONE" --machine-type "$MACHINE_TYPE" --image "$IMAGE" \
 	--boot-disk-size "${DISK_GB}GB" --boot-disk-type "$DISK" --network-interface "$NIC" --tags "$TAG" \
-	--no-service-account --no-scopes --no-shielded-secure-boot \
+	--no-service-account --no-scopes --no-shielded-secure-boot $CVM \
 	--max-run-duration=3600s --instance-termination-action=DELETE \
 	--labels "purpose=$(safe "$PROJECT")-boot" --metadata-from-file "user-data=$UD" >/dev/null
 rm -f "$UD"
@@ -133,6 +140,13 @@ if TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "$URL"; then
 	code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$URL/v1/models" || echo 000)
 	[ "$code" = 401 ] || die "/v1/models without the token answered $code, not 401"
 	say "ok: /v1/models without the token -> 401"
+	if [ "$ATTEST" = 1 ]; then
+		# Intel's quote names the machine by its project's number and its own
+		PNUM=$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)' 2>/dev/null || true)
+		[ -n "$PNUM" ] || say "# note: the number of $GCP_PROJECT can't be read: whose machine it is isn't checked"
+		ID=$(g compute instances describe "$N" --zone "$ZONE" --format='value(id)')
+		prove tdx "${PNUM:+$PNUM/$ZONE/$ID}" "$URL"
+	fi
 else
 	say "::error::$IMAGE gave no answer"
 	g compute instances get-serial-port-output "$N" --zone "$ZONE" 2>/dev/null | tail -40 || true

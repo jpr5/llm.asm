@@ -38,6 +38,9 @@ const GaveUp = "tie-server-gave-up"
 
 // CloudInit is the user data for a container.
 //
+// RestartMode=direct: without it systemd starts OnFailure's unit after every failure, not
+// only after the last, and tie start would give up a server that comes up at the second try.
+//
 // The chown names the files and not /run/tie: systemd gives a runtime directory whose
 // owner has changed back to root, with everything in it, before each command.
 func CloudInit(s *Server) ([]byte, error) {
@@ -70,6 +73,7 @@ ExecStartPre=-/usr/bin/docker rm -f tie
 ExecStart=` + strings.Join(run, " ") + `
 ExecStop=/usr/bin/docker stop tie
 Restart=always
+RestartMode=direct
 RestartSec=10
 TimeoutStartSec=infinity
 StandardOutput=journal+console

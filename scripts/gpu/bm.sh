@@ -75,6 +75,7 @@ src=$top/build/gpu/bm-src
 rm -rf "$src" "$out"
 mkdir -p "$src/scripts" "$out"
 cp -R "$top/00-engine" "$src/00-engine"
+[ "$isa" != sm86 ] || python3 "$top/scripts/gpu/kq_tail.py" "$src/00-engine/kernels/sm86/dense"
 cp -R "$top/gpu/upstream/shared" "$src/shared"
 cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
 bm=$src/00-engine/baremetal
@@ -127,6 +128,9 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 		_o=$(sym "$2" ops_entry "${_s#*:}") || exit 1
 		printf ' -D%s_%s=%s' "$1" "${_s%%:*}" "$_o"
 	done
+	# (drafting's switch: the sm86 runtime alone has it, scripts/gpu/ops.sh)
+	_o=$(sym "$2" ops_entry ops_draft 2> /dev/null) || _o=0
+	printf ' -D%s_DRAFT=%s' "$1" "${_o:-0}"
 }
 blobsyms=$(opsyms BLOB "$ops/tops.elf")
 if [ "$dir" = cc ]; then

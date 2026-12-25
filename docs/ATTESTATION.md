@@ -249,7 +249,7 @@ against; it holds for one start of the server, so save it after each.
 |---|---|
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
 | guest policy | debug off, no migration agent (a VM of the host's choice that would get the guest's memory); report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
-| launch measurement | equals one given with `--snp-measurement`. Not given: on Azure it must be [one TIE has seen there](#azures-launch-measurements), or the check fails; on AWS and Google Cloud a warning (there it is the cloud's guest firmware, and on AWS the vCPU count too). Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go` |
+| launch measurement | equals one given with `--snp-measurement`. Not given: on Azure it must be [one TIE has seen there](#azures-launch-measurements), or the check fails.  On AWS and Google Cloud it is the cloud's guest firmware, on AWS with the vCPU count: [one TIE has seen on AWS](#awss-launch-measurements) passes, and any other is a warning. Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go` |
 | runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request. A live server whose report was not fails. In saved evidence (`tie offline`, `--receipt`) that is a warning: the firmware and launch measurement are then those of some earlier time |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
@@ -379,6 +379,36 @@ it.  AMD doesn't revoke single chips.  It raises the level instead.  With `--sav
 warning says that nothing was checked.  On December 23, 2026 it ran against AMD's service with two saved proofs from Azure (DC2as_v5), one of the
 container and one of the no-OS image: neither was revoked, by AMD's list of November 23, 2026.
 
+### AWS's launch measurements
+
+On AWS (`sev-snp`) the launch measurement covers AWS's guest firmware and the
+number of vCPUs. Without `--snp-measurement`, a value on this list passes, and the
+line says where and when TIE saw it. Any other value is a warning, not a failure.
+
+**Known means that TIE read the value on AWS machines of its own.** It isn't a
+statement by AWS, and it says nothing about other regions, sizes or later days:
+
+| launch measurement | seen on | when |
+|---|---|---|
+| `7a89cceaaba0bbdddc4f775acca3ef15d1f9bf8abccdc6115cfad7fb8eae113df3ee0bb50efa34db9c53ae065b1dc766` | us-east-2, c6a.large and m6a.large (2 vCPUs) | December 8 to 24, 2026 |
+
+The list is in the verifier (`server/internal/attest/verify/launch.go`). You don't
+have to take our word for it: AWS publishes the firmware, though not the values.
+We calculated the value above from `ovmf_img.fd` of
+[release 20260814](https://github.com/aws/uefi/releases/tag/20260814) (sha256
+`67aaae01a6f4245cc071e008859b00ea2b5c05824362c41d165c3b4751372bc9`) for 2 vCPUs,
+and it is the same:
+
+```sh
+pip install sev-snp-measure
+sev-snp-measure --mode snp --vmm-type=ec2 --vcpus=2 --ovmf=ovmf_img.fd
+```
+
+For another size, give its number of vCPUs and pin the result with
+`--snp-measurement`. AWS updates this firmware, so expect other values. A known
+value shows which firmware started the VM, not which disk it booted
+([what that leaves open](#what-an-unknown-launch-measurement-leaves-open)).
+
 ### Google Cloud's launch measurements
 
 For the [bare-metal image](#on-google-clouds-intel-tdx) on Google Cloud's Intel
@@ -420,8 +450,8 @@ Cloud, not on the server you are checking. On `azure-tdx` a pinned RTMR needs no
 paravisor TIE saw on Azure, so the RTMRs under it are what that paravisor left in them
 (zeros so far; the PCRs are the ones worth pinning).
 
-With nothing pinned, `tdx` and `sev-snp` pass with a warning for the server in a
-container; the bare-metal image needs [a known MRTD](#google-clouds-launch-measurements).
+With nothing pinned, `tdx` and `sev-snp` pass for the server in a container, with a
+warning unless the value is [one TIE has seen on AWS](#awss-launch-measurements); the bare-metal image needs [a known MRTD](#google-clouds-launch-measurements).
 What holds without it: a genuine chip signed for your nonce, debugging
 is off, and the measurements and the TLS key are what the VM that asked put there.
 
@@ -518,6 +548,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
 | AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | built and run (g6.xlarge, us-west-2; [below](#on-awss-gpu-instances)); g5 and g6e not tried |
+| AWS | none: the no-OS CPU image on Intel, AMD and Graviton, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS CPU image | **built and run** (c7i, c7a and c7g.xlarge, us-west-2; [below](#on-awss-cpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
@@ -1187,6 +1218,57 @@ prints one for the files of an image.  There is none for an image with its token
 AWS's command, and a test root in place of AWS's.  Evidence and receipts pass.  A changed image, model, GPU firmware or `LLM.CFG` starts and
 serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
 
+### On AWS's CPU instances
+
+The no-OS image for CPUs attests with NitroTPM as [the GPU image](#on-awss-gpu-instances) does: the same evidence, the same
+`tie verify`, the same receipts.  It ran on a c7i.xlarge (Intel), a c7a.xlarge
+(AMD) and a c7g.xlarge (Graviton3) ([Tested](#tested)).  The image is the ordinary one of a release, not the one for confidential VMs.
+
+**AWS vouches** that the instance started this image, with this model and these settings.  With a receipt, that it gave this
+answer to this request.
+
+**Nobody vouches for more than that:**
+
+- **No chip maker signs.**  Neither Intel, AMD nor Arm has a part in it.  If AWS lies, or somebody has AWS's hypervisor in his hands, the evidence is worth nothing.
+- **Nothing is hidden from AWS.**  The instance's memory is not encrypted against it.  Where that matters, use a confidential VM: there AMD or Intel signs.
+- **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.
+- The user data and its token are not measured.
+
+`tie verify` takes it only with `--attest-platform nitrotpm`, and says whose word it is.
+
+| in the document | what it is | the check |
+|---|---|---|
+| PCR 4 | the programs that the firmware started, by Authenticode SHA-384 | the event log replays to it, and everything that ran is the boot file given (`BOOTX64.EFI`, on Graviton `BOOTAA64.EFI`) |
+| PCR 15 | `LLM.CFG`, the build manifest and the model, in this order, from zero | the events served replay to it, and each is compared with what you give |
+| PCR 2 | drivers that the firmware loaded before the image | shown; pin it with `--pcr 2=HEX` |
+| nonce | SHA-256(nonce), or B [for a receipt](#evidence-for-a-receipt) | compared; never your own bytes |
+
+```bash
+tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm --expect IMAGE.img.expect.json \
+    [--receipt answer.json --request request.json]
+```
+
+`scripts/tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
+the server you check.
+
+- **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  `publish-aws.sh` and the import image do that now.  An AMI that exists
+  can't get one, so those of earlier releases give no evidence.  An AMI with a TPM starts only on
+  [AWS's list of instance types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-prerequisites.html), and not on Outposts, in Local Zones or
+  in Wavelength Zones.  `TPM_SUPPORT=none` makes one without.
+- **Memory at the start.**  The image reads the model whole into memory, hashes it, and gives it to the engine from there.  So the disk can't
+  show one model to the hash and another to the engine.  While a GGUF file loads, that takes the file's size beside the engine's own copy.  If there
+  is no room for both, the image starts as it did before and says on the console that this start gives no evidence.
+- **Receipts need exact mode**: `engine=--exact` in `LLM.CFG`.  The x86-64 images have it.  The ARM64 images start in fast mode, so build one with
+  `EXTRA_CFG="engine=--exact"`.
+- **Outside AWS, and without a TPM,** the image measures nothing, and `/v1/attestation` is a 404.
+- A request for evidence holds up the others while NitroTPM answers, and the document names your instance, as on the GPU instances.
+
+The code is `x86/baremetal/platform/nitro.asm`, shared with the GPU image, and `aarch64/baremetal/platform/nitro.s`.
+
+**Tested** with `make test-baremetal-nitro-x86` and `make test-baremetal-nitro-a64`, under QEMU, with a software TPM that answers AWS's command and a test
+root in place of AWS's.  QEMU's ARM machine has no TPM with the registers of AWS's, so there the driver talks to a test program through a page of
+memory.  A changed image, model or `LLM.CFG` starts and serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
+
 ### On Google Cloud's Intel TDX
 
 Run on a c3-standard-4 ([what was seen](BAREMETAL-X86.md#on-a-c3-standard-4)). There
@@ -1251,7 +1333,10 @@ them with the quote:
 - Azure's launch measurement (`TestAzureLaunchMeasurement`), on evidence
   recorded there, container and bare metal, AMD and Intel, live and with a
   receipt: pinned right, pinned wrong, not pinned and on the list, not pinned and
-  not on it. AWS's and Google Cloud's recordings still pass with the warning.
+  not on it. Google Cloud's recordings still pass with the warning.
+- AWS's launch measurement (`TestAWSLaunchMeasurement`), on evidence recorded there,
+  live and with a receipt: one on the list passes without a warning, one that isn't
+  passes with it, and a wrong pin fails.
 - The bare-metal image's evidence on Google Cloud's TDX (`TestTDXBareMetal`), made
   up with the test signer: it passes, and each of these fails: an MRTD
   neither pinned nor on the list; another program or a driver before the image
@@ -1276,6 +1361,14 @@ them with the quote:
 - The same checks with larger models, December 24, 2026: gpt-oss-20b on a g6.xlarge and a g5.xlarge, and Muse Glimmer 1.5 30B on
   a g5.xlarge, where the model is larger than the machine's memory.  All of it passed.  gpt-oss-20b's receipts
   replayed on the CPU engine, and the CPU engine's on the image.
+- The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
+  December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of
+  2.5 GB in 8 GB of memory, serving 56, 50 and 58 seconds after the instance was asked for.  `tie verify` on a Mac passed with
+  the file that the build wrote beside the image.  Five answers were the recorded ones, and each receipt got evidence that
+  passed.  For two minutes people chatted and one asked for evidence every second: every answer was right and every document
+  passed.  Refused: another image, other settings, another model, no `--attest-platform`, no token, a changed answer or
+  receipt, another request, and evidence for a nonce alone.  After a reboot, and after a stop and a start, new evidence
+  passed.  A changed image was not started on AWS.
 - The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
   2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
   Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and
@@ -1392,6 +1485,17 @@ them with the quote:
   start, `/v1/attestation` 404. It is 2.1 MB smaller (linux/amd64 7.8 MB
   against 9.9 MB stripped). The attest build has no verifier code
   (`go-sev-guest/verify`, `internal/attest/verify`).
+- `tie start aws` on AWS, m6a.large (`AmdSevSnp=enabled`), us-east-2, December 24, 2026: the container of
+  Qwen3-0.6B from v0.8.6 with the server of 4a3d2197, which the VM built itself, as no image with attestation is
+  published.  The machine check, a question and its signed answer passed, again after a reboot, and again after
+  the VM was off and on with a new address.  The launch measurement was the c6a.large's of December 8.  Refused:
+  another machine's secret, another server program, another launch measurement, Azure's platform, an instance's id
+  (AMD's report names none), and a saved answer with one word changed.  `tie stop` left nothing, also after Ctrl-C
+  while the machine was being created and while it started.
+- `tie start aws --gpu g6.xlarge`, us-west-2, December 24, 2026: a private no-OS GPU image of Qwen3-4B Q4_K_M with
+  a TPM, built from 4a3d2197.  AWS's document named the instance that was started, and the evidence for the answer's
+  receipt passed.  Refused: another instance's id, and what the Qwen3.5-4B image has to prove.  With no vCPUs of G
+  machines left, AWS refused the machine, and nothing stayed.  Not tested with it: a restart, g5 and g6e.
 - Signed receipts on AWS, c6a.large (AMD EPYC Milan, `AmdSevSnp=enabled`),
   us-east-2, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the image built
   on the VM as above, in exact mode over https, checked from a Mac through
@@ -1532,7 +1636,7 @@ them with the quote:
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
-  two pinned checks; AWS eu-west-1, m6a/r6a and larger sizes
+  two pinned checks; AWS eu-west-1, r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie verify` without `--insecure-tls`); a load balancer

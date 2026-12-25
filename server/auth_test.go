@@ -326,10 +326,10 @@ func TestAttestOpen(t *testing.T) {
 
 // A switch set to neither yes nor no stops the start, too.
 func TestSwitchesAreClear(t *testing.T) {
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		t.Setenv(name, "")
 	}
-	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {
 		for _, v := range []string{"y", "enabled", "2", "1;"} {
 			os.Setenv(name, v)
 			if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), name+"=") {
@@ -346,6 +346,18 @@ func TestSwitchesAreClear(t *testing.T) {
 	os.Setenv("TIE_EXACT", "Yes")
 	if c, _, err := parseConfig(nil, io.Discard); err != nil || !c.Exact {
 		t.Error("TIE_EXACT=Yes: ", err)
+	}
+	for _, v := range []string{"1", "true", " Yes ", "ON"} { // the engine inherits it, and reads 1 alone
+		os.Setenv("TIE_DRAFT", v)
+		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_DRAFT") != "1" {
+			t.Errorf("TIE_DRAFT=%s: %v, and the engine gets %q", v, err, os.Getenv("TIE_DRAFT"))
+		}
+	}
+	for _, v := range []string{"", "0", "False", "no", "off"} {
+		os.Setenv("TIE_DRAFT", v)
+		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_DRAFT") == "1" {
+			t.Errorf("TIE_DRAFT=%s: %v, and the engine gets %q", v, err, os.Getenv("TIE_DRAFT"))
+		}
 	}
 }
 

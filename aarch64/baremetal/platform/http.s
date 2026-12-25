@@ -11,6 +11,7 @@
 //   GET  /v1/models            the one model
 //   POST /v1/chat/completions  api.s (JSON or server-sent events)
 //   POST /v1/embeddings, POST /v1/rerank   vec.s
+//   GET  /v1/attestation       evidence, on an AWS instance with NitroTPM (nitro.s)
 //   GET  /v1/internal/boot     boot timings and memory use (boot.s)
 //   GET  /v1/internal/power    the stop signal source and the request, if any
 //   GET  /v1/internal/power/event   answered when a stop or reboot is requested
@@ -450,6 +451,31 @@ http_conn:
         bl      http_reply
         b       .Lhc_close
 17:     mov     x0, x26
+        ADRL    x1, s_p_attest                  // nitro.s
+        bl      k_streq
+        cbz     x0, 170f
+        bl      is_get
+        cbz     x0, .Lhc_405get
+        bl      ob_reset
+        mov     x0, x20
+        mov     x1, x22
+        bl      attest_http                     // the status; else x1 = code, x2 = message
+        cmp     x0, #200
+        b.ne    1701f
+        ADRL    x1, s_ct_json
+        mov     x2, #0
+        bl      http_reply
+        b       .Lhc_close
+1701:   mov     x4, x2
+        mov     x2, x1
+        mov     x3, #0
+        ADRL    x1, s_t_invalid
+        ADRL    x9, s_t_server
+        cmp     x0, #500
+        csel    x1, x9, x1, eq
+        bl      http_error
+        b       .Lhc_close
+170:    mov     x0, x26
         ADRL    x1, s_p_boot
         bl      k_streq
         cbz     x0, 171f
@@ -1165,6 +1191,8 @@ s_p_reboot:     .asciz "/v1/internal/reboot"
 s_p_power:      .asciz "/v1/internal/power"
 s_p_event:      .asciz "/v1/internal/power/event"
 s_p_event_end:
+s_p_attest:     .asciz "/v1/attestation"
+s_t_server:     .asciz "server_error"
 s_off:          .asciz "{\"status\":\"powering off\"}\n"
 s_reboot:       .asciz "{\"status\":\"rebooting\"}\n"
 s_c_busy:       .asciz "busy"

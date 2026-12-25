@@ -11,6 +11,8 @@
 //                                     in g_utf: what the client gets, piece by piece
 //   rc_write(x0 = rc, x1 = created)   "receipt":{...} at g_ob, of the request
 //                                     in g_gen
+//   rc_known(x0 = 32 bytes) -> x0 = 1: the SHA-256 of one of the last RC_KEPT
+//                                     receipts written (nitro.s)
 //
 // The model's fingerprint is not worked out here: the image's LLM.CFG has it
 // (model_sha256=) with the CRC of the model check file it was made with
@@ -21,8 +23,10 @@
         .arch   armv8.2-a
         .include "bm.inc"
 
+        .equ    RC_KEPT,        1024            // a power of two
+
         .text
-        .global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
+        .global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, rc_known, plat_date
 
 rc_unavailable:
         stp     x29, x30, [sp, #-48]!
@@ -183,6 +187,8 @@ rc_write:
         ENTER   32                              // [sp, #96]: a digest
         mov     x19, x0
         mov     x20, x1
+        LDG     x25, g_ob
+        add     x25, x25, #S_RECEIPT_AT         // the receipt itself, from { to }
         ADRL    x21, g_gen
         ADRL    x22, g_engine_info
         ADRL    x23, g_cfg
@@ -287,7 +293,44 @@ rc_write:
         mov     w0, #'}'
         bl      ob_c
         str     xzr, [x19, #RC_ON]
+        ADRL    x0, g_rc_sha                    // its sha256, for evidence that names it
+        bl      sha256_init
+        ADRL    x0, g_rc_sha
+        mov     x1, x25
+        LDG     x2, g_ob
+        sub     x2, x2, x25
+        bl      sha256_update
+        ADRL    x0, g_rc_sha
+        LDG     x9, g_rc_count
+        add     x10, x9, #1
+        STG     x10, g_rc_count
+        and     x9, x9, #RC_KEPT - 1
+        ADRL    x1, g_rc_kept
+        add     x1, x1, x9, lsl #5
+        bl      sha256_final
         LEAVE   32
+
+rc_known:
+        LDG     x9, g_rc_count
+        mov     x10, #RC_KEPT
+        cmp     x9, x10
+        csel    x9, x9, x10, lo
+        ADRL    x10, g_rc_kept
+        ldp     x11, x12, [x0]
+        ldp     x13, x14, [x0, #16]
+        mov     x0, #0
+1:      cbz     x9, 2f
+        sub     x9, x9, #1
+        ldp     x15, x16, [x10]
+        ldp     x17, x1, [x10, #16]
+        add     x10, x10, #32
+        cmp     x15, x11
+        ccmp    x16, x12, #0, eq
+        ccmp    x17, x13, #0, eq
+        ccmp    x1, x14, #0, eq
+        b.ne    1b
+        mov     x0, #1
+2:      ret
 
 // f32(w0 = float32 bits) at g_ob
 f32:    stp     x29, x30, [sp, #-16]!
@@ -332,6 +375,7 @@ ob_hex: LDG     x1, g_ob
 
         .section .rodata
 hexd:           .ascii "0123456789abcdef"
+        .equ    S_RECEIPT_AT, 10                // s_model up to the {
 s_model:        .asciz "\"receipt\":{\"spec\":\"replay-receipt/0\",\"model\":{\"name\":"
 s_sha:          .asciz ",\"sha256\":"
 s_engine:       .asciz "},\"engine\":{\"name\":\"tie\",\"version\":"
@@ -362,3 +406,9 @@ s_false:        .asciz "false"
 s_unknown:      .asciz "unknown"
 s_m_mode:       .asciz "receipts need exact mode: start the image with engine=--exact in LLM.CFG"
 s_m_model:      .asciz "this image has no checked fingerprint of its model file (model_sha256= and model_crc= in LLM.CFG, and MODEL.CRC)"
+
+        .bss
+        .balign 16
+g_rc_kept:      .skip 32 * RC_KEPT
+g_rc_sha:       .skip SHA_SIZE
+g_rc_count:     .quad 0

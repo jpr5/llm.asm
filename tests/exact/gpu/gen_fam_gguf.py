@@ -411,6 +411,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     for name, kw in (("synth-ll-g4.gguf", dict(arch="llama", heads=2, kv_heads=1, ropef=True)),
                      ("synth-ll-g4u.gguf", dict(arch="llama", heads=4, kv_heads=1, untied=True)),
+                     ("synth-ll-q8.gguf", dict(arch="llama", heads=2, kv_heads=1, ropef=True, q8=True)),
                      ("synth-q2-g4.gguf", dict(arch="qwen2", heads=4, kv_heads=2, bias=True)),
                      ("synth-gr-g4.gguf", dict(arch="granite", heads=4, kv_heads=1)),
                      ("synth-ll-h64.gguf", dict(arch="llama", heads=4, kv_heads=1, ropef=True, hd=64, six=False)),

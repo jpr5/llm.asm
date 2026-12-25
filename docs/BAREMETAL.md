@@ -120,7 +120,8 @@ when the image serves without memory protection), `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`, structured output with
 `response_format` included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
-and `POST /v1/rerank` (below), `GET /v1/internal/boot`,
+and `POST /v1/rerank` (below), `GET /v1/attestation` (on an AWS instance with a
+TPM: [ATTESTATION.md](ATTESTATION.md#on-awss-cpu-instances)), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
 route is answered while they do ([Requests at once](#requests-at-once)).

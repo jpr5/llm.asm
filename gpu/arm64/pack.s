@@ -13,42 +13,9 @@
 // ============================================================================
         .include "engine.inc"
         .include "kernels120.inc"
+        .include "pack.inc"
 
         .equ    Q35_STATE, 64
-        .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
-
-.macro  CQ      off, field                      // a pointer from the call
-        ldr     x9, [x1, #\field]
-        str     x9, [x0, #\off]
-.endm
-.macro  CD      off, field                      // a number from the call
-        ldr     w9, [x1, #\field]
-        str     w9, [x0, #\off]
-.endm
-.macro  OQ      off, field                      // a pointer from the context
-        ldr     x9, [x2, #\field]
-        str     x9, [x0, #\off]
-.endm
-.macro  GRID    x, y, z
-        str     \x, [x3, #GRID_X]
-        strh    \y, [x3, #GRID_Y]
-        strh    \z, [x3, #GRID_Z]
-.endm
-.macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
-        CQ      \off, OPA_\slot\()_VA
-.endm
-.macro  QNEW    k, split=0                      // -> x0 = one more launch's slot, or 0
-        IMM     w0, KO_\k
-        mov     w1, #KR_\k
-        IMM     w2, KS_\k
-        mov     w3, #KB_\k
-        mov     w4, #\split
-        bl      q_new
-.endm
-.macro  LDB     r                               // FMT_Q8E's row stride: the rows, to 32
-        add     \r, \r, #31
-        and     \r, \r, #~31
-.endm
 
         .text
 // ------------------------------------------------------------------ writers --
@@ -310,6 +277,23 @@ a_x_attn_b:                                     // 8 tokens a CTA, a warp a toke
         GRID    w9, w11, w10
         ret     x15
 
+// k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)
+        .globl  a_x_attn_p
+a_x_attn_p:
+        mov     x14, x30
+        bl      a_x_attn_b
+        ldr     x9, [x2, #OC_XATT]
+        str     x9, [x0, #0x1a0]
+        ldr     w9, [x1, #ATA_NH]
+        lsr     w9, w9, #2
+        str     w9, [x0, #0x1ac]                // CTAs in x
+        ldr     w10, [x1, #OPA_ROWS]
+        mul     w9, w9, w10
+        mov     w10, #XATT_SLOT
+        mul     w9, w9, w10
+        str     w9, [x0, #0x1a8]                // bytes a chunk
+        ret     x14
+
 // one token: a CTA a chunk of 512 positions, its outputs and records in
 // FMT_Q8E's int8 rows, then the merge (a second launch)
 a_x_attn_c:
@@ -405,7 +389,12 @@ a_x_copy:
 a_last_row:
         CQ      0x160, OPA_OUT_VA
         CQ      0x168, OPA_IN_VA
-        OQ      0x170, OC_STATE
+        ldr     x9, [x2, #OC_STATE]             // (the kernel reads the rows at +16 of the dense kernels' block)
+        LDRG    w10, ops_ctx + OC_FAM
+        cmp     w10, #FAM_QWEN35
+        b.ne    1f
+        add     x9, x9, #Q35_STATE
+1:      str     x9, [x0, #0x170]
         ldr     w9, [x1, #OPA_K]
         str     w9, [x0, #0x178]
 by256:  add     w9, w9, #255
@@ -909,6 +898,24 @@ p_x_att_b:                                      // groups of 4, at most 65,536 p
         cmp     w9, w10
         b.hi    no
         b       p_x_att
+        .globl  p_x_att_p
+p_x_att_p:                                      // p_x_att_b, a cache of whole tiles of 32 positions, and slots for
+        ldr     w9, [x0, #ATA_KVSTRIDE]         // the prompt so far
+        tst     w9, #(32 * 512 - 1)
+        b.ne    no
+        LDRG    w9, ops_ctx + OC_START
+        ldr     w10, [x0, #OPA_ROWS]
+        add     w9, w9, w10
+        add     w9, w9, #511
+        lsr     w9, w9, #9
+        mul     w9, w9, w10
+        ldr     w10, [x0, #ATA_NH]
+        lsr     w10, w10, #2
+        umull   x9, w9, w10
+        LDRG    w10, ops_ctx + OC_XATT_N
+        cmp     x9, x10
+        b.ls    p_x_att_b
+        b       no
 p_x_att_c:                                      // groups of 4, a cache of whole tiles of 32 positions and
         ldr     w9, [x0, #ATA_NKV]              // at most 128 chunks, whose outputs fit FMT_Q8E's rows
         cbz     w9, no

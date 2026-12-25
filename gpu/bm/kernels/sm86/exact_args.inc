@@ -731,10 +731,27 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
 .r: ret
 
 %ifndef SASS_SM120
-p_x_norm16:                             ; k_x_norm_16: whole 512s
+; x35_new() -> ZF clear: this GPU has given the CPU engine's bytes with exact mode's newer
+; Qwen3.5 kernels (k_x_norm_16, k_x_dot_q4kg_4, k_x_attn35_q): an L40S, or rows under test
+; were asked for. Keeps the registers but eax
+x35_new:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    call kh_sm89
+    test eax,eax
+    jz .r
     xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],142
+    sete al
+    test eax,eax
+.r: ret
+p_x_norm16:                             ; k_x_norm_16: whole 512s
+    call x35_new
+    jz .no
     test dword [rdi+OPA_K],511
     jz p_x_norm
+.no:
+    xor eax,eax
     ret
 %endif
 p_x_norm:

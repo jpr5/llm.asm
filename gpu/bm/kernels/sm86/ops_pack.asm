@@ -104,6 +104,7 @@ pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 %ifndef SASS_SM120                      ; (not run on such a card)
+%include "q5r_rows.inc"
 %include "newx_rows.inc"
 %include "heads_rows.inc"
 %include "mamba_rows.inc"
@@ -724,7 +725,11 @@ a_last_row:
     add eax,255
     shr eax,8
     GRID eax,1,1
-    ret
+    cmp dword [rdx+OC_FAM],FAM_QWEN35   ; its state block holds the dense kernels' (B at +16)
+    jne .r
+    mov ecx,0x170
+    jmp q3_state
+.r: ret
 
 ; ---------------------------------------------------------------------------
 ; Shapes: (rdi = QMD in the chain, rsi = OPA, edx = B, rcx = OPS context),
@@ -1601,6 +1606,7 @@ pack_derive:
 %include "gemma_args.inc"
 %include "moe_lists_args.inc"
 %include "mamba_args.inc"
+%include "q5r_args.inc"
 %include "nmoe_args.inc"
 %include "gptoss_args.inc"
 %include "muse_args.inc"

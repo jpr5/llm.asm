@@ -173,8 +173,13 @@ def size(dims, t):
     a, b = TYPES.get(t, (1, 4)); return n * b // a
 
 
-def apply(g, ops, path):
-    """write base file g with the changes ops to path"""
+ROOM = 1 << 16                                                              # what a change may add to the header of a file in place
+
+
+def apply(g, ops, path, place=None):
+    """write base file g with the changes ops to path. place (a dict, empty at first, for calls with one path): only what
+    differs from the file of the call before is written, for a base file of a hundred megabytes in thousands of versions. One
+    more key at the end, "general.room", then keeps the tensors at one place"""
     kv = [list(x) for x in g.kv]; tn = [[n, list(d), t, o] for n, d, t, o in g.tn]; nk = nt = None; cut = 0; flips = []; numbers = []; extra = 0; again = set()
     toks, mergs, types = {}, {}, {}
     find = lambda k: next((x for x in kv if x[0] == k), None)
@@ -284,20 +289,42 @@ def apply(g, ops, path):
                 end += -end % 4096; x[3] = end; end += size(x[1], x[2])
         if end > 3 << 30:                                                   # a model of that size is no bug
             raise OverflowError("a file of %d bytes" % end)
+    if place is not None:
+        kv.append(["general.room", struct.pack("<IQ", 8, 0)])
     h = [b"GGUF", struct.pack("<IQQ", 3, (len(tn) if nt is None else nt) % (1 << 64), (len(kv) if nk is None else nk) % (1 << 64))]
     for k, v in kv:
         k = k.encode("utf-8", "surrogateescape"); h += [struct.pack("<Q", len(k)), k, v]
     for n, d, t, o in tn:
         n = n.encode("utf-8", "surrogateescape"); h += [struct.pack("<QI", 0, 0)[:0], struct.pack("<Q", len(n)), n, struct.pack("<I%dQIQ" % len(d), len(d), *(x % (1 << 64) for x in d), t, o % (1 << 64))]
+    room = g.data + ROOM - sum(map(len, h))
+    if place is not None and room >= 0:
+        h[3 * len(kv) + 1] = struct.pack("<IQ", 8, room) + b"-" * room
     h = b"".join(h); h += b"\0" * (-len(h) % g.align)
-    with open(path, "wb") as f:
-        f.write(h); f.write(memoryview(g.b)[g.data:])
+    old = place is not None and place.get("g") is g and place["head"] == len(h) and place["path"] == path
+    if place is not None:
+        whole = len(h) + len(g.b) - g.data
+        place.update(g=g, path=path, head=len(h), spots=place["spots"] if old else [], whole=whole)
+    with open(path, "r+b" if old else "wb") as f:
+        f.write(h)
+        if old:                                                             # what the file before had of its own
+            was = f.seek(0, 2); data = memoryview(g.b)[g.data:]
+            if was < whole:
+                was = max(was, len(h)); f.seek(was); f.write(data[was - len(h):])
+            f.truncate(whole)
+            for at in place["spots"]:
+                if at < whole:
+                    f.seek(at); f.write(data[at - len(h):at - len(h) + 4])
+            place["spots"] = []
+        else:
+            f.write(memoryview(g.b)[g.data:])
         if end > len(g.b) - g.data:
             f.truncate(len(h) + end)
         for name, at, bits in numbers:
             x = next((x for x in tn if x[0] == name), None)
             if x and size(x[1], x[2]) >= 4 and x[3] < end:
-                f.seek(len(h) + x[3] + at % (size(x[1], x[2]) // 4) * 4); f.write(struct.pack("<I", bits))
+                at = len(h) + x[3] + at % (size(x[1], x[2]) // 4) * 4; f.seek(at); f.write(struct.pack("<I", bits))
+                if place is not None:
+                    place["spots"].append(at)
         for at, byte in flips:
             f.seek(at % len(h)); f.write(bytes([byte]))
         if cut:

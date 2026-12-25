@@ -393,6 +393,22 @@ In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 
+One token's attention, `k_h_attn_1bw`, has two ways.  Up to 255 positions a
+workgroup does one query head.  Eight heads read the same keys and values, so
+after a long prompt that was eight times the reading, and most of the time went
+into waiting for it.  From 256 positions on (`HF_SPLIT_MIN` in `gptoss_args.inc`) the
+workgroups of a KV head share the positions, as many as there are SMs for (16 at
+most), and each does all eight heads for its share.  Their sums go to device
+memory, and the workgroup that comes last joins them, as upstream's
+`k_fused_qk_rope_gqa` does on SM120.  The kernel writes its output as int8 too, so the
+matrix after it runs on `k_x_gr_q80`.
+
+The atomic that counts the workgroups is `S_ATOMG_INC_GPU` (`exact_ext.inc`).
+Upstream's `S_ATOMG_E_INC_STRONG_GPU` and `S_CGAERRBAR` are SM120's: an L4 stops at the
+atomic with "Illegal Instruction Encoding" (Xid 13).  The address words of that
+message aren't the instruction's.  It was found with copies of the engine that
+have an `EXIT` at one place after another.
+
 An A10G, an L4 and an L40S have run ggml-org's MXFP4 file (AWS g5.xlarge, g6.xlarge and
 g6e.xlarge, driver 595.112.07, December 24, 2026). In exact mode the five recorded answers were the CPU
 engine's, and so was every logit after 36 prompts of 1 to 1,700 tokens on three small
@@ -401,17 +417,32 @@ also ran the small files with a context of 60,000 tokens, whose prompts take
 `k_x_attn_tw_h64`. In fast
 mode the most likely token was exact mode's after the same four prompts, with a KL
 divergence of at most 0.0012. Other GPUs refuse the model in both modes (`p_go_ran`,
-`x_ran`). Tokens a second, beside llama.cpp v1.2.0 with flash attention on the same
-card and file:
+`x_ran`).
 
-| | A10G exact | fast | llama.cpp | L4 exact | fast | llama.cpp | L40S exact | fast | llama.cpp |
-|---|---|---|---|---|---|---|---|---|---|
-| prompt of 512 | 4,907 | 5,550 | 4,925 | 3,450 | 3,720 | 3,690 | 12,000 | 13,030 | 12,577 |
-| prompt of 2,048 | 4,107 | 5,543 | 4,970 | 2,860 | 3,750 | 3,617 | 9,860 | 12,880 | 12,668 |
-| prompt of 8,000 | 2,569 | 5,166 | 4,742 | 1,780 | 3,550 | 3,404 | 6,060 | 12,080 | 12,102 |
-| writing | 145.3 | 155.3 | 154.8 | 85.1 | 85.6 | 86.7 | 196.6 | 216.2 | 225.4 |
-| writing after 2,048 | 139.2 | 148.9 | 150.5 | 82.3 | 81.6 | 84.0 | 186.1 | 207.8 | 217.0 |
-| writing after 8,000 | 128.0 | 131.0 | 143.3 | 74.2 | 71.8 | 80.2 | 175.5 | 183.4 | 203.9 |
+Tokens a second in fast mode, beside llama.cpp v1.2.0 with flash attention on the same card
+and file.  The A10G and the L4 (one of Google's; llama.cpp's reading of 512 and 8,000 there is from an
+earlier session) ran `k_h_attn_1bw`; the L40S still `k_h_attn_1bo`, the kernel before it,
+until it has run the new one (`go_new_ran` in `gptoss_args.inc`).
+
+| | A10G fast | llama.cpp | L4 fast | llama.cpp | L40S fast | llama.cpp |
+|---|---|---|---|---|---|---|
+| prompt of 512 | 5,551 | 4,972 | 3,630 | 3,605 | 13,030 | 12,577 |
+| prompt of 2,048 | 5,544 | 4,970 | 3,630 | 3,395 | 12,880 | 12,668 |
+| prompt of 8,000 | 5,163 | 4,742 | 3,450 | 3,404 | 12,080 | 12,102 |
+| writing | 157.4 | 154.8 | 87.8 | 85.5 | 216.2 | 225.4 |
+| writing after 2,048 | 155.1 | 151.0 | 85.9 | 82.7 | 207.8 | 217.0 |
+| writing after 8,000 | 148.2 | 143.6 | 81.9 | 79.3 | 183.4 | 203.9 |
+
+Exact mode, and its share of fast mode's speed:
+
+| | A10G | L4 | L40S |
+|---|---|---|---|
+| prompt of 512 | 4,902 (88%) | 3,230 (89%) | 12,000 (92%) |
+| prompt of 2,048 | 4,102 (74%) | 2,730 (75%) | 9,860 (77%) |
+| prompt of 8,000 | 2,567 (50%) | 1,690 (49%) | 6,060 (50%) |
+| writing | 145.0 (92%) | 84.6 (96%) | 196.6 (91%) |
+| writing after 2,048 | 138.6 (89%) | 81.4 (95%) | 186.1 (90%) |
+| writing after 8,000 | 127.9 (86%) | 73.1 (89%) | 175.5 (96%) |
 
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
 (`test_xgptoss.py`), then whole prompts and generated tokens of three small files
@@ -451,6 +482,10 @@ which loses nothing: the codes minus 16 and the file's own scales
 (`q5_conv.inc`; `PL_AS` says that a layout's device rows are of another type).
 Unsloth's 30B-A3B file has a Q5_1 matrix in each layer with experts; it becomes
 Q8_0 rows by the float route, as on the CPU.
+For one token's products the pack also makes rows of five bits a weight from those at
+load (`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), which
+`k_x_gr_q50` reads (`exact_gemvr.inc`); prompts keep the Q8_0 rows (`q5r_args.inc`,
+`LAY_Q5ROWS`).
 `ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
 program pads it with rows of zeros (`perm pad to=64`).
 
@@ -464,39 +499,50 @@ is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
 the pack's Q4_K rows, and `k_x_gt_q40` reads it.
 
-*Which files start.* A card has run Nemotron 3 Nano 4B, an L4. So that file starts in
-fast mode on the cards of this pack, and in exact mode on the L4 alone (`x_ran`, by the
-architecture `nemotron_h`). Its rows are `mamba_rows.inc`'s and `nemotron_rows.inc`'s, and
-`p_nh` keeps every other file out of them. Files with experts and Granite's start in
-neither mode: the experts' rows and the attention with 16 heads a KV head are `MROW`s, a
-`TROW` and an `XROW` in one ("Rows that no card has run"). `tie build` has no GPU form for
-any of these models; `scripts/gpu/container.sh` makes the container for the 4B
-([gpu/README.md](../gpu/README.md#the-gpu-container)).
+*Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B. So that file
+starts in fast mode on the cards of this pack, and in exact mode on those three (`x_ran`, by the
+architecture `nemotron_h`). Its rows are in `mamba_rows.inc`, `nemotron_rows.inc` and
+`q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts and
+Granite's start in neither mode: the experts' rows and the attention with 16 heads a KV
+head are `MROW`s, a `TROW` and an `XROW` in one ("Rows that no card has run"). `tie build`
+has no GPU form for any of these models; `scripts/gpu/container.sh` makes the container for
+the 4B ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
-On an L4 (Google g2-standard-4, driver 595.112.07, December 24, 2026), against the CPU
-engine with `--exact` on the same machine:
+On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24, 2026),
+against the CPU engine with `--exact` on the same machine:
 
 - NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`: all logits after prompts of 1, 20, 106
   and 600 tokens, the same bytes; the five recorded requests
   ([EXACT.md](EXACT.md#reference-answers)) through the server and `tie-gpu`, the recorded
-  tokens.
+  tokens. The matrices' kernels before these (`k_x_mv_*`, `k_x_mm_*`, `k_x_gt_q80`) gave
+  the same, and all logits of 48 written tokens after two prompts were the same with both.
 - The five small files below, two shaped as Nemotron 3.5 and two as Granite 4.0-H: all
   logits after eight prompts each, of 1 to 600 tokens, two of them in chunks of 4 and of 64,
   the same bytes.
-- Fast mode, the 4B: KL to exact mode's logits 1.0e-3 after prompts of 100, 106 and 700
-  tokens, with the same top token.
+- Fast mode, the 4B: KL to exact mode's logits 0.9e-3 to 1.3e-3 after prompts of 100, 106
+  and 700 tokens, with the same top token.
 
-Speed with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on
-the same card and file:
+Speed of fast mode with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0
+(`-ngl 99 -fa 1`) on the same L4 and L40S and file:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| exact | 2,650 | 2,280 | 53.0 |
-| fast | 4,500 | 4,220 | 56.7 |
-| llama.cpp v1.2.0 | 4,409 ± 121 | 4,375 ± 21 | 83.1 |
+| A10G | 5,210 | 5,090 | 138.3 |
+| L4 | 4,900 | 4,670 | 79.2 |
+| L4, llama.cpp | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
+| L40S | 12,480 | 12,340 | 194.7 |
+| L40S, llama.cpp | 16,030 ± 711 | 16,375 ± 160 | 221.8 |
 
-Writing is the slow part: 70% of a token is the one-row products of the Q5_0 matrices, which
-the device holds as Q8_0 rows, half as many bytes again.
+Exact mode on the same machines, and what it costs against fast mode:
+
+| tokens/s | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|
+| A10G | 3,920 (25%) | 3,350 (34%) | 134.6 (3%) |
+| L4 | 3,640 (26%) | 3,020 (35%) | 77.1 (3%) |
+| L40S | 10,270 (18%) | 8,920 (28%) | 188.6 (3%) |
+
+Of a written token on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
+Q4_K ones 17%, the LM head and the other Q8_0 one 14%.
 
 `make test-exact-gpu-prompts-mamba` and
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
@@ -1024,8 +1070,10 @@ differs from sm86:
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
 - `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
-  the dense Qwen3 and Qwen3.5 rows here too, under test (`new120_rows.inc`): no
-  Blackwell card has run them.  `audit_exact.py --int-lat 5` checks their timing
+  the dense Qwen3 and Qwen3.5 rows here too (`new120_rows.inc`): on a DGX Spark, whose GPU
+  has run them, and elsewhere only under test.  `k_x_attn_p`, the prompt attention that
+  reads the keys once ([below](#exact-attention-for-long-prompts)), is under test everywhere.
+  `audit_exact.py --int-lat 5` checks their timing
   against SM120's longer integer latency.
 - The doorbell page is class C661's, mapped through BAR1, as NVIDIA's own
   clients map it from Hopper on. `scripts/gpu/nvrm_sm120.py` changes the build
@@ -2566,14 +2614,18 @@ ones, one binary64 ulp low; that cannot change beta, and no case of it in the
 decay's logarithm has been seen.
 
 `tests/exact/gpu/test_x35.py` checks each kernel on the SASS emulator
-against `exact_ref.c`, also with registers, predicates and shared memory
-starting as noise (`XEMU_POISON=1`); `make test-exact-gpu-audit` runs them
+against `exact_ref.c`; `make test-exact-gpu-audit` runs them
 under the hazard audit (the binary64 kernel under `XEMU_COLLECT=1` instead:
 upstream's emulator does not have its instructions). `gen_fam_gguf.py`'s
 `synth-q35-g4.gguf` is a whole small model of these types: `make
 test-exact-gpu-prompts-q35` compares its logits on the emulator with the CPU
 engine's for prompts of 1, 5 (a one-token tail) and 9 ids and for the decode
 step after 3.
+
+In the SASS emulator, and in the one for Radeon cards, a launch's registers, predicates
+and shared memory start as noise, one word in eight an infinity or a NaN, because a
+card's hold what an earlier launch left there.  A kernel that uses a place it has not
+written gives a wrong answer in every such test.  `XEMU_POISON=0` starts them as zeros.
 
 The 27B files (Qwen3.5, Qwen3.6, Qwen3.8) have 24 query heads on 4 KV heads and
 48 value heads on 16 key heads.  In a group of 6, two CTAs of `k_x_attn35_b`
@@ -2650,17 +2702,27 @@ Two more files on the L4 (g6.xlarge, session tie-q38-l4), fast mode, the same ch
 The request with another text is the sampled one in both.  The most likely token is
 the same everywhere.
 
-tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention off / on
-(`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
+Fast mode in tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention
+off / on (`tieops lbench`, `llama-bench`; llama.cpp did not run on the A10G):
 
 | | 512-token prompt | 4,096-token prompt | 128 tokens written |
 |---|---|---|---|
-| L40S, exact | 1,286 | 1,112 | 25.1 |
-| L40S, fast | 2,777 | 2,626 | 40.3 |
+| L40S | 2,836 | 2,717 | 40.3 |
 | L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
-| A10G, fast | 1,202 | 1,110 | 28.1 |
-| L4, fast | 845 | 809 | 14.8 |
+| A10G | 1,202 | 1,110 | 28.1 |
+| L4 | 845 | 809 | 14.8 |
 | L4, llama.cpp | 828 / 631 | 796 / 829 | 14.9 / 14.9 |
+
+What exactness costs, on the L40S (session tie-q38-l40sc, both modes one after the other):
+
+| | 512-token prompt | 4,096-token prompt | 128 tokens written |
+|---|---|---|---|
+| exact mode, tok/s | 1,809 | 1,490 | 32.9 |
+| of fast mode's | 64% | 55% | 82% |
+
+Its matrices take `k_x_gs_*` and `k_x_gr_*`
+([below](#exact-gemvs-that-read-a-row-in-one-piece)).  Of a 512-token chunk of the long
+prompt they take 61%, the attention 20% and the delta rule 9%.
 
 Of a 512-token chunk of the long prompt on the L4, the matrix products take 79% in
 fast mode, the delta rule 10% and the attention 5%.
@@ -2842,7 +2904,8 @@ gpt-oss-20b, Qwen3-4B and Qwen3.5-4B, so exact mode takes them there: their rows
 (`newx_rows.inc`) stand ahead of the older ones, with predicates (`p_.._n`) that ask for a
 GPU of `x_new_ran` (`exact_moe_args.inc`).  Other GPUs keep the older kernels.  `_q4kg`
 and `_iq4xs` have lists of their own: an L4 takes them for every model (`x_newe_ran`), an
-A10G and an L40S for Qwen4, the one they have run with them (`x_newe_q4`).
+A10G and an L40S for Qwen4, the one they have run with them (`x_newe_q4`).  Nemotron 3 Nano
+4B's rows are its own (`q5r_rows.inc`), and `k_x_gr_q50` is its alone.
 
 ### Exact prompt matrices through shared memory
 
@@ -2896,6 +2959,17 @@ which thread holds what:
   its first token's first position to its last token's last, and each token
   takes the positions of its own window from them. Its tiles take turns in two
   places, the next one's rows on the way while the warps read this one.
+- `k_x_attn_p` (`exact_attnp.inc`) is `k_x_attn_b` for prompts of more than one chunk,
+  under test: no card has run it. It reads the keys once. Each chunk's outputs, `M_c` and
+  `S_c` go to GPU memory (`OC_XATT`, up to 256 MiB, taken only with the kernels under
+  test), and the merge comes after the last chunk. Its tiles take turns as
+  `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
+  on its way as well before the warps need it. It takes a context that is a multiple of 32.
+- `k_x_attn35_q` (`exact_attn35q.inc`, under test: no card has run it) takes a prompt's
+  chunk with heads of 256 for groups of 2 to 8.  A warp has eight queries, one after
+  another through the tokens' heads, so a group of 6 has no head twice, and each query
+  ends at its own position.  K and V rows come straight from the cache, four at a time
+  with the next four on their way.  Caches of up to 32,768 positions.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which

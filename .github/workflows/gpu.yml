@@ -119,7 +119,7 @@ jobs:
         run: sudo env "PATH=$PATH" make test-gpu-fail
 
   programs:
-    name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit
+    name: Graph programs (NASM source, read back whole)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -135,10 +135,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils binutils-aarch64-linux-gnu qemu-user
           make test-spark-hello test-spark-steps test-arm64-engine
       - run: make test-gpu-accuracy
-      # The exact kernels on upstream's SM86 emulator: the static pass over the
-      # whole image, then the emulator tests' cases with every hazard collected
-      # (about five minutes)
-      - run: make test-exact-gpu-audit
       # No FMAX / FMIN of the sm86 images reads an immediate MOV's register
       # under 5 cycles after it (a second)
       - run: make test-gpu-fmnmx-imm
@@ -152,22 +148,41 @@ jobs:
           make test-gpu-contexts
       # Fast mode's gated attention, for 1 to 8 query heads a KV head
       - run: make test-gpu-gated
+      - run: make test-gpu-fast35
+
+  # The exact kernels on upstream's SM86 emulator: the static pass over the
+  # whole image, then the emulator tests' cases with every hazard collected
+  audit:
+    name: sm86 exact kernels' hazard audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nasm and numpy
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-exact-gpu-audit
 
   hostile:
     name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        what: [files, nv]
+        include:
+          - { what: the containers' engine, make: test-gpu-hostile-files HOSTILE_PART=null }
+          - { what: the tracing driver, make: test-gpu-hostile-files HOSTILE_PART=trace }
+          - { what: the ARM64 engine, make: test-gpu-hostile-nv }
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make gcc libc6-dev python3-numpy
-      - run: make test-gpu-hostile-${{ matrix.what }}
+      # (no changes at random here: they are the nightly run's)
+      - run: make ${{ matrix.make }}
 
   finite:
     name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)

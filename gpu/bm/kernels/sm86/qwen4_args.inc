@@ -716,7 +716,11 @@ q4_delta:
     mov dword [r13+13*4],1
     mov dword [r13+14*4],1
     lea rdi,[r13+QSLOT]
+%ifdef SASS_SM120
     lea rsi,[rel q35_k_delta128_prefill]
+%else
+    call delta_kernel
+%endif
     mov edx,128
     mov ecx,0x400
     mov r8d,128

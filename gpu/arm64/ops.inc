@@ -23,6 +23,7 @@
         .equ    LAY_Q8ROWS, 3
         .equ    LAY_HOST, 4
         .equ    LAY_Q4ROWS, 5
+        .equ    LAY_Q5ROWS, 6
         .equ    LAY_ANY, 0xffffffff
         .equ    FMT_F32, 1
         .equ    FMT_Q8_1, 2
@@ -301,7 +302,12 @@
         .equ    OC_Q8E, 168
         .equ    OC_Q8E_XS, 176
         .equ    OC_Q8E_XSUM, 184
-        .equ    OC_SIZE, 192
+        .equ    OC_SEQ, 192
+        .equ    OC_XATT_N, 196
+        .equ    OC_XATT, 200
+        .equ    OC_SIZE, 208
+        .equ    XATT_SLOT, 2304
+        .equ    XATT_MOST, 116508
         .equ    MAX_CHUNK, 512
         .equ    BIG_CHUNK, 2048
         .equ    GK_DECODE, 0

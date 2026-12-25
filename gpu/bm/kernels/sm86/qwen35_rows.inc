@@ -25,6 +25,10 @@ ROW OP_QUANT, WT_NONE, LA, ONE, F35, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, q35_k_quan
 extern q35_k_quant_q8_batch
 ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_batch, 32, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 %endif
+%ifndef SASS_SM120
+; ... the next values on their way (fast35.inc): the same bytes
+TROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, k_quant_q8xs_a, 64, 0x400, 256, 1, q_quantxs, 0, 9, 4096
+%endif
 ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_xs_batch, 48, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 ; embeddings (upstream's legacy launch: 32 threads, 64 registers)
 ROW OP_EMBED, WT_Q8_0, LG, ANYB, F35, 0, FMT_F32, PC_ANY, p_k256d, 0, q35_k_embed_q8_fast, 32, 0x400, 256, 1, q_embed8, 0, 9, 4096
@@ -50,6 +54,10 @@ ROW OP_MATMUL, WT_Q8_0, LQ, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_q8dp, 0, q35_
 ROW OP_MATMUL, WT_Q8_0, LQ, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_ab_pair, OP_MATMUL, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_ab_pair, 0, 9, 4096
 ROW OP_MATMUL, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mvg, 0, q35_k_mv_q4kg, 96, 0x400, 128, 1, q_mvg, 0, 9, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mvg, 0, q35_k_mv_q5kg, 96, 0x400, 128, 1, q_mvg, 0, 9, 4096
+%ifndef SASS_SM120
+; ... four blocks of a row at a time (fast35.inc): the same bytes
+TROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mv6, 0, k_mv_q6kg_4, 128, 0x400, 128, 1, q_q6mv, 0, 9, 4096
+%endif
 ROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_k256, 0, q35_k_matvec_q6_k_q8_1, 48, 0x400, 128, 1, q_q6mv, 0, 9, 4096
 ; projections: a chunk of 16 or more, the GGUF-block IMMA GEMMs (stream-K or tiles)
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
@@ -57,6 +65,9 @@ ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MA
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
 %ifndef SASS_SM120
 ; Ada: what those launch as whole tiles, on tiles of 128 rows (kq128.inc): the same bytes
+; ... and what whole tiles of 128 rows would leave SMs idle for, split between the SMs by steps
+TROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, q_kg, 0, 17, 8192
+TROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, q_kg, 0, 17, 8192
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg_whole, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, q_kg_whole, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg_whole, 0, k_kq6g_imma_128, 248, 0xD400, 256, 1, q_kg_whole, 0, 17, 8192
 %endif
@@ -81,6 +92,10 @@ ROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q4k_hmma_sm86, 122, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q5k_hmma_sm86, 126, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q6k_hmma_sm86, 126, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
+%endif
+%ifndef SASS_SM120
+; ... a few rows (ssm_alpha, ssm_beta) for four tokens or more (fast35.inc): the same bytes
+TROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_dot4, 0, k_dot_q4kg_4, 128, 0x400, 128, 1, q_dot4, 0, 9, 4096
 %endif
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_gemv_q4k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096

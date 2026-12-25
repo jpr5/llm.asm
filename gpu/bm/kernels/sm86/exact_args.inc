@@ -61,6 +61,12 @@ pack_forms_alloc:
     jz .oom
     mov [rbx+OC_Q8X_SS],rax
     mov edi,KQ_FX_BYTES
+%ifndef SASS_SM120
+    mov eax,[rel ops_ctx+OC_SMS]        ; (a tile of 128 x 128 for each SM: q_kg)
+    shl eax,16
+    cmp eax,edi
+    cmova edi,eax
+%endif
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -112,6 +118,25 @@ pack_forms_alloc:
     call x_moe_alloc                    ; a file with experts: their h rows
     test rax,rax
     jnz .oom
+%endif
+%ifndef X_NO_Q35                        ; k_x_attn_p's chunks (exact_attnp.inc): a row of max K
+    test dword [rel ops_mode],PM_XTEST  ; values, and an eighth more, a token and chunk
+    jz .xa
+    mov eax,[rbx+OC_SEQ]
+    add eax,511
+    shr eax,9
+    imul rax,r12
+    mov ecx,XATT_MOST
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [rbx+OC_XATT_N],eax
+    imul rdi,rax,XATT_SLOT
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_XATT],rax
+.xa:
 %endif
     xor eax,eax
     pop r12
@@ -383,6 +408,38 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     GRID eax,r8w,1
     ret
 
+%ifndef X_NO_Q35                        ; (sm70 has no such row)
+; k_x_attn_p: as k_x_attn_b, with slots for the chunks (exact_attnp.inc)
+a_x_attn_p:
+    call a_x_attn_b
+    mov rax,[rdx+OC_XATT]
+    mov [rdi+0x1a0],rax
+    mov eax,[rsi+ATA_NH]
+    shr eax,2
+    mov [rdi+0x1ac],eax                 ; CTAs in x
+    imul eax,[rsi+OPA_ROWS]
+    imul eax,eax,XATT_SLOT
+    mov [rdi+0x1a8],eax
+    ret
+p_x_att_p:                              ; p_x_att_b, a cache of whole tiles of 32 positions,
+    test dword [rdi+ATA_KVSTRIDE],32 * 512 - 1 ; and slots for the prompt so far
+    jnz .no
+    mov eax,[rsi+OC_START]
+    mov ecx,[rdi+OPA_ROWS]
+    lea eax,[rax+rcx+511]
+    shr eax,9
+    imul eax,ecx
+    mov ecx,[rdi+ATA_NH]
+    shr ecx,2
+    imul rax,rcx
+    mov ecx,[rsi+OC_XATT_N]
+    cmp rax,rcx
+    jbe p_x_att_b
+.no:
+    xor eax,eax
+    ret
+%endif
+
 %ifndef X_NO_Q35                        ; (QNEW: exact_moe_args.inc; sm70 has no such row)
 ; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing
 ; reads those between a norm's readers and the output projection's quant)
@@ -538,6 +595,13 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
     jmp p_x_norm
 .r: ret
 
+%ifndef SASS_SM120
+p_x_norm16:                             ; k_x_norm_16: whole 512s
+    xor eax,eax
+    test dword [rdi+OPA_K],511
+    jz p_x_norm
+    ret
+%endif
 p_x_norm:
     xor eax,eax
     test dword [rdi+OPA_K],31
@@ -702,7 +766,14 @@ p_x_att:
 ; (the CPU engines' loaders, docs/GPU-OPS.md "Exact mode"): a layer's Q6_K
 ; matrix by the integer route, its Q5_K matrices by the float route, and the
 ; Q4_K attn_q and attn_k of a layer whose attn_v is Q6_K by the float route.
+; And for one token's products in both modes: a Q5_0 matrix's rows of five bits
+; (LAY_Q5ROWS, q5r_args.inc)
 pack_derive_alt:
+%ifdef Q5R_ROWS
+    call q5r_derive
+    test eax,eax
+    jnz .got
+%endif
     push rbx
     push r12
     mov rbx,rdi
@@ -798,6 +869,8 @@ pack_derive_alt:
     call x35_derive
     jmp .r
 %endif
+.got:
+    ret
 
 section .bss
 g_dname:        resb 128

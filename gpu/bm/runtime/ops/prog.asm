@@ -154,7 +154,7 @@ extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs, log_f64
 
 global ops_entry, ops_probe, ops_gguf_arch
-global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
+global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, zero_dev
 global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
@@ -4092,6 +4092,8 @@ alloc_forms:
     test r12d,FMT_Q8XS | FMT_Q8E
     jz .fx
     ; the pack sizes its own GGUF-block GEMM forms
+    mov eax,[rel g_max_seq]
+    mov [rel ops_ctx+OC_SEQ],eax
     mov edi,[rel ops_ctx+OC_FAM]
     mov rsi,[rel g_maxk]
     call pack_forms_alloc
@@ -4872,7 +4874,8 @@ run_code:
 ; the head) read a tensor's prompt rows when it has them (TR_VA2: Q8_0),
 ; everything else its own (docs/EXACT.md: the CPU engines' loaders' choice);
 ; a Q5_K tensor's Q8_0 rows, and any a phi3 file's tensor has, are all
-; exact mode reads of it
+; exact mode reads of it. In either mode one token's matmul reads a Q5_0
+; tensor's rows of five bits when the pack made them (LAY_Q5ROWS)
 wsel:
     mov rax,[rdi+TR_VA]
     mov edx,[rdi+TR_TYPE]
@@ -4880,6 +4883,8 @@ wsel:
     mov r8d,[rdi+TR_LAY]
     cmp qword [rdi+TR_VA2],0
     je .r
+    cmp dword [rdi+TR_LAY2],LAY_Q5ROWS
+    je .q5
     cmp edx,WT_BF16                     ; read as Q8_0 rows alone, in fast mode too
     je .alt
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -4907,6 +4912,18 @@ wsel:
     jne .r
     mov edx,WT_Q4_K
 .r: ret
+.q5:
+    cmp dword [rel g_opa+OPA_OP],OP_MATMUL
+    jne .r
+    cmp esi,1
+    ja .r
+    cmp dword [rel ops_many],0
+    jne .r
+    mov rax,[rdi+TR_VA2]
+    mov edx,WT_Q5_0
+    mov ecx,[rdi+TR_STRIDE2]
+    mov r8d,LAY_Q5ROWS
+    ret
 
 ; do_op(rdi = OP instruction) -> rax 0 | -1
 do_op:

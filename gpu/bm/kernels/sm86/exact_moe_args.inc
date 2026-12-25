@@ -61,7 +61,8 @@ x_exps_n    equ $ - x_exps
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
 ; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
-; their own); or rows of 128 k + 64 values (Nemotron 3 Nano 4B), whose fast rows read that form
+; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
+; that form
 x_lists:
     call x_experts
     test rax,rax
@@ -81,6 +82,9 @@ x_lists:
 .y: inc eax
     ret
 .odd:
+    call x_mamba
+    test eax,eax
+    jnz .r
     lea rdi,[rel x_emb]
     mov esi,x_emb_n
     sub rsp,8
@@ -92,6 +96,19 @@ x_lists:
     and ecx,127
     xor eax,eax
     cmp ecx,64
+    sete al
+.r: ret
+; x_mamba() -> eax 1: a nemotron_h, nemotron_h_moe or granitehybrid file. Keeps the others
+x_mamba:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .g
+    cmp dword [rel g_arch_buf+4],'tron'
+    jmp .is
+.g: cmp dword [rel g_arch_buf],'gran'
+    jne .r
+    cmp dword [rel g_arch_buf+4],'iteh'
+.is:
     sete al
 .r: ret
 x_emb:      db "token_embd.weight"
@@ -458,6 +475,18 @@ x_newn:
 x_newe:
     test dword [rel ops_mode],PM_NEW
     ret
+; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
+; its traces)
+x_new:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    push rax
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],48
+    sete al
+    test eax,eax
+    pop rax
+.r: ret
 %else
 x_newe:
     push rcx
@@ -505,6 +534,8 @@ x_new:
     pop rcx
     ret
 
+%endif
+
 ; P_NEW p, P_NEWE p: p_n, p_ne, the predicate p of a row for those GPUs
 %macro P_NEW 1
 %1_n:
@@ -520,16 +551,17 @@ x_new:
     xor eax,eax
     ret
 %endmacro
-P_NEWE p_xwv
-P_NEWE p_xgm
-P_NEWE p_xmg
-P_NEWE p_x4_mg_gr
 P_NEW p_x_mv
 P_NEW p_x_mm
 P_NEW p_x35_mv
 P_NEW p_x35_mm
 P_NEW p_x35_glu1
 P_NEW p_x35_glub
+%ifndef SASS_SM120
+P_NEWE p_xwv_few
+P_NEWE p_xgm
+P_NEWE p_xmg_few
+P_NEWE p_x4_mg_gr
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs
@@ -561,6 +593,8 @@ x_ran:
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
     dd '-gli', 0, 80
     dd '-gli', 1, 142
+    dd 'tron', 0, 80
+    dd 'tron', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
     dd 0
 ; as x_ran: k_x_norm4f, k_x_dot_q8f (x_newn)
@@ -678,6 +712,19 @@ p_xmg:
     je .r
     cmp qword [rel xm_q8],0
     setne al
+.r: ret
+
+p_xwv_few:                              ; p_xwv, p_xmg, but no prompt's chunk (p_xgm, p_xmg_grp)
+    call p_xwv
+    jmp p_xmg_few.few
+p_xmg_few:
+    call p_xmg
+.few:
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    setb al
 .r: ret
 
 x_mgr:                                  ; the same with exact_gemvr.inc's kernels (gate and up: the row's)

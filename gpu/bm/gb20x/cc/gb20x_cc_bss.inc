@@ -24,6 +24,16 @@ cc_tail: resd 1                          ; the queue's end
 cc_seq: resd 1                          ; runs
 cc_tok_s: resd 1                        ; the doorbell's value
 cc_rl_s: resd 1                         ; its runlist
+alignb 8
+cc_cpb: resd 256                        ; a pushbuffer for the copy channel
+cc_two: resq 2                          ; what the security engine writes at a time
+cc_clast: resq 1                        ; the queue's last entry
+cc_cpn: resd 1                          ; words in cc_cpb
+cc_ctail: resd 1
+cc_cn: resd 1                           ; answers asked for
+cc_ce: resd 1                           ; the engine
+cc_tok_a: resd 1
+cc_rl_a: resd 1
 %ifdef BMB_SIM
 %if SIM_H != SC_H || SIM_CHID != SC_CHID || SIM_GPFIFO != SC_GPFIFO || SIM_ENTRIES != SC_ENTRIES || SIM_GET != SC_GET || SIM_USERD != SC_USERD
 %error the simulated card's channel record changed

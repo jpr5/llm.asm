@@ -718,7 +718,7 @@ image, each a check of the other.
 | the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
 | writing the GPU's memory through its firmware | `server/internal/gpucc/memory.go` | our model of the GPU |
 | all of that for the no-OS image | [`gpu/cc/session`](../gpu/cc/session/README.md) | our model of the GPU, and libspdm in the GPU's place |
-| the no-OS driver's start with all of that, up to the page tables and the security engine's channel | [`gpu/bm/gb20x/cc`](../gpu/bm/gb20x/cc) | a simulated GPU under QEMU, `make test-gpu-gb20x-cc` |
+| the no-OS driver's start with all of that, up to the page tables, the security engine's channel and a copy channel with keys | [`gpu/bm/gb20x/cc`](../gpu/bm/gb20x/cc) | a simulated GPU under QEMU, `make test-gpu-gb20x-cc` |
 | the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
 
 `make test-gpu-cc` runs them.  Every message of a session is also changed, cut, repeated and left out, in both directions, and each time the
@@ -778,7 +778,7 @@ change there, by NVIDIA's source.  All but the queues of the channels is built (
 | writes its page tables into the GPU's memory through the PCI window (BAR 1), and switches that window to plain addresses | the window is closed | asks the firmware to write them: the bytes encrypted in shared memory, the request in the encrypted queue |
 | reads the page tables back the same way | closed | the same request, the other way round |
 | reads where the firmware's protected memory lies (two registers) | may not be readable | NVIDIA's driver takes it as not there, before the start.  We do the same |
-| queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work).  The channel is there, and so far it brings in one page, for a test |
+| queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work).  The channel is there, and so far it brings in a page for a test and the queue of a copy channel |
 | registers a buffer for memory faults | the firmware keeps its own | leave it out |
 | the start through the GPU's security processor, the mailboxes, the doorbells, the page for flushes | NVIDIA's driver does the same in this mode | nothing |
 
@@ -792,7 +792,7 @@ signature or the key exchange on top, which we would have to write.
 
 **What is still missing**
 
-- The compute and copy channels as this mode wants them: their queues in the GPU's memory, the copy channels' keys, and the engine's work through them.  In Go that has run on a card.  The no-OS driver still opens them as outside this mode, and only the simulated GPU lets it.
+- The compute channel with its queue in the GPU's memory, and the engine's work through these channels.  In Go that has run on a card.  The no-OS driver still opens the compute channel, and a second copy channel beside it, as outside this mode, and only the simulated GPU lets it.
 - The GPU's report as evidence.
 - The image itself: the platform for a GPU together with the one for confidential VMs, and memory for the GPU that the host may see.  Without a GPU our image [has run with AMD SEV](BAREMETAL-X86.md#amd-sev-on-google-cloud), which a G4 has.
 

@@ -34,7 +34,11 @@ type imageCard struct {
 	sec     *gpucctest.Side                  // the security engine's channel
 	own     []byte                           // the card's memory that it writes to
 	ownVA   uint64
-	refused error // by the security engine
+	refused error           // by one of its engines
+	out     *gpucctest.Side // the copy channel's
+	ring    uint64          // its queue and its end pointer, in own
+	end     uint64
+	get     uint32
 	did     map[byte]int
 }
 
@@ -61,14 +65,14 @@ func (c *imageCard) answer(what byte, b []byte) ([]byte, error) {
 	case 'K': // the driver's own first, then a program's
 		return slices.Concat(c.f.Masks[1][:], c.f.Masks[0][:], c.f.Masks[2][:]), nil
 	case 'C':
-		c.sec, c.own = c.f.Security(0), make([]byte, areaN)
+		c.sec, c.own = c.f.Security(0), make([]byte, ownN)
 		if len(b) != 56 || !c.sec.Starts(b[:12], b[24:]) || !bytes.Equal(b[12:24], make([]byte, 12)) {
 			return nil, errors.New("another count than the card's")
 		}
 		return []byte{1}, nil
 	case 'F':
 		at := binary.LittleEndian.Uint32(b)
-		if c.own == nil || at > areaN-4096 {
+		if c.own == nil || at > ownN-4096 {
 			return nil, errors.New("no such memory")
 		}
 		return c.f.Mover().Seal(c.own[at:][:4096]), nil
@@ -78,14 +82,30 @@ func (c *imageCard) answer(what byte, b []byte) ([]byte, error) {
 		}
 		b, c.refused = c.security(b)
 		return b, nil
+	case 'Q': // both as offsets in the arena, whose card's part is mapped to itself
+		at := c.ownVA - arenaVA
+		c.end, c.ring = binary.LittleEndian.Uint64(b)-at, binary.LittleEndian.Uint64(b[8:])-at
+		if c.ownVA == 0 || c.end > ownN-0x200 || c.ring > ownN-8*entriesN {
+			return nil, errors.New("a queue outside")
+		}
+		c.out = c.f.Copy()
+		return []byte{1}, nil
+	case 'D':
+		if c.refused != nil {
+			return nil, nil
+		}
+		b, c.refused = c.copies(b)
+		return b, nil
 	}
 	return nil, errors.New("no such letter")
 }
 
 const (
-	arenaVA = 0x1020000000 // upstream's M2_AVA
-	areaVA  = arenaVA + 0x170000
-	areaN   = 0x10000
+	arenaVA  = 0x1020000000 // upstream's M2_AVA
+	areaVA   = arenaVA + 0x170000
+	areaN    = 0x10000
+	ownN     = 0x20000
+	entriesN = 32
 )
 
 // security runs a pushbuffer of the security engine: {where, how long} in the
@@ -101,6 +121,41 @@ func (c *imageCard) security(b []byte) (area []byte, err error) {
 			area, err = nil, fmt.Errorf("%v", r)
 		}
 	}()
+	card := c.engine(area)
+	card.Run(append([]byte(nil), area[at:][:n]...), gpucctest.Security, c.sec)
+	if card.Refused != "" {
+		return nil, errors.New(card.Refused)
+	}
+	return area, nil
+}
+
+// copies runs what the copy channel's queue has, up to its end; the shared part
+// comes and goes as for security.
+func (c *imageCard) copies(area []byte) (_ []byte, err error) {
+	if c.out == nil || len(area) != areaN {
+		return nil, errors.New("a doorbell before the channel")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v", r)
+		}
+	}()
+	card := c.engine(area)
+	for put := binary.LittleEndian.Uint32(c.own[c.end+0x8c:]); c.get != put; c.get = (c.get + 1) % entriesN {
+		e := binary.LittleEndian.Uint64(c.own[c.ring+8*uint64(c.get):])
+		pb, shared := card.Mem(e&(1<<40-1), int(e>>42)*4)
+		if shared || put >= entriesN {
+			return nil, errors.New("a pushbuffer in shared memory, or an end past the queue")
+		}
+		card.Run(append([]byte(nil), pb...), gpucctest.Copy, c.out)
+		if card.Refused != "" {
+			return nil, errors.New(card.Refused)
+		}
+	}
+	return area, nil
+}
+
+func (c *imageCard) engine(area []byte) *gpucctest.Card {
 	card := &gpucctest.Card{Fatal: func(f string, a ...any) { panic(fmt.Sprintf(f, a...)) }}
 	card.Mem = func(va uint64, n int) ([]byte, bool) {
 		if o := va - areaVA; o < areaN && o+uint64(n) <= areaN {
@@ -112,16 +167,12 @@ func (c *imageCard) security(b []byte) (area []byte, err error) {
 			c.ownVA = va
 		}
 		o := va - c.ownVA
-		if va < arenaVA+0x200000 || o > areaN || o+uint64(n) > areaN {
+		if va < arenaVA+0x200000 || o > ownN || o+uint64(n) > ownN {
 			panic(fmt.Sprintf("%#x: not mapped", va))
 		}
 		return c.own[o:][:n], false
 	}
-	card.Run(append([]byte(nil), area[at:][:n]...), gpucctest.Security, c.sec)
-	if card.Refused != "" {
-		return nil, errors.New(card.Refused)
-	}
-	return area, nil
+	return card
 }
 
 func (c *imageCard) serve(conn net.Conn) error {
@@ -249,8 +300,9 @@ func TestImage(t *testing.T) {
 	if err != nil || n.card.Refused != "" {
 		t.Errorf("the card: %v %s", err, n.card.Refused)
 	}
-	has(text, "CC session open", "CC security engine: a page into the card's memory, and the same bytes back", "M2 ok: compute and copy channels", "gpu: nvidia-gb20x ready: GSP-RM up")
-	if card.refused != nil || card.did['P'] != 1 || card.did['F'] != 1 {
+	has(text, "CC session open", "CC security engine: a page into the card's memory, and the same bytes back",
+		"CC copy channel: its queue in the card's memory; a page out, another in and out, the same bytes", "M2 ok: compute and copy channels", "gpu: nvidia-gb20x ready: GSP-RM up")
+	if card.refused != nil || card.did['P'] != 4 || card.did['F'] != 1 || card.did['D'] != 2 {
 		t.Errorf("the security engine: %v, asked %d times", card.refused, card.did['P'])
 	}
 	if card.did['S'] < 6 || card.did['R'] < 20 || card.did['O'] < 20 || card.did['E'] < card.did['O'] {
@@ -268,6 +320,16 @@ func TestImage(t *testing.T) {
 				}
 			}
 			return b
+		}
+	}
+	when := func(what byte, at, off int) func(byte, []byte) {
+		i := 0
+		return func(w byte, b []byte) {
+			if w == what {
+				if i++; i == at {
+					b[off] ^= 1
+				}
+			}
 		}
 	}
 	in := func(off int) func(byte, []byte) { // in the security engine's shared part
@@ -288,6 +350,8 @@ func TestImage(t *testing.T) {
 		"the security engine's IV mask":       {nth('K', 1, 13), nil, "CC FAIL: the security engine did not do what it was sent"},
 		"the page that came through it":       {nth('F', 1, 100), nil, "CC FAIL: the firmware did not move a page"},
 		"what it reads":                       {nil, in(0x5000 + 77), "CC FAIL: the security engine did not do what it was sent"},
+		"a page from the copy engine":         {nth('D', 1, 0xe000+9), nil, "CC FAIL: a page from the copy engine does not verify"},
+		"a page to the copy engine":           {nil, when('D', 2, 0xf000+9), "CC FAIL: the copy engine did not do what it was sent"},
 		"where it writes to, a signed method": {nil, in(0x2000 + 28), "CC FAIL: the security engine did not do what it was sent"},
 	} {
 		text, _, _ := boot("[exit ", c.change, c.spoil)

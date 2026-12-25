@@ -9,6 +9,9 @@
 %define CC_SEC_OPEN 48                  ; (IV mask, 56 bytes for the channel's parameters)
 %define CC_SEC_SEAL 56                  ; (bytes, count, tag)
 %define CC_SEC_SIGN 64                  ; (methods, bytes, signature)
+%define CC_COPY_OPEN 72                 ; () the next copy channel's keys
+%define CC_COPY_SEAL 80                 ; (bytes, count, tag)
+%define CC_COPY_UNSEAL 88               ; (bytes, count, tag)
 
 %define CC_HEAD 56                      ; a sealed page: headers, tag, extra data
 %define CC_REG_MODE 0x590               ; bit 0 confidential mode, bit 1 for developers
@@ -32,3 +35,11 @@
 %define CC_H_SGROUP 0xc1000011
 %define CC_H_SCH 0xc1000012
 %define CC_H_SEC 0xc1000013
+
+; the copy channel with keys
+%define CC_CMD_CE 0x20802a03            ; ctrl2080ce.h CE_GET_CAPS_V2: engine, two bytes of what it can
+%define CC_CE_SECURE 4                  ; in the second of them
+%define CC_COPIES 10                    ; copy engines to ask, from M_ENG_COPY0 on
+%define CC_H_AGROUP 0xc1000014
+%define CC_H_ACH 0xc1000015
+%define CC_H_COPY 0xc1000016

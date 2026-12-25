@@ -15,7 +15,8 @@
 #       <Model>-<QUANT>.gguf.
 #   fetch rows
 #       nothing: the image downloads the file of its pin file (as for a gguf
-#       row) on first start. Only checks the pin file.
+#       row) on first start. Only checks the pin file. With FETCH_HERE=1 the
+#       file itself, for what carries the model all the same: a no-OS GPU image.
 #   kev rows
 #       every file of the base and of the Kev checkpoint from the pin file
 #       scripts/dist/pins/ROW.tsv (repository, commit, file, sha256; see
@@ -92,6 +93,23 @@ gguf:*)
 	fi
 	done_with "$DEST" ;;
 fetch:*)
+	if [ "${FETCH_HERE:-}" = 1 ]; then
+		gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
+		[ -z "$PLE_URL" ] || die "row $ROW has a PLE table: only the model alone is fetched here"
+		say "EXTRA_REVISION=$PIN_COMMIT"
+		if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then say "EXTRA_REVISION=$PIN_COMMIT" >> "$GITHUB_ENV"; fi
+		DEST="$WORK/weights/$PIN_FILE"
+		need_tool curl
+		if [ -n "$DRY_RUN" ]; then say "+ curl -fsSL --retry 5 -o $DEST $PIN_URL   # then check sha256 $PIN_SHA"; done_with "$DEST"; fi
+		mkdir -p "$WORK/weights"
+		if [ ! -f "$DEST" ] || [ "$(sha256_of "$DEST")" != "$PIN_SHA" ]; then
+			curl -fsSL --retry 5 --retry-delay 5 -o "$DEST.part" "$PIN_URL"
+			GOT=$(sha256_of "$DEST.part")
+			[ "$GOT" = "$PIN_SHA" ] || { rm -f "$DEST.part"; die "$PIN_URL: sha256 is $GOT, expected $PIN_SHA"; }
+			mv "$DEST.part" "$DEST"
+		fi
+		done_with "$DEST"
+	fi
 	# nothing goes into the image: the server downloads the pinned file on
 	# first start (build-push.sh bakes the URL and checksum into it)
 	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"

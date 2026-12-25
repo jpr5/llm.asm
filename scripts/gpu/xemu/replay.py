@@ -34,6 +34,9 @@ against the CPU engine on a small file.
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
+  --code ENGINE       the kernels' code by name from another engine, for a Blackwell
+                      build's trace (link120.sh): the emulator reads their sm_86
+                      form, which scripts/gpu/ops.sh's tieops has
   -v                  each launch
   --names             run nothing: each launch's kernel and grid up to the argmax
 """
@@ -63,6 +66,31 @@ def image_in(size, images):
     whole pages; else (another engine's allocation) the image that fills it best; None if none fits"""
     own = [m for m in images if (m[1] + CODE_ROOM + 4095) & -4096 == size]
     return own[0] if own else min((m for m in images if 0 <= size - m[1] < 0x100000), key=lambda m: size - m[1], default=None)
+
+
+def code_of(engine):
+    """-> the code image that holds a kernel of an engine, and where in it: by name"""
+    b = open(engine, "rb").read()
+    syms = {p[2]: int(p[0], 16) for p in map(str.split, subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n")) if len(p) == 3}
+    at, n = struct.unpack_from("<Q", b, 40)[0], struct.unpack_from("<H", b, 60)[0]
+    secs = [struct.unpack_from("<IIQQQQ", b, at + 64 * i) for i in range(n)]
+    images = {}
+
+    def find(name):
+        va = syms.get(name)
+        if name == "k_f16p":                                    # no sm_86 build has it
+            if name not in images:
+                with open(os.path.join(HERE, "..", "..", "..", "gpu", "arm64", "f16p.asm")) as f:
+                    images[name] = xemu.Kernels(xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0], {})
+            return images[name], 0
+        img = va and next(((syms[s], syms[e]) for s, e in IMAGES.items() if s in syms and syms[s] <= va < syms[e]), None)
+        if not img:
+            raise SystemExit("replay: %s has no kernel %s" % (engine, name))
+        if img not in images:
+            _, _, _, a, off, _ = next(x for x in secs if x[1] == 1 and x[3] <= img[0] < x[3] + x[5])
+            images[img] = xemu.Kernels(b[off + img[0] - a:off + img[1] - a], {})
+        return images[img], va - img[0]
+    return find
 
 
 def is_argmax(name):
@@ -308,6 +336,7 @@ def main():
     mem = DevMemory()
     allocs = []
     kern_cache = {}
+    code = code_of(opt("--code", None, str)) if "--code" in sys.argv else None
     nargmax = 0
     p = 0
     t0 = time.time()
@@ -333,6 +362,8 @@ def main():
 
     def kernels_at(pa):
         al, name = name_at(pa)
+        if code:
+            return (*code(name), name)
         if al[0] not in kern_cache:
             img, size = image_of(al)
             kern_cache[al[0]] = (xemu.Kernels(mem.read(al[0], size), {}), img)

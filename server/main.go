@@ -592,7 +592,9 @@ func main() {
 		log.Error("model files", "err", err)
 		os.Exit(2)
 	} else if len(specs) > 0 {
-		warnMemory(specs[0], workerMemory(cgroupMemFiles), log)
+		if cfg.DefaultMode == "" { // (an engine that doesn't run on the CPU has the model in the GPU's memory)
+			warnMemory(specs[0], workerMemory(cgroupMemFiles), log)
+		}
 		if !fetchModel(cfg, specs, tlsConf, log) {
 			os.Exit(1)
 		}

@@ -14,13 +14,14 @@
 // GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
 // accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
 // that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
-// with the x86-64 engine's kernels and tiles alone (fast.s).  64 more: fast mode with
+// with the x86-64 engine's kernels and tiles alone (fast.s).  256 more: Nemotron's experts' rows fetched ahead
+// into the L2 cache, under test (moe.s).  64 more: fast mode with
 // the kernels under test, a prompt's attention (att.asm) and Qwen3.5's delta rule.  128 more: the same with
 // a prompt's matrices in 8 bits (fast.s, "In 8 bits").
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
-// A mixture of experts that this chip has no row for in gpu/chips.tsv starts only when it's
+// A mixture of experts, a Nemotron or a Gemma 4 that this chip has no row for in gpu/chips.tsv starts only when it's
 // asked for: TIE_EXACT=t in the environment, for fast mode TIE_FAST=t.
 // TABLE: Qwen4's second file, its n-gram table.  The CPU reads a token's 16 rows of it where they are.
 //
@@ -65,6 +66,12 @@ program_oss:    .incbin "gptoss.opb"
 program35moe:   .incbin "qwen35moe.opb"
         .balign 16
 program4:       .incbin "qwen4.opb"
+        .balign 16
+program_nm:     .incbin "nemotronmoe.opb"
+        .balign 16
+program_nh:     .incbin "nemotronh.opb"
+        .balign 16
+program_gm:     .incbin "gemma4.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -130,6 +137,8 @@ _start:
         stg     x9, g_next
         ubfx    x9, x0, #7, #1                  // HOW_INT8
         stg     x9, g_int8
+        ubfx    x9, x0, #8, #1                  // HOW_AHEAD
+        stg     x9, g_ahead
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar
@@ -141,6 +150,19 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
+        la      x10, g_m                        // (or "gemma4")
+        ldr     x10, [x10, #M_ARCH]
+        ldrb    w10, [x10]
+        cmp     w10, #'g'
+        b.ne    292f
+        la      x24, program_gm
+        mov     w0, #7
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_gemma
+        stg     xzr, g_next                     // (as for the Nemotrons, below)
+        stg     xzr, g_int8
+        b       292f
 21:     cmp     x9, #7                          // "gpt-oss"
         b.ne    26f
         la      x24, program_oss
@@ -161,7 +183,24 @@ _start:
         mov     x9, #1
         stg     x9, g_moe
         stg     x9, g_q4
-28:     mov     w26, w0
+28:     cmp     x9, #14                         // "nemotron_h_moe"
+        b.ne    29f
+        la      x24, program_nm
+        mov     w0, #5
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_nemo
+29:     cmp     x9, #10                         // "nemotron_h"
+        b.ne    291f
+        la      x24, program_nh
+        mov     w0, #6
+        mov     x9, #1
+        stg     x9, g_nemo
+291:    ldg     x9, g_nemo                      // (the kernels under test in fast mode are the Qwens' alone)
+        cbz     x9, 292f
+        stg     xzr, g_next
+        stg     xzr, g_int8
+292:    mov     w26, w0
         ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
@@ -395,11 +434,13 @@ proven:
 6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
 
-// allowed(w0 = the family's bit): a mixture of experts that no chip of this kind has run right
+// allowed(w0 = the family's bit): a mixture of experts, a Nemotron or a Gemma 4 that no chip of this kind has run right
 // starts only with TIE_EXACT=t, in fast mode with TIE_FAST=t; else the program ends here
 allowed:
         enter
         ldg     x9, g_moe
+        ldg     x10, g_nemo
+        orr     x9, x9, x10
         cbz     x9, 9f
         la      x10, chips
         la      x11, chips_end

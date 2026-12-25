@@ -72,9 +72,10 @@ jobs:
         env:
           IN_ROWS: ${{ inputs.rows || vars.DIST_GPU_ROWS }}
           IN_INSTANCES: ${{ inputs.instances }}
+          DISK_ROWS: ${{ inputs.rows || vars.DIST_GPU_DISK_ROWS }}
         run: |
           python3 - "$IN_ROWS" "$IN_INSTANCES" <<'PY'
-          import csv, json, re, sys
+          import csv, json, os, re, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           pairs = [p.split("=", 1) for p in sys.argv[2].split()]
           for p in pairs:
@@ -86,6 +87,9 @@ jobs:
           for name in sys.argv[1].split():
               if name not in rows:
                   sys.exit("::error::no row %s in scripts/dist/models.tsv" % name)
+              # (a fetch row has a disk image only if DIST_GPU_DISK_ROWS names it: release.yml)
+              if rows[name]["kind"] == "fetch" and name not in os.environ["DISK_ROWS"].split():
+                  continue
               fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
               if not fams:
                   sys.exit("::error::row %s lists no GPU family" % name)

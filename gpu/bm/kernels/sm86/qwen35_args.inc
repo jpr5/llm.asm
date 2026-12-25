@@ -509,7 +509,12 @@ p_qgate:
     test dword [rdi+ATA_FLAGS],ATF_QGATE
     setnz al
     ret
-p_gated:                                ; and whole groups of query heads (q_attn_common)
+p_gated:                                ; and whole groups of query heads (q_attn_common), and every
+%ifndef SASS_SM120                      ; cell: past Qwen4's dense positions its lists' row alone
+    call q4_lists
+    xor eax,1
+    jz .r
+%endif
     xor eax,eax
     test dword [rdi+ATA_FLAGS],ATF_GATE
     jz .r
@@ -1822,8 +1827,14 @@ q35_tail_batch:
 
 ; pack_forms: the one-row Q8_1 form and the GGUF-block GEMMs' FMT_Q8XS
 q35_forms:
+%ifdef SASS_SM120
+    call x_lists                        ; (Q6_K experts: moe120_rows.inc)
+    test eax,eax
+    mov eax,FMT_Q8_1 | FMT_Q8XS | FMT_Q8E
+    jnz .r
+%endif
     mov eax,FMT_Q8_1 | FMT_Q8XS
-    ret
+.r: ret
 
 ; pack_derive: every 2-D Q8_0 layer matrix with K <= 8192 (Qwen4's hyper-
 ; connection rows; upstream's limit is 4096), K % 256 == 0, and Qwen4's

@@ -20,6 +20,7 @@ audit: they are the reference here) on the same rows:
                    scales and XS, bit for bit (MUFU exact here, as both read it)
 
   Q5_K             k_kq5g_imma_128 on the GGUF's blocks: the sums computed here
+  Q6_K, one scale  k_kq6r_imma_128 (kq6r.inc): the sums of the weights that it makes, and how far those are off
 
   test_kq128.py      (needs nasm, python3 with numpy)
   XEMU_SCHED=sm120   the same kernels with the barriers, waits and stalls of a Blackwell build,
@@ -351,6 +352,48 @@ def q80(new, rng):
     return ok
 
 
+def q6r(new):
+    """k_kq6r_imma_128: Q6_K rows with each 32's two scales made one, a weight at most half a quarter of the larger one off"""
+    ok = True
+    for M, K, B, n, seed in ((256, 512, 100, 0, 1), (128, 768, 257, 0, 2), (256, 512, 300, 5, 3), (128, 512, 128, 3, 4), (128, 512, 128, 8, 5), (128, 256, 3, 4, 6)):
+        rng, mem = np.random.default_rng(seed), xemu.Memory()
+        W, stride, Xq, XS, st, T = setup(mem, "q6k", M, K, B, rng)
+        nb = K // 256
+        w = mem.get(W, np.uint8, M * stride).reshape(M, stride).copy()
+        s = w[:, 192 * nb:208 * nb].view(np.int8).reshape(M, -1, 2)
+        s[: M // 4] = rng.integers(-3, 4, s[: M // 4].shape)                    # small ones, equal ones, zeros, opposite ones
+        s[M // 4: M // 2, :, 1] = np.where(s[M // 4: M // 2, :, 0] == -128, 127, -s[M // 4: M // 2, :, 0])
+        mem.write(W, w.tobytes())
+        lo, hi = w[:, :192 * nb].reshape(M, nb, 192)[:, :, :128].reshape(M, nb, 2, 2, 32), w[:, :192 * nb].reshape(M, nb, 192)[:, :, 128:].reshape(M, nb, 2, 32)
+        q = np.zeros((M, nb, 2, 2, 2, 32), np.int64)                            # half, step, first or second 32, weight
+        for t in range(2):
+            for h in range(2):
+                q[:, :, :, t, h] = (lo[:, :, :, h] >> 4 * t & 15) | (hi >> 2 * (2 * t + h) & 3).astype(np.int64) << 4
+        q = q.reshape(M, K // 32, 2, 16) - 32
+        d = np.repeat(w[:, 208 * nb:210 * nb].copy().view(np.float16).astype(np.float64), 8, 1)
+        S = np.where(np.abs(s[:, :, 0].astype(int)) >= np.abs(s[:, :, 1].astype(int)), s[:, :, 0], s[:, :, 1]).astype(np.float64)
+        f, S4 = np.float32, np.where(S == 0, 1, S).astype(np.float32)               # 1 / S as the kernel has it: two steps from 12% off
+        r = (0x7EF311C7 - S4.view(np.uint32).astype(np.int64) & 0xFFFFFFFF).astype(np.uint32).view(f)
+        for _ in range(2):
+            e = f(1 - S4.astype(np.float64) * r)
+            r = f(r + r.astype(np.float64) * e)
+        m = np.maximum(np.rint(f(f(s.astype(f) * r[:, :, None]) * f(1024))), -1016).astype(np.int64)
+        a = (q * m[..., None] + 128) >> 8
+        assert a.min() >= -128 and a.max() <= 127
+        real, mine = q * (s * d[:, :, None])[..., None], a * (S * d / 4)[:, :, None, None]
+        off = np.abs(mine - real).max((2, 3)) / np.maximum(np.abs(S) * d, 1e-30)
+        x = mem.get(Xq, np.int8, T * K).reshape(T, K // 32, 32)[:B].astype(np.float64)
+        sx = mem.get(XS, np.float32, K // 16 * T).reshape(K // 64, T, 4)[:, :B, :2].transpose(1, 0, 2).reshape(B, K // 32).astype(np.float64)
+        want = np.einsum("mki,bki,bk->bm", mine.reshape(M, K // 32, 32), x, sx, optimize=True)
+        KERNELS["q6r"] = (None, "k_kq6r_imma_128", None, 0xD000)
+        y = gemm128(new, mem, "q6r", M, K, B, W, stride, Xq, XS, st, n, "fwd")
+        ok &= report("q6r M=%d K=%d B=%d, %s" % (M, K, B, "%d ranges" % n if n else "whole tiles"), y, want.ravel(), exact=False)
+        good = off.max() < 0.26
+        ok &= bool(good)
+        print("%s ..: a weight at most %.3f of its 32's larger scale off" % ("PASS" if good else "FAIL", off.max()))
+    return ok
+
+
 def gelu_rows(name, mem, q8b, scb, xsb, T, B, ff, y):
     """gate|up rows y with gelu(gate) up as int8 rows near binary64's, the sums the rows' own"""
     g = y[:, :ff].astype(np.float64)
@@ -373,7 +416,9 @@ def main():
     try:
         if not SM120 and "q80" in os.environ.get("KQ128_TYPES", "q80"):
             ok &= q80(new, np.random.default_rng(8))
-        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q5kg q6k q6kg").replace("q80", "").split():
+        if not SM120 and "q6r" in os.environ.get("KQ128_TYPES", "q6r"):
+            ok &= q6r(new)
+        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q5kg q6k q6kg").replace("q80", "").replace("q6r", "").split():
             if wt == "q5kg":
                 for M, K, B, n in ((256, 512, 100, 0), (128, 2560, 200, 0), (256, 512, 300, 5), (128, 512, 128, 3), (128, 512, 128, 8)):
                     ok &= report("q5kg M=%d K=%d B=%d, %s" % (M, K, B, "%d ranges" % n if n else "whole tiles"), *q5(new, M, K, B, n), exact=False)

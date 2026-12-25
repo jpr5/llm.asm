@@ -282,11 +282,10 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
   Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
-- Of Gemma 4, the engine starts with 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
+- Of Gemma 4, the engine starts with the 12B, 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
   26B-A4B fits a 24 GB card with a context of 32,768 tokens.  Its files with Q5_K, Q6_K or
   Q8_0 experts are refused.  Use an L40S for the 31B.
-  No card has run the 12B yet, so the engine and `scripts/tie build --gpu` refuse it
-  ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
+  Of the 12B and the 31B, Q4_K_M files have run ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
   modes.  Any other GPU refuses it.  `scripts/tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
 - Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,
@@ -306,7 +305,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 - Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
   the A10G, the L4 and the L40S alone.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
   Granite 4.0-H are switched off until a card has run them.  `scripts/tie build --gpu` takes
-  none of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
+  no file of yours of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
   which the GPU engine does not read.
 - Qwen2.5-3B in fast mode wrote nonsense for short prompts on the A10G: some
@@ -417,6 +416,7 @@ one model each:
 | Card | Image tag | In releases | Modes |
 |---|---|---|---|
 | NVIDIA A10G, L4, L40S | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | v0.8.4 and later | fast, exact |
+| NVIDIA A10G, L4, L40S | five larger models, [downloaded at the first start](#images-that-download-their-model) | later than v0.8.6 | fast, exact |
 | NVIDIA Tesla V100, with NVIDIA's 580 driver ([more](#tesla-v100)) | `gpu-qwen3-4b-q4_k_m-vVERSION` | v0.8.5 and later | fast, exact |
 | NVIDIA RTX PRO 6000 Blackwell ([more](#rtx-pro-6000-blackwell)) | `gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
 | AMD Radeon PRO V710, on Azure's Standard_NV24ads_V710_v5 ([how to run it](../docs/GPU-AMD.md#the-container)) | `gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` | later than v0.8.6 | fast, exact |
@@ -436,7 +436,8 @@ export API_KEY=$(openssl rand -hex 32)                         # the bearer toke
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-The same command runs on each NVIDIA card of the table.  `API_KEY` is the bearer
+The same command runs on each NVIDIA card of the table, but for the five larger models,
+which need a volume (below).  `API_KEY` is the bearer
 token, which every request needs.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
@@ -484,6 +485,43 @@ with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
 CPU server's answers too, 8 of 8), MIG.  An A100, H100 or T4
 is not supported: the engine says so and does not start.
+
+### Images that download their model
+
+These models are too large for one layer of a container registry.  So the image holds the
+engine and the server, a few MB, and downloads the model at the first start:
+
+| Image tag | The model file, from Hugging Face | Download | Exact mode on |
+|---|---|---|---|
+| `gpu-gpt-oss-20b-mxfp4-vVERSION` | ggml-org's MXFP4 | 12.1 GB | A10G, L4, L40S |
+| `gpu-gemma-4-26b-a4b-it-ud-q4_k_m-vVERSION` | Unsloth's UD-Q4_K_M | 16.9 GB | A10G, L4, L40S |
+| `gpu-qwen3.8-27b-q4_k_m-vVERSION` | LM Studio's Q4_K_M | 16.8 GB | L40S |
+| `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION` | Unsloth's UD-IQ4_XS, and its table | 20.5 GB and 11.5 GB | A10G, L4, L40S |
+| `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` | ggml-org's Q4_0 | 18.9 GB | A10G, L4, L40S |
+
+```sh
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY -v tie-models:/models \
+  ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-$V
+docker logs -f tie                                             # how far the download is
+```
+
+- **Keep the volume,** `-v tie-models:/models`.  The next start, and the next release, find the
+  model there.  One volume can hold all five.  Without it, every new container downloads again.
+- **The image names one file:** its address, down to the revision, its size and its SHA-256.  The
+  server refuses any other, and starts the engine only once the file is the right one.  A
+  download that was cut off goes on where it stopped, also after a restart.
+- When the disk is too small, the container says how much room is missing and stops, before it
+  downloads anything.
+- Until the model is there, `/healthz` answers 200 and everything else 503, with how far it is.
+- It needs `https://huggingface.co` once.  Without a way there, put the file into the volume
+  yourself, under the name that the log gives.
+- A card that hasn't run the model refuses it, as with every image.
+- These five images themselves haven't run on a card yet.  Their engine, their server and these very
+  files have, on an A10G, an L4 and an L40S ([what was checked](#what-the-images-serve)).
+
+Muse Glimmer 1.5 30B, Gemma 4 31B and Qwen3.6-35B-A3B can be built the same way, and no
+release has them: `scripts/tie build --row muse-glimmer-1.5-30b-q4_k --form container --gpu nvidia-linux`,
+or the row `gemma-4-31b-it-q4_k_m` or `qwen3.6-35b-a3b-ud-q4_k_m`.
 
 ### Tesla V100
 

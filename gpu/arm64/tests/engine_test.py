@@ -5,7 +5,8 @@ NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
     engine_test.py launches [--trace ENGINE]   every launch is the x86-64 engine's
                                                (and a mixture that no Spark has run is refused)
     engine_test.py shape [--trace ENGINE]      the same for files of Qwen3-4B's, Qwen3.5-4B's, gpt-oss-20b's,
-                                               Qwen3.6-35B-A3B's and Qwen4-35B-A3B's shape
+                                               Qwen3.6-35B-A3B's, Nemotron 3.5 Lightning's, Nemotron 3 Nano 4B's,
+                                               Gemma 4 26B-A4B's and Qwen4-35B-A3B's shape
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
     engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
@@ -26,6 +27,7 @@ emulator, too: about three hours of one core.  TOOL names a cross toolchain, RUN
 """
 import argparse
 import importlib.util
+import json
 import math
 import os
 import re
@@ -200,7 +202,7 @@ def kernel_names():
         return {int(l.split(",")[1], 0): l.split(",")[0].split("KO_")[1] for l in f if " KO_" in l}
 
 
-XM_ALL = (512 * 32 * (2048 + 2 * 64 * 4) + 256 * 4 + 256 * 512 * 8 + (256 + 256) * 4 + 512 * 256 * 4 + (64 << 20))      # exact_moe_args.inc, x_moe_alloc
+XM_ALL = (512 * 32 * (2048 + 2 * 64 * 4) + 256 * 4 + 256 * 512 * 8 + (256 + 256) * 4 + 512 * 256 * 4 + 8192 + (64 << 20))      # exact_moe_args.inc, x_moe_alloc
 
 
 def used(launches, qwen4):
@@ -280,7 +282,10 @@ RUNS = (("Q4_K_M", 1, 3, 4096), ("Q4_K_M", 33, 3, 4096), ("Q4_K_M", 600, 2, 1024
         ("gpt-oss", 600, 2, 4096), ("gpt-oss-e", 3, 2, 4096), ("gpt-oss-e", 130, 2, 1024), ("gpt-oss-q8", 2, 2, 4096), ("gpt-oss-q8", 20, 1, 4096),
         ("Qwen3.6", 1, 3, 4096), ("Qwen3.6", 7, 1, 4096), ("Qwen3.6", 33, 3, 4096), ("Qwen3.6", 600, 2, 1024), ("Qwen3.6-256", 1, 2, 4096),
         ("Qwen3.6-256", 20, 1, 4096), ("Qwen3.6-256", 600, 2, 4096), ("Qwen3.6-Q4_K_M", 1, 2, 4096), ("Qwen3.6-Q4_K_M", 40, 2, 4096),
-        ("Qwen4", 1, 3, 4096), ("Qwen4", 7, 1, 4096), ("Qwen4", 33, 3, 4096), ("Qwen4", 60, 2, 4096))                               # file, prompt, tokens written, context
+        ("Qwen4", 1, 3, 4096), ("Qwen4", 7, 1, 4096), ("Qwen4", 33, 3, 4096), ("Qwen4", 60, 2, 4096),
+        ("Lightning", 1, 3, 4096), ("Lightning", 2, 1, 4096), ("Lightning", 7, 2, 4096), ("Lightning", 40, 2, 1000), ("Lightning", 600, 2, 4096),
+        ("Nano-4B", 1, 3, 4096), ("Nano-4B", 7, 2, 4096), ("Nano-4B", 40, 2, 1000), ("Nano-4B", 600, 2, 4096),
+        ("Gemma-4", 1, 3, 4096), ("Gemma-4", 7, 2, 4096), ("Gemma-4", 12, 2, 4096), ("Gemma-4", 40, 2, 1000), ("Gemma-4", 600, 2, 4096))                               # file, prompt, tokens written, context
 
 
 def tracer(a, work, data):
@@ -329,21 +334,30 @@ def shape(a, work):
                                  ("Qwen3.5-4B's shape", "qwen35-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 65536))),
                                  ("gpt-oss-20b's shape", "gpt-oss-20b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 32768))),
                                  ("Qwen3.6-35B-A3B's shape", "qwen36-35b", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Lightning's shape", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Nano-4B's shape", "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf", ((1, 2, 4096), (600, 2, 8192))),
+                                 ("Gemma-4-26B's shape", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", ((1, 2, 4096), (600, 2, 8192))),
                                  ("Qwen4-35B-A3B's shape", None, ((1, 2, 4096), (600, 2, 4096), (2040, 2, 4096)))):
         if a.only and a.only not in name:
             continue
-        if model_of:
+        if model_of and model_of.endswith(".gguf"):     # a real file's header, with as few layers as have each kind of tensor once
+            sys.path.append(os.path.join(ROOT, "tests", "exact", "gpu"))
+            import test_real_files
+            with open(os.path.join(ROOT, "tests", "exact", "gpu", "real_files.json")) as f:
+                head = json.load(f)[model_of]
+            test_real_files.write(file, head["keys"], head["tensors"])
+        elif model_of:
             head, data, _ = synth_gguf.build(model_of)
             with open(file, "wb") as f:
                 f.write(head)
                 f.truncate(len(head) + data)
         else:
             qwen4_35b(file)
-        for n, steps, context in runs if not name.startswith(("gpt-oss", "Qwen3.6", "Qwen4")) else ():
+        for n, steps, context in runs if not name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")) else ():
             one(name, program, image, trace, file, n, steps, context, work, Shapes)
         for n, steps, context in runs[:3 if name.startswith("Qwen4") else 2]:
             one(name, program, image, trace, file, n, steps, context, work, Shapes, NEW)
-        for n, steps, context in runs if not name.startswith(("Qwen3.6", "Qwen4")) else ():
+        for n, steps, context in runs if not name.startswith(("Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")) else ():
             one(name, program, image, trace, file, n, steps, context, work, Shapes, FAST)
 
 
@@ -462,15 +476,16 @@ def launches(a, work):
     for name, family, types in (("Q4_K_M", "qwen3", ()), ("mixed", "qwen3", mixed), ("Qwen3.5", "qwen35", ()), ("gpt-oss", "gptoss", ()),
                                 ("gpt-oss-e", "gptoss-e", ()), ("gpt-oss-q8", "gptoss-q8", ()),
                                 ("Qwen3.6", "qwen35moe", ()), ("Qwen3.6-256", "qwen35moe-f4", ()), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", ()),
-                                ("Qwen4", "qwen4", ())):
+                                ("Qwen4", "qwen4", ()), ("Lightning", "nemotronmoe", ()), ("Nano-4B", "nemotronh", ()),
+                                ("Gemma-4", "gemma4", ())):
         if a.only and a.only != name:
             continue
         tape.model(family, os.path.join(work, name + ".gguf"), types)
     for name, n, steps, context in RUNS if not a.only else [r for r in RUNS if r[0] == a.only]:
         file = os.path.join(work, name + ".gguf")
-        if name.startswith(("gpt-oss", "Qwen3.6", "Qwen4")):     # (the x86-64 engine starts them on such a card under test alone)
+        if name.startswith(("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano", "Gemma")):     # (the x86-64 engine starts them on such a card under test alone)
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, NEW)
-            if name.startswith(("Qwen3.6", "Qwen4")):       # (no fast mode here yet)
+            if not name.startswith("gpt-oss"):       # (no fast mode here yet, or not the x86-64 engine's launches)
                 continue
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
             continue
@@ -480,7 +495,7 @@ def launches(a, work):
         if name != "mixed":
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
     # a mixture starts only when it's asked for in its mode
-    for name in ("gpt-oss", "Qwen3.6", "Qwen4"):
+    for name in ("gpt-oss", "Qwen3.6", "Qwen4", "Lightning", "Nano-4B", "Gemma-4"):
         if a.only and name != a.only:
             continue
         file, off = os.path.join(work, name + ".gguf"), {"TIE_EXACT": "1", "TIE_FAST": "1"}
@@ -727,7 +742,11 @@ def whole(a, work):
                                                ("Qwen3.5", "qwen35", (), 9, 3), ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2),
                                                ("gpt-oss-e", "gptoss-e", (), 21, 3), ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 40, 2),
                                                ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 2),
-                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 33, 2)):
+                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 33, 2),
+                                               ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 40, 2),
+                                               ("Lightning-ahead", "nemotronmoe", (), 40, 2),       # (its experts' rows fetched ahead: HOW_AHEAD)
+                                               ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 40, 2),
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 40, 2)):
         if a.only and name != a.only:
             continue
         file = os.path.join(work, "model.gguf")
@@ -737,8 +756,12 @@ def whole(a, work):
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
         t0 = time.time()
-        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None)
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", str(35 + 256)) if name == "Lightning-ahead" else ())
         print(out)
+        if family == "nemotronmoe" and prompt >= 16:
+            ahead = [any(l["const"][0x1d4:0x1e4]) for l in gpu.list if l.get("name") == "k_x_gd_q40"]
+            check("%s, %d tokens read: the experts' rows are%s fetched ahead" % (name, prompt, "" if name == "Lightning-ahead" else " not"),
+                  ahead and all(x == (name == "Lightning-ahead") for x in ahead), ahead)
         check("%s: %d launches in %.0f s, the program ends well" % (name, gpu.launches, time.time() - t0), rc == 0 and not gpu.wrong, (rc, gpu.wrong))
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         n = len(scores) // steps
@@ -775,7 +798,10 @@ def fast(a, work):
                                                ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss-e", "gptoss-e", (), 21, 3),
                                                ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3),
                                                ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3),
-                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2)):
+                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2),
+                                               ("Lightning", "nemotronmoe", (), 9, 3), ("Lightning", "nemotronmoe", (), 41, 2),
+                                               ("Nano-4B", "nemotronh", (), 9, 3), ("Nano-4B", "nemotronh", (), 41, 2),
+                                               ("Gemma-4", "gemma4", (), 9, 3), ("Gemma-4", "gemma4", (), 41, 2)):
         if a.only and name != a.only:
             continue
         file = os.path.join(work, "model.gguf")

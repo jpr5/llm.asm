@@ -479,6 +479,29 @@ with Llama-3.2-1B on the L40S after 2,048.
 `make test-gpu-prompts-long` and `test-gpu-prompts-long35` hold the logits after 1,030 tokens close to the CPU
 engine's, the first one across a change of kernels too; `test_xheads.py long long256` has the kernels alone.
 
+### A chunk's attention after a long prompt on sm86 (fast mode, under test)
+
+Each row of a chunk reads the keys and values of all positions before it. With 8,000 tokens
+of Qwen3-4B that took 54% of the prompt's time on an A10G, 35% on an L4 and 26% on an L40S
+(`k_causal_gqa_hmma_batch_f16`, `k_atk_*`), and an A10G spends it waiting for memory: a workgroup
+has 16 rows of one or two heads, so a chunk of 512 reads the cache again and again. Qwen3.5's
+`k_flash256_half_4w` also computes each score four times.
+
+`heads_wide.inc` has kernels whose workgroups take four heads of a group together:
+- `k_h_attn_q`, heads of 128: 32 rows of each. With one or two heads in a group, 128 or 64 rows.
+- `k_h_attn_q16`: 16 rows, for a GPU with as many SMs as the first one has workgroups.
+- `k_h_attn_q256`, Qwen3.5's gated heads of 256: 16 rows, tiles of 16 keys.
+- `k_h_attn_qw`, `k_h_attn_qw16`: the first two with a sliding window over a ring of rows and groups
+  of up to 16, for Muse Glimmer. `k_g_attn_128` shares the cache among as many rows, but each score is
+  computed twice.
+
+`k_h_attn_q` and `_q16` write f32 rows. Where the next product reads int8 rows, `k_quant_q8_batch`
+follows in a second launch.
+
+The next tile of keys and values is on its way while the warps compute. No card has run them:
+`TIE_FAST=t` takes them, on the emulator so far (`test_xheads.py attnq attnq256 attnqw`, chunks of up to 2,048 rows;
+`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` run whole small models with them).
+
 ### gpt-oss on sm86
 
 `gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:
@@ -671,8 +694,9 @@ share, in as many waves as leave a warp 8 at most.
 Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in
 exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotron_rows.inc`, `nmoe_rows.inc` and
 `q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts of other types
-and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
+and Granite's start in neither mode. `tie build` has no GPU form for a file of yours of any of these models;
 `scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
+3.5 Lightning's has [an image of its own](../gpu/README.md#images-that-download-their-model).
 
 On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24 and 25, 2026),
 against the CPU engine with `--exact` on the same machine:
@@ -754,17 +778,42 @@ caches and convolution rows of its own.  A sliding layer's cache is a ring.  The
 | Op | Name | What it computes |
 | --- | --- | --- |
 | 31 | `res_mix` | the row's state: IN2[b, first + n - 1] = rmsnorm(IN[b]) without weights (without `in`: as it is); then, with W0, for each of its rows q (four at most) OUT, A3, A4, A5 = the n states from `first` on, summed by the softmax of state . q / sqrt(K) |
-| 41 | `res_ctl` | OUT = IN - f IN + g IN2, u = W0 [rmsnorm(IN), rmsnorm(IN2)], f = tanh(W1 u), g = tanh(W2 u) |
+| 41 | `res_ctl` | OUT = IN - f IN + g IN2, u = W0 [rmsnorm(IN), rmsnorm(IN2)], f = tanh(W1 u), g = tanh(W2 u); A3: u's rows |
 | 42 | `conv_res` | OUT (+)= (IN + the causal convolution of kernel 4 over IN's rows, W0 the taps [M][4]) `c`; IN2: four more taps a head and row; the state is the layer's last three rows |
 | 43 | `heads` | each head's `hdim` values of IN times `scale`'s, cut to a length of `max` (without it: rmsnorm), times `tau`'s value for the position; into OUT, or into a `cache` at the position's row |
 | 44 | `attn_rel` | attention without RoPE: a score plus the sum of A3's 16 factors times W0's row for the distance; IN2 a sink a head and row; `window`, `ring` |
 
 The experts are NVFP4, or Q8_0 rows (Q5_K becomes Q8_0), on `moe_lists_args.inc`: gate and up are one
 matrix (`flags=4`), `act=4` is SiTU, `gs` and the router's `ds` the file's scales per expert.  `cv_nvfp4`
-(`ink_args.inc`) lays a row out as nibbles in order, then the scale bytes.  A token's experts take
-`k_x_gr_nv`, a chunk's `k_x_gs_nv`.  The other kernels are in `exact_ink.inc`, and `k_x_attn_i` is
-`exact_attn.inc`'s.  They keep the contract's steps, so both modes run them.  Fast mode has its own kernels
-for the Q8_0 matrices and the norms.
+(`ink_args.inc`) lays a row out as nibbles in order, then the scale bytes.
+
+Kernels of the contract's steps are in `exact_ink.inc`:
+
+- `res_mix` `k_x_ink_mix`, `conv_res` `k_x_ink_conv`, `heads` `k_x_ink_heads`, the router's choice `k_x_ink_route`, the
+  activation `k_x_ink_act`.
+- `res_ctl` is two launches, u and then the rest: `k_x_ink_dn1` and `_up1` for one token, `_dn8` and `_up8` in tiles of
+  eight tokens.
+- `attn_rel` is `k_x_attn_i` (`exact_attn.inc`) for one token and `k_x_attn_iq` (`muse_attn.inc`), which takes eight tokens
+  and up to four query heads a workgroup, for a chunk.
+- A token's experts take `k_x_ge_nv`, a chunk's `k_x_gs_nv`, with a workgroup for each tile of 64 tokens that the lists fill
+  (`k_x_nm_tiles`).
+
+Fast mode has kernels of its own in `ink_fast.inc`:
+
+- `k_g_ink_tile`, a chunk's products with NVFP4 rows, on `gemma_tile.inc`'s tiles of 128 rows by 64 tokens.  A weight times its
+  scale fits a half exactly, so an `HMMA.16816` takes the 16 weights of a scale, and nothing is left to do between two of
+  them.  The inputs are halves too, rounded from their int8 codes.
+- `k_g_attn_i`, a chunk's attention in tiles of 32 queries by 32 keys, and `k_g_attn1_i`, one token's with 16 warps a query
+  head.  Both are Gemma 4's (`GF_ATTN`, `GF_ATTN1` in `gemma_fast.inc`) with the bias, the sinks and an f32 cache.
+- `k_g_ink_mix`, `k_g_ink_act` and `k_g_ink_route`, near the exact ones, and `k_g_ink_dn1` and `k_g_ink_up1` for one token's
+  `res_ctl`.
+
+For one token fast mode takes exact mode's kernels for the Q8_0 matrices, the norms before them and the gate.  A prompt goes in
+chunks of up to 2,048 tokens (`rows_max`), as with other files of 128 experts.  k and v are one lane, and q, the bias's
+factors, the sinks and the gate another.  A chunk in fast mode has no lanes, because its int8 rows have one place.
+
+`test_xregs.py` also checks that a workgroup's threads times its registers fit an SM's 65,536.  A launch past that
+gives an exception on a card, and the emulator doesn't notice.
 
 Without a GPU: `make test-exact-gpu-prompts-ink` runs each kernel on the emulator against the contract's
 reference and compares the logits of two small files with the CPU engine's, byte for byte, the first 256 of them:
@@ -772,28 +821,36 @@ prompts of 1 to 20 tokens, in chunks of 4 and 8 too, and generated tokens, past 
 distance and `log_scale_floor`.  `make test-gpu-prompts-ink` holds fast mode's logits close to the CPU's, on a file
 that uses all its experts.  In the others a rounding can pick another expert.  `make test-gpu-ink-server` starts the
 container's engine with a small file, and records the graphs of the real model's shape in both modes, with
-contexts of 4,096 and 32,768.  A generated token takes about 1,550 launches.
+contexts of 4,096 and 32,768.
 
-On an L4 (driver 595.112.07, December 24, 2026) with Unsloth's UD-Q4_K_M file ([MODELS.md](MODELS.md#inkling-2-gguf)):
+On an L4, an A10G and an L40S (AWS g6, g5 and g6e.xlarge, driver 595.112.07, December 25, 2026) with Unsloth's UD-Q4_K_M
+file ([MODELS.md](MODELS.md#inkling-2-gguf)), the same on all three:
 
 - Exact mode: the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 1,520 tokens, after 8 and 16
-  tokens more, and at 1,536 places of six other chats, one token at a time and 16 at a time.  Three greedy answers of 57,
-  200 and 200 tokens are the CPU's.
-- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off): 0.0021 at 3,840
-  places of the model's own answers, exact mode 0.0021, llama.cpp with its default settings 0.0021.  At 1,536 places of
-  documents in a question: 0.066, 0.079 and 0.078.  Seven questions through the server got correct answers.
+  tokens more, and at 1,536 places of six other chats, one token at a time and 96 places 16 at a time.  Three greedy
+  answers are the CPU's.
+- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off): 0.0022 at 3,840
+  places of the model's own answers, exact mode 0.0021.  At 1,536 places of documents in a question: 0.078 and 0.079.
+
+Seven questions through the server in fast mode, on the A10G and the L40S: four answers are the CPU's, the other three are
+worded another way and right.
 
 | Tokens a second | prompt of 512 | prompt of 2,048 | writing |
 | --- | --- | --- | --- |
-| fast mode | 921 | 568 | 34.1 |
-| llama.cpp v1.2.0 | 1,332 | 1,337 | 48.6 |
+| L4, fast mode | 1,538 | 1,879 | 49.4 |
+| L4, exact mode | 1,201 | 1,092 | 44.9 |
+| L4, llama.cpp v1.2.0 | 1,334 | 1,354 | 49.1 |
+| A10G, fast mode | 2,111 | 2,597 | 79.9 |
+| A10G, exact mode | 1,694 | 1,627 | 66.6 |
+| A10G, llama.cpp v1.2.0 | 1,698 | 1,872 | 71.1 |
+| L40S, fast mode | 4,620 | 6,530 | 113.2 |
+| L40S, exact mode | 4,060 | 3,879 | 94.9 |
+| L40S, llama.cpp v1.2.0 | 5,070 | 4,626 | 106.6 |
 
-Exact mode reads 910 and 556 tokens a second there and writes 31.6.
+In a prompt of 512 tokens on the L40S `k_g_ink_tile` takes half of fast mode's time.
 
-In a prompt of 2,048 tokens `k_x_attn_i` takes 55% of fast mode's time, `k_x_gs_nv` 23% and `k_x_ink_ctl` 10%.  For a
-generated token the Q8_0 matrices take 30%, `k_x_ink_ctl` 25% and `k_x_gr_nv` 23%.
-
-Not run on a card: the A10G, the L40S, prompts past 2,048 tokens, exact mode through the server.
+Not run on a card: prompts past 2,048 tokens, exact mode through the server, and on the L4 fast mode through the server
+with these kernels.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 
@@ -814,7 +871,7 @@ pack's code image) where an op reads part of a wider row:
 | `hc_add` 23 | `k_q4_hc_add` (the inject at column 256 of those rows), `flags=1` `k_hc_broadcast` |
 | `ple_rows` 24 | the host: each token's 2- and 3-gram hashes, the table's 16 IQ4_NL rows decoded to f32 into a host-visible buffer when the state block is written (`q4_ple_stage`, from `pack_state`; upstream's `qwen4_ple_stage`), then `k_vram_copy_128` to the GPU |
 | `ple_mix` 25 | five launches: `k_hc_norm4` (keys, in place), `k_hc_norm4` (the streams into A4), `k_ple_gate_bcast` (the gated value into the keys' rows), `k_hc_norm4` (its norm into A4), `k_ple_conv_add` (conv over the 9-row history, SiLU, both into the streams) |
-| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends. The indexer's keys are not kept yet.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
+| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends.  Rows for longer contexts are under test, below.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
 | `matmul` BF16 | `k_q4_mv_bf16` (the indexer's q_proj / k_proj: a warp a row, any B) |
 | `matmul` M = 64 n + 4 | a chunk of 16 or more: the Q8_0 IMMA GEMM on the first M - 4 rows, the B-row GEMV on the last 4 (upstream's lo and inject slices of `hc_*_down_inject`) |
 | `matmul` BF16, a chunk of 16 or more | the Q8_0 GEMMs, on Q8_0 rows made once at the start (`pack_derive_alt`), as exact mode has them |
@@ -837,6 +894,16 @@ The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
 and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
 which `size_context` rounds down to 2,048.
+
+*Past them, under test:* no card has run this yet, so only `TIE_FAST=t` and `TIE_EXACT=t` start with a longer
+context, of up to 32,768 tokens.  Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
+the queries and keys, `k_x_ipool` the key of each block of four cells, `k_x_iscore` a token's scores and `k_x_isel` the
+512 best blocks in their order.  The attention then reads those blocks and the last, incomplete one as if they
+stood side by side: `k_x_attn35_l` in exact mode, `k_q4_attn_l2` (`heads_long256.inc`) in fast mode.  One token's cells are shared
+out to several CTAs, a prompt's token has one CTA for each four query heads.  An attention row that reads
+every cell refuses a call that needs the lists (`q4_lists`), so a shape without a row for them stops there too.
+With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`): it reads the keys that one writes.
+`make test-gpu-prompts-q4idx` and `make test-exact-gpu-prompts-q4idx` run small files past the limit on the emulator.
 
 A prompt goes through in chunks of up to 2,048 tokens in fast mode (`rows_max` in
 `prog.asm`), not 512 as elsewhere: a chunk reads nearly all of a layer's 256 experts, and a
@@ -897,7 +964,8 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and a card that has run the indexer's
+selection past 2,050 positions.
 
 #### Qwen4 in exact mode
 
@@ -1158,7 +1226,7 @@ bytes for both families, the sample and 900 random programs, with NASM
    regime change records it again.
 5. fill `llm_ops`.
 
-`prefill(ids, n)`: chunks of at most 512 rows (2,048 for Qwen4 on sm86, for Gemma 4 26B-A4B on the A10G and the L4, and for Qwen3.5's mixtures if they fit). A chunk is recorded at each
+`prefill(ids, n)`: chunks of at most 512 rows (2,048 for Qwen4 on sm86, for Gemma 4 on the GPUs that have run it, and for Qwen3.5's mixtures if they fit). A chunk is recorded at each
 run (its kernels and grids depend on B and the start position) into the
 encoder's dynamic graph: forward(B), plus head for the last chunk. The
 state block is written first, so the encoder may submit the chunk's first
@@ -1331,8 +1399,8 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| Qwen3.6-35B-A3B | does not start: its Q6_K experts' kernels are SM86 code | under test: `TIE_EXACT=t` |
-| gpt-oss-20b, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| Nemotron 3.5 Lightning, Nemotron 3 Nano 4B, Gemma 4 26B-A4B | under test: `TIE_FAST=t` | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1352,9 +1420,19 @@ tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 <a id="mixtures-on-blackwell"></a>
 **Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
 Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for gpt-oss-20b, which starts with `TIE_FAST=t`
-alone.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
+alone.  So does Qwen3.6-35B-A3B's fast mode: upstream's kernels for Q6_K experts are SM86 code, so
+the layers that have such experts run them on exact mode's kernels.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
 no Blackwell card has run them.  The engine for a DGX Spark reads the same models with them in both
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
+
+**Nemotron and Gemma 4.** Three files have kernels here in both modes: Nemotron 3.5 Lightning's Q4_0 file, Nemotron 3
+Nano 4B's Q4_K_M (`nemo120_rows.inc`) and Gemma 4 26B-A4B's UD-Q4_K_M from Unsloth (`gemma120_rows.inc`).  No Blackwell
+card has run them, so they start with `TIE_EXACT=t` or `TIE_FAST=t` alone.  Lightning's Q8_0 file and Nemotron 3 Nano
+30B-A3B don't start: their experts are Q8_0 rows.  The engine for a DGX Spark reads the same three files.  The kernels pass on the emulator under Blackwell's distances, and
+`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh nmoe` (or `mamba`; `GEMMA=a4q` with `gemma`) compares this build's
+launches with the CPU engine there on small files.  Gemma's are for the types of Unsloth's UD-Q4_K_M file; a small file
+with Q5_0 and Q6_K experts is refused at the start.  Nemotron's fast mode takes a prompt's rows as packed FP16 from a kernel of its own
+(`gpu/arm64/f16p.asm`), because upstream's has no Blackwell form.
 
 **Exact mode** starts for the architectures that have run in it on such a card,
 `qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses
@@ -3186,7 +3264,7 @@ gpt-oss-20b, Qwen3-4B and Qwen3.5-4B, so exact mode takes them there: their rows
 GPU of `x_new_ran` (`exact_moe_args.inc`).  Other GPUs keep the older kernels.  `_q4kg`
 and `_iq4xs` have lists of their own: an L4 takes them for every model (`x_newe_ran`), an
 A10G and an L40S for Qwen4 (`x_newe_q4`) and for Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
-(`x_newe_q35`), an L40S for Qwen3-30B-A3B (`x_newe_q3`), and an A10G for Gemma 4 26B-A4B (`gm_mode`): those they have run with them.  Nemotron 3 Nano
+(`x_newe_q35`), an L40S for Qwen3-30B-A3B (`x_newe_q3`), and an A10G and an L40S for Gemma 4 26B-A4B (`gm_mode`): those they have run with them.  Nemotron 3 Nano
 4B's rows are its own (`q5r_rows.inc`), and `k_x_gr_q50` is its alone.
 
 ### Exact prompt matrices through shared memory
@@ -3558,8 +3636,8 @@ give the same ids on every prompt.
 ## Gemma 4 (12B, 31B, 26B-A4B)
 
 `families/gemma4.asm`, on the dense rows (family id 1).  In both modes, 26B-A4B
-has run on an A10G, an L4 and an L40S, and the 31B on an L40S ("On the cards", below).
-The 12B has run on an L4 under test and doesn't start yet.  What differs from Qwen3:
+and the 12B have run on an A10G, an L4 and an L40S, and the 31B on an L40S ("On the
+cards", below).  What differs from Qwen3:
 
 - Two kinds of layer.  Five of six slide over a window of 1,024 positions, with
   heads of 256.  The sixth sees every position, with heads of 512, fewer KV
@@ -3584,6 +3662,14 @@ The 12B has run on an L4 under test and doesn't start yet.  What differs from Qw
   `k_x_moe_sum_r`, `gemma_moe.inc`).  Both outputs are normed, added, and normed
   again.
 
+- E2B and E4B, which no card has run yet, have per-layer inputs: `ple_in` makes 256 values a layer and token
+  of the embedding's projection and a row of their table, and at a layer's end `ple_gate`
+  lets some of them through to the stream.
+- The last layers of E2B and E4B, 20 of 35 and 18 of 42, have a `q` alone (flag 256) and read the caches of the last sliding and the
+  last global layer before them (`kvof`).  Nothing reads what they compute for a prompt's
+  earlier tokens.  So they are in the `head` graph, which runs once a prompt, for its last token.  There a layer's
+  attention stands at the prompt's last position (`HEAD_STATE`).
+
 Its rows are in `kernels/sm86/gemma_rows.inc`, before the dense ones, with their
 writers in `gemma_args.inc`.  The matrix products, norms and quantizers are the
 dense family's: the widths of the 12B and the 31B are multiples of 256.  In the
@@ -3599,29 +3685,61 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_norm_add`, `_b`, `k_x_softcap` | `gemma_kernels.inc` | both modes |
 | `k_x_embed_q4f`, `k_x_geglu`, `k_x_rope_g256`, `_g512` | `gemma_kernels.inc` | exact mode, KV in 32 bits |
 | `k_g_rope_256`, `_512` | `gemma_kernels.inc` | fast mode, KV in FP16 |
+| `k_x_gm_pin`, `k_x_gm_pgate` | `gemma_kernels.inc` | both modes, E2B's and E4B's per-layer inputs and their gate |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
 | `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
+| `k_g_attn_i`, `k_g_attn1_i` | `ink_fast.inc` | the two above for Inkling 2: an f32 cache, a bias by distance, sinks |
+| `k_g_ink_tile` | `ink_fast.inc` | fast mode's prompt GEMM on NVFP4 rows by expert, on HMMA.16816, 128 rows by 64 tokens a tile |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 | `k_x_norm_mix1`, `_mix2`, `_mix1_120`, `_mix1_168` | `gemma_mix.inc` | both modes, `norm_mix`: one product's rows in or two, and rows of the 12B's and 31B's lengths |
 | `k_x_rdots_1`, `k_x_rdots_c` | `gemma_route.inc` | both modes, the router's logits for a few tokens, and in tiles of 32 tokens by 16 experts |
-| `k_kq4_gelu_128`, `k_kq6_gelu_128`, `k_k80_gelu_128`, `k_k80_imma_128` | `kq128.inc` | fast mode on Ada: gate and up with GELU in one 128 x 128 tile, and the Q8_0 products in such tiles |
+| `k_gm_tile_q4kg`, `_q80`, `_q51`, `k_gm_tiles`, `k_gm_gr_q51` | `gemma_tile.inc` | fast mode: a prompt's experts in tiles of 128 rows by 64 tokens |
+| `k_kq4_gelu_128`, `k_kq6_gelu_128` | `kq128.inc` | fast mode: gate and up with GELU in one 128 x 128 tile |
+| `k_k80_gelu_128`, `k_k80_imma_128` | `kq128.inc` | fast mode on Ada: the same for Q8_0, and the other Q8_0 products in such tiles |
+| `k_kq6r_imma_128` | `kq6r.inc` | fast mode: Q6_K products in such tiles, with one scale for 32 weights |
 
-The A10G and the L4 take the newer ones of these for 26B-A4B: `k_x_norm_mix*`,
-`k_x_rdots_1` and `_c`, `k_x_attn_gb*` and the 128 x 128 tiles.  With them come the experts'
-`k_x_gs_q4kg` and `k_x_gr_q4kg` in both modes, one token's Q8_0 products on `k_x_gr_q80` in
+The cards that have run a model take the newer ones of these for it: `k_x_norm_mix*`,
+`k_x_rdots_1` and `_c`, `k_x_attn_gb*`, the 128 x 128 tiles and the experts' tiles.  With them come the experts'
+`k_x_gs_q4kg` and `k_x_gr_q4kg` in exact mode, one token's Q8_0 products on `k_x_gr_q80` in
 fast mode too, the experts beside the dense feed-forward (`lane`), and prompt chunks of up to
-2,048 tokens (`rows_max`).  A chunk of 512 tokens goes to nearly all of a layer's 128 experts,
-and a larger one reads their weights once for more tokens.  `gm_sms` in `prog.asm` lists the
+2,048 tokens (`rows_max`).  A chunk of 512 tokens goes to nearly all of 26B-A4B's 128 experts a layer,
+and a larger one reads their weights once for more tokens.  The dense models read long prompts
+faster in such chunks too.  `gm_sms` in `prog.asm` lists the
 GPUs by the model's width, and `gm_mode` sets `PM_GMF` or `PM_GMX` there, which the rows
-`GROW` and `GXROW` ask for.  Elsewhere, on the L40S too, the rows stand under test
+`GROW` and `GXROW` ask for.  On other GPUs the rows stand under test
 (`TIE_FAST=t`, `TIE_EXACT=t`), and the older kernels run.
 
-Both start in fast mode on every GPU of this pack that has the memory, and in exact mode on
-the cards named above.  The 12B doesn't start, because no card has run it (`gm_ran` in
-`gemma_args.inc`, by the model's width), and `scripts/tie build --gpu` refuses it.
+**The experts' tiles in fast mode** (`gemma_tile.inc`).  `k_x_gs_q4kg` and `k_x_gs_q80`
+get a grid of every expert by the tiles that all of a chunk's tokens would fill.  With 512 tokens and 128
+experts that is eight tiles an expert, and most of them have no token: such a workgroup takes
+a whole SM, reads a count and ends.  `k_gm_tile_*` take a list of the tiles that there are,
+as exact mode's 128-row tiles do (`k_x_tiles`, `exact_gemmw.inc`).  Those keep
+four chains an output, so they read a row in two passes, and Q4_K's minimums in two more.
+Fast mode adds the blocks up as they come, in one pass, and has two chunks of a row
+on the way at a time.  `k_gm_tiles` makes the list for chunks of more than 512 tokens.
+`tests/exact/gpu/test_gemma_tile.py` checks all three on the emulator.
+
+**The experts' Q5_1 rows in fast mode.**  Unsloth's UD-Q4_K_M has the experts' down matrices in Q5_1.  Exact mode reads them as
+Q8_0 rows, 34 bytes for 32 weights (`cv_q51`).  Fast mode keeps the file's weights, 24 bytes for 32 (`cv_q51r`), in an order that the
+kernels unpack quickly: `k_gm_tile_q51` for a chunk, `k_gm_gr_q51` for a few tokens.  With 512 tokens a prompt chunk reads
+nearly every expert once, and that waits for the card's memory.  `gm_sms`' third column (`PM_GMQ`) turns these rows on.
+
+**Q6_K with one scale for 32 weights** (`kq6r.inc`).  In a Q4_K_M file the 12B and the 31B have half of
+their down matrices, and of `attn_v`, in Q6_K.  It has a scale for each 16 weights, and the tokens' int8 rows
+have one for each 32, so a product needs two sums for 32 weights and multiplies each by its scale, for every token.
+`k_kq6r_imma_128` scales the weights once for the 128 tokens of a tile, as it puts them into shared memory: the 16 with the
+larger scale stay as they are, the others are rounded to a quarter of that scale's step.  Then a product is one sum, as with Q8_0.
+`make test-gpu-kq128` compares it with the sums in binary64 and says how far off a weight can be.  Accuracy with it: below.
+
+The A10G takes the 128 x 128 tiles for the 12B's Q4_K and Q6_K matrices too (`kh_tiles`).  For Q8_0, as in 26B-A4B's
+attention and dense feed-forward, it keeps the older ones, which are faster there.
+
+All three start in fast mode on every GPU of this pack that has the memory, and in exact mode on
+the cards named above (`gm_ran` in `gemma_args.inc`, by the model's width).  Of the 12B and the 31B, Q4_K_M files
+have run on the cards, Q8_0 files haven't.
 26B-A4B needs Q4_K experts, as Unsloth's UD-Q4_K_M has.  Files with Q5_K, Q6_K or Q8_0
 ones use rows that no card has run with this model's size, and are refused too.
 `TIE_FAST=t` and `TIE_EXACT=t` run it for a test.
@@ -3629,11 +3747,10 @@ ones use rows that no card has run with this model's size, and are refused too.
 ### On the cards
 
 Unsloth's UD-Q4_K_M of 26B-A4B on an L4 (Google g2-standard-8, AWS g6.xlarge), an A10G
-(AWS g5.xlarge) and an L40S (AWS g6e.xlarge), and Unsloth's Q4_K_M of the 31B on the
-L40S, December 24, 2026.
+(AWS g5.xlarge) and an L40S (AWS g6e.xlarge), Unsloth's Q4_K_M of the 12B on the same three, and
+that of the 31B on the L40S, December 24 and 25, 2026.
 
-Exact mode, against the CPU engine, in each of the four cases (the A10G and the L4 with the
-newer kernels only where that is said):
+Exact mode, against the CPU engine, 26B-A4B and the 31B with the older kernels:
 
 - All logits after prompts of 1, 40, 700 and 2,600 made-up token ids, after 40, 600 and
   2,048 tokens of text, and after a prompt of the recorded answers' tokens: the same
@@ -3644,10 +3761,9 @@ newer kernels only where that is said):
 - Small files, prompts of 1 to 600 tokens: the same bytes.  They have the heads of the 12B
   and of the 31B too.  The one with Q8_0 and Q6_K experts ran on the L4 alone: exact
   mode's rows for those still need `TIE_EXACT=t`.
-- 26B-A4B with the newer kernels, on the A10G and the L4: all logits after 1, 3, 40, 600 and
-  2,048 tokens of text, the same bytes, on the L4 with 2,048 tokens in one chunk too.
-- The 12B, Unsloth's Q4_K_M, on an L4, under test: all logits after 1, 3, 40, 600 and 2,048
-  tokens of text, the same bytes.
+
+With the newer kernels, all three models on each of their cards: all logits after 1, 3, 40, 600 and
+2,048 tokens of text, the last in one chunk, the same bytes.  The recorded requests haven't run with these, nor with the 12B.
 
 **How near fast mode is.**  26B-A4B, against the logits that llama.cpp v1.2.0 computes in float32
 on a CPU from the same file, for the same tokens.  16 questions in the chat format with
@@ -3659,20 +3775,38 @@ each, the last 256 places compared, one token at a time (an L4, December 24, 202
 | llama.cpp | | | 1.086 | | | 17.233 |
 | exact mode | 99.0% | 0.0023 | 1.086 | 97.7% | 0.0068 | 17.224 |
 | fast mode, older kernels | 99.1% | 0.0024 | 1.085 | 97.6% | 0.0074 | 17.282 |
-| fast mode, newer kernels | 99.2% | 0.0025 | 1.086 | 96.9% | 0.0093 | 17.064 |
+| fast mode, newer kernels | 99.0% | 0.0025 | 1.084 | 97.9% | 0.0065 | 17.186 |
 
-The CPU engine's exact mode gives the same row as the GPU's, and its fast mode 99.1% and 0.0023
+The A10G and the L40S give the last row to the digit.  The CPU engine's exact mode gives the same row as the GPU's, and its fast mode 99.1% and 0.0023
 for the answers, 97.5% and 0.0068 for the articles.  How near is near enough: with ggml-org's
 Q8_0 file in llama.cpp as the reference, this 4-bit file is off by a KL of 0.0128 in llama.cpp
 and 0.0127 in exact mode for the answers, by 0.036 and 0.035 for the articles.  So the
-difference between the engines is a fifth of what the 4 bits cost.  Of the newer kernels only `norm_mix` changes fast mode's logits: it takes
-exact mode's steps, the older rows a faster norm.  The router, the experts' kernels, the branches
-side by side and the longer chunks leave them as they were.  By sequence, the newer kernels' mean
-KL is higher than the older ones' by 0.00005 ± 0.00015 for the answers and by 0.0018 ± 0.0015 for
-the articles (the standard error): not significant.  A small loss can't be ruled out.  The
-geometric mean, at 0.0003 to 0.0004 for the articles and far less for the answers, is 4 to 11%
-higher, 1.4 to 2.8 standard errors, and in 97 of the 6,144 places the newer kernels' first
-choice isn't llama.cpp's, 1.6%, against 88 with the older ones, 1.4%.
+difference between the engines is a fifth of what the 4 bits cost.
+
+The 12B and the 31B, the same way, with the kernels that they take:
+
+| | answers: same first choice | KL, mean | perplexity | articles: same first choice | KL, mean | perplexity |
+|---|---|---|---|---|---|---|
+| 12B, exact mode | 97.2% | 0.0122 | 1.122 | 96.4% | 0.0166 | 12.997 |
+| 12B, fast mode, L4 | 96.9% | 0.0137 | 1.126 | 95.2% | 0.0213 | 13.069 |
+| 12B, fast mode, A10G | 97.0% | 0.0139 | 1.126 | 96.0% | 0.0215 | 13.068 |
+| 31B, exact mode | 99.0% | 0.0030 | 1.082 | 96.7% | 0.0098 | 18.518 |
+| 31B, fast mode, L40S | 98.9% | 0.0035 | 1.084 | 96.4% | 0.0116 | 18.562 |
+
+One token at a time runs few of a prompt's kernels, so the same places were read 8 and 16 tokens at a time too: there the mean KL
+with one scale for 32 weights of Q6_K doesn't differ from that with two by more than its standard error allows.
+
+Is that near enough?  On an ARM CPU (Graviton4), against the Q8_0 file of the same model in llama.cpp, the 4-bit file is nearer in TIE than
+in llama.cpp, in both modes:
+
+| KL from the Q8_0 file, mean | llama.cpp | exact mode | fast mode |
+|---|---|---|---|
+| 12B, answers | 0.089 | 0.075 | 0.075 |
+| 12B, articles | 0.091 | 0.075 | 0.076 |
+| E2B, answers | 0.091 | 0.084 | 0.083 |
+| E2B, articles | 0.127 | 0.118 | 0.117 |
+
+That is the CPU engine's fast mode, not a card's, and the 31B hasn't been measured this way.
 
 **Compare on text in the chat format.**  On raw text these instruct models are noise in every
 engine: on wikitext-2 without the format llama.cpp itself has a perplexity of 15,430 with this
@@ -3696,34 +3830,50 @@ after a sentence and a half.  The 31B gives all five.
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L4 | fast | 2,925 | 3,260 | 61.3 |
-| | exact | 2,510 | 2,100 | 59.2 |
-| | llama.cpp v1.2.0 | 2,965 ± 81 | 2,989 ± 21 | 61.1 |
-| A10G | fast | 4,440 | 5,100 | 108.2 |
-| | exact | 3,830 | 3,250 | 101.4 |
-| | llama.cpp v1.2.0 | 3,144 ± 216 | 4,003 ± 46 | 103.4 |
-| L40S | fast | 6,800 | 6,820 | 104.7 |
-| | exact | 5,170 | 3,990 | 84.5 |
-| | llama.cpp v1.2.0 | 10,525 ± 214 | 10,371 ± 43 | 149.2 |
+| L4 | fast | 3,310 | 3,960 | 63.7 |
+| | exact | 2,560 | 2,240 | 59.6 |
+| | llama.cpp v1.2.0 | 3,065 | 3,124 | 61.8 |
+| A10G | fast | 4,950 | 5,560 | 111.4 |
+| | exact | 3,830 | 3,250 | 101.9 |
+| | llama.cpp v1.2.0 | 4,197 | 4,125 | 103.6 |
+| L40S | fast | 11,050 | 14,040 | 160.4 |
+| | exact | 8,770 | 8,000 | 145.4 |
+| | llama.cpp v1.2.0 | 10,772 | 10,458 | 149.3 |
+
+The 12B:
+
+| tokens/s | | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|---|
+| L4 | fast | 1,840 | 1,930 | 32.0 |
+| | exact | 1,140 | 960 | 29.2 |
+| | llama.cpp v1.2.0 | 1,875 | 1,843 | 32.1 |
+| A10G | fast | 2,897 | 2,781 | 60.2 |
+| | exact | 1,747 | 1,392 | 54.3 |
+| | llama.cpp v1.2.0 | 2,789 | 2,686 | 59.2 |
+| L40S | fast | 7,380 | 7,490 | 85.9 |
+| | exact | 4,270 | 3,670 | 78.5 |
+| | llama.cpp v1.2.0 | 6,992 | 6,831 | 85.0 |
+
+On the L4, prompts of 512 tokens of the 12B are still 2% behind llama.cpp.  The card draws its 72 W there, so its clock falls with
+either engine.
 
 The 31B:
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L40S | fast | 2,530 | 2,320 | 36.9 |
-| | exact | 1,120 | 860 | 22.6 |
-| | llama.cpp v1.2.0 | 2,746 ± 11 | 2,561 ± 25 | 35.8 |
+| L40S | fast | 2,810 | 2,850 | 37.3 |
+| | exact | 1,710 | 1,430 | 32.7 |
+| | llama.cpp v1.2.0 | 2,765 | 2,600 | 35.8 |
 
-TIE's are `lbench` runs from the second on, at a context of 4,096 tokens.  llama.cpp's are
-with flash attention, its faster setting, on the same file and machine, but for the L4's
-prompt of 2,048: TIE read that on another machine with the same card.  For
-26B-A4B, fast mode took at most 19,219 MiB on the card and exact mode 19,664, or 20,868 with
-a context of 32,768.  For the 31B it was 22,946 and 30,579, and 35,143.  Those are from before the newer kernels.  On the L4, 60% of a prompt chunk of 512 in fast mode
-is the experts' products, and 63% of a written token the Q8_0 ones outside the experts.
+TIE's are `lbench` runs at a context of 4,096 tokens, llama.cpp's `llama-bench` with flash attention, its faster setting, on the
+same machine and file, one after the other.  Each is the median of the runs after the first: of a few rounds of ours their mean, of
+llama.cpp's the best round but for the 12B on the L4, whose rounds are averaged on both sides, because that card slows down as it warms up.  On all three cards 26B-A4B
+took at most 21,236 MiB.
 
-Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
-KV layers).  The V100's pack and the Blackwell build have
-none of these kernels, so Gemma 4 does not start there either.
+E2B and E4B are refused at the start, because no card has run them.  `TIE_FAST=t` and `TIE_EXACT=t` start them for a test.  On the
+emulator small files with their layers give the CPU engine's bytes in exact mode, and files with the
+real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack has none of these kernels, so Gemma 4 does not start there either; on Blackwell
+26B-A4B is under test ([above](#mixtures-on-blackwell)), and the others don't start.
 
 Memory: a tieops without a GPU was given files with the models' shapes and
 an assumed Q4_K_M mix of types.  It asked for this much:
@@ -3829,7 +3979,7 @@ and the program's reserve: Meta's 4-bit file and its cache take 16.7 GB at 4,096
 tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24 GB.
 
 The container and the no-OS image take it.  The no-OS image ran on an A10G (g5.xlarge) and an L4
-(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have the kernels.
+(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have all its kernels.
 
 On an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver
 595.112.07, December 24, 2026), with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256

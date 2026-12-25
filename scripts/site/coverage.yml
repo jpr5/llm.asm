@@ -65,7 +65,8 @@ grids:
       - name: gpt-oss-20b
         cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: Gemma 4
-        cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
+        notes: {nvidia: "26B, and 31B on the L40S"}
       - name: Nemotron 3.5 Lightning 30B
         cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: Nemotron 3, Granite 4.0-H

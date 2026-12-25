@@ -36,12 +36,15 @@
 # 31B's): one token, generated tokens, a tail, nine tokens, past the window,
 # and 18 in chunks of 8, where the sliding layers' caches (16 rows then) wrap.
 # A generated token reads Q6_K rows there: the contract's own model gives its
-# logits (tests/exact/gpu/ref_steps.py). And synth-gm-a4b.gguf (26B-A4B's experts).
-# All of these rows are under test until a card has run them (TIE_EXACT=t). GEMMA: g16, g8 or a4b alone.
+# logits (tests/exact/gpu/ref_steps.py). And synth-gm-a4b.gguf (26B-A4B's experts), synth-gm-e2q.gguf and
+# synth-gm-e2b.gguf (E2B's and E4B's per-layer inputs, and layers that read others' caches).
+# All of these rows are under test until a card has run them (TIE_EXACT=t). GEMMA: g16, g8, a4b, a4q, e2q or e2b alone.
 # q4: the golden suite's qwen4-ud.gguf and its table of n-gram rows (the types of
 # Unsloth's UD-IQ4_XS of Qwen4-35B-A3B: IQ4_XS and Q4_K experts, Q5_K, Q6_K and BF16
 # matrices): a few tokens and a decode step; a chunk of 16 (the GEMMs by expert), one of
 # 4 and a decode step. The emulator takes long over this file; CASES="1 5:4 20" for more.
+# q4idx: such a file whose indexer keeps 16 cells, past them: a chunk that crosses 19 positions, generated tokens that
+# cross them, chunks of 8.  Needs cc too.
 # gptoss: synth-gptoss.gguf (gpt-oss's shapes: MXFP4 experts, rows of 320 and
 # 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
 # prompts and a chunk past the window with two generated tokens; and
@@ -58,6 +61,7 @@
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
+# PACK=sm120: the Blackwell build's launches (SMS=82: on a GPU of so many SMs).
 # CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q35-27b, q3moe, q35moe, q4:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
@@ -83,6 +87,9 @@ q35moe)
 q4)
 	out=$out-q4; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/qwen4-ud.gguf; cases=${CASES:-3+1 20:16+1}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
+q4idx)
+	out=$out-q4idx; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/q4idx.gguf; cases=${CASES:-20 17+4 24:8+2}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
 gptoss)
 	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf $out/synth-gptoss-q8.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
@@ -103,7 +110,7 @@ h64)
 	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
 gemma)
 	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
-	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf"
+	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf $out/synth-gm-e2q.gguf $out/synth-gm-e2b.gguf"
 	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
 muse)
 	out=$out-muse; cpu=${CPU_ENGINE:-$top/build/asm-llm}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256
@@ -123,6 +130,18 @@ if [ "${1:-}" = groups ]; then
 elif [ "${1:-}" = q4 ]; then
 	mkdir -p "$out/lib"
 	python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only qwen4-ud > "$out/gguf.log"
+elif [ "${1:-}" = q4idx ]; then
+	python3 - "$top" "$out" <<'P'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "tests/exact"))
+import models_test as M
+blob, table = M.qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=16, ih=4), table=M.IQ4NL, ffn_gate_exps=M.IQ4XS,
+                      ffn_up_exps=M.IQ4XS, ffn_down_exps=M.Q4K, attn_qkv_gate=M.Q5K, hc_attn_up=M.Q6K, hc_ffn_up=M.Q6K, ple_key=M.BF16T, ple_value=M.BF16T,
+                      token_embd=M.Q5K, output=M.Q6K)
+for name, b in (("q4idx.gguf", blob), ("q4idx.gguf.ple", table)):
+    with open(os.path.join(sys.argv[2], name), "wb") as f:
+        f.write(b)
+P
 elif [ -n "${1:-}" ]; then
 	for m in $model; do python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only "${m##*/}"; done > "$out/gguf.log"
 elif [ ! -f "$model" ]; then
@@ -132,7 +151,13 @@ fi
 case ${1:-} in gemma | muse) seq -s , 300 29 793 > "$out/ids18" ;; esac
 [ -z "${1:-}" ] || for n in 1 3 5 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+if [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
+	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops120.log" 2>&1 || { tail -20 "$out/ops120.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-82} sh "$top/scripts/gpu/trace/link120.sh" ops "$out/tieops-trace" > /dev/null
+	export CODE="$top/build/gpu/ops/tieops" TIE_EXACT=${TIE_EXACT:-t}
+else
+	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+fi
 prompts() { sh "$top/scripts/gpu/exact_prompts.sh" --emu "$out/tieops-trace" "$cpu" "$@"; }
 if [ "${1:-}" = h64 ]; then
 	rc=0

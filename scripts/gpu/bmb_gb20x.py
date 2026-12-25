@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bmb_gb20x.py DRIVER_DIR [--sim-96g]: upstream's no-OS Blackwell driver for cards of more than 47 GB
+"""bmb_gb20x.py DRIVER_DIR [--sim-96g] [--cc BLOBS_PY]: upstream's no-OS Blackwell driver for cards of more than 47 GB
 
 Edits a build tree's copy of 00-engine/baremetal/drivers/nvidia_gb20x, never the
 files in 00-engine. The driver keeps its page tables in a window of GPU memory:
@@ -12,6 +12,12 @@ context buffers behind the window (1 MiB, 256 pages). No address changes.
 
   --sim-96g  the simulated card has an RTX PRO 6000's memory regions, for the
              test (scripts/gpu/test_gb20x.sh)
+  --cc       a card in confidential mode (docs/GPU-CC.md, "Without NVIDIA's
+             driver"; being built): the first stage and the signature for that
+             mode, the session before the first message, sealed messages, and
+             the firmware instead of BAR 1. The code is TIE's, in
+             gpu/bm/gb20x/cc; here are the places that lead to it. BLOBS_PY is
+             the tree's copy of upstream's tests/bmb_blobs.py.
 """
 import os
 import sys
@@ -24,11 +30,76 @@ SIM = (("    dq 0x0,0x7bfffffff,0x0 ", "    dq 0x0,0x17d393ffff,0x0 "),
        ("    dq 0x800000000 ", "    dq 0x17e5f00000 "))
 
 
+# --cc, by file. A pair (from, to, new) of three replaces all from the one to before the other.
+CC = {
+    "bmb.asm": (
+        ("%define NBUF 11\n", "%define D12 11                          ; the session's buffer, shared\n"
+         "%define D13 12                          ; a page on its way to or from the card, shared\n%define NBUF 13\n"),
+        ("    dq 1                                ; D11 sysmem flush page\n",
+         "    dq 1                                ; D11 sysmem flush page\n    dq 2                                ; D12\n    dq 1                                ; D13\n"),
+        ("    db ' FLUSH ',0\n", "    db ' FLUSH ',0,' SPDM  ',0,' MOVE  ',0\n"),
+        ("    ; WPR2 down at both candidate offsets.\n", "    jnz .fail_wpr2\n    ; HWCFG2",
+         "    call cc_mode                        ; (WPR2 can't be read in this mode)\n    test eax,eax\n    jz .fail_hwcfg2\n    ; HWCFG2"),
+        ("    mov byte [phase],6\n    call b6_lockdown\n",
+         "    call cc_session\n    test eax,eax\n    jz x1\n    mov byte [phase],6\n    call b6_lockdown\n"),
+        ("    call queue_pop\n", "    call cc_pop\n"),
+        ("    dd NV_GSP_FALCON_OS,0,0             ; W7", "    dd NV_GSP_MAILBOX0,CC_MB_REQUEST,0  ; a frame of the session\n"
+         "    dd NV_GSP_MAILBOX0,CC_MB_KEYS,0     ; the keys are made\n    dd NV_GSP_FALCON_OS,0,0             ; W7"),
+        ("s_fwsig: db '.fwsignature_gb20x',0", "s_fwsig: db '.fwsignature_cc_gb20x',0"),
+        ('%include "drivers/nvidia_gb20x/bmb_gpu.inc"\n', '%include "gb20x_cc_defs.inc"\n%include "drivers/nvidia_gb20x/bmb_gpu.inc"\n'),
+        ('%include "drivers/nvidia_gb20x/bmb_m2.inc"\n', '%include "drivers/nvidia_gb20x/bmb_m2.inc"\n%include "gb20x_cc.inc"\n'),
+        ("sys_table: resq 1\n", 'sys_table: resq 1\n%include "gb20x_cc_bss.inc"\n'),
+    ),
+    "bmb_build.inc": (
+        ("%if QUEUE_PREFILL\n    call build_sysinfo\n", "%if 0                                    ; after the session (cc_session)\n    call build_sysinfo\n"),
+        ("    call queue_push\n", "    call cc_push\n"),
+        ("    mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset\n",
+         "    mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset\n    mov dword [rdi+56],GSP_DMA_COHERENT ; gspSpdmParams.target\n"
+         "    mov rax,[buf_dev+8*D12]\n    mov [rdi+64],rax                    ; gspSpdmParams.payloadBufferOffset\n"
+         "    mov dword [rdi+72],CC_FRAME         ; gspSpdmParams.payloadBufferSize\n"),
+    ),
+    "bmb_m2.inc": (
+        ("    mov edi,NV_WPR2_LO_PFB\n    call gpu_rd32\n    mov r14d,eax\n", "    jmp .out\n.deny:\n", "    call cc_fb_page\n    jmp .out\n.deny:\n"),
+        ("\nbar1_phys:\n", "\nbar1_phys:                               ; BAR 1 is closed; the console isn't there\n    mov byte [lg_live],1\n    ret\n"),
+        ("\nm2_sfb_reg:\n", "\nm2_sfb_reg:                              ; in this mode the fault buffers are the firmware's\n    ret\n"),
+    ),
+    "bmb_version.inc": (("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),),
+    "bmb_sim.inc": (
+        ("    sim_reg NV_PMC_BOOT_42,sim_h_boot\n", "    sim_reg NV_PMC_BOOT_42,sim_h_boot\n    sim_reg CC_REG_MODE,sim_h_ccmode\n"),
+        ("    mov dword [sim_hwcfg2],HWCFG2_LOCKDOWN\n    mov dword [sim_state],2\n",
+         "    mov dword [sim_hwcfg2],HWCFG2_LOCKDOWN\n    mov dword [sim_state],4             ; the session first\n    call sim_cc_up\n"),
+        ("    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n", "    cmp edi,NV_GSP_MAILBOX0\n    je .ccmb\n    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n"),
+        (".falcon_os:\n", ".ccmb:\n    call sim_cc_mb0\n    jmp .out\n.falcon_os:\n"),
+        ("    cmp eax,M_CMD_DI\n    je .di\n", "    cmp eax,M_CMD_DI\n    je .di\n    cmp eax,CC_CMD_MEMORY\n    je .ccmem\n"),
+        (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
+        ("    call queue_pop\n", "    call sim_cc_pop\n", 2),
+        ("    call queue_push\n", "    call sim_cc_push\n"),
+    ),
+}
+CC_BLOBS = (('FMC = "GspRmFmcGfwProdSigned_GB202"\n', 'FMC = "GspRmCcFmcGfwProdSigned_GB202"\n'),
+            ('b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_gb20x\\x00.shstrtab\\x00"', 'b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_cc_gb20x\\x00.shstrtab\\x00"'),
+            ('shstr.index(b".fwsignature_gb20x")', 'shstr.index(b".fwsignature_cc_gb20x")'),
+            # the first stage of 610.43.02 for this mode, from the source release that gpu/firmware.pins names
+            ('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "cffcf8c7d91c856afecc9b2a3b2cb88b6f40364e26bd6af3aab57e81a0355224"'),
+            ('"80f2ccdfef58a6f574eb919e89d3258bafb559c50b104f61b075e1c2d791ca0b"', '"46ef126721604fb55003e6f9a44278aaffe0dc61f95bf410712ff1af5a62bf23"'),
+            ('"9d66bb3cc07227fe429d034bd1fea71fadaeef7d61dc87ec645a351fb740efd8"', '"080a559690f0c2c0b65a92e7a3bc59cc82c704ab6ac152fd1f5b986707bf22e5"'))
+
+
 def edit(path, pairs):
     with open(path) as f:
         text = f.read()
-    for old, new in pairs:
-        if text.count(old) != 1:
+    for old, new, *more in pairs:
+        n = 1
+        if more and isinstance(more[0], int):
+            n = more[0]
+        elif more:                      # from old to before new
+            i = text.find(old)
+            j = text.find(new, i)
+            if text.count(old) != 1 or j < 0:
+                sys.exit("bmb_gb20x.py: upstream's %s changed: %d places like, or no end after\n%s" % (os.path.basename(path), text.count(old), old))
+            text = text[:i] + more[0] + text[j + len(new):]
+            continue
+        if text.count(old) != n:
             sys.exit("bmb_gb20x.py: upstream's %s changed, %d places like:\n%s" % (os.path.basename(path), text.count(old), old))
         text = text.replace(old, new)
     with open(path, "w") as f:
@@ -36,8 +107,16 @@ def edit(path, pairs):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--sim-96g"]):
+    args = sys.argv[2:]
+    sim96 = "--sim-96g" in args
+    if sim96:
+        args.remove("--sim-96g")
+    if len(sys.argv) < 2 or args and (len(args) != 2 or args[0] != "--cc"):
         sys.exit(__doc__)
     edit(os.path.join(sys.argv[1], "bmb_m2.inc"), [(TWIN, WIDE)])
-    if sys.argv[2:]:
+    if sim96:
         edit(os.path.join(sys.argv[1], "bmb_sim_data.inc"), SIM)
+    if args:
+        for name, pairs in CC.items():
+            edit(os.path.join(sys.argv[1], name), pairs)
+        edit(args[1], CC_BLOBS)

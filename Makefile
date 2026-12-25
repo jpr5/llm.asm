@@ -4125,6 +4125,11 @@ test-gpu-blackwell:
 .PHONY: test-gpu-gb20x
 test-gpu-gb20x:
 	sh scripts/gpu/test_gb20x.sh
+# The same driver on a card in confidential mode (docs/GPU-CC.md; being built); also needs what
+# gpu/cc/session/build.sh needs
+.PHONY: test-gpu-gb20x-cc
+test-gpu-gb20x-cc:
+	sh scripts/gpu/test_gb20x_cc.sh
 # The GPU container's engine for the Radeon PRO V710 (scripts/gpu/vfio.sh
 # amd-v710) without the card: what it refuses and takes. V710_OPTS=--emulate:
 # also the whole program on the wave32 emulator against the CPU engine;

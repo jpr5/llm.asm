@@ -799,6 +799,10 @@ efi_table:                              ; EFI_SYSTEM_TABLE
     dq h_none, con_in_table, h_none, con_out_table, h_none, con_out_table
     dq runtime_table, boot_table, 0, 0
     dq ms_ready                         ; 120: TIE's (hook: ST_TIE_READY)
+%ifdef BM_CC
+extern cc_table
+    dq cc_table                         ; 128: the session with a card in confidential mode (cc/)
+%endif
 boot_table:
     TABLE_TO boot_table, 64
     dq ms_pool, ms_ok                   ; AllocatePool, FreePool

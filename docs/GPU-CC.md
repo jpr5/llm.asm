@@ -707,7 +707,7 @@ hang left to explain.
 ## Without NVIDIA's driver
 
 **Being built.  No card has seen any of it.**  The aim is a GPU in confidential mode under our no-OS image: no Linux, and none of
-NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.  So far there is the part that needs no card: the session with
+NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.  So far there is what needs no card: the session with
 the GPU, the keys that come out of it, and the encrypted messages to its firmware.  It is here twice, in Go and as one object file for the
 image, each a check of the other.
 
@@ -718,6 +718,7 @@ image, each a check of the other.
 | the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
 | writing the GPU's memory through its firmware | `server/internal/gpucc/memory.go` | our model of the GPU |
 | all of that for the no-OS image | [`gpu/cc/session`](../gpu/cc/session/README.md) | our model of the GPU, and libspdm in the GPU's place |
+| the no-OS driver's start with all of that, up to the page tables | [`gpu/bm/gb20x/cc`](../gpu/bm/gb20x/cc) | a simulated GPU under QEMU, `make test-gpu-gb20x-cc` |
 | the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
 
 `make test-gpu-cc` runs them.  Every message of a session is also changed, cut, repeated and left out, in both directions, and each time the
@@ -765,7 +766,7 @@ Tests fetch libspdm by its sha256; nothing of it is here or in what we ship.
 ### What this mode closes for our no-OS driver
 
 Our no-OS image can start a Blackwell GPU without this mode ([gpu/README.md](../gpu/README.md)), with a driver that writes only the registers on one list.  This is what has to
-change there, by NVIDIA's source and not yet tried.  Whether a GPU is in confidential mode, it says in bit 0 of its register 0x590.
+change there, by NVIDIA's source.  All but the queues of the channels is built (`gpu/bm/gb20x/cc`), and has run only on a simulated GPU.  Whether a GPU is in confidential mode, it says in bit 0 of its register 0x590.
 
 | what it does today | in confidential mode | instead |
 |---|---|---|
@@ -787,7 +788,12 @@ with [webpki](https://github.com/rustls/webpki) for the certificates, the two th
 formally proven.  The proven libraries don't have all that this chip asks for: HACL* has no P-384, and s2n-bignum has its arithmetic, but not the
 signature or the key exchange on top, which we would have to write.
 
-**What is still missing:** the right-hand column above in the driver, and the object's place in the image.
+**What is still missing**
+
+- The channels' queues in the GPU's memory, their keys, and work through the security engine: in Go that has run on a card, in the no-OS driver it doesn't exist.
+- The heartbeat once the firmware runs.
+- The GPU's report as evidence.
+- The image itself: the platform for a GPU together with the one for confidential VMs, and memory for the GPU that the host may see.
 
 ## Before this is more than a proof
 

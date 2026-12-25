@@ -168,17 +168,20 @@ famflags=
 gspflags() { # the GSP firmware the image will accept as GSP.DAT
 	echo "-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 }
-bmb_image() { # [nasm options]: upstream's Blackwell driver with TIE's hook, its page table window for 96 GB
-	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g}
+bmb_edit() { # our places in the build's copy of upstream's Blackwell driver (GB20X_CC: for confidential mode, being built)
+	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g} ${GB20X_CC:+--cc "$bm/tests/bmb_blobs.py"}
+}
+bmb_image() { # [nasm options]: that driver with TIE's hook
 	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 "$@" -I"$out/" \
-		-I"$top/gpu/bm/gb20x/hook/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
-	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/"
+		-I"$top/gpu/bm/gb20x/hook/" -I"$top/gpu/bm/gb20x/cc/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
+	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/ ${GB20X_CC:+-DBM_CC}"
 }
 if [ "$dir" = linux ]; then
 	famflags="-I$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/"
 elif [ -n "${GB20X_SIM:-}" ] && [ "$dir" = gb20x ]; then
 	# a test build (scripts/gpu/test_gb20x.sh): upstream's simulated GPU behind
 	# QEMU's edu device, made-up firmware, GSP.DAT for its disk beside it
+	bmb_edit
 	python3 "$bm/tests/bmb_blobs.py" synth "$out/media" "$out/bmb-pins.inc"
 	mv "$out/media/BMB/GSP.ELF" "$out/GSP.DAT"
 	gsp=$out/GSP.DAT
@@ -206,6 +209,7 @@ EOF
 		# upstream's Blackwell driver, a program of its own (gpu/bm/gb20x/
 		# family.asm), its engine replaced by TIE's hook, and the FSP and
 		# GSP boot images it checks against upstream's pins
+		bmb_edit
 		python3 "$bm/tests/bmb_blobs.py" pins 610 "$out/bmb-pins.inc"
 		python3 "$bm/tests/bmb_blobs.py" media 610 "$ogkm" "$gsp" "$out/media" > "$out/media.log"
 		rm -f "$out/media/BMB/GSP.ELF"
@@ -261,6 +265,15 @@ for o in $plat; do
 	*) objs="$objs $top/build/x86/bm/platform-gpu/$o.o" ;;
 	esac
 done
+if [ -n "${GB20X_CC:-}" ] && [ "$dir" = gb20x ]; then
+	# the session with a card in confidential mode; the test's (GB20X_SIM) takes the certificate GB20X_CC_ANCHOR in NVIDIA's place
+	s=$top/gpu/cc/session/build.sh
+	[ -n "${GB20X_CC_SESSION:-}" ] || sh "$s" fetch
+	if [ -n "${GB20X_CC_SESSION:-}" ]; then cp "$GB20X_CC_SESSION" "$out/cc.o"	# built before
+	elif [ -n "${GB20X_SIM:-}" ]; then sh "$s" test "$out/cc_test"; mv "$out/cc_test.o" "$out/cc.o"; else sh "$s" lib "$out/cc.o"; fi
+	nasm -f elf64 ${GB20X_SIM:+-DBMB_SIM -DCC_ANCHOR="'$GB20X_CC_ANCHOR'"} "$top/gpu/bm/gb20x/cc/glue.asm" -o "$out/glue.o"
+	objs="$objs $out/glue.o $out/cc.o"
+fi
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
 	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/front_base.o" "$out/front_q35.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"

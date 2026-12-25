@@ -767,6 +767,11 @@ P_NEWE p_xmg_few
 P_NEWE p_x4_mg_gr
 P_NEWA p_h_att_b
 P_NEWA p_h_att_o
+P_NEWA p_x_att_b
+P_NEWA p_x_att_o
+P_NEWA p_x_att_d
+P_NEWA p_h_att_d
+P_NEWA p_x_norm_f
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs
@@ -832,7 +837,7 @@ align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
-x_newa_ran:     dd 1, 58,  -1
+x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q3:      dd 1, 58,  1, 142,  -1
 x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1

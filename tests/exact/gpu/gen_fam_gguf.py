@@ -49,6 +49,7 @@ CPU engine:
                       16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
                       expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
   synth-q3moe-f4.gguf, synth-q35moe-f4.gguf  the two in shapes that fast mode takes too: rows of 1024, 8 of 128 or 256 experts
+  synth-q35moe-f6.gguf  (with --only) the second of them with Q6_K down rows in layer 1, as the real files have in some
   synth-nm-g4.gguf    nemotron_h (the types of NVIDIA's Nemotron 3 Nano 4B Q4_K_M): dim 192 (3136's kind: a multiple of
                       128 and 64 more), blocks M F A M F; a mixer has 16 heads of 80, state 128, 8 groups (ssm_in's
                       4,624 rows no multiple of 64); attention 10 heads of 128 on 2 KV heads (5 each); FFN 512; the
@@ -446,6 +447,7 @@ def main():
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
+                       ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -468,7 +470,7 @@ def main():
                        ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

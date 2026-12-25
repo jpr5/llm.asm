@@ -39,6 +39,8 @@ pack_code_start:
 %include "exact_q5r.inc"               ; ... and Q5_0 rows for it
 %endif
 %include "heads_fast.inc"
+%include "heads_long.inc"
+%include "heads_long256.inc"
 %ifndef SASS_SM120
 %include "exact_scanp.inc"             ; ... its scan of a chunk, in stages
 %endif

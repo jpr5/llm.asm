@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fast_prompts.py TIEOPS CPU MODEL.gguf IDS[:CHUNK][+N] ... [--rows R] [--tol T] [--kl L]
+"""fast_prompts.py TIEOPS CPU MODEL.gguf IDS[:CHUNK][+N] ... [--rows R] [--tol T] [--kl L] [--jobs N]
 
 Fast mode's logits of whole prompts and generated tokens against the CPU engine's exact ones, without a GPU: TIEOPS is
 tieops linked against the tracing NVRM with TRACE_DATA=1 (scripts/gpu/trace/link.sh ops), its launches run on the SASS
@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--rows", type=int, default=64)
     ap.add_argument("--tol", type=float, default=0.005)
     ap.add_argument("--kl", type=float)
+    ap.add_argument("--jobs", type=int, default=1, help="replay.py's")
     a = ap.parse_args()
     bad = 0
     for case in a.cases:
@@ -56,7 +57,7 @@ def main():
             env = dict(os.environ, TIE_MAX_SEQ=os.environ.get("TIE_MAX_SEQ", "1024"), TIE_EXACT="0", TIE_FAST="t", TIE_CHUNK=chunk or "512")    # (t: rows under test too)
             subprocess.run([a.tieops, a.model, "ids", "ids", str(steps + 1)], cwd=d, env=env, check=True, capture_output=True)
             subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "xemu", "replay.py"), a.tieops, "trace.bin", "--ids", "ids",
-                            "--head-ctas", str(a.rows), "--stop-at-argmax", str(steps + 1), "--logits", "gpu"], cwd=d, check=True, stdout=subprocess.DEVNULL)
+                            "--head-ctas", str(a.rows), "--jobs", str(a.jobs), "--stop-at-argmax", str(steps + 1), "--logits", "gpu"], cwd=d, check=True, stdout=subprocess.DEVNULL)
             if steps:
                 subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ref_steps.py"), a.model, "ids", str(steps), "ref"],
                                cwd=d, check=True)

@@ -314,36 +314,62 @@ On that L40S both models' logits after each of 2,000 tokens, and after chunks of
 tokens of the same text, were the same bytes with the newer kernels as with the older ones, and the
 five recorded answers came out.
 
-*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G
-(`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there and on
-an L40S on December 24, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07),
-and exact mode gave the five recorded answers on all three.  `lbench`, 128 tokens written,
-beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same machine, tokens/s:
+*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G and an L4
+(`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there on
+December 25, 2026 (AWS g5.xlarge and g6.xlarge, driver 595.112.07), and exact mode gave the five
+recorded answers, as it did on an L40S the day before.  `lbench` at the context that
+`CTX_LEN=auto` finds, 128 tokens written, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the
+same machine, tokens/s:
 
-| card | mode | prompt of 512 | prompt of 1,920 | writing |
-|---|---|---|---|---|
-| A10G | fast | 4,626 | 6,280 | 134.8 |
-| | llama.cpp | 3,040 ± 270 | 4,123 | 127.5 |
-| | exact | 2,032 | 2,570 | 96.3 |
-| | exact, share of fast | 44% | 41% | 71% |
-| L4 | fast | 2,926 | 3,732 | 78.5 |
-| | llama.cpp | 2,348 ± 195 | 3,021 | 76.9 |
-| | exact | 1,671 | 2,156 | 66.8 |
-| | exact, share of fast | 57% | 58% | 85% |
+| card | mode | prompt of 512 | of 1,920 | of 4,000 | writing |
+|---|---|---|---|---|---|
+| A10G | fast | 4,619 | 6,234 | 5,913 | 134.8 |
+| | llama.cpp | 3,046 ± 261 | 4,118 | 4,192 | 127.9 |
+| | exact | 2,391 | 2,616 | | 95.5 |
+| | exact, share of fast | 52% | 42% | | 71% |
+| L4 | fast | 2,935 | 3,760 | 3,663 | 78.5 |
+| | llama.cpp | 2,549 ± 168 | 3,034 | 3,047 | 76.9 |
+| | exact | 1,671 | 2,160 | | 66.8 |
+| | exact, share of fast | 57% | 57% | | 85% |
 
-The model doesn't start with this engine on the other two cards yet.  On the L40S fast mode reads a
-prompt of 512 tokens more slowly than llama.cpp, and on the L4 a long one when the context is
-found automatically (below).
+The model doesn't start with this engine on other cards yet: on the L40S fast mode reads a
+prompt of 512 tokens more slowly than llama.cpp.
 
 Fast mode's distance from exact mode, KL after the same text of 2,000 tokens: a token at a time the
-median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007.
+median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007, and
+after one chunk of 1,999 0.003.
 
 A prompt goes in chunks of up to 2,048 tokens if their buffers fit beside the model and the
-context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.
-`CTX_LEN=auto` gives the context the room first: on the A10G 16,384 tokens in fast mode and 8,192
-in exact mode, with chunks of 512, and on the L4 4,096 in exact mode, with chunks of 1,024.  The
-table's prompts of 1,920 went in one chunk, at a context of 2,304.  In chunks of 512 fast mode read
-them at 4,400 tokens/s on the A10G and at 2,766 on the L4.
+context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.  A
+context that `CTX_LEN=auto` finds gives up at most an eighth of itself for larger chunks
+(`rows_fit` in `prog.asm`), one that you ask for gives up nothing:
+
+| card | mode | context | chunks of up to |
+|---|---|---|---|
+| A10G | fast | 15,360 | 2,048 |
+| A10G | exact | 8,192 | 1,024 |
+| L4 | fast | 8,192 | 2,048 |
+| L4 | exact | 3,584 | 2,048 |
+
+A larger context than these costs reading speed, because the chunks get shorter.  In chunks of 512
+fast mode reads a prompt of 1,920 tokens at 4,418 tokens/s on the A10G and at 2,793 on the L4,
+where llama.cpp is faster than that.
+
+An expert's tokens are listed 512 to a piece (`k_q4_bucket_slots`), and each piece is a launch of
+the grouped GEMMs (`mg6_proj` in `moe_args.inc`), because the experts with Q6_K down matrices
+have kernels that know lists of 512.  `make test-gpu-prompts-q35moe` gives a few experts 600 tokens
+each.
+
+*Qwen3.5-35B-A3B* takes the same chunks.  In the same sessions, tokens/s:
+
+| card | mode | context found | prompt of 512 | of 1,920 | of 4,000 | writing |
+|---|---|---|---|---|---|---|
+| A10G | fast | 16,384 | 4,917 | 6,706 | 6,336 | 136.4 |
+| | llama.cpp | | 3,006 ± 242 | 4,071 | 4,132 | 128.5 |
+| | exact | 7,168 | 2,426 | 3,020 | | 96.2 |
+| L4 | fast | 16,384 | 3,075 | 3,954 | 3,828 | 79.0 |
+| | llama.cpp | | 2,532 ± 163 | 3,012 | 3,030 | 77.2 |
+| | exact | 8,192 | 1,695 | 1,926 | | 66.9 |
 
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
@@ -399,6 +425,59 @@ and `qwen4.opb`;
 stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
 `2 + 2 * EXACT` bytes, and gives `moe_glu` A4 (the experts' outputs, by
 slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
+
+### One token after a long prompt on sm86 (fast mode)
+
+The heads of a group read the same keys and values. Upstream's one-token kernels give each
+query head a workgroup, so after a long prompt the same rows are read a group's times over, and
+most of the step goes into that. `k_h_attn_l` (`heads_long.inc`; `_h64` for heads of 64) shares the
+positions out instead: a KV head has as many workgroups as there are SMs for (32 at most), each
+does all the heads of its group for its share, and the last one to come joins their sums, as
+gpt-oss's attention does ([below](#gpt-oss-on-sm86)). It also does the norms or biases, the RoPE and the
+caches' new row, in one launch. Llama, Mistral, Qwen2, Qwen3, Phi, Granite and
+Qwen3-30B-A3B take it. `k_h_attn_l256_4` and `_2` (`heads_long256.inc`) are the same for the gated heads of 256 of Qwen3.5,
+3.6 and 3.8 with 4 or 2 KV heads, after a launch for the RoPE; a workgroup has at most four
+heads, so a group of 6 or 8 is two halves.
+
+The decode graph is recorded again when an answer reaches the position from which on they are taken
+(`pack_regime`; `heads_args.inc`):
+
+| heads | from |
+|---|---|
+| 128, a group of g | 1,536 / (g - 1): 512 for groups of 4 |
+| 64, a group of g | 4,608 / (g - 1): 1,536 for groups of 4 |
+| 64, a head alone (SmolLM2) | 3,072 with two workgroups a head (A10G), 8,192 with more (L40S), never with one (L4) |
+| 256 with the gate | 256 |
+
+An A10G (g5.xlarge), an L4 (g6.xlarge) and an L40S (g6e.xlarge) have run them (driver 595.112.07, December 24 and 25,
+2026). With real text the logits of 48 tokens after prompts of 700 to 7,000 were as close to exact mode's on the L40S as
+with the kernels before (Qwen3.5-4B, Qwen3.5-35B-A3B and Qwen3.8-27B), and twice the same bytes. The dense
+models' top token after prompts of made-up ids was exact mode's, or one within 0.12 of it.
+
+Written tokens a second, 64 of them after a prompt, TIE's fast mode / llama.cpp v1.2.0 with flash attention on the same kind
+of card and file (Phi-4-mini, whose context is 4,096 tokens here: after 4,000 in place of 8,000):
+
+| | A10G, after 2,048 | 8,000 | L4, after 2,048 | 8,000 | L40S, after 2,048 | 8,000 |
+|---|---|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 145.3 / 137.4 | 116.1 / 110.8 | 81.1 / 77.9 | 63.4 / 60.9 | 205.5 / 204.3 | 165.3 / 163.9 |
+| Qwen3-8B Q4_K_M | 92.7 / 88.0 | 79.9 / 76.4 | 49.1 / 46.9 | 42.0 / 40.3 | 129.9 / 127.1 | 113.0 / 110.3 |
+| Llama 3.1 8B Q4_K_M | 95.7 / 91.3 | 83.4 / 80.0 | 50.3 / 48.2 | 43.6 / 42.0 | 133.9 / 131.6 | 117.7 / 115.6 |
+| Qwen2.5-7B Q4_K_M | 98.1 / 98.1 | 92.0 / 91.6 |  |  |  |  |
+| Granite 4.1 8B Q4_K_M | 84.1 / 79.0 | 72.4 / 68.4 |  |  |  |  |
+| Phi-4-mini Q4_K_M | 151.6 / 149.9 | 140.9 / 139.4 | 83.9 / 83.4 | 77.3 / 77.6 |  |  |
+| SmolLM2-1.7B Q4_K_M | 266.2 / 265.5 | 165.6 / 160.8 | 153.2 / 148.9 | 90.8 / 86.1 | 390.4 / 374.8 | 234.3 / 227.6 |
+| Llama-3.2-1B Q4_K_M | 428.3 / 428.0 | 368.5 / 358.9 | 252.7 / 251.6 | 211.8 / 208.3 | 602.2 / 609.5 | 524.3 / 521.0 |
+| Qwen2.5-0.5B Q8_0 | 497.7 / 490.7 | 464.2 / 437.2 | 323.0 / 335.3 | 297.4 / 296.7 | 697.1 / 691.5 | 660.2 / 605.3 |
+| Qwen3-30B-A3B Q4_K_M | 147.8 / 153.6 | 127.8 / 128.4 | 92.6 / 92.4 | 76.1 / 78.8 |  |  |
+| Qwen3.5-4B Q4_K_M | 140.4 / 138.4 | 132.7 / 131.2 | 78.5 / 77.6 | 73.9 / 73.3 | 200.7 / 201.4 | 190.9 / 190.4 |
+| Qwen3.5-35B-A3B Q4_K_M | 134.4 / 124.7 | 129.9 / 121.8 | 78.2 / 76.0 | 74.9 / 73.8 | 186.9 / 177.6 | 182.5 / 171.1 |
+| Qwen3.8-27B Q4_K_M |  |  |  |  | 40.9 / 40.9 | 40.0 / 39.9 |
+
+llama.cpp is ahead with Qwen3-30B-A3B at some lengths on the A10G and the L4, with Qwen2.5-0.5B on the L4 after 2,048, and by 1%
+with Llama-3.2-1B on the L40S after 2,048.
+
+`make test-gpu-prompts-long` and `test-gpu-prompts-long35` hold the logits after 1,030 tokens close to the CPU
+engine's, the first one across a change of kernels too; `test_xheads.py long long256` has the kernels alone.
 
 ### gpt-oss on sm86
 
@@ -1079,7 +1158,7 @@ bytes for both families, the sample and 900 random programs, with NASM
    regime change records it again.
 5. fill `llm_ops`.
 
-`prefill(ids, n)`: chunks of at most 512 rows (2,048 for Qwen4 on sm86, and for Gemma 4 26B-A4B on the A10G and the L4). A chunk is recorded at each
+`prefill(ids, n)`: chunks of at most 512 rows (2,048 for Qwen4 on sm86, for Gemma 4 26B-A4B on the A10G and the L4, and for Qwen3.5's mixtures if they fit). A chunk is recorded at each
 run (its kernels and grids depend on B and the start position) into the
 encoder's dynamic graph: forward(B), plus head for the last chunk. The
 state block is written first, so the encoder may submit the chunk's first
@@ -1227,7 +1306,8 @@ differs from sm86:
   (`encoders/qmd3.asm` `qmd_to_v5`), so a launch slot is 2,048 bytes (`QSLOT`).
 - Upstream has no SM120 form of some kernels (`sm120_absent.inc`): their rows
   are left out and the next row serves the call. The pack's 128 x 128 prompt
-  tiles are left out too.
+  tiles are left out too. A row whose second kernel is missing fails the
+  request (`ops_err` 12).
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
@@ -1251,7 +1331,8 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| Qwen3.6-35B-A3B | does not start: its Q6_K experts' kernels are SM86 code | under test: `TIE_EXACT=t` |
+| gpt-oss-20b, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1261,7 +1342,7 @@ Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 | Qwen3-4B, fast, Dec 22, 2026 | 10,115 | 208 |
 | Qwen3-4B, llama.cpp 3f4c934 CUDA, Dec 19 | 8,986 | 186 |
 | Qwen3.5-4B, fast, Dec 22, 2026 | 6,430 | 192 |
-| Qwen3.5-35B-A3B, fast, Dec 19 | 6,658 | 193 |
+| Qwen3.5-35B-A3B, fast, Dec 19 | not measured with today's kernels | 193 |
 | Qwen3.5-35B-A3B, llama.cpp 3f4c934 CUDA, Dec 19 | 6,818 | 176 |
 
 Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
@@ -3162,7 +3243,9 @@ which thread holds what:
   takes the positions of its own window from them. Its tiles take turns in two
   places, the next one's rows on the way while the warps read this one.
 - `k_x_attn_p` (`exact_attnp.inc`) is `k_x_attn_b` for prompts of more than one chunk,
-  under test: no card has run it. It reads the keys once. Each chunk's outputs, `M_c` and
+  under test: an A10G and an L40S have run it, with `k_x_attn_bk`'s bytes. At 8,000 tokens it
+  was 5% quicker than that one on the A10G and as quick on the L40S, but its memory ends at about
+  14,000 positions with Qwen3-4B, and that is 256 MiB. It reads the keys once. Each chunk's outputs, `M_c` and
   `S_c` go to GPU memory (`OC_XATT`, up to 256 MiB, taken only with the kernels under
   test), and the merge comes after the last chunk. Its tiles take turns as
   `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
@@ -3196,18 +3279,21 @@ and 1,100 ids and, one token at a time, 40 and 600. On an L4 and an L40S
 (December 23): both models' for prompts of 7, 40, 600 and 1,200 ids, with the
 eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
 
-**Other groups, and one pass over the chunks.** An L4 takes `k_x_attn_o_h64` and `k_x_attn_bk_h64`,
-which it has run (`x_newa_ran` in `exact_moe_args.inc`); the others, and all of them on other
-GPUs, are under test (`TIE_EXACT=t`).
+**Other groups, and one pass over the chunks.** The A10G, the L4 and the L40S take `k_x_attn_o`,
+`k_x_attn_bk`, `k_x_attn_d` and their `_h64`, the cards that have run them (`x_newa_ran` in
+`exact_moe_args.inc`). On other GPUs these are under test (`TIE_EXACT=t`).
 
 - `k_x_attn_o`, `k_x_attn_o_h64`: a prompt with any number of query heads a KV head. A CTA
   takes 32 tokens of one query head, a warp four tokens one after the other, and reads each K and
   V row once. The four tokens end at up to four different positions, so each has its own
   count in the max, the sum and the output. Until now such a file (SmolLM2 and
   Qwen3-1.7B, Phi-4-mini, Qwen2.5) read the cache anew for each token.
-- `k_x_attn_ca`, `k_x_attn_ma` and their `_h64`: one token with such groups, a CTA a chunk of 512
-  positions, then the merge. A group of 1 to 3 fills a CTA's four places with its last head
-  again; 5 to 8 heads take two CTAs. On the emulator only.
+- `k_x_attn_d` (`exact_attnd.inc`), `k_x_attn_ma` and their `_h64`: one token with a group of any
+  size, a CTA a chunk of 512 positions, then the merge. A group of 1 to 3 fills a CTA's four places
+  with its last head again; 5 to 8 heads take two CTAs. Eight warps share the scores and the
+  softmax, and a warp's next reads are on their way while it computes. Groups of 4 go back to
+  `k_x_attn_c` from 4,096 positions on (`X_D_END`): on the L40S Qwen3-4B wrote 2% more slowly
+  with `k_x_attn_d` after 8,000.
 - `k_x_attn_bk`, `k_x_attn_bk_h64`, `k_x_attn_bwk_h64`, and `k_x_attn_o*` too: a chunk's output needs its own max and sum
   alone, so it waits in device memory until all are known, and the scores are computed once,
   not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
@@ -3225,6 +3311,42 @@ these, beside our fast mode:
 
 The logits after 1,700 and 7,000 tokens were the bytes of the kernels before for both files, on that L4 and
 on an A10G. SmolLM2's after 3, 20, 130 and 300 were the CPU engine's.
+
+An A10G (g5.xlarge) and an L40S (g6e.xlarge), December 24, 2026, exact mode, milliseconds for a prompt, the
+kernels before / these, and our fast mode. These ran with the matrix tiles of 128 rows (`exact_gemmw.inc`, under
+test); with the official ones of 64 a prompt of 512 tokens took up to 5% longer on the A10G, and between 3% less
+and 2% more on the L40S.
+
+| | A10G, 2,048 tokens | fast | 8,000 | fast | L40S, 2,048 | fast | 8,000 | fast |
+|---|---|---|---|---|---|---|---|---|
+| SmolLM2-1.7B Q4_K_M | 2,848 / 268 | 147 | 2,003 (new) | 812 | 722 / 105 | 66 | 801 (new) | 340 |
+| Llama-3.2-1B Q4_K_M | 203 / 166 | 86 | 1,839 / 1,275 | 429 | 80 / 66 | 41 | 706 / 495 | 198 |
+| Qwen2.5-0.5B Q8_0 | 265 / 112 | 53 | 3,581 / 854 | 349 | 112 / 46 | 30 | 1,371 / 359 | 188 |
+| Phi-4-mini Q4_K_M | 1,720 / 452 | 313 | | | 585 / 193 | 115 | | |
+| Qwen3-4B Q4_K_M | 692 / 555 | 318 | 6,058 / 4,104 | 2,082 | 288 / 240 | 132 | 2,475 / 1,730 | 670 |
+
+On an L4 (g6.xlarge) the same day Qwen3-4B took 973 / 781 (fast 390) at 2,048 tokens and 8,335 / 5,874 (1,981)
+at 8,000, and Phi-4-mini 1,819 / 629 (352) at 2,048. There the logits of each of 40 written tokens were the bytes of the
+kernels before too, after prompts of 1 to 7,000 tokens.
+
+Written tokens a second in exact mode with `k_x_attn_d` and the norm in sixteen warps (`k_x_norm_qf`, `k_x_norm_f`: each
+reads its two rows once, for up to 3,072 values), and the share of [fast mode](#one-token-after-a-long-prompt-on-sm86-fast-mode)'s
+speed (December 25, 2026). First 128 tokens from an empty context, then 64 after a prompt of 2,048:
+
+| | A10G | after 2,048 | L4 | after 2,048 | L40S | after 2,048 |
+|---|---|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 138 (85%) | 117 (80%) | 79 (87%) | 66 (81%) | 193 (82%) | 163 (79%) |
+| Phi-4-mini Q4_K_M | 138 (82%) | 119 (78%) | 78 (84%) | 66 (79%) |  |  |
+| SmolLM2-1.7B Q4_K_M | 282 (83%) | 189 (71%) | 180 (89%) | 110 (70%) | 385 (77%) | 262 (67%) |
+| Llama-3.2-1B Q4_K_M | 409 (86%) | 358 (83%) | 252 (92%) | 222 (87%) | 560 (81%) | 502 (82%) |
+| Qwen2.5-0.5B Q8_0 | 489 (86%) | 416 (84%) | 343 (98%) | 307 (94%) | 658 (82%) | 577 (82%) |
+
+On all three cards the logits of 40 written tokens after each prompt were the same bytes with both (prompts of 1, 20, 300,
+500, 1,020, 4,000 and 7,000 tokens; Phi-4-mini to 1,020, SmolLM2 to 4,000), and the prompts' of 1, 20 and 300 the CPU
+engine's.
+
+The logits after prompts of 700, 1,700, 4,000 and 7,000 tokens (Phi-4-mini: to 4,000) were the bytes of the kernels before for every file
+on both cards, and after 3, 20, 130 and 300 tokens the CPU engine's.
 
 ### Two programs on one card
 

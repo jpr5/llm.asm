@@ -366,3 +366,280 @@ a_h_attn_c:
     pop r12
     pop rbx
     ret
+
+; one token's attention after a long prompt (heads_long.inc's k_h_attn_l*): from HL_ONE / (hd (group - 1))
+; positions on, where a group's reads after the first cost as much as the join of the CTAs. For groups of 4
+; that was at about 500 with heads of 128 (A10G, L4, L40S) and between 1,000 and 2,000 with heads of 64.
+; A head alone in its group (SmolLM2, heads of 64) has nothing to share, only more SMs: from HL_LONE on
+; with two CTAs a head (A10G), HL_LONE3 with three or more (L40S: as fast at 6,000 to 8,000). Under test (TIE_FAST=t): any group,
+; from HL_TEST on
+%ifndef HL_BYTES                        ; (heads_long.inc)
+%define HL_CTAS     32
+%define HL_HEADS    128
+%define HL_BYTES    (HL_HEADS * (HL_CTAS * (128 * 4 + 8) + 4))
+%endif
+%define HL_ONE64    (4608 * 64)         ; HL_ONE, heads of 64
+%define HL_ONE      (1536 * 128)
+%define HL_LONE     3072
+%define HL_LONE3    8192
+%define HL_TEST     256
+%define HL_GROUP    8                   ; heads a CTA takes
+extern zero_dev
+section .data
+align 8
+hl_join:        dq 0                    ; the join's memory (HL_BYTES); hl_asked: asked for before
+hl_asked:       dd 0
+hl_from:        dd -1                   ; the position from which the model recorded last takes them
+section .text
+; hl_regime(edi = position) -> eax 1: from here on (pack_regime)
+hl_regime:
+    xor eax,eax
+    cmp edi,[rel hl_from]
+    setae al
+    ret
+
+; p_hl(rdi = the RoPE's OPA, rsi = OC) -> eax 1: this position, shape and GPU, and the memory
+p_hl:
+    mov dword [rel hl_from],-1
+    xor eax,eax
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    cmp dword [rdi+ATA_NH],HL_HEADS
+    ja .r
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    lea r8d,[rax-1]                     ; the group's heads after the first
+    mov r9d,HL_TEST
+    test dword [rel ops_mode],PM_FTEST
+    jnz .from
+    test r8d,r8d
+    jnz .group
+    mov r9d,-1                          ; (a head alone in its group)
+    cmp dword [rdi+ATA_HDIM],64
+    jne .from
+    mov r9d,HL_LONE
+    lea eax,[rcx+rcx*2]
+    cmp [rel ops_ctx+OC_SMS],eax
+    jb .from
+    mov r9d,HL_LONE3
+    jmp .from
+.group:
+    mov eax,HL_ONE
+    mov r9d,HL_ONE64
+    cmp dword [rdi+ATA_HDIM],64
+    cmove eax,r9d
+    push rdx
+    xor edx,edx
+    div dword [rdi+ATA_HDIM]
+    xor edx,edx
+    div r8d
+    pop rdx
+    mov r9d,eax
+.from:
+    mov eax,edx
+    pop rdx
+    test eax,eax                        ; (no whole group)
+    jnz .no
+    cmp r8d,HL_GROUP
+    jae .no
+    test r8d,r8d
+    jnz .shape
+    lea eax,[rcx+rcx]                   ; a head alone in its group: two CTAs a head, or as before
+    cmp [rel ops_ctx+OC_SMS],eax
+    jb .no
+.shape:
+    mov [rel hl_from],r9d
+    cmp [rsi+OC_START],r9d
+    jb .no
+.mem:
+    cmp qword [rel hl_join],0
+    jne .yes
+    cmp dword [rel hl_asked],0
+    jne .no
+    mov dword [rel hl_asked],1
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    sub rsp,8
+    mov edi,HL_BYTES
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .a
+    mov [rel hl_join],rax
+    mov rdi,rax
+    mov edx,HL_BYTES
+    call zero_dev                       ; the arrivals: 0 between launches
+.a: add rsp,8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    cmp qword [rel hl_join],0
+    je .no                              ; (no memory: today's row, recorded again once)
+.yes:
+    mov eax,1
+.r: ret
+.no:
+    xor eax,eax
+    ret
+
+%macro P_HL 2                           ; %1: %2 (one token's fused rows before these) and p_hl
+%1: call %2
+    test eax,eax
+    jnz p_hl
+    ret
+%endmacro
+P_HL p_hl_pair, p_attn_pair
+P_HL p_hl_pair_b, p_attn_pair_bias
+P_HL p_hl_pair_64, p_h_pair
+P_HL p_hl_pair_64b, p_h_pair_b
+P_HL p_hl_q3, p_q3_pair                 ; (Qwen3-30B-A3B)
+
+; the gated heads of 256 of Qwen3.5, 3.6 and 3.8 (heads_long256.inc): groups of 2 to 8 on 2 or 4 KV heads, from
+; HL_GATE positions on (under test: HL_TEST). hl_from is the matching row's alone
+%define HL_GATE     256
+p_hl_256_2:
+    mov ecx,2
+    jmp p_hl_256
+p_hl_256_4:
+    mov ecx,4
+p_hl_256:
+    push rcx
+    call p_gated                        ; (whole groups)
+    pop rcx
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp [rdi+ATA_NKV],ecx
+    jne .r
+    cmp dword [rdi+ATA_HDIM],256
+    jne .r
+    mov r8d,[rdi+ATA_NH]
+    shl ecx,3
+    cmp r8d,ecx
+    ja .r
+    shr ecx,2
+    cmp r8d,ecx
+    jb .r
+    lea r9d,[ecx-1]                     ; more than four a KV head: halves
+    add ecx,ecx
+    cmp r8d,ecx
+    jbe .g
+    test r8d,r9d
+    jnz .r
+.g:
+    mov r9d,HL_GATE
+    test dword [rel ops_mode],PM_FTEST
+    jz .from
+    mov r9d,HL_TEST
+.from:
+    mov [rel hl_from],r9d
+    cmp [rsi+OC_START],r9d
+    jae p_hl.mem
+.r: ret
+a_hl_256:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+ATA_KCACHE]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+ATA_VCACHE]
+    mov [rdi+0x178],rax
+    mov rax,[rdx+OC_STATE]
+    mov [rdi+0x180],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x188],rax
+    mov dword [rdi+0x194],__float32__(0.0625)
+    push rdx
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div dword [rsi+ATA_NKV]
+    pop rdx
+    mov r8d,[rsi+ATA_NKV]
+    mov dword [rdi+0x190],0
+    cmp eax,4
+    jbe .h
+    mov dword [rdi+0x190],1             ; more than four heads: two CTAs' halves (6 and 8)
+    shr eax,1
+    add r8d,r8d
+.h: mov [rdi+0x198],eax
+    mov rax,[rel hl_join]
+    mov [rdi+0x1a0],rax
+    jmp hl_share
+
+; k_h_attn_l's bank: a_x_attn's from the attention's OPA (r8), the rest from the RoPE's (rsi)
+a_hl:
+    push rbx
+    push r12
+    push r8
+    mov rbx,rsi
+    mov rsi,r8
+    call a_x_attn
+    pop rsi
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    mov rax,[rbx+OPA_IN_VA]             ; q|k|v before the RoPE
+    mov [rdi+0x168],rax
+    mov r12d,[rbx+ATA_NH]
+    imul r12d,[rbx+ATA_HDIM]
+    lea rax,[rax+r12*4]
+    mov [rdi+0x1f0],rax
+    mov r12d,[rbx+ATA_NKV]
+    imul r12d,[rbx+ATA_HDIM]
+    lea rax,[rax+r12*4]
+    mov [rdi+0x1f8],rax
+    mov rax,[rbx+ATA_QNORM]
+    mov [rdi+0x1b0],rax
+    mov rax,[rbx+ATA_KNORM]
+    mov [rdi+0x1b8],rax
+    mov rax,[rbx+ATA_COS]
+    mov [rdi+0x1d8],rax
+    mov rax,[rbx+ATA_SIN]
+    mov [rdi+0x1e0],rax
+    mov eax,[rbx+ATA_EPS]
+    mov [rdi+0x1e8],eax
+    xor eax,eax
+    test dword [rbx+ATA_FLAGS],ATF_QKNORM
+    setnz al
+    test dword [rbx+ATA_FLAGS],ATF_BIAS
+    jz .f
+    or eax,2
+    mov r12,[rbx+ATA_BIAS]
+    mov [rdi+0x1c0],r12
+    mov r12,[rbx+ATA_BIAS+8]
+    mov [rdi+0x1c8],r12
+    mov r12,[rbx+ATA_BIAS+16]
+    mov [rdi+0x1d0],r12
+.f: mov [rdi+0x1ec],eax
+    pop r12
+    pop rbx
+    mov rax,[rel hl_join]
+    mov [rdi+0x1a0],rax
+    mov r8d,[rsi+ATA_NKV]
+hl_share:                               ; r8d parts, each S CTAs: a CTA an SM, HL_CTAS at most
+    push rdx
+    push r8
+    mov eax,[rel ops_ctx+OC_SMS]
+    xor edx,edx
+    div r8d
+    cmp eax,HL_CTAS
+    jbe .s
+    mov eax,HL_CTAS
+.s: cmp eax,1
+    adc eax,0
+    mov [rdi+0x1a8],eax
+    mov r8d,eax
+    add eax,65535
+    xor edx,edx
+    div r8d
+    mov [rdi+0x1ac],eax
+    pop rax
+    pop rdx
+    imul r8d,eax
+    GRID r8d,1,1
+    ret

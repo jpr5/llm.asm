@@ -324,6 +324,8 @@ def main():
             b.close()
         boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, want=answer,
                   has=["attest: no TCG2 protocol"])
+    if "sev" in run:
+        boot_case(args, "sev: which pages are encrypted", prompt, smp=4, want=answer, has=["sev_sim: ok, "])
     if "measured" in run:
         # the same image with a TPM: a model stored in three parts is measured
         # into PCR 15 as the one file it is, and a byte changed in its last

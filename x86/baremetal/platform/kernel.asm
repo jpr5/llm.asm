@@ -30,7 +30,7 @@ extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_ar
 extern cvm_probe_late
 %endif
 %ifdef BM_CVM
-extern tdx_init, tdx_log_copy, tdx_fw_mem, g_tdx
+extern tdx_init, tdx_log_copy, tdx_fw_mem, g_tdx, g_sev, sev_say
 global isr_common
 %ifdef BM_TDXSIM
 extern tdx_sim_kernel, tdx_sim_late
@@ -94,6 +94,10 @@ kernel_main:
     lea     rsp, [rax + MAIN_STACK_SIZE]
     xor     ebp, ebp
 %ifdef BM_CVM
+    cmp     qword [rel g_sev], 0
+    je      .no_sev
+    call    sev_say
+.no_sev:
     cmp     qword [rel g_tdx], 0
     je      .no_tdx
     call    tdx_init

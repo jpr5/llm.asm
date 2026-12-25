@@ -518,7 +518,7 @@ with experts (`nemotron_h_moe`: Nemotron 3 Nano 30B-A3B, Nemotron 3.5 Lightning)
 | 33 | `ssm_scan` | the state-space heads: `nh` heads of `hdim` channels with `n` states each, over IN = [X, B, C]; the steps from IN2's columns `col ..` and W1, W0 the decays, W2 the skip; A3 a scratch of 2 `nh` a row |
 | 34 | `ssm_norm` | OUT = rmsnorm per group of `hdim` values of silu(IN) * IN2, times `weight` |
 | 35 | `relu2` | OUT = max(IN, 0)^2 |
-| 36 | `addto` | OUT += IN |
+| 36 | `addto` | OUT += IN; with routes in IN2 and the experts' rows in A3, OUT += (their sum) + IN |
 
 docs/EXACT.md "Mamba-2" and "Nemotron's experts" have the steps. The kernels are
 in `exact_mamba.inc` and `exact_nmoe.inc`, and both modes run them. A layer has
@@ -538,27 +538,52 @@ For one token's products the pack also makes rows of five bits a weight from tho
 load (`exact_q5r.inc`: 22 bytes for 32 weights, as in the file, against 34), which
 `k_x_gr_q50` reads (`exact_gemvr.inc`); prompts keep the Q8_0 rows (`q5r_args.inc`,
 `LAY_Q5ROWS`).
-`ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
-program pads it with rows of zeros (`perm pad to=64`).
+`ssm_in` has a number of rows that is no multiple of 128, the largest GEMM tile, so the
+program pads it with rows of zeros (`perm pad to=128`; Granite's to 64).
 
 *Attention with 16 query heads a KV head.* The 30B-A3Bs have 32 heads on 2. In
-exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`), in rows
-of its own under test.
+exact mode a group of 16 runs as four CTAs of four heads (`x_att_groups`).
 
 *Experts.* `moe_route flags=2` scores with a sigmoid; `bias=` counts for the
 choice alone and `scale=` multiplies the weights. `moe_glu act=3` without a gate
 is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 3.5's file has them in Q4_0, and they stay in 4 bits: `cv_q40` lays a row out as
-the pack's Q4_K rows, and `k_x_gt_q40` reads it.
+the pack's Q4_K rows. A prompt's tokens go through `k_x_gd_q40`, with its operands in shared
+memory; up to 15 tokens through `k_x_ge_q40`, a product a route. `k_x_nm_tiles` turns the
+experts' lists of tokens into a list of tiles of 64, so the product has a CTA for each tile
+that has tokens, and not for each that could have. Such a CTA takes two groups of 64 rows in
+turn (`XGS_ROWS`): it loads the first weights of the second while it computes the last products of
+the first. Before, it stood still at the start of every group, and it's alone on its SM. Both
+prompt kernels load whole cache lines of 128 bytes, the tokens' codes and the Q8_0 weights alike.
 
-*Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B. So that file
-starts in fast mode on the cards of this pack, and in exact mode on those three (`x_ran`, by the
-architecture `nemotron_h`). Its rows are in `mamba_rows.inc`, `nemotron_rows.inc` and
-`q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts and
-Granite's start in neither mode: the experts' rows and the attention with 16 heads a KV
-head are `MROW`s, a `TROW` and an `XROW` in one ("Rows that no card has run"). `tie build`
-has no GPU form for any of these models; `scripts/gpu/container.sh` makes the container for
-the 4B ([gpu/README.md](../gpu/README.md#the-gpu-container)).
+*The router.* A prompt's logits come from `k_x_nm_rdots`: a warp reads a token's row and eight
+experts' for eight products. `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c` (`gemma_route.inc`) for rows of
+128 k values, reads 8 tokens' rows and 16 experts' for 128. No card has run it yet, so it's under
+test (`TIE_FAST=t`, `TIE_EXACT=t`).
+
+*Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
+layer, so most of what it reads from memory is their weights. A longer chunk reads them once
+too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_max`, `BIG_CHUNK`).
+
+*Fewer launches a token.* A launch costs about a microsecond before it does anything. For one
+token the convolution writes its own state and has the heads' steps beside it (`k_x_conv_dt`), the
+gate, the state-space norm and the int8 rows of the next product are one launch
+(`k_x_norm_gqf`). A decode step's graph has the experts' steps in another order, with the same
+results: one launch squares the experts' rows and the shared expert's (`moe_glu sum=2`,
+`k_x_nm_act2`), and one adds up the experts, the shared expert and `x` (`addto in2= a3=`,
+`k_x_moe_sums`).
+
+*Rows shared out evenly.* A one-token product is as slow as its last warp, so the kernels
+`k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch
+(`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
+share, in as many waves as leave a warp 8 at most.
+
+*Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B and Nemotron 3.5
+Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in
+exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotron_rows.inc`, `nmoe_rows.inc` and
+`q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts of other types
+and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
+`scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
 On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24, 2026),
 against the CPU engine with `--exact` on the same machine:
@@ -573,28 +598,48 @@ against the CPU engine with `--exact` on the same machine:
   the same bytes.
 - Fast mode, the 4B: KL to exact mode's logits 0.9e-3 to 1.3e-3 after prompts of 100, 106
   and 700 tokens, with the same top token.
+- ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf`: all logits after prompts of 1, 3, 130,
+  600 and 2,000 tokens and one of real text, the same bytes as the CPU engines'; the five recorded
+  requests, the recorded tokens. Here the CPU engines ran elsewhere
+  ([VERIFICATION.md](VERIFICATION.md#nemotron-35-lightning-30b-a3b-q4_0-real-file)), and the context was 4,096 tokens.
+- Fast mode, 3.5 Lightning: KL to exact mode's logits at most 7.3e-3 after the same prompts, with
+  the same top token.
 
-Speed of fast mode with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0
-(`-ngl 99 -fa 1`) on the same L4 and L40S and file:
+Speed with `lbench` (medians; 128 tokens written).  Nemotron 3 Nano 4B in fast mode, beside llama.cpp
+v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
+
+| tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
+|---|---|---|---|---|---|---|
+| A10G | 7,248 | 5,950 ± 125 | 7,035 | 6,004 | 156.5 | 155.7 |
+| L4 | 5,134 | 4,782 ± 80 | 4,864 | 4,747 | 85.0 | 85.0 |
+| L40S | 16,075 | 15,948 ± 675 | 15,439 | 16,217 | 221.3 | 222.1 |
+
+Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 5,210 | 5,090 | 138.3 |
-| L4 | 4,900 | 4,670 | 79.2 |
-| L4, llama.cpp | 4,745 ± 41 | 4,741 ± 11 | 85.0 |
-| L40S | 12,480 | 12,340 | 194.7 |
-| L40S, llama.cpp | 16,030 ± 711 | 16,375 ± 160 | 221.8 |
+| A10G | 5,070 (30%) | 4,155 (41%) | 153.0 (2%) |
+| L4 | 3,874 (25%) | 3,109 (36%) | 82.9 (2%) |
+| L40S | 13,245 (18%) | 10,856 (30%) | 216.3 (2%) |
 
-Exact mode on the same machines, and what it costs against fast mode:
+Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
+
+| tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
+|---|---|---|---|---|---|---|
+| A10G | 4,584 | 3,120 | 6,397 | 4,301 | 138.7 | 137.2 |
+| L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
+| L40S | 9,552 | 10,026 ± 253 | 15,138 | 10,122 | 197.7 | 194.5 |
+
+Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 3,920 (25%) | 3,350 (34%) | 134.6 (3%) |
-| L4 | 3,640 (26%) | 3,020 (35%) | 77.1 (3%) |
-| L40S | 10,270 (18%) | 8,920 (28%) | 188.6 (3%) |
+| A10G | 4,028 (12%) | 4,830 (24%) | 135.7 (2%) |
+| L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
+| L40S | 8,948 (6%) | 12,395 (18%) | 193.0 (2%) |
 
-Of a written token on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
-Q4_K ones 17%, the LM head and the other Q8_0 one 14%.
+Of a written token of the 4B on the L4 in fast mode, the matrices are 91%: the Q5_0 ones 47%, the
+Q4_K ones 18%, the LM head and the other Q8_0 ones 15%, the Q6_K ones 11%.
 
 `make test-exact-gpu-prompts-mamba` and
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
@@ -1139,6 +1184,7 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
+| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1154,6 +1200,13 @@ Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
 correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832
 tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
+
+<a id="mixtures-on-blackwell"></a>
+**Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
+Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for gpt-oss-20b, which starts with `TIE_FAST=t`
+alone.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
+no Blackwell card has run them.  The engine for a DGX Spark reads the same models with them in both
+modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
 
 **Exact mode** starts for the architectures that have run in it on such a card,
 `qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses

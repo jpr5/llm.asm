@@ -275,7 +275,9 @@ _start:
         // all of an item's queries (g_gb_widen); faster there, not on V1 / V2.
         // The ARMv8.0 build (other cores, not measured) keeps the old path.
         .ifndef A64_PORTABLE
-        tbnz    x13, #13, 4f                    // HWCAP2_I8MM
+        ubfx    x10, x13, #13, #1               // HWCAP2_I8MM
+        STQ     x10, g_q40_mm
+        tbnz    x13, #13, 4f
         mov     x10, #1
         STQ     x10, g_gb_widen
 4:

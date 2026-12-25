@@ -5,7 +5,8 @@ A model file is hostile: the CPU engines on .asmbin files with several changes a
 (aarch64/tests/gen_synth_model.py, scripts/test_model_check.py); each is changed in its header, its layer table (version 3),
 its tokenizer's header and tables, at random places, or cut short, and the engine runs a prompt on it under
 scripts/guard_run.c.  It may refuse the file with its line or run it.  It must not die of a signal, hang, or end without a
-line.  --keep DIR: what failed, as JSON (--replay runs such a file, or a folder of them, again).
+line.  --keep DIR: what failed, as JSON (--replay runs such a file, or a folder of them, again; with "within_gb": N in it the
+engine gets N GB of address space, and asking for more is a failure: such a file is small, whatever its header says).
 """
 import argparse
 import json
@@ -169,9 +170,12 @@ def main():
     lock, count, bad = threading.Lock(), {f.name: [0, 0] for f in files}, []
     end = time.time() + a.seconds
     with tempfile.TemporaryDirectory(prefix="fuzz-asmbin-") as td:
-        def one(place, f, ops, options):
-            rc, out, err = place.run(cmd, f, ops, options, a.timeout)
+        def one(place, f, ops, options, gb=0):
+            limit = ["prlimit", "--as=%d" % (gb << 30)] if gb and not a.run else []
+            rc, out, err = place.run(limit + cmd, f, ops, options, a.timeout)
             why = fuzz.judge(rc, out, err)
+            if gb and not why and b"not enough memory" in err:
+                why = "asks for more than %d GB" % gb
             with lock:
                 count[f.name][0] += 1
                 count[f.name][1] += rc == 0
@@ -194,7 +198,7 @@ def main():
                     c = json.load(open(q))
                     for f in files:
                         if f.name == c["file"]:
-                            print("%s: status %s" % (os.path.basename(q), one(first, f, c["ops"], c["options"])))
+                            print("%s: status %s" % (os.path.basename(q), one(first, f, c["ops"], c["options"], c.get("within_gb", 0))))
         else:
             def worker(n):
                 r, place = random.Random(a.seed * 1000 + n), Place(td, files)

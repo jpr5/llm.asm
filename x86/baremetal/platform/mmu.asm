@@ -67,7 +67,7 @@ global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top, g_nx, g_mmu_live
 global plat_stack_alloc, plat_stack_free, plat_in_stack_arena, pt_set, mmu_fw_exec
 global g_arena, g_arena_end
 %ifdef BM_CVM
-extern g_tdx, tdx_map_mmio
+extern g_tdx, tdx_map_mmio, g_private
 global g_pml5
 %endif
 
@@ -241,6 +241,10 @@ mmu_init:
     shr     rdx, 21
 .wb:
     and     qword [r15 + rcx * 8], ~(PTE_PCD | PTE_PWT)
+%ifdef BM_CVM
+    mov     rax, [rel g_private]        ; an AMD SEV guest: encrypted (sev.asm)
+    or      [r15 + rcx * 8], rax
+%endif
     inc     rcx
     cmp     rcx, rdx
     jbe     .wb
@@ -579,6 +583,11 @@ pt_pte:
     mov     r8, [rel g_nx]
     and     r8, r11
     or      rdx, r8
+%ifdef BM_CVM
+    mov     r8, [rel g_private]
+    and     r8, r11
+    or      rdx, r8
+%endif
     xor     ecx, ecx
 .fill:
     mov     [rax + rcx * 8], rdx
@@ -633,6 +642,12 @@ pt_set:
     je      .go
     mov     r14d, PTE_P                 ; code: read-only, executable
 .go:
+%ifdef BM_CVM
+    test    r14, r14
+    jz      .bits
+    or      r14, [rel g_private]
+.bits:
+%endif
     xor     r15d, r15d                  ; result
 .page:
     cmp     r12, r13

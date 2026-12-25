@@ -41,7 +41,7 @@ MADE = []
 def extend(cta):
     """The register forms upstream's emulator does not have (exact_ext.inc), as xemu runs them."""
     known = cta.regs_of
-    mine = {"S_PRMT_R": 3, "S_IMIN_U32_R": 2, "S_IMAX_S32_R": 2}
+    mine = {"S_PRMT_R": 3, "S_IMIN_U32_R": 2, "S_IMAX_S32_R": 2, "S_SHF_R_U32_R": 2}
 
     def regs_of(self, ins):
         if ins.name in mine and not hasattr(cta, "_up" + ins.name):

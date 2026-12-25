@@ -69,6 +69,7 @@ one() {
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
 		-v --head-ctas $h ${CODE:+--code "$CODE"} --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
 	case $fam in long*) false ;; esac || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
+	case $1.$fam.${FAST:-t} in synth-??-g4.long.t | *.long35.t) false ;; esac || grep -q k_h_attn_q "$d/replay.log" || { echo "$1: k_h_attn_q wasn't taken"; return 1; }
 	k=0
 	while [ $k -le "$3" ]; do
 		g=$d/gpu; [ $k -eq "$3" ] || g=$d/gpu.$((k + 1))

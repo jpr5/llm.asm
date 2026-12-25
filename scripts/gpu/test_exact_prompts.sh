@@ -36,8 +36,9 @@
 # 31B's): one token, generated tokens, a tail, nine tokens, past the window,
 # and 18 in chunks of 8, where the sliding layers' caches (16 rows then) wrap.
 # A generated token reads Q6_K rows there: the contract's own model gives its
-# logits (tests/exact/gpu/ref_steps.py). And synth-gm-a4b.gguf (26B-A4B's experts).
-# All of these rows are under test until a card has run them (TIE_EXACT=t). GEMMA: g16, g8, a4b or a4q alone.
+# logits (tests/exact/gpu/ref_steps.py). And synth-gm-a4b.gguf (26B-A4B's experts), synth-gm-e2q.gguf and
+# synth-gm-e2b.gguf (E2B's and E4B's per-layer inputs, and layers that read others' caches).
+# All of these rows are under test until a card has run them (TIE_EXACT=t). GEMMA: g16, g8, a4b, a4q, e2q or e2b alone.
 # q4: the golden suite's qwen4-ud.gguf and its table of n-gram rows (the types of
 # Unsloth's UD-IQ4_XS of Qwen4-35B-A3B: IQ4_XS and Q4_K experts, Q5_K, Q6_K and BF16
 # matrices): a few tokens and a decode step; a chunk of 16 (the GEMMs by expert), one of
@@ -104,7 +105,7 @@ h64)
 	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
 gemma)
 	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
-	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf"
+	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf $out/synth-gm-e2q.gguf $out/synth-gm-e2b.gguf"
 	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
 muse)
 	out=$out-muse; cpu=${CPU_ENGINE:-$top/build/asm-llm}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256

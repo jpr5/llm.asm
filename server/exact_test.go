@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"llm-asm/server/internal/decimal"
 )
 
 // TestExactServer: the server's own arithmetic against the contract's reference
@@ -81,9 +83,9 @@ func TestExactServer(t *testing.T) {
 			r := decision(q, sc, 0)
 			got = append(got, strconv.Itoa(r["index"].(int)))
 			for _, o := range q.Options {
-				put(r["probabilities"].(map[string]any)[o].(float64))
+				put(float64(r["probabilities"].(map[string]any)[o].(decimal.Number)))
 			}
-			put(r["option_mass"].(float64))
+			put(float64(r["option_mass"].(decimal.Number)))
 		case "kev":
 			h := &KevHead{Dim: n(), HeadDim: n()}
 			k := n()

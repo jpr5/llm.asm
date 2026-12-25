@@ -325,6 +325,8 @@ def pack():
          "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *first, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
+        if rel[r + 24] == "cv_bf16q":       # Gemma 4 E2B's and E4B's alone, which this engine has no rows for
+            continue
         o.append("        .word   %d, %d, %d, %d, %d, %d\n        .quad   %s" % (*struct.unpack_from("<6I", table, r), rel[r + 24]))
     o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
           '        .section .note.GNU-stack, "", %progbits']

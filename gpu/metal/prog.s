@@ -611,8 +611,13 @@ eval:
         bl      meta_at
         cbz     x0, .Lnokey
         cmp     w1, #9
-        b.ne    .Lnokey
-        ldr     w1, [x0]
+        b.eq    3f
+        sub     w1, w1, #4                      // one value for every layer
+        cmp     w1, #1
+        b.hi    .Lnokey
+        ldr     w0, [x0]
+        b       .Lpush
+3:      ldr     w1, [x0]
         sub     w1, w1, #4
         cmp     w1, #1
         b.hi    .Lnokey
@@ -1337,6 +1342,11 @@ fmt_name:
 // type_ok(w0 = tensor id, w1 = GGUF type) -> x0 1 when the program serves
 // the type (its list, if any) and the Metal pack has kernels for it; leaf
 type_ok:
+        cmp     w1, #31                         // (no file's)
+        b.eq    8f
+        cmp     w1, #WT_MXFP4                   // MXFP4: the lists' bit 31 (opg.inc)
+        mov     w2, #31
+        csel    w1, w2, w1, eq
         LDRG    x2, g_prog
         ldr     w3, [x2, #PH_TMASK]
         add     x3, x2, x3
@@ -1347,6 +1357,8 @@ type_ok:
         lsr     w3, w3, w1
         tbz     w3, #0, 6f
 1:      cmp     w1, #WT_F32
+        b.eq    7f
+        cmp     w1, #31
         b.eq    7f
         cmp     w1, #WT_Q8_0
         b.eq    7f
@@ -1409,9 +1421,30 @@ prog_setup:
 75:     mov     x3, #1
         adrp    x4, g_x35@PAGE
         str     x3, [x4, g_x35@PAGEOFF]
-77:     LADR    x1, prog_qwen3                  // built in: by general.architecture
+77:     LADR    x2, g_m                         // a gpt-oss file: g_oss
+        ldr     x3, [x2, #(M_ARCH + 8)]
+        cmp     x3, #7
+        b.ne    78f
+        ldr     x3, [x2, #M_ARCH]
+        ldr     w4, [x3]
+        ldur    w5, [x3, #3]
+        movz    w6, #0x7067                     // "gpt-"
+        movk    w6, #0x2d74, lsl #16
+        cmp     w4, w6
+        movz    w6, #0x6f2d                     // "-oss"
+        movk    w6, #0x7373, lsl #16
+        ccmp    w5, w6, #0, eq
+        b.ne    78f
+        mov     x3, #1
+        adrp    x4, g_oss@PAGE
+        str     x3, [x4, g_oss@PAGEOFF]
+78:     LADR    x1, prog_qwen3                  // built in: by general.architecture
         cbnz    x0, 0f
-        LADR    x2, g_m
+        LDRG    x3, g_oss
+        cbz     x3, 79f
+        LADR    x1, prog_gptoss
+        b       1f
+79:     LADR    x2, g_m
         ldr     x3, [x2, #(M_ARCH + 8)]
         cmp     x3, #8                          // "qwen4exp"
         b.ne    6f
@@ -1683,9 +1716,12 @@ prog_setup:
         orr     x0, x23, x0, lsl #32
         LADR    x1, g_rope
         str     x0, [x1, x21, lsl #3]
-        cbnz    x21, 52f                        // exact mode: rope 0's cos | sin tables
+        cbnz    x21, 52f                        // exact mode, and gpt-oss: rope 0's cos | sin tables
         LDRG    x1, ops_mode
-        tbz     x1, #1, 52f
+        ubfx    x1, x1, #1, #1
+        LDRG    x2, g_oss
+        orr     x1, x1, x2
+        cbz     x1, 52f
         adrp    x1, g_xrope@PAGE
         str     x0, [x1, g_xrope@PAGEOFF]
         lsr     x1, x0, #32                     // dims: [ctx][dims/2] cos, then sin
@@ -1778,7 +1814,10 @@ prog_setup:
         ldr     x1, [x20, #M_FSIZE]
         bl      bk_realize
         LDRG    x0, ops_mode
-        tbz     x0, #1, 69f
+        ubfx    x0, x0, #1, #1
+        LDRG    x1, g_oss
+        orr     x0, x0, x1
+        cbz     x0, 69f
         bl      xrope_tables
         b       70f
 69:     bl      yarn_keys                       // fast mode's kernels make their own angles
@@ -1851,6 +1890,135 @@ yarn_keys:
 9:      LADR    x0, s_yarn
         bl      die
 
+// oss_yarn(x0 = binary64 inverse frequencies, x1 = dims, w2 = theta) -> w0 = what cos and sin are multiplied
+// by (f32 bits), or 0.  A gpt-oss file's, as the CPU engines' go_setup, operation for operation
+// (docs/EXACT.md "gpt-oss"):
+//   corr(b) = hd ln(n / (b 2 pi)) / (2 ln theta), lo = max(floor(corr(fast)), 0), hi = min(ceil(corr(slow)), hd - 1),
+//   t_i = (i - lo) / max(hi - lo, 0.001) held to 0 .. 1, inv_i *= (1 / f) (1 - (1 - t_i)) + (1 - t_i);
+//   the factor (float)(0.1 ln f + 1)
+oss_yarn:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     d8, d9, [sp, #48]
+        stp     d10, d11, [sp, #64]
+        mov     x19, x0
+        mov     x20, x1
+        mov     w21, w2
+        LDRG    x9, g_oss
+        cbz     x9, 8f
+        LADR    x0, k_ystype
+        bl      gguf_archkey
+        bl      gguf_kv
+        cbz     x0, 8f                          // no scaling
+        ldr     x9, [x0]                        // a string: length, bytes
+        cmp     x9, #4
+        b.ne    9f
+        ldr     w9, [x0, #8]
+        movz    w10, #0x6f6e                    // "none"
+        movk    w10, #0x656e, lsl #16
+        cmp     w9, w10
+        b.eq    8f
+        movz    w10, #0x6179                    // "yarn"
+        movk    w10, #0x6e72, lsl #16
+        cmp     w9, w10
+        b.ne    9f
+        LADR    x0, k_ysfac
+        bl      gguf_meta_at
+        mov     w9, #0x3F800000                 // 1 or more, finite
+        cmp     w0, w9
+        b.lo    9f
+        mov     w9, #0x7F800000
+        cmp     w0, w9
+        b.hs    9f
+        fmov    s0, w0
+        fcvt    d11, s0                         // f
+        LADR    x0, k_ysctx
+        bl      gguf_meta_at
+        mov     w22, w0
+        cbz     w22, 9f
+        fmov    s0, w21
+        fcvt    d0, s0
+        bl      log_f64
+        fadd    d8, d0, d0                      // 2 ln theta
+        LADR    x0, k_ysfast
+        mov     w1, #0x42000000                 // 32 and 1 where the file has none
+        bl      oss_corr
+        frintm  d9, d0
+        movi    d0, #0
+        fmax    d9, d9, d0                      // lo
+        LADR    x0, k_ysslow
+        mov     w1, #0x3F800000
+        bl      oss_corr
+        frintp  d10, d0
+        sub     x9, x20, #1
+        scvtf   d0, x9
+        fmin    d10, d10, d0
+        fsub    d10, d10, d9
+        LADR    x9, y_numbers
+        ldr     d0, [x9]
+        fmax    d10, d10, d0                    // hi - lo
+        fmov    d3, #1.0
+        movi    d4, #0
+        fdiv    d5, d3, d11                     // 1 / f
+        mov     x12, #0
+1:      scvtf   d0, x12
+        fsub    d0, d0, d9
+        fdiv    d0, d0, d10
+        fmax    d0, d0, d4
+        fmin    d0, d0, d3                      // t
+        fsub    d1, d3, d0
+        fsub    d2, d3, d1
+        fmul    d2, d2, d5
+        fadd    d2, d2, d1
+        ldr     d0, [x19, x12, lsl #3]
+        fmul    d0, d0, d2
+        str     d0, [x19, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, x20, lsr #1
+        b.lo    1b
+        fmov    d0, d11
+        bl      log_f64
+        LADR    x9, y_numbers
+        ldr     d1, [x9, #8]
+        fmul    d0, d0, d1
+        fmov    d1, #1.0
+        fadd    d0, d0, d1
+        fcvt    s0, d0
+        fmov    w0, s0
+        b       7f
+8:      mov     w0, #0
+7:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     d8, d9, [sp, #48]
+        ldp     d10, d11, [sp, #64]
+        ldp     x29, x30, [sp], #96
+        ret
+9:      LADR    x0, s_yoss
+        bl      die
+// oss_corr(x0 = a beta's key, w1 = its default) -> d0; w20 the dims, w22 the original context, d8 = 2 ln theta
+oss_corr:
+        stp     x29, x30, [sp, #-32]!
+        str     w1, [sp, #16]
+        bl      gguf_meta_at
+        ldr     w1, [sp, #16]
+        cmp     w0, #0
+        csel    w0, w1, w0, eq
+        fmov    s0, w0
+        fcvt    d0, s0
+        LADR    x9, y_numbers
+        ldr     d1, [x9, #16]
+        fmul    d0, d0, d1
+        ucvtf   d1, w22
+        fdiv    d0, d1, d0
+        bl      log_f64
+        scvtf   d1, x20
+        fmul    d0, d0, d1
+        fdiv    d0, d0, d8
+        ldp     x29, x30, [sp], #32
+        ret
+
 // xrope_tables(): exact mode's RoPE tables, by the CPU engine's own routines
 // (aarch64/math.s init_rope_freqs, compute_rope_cs, arch.s arch_rope_yarn:
 // docs/EXACT.md "RoPE"): cos[pos][dims/2] for pos < ctx, then sin[pos][dims/2]
@@ -1884,16 +2052,13 @@ xrope_tables:
         LDRG    x2, g_xrope                     // (theta: its low word)
         bl      rope_yarn
         str     w0, [sp, #64]
-3:
-.ifdef NVOPS
-        LADR    x0, g_xinv
+3:      LADR    x0, g_xinv
         mov     x1, x20
         LDRG    x2, g_xrope
-        bl      oss_yarn                        // gpt-oss's own (gpu/arm64/moe.s)
+        bl      oss_yarn                        // gpt-oss's own
         cbz     w0, 31f
         str     w0, [sp, #64]
 31:
-.endif
         lsr     x20, x20, #1                    // half
         LADR    x0, g_m
         ldr     x21, [x0, #M_CTX]
@@ -2190,6 +2355,8 @@ prog_arena:
 // ----------------------------------------------------------------------------
         .section __TEXT,__const
         .p2align 3
+y_numbers:                                      // oss_yarn's: 0.001, 0.1, 2 pi
+        .double 0.001, 0.1, 6.283185307179586
 prog_qwen3:                                     // the shared Qwen3 program
         .incbin "qwen3.opb"
 .ifndef NVOPS
@@ -2202,6 +2369,9 @@ prog_qwen35moe:                                 // the shared Qwen3.5 MoE progra
         .p2align 3
 prog_qwen4:                                     // the shared Qwen4 program (qwen4exp)
         .incbin "qwen4.opb"
+        .p2align 3
+prog_gptoss:                                    // the shared gpt-oss program
+        .incbin "gptoss.opb"
 .endif
 
         .section __TEXT,__cstring
@@ -2209,6 +2379,9 @@ k_ystype:   .asciz "rope.scaling.type"
 k_ysfac:    .asciz "rope.scaling.factor"
 k_ysctx:    .asciz "rope.scaling.original_context_length"
 s_yarn:     .asciz "RoPE scaling not supported (YaRN with a factor above 1 and an original context)"
+k_ysfast:   .asciz "rope.scaling.yarn_beta_fast"
+k_ysslow:   .asciz "rope.scaling.yarn_beta_slow"
+s_yoss:     .asciz "RoPE scaling not supported (YaRN with a factor of 1 or more and an original context)"
 s_yfast:    .asciz "the file's RoPE scaling (YaRN) is not supported in fast mode: use --exact"
 s_nokey:    .asciz "the GGUF lacks a key the program reads: "
 s_notensor: .asciz "a tensor the program reads is missing: "
@@ -2264,4 +2437,7 @@ s_empty:    .asciz ""
 
 .ifdef NVOPS
         .include "prog_nv.inc"
+.else
+        .globl  g_oss
+        .zerofill __DATA,__bss,g_oss,8,3        // 1: a gpt-oss file
 .endif

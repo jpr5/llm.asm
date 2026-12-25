@@ -41,6 +41,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 const (
@@ -276,7 +278,7 @@ func pyFloat(f float64) string {
 		}
 		return "0.0"
 	}
-	s := strconv.FormatFloat(f, 'e', -1, 64) // d.ddde±XX
+	s := decimal.Format(f, 'e', 64) // d.ddde±XX
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")
 	mant, exps, _ := strings.Cut(s, "e")

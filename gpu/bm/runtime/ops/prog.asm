@@ -1901,7 +1901,14 @@ eval:
     test rax,rax
     jz .absent
     cmp edx,9
-    jne .absent
+    je .mar
+    sub edx,4                           ; one value for every layer
+    cmp edx,1
+    ja .absent
+    mov esi,[rax]
+    PUSHV rsi
+    jmp .l
+.mar:
     mov ecx,[rax]
     sub ecx,4
     cmp ecx,1
@@ -3380,9 +3387,12 @@ rows_bytes:
     cmova r15,rax
     jmp .a
 .d: lea rax,[r15+r14*2]
-    mov rcx,[rel g_arch]                ; (Gemma has two forms, one of them twice)
+    mov rcx,[rel g_arch]                ; (Gemma and Inkling have two forms, one of them twice)
+    cmp dword [rcx],'inkl'
+    je .two
     cmp dword [rcx],'gemm'
     jne .g
+.two:
     add rax,r15
 .g: lea rax,[rax*2+16384]
     mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
@@ -3535,10 +3545,10 @@ rows_fit:
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too. So for Nemotron's files with
-; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode.
-; Nemotron's without experts have it for the SMs that a matrix's last tiles leave idle: 512 tokens
-; make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For Qwen3.5's mixtures too, if
-; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode,
+; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
+; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
+; Qwen3.5's mixtures too, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
 %ifdef OPS_DRAFT
@@ -3571,9 +3581,16 @@ rows_max:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
+    mov rdx,'inkling2'                  ; (its 128 experts: under test)
+    cmp [rcx],rdx
+    je .ink
     cmp dword [rcx],'gemm'
     jne .set
     test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
+    jz .set
+    jmp .big
+.ink:
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
     jz .set
 .big:
     mov eax,BIG_CHUNK
@@ -5446,8 +5463,21 @@ do_op:
     mov [r12+r15],edi
     jmp .fn
 .state:
-    imul ecx,edi,MAX_LAYERS
-    add ecx,[rel g_V]
+    mov eax,[r12+OPA_OP]                ; (ATA_KVOF: another layer's caches)
+    xor ecx,ecx
+    cmp eax,OP_ROPE_KV
+    je .kvof
+    cmp eax,OP_ATTENTION
+    jne .st
+.kvof:
+    mov ecx,[r12+ATA_KVOF]
+.st:
+    dec ecx
+    cmovs ecx,[rel g_V]
+    cmp ecx,MAX_LAYERS
+    jae .bad
+    imul eax,edi,MAX_LAYERS
+    add ecx,eax
     lea rdx,[rel g_st_off]
     mov rax,[rdx+rcx*8]
     cmp rax,-1
@@ -5526,6 +5556,18 @@ do_op:
     mov eax,[r12+OPA_M]
     mov [rel vocab],rax
 .rec2:
+    cmp dword [rel g_head_mode],0       ; a head's attention stands at the last row's position
+    je .rec3
+    mov eax,[r12+OPA_OP]
+    cmp eax,OP_ROPE_KV
+    je .hp
+    cmp eax,OP_ATTENTION
+    jne .rec3
+.hp:
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    je .rec3                            ; (its block has no second one, and a draft's head its own place)
+    mov dword [r12+OPA_STATE],HEAD_STATE
+.rec3:
     mov rdi,r12
     call ops_record
     jmp .ret
@@ -5863,6 +5905,16 @@ set_state:
     mov ecx,r13d
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
+    mov r8d,[rel ops_ctx+OC_FAM]
+    cmp r8d,FAM_QWEN35
+    je .one
+    mov rdi,[rel ops_ctx+OC_STATE]      ; and the same for the last row alone (HEAD_STATE)
+    add rdi,HEAD_STATE
+    mov esi,ebx
+    lea edx,[r12+r13-1]
+    mov ecx,1
+    call pack_state
+.one:
     mov edi,r12d
     mov esi,r13d
     call rope_angles

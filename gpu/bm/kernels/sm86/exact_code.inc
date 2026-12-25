@@ -41,6 +41,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "heads_long.inc"
 %include "heads_long256.inc"
+%include "heads_wide.inc"
 %ifndef SASS_SM120
 %include "exact_scanp.inc"             ; ... its scan of a chunk, in stages
 %endif
@@ -61,6 +62,7 @@ pack_code_start:
 %include "exact_mamba.inc"              ; Mamba-2 (mamba_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %include "exact_ink.inc"                ; Inkling 2 (ink_rows.inc)
+%include "ink_fast.inc"
 %else                                   ; new120_rows.inc
 %include "exact_gemvr.inc"
 %include "exact_heads.inc"              ; gpt-oss (moe120_rows.inc)

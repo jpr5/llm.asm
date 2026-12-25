@@ -105,6 +105,8 @@ g_gpu_ns:   .quad 0
 g_nbar:     .quad 0
 g_ndisp:    .quad 0
 
+        .globl  g_oss                           // (prog.s's: a gpt-oss file)
+        .zerofill __DATA,__bss,g_oss,8,3
         .zerofill __DATA,__bss,g_logits,8,3
         .zerofill __DATA,__bss,g_state,64,4
         .zerofill __DATA,__bss,g_outs,(NOUTS * 4),4

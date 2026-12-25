@@ -545,7 +545,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Nemotron 3 Nano 4B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
-| Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S (Qwen3.6: A10G and L4); others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
+| Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S (Qwen3.6: A10G and L4); others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Next | yes | no | no | no | covered | qwen3-next-80b-a3b-instruct-q4_k_m: arm64, x86-64 |
 | Qwen4 | yes | on the A10G, L4 and L40S, Unsloth's UD-IQ4_XS; others refuse to start | no | yes | covered | qwen4-35b-a3b-ud-iq4_xs: arm64, nvidia, x86-64; qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | gpt-oss-20b-mxfp4: arm64, nvidia, x86-64 |

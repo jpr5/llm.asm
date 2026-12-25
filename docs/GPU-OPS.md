@@ -322,7 +322,10 @@ median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks
 
 A prompt goes in chunks of up to 2,048 tokens if their buffers fit beside the model and the
 context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.
-With `CTX_LEN=auto` the A10G gave exact mode a context of 8,192 tokens, and the L4 one of 4,096.
+`CTX_LEN=auto` gives the context the room first: on the A10G 16,384 tokens in fast mode and 8,192
+in exact mode, with chunks of 512, and on the L4 4,096 in exact mode, with chunks of 1,024.  The
+table's prompts of 1,920 went in one chunk, at a context of 2,304.  In chunks of 512 fast mode read
+them at 4,400 tokens/s on the A10G and at 2,766 on the L4.
 
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.

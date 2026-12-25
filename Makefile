@@ -3728,7 +3728,7 @@ test-baremetal-wd-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64
 		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --measured-efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 
 test-baremetal-wd-gpu:
-	BM_FAMFLAGS=-DNULL_HANG_AT=100 sh scripts/gpu/bm.sh null
+	sh scripts/gpu/hang.sh
 	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/wd-gpu
 	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
 		--gpu-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf

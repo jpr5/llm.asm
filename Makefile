@@ -4403,6 +4403,12 @@ test-gpu-expert-tiles:
 .PHONY: test-gpu-prompts-dense
 test-gpu-prompts-dense: $(TARGET)
 	sh scripts/gpu/test_fast_dense.sh $(FAMILIES)
+# ... and one token after a long prompt, whose positions several workgroups share: the dense families', Qwen3.5's
+.PHONY: test-gpu-prompts-long test-gpu-prompts-long35
+test-gpu-prompts-long: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh long
+test-gpu-prompts-long35: $(Q35_TARGET)
+	sh scripts/gpu/test_fast_prompts.sh long35
 
 # The same for the hybrids with Mamba-2 mixers: Nemotron 3 Nano 4B's and
 # Granite 4.0-H's shapes (mamba), and Nemotron 3.5 Lightning's and Nemotron 3

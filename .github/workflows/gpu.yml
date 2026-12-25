@@ -441,6 +441,22 @@ jobs:
         env:
           CARD: ${{ matrix.card }}
 
+  fast-long:
+    name: Fast mode's written tokens after a long prompt, on the SASS emulator close to the CPU engine's (${{ matrix.what }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [long, long35]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-prompts-${{ matrix.what }}
+
   prompts-mamba:
     name: Nemotron's and Granite 4.0-H's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})
     runs-on: ubuntu-latest

@@ -176,6 +176,11 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash4, 0,
 %endif
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash, 0, q35_k_flash256_half, 224, 2048, 32, 1, q_flash, 0, 9, 12288
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_attn_pf, 0, q35_k_attn_gate_256_prefill_half, 128, 0x400, 128, 1, q_attn_pf, 0, 9, 12288
+%ifndef SASS_SM120
+; one token after a long prompt: several CTAs share the positions (heads_long256.inc)
+ROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_256_4, 0, k_h_attn_l256_4, 240, 0x4800, 256, 1, a_hl_256, 0, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_256_2, 0, k_h_attn_l256_2, 240, 0x4800, 256, 1, a_hl_256, 0, 0, 0
+%endif
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_stripes, 0, q35_k_attn_gate_256_stripes, 56, 0x400, 128, 2, q_stripes, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd256, 0, q35_k_attn_gate_256_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd128, 0, q35_k_attn_gate_128_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096

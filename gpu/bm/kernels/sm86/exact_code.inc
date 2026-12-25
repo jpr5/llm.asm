@@ -40,6 +40,7 @@ pack_code_start:
 %endif
 %include "heads_fast.inc"
 %include "heads_long.inc"
+%include "heads_long256.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"

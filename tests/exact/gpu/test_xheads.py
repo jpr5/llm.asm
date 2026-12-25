@@ -21,7 +21,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n')
+                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n')
     return K
 
 
@@ -95,6 +95,31 @@ def t_long(rng):
                 rest = np.ones(maxseq, bool); rest[n - 1] = False
                 if g[:, rest].tobytes() != w[:, rest].tobytes():
                     print("FAIL %s: another row of the caches written" % tag); ok = False
+    return ok
+
+
+def t_long256(rng):
+    """k_h_attn_l256_*: Qwen3.5's gated heads of 256: groups of 2 to 8, 6 and 8 as two CTAs' halves; the caches
+    [position][KV head][256]; the rows past the last NaN; twice"""
+    k, ok, hd = kern(), True, 256
+    for nkv, group, n, maxseq, S in [(4, 4, 1000, 1024, 3), (2, 8, 700, 704, 5), (4, 6, 257, 288, 2), (2, 4, 33, 64, 1), (4, 2, 96, 96, 4), (2, 8, 1200, 1216, 20),
+                                     (4, 4, 1, 32, 2), (2, 3, 1030, 1056, 32)]:
+        nh, scale, parts = nkv * group, np.float32(1 / 16), 2 if group > 4 else 1
+        x = rng.standard_normal((nh, 2, hd)).astype(np.float32) * 2          # [head][q | gate]
+        q = x[:, 0].copy()
+        kc, vc = ((rng.standard_normal((maxseq, nkv, hd)) * a).astype(np.float16) for a in (2, 1))
+        kc[n:], vc[n:] = np.nan, np.nan
+        mem = xemu.Memory()
+        O, J, st = mem.zeros(nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), np.zeros(16, np.uint32)
+        st[1], st[2] = n - 1, 1
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc)).q(0x180, mem.put(st)).q(0x188, mem.put(x))
+             .d(0x190, parts - 1).f(0x194, float(scale)).d(0x198, group // parts).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S))
+        want = np.array([attend(q[h], kc[:n, h // group], vc[:n, h // group], scale) / (1 + np.exp(-x[h, 1].astype(np.float64))) for h in range(nh)])
+        for i in range(2):
+            k.launch("k_h_attn_l256_%d" % nkv, (nkv * parts * S, 1, 1), 256, p.bytes(), mem, shmem=0x4800, regs=240)
+            got = np.frombuffer(mem.read(O, nh * hd * 4 + 256), np.float32)
+            ok &= close("attn_l256 nkv=%d group=%d n=%d S=%d" % (nkv, group, n, S), got[:nh * hd], want, 2e-5)
+            ok &= (got[nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()
     return ok
 
 
@@ -297,7 +322,7 @@ def t_quant(rng):
     return ok
 
 
-GROUPS = {"long": t_long, "quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn}
+GROUPS = {"long": t_long, "long256": t_long256, "quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn}
 
 
 def main():

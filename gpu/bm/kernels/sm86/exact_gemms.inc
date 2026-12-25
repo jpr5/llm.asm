@@ -51,9 +51,8 @@
 ; `left` (a register, signed) are the row's
 ; lines 1: whole cache lines of codes: 128 bytes of two tokens an instruction, and not 32 of eight:
 ; a load costs by the lines it touches. The rows of the lane's eight tokens (2 j + (l >> 4) of the
-; warp's 16) at XGS_ROW, R174 K, R14 the place in a row. And the lane's two blocks of Q8_0 weights
+; warp's 16) at R236 .., R174 K, R14 the place in a row. And the lane's two blocks of Q8_0 weights
 ; are q and q + 4 (P3) of the chunk, not 2 q and 2 q + 1
-%define XGS_ROW(f) (236 - 52 * ((f) == 4))
 %macro XGS_LOAD 2-3 0
     S_ISETP_S32_R       CMP_LT, P0, 152, %2, CTRL_ALU(1)      ; my weights' group
     S_ISETP_S32_R       CMP_LT, P1, 153, %2, CTRL_ALU(1)      ; my scales'
@@ -80,7 +79,7 @@
     S_LDG_E             158, R18, 0, CTRL_WR(2, 1), PRED_P1
     S_LDG_E             159, R20, 0, CTRL_WR(2, 1), PRED_P1
     %if %3
-    XGS_E8 S_IMAD_WIDE_U32_R (192 + 2 * _ew), (XGS_ROW(%1) + _ew), 174, R14, CTRL_ALU(1)
+    XGS_E8 S_IMAD_WIDE_U32_R (192 + 2 * _ew), (236 + _ew), 174, R14, CTRL_ALU(1)
     XGS_E8 S_LDG_E_64   (192 + 2 * _ew), (192 + 2 * _ew), 0, CTRL_WR(2, (1 + _ew / 7)), PRED_P2
     %else
     %assign _j 0
@@ -269,26 +268,6 @@
     %endrep
 %endmacro
 
-; XGS_AHEAD step: the 512 bytes of each of the tile's rows from the place R245 on, as far as the
-; row goes, into the L2 cache: the lane's four sectors at R236 .. R243 (rows 8 w + 2 j + (l >> 4)
-; of warp w, sector l & 15); before that the places move `step` on. R248 .. R251 take what comes
-%macro XGS_AHEAD 1
-    %if %1
-    %assign _j 0
-    %rep 4
-    S_IMAD_WIDE_U32_I   (236 + 2 * _j), R1, %1, (236 + 2 * _j), CTRL_WAIT(32, 1)
-    %assign _j (_j + 1)
-    %endrep
-    S_IADD3_I           245, 245, %1, RZ, CTRL_ALU(6)
-    %endif
-    S_ISETP_U32_R       CMP_LT, P0, 245, 246, CTRL_YLD(13)
-    %assign _j 0
-    %rep 4
-    S_LDG_E             (248 + _j), (236 + 2 * _j), 0, CTRL_WR(5, (1 + _j / 3)), PRED_P0
-    %assign _j (_j + 1)
-    %endrep
-%endmacro
-
 ; XGS_LDS set, p, half, bases: block p's operands. Set 0: A R32, scales R60, B R56, xs
 ; R128; set 1: R208, R216, R220, R224
 %macro XGS_LDS 4
@@ -417,10 +396,7 @@
 %endmacro
 
 ; deep 2 (Q8_0 and Q4_0 rows): the weights one chunk ahead, and the loop short: one body for both
-; halves of shared memory, whose places move by R161, and four blocks a turn. Q4_0 rows (the
-; experts', whose tiles have few tokens, so that their time is the memory's): a chunk is 128 bytes
-; of each of 64 rows, and memory gives such pieces at three fifths of its rate. So four chunks of
-; every row come into the L2 cache at once, two chunks ahead (XGS_AHEAD), the scales at the start.
+; halves of shared memory, whose places move by R161, and four blocks a turn
 ; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0), deep:
 ; the weights two chunks ahead, and with lists a grid of (1, M / 64, the places of [0x1c8]) (k_x_tiles)
 %ifndef XGS_LINES
@@ -566,39 +542,6 @@ align 256
     S_IMAD_I            R62, 203, 16, R62, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R8, R62, R1, R8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R45, 8, R8, CTRL_ALU(1)
-    %if %3 == 2 && %2 == 4
-    S_SHF_R_U32_I       236, R0, 4, CTRL_ALU(1)
-    S_LOP3_I            245, R0, 15, LOP3_AND, CTRL_ALU(5)
-    S_IMAD_I            236, R54, 8, 236, CTRL_ALU(6)
-    S_IMAD_I            245, 245, 32, RZ, CTRL_ALU(1)          ; the sector's place in the row
-    S_IADD3_R           238, 236, 207, RZ, CTRL_ALU(6)         ; the first of the lane's four rows
-    S_IMAD_WIDE_U32_R   236, 238, R45, R56, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_R   236, 245, R1, 236, CTRL_ALU(6)
-    %assign _j 1
-    %rep 3
-    S_IMAD_WIDE_U32_I   (236 + 2 * _j), R45, 2, (234 + 2 * _j), CTRL_ALU(6)
-    %assign _j (_j + 1)
-    %endrep
-    S_MOV_R             246, R45, CTRL_ALU(1)
-    S_MOV_I             163, 2, CTRL_ALU(6)                    ; chunks until the next four are asked for
-    XGS_AHEAD           0
-    ; the scales, from the sector that K / 2 is in; then back
-    S_SHF_R_U32_I       247, R44, 6, CTRL_WAIT(32, 6)
-    S_IMAD_I            247, 247, 32, RZ, CTRL_ALU(6)
-    S_IADD3_R           245, 245, 247, RZ, CTRL_ALU(1)
-    %assign _j 0
-    %rep 4
-    S_IMAD_WIDE_U32_R   (184 + 2 * _j), 247, R1, (236 + 2 * _j), CTRL_ALU((1 + 5 * (_j / 3)))
-    %assign _j (_j + 1)
-    %endrep
-    S_ISETP_U32_R       CMP_LT, P0, 245, 246, CTRL_YLD(13)
-    %assign _j 0
-    %rep 4
-    S_LDG_E             (228 + _j), (184 + 2 * _j), 0, CTRL_WR(5, (1 + _j / 3)), PRED_P0
-    %assign _j (_j + 1)
-    %endrep
-    S_ISUB_R            245, 245, 247, CTRL_ALU(1)
-    %endif
     ; ... goes to [2 q][tid >> 7][(tid >> 6) & 1][4 g' + 2 half]
     S_IMAD_I            R22, 152, (4096 >> (%3 == 2 && XGS_LINES && %2 == 0)), RZ, CTRL_ALU(1)
     S_IMAD_I            203, 203, 32, RZ, CTRL_ALU(5)
@@ -758,8 +701,7 @@ align 256
     XGS_LOADC           160
     %else
     %if %3 == 2 && XGS_LINES
-    S_NOP               CTRL_WAIT(32, 1)
-    XGS_E8 S_MOV_R      (XGS_ROW(%2) + _ew), (192 + _ew), CTRL_ALU(1)
+    XGS_E8 S_MOV_R      (236 + _ew), (192 + _ew), CTRL_ALU(1)
     S_MOV_R             174, R44, CTRL_ALU(1)                  ; K
     S_NOP               CTRL_ALU(5)
     %endif
@@ -778,14 +720,6 @@ align 256
     S_IADD3_I           160, R31, -8, RZ, CTRL_YLD(12)
     S_BRA               .part0, PRED_P4, CTRL_ALU(5)
     S_BRA               .last, PRED_P5, CTRL_ALU(5)
-    %if %2 == 4
-    S_IADD3_I           163, 163, -1, RZ, CTRL_ALU(6)
-    S_ISETP_S32_I       CMP_NE, P0, 163, 0, CTRL_YLD(13)
-    S_BRA               .asked, PRED_P0, CTRL_ALU(5)
-    S_MOV_I             163, 4, CTRL_ALU(1)
-    XGS_AHEAD           512
-.asked:
-    %endif
     XGS_PUT             %2, 0, -1, XGS_LINES
     XGS_LOAD            %2, 160, XGS_LINES
 .last:

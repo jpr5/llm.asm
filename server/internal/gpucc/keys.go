@@ -245,3 +245,6 @@ func (q *Queue) Open(b []byte) ([]byte, error) {
 	}
 	return msg[:binary.LittleEndian.Uint32(msg[8:])], nil
 }
+
+// Named is a key as both sides make it from the session's secret by its name.
+func (c *CardKeys) Named(name string) []byte { return derive(c.master, name) }

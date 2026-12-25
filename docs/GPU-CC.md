@@ -748,6 +748,11 @@ one that returns false.
 A later firmware could ask all the same.  The GPU's capabilities say today that it could, and we only take the ones it has today.  If its
 answer to the key exchange asks for a certificate, our side stops and says so.
 
+**Recording NVIDIA's driver.**  All of this is from reading, so the first thing to do on a card is to listen.  [`gpu/cc/record/record.py`](../gpu/cc/record/record.py) puts a recorder into
+a copy of NVIDIA's open modules: every message of the session, everything that is encrypted, with its keys, and every register.  `go test -v ./internal/gpucc/recording` with
+`TIE_CC_RECORDING=FILE` (in `server`) holds a recording against our side: the same requests byte for byte, the same keys, the same counts and tags.  So far it has only seen one that our own two
+sides made.  A recording has the session's keys in it: only on a machine that is thrown away, with nothing secret on it.
+
 **What changes with the driver's version.**  Between 595.112.07 and 610 the session and the keys are the same line for line.  The pages of the message queue
 are not: 610 puts two headers in front, and the tag behind the check sum.  Both forms are here.  620.85.02 changes the heartbeat, which we haven't followed.
 

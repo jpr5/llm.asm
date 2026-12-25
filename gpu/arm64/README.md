@@ -15,6 +15,10 @@ tests below, on small files of their kinds.  Until a chip has its row for them i
 [gpu/chips.tsv](../chips.tsv), they start only with `TIE_EXACT=t` in the environment, and in
 fast mode only with `TIE_FAST=t`.  The Spark's jobs (`gpu/spark`) set both.
 
+The same goes for two Nemotrons, in both modes: Nemotron 3.5 Lightning 30B-A3B (its Q4_0 file) and Nemotron 3
+Nano 4B (its Q4_K_M file).  No Blackwell GPU has run them either.  In fast mode their Q8_0 and Q5_0 matrices, the
+mixer and the experts stay on exact mode's kernels, whose products are of 8-bit numbers already.
+
 Qwen4 is two files.  The second one, its n-gram table, is the program's last argument
 (TABLE): it stays in the file's mapping, and the CPU reads each token's 16 rows of it.  The
 context is 2,048 tokens at most.  Past that its attention chooses what it reads, which isn't here yet.
@@ -31,6 +35,7 @@ context is 2,048 tokens at most.  Past that its attention chooses what it reads,
 | encoder: launch slots, one hardware chain for a graph | `enc.s` | (a port of `encoders/qmd3.asm`) |
 | pack: arguments, conditions, weight conversion | `pack.s` | (a port of `gpu/bm/kernels/sm86`'s functions) |
 | pack, mixtures of experts: lists of tokens, router; gpt-oss's window, sinks and YaRN | `moe.s` | (a port of the same: `moe120_args.inc` and what it calls) |
+| pack, Nemotron: the Mamba-2 mixer, its router, groups of 16 query heads, Q4_0 and Q5_0 rows | `nemo.s` | (a port of the same: `mamba_args.inc`, `nmoe_args.inc`, `gemma_args.inc`) |
 | pack, Qwen4: its four streams, the n-gram table | `q4.s` | (a port of the same: `exact_q4_args.inc`, and of `qwen4_args.inc`) |
 | pack, fast mode: arguments, conditions | `fast.s` | (a port of the same, and of `ops_pack.asm`) |
 | kernels of this engine alone: a prompt's rows into packed f16, a prompt's attention | `f16p.asm`, `att.asm` | |
@@ -69,6 +74,9 @@ Two more numbers are fast mode's kernels under test, which no Blackwell card has
   128 rows by 128 tokens (`gpu/bm/kernels/sm86/kq128.inc`), and gate, up and SwiGLU in one
   launch.  A chunk's rows are int8 then, with a scale for each 32 numbers.
 
+256 more is Nemotron's alone, under test in both modes: the rows of a prompt's experts are fetched ahead into the
+GPU's L2 cache (`moe.s`).  No Spark has run it.
+
 PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
 clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a
 table of it.  Without PROFILE no launch differs from the x86-64 engine's.
@@ -87,8 +95,8 @@ against a model of the driver and the GPU, and the x86-64 engine's Blackwell
 build against the tracing driver, with the same files and prompts.  Launch by
 launch the kernel, its descriptor and every argument must be the same, addresses
 buffer by buffer, and so must the converted weights.  `engine_test.py shape` does it for files with
-Qwen3-4B's, Qwen3.5-4B's, gpt-oss-20b's, Qwen3.6-35B-A3B's and Qwen4-35B-A3B's layers and sizes.  (The x86-64 engine starts the mixtures
-on a Blackwell card only when it's asked for kernels under test, and so do these runs.)
+Qwen3-4B's, Qwen3.5-4B's, gpt-oss-20b's, Qwen3.6-35B-A3B's, both Nemotrons' and Qwen4-35B-A3B's layers and sizes.  (The x86-64 engine starts the mixtures
+and the Nemotrons on a Blackwell card only when it's asked for kernels under test, and so do these runs.)
 
 `make test-exact-gpu-moe120`: the mixtures' kernels one by one, with the waits and stalls of their
 Blackwell build and under Blackwell's distances, against the contract's reference.
@@ -100,6 +108,6 @@ kernel on the SASS emulator.  All 151,936 scores after the prompt, and after eac
 written token where they can be compared, are the CPU engine's bytes, and so are
 the tokens.  About half an hour.  Then a small Qwen3.5: all 248,320 scores
 after the prompt and after each written token, and the log-probabilities.  Then three small
-gpt-oss files, two of Qwen3.6's kind and one of Qwen4's the same way.  Last, fast mode for all of them (`engine_test.py fast`), as it is and with its kernels under test: its scores are as near exact mode's as
+gpt-oss files, two of Qwen3.6's kind, one of Qwen4's and two Nemotrons the same way.  Last, fast mode for all of them (`engine_test.py fast`), as it is and with its kernels under test: its scores are as near exact mode's as
 `tests/exact/gpu/fast_prompts.py` asks of the other cards' kernels.  The emulator runs
 the kernels' sm_86 form, so what Blackwell's own does shows on a Spark only.

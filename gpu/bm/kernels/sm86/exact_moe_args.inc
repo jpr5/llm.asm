@@ -25,11 +25,7 @@
 %endif
 ; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_places): MOE_SLOTS / 64
 ; and an expert's one
-%ifdef SASS_SM120                      ; (sm120_absent.inc)
-%define XM_PLACES       0
-%else
 %define XM_PLACES       8192
-%endif
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 

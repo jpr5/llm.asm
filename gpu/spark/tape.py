@@ -115,6 +115,12 @@ def model(name, path, other=()):
         with open(path, "wb") as f:
             f.write(blob)
         return len(blob)
+    if name.startswith("nemotron"):             # small files of the shapes of Nemotron 3.5 Lightning (Q4_0 experts), Nemotron 3 Nano 4B
+        rng = np.random.default_rng(7)
+        blob = fam.build_nemotron_moe(rng, True) if name == "nemotronmoe" else fam.build_nemotron(rng)
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
     if name.startswith("gptoss"):
         blob = fam.build_gptoss(np.random.default_rng(7), name == "gptoss-e", name == "gptoss-q8")
         with open(path, "wb") as f:

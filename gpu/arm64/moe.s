@@ -26,7 +26,9 @@
         .equ    SPLIT_HEADS, 128                // window of so many positions on
         .equ    SPLIT_MIN, 256
         .equ    XM_CV, 64 << 20                 // Q8_0 rows of as many experts' Q5_K or Q6_K matrices at a time as fit
-        .equ    XM_BYTES, XM_CODES + 2 * XM_SCALES + MOE_E * 4 + XM_LISTS + XM_LOGITS
+        .equ    XM_PLACES, 8192                 // the lists' tiles that k_x_gd_q40 takes (k_x_nm_tiles)
+        .equ    XM_BYTES, XM_CODES + 2 * XM_SCALES + MOE_E * 4 + XM_LISTS + XM_LOGITS + XM_PLACES
+        .equ    XGS_ROWS, 2                     // groups of 64 rows that a CTA of it takes in turn
 
 .macro  GETSMS  reg                             // the GPU's SMs
         LDRG    \reg, g_sms
@@ -62,6 +64,8 @@ moe_room:
         STRG    x0, xm_logits                   // the router's scores
         mov     x9, #XM_LOGITS
         add     x0, x0, x9
+        STRG    x0, xm_places
+        add     x0, x0, #XM_PLACES
         STRG    x0, xm_split                    // gpt-oss's
         STRG    x0, xm_cv                       // or the others'
         ret
@@ -291,10 +295,12 @@ row_bytes:
         mov     w11, #136
         b.eq    2f
         lsr     w11, w9, #4                     // Q8_0: K codes, K / 32 f16
+        cmp     w10, #WT_Q4_0                   // Q4_0: K / 2, K / 32 f16
+        b.eq    3f
         cmp     w10, #WT_MXFP4
         b.ne    1f
         lsr     w11, w9, #5                     // MXFP4: K / 2, K / 32 scale bytes
-        lsr     w9, w9, #1
+3:      lsr     w9, w9, #1
 1:      add     w9, w9, w11
         add     w9, w9, #15
         and     w9, w9, #~15
@@ -303,14 +309,17 @@ row_bytes:
         mul     w9, w9, w11
         ret
 
-// moe_glu.  x19 the call, x20 the context, w21 a slot's floats in the scratch A4 (gate | up),
+// moe_glu.  x19 the call, x20 the context, w21 a slot's floats in the scratch A4 (gate | up, or up alone),
 // w22 the row stride of h's scales, w23 = 1: a few tokens, each route a product of its own
 .macro  GLU_ENTER
         ENTER
         mov     x19, x1
         mov     x20, x2
         ldr     w21, [x1, #OPA_M]
-        lsl     w21, w21, #1
+        lsl     w22, w21, #1
+        ldr     x9, [x1, #OPA_W1]
+        cmp     x9, #0
+        csel    w21, w22, w21, ne
         ldr     w22, [x1, #OPA_ROWS]
         ldr     w9, [x1, #MOA_USED]
         mul     w22, w22, w9
@@ -337,11 +346,12 @@ x_ml_few:
         ldr     w10, [x19, #OPA_WT]
         bl      row_bytes
         str     w9, [x0, #0x190]
-        ldr     x10, [x19, #OPA_W1]             // up's, from row M on
-        str     x10, [x0, #0x1c0]
         ldr     w10, [x19, #OPA_M]
+        ldr     x11, [x19, #OPA_W1]             // up's, from row M on
+        cbz     x11, 1f
+        str     x11, [x0, #0x1c0]
         str     w10, [x0, #0x1b8]
-        mul     w9, w9, w10
+1:      mul     w9, w9, w10
         str     w9, [x0, #0x1ac]                // an expert's bytes
         ldr     w9, [x19, #OPA_ROWS]
         LDB     w9
@@ -372,19 +382,46 @@ x_ml_glu:
         str     w10, [x0, #0x184]
         mov     w10, #1
         GRID    w9, w10, w10
-        ldr     x24, [x19, #OPA_W]
+        ldr     w9, [x19, #OPA_WT]
+        cmp     w9, #WT_Q4_0
+        b.ne    1f
+        QNEW    k_x_nm_tiles                    // the lists' tiles, for k_x_gd_q40
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        XM      x9, xm_cnt
+        str     x9, [x0, #0x160]
+        XM      x9, xm_places
+        str     x9, [x0, #0x168]
+        ldr     w9, [x19, #MOA_NEXP]
+        str     w9, [x0, #0x180]
+        bl      places
+        str     w9, [x0, #0x184]
+        str     w10, [x0, #0x188]
+        mov     w9, #1
+        GRID    w9, w9, w9
+1:      ldr     x24, [x19, #OPA_W]
         mov     w25, #0
         bl      gu_lists
         cbz     x0, 9f
         ldr     x24, [x19, #OPA_W1]
+        cbz     x24, glu_act
         ldr     w25, [x19, #OPA_M]
         bl      gu_lists
         cbz     x0, 9f
 glu_act:                                        // h, as FMT_Q8E's rows in the experts' scratch
         ldr     w9, [x19, #MOA_ACT]
         cbz     w9, 4f                          // (silu)
+        cmp     w9, #MOA_ACT_RELU2
+        b.eq    42f
         QNEW    k_x_go_act
-        cbz     x0, 9f
+        b       44f
+42:     ldr     w9, [x19, #MOA_SUM]
+        cbnz    w9, 43f
+        QNEW    k_x_nm_act
+        b       44f
+43:     QNEW    k_x_nm_act2                     // (the shared expert's row, too)
+44:     cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
         mov     x1, x19
@@ -403,7 +440,38 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         add     w9, w9, #255
         lsr     w9, w9, #8
         ldr     w11, [x1, #OPA_ROWS]
-        GRID    w9, w10, w11
+        ldr     w12, [x1, #MOA_ACT]
+        cmp     w12, #MOA_ACT_RELU2
+        b.ne    47f
+        mov     w12, #8                         // a few tokens' in 256 values a CTA
+        str     w12, [x0, #0x1b4]
+        ldr     w12, [x1, #MOA_SUM]
+        cbnz    w12, 46f
+        cbnz    w23, 47f
+        mov     w12, #64                        // a chunk's in 2048
+        str     w12, [x0, #0x1b4]
+        add     w9, w9, #7
+        lsr     w9, w9, #3
+        b       47f
+46:     str     w9, [x0, #0x1bc]                // the shared expert's row beside them, into FMT_Q8E
+        mov     w12, w9
+        mov     x2, x20
+        CQ      0x1c0, OPA_OUT_VA
+        OQ      0x1c8, OC_Q8E
+        OQ      0x1d0, OC_Q8E_XS
+        OQ      0x1d8, OC_Q8E_XSUM
+        mov     w9, w11
+        LDB     w9
+        str     w9, [x0, #0x1e4]
+        CD      0x1e0, OPA_LDY
+        add     w9, w9, #255
+        lsr     w9, w9, #8
+        add     w9, w9, w12
+        sub     w9, w9, #1
+        udiv    w9, w9, w12
+        add     w10, w10, w9
+        mov     w9, w12
+47:     GRID    w9, w10, w11
         b       41f
 4:      QNEW    k_x_swiglu, 0, 64               // (as the x86-64 pack has it here)
         cbz     x0, 9f
@@ -508,6 +576,8 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         b.eq    54f
         cmp     w9, #WT_Q6_K
         b.eq    55f
+        cmp     w9, #WT_Q4_0
+        b.eq    57f
         QNEW    k_x_gr_q80
         b       52f
 51:     QNEW    k_x_gr_mx
@@ -517,6 +587,8 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
 54:     QNEW    k_x_gv_q5kg
         b       52f
 55:     QNEW    k_x_gv_q6kg
+        b       52f
+57:     QNEW    k_x_ge_q40
 52:     cbz     x0, 9f
         mov     x3, x0
         add     x0, x0, #CBUF
@@ -534,6 +606,7 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         ldr     w10, [x19, #OPA_WT2]
         cmp     w10, #WT_MXFP4
         ccmp    w10, #WT_Q8_0, #4, ne
+        ccmp    w10, #WT_Q4_0, #4, ne
         b.eq    56f
         str     x11, [x0, #0x180]               // (the products on the file's blocks read the sums)
 56:     bl      row_bytes
@@ -546,7 +619,10 @@ glu_act:                                        // h, as FMT_Q8E's rows in the e
         str     xzr, [x0, #0x1b8]
         mov     w9, w12
         bl      gv_grid
-7:      ldr     x9, [x19, #MOA_BD]              // the sum, by ascending expert, with down's biases
+7:      ldr     w9, [x19, #MOA_SUM]             // the sum, by ascending expert, with down's biases
+        cmp     w9, #2                          // (it comes later: a_addsum)
+        b.eq    9f
+        ldr     x9, [x19, #MOA_BD]
         cbz     x9, 71f
         QNEW    k_x_moe_sumb
         b       72f
@@ -591,13 +667,55 @@ gv_bank:
         mov     w9, #1
         str     w9, [x0, #0x1b4]
         ret
-// gv_grid(w9 = rows, x3 = the launch): sixteen a CTA, a route in y, a token in z
+// gv_grid(w9 = rows, x3 = the launch): sixteen a CTA, a route in y, a token in z; k_x_ge_q40's warps take as
+// many as a_xwv_even gives them, over all routes
 gv_grid:
+        ldr     w10, [x19, #OPA_WT2]
+        cmp     w10, #WT_Q4_0
+        b.ne    3f
+        mov     x15, x30
+        mov     w14, w9
+        ldr     w13, [x19, #MOA_USED]
+        ldr     w10, [x19, #OPA_ROWS]
+        mul     w13, w13, w10
+        mul     w10, w14, w13
+        bl      xge_rows
+1:      str     w9, [x3, #(CBUF + 0x1bc)]       // each route's rows are rounded up to whole CTAs: when that makes
+        lsl     w11, w9, #2                     // more than there is room for, a row more a warp
+        add     w12, w14, w11
+        sub     w12, w12, #1
+        udiv    w12, w12, w11
+        mul     w11, w12, w13
+        cmp     w11, w10
+        b.ls    2f
+        add     w9, w9, #1
+        b       1b
+2:      ldr     w10, [x19, #MOA_USED]
+        ldr     w11, [x19, #OPA_ROWS]
+        GRID    w12, w10, w11
+        ret     x15
+3:
         add     w9, w9, #15
         lsr     w9, w9, #4
         ldr     w10, [x19, #MOA_USED]
         ldr     w11, [x19, #OPA_ROWS]
         GRID    w9, w10, w11
+        ret
+// places() -> w9 = places for the tiles of 64 tokens that the lists can fill, w10 = those of one list: (B used +
+// 63 E) / 64 at most, and no more than all lists could have.  Uses w11, w12
+places: ldr     w10, [x19, #OPA_ROWS]
+        ldr     w11, [x19, #MOA_USED]
+        ldr     w12, [x19, #MOA_NEXP]
+        mul     w9, w10, w11
+        lsl     w11, w12, #6
+        sub     w11, w11, w12
+        add     w9, w9, w11
+        lsr     w9, w9, #6
+        add     w10, w10, #63
+        lsr     w10, w10, #6
+        mul     w11, w12, w10
+        cmp     w9, w11
+        csel    w9, w9, w11, ls
         ret
 // gu_lists(x24 = gate or up, w25 = its place in a slot) -> x0 = its bank, or 0
 gu_lists:
@@ -718,7 +836,11 @@ gm_lists:
         b.eq    1f
         cmp     w28, #WT_Q4_K
         b.eq    3f
+        cmp     w28, #WT_Q4_0
+        b.eq    4f
         QNEW    k_x_gs_q80, 26
+        b       2f
+4:      QNEW    k_x_gd_q40, 26
         b       2f
 3:      QNEW    k_x_gs_q4kg, 26
         b       2f
@@ -751,7 +873,29 @@ gm_lists:
         .endif
         mov     w9, #MAX_CHUNK
         str     w9, [x0, #0x1b8]
-        ldr     w9, [x19, #OPA_ROWS]            // tiles of 64 tokens by 64 rows
+        cmp     w28, #WT_Q4_0                   // (a CTA a tile of k_x_nm_tiles', two groups of 64 rows)
+        b.ne    5f
+        XM      x9, xm_places
+        str     x9, [x0, #0x1c8]
+        mov     w9, #XGS_ROWS
+        str     w9, [x0, #0x1d0]
+        str     w9, [x0, #0x1e4]
+        bl      places
+        add     w10, w26, #(64 * XGS_ROWS - 1)
+        lsr     w10, w10, #7
+        LDRG    w12, g_ahead                    // under test: the CTA whose rows each has come into the L2 cache is
+        cbz     w12, 6f                         // as many later as the GPU runs at once
+        LDRG    w12, g_sms
+        udiv    w11, w12, w10
+        str     w11, [x0, #0x1d8]
+        msub    w12, w11, w10, w12
+        str     w12, [x0, #0x1d4]
+        str     w9, [x0, #0x1dc]
+        str     w10, [x0, #0x1e0]
+6:      mov     w11, #1
+        GRID    w11, w10, w9
+        b       9f
+5:      ldr     w9, [x19, #OPA_ROWS]            // tiles of 64 tokens by 64 rows
         add     w9, w9, #63
         lsr     w9, w9, #6
         add     w10, w26, #63
@@ -1333,9 +1477,11 @@ s_yarn:         .asciz  "RoPE scaling not supported (YaRN with a factor of 1 or 
 
         .bss
         .balign 8
-        .globl  g_oss, g_moe
+        .globl  g_oss, g_moe, g_ahead, xm_logits
 g_oss:          .skip   8                       // 1: the file is a gpt-oss
 g_moe:          .skip   8                       // 1: it has experts
+g_ahead:        .skip   8                       // 1: experts' rows fetched ahead into the L2 cache (HOW_AHEAD)
+xm_places:      .skip   8
 xm_q8:          .skip   8
 xm_xs:          .skip   8
 xm_xsum:        .skip   8

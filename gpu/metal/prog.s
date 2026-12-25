@@ -393,6 +393,10 @@ eval:
         b.eq    .Lchunk
         cmp     w0, #15
         b.eq    .Lcount
+        cmp     w0, #0x24
+        b.eq    .Lmetaarr
+        cmp     w0, #0x25
+        b.eq    .Lmetaarr
         cmp     w0, #0x26
         b.eq    .Lends
         cmp     w0, #0x27
@@ -571,6 +575,33 @@ eval:
         mov     x1, x0
         ldr     x0, [sp, #312]
         bl      array_ends
+        b       .Lpush
+.Lmetaarr:                                      // metamax(key), metasum(key): of an array of u32 or i32
+        str     w0, [sp, #308]
+        ldr     w0, [x19], #4
+        str     w0, [sp, #304]
+        bl      meta_at
+        cbz     x0, .Lnokey
+        cmp     w1, #9
+        b.ne    .Lnokey
+        ldr     w1, [x0]
+        sub     w1, w1, #4
+        cmp     w1, #1
+        b.hi    .Lnokey
+        ldur    x1, [x0, #4]
+        add     x4, x0, #12
+        mov     x0, #0                          // the largest
+        mov     x5, #0                          // the sum
+1:      cbz     x1, 2f
+        ldr     w3, [x4], #4
+        add     x5, x5, x3
+        cmp     x3, x0
+        csel    x0, x3, x0, hi
+        sub     x1, x1, #1
+        b       1b
+2:      ldr     w3, [sp, #308]
+        cmp     w3, #0x25
+        csel    x0, x5, x0, eq
         b       .Lpush
 .Lmetaor:                                       // the default is on the stack
         ldr     w0, [x19], #4

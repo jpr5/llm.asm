@@ -37,6 +37,11 @@
         .equ    NT_LAY2, 24
         .equ    NT_STRIDE2, 28
         .equ    NT_ONLY2, 32                    // 1: read as those alone
+        .equ    NT_FTYPE, 36                    // the file's type, and 1, where the GPU's rows are of another (PL_AS)
+        .equ    NT_FROWS, 40                    // the file's rows, where rows of zeros follow them (perm pad)
+        .equ    EXT_RX, 4                       // the extensions (prog.asm): u32 x 3 a RoPE table: rot, freqs, factor
+        .equ    EXT_TX, 8                       // u32 x 4 a tensor: its rows' order (4: padded), hd, rot, rows
+        .equ    EXT_REQ, 12                     // what the file has to fulfil
         .equ    NT_SIZE, 64
         .equ    STATE_BYTES, 16384
         .equ    S_IDS, 0x1000                   // the state block: the prompt's ids
@@ -139,7 +144,19 @@ wsel:
         ldr     w10, [x10, #OPA_OP]
         cmp     w10, #OP_EMBED
         b.eq    9f
-1:      cmp     w1, #WT_Q5_K
+1:      ldr     w10, [x12, #NT_LAY2]
+        cmp     w10, #LAY_Q5ROWS                // a Nemotron's Q5_0 rows in five bits: one token's alone
+        b.ne    11f
+        cmp     w14, #1
+        b.hi    9f
+        GETW    w10, ops_many
+        cbnz    w10, 9f
+        mov     x0, x9
+        ldr     w2, [x12, #NT_STRIDE2]
+        mov     w3, #LAY_Q5ROWS
+        mov     w1, #WT_Q5_0
+        b       9f
+11:     cmp     w1, #WT_Q5_K
         b.eq    2f
         ldr     w10, [x12, #NT_ONLY2]
         cbnz    w10, 2f
@@ -467,11 +484,22 @@ layout_of:
 3:      mov     x0, x9
         ret
 
+// ftype_of(x0 = tensor) -> w0 = its type in the file.  Uses x1, x9, x10
+ftype_of:
+        mov     x13, x30
+        bl      nt_of
+        ldr     w9, [x1, #NT_FTYPE]
+        ldr     w10, [x0, #TR_TYPE]
+        cmp     w9, #0
+        sub     w9, w9, #1
+        csel    w0, w10, w9, eq
+        ret     x13
+
 // src_stride(x0 = tensor) -> x0 = a row's bytes in the file
 src_stride:
         mov     x15, x30
         mov     x14, x0
-        ldr     w0, [x14, #TR_TYPE]
+        bl      ftype_of
         bl      layout_of
         ldp     w9, w10, [x0, #PL_BLK_ELEMS]    // values, file bytes of a block
         ldr     x11, [x14, #TR_NE0]
@@ -517,9 +545,33 @@ place:
 13:     ldrh    w10, [x9, #4]
         ldrh    w9, [x9, #2]
         b       7f
-11:     bl      layout_of
+11:     ldr     x9, [x19, #TR_NE0]              // a vector that the file has as rows of one f32: one row
+        cmp     x9, #1
+        ccmp    w0, #0, #0, eq
+        b.ne    14f
+        ldr     x10, [x19, #TR_NE1]
+        str     x10, [x19, #TR_NE0]
+        str     x9, [x19, #TR_NE1]
+14:     mov     w0, w20
+        bl      pad_rows
+        cbz     w0, 15f
+        ldr     x9, [x19, #TR_NE1]              // rows of zeros after the file's, up to a multiple of W0
+        str     w9, [x21, #NT_FROWS]
+        add     x9, x9, x0
+        sub     x9, x9, #1
+        udiv    x9, x9, x0
+        mul     x9, x9, x0
+        str     x9, [x19, #TR_NE1]
+15:     ldr     w0, [x19, #TR_TYPE]
+        bl      layout_of
         cbz     x0, 9f
-        ldp     w9, w10, [x0, #PL_BLK_ELEMS]
+        ldr     w9, [x0, #PL_AS]                // rows of another type from here on
+        cbz     w9, 16f
+        ldr     w10, [x19, #TR_TYPE]
+        add     w10, w10, #1
+        str     w10, [x21, #NT_FTYPE]
+        str     w9, [x19, #TR_TYPE]
+16:     ldp     w9, w10, [x0, #PL_BLK_ELEMS]
         LDRG    x11, g_prog
         ldr     w11, [x11, #PH_LAY]
         cmp     w11, #LAY_GGUF
@@ -577,6 +629,29 @@ place:
         UNFRAME
 9:      mov     w0, #1
         UNFRAME
+
+// pad_rows(w0 = a tensor's declaration) -> x0 = what its rows are padded to a multiple of (perm pad), or 0
+pad_rows:
+        stp     x29, x30, [sp, #-16]!
+        LDRG    x9, g_prog
+        ldr     w10, [x9, #PH_EXT]
+        cbz     w10, 8f
+        add     x10, x9, x10
+        ldr     w11, [x10]
+        cmp     w11, #2
+        b.lo    8f
+        ldr     w10, [x10, #EXT_TX]
+        cbz     w10, 8f
+        add     x10, x9, x10
+        add     x10, x10, w0, uxtw #4
+        ldp     w11, w0, [x10]
+        cmp     w11, #4
+        b.ne    8f
+        bl      eval
+        b       9f
+8:      mov     x0, #0
+9:      ldp     x29, x30, [sp], #16
+        ret
 
 // place_all(): the program's tensors, in the order it names them, a layer's
 // together
@@ -755,6 +830,36 @@ only2:  mov     x15, x30
 alt_rows:
         FRAME
         mov     x19, x0
+        LDRG    x9, g_nemo                      // a Nemotron layer's Q5_0 matrices, whose rows are Q8_0's: once more in
+        cbz     x9, 5f                          // five bits a weight (nemo.s, a_q5r)
+        bl      nt_of
+        ldr     w9, [x1, #NT_FTYPE]
+        cmp     w9, #(WT_Q5_0 + 1)
+        b.ne    4f
+        ldp     x9, x10, [x19]
+        cmp     x10, #4
+        b.lo    8f
+        ldr     w9, [x9]
+        ldr     w10, =0x2e6b6c62                // "blk."
+        cmp     w9, w10
+        b.ne    8f
+        ldr     x9, [x19, #TR_NE1]              // (the grid's rows; a stack of experts has more)
+        lsr     x9, x9, #16
+        cbnz    x9, 8f
+        ldr     x9, [x19, #TR_NE0]
+        tst     x9, #31
+        b.ne    8f
+        lsr     x9, x9, #5
+        mov     x0, #22
+        mul     x0, x0, x9
+        add     x0, x0, #63
+        and     x0, x0, #~63
+        mov     w1, #LAY_Q5ROWS
+        UNFRAME
+4:      LDRG    x9, g_round                     // fast mode: the others as the file has them
+        cbnz    x9, 8f
+        mov     x0, x19
+5:
         LDRG    x9, g_round
         cbz     x9, 1f
         GETW    w9, ops_ctx + OC_FAM            // fast mode reads the file's own; Qwen3.5: a layer's Q8_0 rows
@@ -913,7 +1018,7 @@ alt_rows:
 
 // load(): the weights' memory, and every tensor there in its layout
 load:
-        FRAME   16
+        FRAME   32
         LDRG    x0, g_wbytes
         bl      mem_need
         mov     x28, x0
@@ -966,10 +1071,19 @@ load:
         mov     x0, x19
         bl      src_stride
         mov     x26, x0
-        ldr     w0, [x19, #TR_TYPE]
+        mov     x0, x19
+        bl      ftype_of
         bl      layout_of
         ldr     x9, [x0, #PL_CONVERT]
         str     x9, [sp]
+        mov     x0, x19
+        bl      nt_of
+        ldr     w9, [x1, #NT_FROWS]             // the file's rows, then zeros
+        str     x9, [sp, #16]
+        cbz     x9, 2f
+        ldr     x10, [x19, #TR_NE1]
+        sub     x9, x10, x9
+        str     x9, [sp, #16]                   // so many of them
 2:      cbz     x25, 5f                         // in pieces, as the client takes them
         mov     x0, x23
         mov     x1, x22
@@ -978,11 +1092,17 @@ load:
         mov     x21, x0
         str     x1, [sp, #8]
 3:      mov     x0, x21
+        ldr     x9, [sp, #16]
+        cmp     x25, x9
+        b.ls    31f
         mov     x1, x24
         ldr     x2, [x19, #TR_NE0]
         ldr     x9, [sp]
         blr     x9
-        add     x21, x21, x22
+        b       32f
+31:     mov     x1, x22
+        bl      _bzero
+32:     add     x21, x21, x22
         add     x24, x24, x26
         ldr     x9, [sp, #8]
         subs    x9, x9, #1
@@ -998,6 +1118,27 @@ load:
         sub     x20, x20, #1
         b       1b
 8:      UNFRAME
+
+// rope_turns() -> w0 = 0: the program's table has a rotation of no dims (rot=0)
+rope_turns:
+        stp     x29, x30, [sp, #-16]!
+        LDRG    x9, g_prog
+        ldr     w10, [x9, #PH_EXT]
+        cbz     w10, 8f
+        add     x10, x9, x10
+        ldr     w11, [x10]
+        cmp     w11, #2
+        b.lo    8f
+        ldr     w10, [x10, #EXT_RX]
+        cbz     w10, 8f
+        ldr     w0, [x9, w10, uxtw]
+        cmn     w0, #1
+        b.eq    8f
+        bl      eval
+        b       9f
+8:      mov     w0, #1
+9:      ldp     x29, x30, [sp], #16
+        ret
 
 // mine_rows(): fast mode, a Qwen3.5 file: its matrices once more in the dense pack's rows, for Qwen3's kernels
 // (gen.py, MINE).  Q6_K ones for everything but an embedding, made here from the file; Q4_K ones for a prompt
@@ -1210,7 +1351,9 @@ derive:
         add     x9, x9, #255
         and     x9, x9, #~255
         LDRG    x10, g_round
-        cbnz    x10, 12f
+        LDRG    x11, g_nemo                     // (a Nemotron's have room of their own in both modes)
+        bics    x10, x10, x11
+        b.ne    12f
         mov     x21, x9
         b       11f
 12:     ldr     w9, [x19, #TR_TYPE]
@@ -1241,7 +1384,9 @@ derive:
         cbz     x9, 8f
         LDRG    x25, g_bigva
         LDRG    x9, g_round
-        cbz     x9, 20f
+        LDRG    x10, g_nemo
+        bics    x9, x9, x10
+        b.eq    20f
         mov     x23, #0
         LDRG    x9, g_big
         cmp     x21, x9
@@ -1470,7 +1615,16 @@ buffers:
         add     x1, x0, x24, lsl #1
         LADR    x9, g_rocs
         stp     x0, x1, [x9]
+        mov     x22, x0
+        bl      rope_turns
+        cbz     w0, 702f
         bl      xrope_tables
+        b       701f
+702:    fmov    s0, #1.0                        // no rotation: cos 1, sin 0 (the memory is zeros)
+        lsr     x24, x24, #1
+703:    str     s0, [x22], #4
+        subs    x24, x24, #1
+        b.ne    703b
 701:    // the scratch forms, the state block with the prompt's ids, the argmax's scratch
         ldr     w0, [x19, #PH_SCRATCH]
         cmn     w0, #1
@@ -1526,7 +1680,9 @@ buffers:
         ALLOC   x21
         str     x0, [x20, #OC_FX]
         bl      glu8_ok
-77:     LDRG    x9, g_moe                       // (with experts: exact mode's form as well)
+77:     LDRG    x9, g_moe                       // (with experts, and for a Nemotron: exact mode's form as well)
+        LDRG    x10, g_nemo
+        orr     x9, x9, x10
         cbz     x9, 72f
 73:     lsl     x21, x28, #9
         SETG    x21, g_q8e_n
@@ -1616,7 +1772,9 @@ nv_setup:
 2:      add     x22, x22, #1
         b       1b
 3:      mov     w9, #1                          // (what else the programs serve is not exact here yet:
-        LDRG    x10, g_moe                      // "qwen3", "qwen35", "gpt-oss" and "qwen35moe" alone)
+        LDRG    x10, g_moe                      // "qwen3", "qwen35", the mixtures' and Nemotron's alone)
+        cbnz    x10, 31f
+        LDRG    x10, g_nemo
         cbnz    x10, 31f
         ldr     w11, [x19, #PH_FID]
         ldr     x10, [x20, #(M_ARCH + 8)]
@@ -1696,7 +1854,18 @@ nv_setup:
         str     x0, [x9, x21, lsl #3]
         add     x21, x21, #1
         b       8b
-81:     bl      check_file
+81:     ldr     w9, [x19, #PH_EXT]              // what the program requires of a file
+        cbz     w9, 83f
+        add     x9, x19, x9
+        ldr     w10, [x9]
+        cmp     w10, #3
+        b.lo    83f
+        ldr     w0, [x9, #EXT_REQ]
+        cmn     w0, #1
+        b.eq    83f
+        bl      eval
+        cbz     w0, 90f
+83:     bl      check_file
         bl      place_all
         ldr     w9, [x19, #PH_LAY]              // (the file's blocks: its rows made at load are all alike)
         cmp     w9, #LAY_GGUF

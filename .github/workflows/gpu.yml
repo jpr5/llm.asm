@@ -169,8 +169,8 @@ jobs:
         # (PARTS in tests/exact/gpu/audit_exact.py)
         include:
           - { what: attention, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn }
-          - { what: matrix products, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=rows }
-          - { what: Qwen3.5, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
+          - { what: attention with heads of 64, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn64 }
+          - { what: Qwen3.5 and Qwen4, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
           - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7

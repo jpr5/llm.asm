@@ -3506,6 +3506,8 @@ rows_fit:
     jbe .ok
     cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
     jbe .ok
+    cmp qword [rsp],0                   ; (a file whose layers keep nothing a position: a shorter context
+    je .half                            ; makes no room)
     xor edx,edx                         ; that many positions fewer, in steps of 512
     div qword [rsp]
     mov rcx,rbx

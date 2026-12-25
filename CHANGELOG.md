@@ -111,6 +111,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `scripts/tie replay --engine` no longer hangs with a model that takes long to load.  `tie replay` never did.
 - `scripts/tie check --template-as` works without jinja2, as its message says.  The template is replaced, and the comparison is left out.
 - `scripts/tie build` labels the image of a model of your own with your licence (`LicenseRef-Weights`).  It said Apache-2.0, whatever the model's licence was.
+- `scripts/tie build` makes a disk image from a model file that is a link, such as one in Hugging Face's download folder.  It stopped with `mkimage: cutting ... failed`, or for want of space.
 - The GPU containers carry the license of the Go code in their server, in `/licenses`.  It was missing from v0.8.4 to v0.8.6.
 
 ## v0.8.6 (December 23, 2026)

@@ -28,8 +28,14 @@ p_nh:
     jne .why
     mov eax,1
 .ran:
+%ifdef SASS_SM120                      ; (fast mode too asks for the card there)
+    call x_ran_here
+    test eax,eax
+    jz .why
+%else
     test dword [rel ops_mode],PM_EXACT
     jnz x_moe_ran
+%endif
 .r: ret
 .why:
     lea rax,[rel s_untested]
@@ -233,7 +239,6 @@ a_ssm_scan_go:                          ; (rbx = its OPA; rbx, r12 and eight byt
     mov r12d,[rbx+SSA_P]
     add r12d,31
     shr r12d,5                          ; W: warps a head
-%ifndef SASS_SM120
     ; a prompt's chunk, on heads of 64 to 128 channels: in stages (exact_scanp.inc)
     cmp dword [rbx+OPA_ROWS],XSP_MIN
     jb .old
@@ -274,7 +279,6 @@ a_ssm_scan_go:                          ; (rbx = its OPA; rbx, r12 and eight byt
     shl eax,5+16
     jmp .block
 .old:
-%endif
     QNEW k_x_ssm_scan, 240, 0x400, 128, 0, 0
     test rax,rax
     jz .r

@@ -41,7 +41,8 @@ MADE = []
 # of their own. A module of the whole run that is in none, or in two, stops every run
 PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35"],
          "experts": ["test_xmoe", "test_xgptoss", "test_xnmoe", "test_xink"],
-         "rest": ["test_xrows", "test_xheads", "test_xk64", "test_xmath", "test_xmamba", "test_x4"]}
+         "heads": ["test_xheads", "test_xk64"],
+         "rest": ["test_xrows", "test_xmath", "test_xmamba", "test_x4"]}
 
 
 def extend(cta):

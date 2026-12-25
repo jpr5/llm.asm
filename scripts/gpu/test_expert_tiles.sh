@@ -12,7 +12,7 @@
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/expert-tiles
-files=${FILES:-synth-q3moe-f4 synth-q35moe-f4 qwen4-ud synth-gptoss synth-gptoss-e synth-gptoss-q8 synth-gm-a4b synth-nl-g4 synth-nl-g5}
+files=${FILES:-synth-q3moe-f4 synth-q35moe-f4 qwen4-ud synth-gptoss synth-gptoss-e synth-gptoss-q8 synth-gm-a4b synth-nl-g4 synth-nl-g5 synth-ink-g3}
 mkdir -p "$out/lib"
 for f in $files; do
 	case $f in

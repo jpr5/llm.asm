@@ -63,3 +63,6 @@
 %define k_x_gd_q40 pack_absent
 %define k_x_ge_q40 pack_absent
 %define k_x_moe_sum_r pack_absent
+%define k_x_ink_act pack_absent
+%define k_x_gr_nv pack_absent
+%define k_x_gs_nv pack_absent

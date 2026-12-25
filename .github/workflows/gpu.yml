@@ -442,13 +442,14 @@ jobs:
           CARD: ${{ matrix.card }}
 
   prompts-mamba:
-    name: Nemotron's and Granite 4.0-H's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})
+    name: Nemotron's, Granite 4.0-H's and Inkling 2's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        what: [exact-gpu-prompts-mamba, exact-gpu-prompts-nmoe, gpu-prompts-mamba, gpu-prompts-nmoe, gpu-mamba-server]
+        what: [exact-gpu-prompts-mamba, exact-gpu-prompts-nmoe, gpu-prompts-mamba, gpu-prompts-nmoe, gpu-mamba-server,
+               exact-gpu-prompts-ink, gpu-prompts-ink, gpu-ink-server]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6

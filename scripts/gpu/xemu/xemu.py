@@ -1232,8 +1232,7 @@ class Cta:
 
     def _ldg(self, w, a, g, n, signed):
         on, va = self._lanes_at(w, a[2], a[3], g, n, True, "misaligned load")
-        if a[1] != 255:
-            self._put(w, a[1], on, self.mem.gather(va, n), n, signed)
+        self._put(w, a[1], on, self.mem.gather(va, n), n, signed)       # (into RZ too: a card faults on its address all the same)
 
     def _stg(self, w, a, g, n):
         on, va = self._lanes_at(w, a[1], a[2], g, n, True, "misaligned store")

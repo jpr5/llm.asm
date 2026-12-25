@@ -608,7 +608,7 @@ GMT k_gm_tile_q80, 0
 GMT k_gm_tile_q4kg, 3
 GMT k_gm_tile_q51, 5
 ; a few tokens' products of those rows, four rows a warp: exact_gemvr.inc's kernel without its chains
-XGVR k_gm_gr_q51, 8, 2
+XGVR k_gm_gr_q51, 9, 2
 
 ; ----------------------------------------------------------------------------
 ; k_gm_tiles: k_x_tiles (exact_gemms.inc) for chunks of up to 2,048 tokens: 32 tiles an expert

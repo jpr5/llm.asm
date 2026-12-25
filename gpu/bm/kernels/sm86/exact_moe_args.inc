@@ -23,7 +23,7 @@
 %ifndef XGS_ROWS
 %define XGS_ROWS 2
 %endif
-; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_tiles): MOE_SLOTS / 64
+; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_places): MOE_SLOTS / 64
 ; and an expert's one
 %ifdef SASS_SM120                      ; (sm120_absent.inc)
 %define XM_PLACES       0
@@ -73,7 +73,7 @@ x_exps:     db ".ffn_down_exps.weight"
 x_exps_n    equ $ - x_exps
 
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
-; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
+; too, for which the exact rows' form and scratch are made: MXFP4, NVFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
 ; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
 ; that form; or is Gemma's
@@ -87,6 +87,8 @@ x_lists:
     mov ecx,[rax+TR_TYPE]
     xor eax,eax
     cmp ecx,WT_MXFP4
+    je .y
+    cmp ecx,WT_NVFP4
     je .y
     cmp ecx,WT_Q4_0
     je .y
@@ -580,11 +582,13 @@ x_ran_here:
     push rbx
     lea rbx,[rel x_ran]
 .in:
-%ifdef SASS_SM120                      ; (the tables' cards are none of Blackwell's, whatever their SMs)
-    jmp .no
-%endif
+%ifdef SASS_SM120                      ; (Blackwell's cards have a table of their own, for every question)
+    lea rbx,[rel x_ran120]
+    mov edx,2
+%else
     call kh_sm89
     mov edx,eax                         ; 1: Ada
+%endif
 .l: cmp dword [rbx],0
     je .no
     mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "gpt-oss",
@@ -639,15 +643,29 @@ x_newn:
 %ifdef SASS_SM120
 x_newe:
 ; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
-; its traces)
+; its traces), or a card that has run this file's mixture of experts with them (x_ran120): its
+; build has no older kernels for those
 x_new:
-    test dword [rel ops_mode],PM_XTEST
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
     push rax
-    xor eax,eax
+    mov eax,1
     cmp dword [rel ops_ctx+OC_SMS],48
-    sete al
-    test eax,eax
+    je .t
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call x_ran_here
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+.t: test eax,eax
     pop rax
 .r: ret
 %else
@@ -848,6 +866,10 @@ x_newn_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd 0
+%ifdef SASS_SM120
+x_ran120:                               ; Blackwell's cards, the same way (2)
+    dd 0
+%endif
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text
 

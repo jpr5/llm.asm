@@ -197,7 +197,9 @@ a_xwv:
 %ifndef XGE_WARPS
 %define XGE_WARPS       20
 %endif
-XGE_ROWS            equ 8
+%ifndef XGE_ROWS
+%define XGE_ROWS        8
+%endif
 a_xwv_even:
     call a_xwv
     push rdx
@@ -213,7 +215,8 @@ a_xwv_even:
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,1,r8w
     ret
-; xge_rows(r10d = rows of a launch) -> eax: those of a warp. Clobbers rdx, r8, r10, r11
+; xge_rows(r10d = rows of a launch) -> eax: those of a warp, r10d: the CTAs of all the waves.
+; Clobbers rdx, r8, r11
 xge_rows:
     mov r11d,[rel ops_ctx+OC_SMS]
     test r11d,r11d
@@ -232,6 +235,8 @@ xge_rows:
     xor edx,edx
     div r11d
     inc eax
+    mov r10d,r11d
+    shr r10d,2
     ret
 
 ; ---- a chunk's GEMMs on the file's rows (k_x_gm_q4kg), one matrix, no list

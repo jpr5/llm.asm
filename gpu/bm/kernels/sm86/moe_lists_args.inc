@@ -411,13 +411,23 @@ x_ml_glu:
     mov r10d,ecx
     imul r10d,[rbx+MOA_USED]
     imul r10d,[rbx+OPA_ROWS]
-    call xge_rows                       ; -> eax
-    mov [r15+256+0x1bc],eax
-    lea r8d,[rax*4]
+    call xge_rows                       ; -> eax, r10d the CTAs that hold them all
+    push rbx
+    mov r11d,[rbx+MOA_USED]
+    imul r11d,[rbx+OPA_ROWS]
+    mov ebx,eax
+.gvr:                                   ; each route's rows are rounded up to whole CTAs: when that
+    mov [r15+256+0x1bc],ebx             ; makes more than there is room for, a row more a warp
+    lea r8d,[rbx*4]
     lea eax,[r9+r8-1]
     xor edx,edx
     div r8d
     mov ecx,eax
+    imul eax,r11d
+    inc ebx
+    cmp eax,r10d
+    ja .gvr
+    pop rbx
     jmp .gvg
 .gv16:
     add ecx,15

@@ -326,7 +326,7 @@ a_x35_delta:
     push rbx
     mov rbx,rsi
     call a_x35_gate
-    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    call x35_delta_new                  ; -> r11d CTAs a value head
     test rax,rax
     jz .r
     mov rcx,rax
@@ -351,8 +351,32 @@ a_x35_delta:
     mov [rdi+0x1a0],eax
     mov eax,[rbx+DTA_NV]
     mov [rdi+0x19c],eax
+    imul eax,r11d
     QG rcx, eax, 1, 1
 .r: pop rbx
+    ret
+
+; x35_delta_new(rbx = OPA) -> rax a launch or 0, r11d CTAs a value head: k_x_delta35, or for a prompt's chunk
+; exact_delta35.inc's, under test
+x35_delta_new:
+%ifndef SASS_SM120
+%ifndef X5D_OFF                         ; (to compare them on a card)
+    test dword [rel ops_mode],PM_XTEST
+    jz .o
+    cmp dword [rbx+OPA_ROWS],8
+    jb .o
+    sub rsp,8
+    QNEW k_x_delta35p, 252, 0x1800, 32, 0, 0
+    add rsp,8
+    mov r11d,4
+    ret
+.o:
+%endif
+%endif
+    sub rsp,8
+    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    add rsp,8
+    mov r11d,1
     ret
 
 ; k_x_gate35's bank and grid (rbx = OPA, rdi = cbuf, rcx = its QMD)
@@ -716,7 +740,7 @@ x35_glu_bank:
     mov dword [rdi+0x194],0
     ret
 
-%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk (2: exact_gemms.inc's, 3: exact_gemmw.inc's), log2 a CTA's rows (0: one token's)
+%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk (2: exact_gemms.inc's, 3: exact_gemmw.inc's, 4, 5: exact_gemml.inc's Q4_K, Q8_0), log2 a CTA's rows (0: one token's)
 %1:
     push rbx
     push r12
@@ -726,7 +750,11 @@ x35_glu_bank:
     mov rax,[rbx+OPA_W]
     xor r8d,r8d
     call .one
-%if %4 == 3
+%if %4 == 4
+    QNEW %2, %3, XGL_SHM_Q4K, 256, 26, 0
+%elif %4 == 5
+    QNEW %2, %3, XGL_SHM_Q80, 256, 26, 0
+%elif %4 == 3
     QNEW %2, %3, 0x15800, 256, 26, 0
 %elif %4 == 2
     QNEW %2, %3, 0x12000, 256, 26, 0
@@ -750,7 +778,7 @@ x35_glu_bank:
 %if %4
     mov eax,[rbx+OPA_M]
     mov r8d,eax
-%if %4 == 3
+%if %4 >= 3
     add r8d,127
     shr r8d,7
 %else
@@ -762,6 +790,9 @@ x35_glu_bank:
     mov [rdi+0x19c],eax
     XLDB
     mov [rdi+0x1a0],eax
+%if %4 >= 4
+    call xgl_ahead
+%endif
 %if %4 >= 2
     add eax,32
     shr eax,6
@@ -787,6 +818,8 @@ X35_GLU a_x35_glubs, k_x_gs_q4k, 240, 2, 0
 X35_GLU a_x35_glubq8s, k_x_gs_q80, 240, 2, 0
 X35_GLU a_x35_glubw, k_x_gw_q4k, 252, 3, 0
 X35_GLU a_x35_glubq8w, k_x_gw_q80, 252, 3, 0
+X35_GLU a_x35_glubl, k_x_gl_q4k, 254, 4, 0
+X35_GLU a_x35_glubq8l, k_x_gl_q80, 254, 5, 0
 X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)

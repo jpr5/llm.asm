@@ -75,6 +75,10 @@ ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
 ; Q8_0 of a chunk of 16 or more: the IMMA GEMMs on the copies' rows
+%ifndef SASS_SM120
+; ... Ada: what those launch as whole tiles, on tiles of 128 rows (kq128.inc)
+TROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg80, 0, k_k80_imma_128, 232, 0xD000, 256, 1, q_kg80, 0, 17, 8192
+%endif
 ROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_q8g, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_q8g, 0, 17, 8192
 %ifndef SASS_SM120
 ; IQ4_XS and IQ4_NL matrices (iq4.inc; dense UD files): one token, a chunk
@@ -85,6 +89,10 @@ TROW OP_MATMUL, WT_IQ4_NL, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, k_
 %endif
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
+%ifndef SASS_SM120
+; ... rows of 2,048 for four tokens or more (fast35.inc): the same bytes
+TROW OP_MATMUL, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_dotf, 0, k_dot_f32_4, 128, 0x400, 128, 1, q_dotf, 0, 9, 4096
+%endif
 ROW OP_MATMUL, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_f32mv, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_f32mv, 0, 9, 4096
 %ifdef SASS_SM120
 ; SM120: a chunk's Q4_K GEMM on the GGUF blocks, as upstream's Blackwell
@@ -141,11 +149,17 @@ ROW OP_FFN_GLU, WT_Q8_0, LQ, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_sgu1, 0, q35
 %ifndef SM86ONLY_q35_k_swiglu_quant_q8_xs_batch      ; (its second launch: Blackwell takes the next row)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_sgu_kq, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_sgu_kq, 0, 17, 8192
 %endif
+%ifndef SASS_SM120
+TROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_sgu80, 0, k_k80_imma_128, 232, 0xD000, 256, 1, q_sgu80, 0, 17, 8192
+%endif
 ROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_sgu_many, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_sgu_two, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_sgu_small, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_sgu_small, 0, 9, 4096
 ; mixture of experts (moe_args.inc): the router and top-k into the routes,
 ; the routed experts, the shared expert's gated add
 ROW OP_MOE_ROUTE, WT_F32, LG, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_mr_2048, 0, q35_k_router_gemv2048, 40, 0x400, 256, 1, q_mr_gemv2048, 0, 9, 4096
+%ifndef SASS_SM120
+TROW OP_MOE_ROUTE, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mr_dotf, 0, k_dot_f32_4, 128, 0x400, 128, 1, q_mr_dotf, 0, 9, 4096
+%endif
 ROW OP_MOE_ROUTE, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mr_hmma, 0, q35_k_gemm_f32_hmma_sm86, 128, 0x4000, 128, 1, q_mr_hmma, 0, 17, 4096
 ROW OP_MOE_ROUTE, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mr, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_mr_gemv, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg1, 0, 9, 4096

@@ -32,6 +32,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 )
@@ -194,12 +195,29 @@ func Build(path string, block int) (*Sidecar, error) {
 }
 
 // WriteFile writes s to path through a temporary file and a rename.
-func WriteFile(path string, s *Sidecar) error {
-	tmp := path + ".part"
-	if err := os.WriteFile(tmp, s.Marshal(), 0o644); err != nil {
+func WriteFile(path string, s *Sidecar) error { return Replace(path, s.Marshal()) }
+
+// Replace writes a small file under another name and renames it: path is the old file or
+// the whole new one, and a link in its place is replaced, not followed.
+func Replace(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".part*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // MismatchError: the model file differs from its check file.
@@ -287,10 +305,22 @@ const (
 // there is no check file; an error when the check file is damaged or does
 // not match the model file.
 func CheckFile(path string) (Result, error) {
-	b, err := os.ReadFile(path + Suffix)
+	st, err := os.Stat(path + Suffix)
 	if errors.Is(err, os.ErrNotExist) {
 		return Unverified, nil
 	}
+	if err != nil {
+		return "", err
+	}
+	m, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	// (four bytes a block: never larger than the model)
+	if !st.Mode().IsRegular() || st.Size() > m.Size()+HeaderBytes+4 {
+		return "", fmt.Errorf("%s is not a check file of %s", path+Suffix, path)
+	}
+	b, err := os.ReadFile(path + Suffix)
 	if err != nil {
 		return "", err
 	}

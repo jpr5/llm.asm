@@ -61,6 +61,16 @@ func fileServer(t *testing.T, body []byte, cutAt int, noRange bool) (*httptest.S
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+func downloadOnce(t *testing.T, s fetchSpec, c *http.Client, p *fetchProgress) error {
+	t.Helper()
+	f, err := openPart(s, quietLog())
+	if f == nil {
+		t.Fatalf("the part: %v", err)
+	}
+	defer f.Close()
+	return download(context.Background(), s, f, c, quietLog(), p)
+}
+
 func TestFetchDownloadsAndChecks(t *testing.T) {
 	srv, gets, _ := fileServer(t, fetchBody, 0, false)
 	path := filepath.Join(t.TempDir(), "m.gguf")
@@ -93,13 +103,13 @@ func TestFetchContinuesCutDownload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.gguf")
 	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
 	var p fetchProgress
-	if err := download(context.Background(), s, srv.Client(), quietLog(), &p); err == nil {
+	if err := downloadOnce(t, s, srv.Client(), &p); err == nil {
 		t.Fatal("cut download reported done")
 	}
 	if st, err := os.Stat(path + ".part"); err != nil || st.Size() == 0 {
 		t.Fatalf("no part kept: %v", err)
 	}
-	if err := download(context.Background(), s, srv.Client(), quietLog(), &p); err != nil {
+	if err := downloadOnce(t, s, srv.Client(), &p); err != nil {
 		t.Fatal(err)
 	}
 	if gets.Load() != 2 || ranges.Load() != 1 {
@@ -257,7 +267,7 @@ func TestFetchLeavesPlainHTTPAlone(t *testing.T) {
 	c := srv.Client()
 	c.CheckRedirect = onlyHTTPS
 	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Path: filepath.Join(t.TempDir(), "m")}
-	if err := download(context.Background(), s, c, quietLog(), &fetchProgress{}); err == nil || !strings.Contains(err.Error(), "plain HTTP") || plain.Load() != 0 {
+	if err := downloadOnce(t, s, c, &fetchProgress{}); err == nil || !strings.Contains(err.Error(), "plain HTTP") || plain.Load() != 0 {
 		t.Fatalf("err %v, %d requests", err, plain.Load())
 	}
 }

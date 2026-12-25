@@ -50,10 +50,12 @@ CPU engine:
                       expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
   synth-q3moe-f4.gguf, synth-q35moe-f4.gguf  the two in shapes that fast mode takes too: rows of 1024, 8 of 128 or 256 experts
   synth-q35moe-f6.gguf  (with --only) the second of them with Q6_K down rows in layer 1, as the real files have in some
+  synth-q36moe-f4.gguf  (with --only) the second with rows of 2048, 12 value heads, F32 ssm_alpha and ssm_beta
   synth-nm-g4.gguf    nemotron_h (the types of NVIDIA's Nemotron 3 Nano 4B Q4_K_M): dim 192 (3136's kind: a multiple of
                       128 and 64 more), blocks M F A M F; a mixer has 16 heads of 80, state 128, 8 groups (ssm_in's
                       4,624 rows no multiple of 64); attention 10 heads of 128 on 2 KV heads (5 each); FFN 512; the
                       matrices with rows of 192 Q5_0, the others Q4_K, an untied Q8_0 output.weight
+  synth-nm-f4.gguf    the same types and mixer, rows of 1,088 values and an FFN of 4,096: tiles of 128 rows by 128 tokens in fast mode
   synth-nl-g4.gguf    nemotron_h_moe (Nemotron 3.5 Lightning 30B-A3B's Q4_0 file): dim 384, a mixer and an attention
                       layer (16 heads of 128 on 1 KV head), each with 16 experts of 192 (6 used) and a shared one of 384;
                       Q4_0 experts, the rest Q8_0
@@ -326,11 +328,28 @@ def build_moe(rng, q3m, fast=False, other=(), **more):
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types, **more)
 
 
+def build_moe36(rng):
+    """Qwen3.6-35B-A3B's: rows of 2,048, F32 ssm_alpha and ssm_beta, and 14 tiles of 128 rows in attn_qkv."""
+    import gen_moe_gguf as gm
+    tpl = open(os.path.join(g.HERE, "qwen36_chat_template.jinja"), "rb").read()
+    types = {"ffn_gate_exps.weight": g.T_Q4_K, "ffn_up_exps.weight": g.T_Q4_K, "ffn_down_exps.weight": g.T_Q5_K}
+    return gm.build(rng, tpl, dim=2048, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=12, E=128, used=8, F=256, Fs=512, interval=2,
+                    ab=g.T_F32, head=g.T_Q6_K, mtypes=types, by_name=True)
+
+
 def build_nemotron(rng):
     """aarch64/tests/nemotron_test.py's file in the shapes of the 4B (and its types)."""
     import nemotron_test as nm
     q4, q5 = g.T_Q4_K, nm.T_Q5_0
     return nm.build(rng, nm.vocabulary(rng), dim=192, hidden=512, pattern="MFAMF", heads=10, kvh=2, hd=128, H=16, P=80, N=128, G=8,
+                    types=dict({k: q5 for k in ("emb", "q", "k", "v", "in", "up")}, o=q4, out_proj=q4, down=q4, out=g.T_Q8_0))
+
+
+def build_nemotron_wide(rng):
+    """The 4B's types and ssm_in (4,624 rows) with rows of 1,088 values: fast mode's 128 x 128 tiles."""
+    import nemotron_test as nm
+    q4, q5 = g.T_Q4_K, nm.T_Q5_0
+    return nm.build(rng, nm.vocabulary(rng), dim=1088, hidden=4096, pattern="MFA", heads=8, kvh=2, hd=128, H=16, P=80, N=128, G=8,
                     types=dict({k: q5 for k in ("emb", "q", "k", "v", "in", "up")}, o=q4, out_proj=q4, down=q4, out=g.T_Q8_0))
 
 
@@ -460,6 +479,7 @@ def main():
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
+                       ("synth-q36moe-f4.gguf", build_moe36),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -482,10 +502,10 @@ def main():
                        ("synth-mu-g16.gguf", lambda r: build_muse(r, 16, 1, {})),
                        ("synth-mu-mix.gguf", lambda r: build_muse(r, 4, 2, dict(v=g.T_Q6_K, down=g.T_Q6_K, lm=g.T_Q6_K, emb=g.T_Q8_0))),
                        ("synth-ink-g3.gguf", build_inkling), ("synth-ink-gz.gguf", lambda r: build_inkling(r, True)), ("synth-ink-gf.gguf", lambda r: build_inkling(r, every=True)),
-                       ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
+                       ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

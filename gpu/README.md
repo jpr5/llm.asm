@@ -293,6 +293,9 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
   `scripts/tie build` also makes a no-OS image of it
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
+- On AWS the no-OS image reads the model with its own disk driver, 16 requests at a time, after the firmware's
+  services have ended (`x86/baremetal/platform/late.asm`).  Elsewhere, and on a volume that isn't FAT32 with clusters of
+  4 KiB or more, the firmware reads it.
 - The no-OS image takes a model file larger than the machine's memory, where it starts from
   an NVMe disk, as on AWS.  It reads the file once and hashes it, and keeps what fits above
   4 GB of memory.  The rest is read again when the GPU gets it, and each piece of 2 MiB has to
@@ -363,17 +366,36 @@ start and the console says so.
 The model engines prefill it in chunks of up to 512 tokens themselves.
 
 **A large model on AWS.**  A new disk fetches its blocks from the AMI's snapshot when they are
-first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk.  Most of a start is the first reading, which
-goes through the machine's firmware; it took 126 to 184 MB a second, so a disk of more than 300 MB/s
-doesn't help it:
+first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk:
 
 ```bash
-aws ec2 run-instances --image-id "$AMI" --instance-type g5.xlarge --user-data file://ud.txt ... \
-  --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=300,DeleteOnTermination=true}"
+aws ec2 run-instances --image-id "$AMI" --instance-type g6.xlarge --user-data file://ud.txt ... \
+  --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}"
 ```
 
 AWS charges for the first once per disk, by the size of the snapshot, and for the second by the
-hour ([prices](https://aws.amazon.com/ebs/pricing/)).
+hour ([prices](https://aws.amazon.com/ebs/pricing/)).  `tie start aws --gpu` orders the same.  From launch to serving, one start each on December 25, 2026:
+
+| | disk of 300 MB/s | 600 MB/s | 1,000 MB/s, 4,000 IOPS |
+|---|---|---|---|
+| gpt-oss-20b (12.1 GB), g6e.xlarge | 60 s | 45 s | 45 s |
+| gpt-oss-20b, g6.xlarge | not run | 46 s | not run |
+| gpt-oss-20b, g5.xlarge | 65 s | 54 s, ordered with 437 MB/s | not run |
+| Qwen4-35B-A3B with its table (32.0 GB), g6.xlarge | 247 s | 166 s | not run |
+
+A file that doesn't fit in memory, like Qwen4's on a g6.xlarge, is read twice.
+How fast the machine itself can read is AWS's limit for its type ([table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)):
+
+| | in bursts, half an hour a day | lasting |
+|---|---|---|
+| g5.xlarge | 437 MB/s | 87 MB/s |
+| g5.2xlarge | 437 MB/s | 106 MB/s |
+| g6.xlarge, g6e.xlarge | 625 MB/s | 125 MB/s |
+| g6.2xlarge, g6e.2xlarge | 625 MB/s | 250 MB/s |
+| g5.4xlarge | 593 MB/s | the same |
+| larger ones | 1,000 MB/s and more | the same |
+
+So a disk of more than 437 MB/s is money lost on a g5.xlarge, and one of more than 625 on a g6.xlarge.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
 parts of 4000 MiB, `MODEL.GGUF`, `MODEL.GGUF.2` ... (`scripts/gpu/image.sh`,

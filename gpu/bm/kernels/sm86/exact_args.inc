@@ -756,7 +756,8 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
     jmp p_x_norm
 .r: ret
 
-%ifndef X_NO_KEEP                       ; (not SM120's, not SM70's)
+%ifndef X_NO_Q35                        ; (sm70 has neither row)
+%ifndef SASS_SM120
 ; x35_new() -> ZF clear: this GPU has given the CPU engine's bytes with exact mode's newer
 ; Qwen3.5 kernels (k_x_norm_16, k_x_dot_q4kg_4, k_x_attn35_q): an L40S, or rows under test
 ; were asked for. Keeps the registers but eax
@@ -779,6 +780,7 @@ p_x_norm16:                             ; k_x_norm_16: whole 512s
 .no:
     xor eax,eax
     ret
+%endif
 %endif
 %ifndef X_NO_KEEP
 p_x_norm_f:                             ; k_x_norm_f, _qf: 96 blocks of 32 at most

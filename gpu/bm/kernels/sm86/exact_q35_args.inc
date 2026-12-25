@@ -357,11 +357,11 @@ a_x35_delta:
     ret
 
 ; x35_delta_new(rbx = OPA) -> rax a launch or 0, r11d CTAs a value head: k_x_delta35, or for a prompt's chunk
-; exact_delta35.inc's, under test
+; exact_delta35.inc's on the GPUs that have run it (x_new)
 x35_delta_new:
 %ifndef SASS_SM120
 %ifndef X5D_OFF                         ; (to compare them on a card)
-    test dword [rel ops_mode],PM_XTEST
+    call x_new
     jz .o
     cmp dword [rbx+OPA_ROWS],8
     jb .o
@@ -790,9 +790,6 @@ x35_glu_bank:
     mov [rdi+0x19c],eax
     XLDB
     mov [rdi+0x1a0],eax
-%if %4 >= 4
-    call xgl_ahead
-%endif
 %if %4 >= 2
     add eax,32
     shr eax,6

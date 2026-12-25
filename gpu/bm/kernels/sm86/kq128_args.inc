@@ -98,9 +98,12 @@ kh_tiles:
     call kh_sm89
     test eax,eax
     jnz .r
+    test dword [rel ops_mode],PM_FTEST  ; (under test there for every dense model)
+    setnz al
+    jnz .r
     cmp dword [rel g_arch_buf+4],'a4'
     jne .r
-    test dword [rel ops_mode],PM_FTEST | PM_GMF
+    test dword [rel ops_mode],PM_GMF
     setnz al
 .r: ret
 

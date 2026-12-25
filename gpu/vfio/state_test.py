@@ -9,8 +9,8 @@ a GPU: the container's engine linked against the tracing NVRM with TRACE_DATA=1 
             is what a new engine gives it: after a request that was cancelled between two of its prompt's chunks or
             between two tokens, after a longer one, after several; fast and exact mode, and with drafts by Qwen4's
             own layer.  (The engine takes one request at a time; the server has the others wait.)
-  --card    on a GPU, the container's engine as it is and real files: the last request's tokens and their
-            20 likeliest with their probabilities are a new engine's (a file with MODEL.gguf.ple: with drafts too)
+  --card    on a GPU, the container's engine as it is and real files: the last request's tokens,
+            sampled with a seed, are a new engine's (a file with MODEL.gguf.ple: with drafts too)
 """
 import argparse
 import os
@@ -21,7 +21,7 @@ import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path[:0] = [os.path.join(ROOT, "tests", "exact", "gpu"), os.path.join(ROOT, "aarch64", "tests")]
-from worker_test import (T_CANCEL, T_DONE, T_ERROR, T_GENERATE, T_LOGPROBS, T_READY, T_TOKEN, frame, generate_payload, seg_tokens)  # noqa: E402
+from worker_test import (T_CANCEL, T_DONE, T_ERROR, T_GENERATE, T_READY, T_TOKEN, frame, generate_payload, seg_tokens)  # noqa: E402
 
 BLOCK, LANE, IDS = 16384, 0x800, 0x1000  # alloc_forms (gpu/bm/runtime/ops/prog.asm): the block, a draft's (DR_STATE1), the ids
 
@@ -54,9 +54,8 @@ class Engine:
         n, self.said = 0, []
         while True:
             t, p = self.read()
-            if t in (T_TOKEN, T_LOGPROBS):
-                self.said.append(p)
             if t == T_TOKEN:
+                self.said.append(p)
                 n += 1
             elif t == T_DONE:
                 return n, struct.unpack_from("<I", p)[0]
@@ -78,8 +77,8 @@ class Engine:
             return f.read()
 
 
-def ask(ids, n, top=None):
-    return frame(T_GENERATE, generate_payload([seg_tokens(ids)], max_tokens=n, temp=0.0, seed=1, top_n=top))
+def ask(ids, n, temp=0.0):
+    return frame(T_GENERATE, generate_payload([seg_tokens(ids)], max_tokens=n, temp=temp, seed=1))
 
 
 def block_of(b):
@@ -177,7 +176,7 @@ def on_card(prog, models):
                     for what, before in (("a new engine", []), ("a new engine", [])) + ways(long_):
                         e = Engine(prog, m, td, mode, ctx, env)
                         notes = before_last(e, before)
-                        e.send(ask([307, 509, 1011, 1213, 815], 12, 20))
+                        e.send(ask([307, 509, 1011, 1213, 815], 12 if small else 100, 1.0))
                         end = e.done()
                         said.append(b"".join(e.said) + repr(end).encode())
                         e.close()

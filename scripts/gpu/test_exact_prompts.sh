@@ -71,6 +71,7 @@ set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/xprompts
 gg=${GGUF_DIR:-$top/build/gguf}
+[ "${PACK:-}" != sm120 ] || export EMU_LOGITS=${EMU_LOGITS:-256}         # (its Q8_0 heads: 4 rows a CTA, 64 CTAs)
 case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
@@ -83,8 +84,7 @@ q3moe)
 	model=$out/synth-q3moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
 q35moe)
 	out=$out-q35moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
-	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t}
-	[ "${PACK:-}" != sm120 ] || export EMU_LOGITS=${EMU_LOGITS:-256} ;;        # (the head there: 4 rows a CTA, 64 CTAs)
+	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
 q4)
 	out=$out-q4; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/qwen4-ud.gguf; cases=${CASES:-3+1 20:16+1}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;

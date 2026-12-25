@@ -468,42 +468,6 @@ a_xgw:                                  ; a_xgm for exact_gemmw.inc's tiles of 1
     GRID eax,r8w,1
     ret
 
-; ... for exact_gemml.inc's, the same tiles; xgl_ahead(rdi = the bank with M, B and a row's bytes): the
-; tile of rows whose weights a CTA has come into the L2 cache, as many CTAs later as XGL_DN quarters
-; of the GPU's SMs (0: none). Keeps the registers
-a_xgl:
-    call a_xgw
-xgl_ahead:
-    push rax
-    push rcx
-    push rdx
-    xor eax,eax
-    mov [rdi+0x1d4],eax
-    mov [rdi+0x1d8],eax
-    mov ecx,[rdi+0x19c]
-    add ecx,63
-    shr ecx,6
-    mov [rdi+0x1e0],ecx                 ; tiles of tokens
-%if XGL_DN
-    imul eax,[rel ops_ctx+OC_SMS],XGL_DN
-    shr eax,2
-    lea eax,[rax+rcx-1]
-    xor edx,edx
-    div ecx
-    mov ecx,[rdi+0x190]
-    shl rcx,7
-    imul rcx,rax                        ; bytes
-    mov edx,ecx
-    cmp rdx,rcx
-    jne .r
-    mov [rdi+0x1d4],eax
-    mov [rdi+0x1d8],ecx
-%endif
-.r: pop rdx
-    pop rcx
-    pop rax
-    ret
-
 ; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
 ; k_x_cvf_q5kg), then k_x_gm_q80
 p_xgm6:
@@ -893,7 +857,7 @@ p_gw_fit:
     pop rax
     ret
 ; p_l: exact_gemml.inc's tiles of 128 rows, whose time is about that of a tile of 64: rows of whole
-; chunks of %2 values
+; chunks of %2 values; p_l_n: on the GPUs that have run them (x_new)
 %macro P_GL 2
 %1_l:
     test dword [rdi+OPA_K],%2 - 1
@@ -905,6 +869,10 @@ P_GL p_x_mm, 256
 P_GL p_x35_mm, 256
 P_GL p_x35_glub, 256
 P_GL p_h_gs, 128
+P_NEW p_x_mm_l
+P_NEW p_x35_mm_l
+P_NEW p_x35_glub_l
+P_NEW p_h_gs_l
 %macro P_GW 1
 %1_w:
     call p_gw_fit

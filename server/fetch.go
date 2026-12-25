@@ -596,12 +596,33 @@ func fetchSpecsFromEnv(c Config) ([]fetchSpec, error) {
 	return specs, nil
 }
 
+// lentListener is a listener that a server gives back open when it ends: closing one and
+// opening another on the same address leaves a moment in which nobody answers, and in which
+// the address can still be in use, by an engine's process that is just being started
+type lentListener struct {
+	*net.TCPListener
+	back atomic.Bool
+}
+
+func (l *lentListener) Accept() (net.Conn, error) {
+	c, err := l.TCPListener.Accept()
+	if err != nil && l.back.Load() {
+		return nil, net.ErrClosed // (a server goes on after a deadline)
+	}
+	return c, err
+}
+
+func (l *lentListener) Close() error {
+	l.back.Store(true)
+	return l.SetDeadline(time.Unix(1, 0)) // Accept returns
+}
+
 // fetchModel: ensureModel for each file while the listen address answers fetchHandler;
 // SIGTERM or SIGINT stops the download (the part stays for the next start).
-// The address goes on answering until the caller calls what it gets back: the
-// files are read once more before the engine starts, which takes a while.
+// The address goes on answering until the caller calls what it gets back, which gives it
+// the open listener: the files are read once more before the engine starts, which takes a while.
 // nil: a file is not there, the reason logged.
-func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) (stop func()) {
+func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) (takeOver func() (net.Listener, error)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
@@ -617,19 +638,23 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 	}()
 	var p fetchProgress
 	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, context.Background(), log)
-	if ln, err := net.Listen("tcp", cfg.Listen); err != nil {
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
 		log.Error("listen", "err", err)
 		return nil
-	} else {
-		go serve(hs, limitConns(ln, cfg.MaxConns))
 	}
+	lent, ended := &lentListener{TCPListener: ln.(*net.TCPListener)}, make(chan struct{})
+	go func() {
+		serve(hs, limitConns(lent, cfg.MaxConns))
+		close(ended)
+	}()
 	client := &http.Client{CheckRedirect: onlyHTTPS, Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
 		IdleConnTimeout:       time.Minute,
 	}}
-	err := roomFor(specs, diskFree)
+	err = roomFor(specs, diskFree)
 	for _, s := range specs {
 		if err != nil {
 			break
@@ -639,18 +664,21 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 			break
 		}
 	}
-	stop = func() {
+	takeOver = func() (net.Listener, error) {
 		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
 		hs.Shutdown(sctx)
 		scancel()
 		hs.Close() // what is still open then: nobody is told "ok" by this one any more
+		<-ended
+		return ln, ln.(*net.TCPListener).SetDeadline(time.Time{})
 	}
 	if err != nil {
-		stop()
+		takeOver()
+		ln.Close()
 		log.Error("model files", "err", err)
 		return nil
 	}
 	p.what.Store("model files")
 	p.checking.Store(true)
-	return stop
+	return takeOver
 }

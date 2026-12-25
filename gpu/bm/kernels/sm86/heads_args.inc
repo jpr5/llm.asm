@@ -294,8 +294,24 @@ p_hw_att:
     ret
 p_hw_q8:                                ; ... whose output rows are whole blocks of 256
     test dword [rdi+OPA_K],255
+    jnz .no
+    call hw_early
     jz p_hw_att
+.no:
     xor eax,eax
+    ret
+; hw_early() -> ZF 0: a prompt's first 512 tokens on Ada, where k_atk_q8 (it writes the int8 rows itself) and
+; k_flash256_half_4w are as fast or faster. Keeps rdi, rdx
+hw_early:
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_START],512
+    jae .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .n
+    call kh_sm89
+.r: test eax,eax
+    ret
+.n: xor eax,eax
     ret
 p_hw_q8_16:
     call p_hw_q8
@@ -352,6 +368,9 @@ p_hw_256:                               ; k_h_attn_q256: more than 16 rows, the 
     jne .r
     cmp dword [rdi+OPA_ROWS],17
     jb .r
+    call hw_early
+    mov eax,0                           ; (the flags stay)
+    jnz .r
     mov ecx,[rdi+ATA_NKV]
     shl ecx,3
     cmp ecx,[rdi+ATA_NH]
@@ -581,6 +600,11 @@ a_h_attn_c:
 %define HL_HEADS    128
 %define HL_BYTES    (HL_HEADS * (HL_CTAS * (128 * 4 + 8) + 4))
 %endif
+%ifdef OPS_DRAFT
+HL_LANE     equ (HL_BYTES + 255) & ~255 ; the second of two tokens' that run side by side (draft_args.inc pack_lane)
+%else
+HL_LANE     equ 0
+%endif
 %define HL_ONE64    (4608 * 64)         ; HL_ONE, heads of 64
 %define HL_ONE      (1536 * 128)
 %define HL_LONE     3072
@@ -668,14 +692,14 @@ p_hl:
     push rdx
     push rcx
     sub rsp,8
-    mov edi,HL_BYTES
+    mov edi,HL_BYTES + HL_LANE
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .a
     mov [rel hl_join],rax
     mov rdi,rax
-    mov edx,HL_BYTES
+    mov edx,HL_BYTES + HL_LANE
     call zero_dev                       ; the arrivals: 0 between launches
 .a: add rsp,8
     pop rcx

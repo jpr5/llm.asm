@@ -381,7 +381,10 @@ ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (`ggml-org/NVIDIA-N
 |---|---|---|
 | The five reference answers with every token's log-probabilities (`tests/exact/answers.py record`) | r8gd.2xlarge (Graviton4) and r6id.2xlarge (Ice Lake) | the same on both |
 | All logits after prompts of 1, 3, 20, 40, 106, 130, 600 and 2,000 tokens, and of 600 one token at a time | the same | the same bytes on both, and one at a time as in chunks |
-| Memory while it runs (peak resident) | the same | 33.7 GB on ARM64, 22.7 GB on x86-64 |
+| Memory while it runs (peak resident, a context of 2,560 tokens) | m8g.4xlarge (Graviton4) and m7a.4xlarge (Zen 4), 16 threads | 19.1 GB on ARM64, 19.2 GB on x86-64 |
+| The experts in 4 bits, in groups of 16 rows ([DESIGN.md](../aarch64/DESIGN.md)): all logits after prompts of 1, 3, 20, 40, 130, 600 and 2,000 tokens | m8g.4xlarge, m6g.4xlarge (Graviton2, no i8mm), m7i.4xlarge (Sapphire Rapids), m7a.4xlarge, 16 threads; r6id.2xlarge, 8 threads | the same bytes on all five, and those of the row above, where the experts were 8-bit rows (ARM64) and Q5_0 rows (x86-64) |
+| The same after 600 tokens, with 3 threads, one token at a time, and with the AVX2 kernels | 3 threads: all five; one at a time: all but the m7i; AVX2: the three x86-64 machines | the same bytes |
+| The five reference answers with the experts in 4 bits | m8g.4xlarge, m6g.4xlarge, m7a.4xlarge, and m7i.4xlarge also with `--kernel vnni` and `--kernel avx2` | 5 of 5 on every run |
 
 ## Nemotron 3.5 Lightning 30B-A3B (Q4_0 experts): generated files
 
@@ -390,7 +393,8 @@ These are small random files with the layout of ggml-org's Q4_0 file (`synth-nm3
 | Check | Where | Result |
 |---|---|---|
 | `make test-nemotron-cross`: logits against `scripts/arch_ref.py`, 1 and 3 threads, chunks and one token at a time, token and chat ids, a file with every matrix Q4_0 | x86-64 (2 vCPU cloud host) with ARM64 under qemu | pass; every exact binary gives the same bytes |
-| The same file with the Q4_0 experts written as Q8_0 blocks of the codes `c - 8` | the same | the same bytes as the Q4_0 file |
+| The same file with the Q4_0 experts written as Q8_0 blocks of the codes `c - 8`: all of them, the up rows alone, the down rows alone | the same | the same bytes as the Q4_0 file |
+| The same runs with the x86-64 engine's AVX2 kernels, and with the ARM64 engine on a CPU without i8mm (`qemu-aarch64 -cpu neoverse-n1`); the ARMv8.0 build (`-cpu cortex-a72`) on the files with experts | x86-64 (Zen 4) with ARM64 under qemu | the same bytes |
 | The first token: `<s>` for the Nemotron 3 file, none for the 3.5 one, chat and `--raw`; also with 3.5's own chat template from the model's file, one user message, thinking off | the same | the ids of the template rendered by jinja2 |
 | Thinking, for Nemotron 3 and 3.5 and Granite 4.2: `-p` without a switch, with `--think` and `--no-think` on both engines; the Go server's conversations (`TestThinkTemplate`) and the no-OS images' (`make test-chat-x86`, `test-chat-a64`) | the same | the prompts of the files' own templates in jinja2, which render alike in the three models' files |
 | `models_test.py`'s `load-q40`, `nemotron-35`, `ask-nemotron-35` against the reference | the same, both engines | the contract's bytes |

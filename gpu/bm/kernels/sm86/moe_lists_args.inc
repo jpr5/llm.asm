@@ -555,11 +555,9 @@ p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gi
     ret
 x_many:                                 ; -> eax 1: k_x_gr_mxs
     xor eax,eax
-    test dword [rel ops_mode],XGV_MXS
-    jz .r
     cmp dword [rel ops_ctx+OC_SMS],XGV_MANY
     setae al
-.r: ret
+    ret
 
 x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)
     push rbx

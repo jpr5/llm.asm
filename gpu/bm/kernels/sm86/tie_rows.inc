@@ -91,4 +91,3 @@
 %define XGV_MX      k_x_gr_mx
 %define XGV_REGS    88
 %define XGV_MANY    120             ; SMs from which on k_x_gr_mxs (three pieces on the way, 104) is faster
-%define XGV_MXS     (PM_FTEST | PM_XTEST)   ; the modes that take it: no GPU of so many SMs has given a model's answers with it yet

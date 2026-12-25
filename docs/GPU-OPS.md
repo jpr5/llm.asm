@@ -1357,9 +1357,10 @@ the layers that have such experts run them on exact mode's kernels.  They pass o
 no Blackwell card has run them.  The engine for a DGX Spark reads the same models with them in both
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
 
-**Nemotron and Gemma 4.** Nemotron 3.5 Lightning, Nemotron 3 Nano 4B (`nemo120_rows.inc`) and Gemma 4
-26B-A4B (`gemma120_rows.inc`) have kernels here in both modes.  No Blackwell card has run them, so they start with
-`TIE_EXACT=t` or `TIE_FAST=t` alone.  The kernels pass on the emulator under Blackwell's distances, and
+**Nemotron and Gemma 4.** Three files have kernels here in both modes: Nemotron 3.5 Lightning's Q4_0 file, Nemotron 3
+Nano 4B's Q4_K_M (`nemo120_rows.inc`) and Gemma 4 26B-A4B's UD-Q4_K_M from Unsloth (`gemma120_rows.inc`).  No Blackwell
+card has run them, so they start with `TIE_EXACT=t` or `TIE_FAST=t` alone.  Lightning's Q8_0 file and Nemotron 3 Nano
+30B-A3B don't start: their experts are Q8_0 rows.  The engine for a DGX Spark reads the same three files.  The kernels pass on the emulator under Blackwell's distances, and
 `PACK=sm120 sh scripts/gpu/test_exact_prompts.sh nmoe` (or `mamba`; `GEMMA=a4q` with `gemma`) compares this build's
 launches with the CPU engine there on small files.  Gemma's are for the types of Unsloth's UD-Q4_K_M file; a small file
 with Q5_0 and Q6_K experts is refused at the start.  Nemotron's fast mode takes a prompt's rows as packed FP16 from a kernel of its own

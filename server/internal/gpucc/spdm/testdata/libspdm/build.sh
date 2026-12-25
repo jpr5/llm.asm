@@ -19,6 +19,7 @@ o=$s/os_stub
 printf '#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n#include <stdarg.h>\n#define LIBSPDM_VA_LIST va_list\n#define LIBSPDM_VA_START va_start\n#define LIBSPDM_VA_ARG va_arg\n#define LIBSPDM_VA_END va_end\n#include "base.h"\n#include "library/memlib.h"\n#include "library/debuglib.h"\n' > "$t/crt_support.h"
 sed -e 's/^\(bool\|libspdm_return_t\) libspdm_\(responder_data_sign\|measurement_collection\|measurement_opaque_data\|generate_measurement_summary_hash\)(/\1 unused_\2(/' \
 	"$o/spdm_device_secret_lib_null/lib.c" > "$t/null.c"
-gcc -O1 -w -o "$out" -I"$s/include" -I"$s/include/hal" -I"$o/include" -I"$o" -I"$o/spdm_crypt_ext_lib" -I"$o/cryptlib_openssl" -I"$t" \
+# the certificates in one part, as NVIDIA's build of it asks
+gcc -O1 -w -DLIBSPDM_MAX_CERT_CHAIN_BLOCK_LEN=0x1000 -o "$out" -I"$s/include" -I"$s/include/hal" -I"$o/include" -I"$o" -I"$o/spdm_crypt_ext_lib" -I"$o/cryptlib_openssl" -I"$t" \
 	"$here/peer.c" "$t/null.c" "$s"/library/spdm_*_lib/*.c $(find "$o/cryptlib_openssl" -name '*.c' ! -path '*/sys_call/*' ! -name ecd.c) "$o/cryptlib_null/pk/ecd.c" "$o"/memlib/*.c "$o/malloclib/malloclib.c" \
 	"$o/debuglib_null/debuglib.c" "$o/platform_lib/time_linux.c" "$o/platform_lib/watchdog.c" "$o/rnglib/rng_linux.c" "$o/spdm_crypt_ext_lib/spdm_crypt_ext.c" -lcrypto

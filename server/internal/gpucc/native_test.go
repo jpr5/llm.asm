@@ -230,7 +230,7 @@ func TestNativeTampered(t *testing.T) {
 		return count, status
 	}
 	all, _ := run(0, true, nil)
-	if all != 14 { // 7 to open it; three reports, a heartbeat, 2 for new keys, a heartbeat
+	if all != 13 { // 6 to open it; three reports, a heartbeat, 2 for new keys, a heartbeat
 		t.Fatalf("%d messages: %s", all, n.card.Refused)
 	}
 	le := binary.LittleEndian
@@ -249,7 +249,7 @@ func TestNativeTampered(t *testing.T) {
 				"nothing":             func(_, _ []byte) []byte { return []byte{} },
 			} {
 				count, status := run(at, toCard, change)
-				if status >= 0 || count > max(at, 6) {
+				if status >= 0 || count > max(at, 5) {
 					t.Errorf("message %d, to the card %v, %s: status %d after %d messages", at, toCard, name, status, count)
 				}
 			}

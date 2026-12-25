@@ -3,7 +3,10 @@ name: GPU containers
 # The GPU containers of a release: one image per row of scripts/dist/models.tsv
 # and family,
 #   nvidia-linux  on NVIDIA's kernel driver (gpu/README.md, "The GPU container"):
-#                 KIND gpu, rows with a form gpu-nvidia-*
+#                 KIND gpu, rows with the form container-nvidia-linux or a form
+#                 gpu-nvidia-*. A fetch row's image has no model in it: it downloads
+#                 the pinned file on first start, which fetch_container_test.py
+#                 tries here with small files from a server on the runner
 #   amd-v710      for AMD's Radeon PRO V710 on TIE's own driver (docs/GPU-AMD.md,
 #                 "The container"): KIND gpu-amd-v710, rows with the form
 #                 container-amd-v710
@@ -121,12 +124,14 @@ jobs:
           esac
           ROWS=$(python3 - "$IN_ROWS" <<'PY'
           import csv, json, os, sys
-          form = "container-amd-v710" if os.environ["FAMILY"] == "amd-v710" else "gpu-nvidia-"
+          form = ("container-amd-v710",) if os.environ["FAMILY"] == "amd-v710" else ("container-nvidia-linux", "gpu-nvidia-")
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           out = sys.argv[1].split()
           for r in out:
               if r not in rows or not any(f.startswith(form) for f in rows[r]["forms"].split(",")):
-                  sys.exit("::error::row %s: not in scripts/dist/models.tsv, or it lists no form %s" % (r, form))
+                  sys.exit("::error::row %s: not in scripts/dist/models.tsv, or it lists no form %s" % (r, form[0]))
+              if rows[r]["ship"] != "yes" and os.environ["IN_PUSH"] == "true":
+                  sys.exit("::error::row %s is on hold in scripts/dist/models.tsv: it is built and checked, not published" % r)
           if not out:
               sys.exit("::error::no rows")
           print(json.dumps(out))
@@ -267,17 +272,25 @@ jobs:
           [ "$FAMILY" != amd-v710 ] || SAYS='cannot open /dev/vfio/vfio'
           # crane: the docker daemon does not pull from the runner's plain-HTTP registry
           crane pull --platform linux/amd64 "$REF" img.tar
+          FETCH=$(awk -F '\t' -v r="$ROW" '$1 == r && $4 == "fetch" {print 1}' scripts/dist/models.tsv)
           # without its model, for a run on a card (scripts/gpu/v710-check.sh): what is
           # put together from that again is what starts here
           python3 scripts/gpu/image_kit.py pack img.tar kit.tgz
           if [ -n "${WEIGHTS:-}" ]; then
             rm -f img.tar
             IMG=$(python3 scripts/gpu/image_kit.py load kit.tgz "$WEIGHTS" | docker load | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
+          elif [ -n "$FETCH" ]; then
+            rm -f img.tar
+            IMG=$(python3 scripts/gpu/image_kit.py load kit.tgz | docker load | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
           else
             IMG=$(docker load -i img.tar | sed -n 's/^Loaded image\( ID\)*: *//p' | head -1)
             rm -f img.tar
           fi
           ls -l kit.tgz
+          if [ -n "$FETCH" ]; then
+            python3 scripts/gpu/fetch_container_test.py "$IMG" --says "$SAYS" --pins
+            exit 0
+          fi
           docker run -d --name tie-gpu-check -e NO_API_KEY=1 --read-only --cap-drop ALL "$IMG" > /dev/null
           for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q "$SAYS" && break; sleep 2; done
           docker logs tie-gpu-check 2>&1 | tail -20

@@ -1539,6 +1539,8 @@ check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/
 check "images.sh: the image with attestation, under its row" out_has "for confidential VMs, with proof of what it runs (tie start): :server-$ROW-v9.9.9-attest, versions v9.9.9$"
 check "images.sh: it is no version of the ordinary image" sh -c "! grep -q 'v9.9.9-attest v\|v9.9.9-attest;\|versions .*-attest' '$T/out'"
 check "images.sh: one of no row is listed as it is" out_has "Other tags in .*server-no-such-row-attest"
+echo gpu-gpt-oss-20b-mxfp4-v0.9.0 | cat "$T/tags" - > "$T/tags.g"; runs env TAGS_FILE="$T/tags.g" sh "$D/images.sh"
+check "images: a GPU container that downloads its model" sh -c "grep -A 3 '^ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-v0.9.0\$' '$T/out' | tr '\n' ' ' | grep -q 'downloads the model into /models on first start.*docker run --rm --gpus all .*-v tie-models:/models ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-v0.9.0'"
 runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"
 check "images: no mirror line without mirrors" sh -c "! grep -q '^Mirrors' '$T/out'"
 sed 's/^public_amis:.*/public_amis: open/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
@@ -1797,6 +1799,23 @@ pro NEWEST=yes; check "promote: NEWEST=yes by hand" calls_have "crane tag"
 # --- GPU containers -----------------------------------------------------------
 reset; runs sh "$D/licenses.sh" qwen3-4b-q4_k_m gpu-container "$T/lic-gpu"
 check "licenses GPU container: the server's notice and Go's licence" sh -c "[ $_rc -eq 0 ] && grep -q '^HTTP server (/server)' '$T/lic-gpu/NOTICE.TXT' && [ -s '$T/lic-gpu/GO-LICENSE.TXT' ]"
+# rows whose container downloads the model: the pin of each, its notice, its licence, and the command that keeps the model
+for _r in $(awk -F '\t' '$4 == "fetch" && $10 ~ /container-nvidia-linux/ {print $1}' "$SRC/scripts/dist/models.tsv"); do
+	reset; runs sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run "$_r"
+	check "fetch-weights: $_r: nothing now, the image downloads it" sh -c "[ $_rc -eq 0 ] && grep -q 'the image downloads https://huggingface.co/.*/resolve/[0-9a-f]\{40\}/.* (sha256 [0-9a-f]\{64\})' '$T/out'"
+	reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" "$_r" gpu-container "$T/lic-$_r"
+	check "licenses: $_r, a GPU container without its model" sh -c "[ $_rc -eq 0 ] && grep -q '^Model file: not in this image' '$T/lic-$_r/NOTICE.TXT' && grep -q '^CA certificates' '$T/lic-$_r/NOTICE.TXT' && ! grep -q '@' '$T/lic-$_r/NOTICE.TXT'"
+done
+check "licenses: Nemotron 3.5's own licence" cmp "$T/lic-nemotron-3.5-lightning-30b-a3b-q4_0/WEIGHTS-LICENSE.TXT" "$SRC/licenses/weights-nemotron-3.5-lightning-30b-a3b.txt"
+check "licenses: Qwen4's PLE table" grep -q "^PLE table: not in this image" "$T/lic-qwen4-35b-a3b-ud-iq4_xs/NOTICE.TXT"
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" gpt-oss-20b-mxfp4 raw "$T/lic-disk"
+check "licenses: a no-OS GPU image carries the model, and says nothing else" sh -c "[ $_rc -eq 0 ] && ! grep -q 'not in this image' '$T/lic-disk/NOTICE.TXT'"
+reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" qwen3.8-27b-q4_k_m raw "$T/lic-none"
+check "licenses: a row without a disk image: refused" rc_not0
+reset; runs env FETCH_HERE=1 sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run gpt-oss-20b-mxfp4
+check "fetch-weights FETCH_HERE=1: the file itself, for a no-OS GPU image" out_has "^WEIGHTS=.*/gpt-oss-20b-MXFP4.gguf\$"
+reset; runs env FETCH_HERE=1 sh "$SRC/scripts/dist/fetch-weights.sh" --dry-run qwen4-35b-a3b-ud-iq4_xs
+check "fetch-weights FETCH_HERE=1: a model of two files: refused" rc_not0
 for _k in gpu gpu-amd-v710; do
 	reset; runs env DIGEST=sha256:aa sh "$D/mirror.sh" qwen3-4b-q4_k_m "$_k"
 	check "mirror: KIND $_k" calls_have "crane copy ghcr.io/jpr5/tie@sha256:aa public.ecr.aws/alias/tie:$_k-qwen3-4b-q4_k_m-v0.5.0"

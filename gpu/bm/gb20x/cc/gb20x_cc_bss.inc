@@ -71,7 +71,7 @@ w_dead: resb 1
 %error the simulated card's channel record changed
 %endif
 sim_ser_on: resb 1
-sim_ask: resb 7
+sim_ask: resb 22
 alignb 16
 sim_cc_buf: resb 65536+16
 sim_cc_got: resb 1                      ; 1 ready for clients, 2 the masks given

@@ -42,6 +42,7 @@ type ImageCard struct {
 	out     *Side                // the copy channel's
 	queues  map[byte]*imageQueue // by the letter of its doorbell
 	Did     map[byte]int
+	ram     []byte // the machine's memory
 
 	waits *Card // the copy channel, at a semaphore
 	Turns int   // tokens by the short way
@@ -404,21 +405,23 @@ func (c *ImageCard) engine(area []byte) *Card {
 	return card
 }
 
-func (c *ImageCard) Serve(conn net.Conn) error {
-	h := make([]byte, 5)
+func (c *ImageCard) serve(in io.Reader, out io.Writer) error {
+	h := make([]byte, 21)
 	for {
 		for h[0] = 0; h[0] != 0xFE; { // before it: text of the machine's firmware
-			if _, err := io.ReadFull(conn, h[:1]); err != nil {
+			if _, err := io.ReadFull(in, h[:1]); err != nil {
 				return nil // the machine is off
 			}
 		}
-		if _, err := io.ReadFull(conn, h); err != nil {
+		if _, err := io.ReadFull(in, h); err != nil {
 			return err
 		}
-		b := make([]byte, binary.LittleEndian.Uint32(h[1:]))
-		if _, err := io.ReadFull(conn, b); err != nil {
-			return err
+		const own = 1<<45 - 1 // above it is what makes an address of shared memory (platform/cvm.asm)
+		n, from, to := uint64(binary.LittleEndian.Uint32(h[1:])), binary.LittleEndian.Uint64(h[5:])&own, binary.LittleEndian.Uint64(h[13:])&own
+		if most := uint64(len(c.ram)); from > most || n > most-from || to > most {
+			return fmt.Errorf("%d bytes at %#x, for %#x: outside the memory", n, from, to)
 		}
+		b := bytes.Clone(c.ram[from:][:n])
 		if c.Spoil != nil {
 			c.Spoil(h[0], b)
 		}
@@ -429,19 +432,39 @@ func (c *ImageCard) Serve(conn net.Conn) error {
 		if c.Change != nil {
 			a = c.Change(h[0], a)
 		}
-		conn.Write(append(binary.LittleEndian.AppendUint32(nil, uint32(len(a))), a...))
+		out.Write(binary.LittleEndian.AppendUint32(nil, uint32(copy(c.ram[to:], a))))
 		if err != nil {
 			return err
 		}
 	}
 }
 
-// Free gives back the card's memory.
+// Free gives back the memory of both. The machine has to be off.
 func (c *ImageCard) Free() {
-	if c.fb != nil {
-		syscall.Munmap(c.fb)
-		c.fb = nil
+	for _, m := range []*[]byte{&c.fb, &c.ram} {
+		if *m != nil {
+			syscall.Munmap(*m)
+			*m = nil
+		}
 	}
+}
+
+const ramN = 3 << 30
+
+// share makes the file that a machine has as its memory, and maps it here.
+func (c *ImageCard) share(dir string) (string, error) {
+	if s, err := os.Stat("/dev/shm"); err == nil && s.IsDir() {
+		dir = "/dev/shm"
+	}
+	f, err := os.CreateTemp(dir, "tie-ram")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err = f.Truncate(ramN); err == nil {
+		c.ram, err = syscall.Mmap(int(f.Fd()), 0, ramN, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	}
+	return f.Name(), err
 }
 
 // Machine is a virtual machine that has started an image, as one of Google's with a GPU: no
@@ -485,22 +508,43 @@ func Start(t testing.TB, dir string, card *ImageCard, files map[string]string, c
 	if fw == "" {
 		fw = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 	}
+	ram, err := card.share(d)
+	if ram != "" {
+		defer os.Remove(ram) // QEMU has it open by then
+	}
+	fatal(err)
 	m := &Machine{URL: fmt.Sprintf("http://127.0.0.1:%d", port), Over: make(chan error, 1), Served: make(chan error, 1), serial: filepath.Join(d, "serial")}
-	m.cmd = exec.Command("qemu-system-x86_64", append([]string{"-machine", "pc,accel=tcg", "-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
+	m.cmd = exec.Command("qemu-system-x86_64", append([]string{"-machine", "pc,accel=tcg,memory-backend=ram", "-object", fmt.Sprintf("memory-backend-file,id=ram,size=%d,share=on,mem-path=%s", ramN, ram),
+		"-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
 		"-drive", "if=pflash,format=raw,readonly=on,file=" + fw, "-drive", "if=none,id=d0,format=raw,file=fat:rw:" + disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
 		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8080", port), "-device", "virtio-net-pci,netdev=n0",
 		"-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:" + m.serial, "-serial", "unix:" + sock}, more...)...)
 	fatal(m.cmd.Start())
 	go func() { m.Over <- m.cmd.Wait() }()
+	started := make(chan bool)
 	go func() {
+		defer l.Close()
+		var h [1]byte
 		conn, err := l.Accept()
-		l.Close()
+		if err == nil {
+			_, err = conn.Read(h[:]) // its firmware's first letter: it runs
+		}
+		close(started)
 		if err != nil {
 			m.Served <- err
 			return
 		}
-		m.Served <- card.Serve(conn)
+		m.Served <- card.serve(io.MultiReader(bytes.NewReader(h[:]), conn), conn)
 	}()
+	select {
+	case <-started:
+	case err := <-m.Over:
+		l.Close()
+		t.Fatalf("QEMU: %v", err)
+	case <-time.After(2 * time.Minute):
+		m.cmd.Process.Kill()
+		t.Fatal("QEMU doesn't start")
+	}
 	return m
 }
 

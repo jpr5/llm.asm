@@ -1822,8 +1822,9 @@ k_cc_memory:  db 'CC FAIL: the firmware did not move a page of the card',39,'s m
 %ifdef BMB_SIM
 ; ---------------------------------------------------------------------------
 ; The card's side under QEMU: its keys and its half of the session are a Go
-; program's behind COM2 (server/internal/gpucc, TestImage). Out: 0xFE, a letter,
-; u32 bytes, the bytes; back: u32 bytes, the bytes.
+; program's behind COM2 (server/internal/gpucc, TestImage), which has this machine's memory too.
+; Out: 0xFE, a letter, u32 bytes, u64 where they lie, u64 where the answer goes; back: u32 bytes,
+; when they are there.
 ; ---------------------------------------------------------------------------
 %define COM2 0x2F8
 %ifndef BMB_FAULT
@@ -1866,8 +1867,8 @@ sim_go:
     mov byte [sim_ask],0xFE             ; (the firmware prints to this port too: text)
     mov [sim_ask+1],al
     mov [sim_ask+2],ecx
-    push rsi
-    push rcx
+    mov [sim_ask+6],rsi
+    mov [sim_ask+14],rdi
     cmp byte [sim_ser_on],0
     jne .on
     mov byte [sim_ser_on],1
@@ -1876,19 +1877,13 @@ sim_go:
     out dx,al
 .on:
     lea rsi,[sim_ask]
-    mov ecx,6
-    call sim_ser_out
-    pop rcx
-    pop rsi
+    mov ecx,22
     call sim_ser_out
     lea rdi,[sim_ask]
     mov ecx,4
     call sim_ser_in
-    mov ebx,[sim_ask]
+    mov eax,[sim_ask]
     pop rdi
-    mov ecx,ebx
-    call sim_ser_in
-    mov eax,ebx
     pop rbx
     ret
 

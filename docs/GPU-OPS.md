@@ -1306,7 +1306,8 @@ differs from sm86:
   (`encoders/qmd3.asm` `qmd_to_v5`), so a launch slot is 2,048 bytes (`QSLOT`).
 - Upstream has no SM120 form of some kernels (`sm120_absent.inc`): their rows
   are left out and the next row serves the call. The pack's 128 x 128 prompt
-  tiles are left out too.
+  tiles are left out too. A row whose second kernel is missing fails the
+  request (`ops_err` 12).
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
@@ -1330,7 +1331,8 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| Qwen3.6-35B-A3B | does not start: its Q6_K experts' kernels are SM86 code | under test: `TIE_EXACT=t` |
+| gpt-oss-20b, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1340,7 +1342,7 @@ Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 | Qwen3-4B, fast, Dec 22, 2026 | 10,115 | 208 |
 | Qwen3-4B, llama.cpp 3f4c934 CUDA, Dec 19 | 8,986 | 186 |
 | Qwen3.5-4B, fast, Dec 22, 2026 | 6,430 | 192 |
-| Qwen3.5-35B-A3B, fast, Dec 19 | 6,658 | 193 |
+| Qwen3.5-35B-A3B, fast, Dec 19 | not measured with today's kernels | 193 |
 | Qwen3.5-35B-A3B, llama.cpp 3f4c934 CUDA, Dec 19 | 6,818 | 176 |
 
 Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones

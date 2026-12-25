@@ -56,8 +56,9 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 ops=$top/gpu/bm/runtime/ops
 inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 -DOPS_LANES $inc -o "$out/graph.o" "$ops/graph.asm"
-# (OPS_DRAFT: drafting with the model's own layer, runtime/ops/draft.inc)
-nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/prog.o" "$ops/prog.asm"
+# (OPS_DRAFT: drafting with the model's own layer, runtime/ops/draft.inc; STATE_VRAM: the state block in the
+# card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
+nasm -Werror -f elf64 -DOPS_DRAFT $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"

@@ -57,7 +57,11 @@ COPY docker/export_weights.sh /src/docker/export_weights.sh
 COPY --from=hf-weights / /weights/
 RUN SCALE_DTYPE="$SCALE_DTYPE" HF_DOWNLOAD="$HF_DOWNLOAD" HF_REPO="$HF_REPO" HF_REVISION="$HF_REVISION" \
     WEIGHTS_IN=/weights OUT=/out/model.asmbin EXTRA_OUT=/out/extra EXPORT_PY=/src/scripts/export_weights.py \
-    sh /src/docker/export_weights.sh
+    sh /src/docker/export_weights.sh \
+ && mkdir -p /out/image/model && ln /out/model.asmbin /out/image/model/model.asmbin \
+ && touch -d @946684800 /out/image/model/model.asmbin /out/image/model
+# (always the same date: so the layer with the model is the same in every release that has the
+# same model, a registry keeps it once, and an upgrade doesn't download it again)
 
 # ---- (b) engine for TARGETARCH, built with the top-level Makefile ----
 FROM tools AS engine
@@ -144,7 +148,7 @@ FROM scratch AS eval
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
-COPY --from=weights /out/model.asmbin /model/model.asmbin
+COPY --from=weights /out/image/ /
 COPY --from=licenses / /licenses/
 USER 65532:65532
 ENTRYPOINT ["/asm-llm", "-m", "/model/model.asmbin"]
@@ -159,7 +163,7 @@ ARG KEV_HEAD=""
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
-COPY --from=weights /out/model.asmbin /model/model.asmbin
+COPY --from=weights /out/image/ /
 COPY --from=modelcheck /out/model.asmbin.crc /model/model.asmbin.crc
 COPY --from=weights /out/extra/ /model/
 COPY --from=frontend /out/server /server

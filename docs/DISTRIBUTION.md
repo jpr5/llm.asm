@@ -283,9 +283,13 @@ image and `cosign verify` works against any of them.
 
 Sizes to plan with: an image is its weights plus about 8 MB. The published
 Qwen3 Q8_0 images are 615 MB, 1.8 GB and 4.3 GB per platform. Both
-platforms and both kinds of a row hold the same model file, so a registry
-should store that layer once; whether the layer digest is in fact the same
-across platforms, kinds and rebuilds was not checked. The largest layer
+platforms of a row share the layer with the model file, so a registry stores it
+once. Releases later than v0.8.6 share it with each other too: the file and its
+folder get a fixed date in the image (`Dockerfile`, `scripts/gpu/container.sh`),
+and two dry runs of different commits gave the same digest. Up to v0.8.6 the
+date was the build's, so each release stored every model again: v0.8.6 added
+72 GB to each registry. Nothing deletes old releases from ECR Public, which held
+about 810 GB of them on December 25, 2026, and only 50 GB a month are free. The largest layer
 (4.3 GB) is under ECR Public's 10,000 MiB per layer [2] and under Cloud
 Run's 9.9 GB for images from Docker Hub or a remote repository [5].
 

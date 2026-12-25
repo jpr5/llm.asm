@@ -31,7 +31,7 @@ MODELS = {"12b": dict(dim=3840, hidden=15360, layers=48, heads=16, kvs=8, kvg=1)
           "muse": dict(dim=6656, hidden=19968, layers=52, heads=32, kvh=2)}
 MIXES = {"muse": ("q4_k", "q4_k_m")}          # (Meta's file; Q6_K among the types)
 WINDOW = 1024
-RAN = (("31b", "q4_k_m"), ("31b", "q8_0"), ("26b-a4b", "q4_k_m"))   # (the 31B's Q8_0 rows are Qwen3's, by the width)
+RAN = (("12b", "q4_k_m"), ("12b", "q8_0"), ("31b", "q4_k_m"), ("31b", "q8_0"), ("26b-a4b", "q4_k_m"))   # (the 12B's and the 31B's Q8_0 rows are Qwen3's, by the width)
 
 
 def types_of(mix, layers, moe):

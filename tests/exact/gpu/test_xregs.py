@@ -38,7 +38,7 @@ def main():
                     carve.append(f[10])
     for path in sorted(glob.glob(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "*_args.inc"))):
         for line in open(path):
-            m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_[xhg]_\w+)\s*,\s*(\d+)", line)
+            m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_(?:[xhg]|gm)_\w+)\s*,\s*(\d+)", line)
             if m:
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
     xgv = dict(re.findall(r"^%define (XGV_\w+)\s+(\w+)", open(os.path.join(d, "tie_rows.inc")).read(), re.M))

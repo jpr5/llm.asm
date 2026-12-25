@@ -32,7 +32,7 @@ EROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p
 ; ---- on the GPUs that have run them with the model (gm_new, prog.asm), and with TIE_FAST=t, TIE_EXACT=t:
 ; the norms between two matrix products (gemma_mix.inc), the norm behind them too; for
 ; one token and in exact mode the int8 rows are FMT_Q8E's, for a chunk in fast mode FMT_Q8's
-; (in a model with Q4_K or Q6_K matrices FMT_Q8S's, and for one token FMT_Q8_1's: no card has run that)
+; (in a model with Q4_K or Q6_K matrices FMT_Q8S's, and for one token FMT_Q8_1's)
 ; (one token's in the carveout of the launches around it: 32 KB shared)
 ; GM_MIX row, B class, the int8 form, argument writer, carveout [, s: p_gm_*s]
 %macro GM_MIX 5-6
@@ -45,7 +45,7 @@ EROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p
 %1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_120%6, 0, k_x_norm_mix1_120, 104, 0x6400, 512, 1, %4, 0, %5, 0
 %1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_168%6, 0, k_x_norm_mix1_168, 128, 0x6400, 512, 1, %4, 0, %5, 0
 %endmacro
-GM_MIX TROW, ONE, FMT_Q8_1, a_gm_mix81, 0, s
+GM_MIX GROW, ONE, FMT_Q8_1, a_gm_mix81, 0, s
 GM_MIX GROW, ONE, FMT_Q8E, a_gm_mix, 0
 GM_MIX GROW, MANY, (FMT_Q8|FMT_Q8S), a_gm_mixs, 26, s
 GM_MIX GROW, MANY, FMT_Q8, a_gm_mixb, 26

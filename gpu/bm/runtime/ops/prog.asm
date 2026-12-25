@@ -3402,8 +3402,8 @@ rows_fit:
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
-; of what a chunk reads, and more tokens read them only once too. So for Gemma 4's file with
-; experts (128), on the GPUs of gm_mode. For Qwen3.5's mixtures too, if
+; of what a chunk reads, and more tokens read them only once too. So for Gemma 4's files, with
+; experts (128) or without, on the GPUs of gm_mode. For Qwen3.5's mixtures too, if
 ; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
@@ -3437,13 +3437,6 @@ rows_max:
     jne .set
     test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
     jz .set
-    lea rdi,[rel s_k_expert_count]
-    call meta_value
-    mov ecx,0
-    cmovc eax,ecx
-    test eax,eax
-    mov eax,MAX_CHUNK
-    jz .set                             ; (no experts)
 .big:
     mov eax,BIG_CHUNK
 .set:
@@ -6203,8 +6196,9 @@ s_k_hv:         db "@ssm.time_step_rank", 0
 s_k_expert_count: db "@expert_count", 0
 s_k_dim:        db "@embedding_length", 0
 align 4
-; the width of a Gemma model, SMs (A10G 80, L4 58), what fast mode has there
-gm_sms:         dd 2816, 58, PM_GMF,  2816, 80, PM_GMF,  0
+; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
+gm_sms:         dd 2816, 58, PM_GMF,  2816, 80, PM_GMF,  2816, 142, PM_GMF,  5376, 142, PM_GMF
+                dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha

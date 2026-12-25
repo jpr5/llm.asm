@@ -86,7 +86,7 @@ ml_tiles:
 .r: ret
 section .data
 align 4
-ml_tiles_ran:   dd 58, 0                ; SMs: L4 58, A10G 80, L40S 142
+ml_tiles_ran:   dd 58, 80, 142, 0       ; SMs: L4 58, A10G 80, L40S 142
 section .text
 %endif
 
@@ -374,7 +374,7 @@ x_ml_glu:
 %ifndef SASS_SM120
     cmp dword [rbx+OPA_WT2],WT_Q5_1
     jne .gv8
-    QNEW k_gm_gr_q51, 88, 0x400, 128, 0, 0
+    QNEW k_gm_gr_q51, 96, 0x400, 128, 0, 0
     test rax,rax
     jz .gvt
     mov rcx,[rel xm_xsum]

@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/q5r_args.inc - Q5_0 matrices in five bits a weight for one
-; token's products (exact_q5r.inc, exact_gemvr.inc fm 5): which tensors get such
+; token's products (exact_q5r.inc, exact_gemvr.inc fm 6): which tensors get such
 ; rows, and the launch that makes them. Rows: q5r_rows.inc
 ; ============================================================================
 ; q5r_derive(rdi = tensor record) -> eax LAY_Q5ROWS, rdx bytes, ecx row stride; or
@@ -28,8 +28,8 @@ q5r_derive:
     jnz .r
     imul ecx,ecx,22
     shr ecx,5
-    add ecx,15
-    and ecx,-16
+    add ecx,63
+    and ecx,-64
     mov edx,ecx
     imul rdx,[rdi+TR_NE1]
     mov eax,LAY_Q5ROWS

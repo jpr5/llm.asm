@@ -159,7 +159,7 @@ def norm_rows(rng, n):
 
 
 def t_norm(K, L, rng, fast="k_x_norm_qf", shmem=0x3400, regs=80,
-           cases=((32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0))):
+           cases=((32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0)), warps=16):
     """k_x_norm_qf (or another): the bytes of k_x_norm_q, and the reference's"""
     ok = True
     for n, ldb, eps in cases:
@@ -168,14 +168,14 @@ def t_norm(K, L, rng, fast="k_x_norm_qf", shmem=0x3400, regs=80,
         g[-1] = np.float32(2.0 ** -70)                          # (and the last block small by its weights)
         g[-32:-1] *= np.float32(2.0 ** -66)
         B, nb, out = len(x), n // 32, {}
-        for name in ("k_x_norm_q", fast):
+        for name, w in (("k_x_norm_q", 16), (fast, warps)):
             mem = xemu.Memory()
             sizes = (4 * B * n, B * n, 4 * ldb * nb, 4 * ldb * nb)
             Y, Q, S, U = (mem.zeros(z + 256, 0xA5) for z in sizes)
             p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(x)).q(0x170, mem.put(g)).d(0x178, n).f(0x17c, eps).d(0x180, n)
-                 .d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb).d(0x1ac, 16)
+                 .d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb).d(0x1ac, w)
                  .f(0x1b0, np.float32(1) / np.float32(n)))
-            K.launch(name, (B, 1, 1), 512, p.bytes(), mem, shmem=shmem, regs=regs)
+            K.launch(name, (B, 1, 1), 32 * w, p.bytes(), mem, shmem=shmem, regs=regs)
             out[name] = [mem.read(a, z + 256) for a, z in zip((Y, Q, S, U), sizes)]
         same = [a == b for a, b in zip(out["k_x_norm_q"], out[fast])]
         print("%s norm n=%d: y, codes, xs, xsum as k_x_norm_q's %s" % ("PASS" if all(same) else "FAIL", n, same))
@@ -221,7 +221,11 @@ def t_bias(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemms": t_gemms, "gemmw": t_gemmw, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "normf": t_normf, "bias": t_bias}
+def t_norm17(K, L, rng):
+    return t_norm(K, L, rng, "k_x_norm_qf17", warps=17, cases=((3136, 32, 1e-5), (3264, 32, 0.0), (96, 64, 1e-5)))
+
+
+GROUPS = {"gemm": t_gemm, "gemms": t_gemms, "gemmw": t_gemmw, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "normf": t_normf, "norm17": t_norm17, "bias": t_bias}
 
 
 def main():

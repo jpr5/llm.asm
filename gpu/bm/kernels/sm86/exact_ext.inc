@@ -40,6 +40,22 @@
 %endmacro
 %endif
 
+%ifnmacro S_SHF_R_U32_R
+; S_SHF_R_U32_R Rd, Ra, Rb, ctrl [, pred]: Ra >> Rb (upstream's, sass_qwen35_ext.inc)
+%macro S_SHF_R_U32_R 4-5 PRED_PT
+    dq (0x0219 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (255 << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000011600 | ((%2) & 255) | (%4))
+%endmacro
+%endif
+
+%ifnmacro S_STS_64
+; S_STS_64 Ra, off, Rs, ctrl [, pred] (upstream's, sass_qwen35_ext.inc)
+%macro S_STS_64 4-5 PRED_PT
+    dq (0x0388 | (((%5) & 15) << 12) | (((%1) & 255) << 24) | (((%3) & 255) << 32) | (((%2) & 0xffffff) << 40))
+    dq (0x0000000000000a00 | (%4))
+%endmacro
+%endif
+
 %ifnmacro S_ATOMG_INC_GPU
 ; S_ATOMG_INC_GPU Rd, Ra64, Rb, ctrl [, pred]  (ATOMG.E.INC.STRONG.GPU Rd, [Ra], Rb: Rd = [Ra];
 ; [Ra] = Rd >= Rb ? 0 : Rd + 1). Upstream's S_ATOMG_E_INC_STRONG_GPU, with a uniform register for a

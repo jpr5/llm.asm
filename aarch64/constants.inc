@@ -20,6 +20,8 @@
 .equ SYS_clock_gettime,     113
 .equ SYS_exit_group,        94
 .equ SYS_openat,            56
+.equ SYS_fadvise64,         223
+.equ POSIX_FADV_WILLNEED,   3
 .equ SYS_sched_getaffinity, 123     // not in the x86 file; listed in DESIGN.md
 .equ SYS_pread64,           67      // (fd, buf, count, offset); loader.s under Linux
 

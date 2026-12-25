@@ -410,6 +410,7 @@ model_init:
         ADDR    x10, g_prompt_cap
         str     x9, [x10]
         bl      ctx_alloc_arena
+        bl      q4_ple_warm                     // Qwen4: its table into the page cache
         b       .Lmi_ret
 .Lmi_err_kvq:
         ADDR    x0, msg_err_kvq8

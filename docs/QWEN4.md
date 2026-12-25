@@ -19,6 +19,8 @@ Unsloth's UD-Q4_K_M mixes types by layer: the experts' gate and up are IQ4_XS in
 
 `--ple` is llama.cpp's flag for the same thing. The engine maps the table read-only and reads 16 rows of 128 values per token (IQ4_NL, Q8_0, F32, F16 or BF16 rows; the header and every head's rows are checked against the file). Without `--ple` the engine stops with one line saying so.
 
+While it loads the model, the engine has the kernel read the whole table into the page cache, when at least twice the table's size of memory is free (`q4_ple_warm`).  A start with the table not yet in memory therefore takes as long as the disk needs for 11.5 GB more.  On a machine with less memory the table is read as the tokens need it, which slows the first prompts.
+
 Through the server the table is `-ple` / `PLE_PATH` ([server/README.md](../server/README.md)). It is checked at start, downloaded and measured as the model is. The container row `qwen4-35b-a3b-ud-q4_k_m` pins both files ([DISTRIBUTION.md](DISTRIBUTION.md#rows-past-a-hosted-runner)).
 
 ## The model

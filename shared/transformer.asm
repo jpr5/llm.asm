@@ -1471,6 +1471,9 @@ model_init:
 %endif
 %endif
 %endif
+%if Q4X_ON
+    call    q4_ple_warm                 ; Qwen4: its table into the page cache
+%endif
     xor     eax, eax                    ; success!
     jmp     .ret
 

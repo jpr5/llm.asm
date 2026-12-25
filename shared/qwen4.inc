@@ -626,6 +626,60 @@ q4_setup:
     pop     rbx
     ret
 
+; q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE
+; table (--ple) into its page cache, as a prompt's tokens touch it all over and a
+; page that isn't there costs each of them a disk read. Only with twice the file's
+; size of memory left (mem_avail); a file that can't be opened is q4_ple_open's to
+; report. In steps of 128 KB: one advice reads no more than the disk's read-ahead
+; window. Takes as long as the disk does; nothing to do for pages already there.
+; rbx = fd, r12 = size, r13 = offset.
+q4_ple_warm:
+    push    rbx
+    push    r12
+    push    r13
+    sub     rsp, STAT_SIZE              ; 3 pushes + 144 + ret = 176
+    cmp     qword [rel g_q4_on], 0
+    je      .ret
+    mov     rdi, [rel g_q4_ple_path]
+    test    rdi, rdi
+    jz      .ret
+    call    sys_openat_ro
+    test    rax, rax
+    js      .ret
+    mov     ebx, eax
+    mov     edi, ebx
+    mov     rsi, rsp
+    call    sys_fstat
+    test    rax, rax
+    js      .close
+    mov     r12, [rsp + STAT_ST_SIZE]
+    call    mem_avail
+    shr     rax, 1
+    cmp     rax, r12
+    jb      .close
+    xor     r13d, r13d
+.step:
+    cmp     r13, r12
+    jae     .close
+    mov     edi, ebx
+    mov     rsi, r13
+    mov     edx, 1 << 17
+    mov     r10d, POSIX_FADV_WILLNEED
+    mov     eax, SYS_fadvise64
+    syscall
+    add     r13, 1 << 17
+    test    rax, rax                    ; (refused: no other step fares better)
+    jz      .step
+.close:
+    mov     edi, ebx
+    call    sys_close
+.ret:
+    add     rsp, STAT_SIZE
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; q4_need: q4_setup unless done; a failure ends the process with its line.
 q4_need:
     cmp     dword [rel q4_ready], 0

@@ -557,6 +557,58 @@ q4_setup:
         ret
         .size q4_setup, . - q4_setup
 
+// q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE table
+// (--ple) into its page cache, as a prompt's tokens touch it all over and a page that
+// isn't there costs each of them a disk read. Only with twice the file's size of memory
+// left (mem_avail); a file that can't be opened is q4_ple_open's to report. In steps of
+// 128 KB: one advice reads no more than the disk's read-ahead window. Takes as long as
+// the disk does; nothing to do for pages already there. x0 is kept.
+        .type q4_ple_warm, %function
+q4_ple_warm:
+        stp     x29, x30, [sp, #-48 - STAT_SIZE]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x22, x0
+        ADDR    x9, g_q4_on
+        ldr     x9, [x9]
+        cbz     x9, 9f
+        ADDR    x9, g_q4_ple_path
+        ldr     x0, [x9]
+        cbz     x0, 9f
+        bl      sys_openat_ro
+        tbnz    x0, #63, 9f
+        mov     x19, x0
+        add     x1, sp, #48
+        bl      sys_fstat
+        tbnz    x0, #63, 8f
+        ldr     x20, [sp, #48 + STAT_ST_SIZE]
+        bl      mem_avail
+        cmp     x20, x0, lsr #1
+        b.hi    8f
+        mov     x21, #0
+1:
+        cmp     x21, x20
+        b.hs    8f
+        mov     x0, x19
+        mov     x1, x21
+        mov     x2, #(1 << 17)
+        mov     x3, #POSIX_FADV_WILLNEED
+        mov     x8, #SYS_fadvise64
+        svc     #0
+        add     x21, x21, #(1 << 17)
+        cbz     x0, 1b                          // (refused: no other step fares better)
+8:
+        mov     x0, x19
+        bl      sys_close
+9:
+        mov     x0, x22
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48 + STAT_SIZE
+        ret
+        .size q4_ple_warm, . - q4_ple_warm
+
 // q4_need: q4_setup unless done; a failure ends the process with its line.
         .type q4_need, %function
 q4_need:

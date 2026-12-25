@@ -39,7 +39,8 @@
 %define QD              16              ; reads under way at once, fewer than the queue has entries
 %define IO_N            64              ; entries of the I/O queue, or as many as the controller takes
 %define PIECE_MAX       0x20000         ; 128 KiB a read: 32 pages, 31 of them in its list
-; a queue: its entries, their number, where the next goes, the next answer, its phase, its id
+; a queue: its entries, their number, where the next goes, the next answer, its phase, its id, and
+; a bit for the number of each command under way
 %define Q_SQ            0
 %define Q_CQ            8
 %define Q_N             16
@@ -47,6 +48,7 @@
 %define Q_HEAD          24
 %define Q_PHASE         28
 %define Q_ID            32
+%define Q_UNDERWAY      36
 %define Q_SIZE          40
 %define WAIT_MS         30000           ; a command not done after this never will be
 
@@ -399,6 +401,7 @@ admin_at:
     mov     [r9 + 24], rax
     mov     [r9 + 40], edx
     mov     [r9 + 44], ecx
+    or      dword [r8 + Q_UNDERWAY], 1  ; (number 0)
     call    ring
     call    answer
     test    eax, eax
@@ -440,7 +443,9 @@ ring:
     mov     [rcx + NR_DB], eax
     ret
 
-; answer(r8 = queue) -> eax = 0, or not: the next completion's status, or none came
+; answer(r8 = queue) -> eax = 0, or not: the next completion's status, or -1: none came, or one
+; for a command that is not under way. One that is done has written all it will write, so nobody
+; may take the memory of another for finished
 answer:
     push    rbx
     push    r12
@@ -465,6 +470,11 @@ answer:
     mov     eax, -1
     jmp     .r
 .got:
+    movzx   ecx, word [r12 + 12]        ; its command's number
+    cmp     ecx, 32
+    jae     .stray
+    btr     [rbx + Q_UNDERWAY], ecx
+    jnc     .stray
     shr     eax, 1
     mov     r13d, eax                   ; status
     mov     eax, [rbx + Q_HEAD]
@@ -481,6 +491,9 @@ answer:
     add     rcx, [rel g_nv_reg]
     mov     [rcx + NR_DB], eax
     mov     eax, r13d
+    jmp     .r
+.stray:
+    mov     eax, -1
 .r: mov     r8, rbx
     pop     r13
     pop     r12
@@ -643,6 +656,7 @@ submit:
     cmova   rax, r12
     mov     r10, rax                    ; bytes of this one
     call    entry
+    bts     dword [r8 + Q_UNDERWAY], r15d
     mov     eax, r15d                   ; Read; its number: no other one under way has it
     shl     eax, 16
     or      eax, 2

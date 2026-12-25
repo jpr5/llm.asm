@@ -29,7 +29,7 @@
 %define VF_OFF          1               ; verify=0
 %define VF_UNVERIFIED   2               ; no check file (or no SSE4.2)
                                         ; 3 VF_ON (bm.inc): checking; after vf_end: verified
-%define VF_FAILED       4
+                                        ; 4 VF_FAILED (bm.inc): it is not the file that was checked
 
 %define HDR             32
 %define MAGIC           0x43524354      ; "TCRC"
@@ -50,6 +50,9 @@ extern parts_open, parts_extra, part_name, g_part_n, g_part_size
 section .text
 global vf_begin, vf_again, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
 global vf_absent, msg_reset, msg_cat, msg_dec, msg_model, g_vf_msg, g_vf_cname ; parts.asm
+%ifdef BM_PAGER
+global vf_late_end, g_vf_ctx             ; late.asm
+%endif
 
 ; ----------------------------------------------------------------------------
 ; crc_upd(edi = crc, rsi = bytes, rdx = length) -> eax: crc32's value (no
@@ -687,6 +690,48 @@ vf_end:
     pop     rbx
     ret
 
+%ifdef BM_PAGER
+; vf_late_end(rdi = plat_env) -> rax = 0, or -1 with ENV_ERRMSG set: vf_end for a file that
+; was read after ExitBootServices (late.asm), from its first byte to its last, so that every
+; block has been compared. The firmware's memory is not given back any more
+vf_late_end:
+    push    rbx
+    mov     rbx, rdi
+    cmp     qword [rel g_vf_state], VF_FAILED
+    je      .mismatch
+    cmp     qword [rel g_vf_state], VF_ON
+    jne     .ok
+    xor     edi, edi
+    call    vf_pending
+    test    rax, rax
+    jns     .unread
+    KPUTS   "model check: verified against "
+    lea     rdi, [rel g_vf_cname]
+    call    kputs
+    KPUTS   `\n`
+.ok:
+    xor     eax, eax
+    pop     rbx
+    ret
+.unread:                                ; (cannot be: every byte went through vf_feed)
+    call    msg_reset
+    lea     rdi, [rel s_err_read]
+    call    msg_cat
+    call    msg_model
+    lea     rdi, [rel s_nl]
+    call    msg_cat
+    mov     qword [rel g_vf_state], VF_FAILED
+    jmp     .fail
+.mismatch:
+    call    vf_mismatch_msg
+.fail:
+    lea     rax, [rel g_vf_msg]
+    mov     [rbx + ENV_ERRMSG], rax
+    mov     rax, -1
+    pop     rbx
+    ret
+%endif
+
 ; free_scratch(): vf_end's scratch block (r12 of vf_end)
 free_scratch:
     sub     rsp, 8
@@ -989,11 +1034,13 @@ vf_names_tab:   dq n_none, n_off, n_unv, n_ver, n_fail
 
 section .bss
 alignb 8
-g_vf_state:     resq 1
 g_vf_ticks:     resq 1                  ; TSC ticks spent on the check
-g_vf_check:     resq 1                  ; u32 the check file's own CRC (receipt.asm)
 g_vf_clmul:     resq 1
 g_vf_mlen:      resq 1
+g_vf_reread:    resq 1
+g_vf_ctx:                               ; one file's check, VF_CTX_SIZE bytes: late.asm has two under way
+g_vf_state:     resq 1
+g_vf_check:     resq 1                  ; u32 the check file's own CRC (receipt.asm)
 g_vf_st:        resq 1                  ; block states (8 bytes each)
 g_vf_shift:     resq 1
 g_vf_size:      resq 1                  ; payload bytes
@@ -1003,6 +1050,6 @@ g_vf_buflen:    resq 1
 g_vf_nblk:      resq 1
 g_vf_stlen:     resq 1
 g_vf_bad:       resq 1                  ; offset of the block that did not match
-g_vf_reread:    resq 1
 g_vf_cname:     resb NAME_MAX
+                resb VF_CTX_SIZE - ($ - g_vf_ctx) ; (an error here: bm.inc has too few)
 g_vf_msg:       resb MSG_MAX

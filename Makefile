@@ -3621,9 +3621,10 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
 # instance with NitroTPM (nitro.asm) and measures the GPU's firmware too, and takes a model
-# larger than the memory (pager.asm) and a second file (ple.asm). nitro-echo is the same with
+# larger than the memory (pager.asm) and a second file (ple.asm), and reads them after
+# ExitBootServices on AWS (late.asm). nitro-echo is the same with
 # the test engine.
-BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple late
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
@@ -3898,6 +3899,16 @@ $(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/n
 test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
+
+# A disk controller that lies to the GPU images' driver (x86/baremetal/tests/nvme_attack.c, a Linux
+# program around it). NVME_ATTACK="SECONDS SEED"
+NVME_ATTACK  ?= 20 1
+$(BMX_BUILD)/nvme_attack: $(BMX_DIR)/tests/nvme_attack.c $(BMX_BUILD)/platform-gpu/nvme.o
+	$(X86_OBJCOPY) $(foreach s,known open first mem ns ahead seg piece,--globalize-symbol=g_nv_$(s)) $(BMX_BUILD)/platform-gpu/nvme.o $@.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,noexecstack $< $@.o -o $@
+.PHONY: test-nvme-attack-x86
+test-nvme-attack-x86: $(BMX_BUILD)/nvme_attack
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/nvme_attack $(NVME_ATTACK)
 
 # Hostile bodies for the routes that read JSON (x86/baremetal/tests/vec_attack.c, a
 # Linux program around the images' own objects): lists longer than they were counted,

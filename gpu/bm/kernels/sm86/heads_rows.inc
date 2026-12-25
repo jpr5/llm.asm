@@ -23,11 +23,11 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8, PC_ANY,
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_2, 0, k_h_attn, 128, 0x4000, 64, 1, a_h_attn, 0, 26, 0
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_4, 0, k_h_attn, 128, 0x6000, 128, 1, a_h_attn, 0, 26, 0
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_h_attn, 128, 0xA000, 256, 1, a_h_attn, 0, 26, 0
-; ... of heads of 128, a group's heads together (heads_wide.inc)
-TROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hw_att_16, 0, k_h_attn_q16, 232, 0xC000, 128, 1, a_hw_attn16, 0, 26, 0
-TROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hw_att, 0, k_h_attn_q, 232, 0xC000, 128, 1, a_hw_attn, 0, 26, 0
-TROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8, PC_ANY, p_hw_q8_16, 0, k_h_attn_q16, 232, 0xC000, 128, 1, a_hw_attn16_q, 0, 26, 0
-TROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8, PC_ANY, p_hw_q8, 0, k_h_attn_q, 232, 0xC000, 128, 1, a_hw_attn_q, 0, 26, 0
+; ... of heads of 128, a group's heads together (heads_wide.inc; the int8 rows' on Ada: hw_early)
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hw_att_16, 0, k_h_attn_q16, 232, 0xC000, 128, 1, a_hw_attn16, 0, 26, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hw_att, 0, k_h_attn_q, 232, 0xC000, 128, 1, a_hw_attn, 0, 26, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8, PC_ANY, p_hw_q8_16, 0, k_h_attn_q16, 232, 0xC000, 128, 1, a_hw_attn16_q, 0, 26, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8, PC_ANY, p_hw_q8, 0, k_h_attn_q, 232, 0xC000, 128, 1, a_hw_attn_q, 0, 26, 0
 ; ---- exact (exact_rows.inc's and dense_rows.inc's of heads of 128)
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_b, 0, k_x_rope_b_h64, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_p, 0, k_x_rope_p_h64, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
@@ -55,7 +55,7 @@ EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm, 
 ; 26B-A4B's feed-forward: 2112), exact, any family. A few tokens' matrices: newx_rows.inc
 EROW OP_EMBED, WT_Q8_0, LP, ANY, 0, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q80, 72, 0x400, 256, 1, a_h_embed, 0, 0, 0
 %ifndef XGL_OFF
-XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgl, 0, 26, 0
+EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
 %endif
 GXROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_gm_gs_w, 0, k_x_gw_q80, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

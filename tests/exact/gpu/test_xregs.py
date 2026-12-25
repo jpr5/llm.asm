@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/exact_rows.inc,
-heads_rows.inc, gemma_rows.inc, gptoss_rows.inc, newx_rows.inc, q5r_rows.inc, nemotron_rows.inc, mamba_rows.inc, nmoe_rows.inc, muse_rows.inc, ink_rows.inc and qwen4_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
+heads_rows.inc, qwen35_rows.inc, gemma_rows.inc, gptoss_rows.inc, newx_rows.inc, q5r_rows.inc, nemotron_rows.inc, mamba_rows.inc, nmoe_rows.inc, muse_rows.inc, ink_rows.inc and qwen4_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
 with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
@@ -28,7 +28,7 @@ def main():
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
             + open(os.path.join(d, "exact_q4_rows.inc")).readlines() \
-            + sum((open(os.path.join(d, x)).readlines() for x in ("heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "q5r_rows.inc", "new120_rows.inc", "nemotron_rows.inc", "mamba_rows.inc", "nmoe_rows.inc", "muse_rows.inc", "ink_rows.inc", "qwen4_rows.inc")), []):
+            + sum((open(os.path.join(d, x)).readlines() for x in ("qwen35_rows.inc", "heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "q5r_rows.inc", "new120_rows.inc", "nemotron_rows.inc", "mamba_rows.inc", "nmoe_rows.inc", "muse_rows.inc", "ink_rows.inc", "qwen4_rows.inc")), []):
         if re.match(r"\s*(%1|[XBEMT]?ROWF?)\s+OP_", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith(("k_x_", "k_h_", "k_g_", "k_q4_attn_")):

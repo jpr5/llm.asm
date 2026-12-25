@@ -31,6 +31,8 @@ against the CPU engine on a small file.
                       that touches what a launch of the chain beside it wrote is
                       an error: on a GPU the two run at the same time.  The one
                       exception is said where it is made
+  --no-noise          MUFU without the emulator's 0 .. 2 ulp of its own: for two traces whose bytes are compared (the
+                      noise goes by CTA, and which one joins a launch's parts is open)
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
@@ -38,7 +40,12 @@ against the CPU engine on a small file.
                       build's trace (link120.sh): the emulator reads their sm_86
                       form, which scripts/gpu/ops.sh's tieops has
   -v                  each launch
-  --names             run nothing: each launch's kernel and grid up to the argmax
+  --host-reads        what the kernels read from the computer's memory (allocations a card reaches over PCIe), by kernel:
+                      launches, CTAs, loads (an instruction of one warp) and the 32-byte pieces they ask for; the same
+                      for memory of the card that the CPU writes. A launch that writes into either without being an
+                      argmax is an error
+  --names             run nothing: each launch's kernel and grid up to the argmax; with --host-reads also which have
+                      an address in the CPU's state block among their constants
 """
 import bisect
 import os
@@ -58,6 +65,7 @@ IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_cod
           "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
           "ma_k_gemv_f32_4w": "ma_sass_moe_end", "kq128_start": "kq128_end"}
 
+STATE_BLOCK = 16384             # the bytes of the state block and a chunk's ids (gpu/bm/runtime/ops/prog.asm alloc_forms)
 CODE_ROOM = 16384 + 4096        # what the encoder leaves behind each (gpu/bm/runtime/ops/encoders/qmd3.asm)
 
 
@@ -106,6 +114,22 @@ class DevMemory(xemu.Memory):
     def __init__(self):
         super().__init__()
         self.ranges = []
+        self.watch, self.count = [], None       # --host-reads: (first, end, which), and [loads, pieces, writes] of each
+
+    def loaded(self, va, n, cta):
+        """one load of a warp of each of the CTAs that the emulator runs at once: the lanes' addresses and CTAs"""
+        for a, e, which in self.watch:
+            hit = (va >= a) & (va < e)
+            if hit.any():
+                at, by = va[hit], cta[hit]
+                self.count[which][0] += len(np.unique(by))
+                self.count[which][1] += len(np.unique(np.concatenate([by << 44 | at >> 5, by << 44 | (at + n - 1) >> 5])))
+
+    def scatter(self, va, n, val):
+        for a, e, which in self.watch if self.count is not None else ():
+            if ((va >= a) & (va < e)).any():
+                self.count[which][2] += 1
+        super().scatter(va, n, val)
 
     def read(self, va, n):
         for a, size in self.ranges:
@@ -307,6 +331,27 @@ def opt(name, default, conv=int):
     return conv(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else default
 
 
+def count_loads(mem):
+    """each load of a warp told to mem.loaded"""
+    ldg = xemu.Cta._ldg
+
+    def counted(self, w, a, g, n, signed):
+        on, va = self._lanes_at(w, a[2], a[3], g, n, True, "misaligned load")
+        mem.loaded(va, n, (np.arange(len(g)) if on is None else on) // (len(g) // self.n))
+        ldg(self, w, a, g, n, signed)
+    xemu.Cta._ldg = counted
+
+
+def told(seen):
+    """--host-reads' table"""
+    print("%-40s %8s %8s | %10s %10s | %10s %10s" % ("", "", "", "computer's", "memory", "card's, by", "the CPU"))
+    print("%-40s %8s %8s | %10s %10s | %10s %10s" % ("kernel", "launches", "CTAs", "loads", "pieces", "loads", "pieces"))
+    rows = sorted(seen.items(), key=lambda r: (-r[1][2], -r[1][4]))
+    for name, r in rows + [("all", [sum(x) for x in zip(*seen.values())])]:
+        if any(r[2:]):
+            print("%-40s %8d %8d | %10d %10d | %10d %10d" % (name, *r))
+
+
 def main():
     engine, trace = sys.argv[1], sys.argv[2]
     stop_n = opt("--stop-at-argmax", 1)
@@ -318,8 +363,14 @@ def main():
     madef = opt("--made", None, str)
     made = pickle.load(open(madef, "rb")) if madef and os.path.exists(madef) else {}
     audit = "--audit" in sys.argv
+    if "--no-noise" in sys.argv:
+        xemu.Cta.ulps = lambda self: np.zeros(self.L, np.int32)
     jobs = opt("--jobs", 1)
     verbose, names = "-v" in sys.argv, "--names" in sys.argv
+    host_reads = "--host-reads" in sys.argv
+    if host_reads and (jobs > 1 or "--last-first" in sys.argv):
+        raise SystemExit("replay: --host-reads counts in one process, in one order")
+    seen, wrong = {}, 0
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
     for line in subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n"):
@@ -331,6 +382,8 @@ def main():
     sa = [a for a, _ in syms]
     b = open(trace, "rb").read()
     mem = DevMemory()
+    if host_reads:
+        count_loads(mem)
     allocs = []
     kern_cache = {}
     code = code_of(opt("--code", None, str)) if "--code" in sys.argv else None
@@ -411,6 +464,8 @@ def main():
                 allocs.append((x, y))
                 allocs.sort()
                 mem.ranges.append((x, y))
+                if z & 3:                               # system memory; the card's that the CPU writes
+                    mem.watch.append((x, x + y, not z & 1))
             elif t in "DH":
                 if not names:
                     mem.write(x, b[p:p + y])
@@ -427,7 +482,12 @@ def main():
                 nargmax += is_argmax(name)
                 if nargmax == stop_n:
                     return 0
-                print(name, q[12], q[13] & 0xffff, q[14] & 0xffff)
+                far = ""                                # (that block alone: a pair of small numbers can look like another address;
+                                                        # from 64 bytes before it: a kernel may add an offset to what it is given)
+                if host_reads and any(a - 64 <= v < e - 64 and not which and e - a == STATE_BLOCK for i in range(0, 0x19c, 4) for v in struct.unpack_from("<Q", cb, 0x160 + i)
+                                      for a, e, which in mem.watch):
+                    far = " the state block"
+                print(name, q[12], q[13] & 0xffff, q[14] & 0xffff, far)
                 continue
             k, off, name = kernels_at(pa)
             if is_argmax(name):
@@ -438,6 +498,8 @@ def main():
                     if out and nargmax < stop_n:
                         lg.tofile("%s.%d" % (out, nargmax))
                 if nargmax == stop_n:
+                    if host_reads:
+                        told(seen)
                     print("replay: %d launches in %.0f s; logits at %#x, %d values" % (nl, time.time() - t0, lva, m))
                     if out:
                         lg.tofile(out)
@@ -445,7 +507,7 @@ def main():
                         pickle.dump(made, open(madef, "wb"))
                     if clash:
                         print("replay: %d times a launch touches what one beside it wrote" % clash)
-                    return clash != 0
+                    return clash != 0 or wrong != 0
             if any(name.startswith(x) for x in skip):
                 if verbose:
                     print("      skip %s" % name, flush=True)
@@ -491,9 +553,19 @@ def main():
             st = time.time()
             if lane and lane[0] != pair:
                 beside, pair = Side(), lane[0]
+            if host_reads:
+                mem.count = [[0, 0, 0], [0, 0, 0]]
             wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
                                      params=bytes(cb[0x160:0x300]), shmem=max(smem, 0x400),
                                      audit=audit and name.startswith(("k_x_", "k_h_")))
+            if host_reads:
+                c, mem.count = mem.count, None
+                if (c[1][2] or c[0][2]) and "argmax" not in name:
+                    wrong += 1
+                    print("replay: launch %d %s writes into %s" % (nl + 1, name, "the card's memory that the CPU writes" if c[1][2] else "the computer's memory"), flush=True)
+                r = seen.setdefault(name, [0] * 6)
+                for i, v in enumerate((1, len(order), *c[0][:2], *c[1][:2])):
+                    r[i] += v
             if lane and not lane[1]:
                 beside.add(name, wrote)
             for (other, how), va in hits.items():

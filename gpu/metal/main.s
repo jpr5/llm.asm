@@ -347,17 +347,20 @@ print_model:
         ldp     x29, x30, [sp], #32
         ret
 
-// is_eos(w0 = id) -> x0 1 for the model's EOS or <|endoftext|> (151643)
+// is_eos(w0 = id) -> x0 1 for the model's EOS or, in a gpt-oss file (another vocabulary) not,
+// Qwen's <|endoftext|> (151643)
 is_eos:
         LADR    x1, g_m
         ldr     x1, [x1, #M_EOS]
         cmp     x0, x1
         b.eq    1f
+        LDRG    x1, g_oss
+        cbnz    x1, 2f
         movz    w1, #0x4f9b                     // 151643
         movk    w1, #0x2, lsl #16
         cmp     w0, w1
         b.eq    1f
-        mov     x0, #0
+2:      mov     x0, #0
         ret
 1:      mov     x0, #1
         ret

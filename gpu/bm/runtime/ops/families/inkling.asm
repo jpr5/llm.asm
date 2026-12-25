@@ -67,7 +67,7 @@ scratch max(max(dim, qd), eff)
 
 visits count=nvis layer=V < le ? V : (V < lend ? ls + (V - ls) % nloop : V - (np - 1) * nloop)
 
-context cap=min(meta_or(@context_length,4096),65536) per_pos=4 cache=8*kvd*(((swa >> L) % 2) ? ring(win) : MAXSEQ) reserve=WTS+(nused*slot+(15+2*slots)*dim+3*qd+2*kvd+rd)*8192+536870912
+context cap=min(meta_or(@context_length,4096),65536) per_pos=4 cache=8*kvd*(((swa >> L) % 2) ? ring(win) : MAXSEQ) reserve=WTS+(nused*slot+(17+2*slots)*dim+2*rank+3*qd+2*kvd+rd)*8192+536870912
 
 tensor  emb      "token_embd.weight"  types q8_0  shape k=dim m=padded
 tensor  en       "token_embd_norm.weight"  types f32  shape k=dim
@@ -126,7 +126,7 @@ check dim > 0 && dim <= 8192 && dim % 256 == 0 && hd == 128 && nkv > 0 && nh % n
       nlayer <= 64 && count(@attention.sliding_window_pattern) == nlayer && swa % 2 == 1 && win > 0 && win <= 32768 && ext > 0 && \
       bs > 0 && np > 0 && np <= 16 && ls > 0 && ls < le && le <= nlayer && ls % bs == 0 && le % bs == 0 && nvis <= 128 && slots <= 32 && \
       rank > 0 && rank <= 256 && rank % 16 == 0 && floor > 0 && clip > 0.0 && rclip > 0.0 && scap > 0.0 && beta > 0.0 && beta2 > 0.0 && \
-      vocab > 0 && vocab <= padded && meta_or(@rope.dimension_count, 0) == 0 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 256 && \
+      vocab == count("tokenizer.ggml.tokens") && vocab > 0 && vocab <= padded && meta_or(@rope.dimension_count, 0) == 0 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 256 && \
       nexp % 8 == 0 && eff > 0 && eff <= 4096 && eff % 64 == 0
 
 act x      dim rows
@@ -141,7 +141,11 @@ act mq     dim rows               ; the messages
 act mk     dim rows
 act mv     dim rows
 act mf     dim rows
+act hs     dim rows               ; what q is made of in a later pass
 act xn     dim rows
+act xq     dim rows
+act cu     rank rows               ; res_ctl's low-rank rows, k's and v's, and q's
+act cs     rank rows
 act q      qd rows
 act g      qd rows
 act att    qd rows
@@ -189,26 +193,28 @@ graph forward
     end
     if V >= le && V < lend
       res_mix in2=ba out=mq a3=mk a4=mv a5=mf w=lq[L] first=nbs+1 n=nbe-nbs slots=slots eps=eps1
+    end
+    ; ---- two branches that need nothing of each other: k and v, and q with the bias's factors, the
+    ; sinks and the gate (fast mode's chunks have one int8 scratch: no branches there)
+    lane m=(CHUNK && !EXACT) ? 0 : 1
+    if V >= le && V < lend
       if (swa >> L) % 2
-        res_ctl in=hq in2=mk out=hk w=kdn[L] w1=kfo[L] w2=kga[L] eps=eps1
-        res_ctl in=hq in2=mv out=hv w=vdn[L] w1=vfo[L] w2=vga[L] eps=eps1
+        res_ctl in=hq in2=mk out=hk a3=cu w=kdn[L] w1=kfo[L] w2=kga[L] eps=eps1
+        res_ctl in=hq in2=mv out=hv a3=cu w=vdn[L] w1=vfo[L] w2=vga[L] eps=eps1
       else
-        res_ctl in=hk in2=mk out=hk w=kdn[L] w1=kfo[L] w2=kga[L] eps=eps1
-        res_ctl in=hv in2=mv out=hv w=vdn[L] w1=vfo[L] w2=vga[L] eps=eps1
+        res_ctl in=hk in2=mk out=hk a3=cu w=kdn[L] w1=kfo[L] w2=kga[L] eps=eps1
+        res_ctl in=hv in2=mv out=hv a3=cu w=vdn[L] w1=vfo[L] w2=vga[L] eps=eps1
       end
-      res_ctl in=hq in2=mq out=hq w=qdn[L] w1=qfo[L] w2=qga[L] eps=eps1
     end
     ; ---- k and v into the visit's caches (what reads a norm as floats, the sinks and the taps,
     ; before the matrices: fast mode's quantized rows come from them)
     if (swa >> L) % 2
       if V >= le && V < lend
         norm in=hk out=xn weight=an[L] eps=eps k=dim m=dim
-        matmul w=wk[L] in=xn out=k0 m=kvd k=dim
       else
         norm in=hq out=xn weight=an[L] eps=eps k=dim m=dim
-        matmul w=snk[L] in=xn out=sn
-        matmul w=wk[L] in=xn out=k0 m=kvd k=dim
       end
+      matmul w=wk[L] in=xn out=k0 m=kvd k=dim
       conv_res in=k0 out=k1 w=ck[L] state=sk c=c5
       heads in=k1 cache=kc nh=nkv hdim=hd ring=ring(win) max=clip
       if V >= le && V < lend
@@ -217,10 +223,6 @@ graph forward
       matmul w=wv[L] in=xn out=k0 m=kvd k=dim
       conv_res in=k0 out=k1 w=cv[L] state=sv c=c5
       heads in=k1 cache=vc nh=nkv hdim=hd ring=ring(win) eps=eps1
-      if V >= le && V < lend
-        norm in=hq out=xn weight=an[L] eps=eps k=dim m=dim
-        matmul w=snk[L] in=xn out=sn
-      end
     else
       norm in=hk out=xn weight=kn[L] eps=eps k=dim m=dim
       matmul w=tk[L] in=xn out=tp
@@ -232,20 +234,36 @@ graph forward
       matmul w=wv[L] in=xn out=k0 m=kvd k=dim
       conv_res in=k0 in2=tp out=k1 w=cv[L] state=sv c=c9 hdim=hd
       heads in=k1 cache=vc nh=nkv hdim=hd ring=MAXSEQ eps=eps1
-      norm in=hq out=xn weight=qn[L] eps=eps k=dim m=dim
-      matmul w=snk[L] in=xn out=sn
     end
     ; ---- q, the bias's factors, the gate
-    matmul w=wq[L] in=xn out=q m=qd k=dim
-    matmul w=wr[L] in=xn out=r m=rd k=dim
-    matmul w=wg[L] in=xn out=g m=qd k=dim
+    lane m=(CHUNK && !EXACT) ? 0 : 2
+    if V >= le && V < lend
+      res_ctl in=hq in2=mq out=hs a3=cs w=qdn[L] w1=qfo[L] w2=qga[L] eps=eps1
+      if (swa >> L) % 2
+        norm in=hs out=xq weight=an[L] eps=eps k=dim m=dim
+      else
+        norm in=hs out=xq weight=qn[L] eps=eps k=dim m=dim
+      end
+    else
+      if (swa >> L) % 2
+        norm in=hq out=xq weight=an[L] eps=eps k=dim m=dim
+      else
+        norm in=hq out=xq weight=qn[L] eps=eps k=dim m=dim
+      end
+    end
+    matmul w=snk[L] in=xq out=sn
+    matmul w=wq[L] in=xq out=q m=qd k=dim
+    matmul w=wr[L] in=xq out=r m=rd k=dim
+    matmul w=wg[L] in=xq out=g m=qd k=dim
     if (swa >> L) % 2
       heads in=q out=q scale=qc[L] nh=nh hdim=hd max=clip
       heads in=r out=r scale=rc[L] nh=nh hdim=nrel max=rclip
+      lane m=0
       attn_rel in=q in2=sn a3=r out=att w=tab[L] kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=ring(win)*hd*4 scale=scale window=win ring=ring(win)
     else
       heads in=q out=q scale=qc[L] tau=tau nh=nh hdim=hd max=clip
       heads in=r out=r scale=rc[L] tau=tau nh=nh hdim=nrel max=rclip
+      lane m=0
       attn_rel in=q in2=sn a3=r out=att w=tab[L] kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*4 scale=scale ring=MAXSEQ
     end
     sgate in=att in2=g out=att m=qd k=qd
@@ -254,7 +272,7 @@ graph forward
     ; ---- the experts
     res_mix in=x in2=bk out=hq w=fq[L] first=0 n=L/bs+2 slots=slots eps=eps1
     if V >= le && V < lend
-      res_ctl in=hq in2=mf out=hq w=fdn[L] w1=ffo[L] w2=fga[L] eps=eps1
+      res_ctl in=hq in2=mf out=hq a3=cu w=fdn[L] w1=ffo[L] w2=fga[L] eps=eps1
     end
     norm in=hq out=xn weight=fn[L] eps=eps k=dim m=dim
     ; flags: over their sum (1) + 1e-20 (8), sigmoids (2); gate and up in one (4)

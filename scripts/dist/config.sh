@@ -187,6 +187,15 @@ EOF
 # own default is 2,048 tokens, small because every slot holds a cache of it. Qwen4 runs
 # one sequence and needs a 64 GB machine anyway: 8,192 take it to 32.2 GiB.
 row_ctx() { case $R_MODEL in qwen4-35b-a3b) echo 8192 ;; *) echo 2048 ;; esac; }
+# weights_license: the licence of the row's weights, as the labels name it
+weights_license() {
+	case $R_KIND:$R_MODEL in
+	user:*) echo LicenseRef-Weights ;;               # /licenses/WEIGHTS-LICENSE.TXT, the owner's
+	*:nemotron-3-nano-*) echo LicenseRef-NVIDIA-Nemotron-Open-Model-License ;;
+	*:nemotron-3.5-*) echo LicenseRef-OpenMDW-1.1 ;;
+	*) echo Apache-2.0 ;;
+	esac
+}
 has_form() { case ",$R_FORMS," in *",$1,"*) return 0 ;; esac; return 1; }
 
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }

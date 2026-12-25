@@ -283,9 +283,13 @@ image and `cosign verify` works against any of them.
 
 Sizes to plan with: an image is its weights plus about 8 MB. The published
 Qwen3 Q8_0 images are 615 MB, 1.8 GB and 4.3 GB per platform. Both
-platforms and both kinds of a row hold the same model file, so a registry
-should store that layer once; whether the layer digest is in fact the same
-across platforms, kinds and rebuilds was not checked. The largest layer
+platforms of a row share the layer with the model file, so a registry stores it
+once. Releases later than v0.8.6 share it with each other too: the file and its
+folder get a fixed date in the image (`Dockerfile`, `scripts/gpu/container.sh`),
+and two dry runs of different commits gave the same digest. Up to v0.8.6 the
+date was the build's, so each release stored every model again: v0.8.6 added
+72 GB to each registry. Nothing deletes old releases from ECR Public, which held
+about 810 GB of them on December 25, 2026, and only 50 GB a month are free. The largest layer
 (4.3 GB) is under ECR Public's 10,000 MiB per layer [2] and under Cloud
 Run's 9.9 GB for images from Docker Hub or a remote repository [5].
 
@@ -1205,7 +1209,13 @@ build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
 GPU images and no [GPU containers](#gpu-containers)) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
-they are. On a tag the release workflow's `gpu` job, one per row and
+they are. A fetch row's container downloads its model, but a disk image would carry it, 12 GB
+and more for each family.  So the release makes disk images of such a row only when the variable
+`DIST_GPU_DISK_ROWS` names it too.  `gpt-oss-20b-mxfp4` and `gemma-4-26b-a4b-it-ud-q4_k_m` are
+prepared for that: 12.4 GB and 17.3 GB for each family, which AWS stores as long as the release's
+AMIs are kept.
+
+On a tag the release workflow's `gpu` job, one per row and
 family:
 
 1. downloads NVIDIA's pinned driver package from NVIDIA and checks it and
@@ -1275,6 +1285,16 @@ the newest ten releases stay, the newest public one, and those that
 | `nvidia-linux` | NVIDIA's kernel driver: A10G, L4, L40S, V100, Blackwell ([gpu/README.md](../gpu/README.md#the-gpu-container)) | `gpu-ROW-vVERSION` | of `DIST_GPU_ROWS` |
 | `amd-v710` | AMD's Radeon PRO V710, on TIE's own driver ([GPU-AMD.md](GPU-AMD.md#the-container)) | `gpu-amd-v710-ROW-vVERSION` | those of them with the form `container-amd-v710` in `models.tsv`: `qwen3-4b-q4_k_m` |
 
+**Rows whose container downloads the model.**  ghcr.io takes at most 10 GB in a layer.  A larger model is a
+[fetch row](#fetch-rows) with the form `container-nvidia-linux`: the image has the pinned address, size and
+SHA-256, and the server downloads the file into `/models` on first start and checks it.  Before the build,
+`scripts/tie build` reads the header of the real file and holds it against what the GPU engine reads.  To publish them,
+the variable is
+
+    gh variable set DIST_GPU_ROWS --body "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0"
+
+A row that is on `hold` in `models.tsv` (Muse Glimmer, Gemma 4 31B) is built and checked by hand, and a release refuses it.
+
 For each it
 
 1. builds the image with `scripts/tie build` into a registry on the runner, with
@@ -1287,7 +1307,9 @@ For each it
    `NOTICE.TXT`;
 3. starts it, and it has to say that it finds no GPU.  For the V710 the same
    engine program first has to give the CPU engine's answers on an emulator of
-   the card (`make test-gpu-v710`);
+   the card (`make test-gpu-v710`).  An image that downloads its model gets small files from a server on the
+   runner instead (`scripts/gpu/fetch_container_test.py`): one cut off, one stopped half-way, wrong ones, and a disk that is
+   too small.  Then Hugging Face is asked whether it still has the pinned files, by size and SHA-256;
 4. on a version tag, with `push`: copies that image to `ghcr.io/OWNER/IMAGE` by
    digest, mirrors it, signs it and attests its model in every repository, and
    verifies that, with the scripts of the other images (`mirror.sh`, `sign.sh`,
@@ -1380,7 +1402,7 @@ runtime.
 
 ## Images with attestation, and the program tie
 
-**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it, and none of this has run in the release workflow yet.
+**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it.  It has run in dry runs of the release workflow only.
 
 With it, a tag does two more things:
 
@@ -1396,15 +1418,15 @@ tie-macos-arm64  tie-macos-amd64  tie-linux-amd64  tie-linux-arm64  tie-windows-
 
 What [`tie build`](build-your-own.md) puts a model beside goes in too: `parts.py` reads the engine and the server for each platform out of the release's server images, and the GPU program out of its NVIDIA container, each a layer of its own, and writes their digests into `server/internal/imagebuild/parts.json`.  The models are not downloaded.  Those layers have to stay in the registry as long as that `tie` is in use.
 
-With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system.  Only then does `tie build --raw` work, because the boot files are nowhere else but inside whole disks.  It is not set, and the job has not run yet.
+With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them on their own, as the signed image `parts-vVERSION`, together with the boot files of the images without an operating system.  Only then does `tie build --raw` work, because the boot files are nowhere else but inside whole disks.  It is not set.  The job has run in dry runs only.
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
 
-`publish` waits for the `tie` job.  A dry run (`attest_rows`) builds the images, checks the list against the runner's own registry, and builds `tie` without images.
+`publish` waits for the `tie` job.  A dry run (`attest_rows`) does the same with its own images.  Each job of a dry run has a registry of its own, so the image jobs keep their images without the models as artifacts of the run, and the later jobs serve them again (`rehearse.py`).  With `tag_jobs` the dry run also makes the parts image, and then `tie build` builds a container and both disk images from it.
 
 ### No-OS images for confidential VMs
 
-**Off until `DIST_CVM` is `yes`,** and then for the rows of `DIST_ATTEST_ROWS` that have a raw image.  No release has had it, and none of this has run in the release workflow yet.
+**Off until `DIST_CVM` is `yes`,** and then for the rows of `DIST_ATTEST_ROWS` that have a raw image.  No release has had it.  It has run in dry runs of the release workflow only.
 
 With it, `tie start azure --no-os` and `tie start google --no-os` find images.  A tag does this besides:
 
@@ -1633,6 +1655,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
 | `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` and `--boot NAME=FILE`: an image of them and the boot files |
+| `rehearse.py keep REF DIR`, `serve PORT DIR ...` | a dry run's images, without their models, from the job that built them to the jobs that read them |
 | `tie-program.sh MODEL=REF ...` | [the program `tie`](#images-with-attestation-and-the-program-tie): `STEPS="build sign upload"` |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
@@ -1684,7 +1707,9 @@ fetch.
 A dry run (from the Actions tab, `dry_run` on a branch; refused on a tag)
 builds and tests what a release would, and publishes nothing: no push to a
 registry (each job pushes to `registry:2` on its own runner), no mirror,
-signature, promotion, site update, release asset or AMI. Each smoke job
+signature, promotion, site update, release asset or AMI. With `tag_jobs` it
+also makes what only a tag makes otherwise: the import image, the Helm chart
+and the parts image. Each smoke job
 builds its own architecture's image with `scripts/tie build`, so its
 reference answer is recorded natively, serves it, runs `smoke.sh`, then
 restarts it with `TIE_EXACT=1` and checks the served manifest and chat
@@ -1716,14 +1741,16 @@ checks the others.
    | Variable | Without it | On December 24, 2026 |
    |---|---|---|
    | `DIST_ROWS` | no images | 21 rows |
-   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B |
+   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B.  gpu/README.md names five more, so the release stops until they are in it: [the list](#gpu-containers) |
+   | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system | not set |
    | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | **not set** |
    | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | not set |
    | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |
    | `DIST_PUBLISH_WITHOUT_GPU` | the release waits for its GPU images, as it should | not set |
 
-   `DIST_ATTEST_ROWS`, `DIST_CVM` and `DIST_PARTS` have never run in the release workflow.
-   Try the first two in a dry run (`attest_rows`, `cvm`).  The `parts` job runs on a tag only.
+   **Without `DIST_ATTEST_ROWS` the release stops here,** because the guide needs the program `tie`.
+   No release has had `DIST_ATTEST_ROWS`, `DIST_CVM` or `DIST_PARTS` yet.  Try all three in a dry run:
+   `attest_rows`, `cvm` and `tag_jobs`.
 4. **README.**  Its text and commands are true for the new version.  `git grep -n
    "next release"` finds what we said would come: in the README, `docs/START.md`,
    `docs/ATTESTED-GPU.md` and others.
@@ -1742,8 +1769,14 @@ checks the others.
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.
 
-A [dry run](#scripts) on the branch builds and tests all of it first.  It gives
-a warning, not an error, for the second and the third check, and skips the first.
+A [dry run](#scripts) on the branch builds and tests all of it first, and publishes nothing.
+It gives a warning, not an error, for the second and the third check, and skips the first.
+Everything that a release makes, with the variables' rows:
+
+    gh workflow run release.yml --ref BRANCH -f version=0.0.0 -f dry_run=true \
+      -f rows="$(gh variable get DIST_ROWS)" -f attest_rows=qwen3-4b-q4_k_m -f cvm=true -f tag_jobs=true
+
+What it can't try: signatures, uploads, the mirrors, the clouds' images and their boots.
 
 ## After the release is out
 

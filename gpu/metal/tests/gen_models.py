@@ -6,6 +6,7 @@ that tie-metal runs in exact mode, for tests of whole requests; all without a NA
                    tests/exact/gpu/gen_fam_gguf.py
   synth-qwen4      Qwen4, and its second file, the PLE table, synth-qwen4.gguf.ple:
                    the case qwen4-256 of tests/exact/models_test.py
+  synth-gptoss     gpt-oss, the case gpt-oss-wide there
 numpy; fixed seeds."""
 import os
 import subprocess
@@ -34,7 +35,7 @@ def qwen3():
                    shape=(256, 512, 2, 2, 1, 128), mtypes=types)[0]
 
 
-NAMES = sys.argv[2:] or ["synth-qwen3", "synth-q35-g4", "synth-q35moe-g4", "synth-qwen4"]
+NAMES = sys.argv[2:] or ["synth-qwen3", "synth-q35-g4", "synth-q35moe-g4", "synth-qwen4", "synth-gptoss"]
 os.makedirs(sys.argv[1], exist_ok=True)
 for name in NAMES:
     if name == "synth-qwen3":
@@ -44,6 +45,9 @@ for name in NAMES:
         blob, ple = models_test.CASES["qwen4-256"]["build"]()
         write(name + ".gguf", blob)
         write(name + ".gguf.ple", ple)
+    elif name == "synth-gptoss":
+        import models_test
+        write(name + ".gguf", models_test.CASES["gpt-oss-wide"]["build"]())
     elif name in ("synth-q35-g4", "synth-q35moe-g4"):
         subprocess.run([sys.executable, os.path.join(ROOT, "tests", "exact", "gpu", "gen_fam_gguf.py"), "--out", sys.argv[1], "--only", name + ".gguf"], check=True)
     else:

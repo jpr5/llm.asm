@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 type Server struct {
@@ -912,11 +914,11 @@ func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Req
 // minLogprob stands in for minus infinity, which JSON cannot carry.
 const minLogprob = -9999.0
 
-func jsonLogprob(v float64) float64 {
+func jsonLogprob(v float64) decimal.Number {
 	if math.IsNaN(v) || v < minLogprob {
 		return minLogprob
 	}
-	return v
+	return decimal.Number(v)
 }
 
 func byteInts(b []byte) []int {

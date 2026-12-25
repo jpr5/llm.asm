@@ -25,7 +25,7 @@ OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swi
        23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index',
        18: 'norm_add', 19: 'softcap', 27: 'geglu', 28: 'add_bias', 29: 'norm_mul', 30: 'sgate',
        32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto', 37: 'copy', 38: 'hc_cat', 39: 'norm_mix', 40: 'lane',
-       31: 'res_mix', 41: 'res_ctl', 42: 'conv_res', 43: 'heads', 44: 'attn_rel'}
+       31: 'res_mix', 41: 'res_ctl', 42: 'conv_res', 43: 'heads', 44: 'attn_rel', 45: 'ple_in', 46: 'ple_gate'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 300: ('rows', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -34,7 +34,7 @@ ATT = {48: ('qnorm', 6), 56: ('knorm', 6), 64: ('kcache', 8), 72: ('vcache', 8),
        80: ('cos', 9), 88: ('sin', 9), 96: ('nh', 1), 100: ('nkv', 1), 104: ('hdim', 1),
        108: ('kvstride', 1), 112: ('scale', 2), 116: ('eps', 2), 120: ('flags', 1),
        124: ('rot', 1), 152: ('maxseq', 1), 128: ('bq', 6), 136: ('bk', 6), 144: ('bv', 6),
-       156: ('kpool', 1), 160: ('window', 1), 168: ('sink', 6)}
+       156: ('kpool', 1), 160: ('window', 1), 164: ('kvof', 1), 168: ('sink', 6)}
 HC = {48: ('hc', 1), 52: ('eps', 2), 56: ('flags', 1)}
 DELTA = {48: ('state', 8), 56: ('nqk', 1), 60: ('nv', 1), 64: ('dk', 1), 68: ('dv', 1)}
 PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
@@ -59,6 +59,7 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'res_ctl': {48: ('eps', 2)},
           'conv_res': {48: ('state', 8), 56: ('c', 2), 60: ('hdim', 1)},
           'heads': {48: ('scale', 6), 56: ('tau', 9), 64: ('cache', 8), 72: ('nh', 1), 76: ('hdim', 1), 80: ('ring', 1), 84: ('max', 2), 88: ('eps', 2)},
+          'ple_in': {48: ('weight', 6), 56: ('eps', 2), 60: ('c', 2), 64: ('c2', 2), 68: ('n', 1)}, 'ple_gate': {48: ('col', 1), 52: ('ldx', 1)},
           'attn_rel': {64: ('kcache', 8), 72: ('vcache', 8), 96: ('nh', 1), 100: ('nkv', 1), 104: ('hdim', 1), 108: ('kvstride', 1), 112: ('scale', 2), 160: ('window', 1), 164: ('ring', 1)},
           'scale': {48: ('c', 2)}, 'softcap': {48: ('c', 2)},
           'norm_mul': {48: ('weight', 6), 56: ('eps', 2), 64: ('c', 2)},

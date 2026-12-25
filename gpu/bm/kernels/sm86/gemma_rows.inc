@@ -15,6 +15,8 @@
 BROW OP_NORM_ADD, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_few_r, 0, k_x_norm_add, 72, 0x400, 512, 1, a_gm_norm_add, 0, 0, 0
 BROW OP_NORM_ADD, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_k32_r, 0, k_x_norm_add_b, 72, 0x400, 128, 1, a_gm_norm_add, 0, 0, 0
 BROW OP_NORM_MUL, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_k32, 0, k_x_norm_mul, 72, 0x400, 128, 1, a_gm_norm_mul, 0, 0, 0
+BROW OP_PLE_IN, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_ple_in, 0, k_x_gm_pin, 112, 0x400, 32, 1, a_gm_ple_in, 0, 0, 0
+BROW OP_PLE_GATE, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_gm_pgate, 56, 0x400, 256, 1, a_gm_ple_gate, 0, 0, 0
 BROW OP_SOFTCAP, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_softcap, 48, 0x400, 256, 1, a_gm_softcap, 0, 0, 0
 ; 26B-A4B: the router, without a bias; the experts by lists of tokens
 ; (moe_lists_args.inc), gate | up on the file's Q4_K blocks; on Q8_0 rows: gptoss_rows.inc's
@@ -32,7 +34,7 @@ EROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p
 ; ---- on the GPUs that have run them with the model (gm_new, prog.asm), and with TIE_FAST=t, TIE_EXACT=t:
 ; the norms between two matrix products (gemma_mix.inc), the norm behind them too; for
 ; one token and in exact mode the int8 rows are FMT_Q8E's, for a chunk in fast mode FMT_Q8's
-; (in a model with Q4_K or Q6_K matrices FMT_Q8S's, and for one token FMT_Q8_1's: no card has run that)
+; (in a model with Q4_K or Q6_K matrices FMT_Q8S's, and for one token FMT_Q8_1's)
 ; (one token's in the carveout of the launches around it: 32 KB shared)
 ; GM_MIX row, B class, the int8 form, argument writer, carveout [, s: p_gm_*s]
 %macro GM_MIX 5-6
@@ -45,7 +47,7 @@ EROWF OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p
 %1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_120%6, 0, k_x_norm_mix1_120, 104, 0x6400, 512, 1, %4, 0, %5, 0
 %1 OP_NORM_MIX, WT_NONE, LA, %2, FAM_QWEN3, FMT_F32, FMT_F32|%3, PC_ANY, p_gm_mix_168%6, 0, k_x_norm_mix1_168, 128, 0x6400, 512, 1, %4, 0, %5, 0
 %endmacro
-GM_MIX TROW, ONE, FMT_Q8_1, a_gm_mix81, 0, s
+GM_MIX GROW, ONE, FMT_Q8_1, a_gm_mix81, 0, s
 GM_MIX GROW, ONE, FMT_Q8E, a_gm_mix, 0
 GM_MIX GROW, MANY, (FMT_Q8|FMT_Q8S), a_gm_mixs, 26, s
 GM_MIX GROW, MANY, FMT_Q8, a_gm_mixb, 26
@@ -56,6 +58,9 @@ GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gel
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq6_gelu_128, 248, 0xD400, 256, 1, q_kh_glu, 0, 0, 0
 ; ... attention's matrices, split between CTAs or not
 GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh, 0, 0, 0
+; (Q6_K with each 32 weights brought to one scale, kq6r.inc: attention's, then the down matrix of a fused pair)
+GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh, 0, 0, 0
+GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dng, 0, k_kq6r_imma_128, 248, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, q_kh, 0, 0, 0
 ; ... and the Q8_0 products of a chunk on the same tiles
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_k80_gelu, OP_GEGLU, k_k80_gelu_128, 232, 0xD000, 256, 1, q_k80_gelu, 0, 0, 0

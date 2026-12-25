@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""test_gemma_shapes.py [TIEOPS] [--keep DIR] [--models 12b,31b,26b-a4b,muse,inkling]: the real shapes of Gemma 4 12B, 31B and
-26B-A4B, of Muse Glimmer 1.5 30B and of Inkling 2 Mini, start and record, without a GPU.
+"""test_gemma_shapes.py [TIEOPS] [--keep DIR] [--models 12b,31b,26b-a4b,e2b,e4b,muse,inkling]: the real shapes of Gemma 4 12B, 31B,
+26B-A4B, E2B and E4B, of Muse Glimmer 1.5 30B and of Inkling 2 Mini, start and record, without a GPU.
 
 The small files of gen_fam_gguf.py have the real head groupings and small everything else. Here: sparse files with
 the real models' dimensions, layer pattern, vocabulary size and per-tensor types (their matrices are holes, so a
@@ -28,20 +28,23 @@ import inkling_test as it  # noqa: E402
 Q8, Q4, Q6 = gt.T_Q8_0, gt.T_Q4_K, gt.T_Q6_K
 MODELS = {"12b": dict(dim=3840, hidden=15360, layers=48, heads=16, kvs=8, kvg=1),
           "31b": dict(dim=5376, hidden=21504, layers=60, heads=32, kvs=16, kvg=4),
+          "e2b": dict(dim=1536, hidden=[6144] * 15 + [12288] * 20, layers=35, heads=8, kvs=1, kvg=1, ple=256, shared=20, every=5),
+          "e4b": dict(dim=2560, hidden=10240, layers=42, heads=8, kvs=2, kvg=2, ple=256, shared=18, every=6),
           "26b-a4b": dict(dim=2816, hidden=2112, layers=30, heads=16, kvs=8, kvg=2, moe=(128, 8, 704)),
           "muse": dict(dim=6656, hidden=19968, layers=52, heads=32, kvh=2),
           "inkling": dict(dim=2304, heads=24, kvh=8, hd=128, layers=24, block=6, core=(6, 18), passes=3, rank=64, experts=128, used=8, ffn=1152,
                           window=1024, extent=1024, floor=8192, q8_from=20, padded=201024)}
 MIXES = {"muse": ("q4_k", "q4_k_m"), "inkling": ("ud-q4_k_m",)}      # (Meta's file; Q6_K among the types)
 WINDOW = 1024
-RAN = (("31b", "q4_k_m"), ("31b", "q8_0"), ("26b-a4b", "q4_k_m"))   # (the 31B's Q8_0 rows are Qwen3's, by the width)
+RAN = (("12b", "q4_k_m"), ("12b", "q8_0"), ("31b", "q4_k_m"), ("31b", "q8_0"), ("26b-a4b", "q4_k_m"))   # (the 12B's and the 31B's Q8_0 rows are Qwen3's, by the width)
 
 
 def types_of(mix, layers, moe):
     """Per-tensor types: Q8_0 throughout, or llama.cpp's Q4_K_M (attn_v and ffn_down Q6_K in half the layers)."""
     if mix == "q8_0":
-        return {}
-    t = {k: Q4 for k in ("emb", "q", "k", "v", "o", "gate", "up", "down", "gu_exps")}
+        return {"ple_proj": Q8}
+    t = {k: Q4 for k in ("emb", "q", "k", "v", "o", "gate", "up", "down", "gu_exps", "ple_emb", "ple_gate", "ple_out")}
+    t["ple_proj"] = Q8
     for i in range(layers):
         if i < layers // 8 or i >= 7 * layers // 8 or (i - layers // 8) % 3 == 2:
             t["blk.%d.attn_v.weight" % i] = t["blk.%d.ffn_down.weight" % i] = Q6
@@ -71,11 +74,11 @@ def write_inkling():
 
 def write(path, name, mix, vocab):
     m = MODELS[name]
-    pattern = [(i + 1) % 6 != 0 for i in range(m["layers"])]
+    pattern = [(i + 1) % m.get("every", 6) != 0 for i in range(m["layers"])]
     head, vecs, size = write_muse(mix) if name == "muse" else write_inkling() if name == "inkling" else gt.build(np.random.default_rng(1), dim=m["dim"], hidden=m["hidden"], pattern=pattern, heads=m["heads"],
                                 kvs=m["kvs"], hds=256, kvg=m["kvg"], hdg=512, window=WINDOW, softcap=30.0, vocab=vocab[0],
                                 merges=vocab[1], types=types_of(mix, m["layers"], m.get("moe")), ctx=262144, moe=m.get("moe"),
-                                blank=True)
+                                blank=True, ple=m.get("ple", 0), shared=m.get("shared", 0), no_v_global="ple" not in m)
     with open(path, "wb") as f:
         f.write(head)
         for at, b in vecs:
@@ -89,7 +92,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tieops", nargs="?", default=os.path.join(ROOT, "build/gpu/ops/tieops"))
     ap.add_argument("--keep", help="write the files here and leave them")
-    ap.add_argument("--models", default="12b,31b,26b-a4b")
+    ap.add_argument("--models", default="12b,31b,26b-a4b,e2b,e4b")
     a = ap.parse_args()
     tieops, bad = os.path.abspath(a.tieops), 0
     vocab = gt.vocabulary(262144)

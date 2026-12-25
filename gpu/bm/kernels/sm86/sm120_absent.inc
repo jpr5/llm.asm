@@ -57,12 +57,9 @@
 %define k_x_gt_q40 pack_absent
 %define k_x_gv_mx pack_absent
 %define k_x_gv_q80 pack_absent
-%define k_x_nm_act pack_absent
-%define k_x_nm_act2 pack_absent
-%define k_x_nm_tiles pack_absent
-%define k_x_gd_q40 pack_absent
-%define k_x_ge_q40 pack_absent
-%define k_x_moe_sum_r pack_absent
 %define k_x_ink_act pack_absent
-%define k_x_gr_nv pack_absent
+%define k_g_ink_act pack_absent
+%define k_x_ge_nv pack_absent
 %define k_x_gs_nv pack_absent
+%define k_x_ink_route pack_absent
+%define k_g_ink_route pack_absent

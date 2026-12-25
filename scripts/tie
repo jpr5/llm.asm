@@ -179,13 +179,16 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"}),
                "gemma4": ("gemma4.asm", GPU_MOE | {"Q5_0", "Q5_1"}), "muse-glimmer": ("muse.asm", {"F32", "Q4_K"}),
                "gpt-oss": ("gptoss.asm", {"F32", "Q8_0", "MXFP4"})}
+# what only a row of our own releases brings to a GPU container: of these families one file has run,
+# the row's, and the engine starts with no other
+GPU_ROWS_ONLY = {"nemotron_h_moe": ("nemotronmoe.asm, nemotronh.asm", {"F32", "Q4_0", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q6_K"})}
 # the widths of attention head the dense families' kernels read (gpu/README.md);
 # Gemma 4's: its global layers' (the sliding-window ones have 256)
 GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,),
              "gemma4": (512,), "muse-glimmer": (128,), "gpt-oss": (64,)}
 # a family of which cards have run some models only, by their width: the engine starts
 # with those alone (kernels/sm86/gemma_args.inc, gm_ran)
-GPU_RAN = {"gemma4": {2816: "26B-A4B", 5376: "31B"}}
+GPU_RAN = {"gemma4": {2816: "26B-A4B", 3840: "12B", 5376: "31B"}}
 FAT32_MAX = 1 << 32
 # a model over that goes on a bare-metal disk in parts of 4000 MiB (MODEL.BIN,
 # MODEL.BIN.2 ..; aarch64/baremetal/mkimage.sh, platform/parts), 99 at most
@@ -1112,17 +1115,25 @@ def gpu_tensors(report, prog):
     return None
 
 
-def gpu_check(report, disk=True, fams=()):
+def gpu_check(report, disk=True, fams=(), row=False):
     """What the GPU image's model engine reads, before anything is built.
     Returns that engine's description (for the manifest). disk: the no-OS
-    disk's limit (99 FAT32 files); the container maps one file whole."""
+    disk's limit (99 FAT32 files); the container maps one file whole. row: the
+    pinned file of one of our own rows."""
     arch = report["architecture"]
+    if row and not disk and arch in GPU_ROWS_ONLY:
+        prog, types = GPU_ROWS_ONLY[arch]
+        bad = sorted(set(report["tensor_types"]) - types)
+        if bad:
+            raise Refused("the GPU engine for %s does not read tensors of type %s" % (arch, ", ".join(bad)))
+        return "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(GPU_ENGINES)), arch))
     if arch in GPU_RAN and report.get("dim") not in GPU_RAN[arch]:
+        *some, last = GPU_RAN[arch].values()
         raise Refused("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it"
-                      % (arch, " and ".join(GPU_RAN[arch].values())))
+                      % (arch, " and ".join(filter(None, (", ".join(some), last)))))
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]
@@ -1266,12 +1277,27 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine, ple=None)
     return made
 
 
+def weights_license(name, kind):
+    """The licence of the weights as a label names it (scripts/dist/config.sh, weights_license)."""
+    if kind == "user":
+        return "LicenseRef-Weights"
+    if name.startswith("nemotron-3-nano-"):
+        return "LicenseRef-NVIDIA-Nemotron-Open-Model-License"
+    return "LicenseRef-OpenMDW-1.1" if name.startswith("nemotron-3.5-") else "Apache-2.0"
+
+
 def container_labels(m, fam, tag, manifest_sha):
     """The labels scripts/dist/build-push.sh gives a CPU image, for a GPU container."""
     md, ns, oci = m["model"], "io.github.jpr5.tie.", "org.opencontainers.image."
-    weights = "LicenseRef-Weights" if md["kind"] == "user" else "Apache-2.0"     # (every row with a GPU form is Qwen's)
+    weights = weights_license(m["name"], md["kind"])
     pin = read_pin(m["row"]) or {}
+    fetched = {}
+    if md["kind"] == "fetch":       # as build-push.sh says it of a CPU image that downloads its model
+        fetched = {ns + "model.url": md["url"]}
+        if "ple" in md:
+            fetched.update({ns + "model.ple." + k: md["ple"][k] for k in ("sha256", "bytes", "url")})
     return {
+        **fetched,
         oci + "title": "tie-gpu", oci + "source": m["engine"]["source"], oci + "revision": m["engine"]["revision"],
         oci + "version": m["engine"]["version"], oci + "created": git("show", "-s", "--format=%cI", "HEAD"),
         oci + "licenses": " AND ".join(["MIT", weights, "BSD-3-Clause"] + (["LicenseRef-LICENSE.amdgpu"] if fam == GPU_AMD else [])),
@@ -1281,6 +1307,36 @@ def container_labels(m, fam, tag, manifest_sha):
         ns + "model.upstream": "@".join(filter(None, [md["upstream"], md["upstream_revision"]])),
         ns + "model.upstream.extra": "@".join(filter(None, [md["extra_upstream"], pin.get("commit")])),
         ns + "build.manifest.sha256": manifest_sha}
+
+
+def pinned_header(pin):
+    """The keys and tensors of a pinned file, without the file: its first bytes, asked for with a Range request, in a
+    file of the same size with a hole for the rest. For the checks before a build alone: the server that downloads the
+    file holds all of it against its sha256."""
+    url, dest = pin_url(pin), tempfile.NamedTemporaryFile(prefix="tie-header-", suffix=".gguf")
+    for take in (32 << 20, 256 << 20):
+        take = min(take, pin["bytes"])
+        req = urllib.request.Request(url, headers={"Range": "bytes=0-%d" % (take - 1), "User-Agent": "tie-build"})
+        for wait in (5, 20, 60, None):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as f:
+                    have = f.read(take)
+                break
+            except OSError as e:
+                if wait is None or isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code != 429:
+                    raise Refused("%s: %s" % (url, e))
+                time.sleep(wait)
+        dest.seek(0)
+        dest.write(have)
+        dest.truncate(pin["bytes"])
+        dest.flush()
+        try:
+            if GGUFHeader(dest.name).data <= len(have):
+                return dest
+        except Refused:
+            if take == pin["bytes"]:
+                raise
+    raise Refused("%s: its header is longer than %d bytes" % (url, take))
 
 
 def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine, ple=None):
@@ -1323,7 +1379,11 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         run_dist("licenses.sh", [rowname, "gpu-container", lic], dict(env, BUILD_MANIFEST=path))
         tag = "%s/%s:gpu-%s-%s-v%s" % (env.get("REGISTRY", "localhost"), env.get("IMAGE_NAME") or env.get("PROJECT", "tie"),
                                       fam, rowname, env["VERSION"])
-        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog, PLE_WEIGHTS=ple or "")
+        e = dict(env, WEIGHTS=weights or "", MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog, PLE_WEIGHTS=ple or "")
+        if m["model"]["kind"] == "fetch":
+            for var, x in (("MODEL", m["model"]), ("PLE", m["model"].get("ple"))):
+                if x:
+                    e.update({var + "_URL": x["url"], var + "_SHA256": x["sha256"], var + "_SIZE": str(x["bytes"]), var + "_FILE": x["file"]})
         if local:
             if fam not in GPU_CONTAINERS:
                 raise Refused("the %s container is not published (LOCAL_REGISTRY)" % fam)
@@ -1373,14 +1433,38 @@ def build_row(a):
         raise Refused("--push is for a row's server and eval images")
     gpu_form = form if fams else None
     form = "gpu" if fams else form
-    if form == "gpu" and row["kind"] == "fetch":
-        raise Refused("row %s is a fetch row (no model file to put on the disk)" % row["row"])
+    if fams:
+        forms = row["forms"].split(",")
+        need = {f: ("container-" + f,) if gpu_form == "container" else ("gpu-" + f,) for f in fams}
+        for f, names in need.items():
+            if gpu_form == "container" and f == GPU_LINUX:
+                names += tuple(x for x in forms if x.startswith("gpu-nvidia-"))     # (a row with a disk image has the container too)
+            if row["kind"] == "fetch" and not set(names) & set(forms):
+                raise Refused("row %s has no form %s in scripts/dist/models.tsv" % (row["row"], names[0]))
     work = os.path.join(REPO, "build", "dist", row["row"])
     os.makedirs(work, exist_ok=True)
     weights = os.environ.get("WEIGHTS") or None
     dry = a.dry_run or os.environ.get("DRY_RUN")
     report, ref, pin, engine = None, None, None, None
-    if row["kind"] == "fetch":
+    if row["kind"] == "fetch" and form == "gpu":
+        pin = read_pin(row["row"])
+        if not pin or not pin["bytes"]:
+            raise Refused("row %s (fetch) needs its pin file with the size" % row["row"])
+        if weights and sha256_of(weights) != pin["sha256"]:
+            raise Refused("%s is not the file that scripts/dist/pins/%s.tsv pins" % (weights, row["row"]))
+        if gpu_form == "container":     # the image downloads it; what the GPU engine reads is checked on the header
+            held = None if weights or dry else pinned_header(pin)
+            if weights or held:
+                report, (_, fixed) = check(weights or held.name)
+                if fixed is not None:
+                    raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
+                report["bytes"] = pin["bytes"]
+                engine = gpu_check(report, disk=False, fams=fams, row=True)
+            weights = None
+            ref = {"skipped": "fetch row: the image carries no model; the server downloads the pinned file on first start"}
+        elif not weights:
+            raise Refused("set WEIGHTS to the model file of row %s: this image carries it (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)" % (row["row"], row["row"]))
+    elif row["kind"] == "fetch":
         pin = read_pin(row["row"])
         weights = None
         ref = {"skipped": "fetch row: the image carries no model; the server downloads the pinned file on first start"}
@@ -1393,7 +1477,7 @@ def build_row(a):
             if fixed is not None:
                 raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
             if form == "gpu":
-                engine = gpu_check(report, disk=(gpu_form != "container"), fams=fams)
+                engine = gpu_check(report, disk=(gpu_form != "container"), fams=fams, row=True)
                 if GPU_AMD in fams and gpu_v710(report, g):
                     raise Refused(gpu_v710(report, g))
         elif form == "gpu":
@@ -1404,6 +1488,8 @@ def build_row(a):
             ref = {"skipped": "dry run"}
         elif a.skip_reference:
             ref = {"skipped": "--skip-reference"}
+        elif row["kind"] == "fetch":        # more memory than the release's build machine has
+            ref = {"skipped": "a large model: its recorded answers are in tests/exact/answers"}
         else:
             arch = native_arch()
             eng = engine_binary(arch, row["arch"], work)
@@ -1411,8 +1497,9 @@ def build_row(a):
             ref = reference(arch, eng, weights, chat_row(row), work)
     m = manifest(row, weights, report, ref, {})
     if pin:
-        m["model"].update(url=pin_url(pin),
-                          extra_upstream_revision=pin["commit"], file=os.path.basename(pin["file"]), sha256=pin["sha256"],
+        if not weights:             # (what the image carries has no address to be downloaded from)
+            m["model"]["url"] = pin_url(pin)
+        m["model"].update(extra_upstream_revision=pin["commit"], file=os.path.basename(pin["file"]), sha256=pin["sha256"],
                           bytes=pin["bytes"], format="gguf")
         if "ple" in pin:
             t = pin["ple"]
@@ -1994,13 +2081,27 @@ def chip(a):
         shutil.rmtree(work, ignore_errors=True)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A server that leads on is refused, as in the compiled tie: urllib would take the token along, to another
+    server, over plain HTTP, or to one on this computer."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Refused("the server redirects to %s: give --url the server itself" % printable(shown(newurl)))
+
+
+ANSWER_MAX = 64 << 20
+
+
 def http_json(url, token=None, body=None, timeout=600):
     req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as r:
+        b = r.read(ANSWER_MAX + 1)
+    if len(b) > ANSWER_MAX:
+        raise Refused("%s: an answer without end" % printable(url))
+    return json.loads(b)
 
 
 TIE_CHECKS = "10"        # const checks in server/cmd/tie/main.go
@@ -2400,7 +2501,7 @@ def replay(a):
         try:
             ans = http_json(url.rstrip("/") + "/v1/chat/completions", a.token, replay_body(raw, rec), timeout=3600)
         except urllib.error.HTTPError as e:
-            raise Refused("the server refused the replay (%d): %s" % (e.code, printable(e.read().decode("utf-8", "replace").strip())))
+            raise Refused("the server refused the replay (%d): %s" % (e.code, printable(e.read(1 << 20).decode("utf-8", "replace").strip())))
         except OSError as e:
             raise Refused("%s: %s" % (url, e))
     finally:

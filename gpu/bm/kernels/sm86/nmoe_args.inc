@@ -92,6 +92,11 @@ a_nm_route:
     QNEW k_x_nm_route, 136, 0x800, 32, 0, 0
     jmp .new
 .tiny:
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .xtiny
+    QNEW k_g_ink_route, 136, 0x800, 32, 0, 0
+    jmp .new
+.xtiny:
     QNEW k_x_ink_route, 136, 0x800, 32, 0, 0
 .new:
     test rax,rax

@@ -171,6 +171,8 @@ jobs:
           - { what: attention, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn }
           - { what: attention with heads of 64, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn64 }
           - { what: Qwen3.5, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
+          - { what: experts, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=experts }
+          - { what: heads and rows, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=heads }
           - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7
@@ -365,6 +367,19 @@ jobs:
         env:
           CASES: ${{ matrix.case }}
 
+  prompts-q4-indexer:
+    name: Qwen4-35B-A3B's logits past the positions where its indexer keeps every cell, exact and fast, on the SASS emulator against the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-exact-gpu-prompts-q4idx
+      - run: make test-gpu-prompts-q4idx
+
   drafts-q4:
     name: Qwen4-35B-A3B's logits with drafts from its own layer against those without, on the SASS emulator, ${{ matrix.case }}
     runs-on: ubuntu-latest
@@ -373,7 +388,7 @@ jobs:
       fail-fast: false
       matrix:
         # (tokens:chunk+generated/every Nth draft wrong: tests/exact/gpu/test_draft.py; each takes long)
-        case: ["3+3", "5:4+4/2", "5:4+4/2,second", "3+3,fast"]
+        case: ["3+3", "5:4+4/2", "5:4+4/2,second", "3+3,fast", "14+6/2,idx", "17+4,idx,second"]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -486,7 +501,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }]
+        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }, { model: E2B, file: e2q }, { model: E4B, file: e2b }]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -562,7 +577,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }]
+        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }, { model: E2B, file: e2 }]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain

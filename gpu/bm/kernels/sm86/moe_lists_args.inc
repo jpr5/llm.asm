@@ -28,6 +28,8 @@ ml_stride:
 .mx:
     cmp r8d,WT_NVFP4
     je .nv
+    cmp r8d,WT_Q5_1
+    je .q51
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
@@ -43,6 +45,10 @@ ml_stride:
     imul eax,eax,36
     add eax,15
     and eax,-16
+    ret
+.q51:                                   ; 48 bytes for 64 (gemma_tile.inc)
+    shr eax,6
+    imul eax,eax,48
     ret
 .q40:                                   ; nibbles, K / 32 fp16
     push rcx
@@ -64,6 +70,33 @@ ml_slot:
 .two:
     add eax,eax
 .r: ret
+
+%ifndef SASS_SM120
+; ml_tiles() -> ZF clear: fast mode's tiles for a prompt's experts (gemma_tile.inc): under test, or
+; Gemma's file on a GPU that has run them. Keeps the registers
+ml_tiles:
+    test dword [rel ops_mode],PM_FTEST
+    jnz .r
+    test dword [rel ops_mode],PM_GMF
+    jz .r
+    push rax
+    push rcx
+    lea rcx,[rel ml_tiles_ran]
+.l: mov eax,[rcx]
+    add rcx,4
+    test eax,eax
+    jz .d
+    cmp eax,[rel ops_ctx+OC_SMS]
+    jne .l
+    test eax,eax                        ; (not 0)
+.d: pop rcx
+    pop rax
+.r: ret
+section .data
+align 4
+ml_tiles_ran:   dd 58, 80, 142, 0       ; SMs: L4 58, A10G 80, L40S 142
+section .text
+%endif
 
 p_ml_glu:
     call ml_slot
@@ -126,8 +159,11 @@ p_ml_glu:
     jne .no
 .types:
     mov eax,[rdi+OPA_WT2]
+    cmp eax,WT_Q5_1                     ; (only when prog.asm made such rows)
+    je .w0
     call .type
     jne .no
+.w0:
     mov eax,[rdi+OPA_WT]
     call .type
     je .t
@@ -207,8 +243,15 @@ x_ml_glu:
     cmp dword [rbx+OPA_WT],WT_Q4_0
     je .tiles
     cmp dword [rbx+OPA_WT2],WT_Q4_0
+    je .tiles
+    cmp dword [rbx+OPA_WT],WT_NVFP4
+    je .tilesx
+    cmp dword [rbx+OPA_WT2],WT_NVFP4
     jne .up
-.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40
+.tilesx:                                ; (fast mode's: x_tiles)
+    test dword [rel ops_mode],PM_FTEST
+    jnz .up
+.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40 and k_x_gs_nv
     QNEW k_x_nm_tiles, 80, 0x400, 32, 0, 0
     test rax,rax
     jz .r
@@ -271,6 +314,11 @@ x_ml_glu:
     QNEW k_x_nm_act2, 64, 0x400, 256, 0, 0
     jmp .bank
 .situ:
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .situx
+    QNEW k_g_ink_act, 64, 0x400, 256, 0, 0
+    jmp .bank
+.situx:
     QNEW k_x_ink_act, 64, 0x400, 256, 0, 0
     jmp .bank
 .oai:
@@ -457,6 +505,17 @@ x_ml_glu:
     sub rsp,8
     cmp dword [rbx+OPA_WT2],WT_NVFP4
     je .gvnv
+%ifndef SASS_SM120
+    cmp dword [rbx+OPA_WT2],WT_Q5_1
+    jne .gv8
+    QNEW k_gm_gr_q51, 96, 0x400, 128, 0, 0
+    test rax,rax
+    jz .gvt
+    mov rcx,[rel xm_xsum]
+    mov [rax+256+0x180],rcx
+    jmp .gvt
+.gv8:
+%endif
     cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
     cmp dword [rbx+OPA_WT2],WT_Q4_0
@@ -472,7 +531,7 @@ x_ml_glu:
     QNEW k_x_ge_q40, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvnv:
-    QNEW k_x_gr_nv, 88, 0x400, 128, 0, 0
+    QNEW k_x_ge_nv, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
     call x_many
@@ -502,11 +561,14 @@ x_ml_glu:
 .gvr:
     pop rax
     ret
-; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's warps take as many as
+; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's and _nv's warps take as many as
 ; a_xwv_even gives them, over all routes
 .gvgrid:
+    cmp dword [rbx+OPA_WT2],WT_NVFP4
+    je .gvev
     cmp dword [rbx+OPA_WT2],WT_Q4_0
     jne .gv16
+.gvev:
     mov r9d,ecx
     mov r10d,ecx
     imul r10d,[rbx+MOA_USED]
@@ -580,7 +642,7 @@ x_ml_glu:
 %ifndef SASS_SM120
     cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)
     je .t64
-    test dword [rel ops_mode],PM_FTEST
+    call ml_tiles
     jnz .words
 .t64:
 %endif
@@ -596,7 +658,12 @@ x_ml_glu:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
 .nv:
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_FTEST  ; (ink_fast.inc's tiles)
+    jnz .words
+%endif
     mov dword [rel xm_rtile],32
+    mov dword [rel xm_placed],1
     QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
     jmp .kindr
 .q4:
@@ -621,8 +688,8 @@ x_ml_glu:
     test rax,rax
     jz .kindr
 %ifndef SASS_SM120
-    test dword [rel ops_mode],PM_FTEST
-    jnz .fast
+    test dword [rel ops_mode],PM_NEW
+    jz .fast
 %endif
     cmp r8d,WT_Q4_K
     je .q4w
@@ -638,12 +705,22 @@ x_ml_glu:
     jmp .kindr
 %ifndef SASS_SM120
 .fast:
+    cmp r8d,WT_NVFP4
+    je .nvf
+    cmp r8d,WT_Q5_1
+    je .q51f
     cmp r8d,WT_Q4_K
     je .q4f
     QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
     jmp .kindr
+.nvf:
+    QNEW k_g_ink_tile, 252, 0xc000, 256, 26, 0
+    jmp .kindr
 .q4f:
     QNEW k_gm_tile_q4kg, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+.q51f:
+    QNEW k_gm_tile_q51, 252, 0xf000, 256, 26, 0
     jmp .kindr
 %endif
 .q4o:
@@ -709,6 +786,8 @@ x_ml_glu:
     je .rt
     mov rax,[rel xm_places]
     mov [rdi+0x1c8],rax
+    cmp dword [rel xm_rtile],32         ; (k_x_gs_nv: 32 rows)
+    je .pl
     mov dword [rdi+0x1d0],XGS_ROWS      ; groups of 64 rows a CTA
     add esi,XGS_ROWS-1
     mov eax,esi
@@ -716,10 +795,14 @@ x_ml_glu:
     mov ecx,XGS_ROWS
     div ecx
     mov esi,eax
+.pl:
     call ml_places
     mov r8d,eax
+    cmp dword [rel xm_rtile],32
+    je .pg
     mov ecx,XGS_ROWS
     call ml_ahead
+.pg:
     mov ecx,1
     jmp .grid
 .rt:
@@ -796,6 +879,8 @@ p_ml_few:
     je .rows
     cmp ecx,WT_Q4_K
     jne .r
+    cmp dword [rdi+OPA_WT2],WT_Q5_1
+    je .rows
     cmp dword [rdi+OPA_WT2],WT_Q8_0
     jne .r
 .rows:

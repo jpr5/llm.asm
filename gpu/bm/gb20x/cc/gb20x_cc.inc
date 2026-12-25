@@ -500,10 +500,25 @@ cc_tabs_get:
 cc_clear:
     push rbx
     xor ebx,ebx
-.n: call m_clear
-    lea rdi,[m_tx+M_CTL_HDR]
-    mov rax,[m2_fb]
+.n: mov rax,[m2_fb]
     add rax,rbx
+    call cc_wipe
+    test eax,eax
+    jz .no
+    add ebx,0x10000
+    cmp ebx,CC_SLAB
+    jb .n
+    mov eax,1
+.no:
+    pop rbx
+    ret
+
+; cc_wipe(rax = where in the card's memory) -> eax = 1: 64 KB there are zeros
+cc_wipe:
+    push rax
+    call m_clear
+    pop rax
+    lea rdi,[m_tx+M_CTL_HDR]
     mov [rdi+48],rax
     mov qword [rdi+56],0x10000
     mov dword [rdi+72],2
@@ -514,18 +529,10 @@ cc_clear:
     mov ecx,CC_MEM_PARAMS
     call m_ctl
     test eax,eax
-    jz .no
-    add ebx,0x10000
-    cmp ebx,CC_SLAB
-    jb .n
-    mov eax,1
-    pop rbx
-    ret
-.no:
+    jnz .r
     say k_cc_memory
     xor eax,eax
-    pop rbx
-    ret
+.r: ret
 
 ; cc_goodbye: after the unload message the firmware says that its keys are gone, and waits for us
 cc_goodbye:
@@ -582,6 +589,8 @@ cc_goodbye:
 %define P_CODE 0x1d000
 %define P_QMD 0x1e000                   ; as upstream's A_QMD: v03, constants at +0x100, v05 at +0x500
 %define P_OUT 0x1f000
+%define P_CTX 0x40000                   ; the security engine's context: what it keeps of a channel
+%define CC_CTX_BYTES 0x10000            ; as NVIDIA's driver gave it on this card
 %define CC_SEM_RELEASE 0x01100001       ; clc96f.h: after idle, 64 bits
 %define CC_SEM_WAIT 0x01000003          ; until it is that or more
 %define F_SINST 0x18000                 ; in the slab: instance block and RAMFC, the method buffer at +0x1000
@@ -782,6 +791,31 @@ cc_sec_open:
     mov edx,M2_CL_GPFIFO
     mov ecx,CH_BYTES
     call m_alloc
+    test eax,eax
+    jz .no
+
+    ; its context: without one the engine takes the channel, and does nothing for it
+    mov ebx,[m2_sfb_off]
+    add ebx,P_CTX
+    mov eax,ebx
+    add rax,[m2_fb]
+    call cc_wipe
+    test eax,eax
+    jz .no
+    call m_clear
+    mov eax,ebx
+    call m2_va
+    lea rbx,[m_tx+M_CTL_HDR]
+    mov dword [rbx+PR_ENGINE],CC_ENG_SEC
+    mov dword [rbx+4],M_H_CLIENT
+    mov dword [rbx+PR_CHCLIENT],M_H_CLIENT
+    mov dword [rbx+PR_OBJECT],CC_H_SCH
+    mov [rbx+24],rax                    ; mapped there, and how long
+    mov qword [rbx+32],CC_CTX_BYTES
+    mov edi,M_H_SUBDEV
+    mov edx,M2_CMD_PROMOTE
+    mov ecx,PR_BYTES
+    call m2_ctl
     test eax,eax
     jz .no
 
@@ -2125,6 +2159,24 @@ sim_cc_masks:
     lea rdi,[sim_body+M_CTL_HDR+4]
     mov al,'K'
     jmp sim_go
+; the security engine's context; the doorbell does nothing without it
+sim_cc_ctx:
+    lea rsi,[sim_body+M_CTL_HDR]
+    cmp dword [rsi+PR_ENGINE],CC_ENG_SEC
+    jne sim_cc_no
+    cmp dword [rsi+PR_CHCLIENT],M_H_CLIENT
+    jne sim_cc_no
+    cmp dword [rsi+PR_COUNT],0
+    jne sim_cc_no
+    mov rax,M2_AVA+P_CTX
+    mov ecx,[m2_sfb_off]
+    add rax,rcx
+    cmp [rsi+24],rax
+    jne sim_cc_no
+    cmp qword [rsi+32],CC_CTX_BYTES
+    jne sim_cc_no
+    or byte [sim_cc_got],4
+    ret
 ; new keys for the copy channel: the Go program moves on to them
 sim_cc_keys:
     lea rsi,[sim_body+M_CTL_HDR]
@@ -2351,6 +2403,8 @@ sim_cc_db:
     sub rax,[m2_dev]
     cmp rax,S_USERD
     jne .bad
+    test byte [sim_cc_got],4
+    jz .r
 .entry:
     mov eax,[rbx+SIM_GET]
     cmp eax,[r12+S_USERD+USERD_GPPUT]

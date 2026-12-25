@@ -502,7 +502,7 @@
 .equ LT_MOE_SHG,            264         // f32 [dim]: the shared expert's output is times sigmoid(this . x)
 .equ LT_MOE_GU,             272         // the experts' gate rows (E x F, expert-major), then their up rows
 .equ LT_MOE_DOWN,           280         // the experts' down rows (E x dim, expert-major), K = F
-.equ LT_MOE_WT_GU,          288         // byte: weight type of LT_MOE_GU (0 Q8_0, 2 Q4_K, 8 Q4_0, 9 MXFP4 in groups of 16; gpt-oss: 0, 5 MXFP4, 9)
+.equ LT_MOE_WT_GU,          288         // byte: weight type of LT_MOE_GU (0 Q8_0, 2 Q4_K; in groups of 16: 8 Q4_0, 9 MXFP4, 10 Q4_K, 11 Q8_0; gpt-oss: also 5 MXFP4)
 .equ LT_MOE_WT_DOWN,        289         // byte: of LT_MOE_DOWN
 .equ LT_GM_FL,              296         // Gemma 4 (gemma.inc): GMF_* of the layer
 .equ GMF_SWA,               1           //   a sliding-window layer (its head_dim, KV heads, RoPE)

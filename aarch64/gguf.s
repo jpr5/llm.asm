@@ -749,10 +749,26 @@ MR_FOUR    .req    x21
 .macro  MR_RULE_Q8
         GM_Q8   mr_n
 .endm
-.macro  MR_RULE_XQ8
+.macro  MR_BASE_XQ8
         GM_Q8   mr_n
         mov     x9, #5                          // 5: Q8_0 rows, never repacked
         str     x9, [sp, #PL_FMT]
+.endm
+.macro  MR_GRP                                  // 5, 4 -> 11, 12: the same in groups of 16 (q40.inc,
+        .ifndef A64_PORTABLE                    // q4g.inc), for the CPU engine
+        ADDR    x9, g_xgrp
+        ldr     x9, [x9]
+        cbz     x9, 1109f
+        ldr     x9, [sp, #PL_FMT]
+        mov     x10, #16
+        sub     x9, x10, x9
+        str     x9, [sp, #PL_FMT]
+1109:
+        .endif
+.endm
+.macro  MR_RULE_XQ8
+        MR_BASE_XQ8
+        MR_GRP
 .endm
 .macro  MR_RULE_XQ5
         .ifndef A64_PORTABLE
@@ -776,7 +792,7 @@ MR_FOUR    .req    x21
         MR_RULE_XQ8
 1108:
 .endm
-.macro  MR_RULE_XQ4
+.macro  MR_BASE_XQ4
         GM_QT   mr_n
         ldr     x9, [sp, #PL_FMT]
         cmp     x9, #2                          // 4: Q4_K rows, 5: Q8_0 rows, neither repacked
@@ -785,12 +801,16 @@ MR_FOUR    .req    x21
         csel    x9, x10, x11, eq
         str     x9, [sp, #PL_FMT]
 .endm
+.macro  MR_RULE_XQ4
+        MR_BASE_XQ4
+        MR_GRP
+.endm
 .macro  MR_RULE_XNV                             // NVFP4 as it is, else Q4_K as it is, else Q8_0
         mov     x9, #8
         ldr     x10, [sp, #PL_RUNS + 16]
         cmp     x10, #MF_GG_NVFP4
         b.eq    1105f
-        MR_RULE_XQ4
+        MR_BASE_XQ4
 1105:
         str     x9, [sp, #PL_FMT]
 .endm
@@ -799,7 +819,7 @@ MR_FOUR    .req    x21
         ldr     x10, [sp, #PL_RUNS + 16]
         cmp     x10, #MF_GG_NVFP4
         b.eq    1106f
-        MR_RULE_XQ8
+        MR_BASE_XQ8
 1106:
         str     x9, [sp, #PL_FMT]
 .endm
@@ -6369,6 +6389,13 @@ gg_add_mat:
         mov     x13, #1
         stp     x13, x3, [x19, #ME_FMT]
         mov     x21, #0
+        sub     x13, x12, #11                   // 11, 12: Q8_0, Q4_K rows in groups of 16 (the
+        cmp     x13, #1                         // experts), types 11, 10; q8g_put, q4g_put make them
+        b.hi    18f
+        mov     x21, #2
+        lsl     x12, x13, #1
+        b       11f
+18:
         cmp     x12, #10                        // 10: MXFP4 rows in groups of 16: K/2 + K/32
         b.ne    17f                             // bytes, type 9
         mov     x20, #9
@@ -6442,6 +6469,22 @@ gg_add_mat:
         stp     x20, x2, [x19, #ME_TYPE]
         str     xzr, [x19, #ME_XROWS]
         mov     x0, #0
+        .ifndef A64_PORTABLE
+        cmp     x21, #2
+        b.ne    4f
+        cmp     x20, #0
+        mov     x9, #11
+        mov     x10, #10
+        csel    x20, x9, x10, eq
+        str     x20, [x19, #ME_TYPE]
+        ADDR    x0, q8g_put
+        ADDR    x9, q4g_put
+        csel    x0, x0, x9, eq
+        ldr     x1, [x19, #ME_BYTES]
+        mov     x2, #0
+        b       2f
+4:
+        .endif
         cbnz    x21, 3f
         ldr     x0, [x19, #ME_M]
         mov     x2, x20
@@ -7596,6 +7639,150 @@ gg_mxg_rows:
 4:
         ret
         .size gg_mxg_rows, . - gg_mxg_rows
+
+// q8g_put, q4g_put(x0 where row 0 of the engine's Q8_0 (Q4_K) rows would be, x1 r0,
+// x2 r1, x3 K, x4 the matrix): rows [r0, r1), whole groups of 16, into it in groups
+// (q40.inc, q4g.inc). Clobbers x0-x2, x5-x17.
+        .ifndef A64_PORTABLE
+        .type q8g_put, %function
+q8g_put:
+        add     x9, x3, x3, lsr #4              // bytes of a row
+        madd    x0, x1, x9, x0
+        madd    x4, x1, x9, x4                  // (a group: 16 rows' bytes)
+        sub     x2, x2, x1
+        ADDR    x5, g_q40_mm
+        ldr     x5, [x5]
+1:
+        cbz     x2, 9f
+        mov     x6, #0                          // row in the group
+2:
+        mov     x7, x0                          // its codes
+        add     x8, x0, x3                      // its scales
+        add     x10, x4, #512
+        add     x10, x10, x6, lsl #1
+        lsr     x11, x3, #5                     // blocks
+        cbz     x5, 4f
+        lsr     x12, x6, #1
+        add     x12, x4, x12, lsl #5
+        and     x13, x6, #1
+        add     x12, x12, x13, lsl #3
+3:
+        ldp     x13, x14, [x7]
+        ldp     x15, x16, [x7, #16]
+        add     x7, x7, #32
+        str     x13, [x12]
+        str     x15, [x12, #16]
+        str     x14, [x12, #256]
+        str     x16, [x12, #272]
+        add     x12, x12, #544
+        ldrh    w13, [x8], #2
+        strh    w13, [x10]
+        add     x10, x10, #544
+        subs    x11, x11, #1
+        b.ne    3b
+        b       6f
+4:
+        lsr     x12, x6, #2
+        add     x12, x4, x12, lsl #5
+        and     x13, x6, #3
+        add     x12, x12, x13, lsl #2
+5:
+        .irp    z, 0, 1, 2, 3
+        ldr     w13, [x7, #4 * \z]
+        str     w13, [x12, #128 * \z]
+        ldr     w13, [x7, #4 * \z + 16]
+        str     w13, [x12, #128 * \z + 16]
+        .endr
+        add     x7, x7, #32
+        add     x12, x12, #544
+        ldrh    w13, [x8], #2
+        strh    w13, [x10]
+        add     x10, x10, #544
+        subs    x11, x11, #1
+        b.ne    5b
+6:
+        add     x0, x0, x9
+        add     x6, x6, #1
+        cmp     x6, #16
+        b.lo    2b
+        add     x4, x4, x9, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+9:
+        ret
+        .size q8g_put, . - q8g_put
+
+        .type q4g_put, %function
+q4g_put:
+        lsr     x9, x3, #1
+        add     x9, x9, x3, lsr #4              // bytes of a row
+        madd    x0, x1, x9, x0
+        madd    x4, x1, x9, x4
+        sub     x2, x2, x1
+        ADDR    x5, g_q40_mm
+        ldr     x5, [x5]
+1:
+        cbz     x2, 9f
+        mov     x6, #0                          // row in the group
+2:
+        mov     x7, x0                          // its codes
+        add     x8, x0, x3, lsr #1              // its headers
+        mov     x10, x4                         // the super-block
+        lsr     x11, x3, #8
+3:
+        cbz     x5, 5f
+        lsr     x12, x6, #1
+        add     x12, x10, x12, lsl #4
+        and     x13, x6, #1
+        add     x12, x12, x13, lsl #3
+        mov     x14, #16
+4:
+        ldr     x13, [x7], #8
+        str     x13, [x12], #128
+        subs    x14, x14, #1
+        b.ne    4b
+        b       7f
+5:
+        lsr     x12, x6, #2
+        add     x12, x10, x12, lsl #4
+        and     x13, x6, #3
+        add     x12, x12, x13, lsl #2
+        mov     x14, #32
+6:
+        ldr     w13, [x7], #4
+        str     w13, [x12], #64
+        subs    x14, x14, #1
+        b.ne    6b
+7:
+        add     x12, x10, #2048
+        add     x15, x12, x6                    // the low, then the high bits of its scales and mins
+        mov     x14, #4
+8:
+        ldrb    w13, [x8, x14]
+        strb    w13, [x15], #16
+        add     x14, x14, #1
+        cmp     x14, #16
+        b.lo    8b
+        add     x15, x12, x6, lsl #1
+        ldrh    w13, [x8]
+        strh    w13, [x15, #192]
+        ldrh    w13, [x8, #2]
+        strh    w13, [x15, #224]
+        add     x8, x8, #16
+        add     x10, x10, #2304
+        subs    x11, x11, #1
+        b.ne    3b
+        add     x0, x0, x9
+        add     x6, x6, #1
+        cmp     x6, #16
+        b.lo    2b
+        add     x4, x4, x9, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+9:
+        ret
+        .size q4g_put, . - q4g_put
+        .endif
 
 // gg_nv_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF NVFP4 rows (K/64 blocks of
 // 4 scale bytes and 32 code bytes) to the engine's (nv.inc): the code bytes of
@@ -9244,7 +9431,9 @@ gg_specials:
         .bss
         .balign 8
         .global g_q40_mm
-g_q40_mm:       .skip   8                       // 1: i8mm (main.s): the layout of Q4_0 rows in groups (q40.inc)
+g_q40_mm:       .skip   8                       // 1: i8mm (main.s): the layout of rows in groups (q40.inc, q4g.inc)
+        .global g_xgrp
+g_xgrp:         .skip   8                       // 1: the experts' Q8_0, Q4_K rows in groups of 16 (main.s: the CPU engine)
 g_gg_q6:        .skip   8                       // 1: Q6_K matrices keep their rows (main.s mode_settle)
 g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
 g_tplf2:        .skip   8                       // HDR_FLAG2_* of the chat template

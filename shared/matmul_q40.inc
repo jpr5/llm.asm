@@ -1,5 +1,5 @@
 ; ============================================================================
-; matmul_q40.inc -- Q4_0 rows in groups of 16 (ET_Q40), included by matmul.asm
+; matmul_q40.inc -- Q4_0 rows in groups of 16 (ET_Q40; MXFP4 and Q8_0 ones below), included by matmul.asm
 ; in the default Linux build: Nemotron 3.5 Lightning's experts (nemoe.inc).
 ;
 ; The file's Q4_0 blocks (w = d * (c - 8), c four bits), rearranged at load
@@ -28,6 +28,11 @@
 ; codes as above, scales n * 16 bytes (E8M0 e, d as in matmul_mx.inc), 17 nb
 ; bytes a row, as in the file. T_b = sum((v + 12) * x) - 12 * sum(x), v the
 ; doubled E2M1 values; the float steps are those of matmul_mx.inc's rows.
+;
+; q8g_rows, the same for Q8_0 rows in groups of 16 (ET_Q8G, gguf.asm gg_q8g_row:
+; Gemma 4 26B's experts; on AVX-512 VNNI alone): a block's codes are 512 bytes,
+; eight times 64, + 128 each, 17 nb * 2 bytes a row. T_b = sum((c + 128) * x) -
+; 128 * sum(x): the Q8_0 rows' own steps.
 ; ============================================================================
 
 section Q8X_TEXT
@@ -76,9 +81,11 @@ q40_slot:
 ; r8-r11 the batch's slots, r13 whole fours, r14 blocks past them, r15 the
 ; group's end, rbp the byte offset of the group's rows in an out (4 r0)
 
-%macro Q40_KIND 1                       ; 0 Q4_0, 1 MXFP4: what the macros below make
-%assign Q40_MX %1
-%assign Q40_SB 32 - 16 * %1             ; bytes of a block's scales
+%macro Q40_KIND 1                       ; 0 Q4_0, 1 MXFP4, 2 Q8_0: what the macros below make
+%assign Q40_MX %1 & 1
+%assign Q40_Q8 %1 >> 1
+%assign Q40_SB 32 - 16 * Q40_MX         ; bytes of a block's scales, of its codes
+%assign Q40_CB 256 + 256 * Q40_Q8
 %endmacro
 Q40_KIND 0
 
@@ -93,9 +100,25 @@ Q40_KIND 0
 %if Q40_MX
     vpsrad  zmm23, zmm%[q40T], 1        ; -8 s, then -12 s
     vpaddd  zmm%[q40T], zmm%[q40T], zmm23
+%elif Q40_Q8
+    vpslld  zmm%[q40T], zmm%[q40T], 4   ; -128 s
 %endif
 %assign q40t q40t + 1
 %endrep
+%if Q40_Q8
+%assign q40z 0
+%rep 8
+    vmovdqa32 zmm20, [%3 + 64 * q40z]
+%assign q40t 0
+%rep %1
+%assign q40T 16 + q40t
+%assign q40R 8 + q40t
+    vpdpbusd zmm%[q40T], zmm20, [r%[q40R] + r12 + Q40S_X + 32 * (%2 & 3) + 4 * q40z]{1to16}
+%assign q40t q40t + 1
+%endrep
+%assign q40z q40z + 1
+%endrep
+%else
 %assign q40z 0
 %rep 4
     vpandd  zmm20, zmm31, [%3 + 64 * q40z]
@@ -115,6 +138,7 @@ Q40_KIND 0
 %endrep
 %assign q40z q40z + 1
 %endrep
+%endif
 %if Q40_MX
     vpmovzxbd zmm20, [%4]
     vptestnmd k1, zmm20, [rel mxg_fe]{1to16} ; e < 2
@@ -165,29 +189,17 @@ Q40_KIND 0
     jz      %%rest
 align 16
 %%four:
-    prefetcht0 [rax + Q40_PF]
-    prefetcht0 [rax + Q40_PF + 64]
-    prefetcht0 [rax + Q40_PF + 128]
-    prefetcht0 [rax + Q40_PF + 192]
-    Q40_B5  %1, 0, rax, rax + 1024
-    prefetcht0 [rax + Q40_PF + 256]
-    prefetcht0 [rax + Q40_PF + 320]
-    prefetcht0 [rax + Q40_PF + 384]
-    prefetcht0 [rax + Q40_PF + 448]
-    Q40_B5  %1, 1, rax + 256, rax + 1024 + Q40_SB
-    prefetcht0 [rax + Q40_PF + 512]
-    prefetcht0 [rax + Q40_PF + 576]
-    prefetcht0 [rax + Q40_PF + 640]
-    prefetcht0 [rax + Q40_PF + 704]
-    prefetcht0 [rax + Q40_PF + 768]
-    Q40_B5  %1, 2, rax + 512, rax + 1024 + 2 * Q40_SB
-    prefetcht0 [rax + Q40_PF + 832]
-    prefetcht0 [rax + Q40_PF + 896]
-    prefetcht0 [rax + Q40_PF + 960]
-    prefetcht0 [rax + Q40_PF + 1024]
-    prefetcht0 [rax + Q40_PF + 1088]
-    Q40_B5  %1, 3, rax + 768, rax + 1024 + 3 * Q40_SB
-    add     rax, 1024 + 4 * Q40_SB
+%assign q40u 0
+%rep 4
+%assign q40p (Q40_CB + Q40_SB) * q40u / 64
+%rep (Q40_CB + Q40_SB + 63) / 64
+    prefetcht0 [rax + Q40_PF + 64 * q40p]
+%assign q40p q40p + 1
+%endrep
+    Q40_B5  %1, q40u, rax + Q40_CB * q40u, rax + 4 * Q40_CB + Q40_SB * q40u
+%assign q40u q40u + 1
+%endrep
+    add     rax, 4 * (Q40_CB + Q40_SB)
     add     rbx, 16
     add     r12, 128
     dec     rcx
@@ -197,7 +209,7 @@ align 16
     test    rcx, rcx
     jz      %%red
     mov     r12, r14
-    shl     r12, 8
+    shl     r12, 8 + Q40_Q8
     add     r12, rax                    ; the last blocks' scales
     push    r12
     mov     r12, rbx
@@ -208,7 +220,7 @@ align 16
     Q40_B5  %1, 4, rax, rcx
     pop     rcx
     add     qword [rsp], Q40_SB
-    add     rax, 256
+    add     rax, Q40_CB
     add     rbx, 4
     add     r12, 32
     dec     rcx
@@ -554,6 +566,75 @@ mxg_rows:
     pop     rbp
     pop     rbx
     ret
+; q8g_rows(rdi = W, rsi = items, rdx = items, rcx = K, r8 = r0, r9 = r1): as
+; q40_rows
+Q40_KIND 2
+q8g_rows:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 40
+    test    rdx, rdx
+    jz      .out
+    cmp     r8, r9
+    jae     .out
+    mov     [rsp], rsi
+    mov     [rsp + 8], rdx
+    mov     r13, rcx
+    shr     r13, 7
+    mov     r14, rcx
+    shr     r14, 5
+    and     r14d, 3
+    mov     rax, rcx
+    shl     rax, 4
+    add     rax, rcx
+    mov     [rsp + 16], rax             ; 16 rows: 17 K bytes
+    lea     rbp, [r8*4]
+    shr     r8, 4
+    imul    r8, rax
+    add     rdi, r8
+    shl     r9, 2
+    mov     [rsp + 24], r9
+.g5:
+    mov     rsi, [rsp]
+    mov     rdx, [rsp + 8]
+.i4:
+    cmp     rdx, 4
+    jb      .i3
+    Q40_G5  4
+    add     rsi, 64
+    sub     rdx, 4
+    jnz     .i4
+    jmp     .n5
+.i3:
+    cmp     edx, 2
+    jb      .i1
+    je      .i2
+    Q40_G5  3
+    jmp     .n5
+.i2:
+    Q40_G5  2
+    jmp     .n5
+.i1:
+    Q40_G5  1
+.n5:
+    add     rdi, [rsp + 16]
+    add     rbp, 64
+    cmp     rbp, [rsp + 24]
+    jb      .g5
+.out:
+    vzeroupper
+    add     rsp, 40
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
 Q40_KIND 0
 section .rodata
 align 16
@@ -563,6 +644,7 @@ mxg_one:    dd 0x00800000
 mxg_2m128:  dd 0x00200000
 %else
 mxg_rows:                               ; (never called: g_q8vnni stays 0)
+q8g_rows:
     ret
 %endif
 section .text

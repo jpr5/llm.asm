@@ -885,6 +885,15 @@ mr_f_%1_e:
     mov     [rel gg_d2], rax
 %endif
     MR_ROWTYPE %3, %{4:-1}
+%if mr_lay == LAY_GM && mr_x
+    cmp     dword [rel g_gg_mxg], 0     ; the experts' Q8_0, Q4_K rows in groups of 16
+    je      %%nog
+    test    ecx, ecx
+    mov     ecx, ET_Q4G
+    mov     eax, ET_Q8G
+    cmovz   ecx, eax
+%%nog:
+%endif
     mov     [rel gg_rt], ecx
 %if mr_lay == LAY_GM
     mov     rax, [rel gg_gm_cur]
@@ -1021,6 +1030,8 @@ MR_READ MR_NUM
 %define ET_Q4K          2
 %define ET_Q6K          3               ; Q6_K rows as in the file (HDR_FLAG_Q4_PL layers)
 %define ET_Q5           6               ; Q5_0 rows, bits rearranged (gg_q5p_row; nemotron_h_moe experts)
+%define ET_Q8G          9               ; Q8_0, Q4_K rows in groups of 16 (matmul_q40.inc q8g_rows, matmul_q4g.inc; gemma4's experts)
+%define ET_Q4G          10
 %define ET_MXG          8               ; MXFP4 rows in groups of 16 (gg_e_mx; matmul_q40.inc mxg_rows)
 %define ET_Q40          7               ; Q4_0 rows in groups of 16 (gg_q40g_row; nemotron_h_moe experts, both stacks Q4_0)
 
@@ -7730,6 +7741,8 @@ gg_rowb:
     je      .q6
     cmp     ecx, ET_Q5
     je      .q5
+    cmp     ecx, ET_Q8G
+    je      .q8
     test    ecx, ecx
     jz      .q8
     shr     eax, 1
@@ -8206,6 +8219,8 @@ gg_rows:
 %if GH_ON
     cmp     r13d, ET_Q40
     je      .q40
+    cmp     r13d, ET_Q8G
+    jae     .grp
 %endif
     mov     ecx, [rbx + TN_TYPE]
     mov     r8d, r13d
@@ -8232,6 +8247,7 @@ gg_rows:
     neg     ecx
     and     ecx, 15
     call    gg_q40g_row
+.gnext:
     lea     eax, [rbp - 1]
     test    al, 15
     jnz     .next
@@ -8239,6 +8255,27 @@ gg_rows:
     shl     rax, 4
     add     [rsp], rax
     jmp     .next
+.grp:                                   ; the row as ever, then into its lane
+    lea     rdi, [rel gg_gbuf]
+    mov     ecx, [rbx + TN_TYPE]
+    xor     r8d, r8d
+    cmp     r13d, ET_Q8G
+    je      .grow
+    mov     r8d, ET_Q4K
+.grow:
+    call    gg_row
+    lea     rsi, [rel gg_gbuf]
+    mov     rdi, [rsp]
+    mov     edx, r12d
+    mov     ecx, ebp
+    neg     ecx
+    and     ecx, 15
+    lea     rax, [rel gg_q8g_row]
+    lea     r8, [rel gg_q4g_row]
+    cmp     r13d, ET_Q8G
+    cmovne  rax, r8
+    call    rax
+    jmp     .gnext
 %endif
 .done:
     add     rsp, 40
@@ -8439,6 +8476,74 @@ gg_q40g_row:
     mov     rdi, r10
     sub     edx, r9d
     jnz     .u
+    ret
+%endif
+
+%if GH_ON
+; gg_q8g_row, gg_q4g_row(rsi = engine row, rdi = its group, edx = K, ecx = its
+; place there, 0 .. 15): a Q8_0 (Q4_K) row into its lane of a group of 16
+; (matmul_q40.inc; matmul_q4g.inc). Leaf; clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
+gg_q8g_row:
+    push    rbx
+    mov     r8d, ecx
+    mov     ebx, edx
+    add     rbx, rsi                    ; its scales
+    shr     edx, 5                      ; blocks
+.u:
+    mov     r9d, 4                      ; four blocks, or those left
+    cmp     edx, r9d
+    cmovb   r9d, edx
+    mov     r10d, r9d
+    shl     r10d, 9
+    add     r10, rdi                    ; their scales
+    mov     r11d, r9d
+.b:
+    movzx   eax, word [rbx]
+    mov     [r10 + r8*2], ax
+%assign gg_z 0
+%rep 8
+    mov     eax, [rsi + 4*gg_z]
+    xor     eax, 0x80808080             ; (c + 128)
+    mov     [rdi + r8*4 + 64*gg_z], eax
+%assign gg_z gg_z + 1
+%endrep
+    add     rsi, 32
+    add     rbx, 2
+    add     rdi, 512
+    add     r10, 32
+    dec     r11d
+    jnz     .b
+    mov     rdi, r10
+    sub     edx, r9d
+    jnz     .u
+    pop     rbx
+    ret
+gg_q4g_row:
+    mov     r8d, ecx
+    lea     rdi, [rdi + r8*4]
+    mov     r9d, edx
+    shr     r9d, 1
+    add     r9, rsi                     ; its headers
+    shr     edx, 8
+.sb:
+    mov     r10d, 32
+.c:
+    mov     eax, [rsi]
+    mov     [rdi], eax
+    add     rsi, 4
+    add     rdi, 64
+    dec     r10d
+    jnz     .c
+%assign gg_z 0
+%rep 4
+    mov     eax, [r9 + 4*gg_z]
+    mov     [rdi + 64*gg_z], eax
+%assign gg_z gg_z + 1
+%endrep
+    add     r9, 16
+    add     rdi, 256
+    dec     edx
+    jnz     .sb
     ret
 %endif
 
@@ -11807,7 +11912,11 @@ gg_zero_end:
 
 section .bss
 alignb 8
-g_gg_mxg:       resd 1                  ; 1: MXFP4 experts in groups of 16 rows (main.asm: AVX-512 VNNI)
+g_gg_mxg:       resd 1                  ; 1: gpt-oss's and gemma4's experts in groups of 16 rows (main.asm: AVX-512 VNNI)
+%if GH_ON
+alignb 64
+gg_gbuf:        resb 32768              ; gg_rows: a row on its way into a group (K + K / 16, vector writes past it)
+%endif
 alignb 8
 g_gg_q6:        resd 1                  ; 1: exact mode, --fast-native: Q6_K matrices keep their rows
 g_gg_embq6:     resd 1                  ; ... the tied embedding / LM head is Q6_K rows

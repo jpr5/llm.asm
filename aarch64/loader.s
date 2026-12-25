@@ -952,10 +952,9 @@ model_load:
         cmp     x12, x28
         csel    x12, x12, x28, hi
         udiv    x20, x20, x12
-        ldr     x12, [x25, #ME_TYPE]            // Q4_0, MXFP4 rows in groups of 16: whole ones
-        sub     x12, x12, #8
-        cmp     x12, #1
-        b.hi    152f
+        ldr     x12, [x25, #ME_TYPE]            // rows in groups of 16 (types 8-11): whole ones
+        cmp     x12, #8
+        b.lo    152f
         and     x20, x20, #~15
 152:
         cbz     x11, 161f
@@ -1067,6 +1066,9 @@ model_load:
 175:
         ldr     x9, [x25, #ME_RP]
         cbz     x9, 18f
+        ldr     x9, [x25, #ME_TYPE]             // (rows in groups: the layout of their type)
+        cmp     x9, #8
+        b.hs    18f
         mov     x0, x27                         // the kernel finds it under its own address
         mov     x1, x27
         bl      q8_tab_add

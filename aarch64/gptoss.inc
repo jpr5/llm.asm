@@ -661,7 +661,7 @@ go_moe:
         .ifndef A64_PORTABLE
         ldrb    w9, [x27, #LT_MOE_WT_GU]
         cmp     w9, #9
-        b.ne    7f
+        b.lo    7f
         bl      go_moe_g                        // rows in groups: go_y[slot]
         b       4f
 7:
@@ -1590,7 +1590,7 @@ go_moe_chunk:
         .ifndef A64_PORTABLE
         ldrb    w9, [x0, #LT_MOE_WT_GU]
         cmp     w9, #9
-        b.eq    go_moe_chunk_g
+        b.hs    go_moe_chunk_g
         .endif
         stp     x29, x30, [sp, #-GMC_FRAME]!
         mov     x29, sp
@@ -1866,7 +1866,8 @@ go_moe_chunk:
 
         .ifndef A64_PORTABLE
 // ----------------------------------------------------------------------------
-// The experts as MXFP4 rows in groups (weight type 9: mxg_rows), the operations
+// The experts as rows in groups (weight type 9, MXFP4: mxg_rows; 11, Q8_0, in
+// files of other types: q8g_rows), the operations
 // of go_moe and go_moe_chunk in their order, in pool jobs with every expert in
 // each (x86 the same):
 //   go_moe_g(x27 entry)   one token (CTX_BUF_XB, routed: go_sel): its experts'
@@ -2089,8 +2090,12 @@ go_j_mm:
         mov     x3, x22
 4:
         madd    x13, x10, x12, x9               // the block's first row in the stack
+        ldrb    w16, [x19, #LT_MOE_WT_GU]       // (both stacks')
+        cmp     w16, #9
         lsr     x14, x3, #1
-        add     x14, x14, x3, lsr #5            // bytes of a row
+        add     x14, x14, x3, lsr #5            // bytes of a row: MXFP4, or Q8_0
+        add     x16, x3, x3, lsr #4
+        csel    x14, x14, x16, eq
         madd    x0, x13, x14, x0
         add     x15, x15, x11, lsl #5           // the pairs' items
         lsl     x9, x9, #2                      // the block's place in an output
@@ -2116,7 +2121,12 @@ go_j_mm:
         str     x9, [sp, #32]
         mov     x2, x4
         mov     x4, #GO_GB / 16
-        bl      mxg_rows
+        ADDR    x9, mxg_rows
+        ADDR    x10, q8g_rows
+        ldrb    w16, [x19, #LT_MOE_WT_GU]
+        cmp     w16, #9
+        csel    x9, x9, x10, eq
+        blr     x9
         ldr     x9, [sp, #32]
         ldp     x2, x15, [sp, #16]
         ldp     x0, x3, [sp], #48

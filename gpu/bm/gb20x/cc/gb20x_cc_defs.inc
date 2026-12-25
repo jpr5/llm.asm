@@ -6,6 +6,9 @@
 %define CC_UNSEAL 24                    ; (pages, bytes) -> bytes of the message at +56
 %define CC_MEM_SEAL 32                  ; (bytes, count, tag)
 %define CC_MEM_OPEN 40                  ; (bytes, count, tag)
+%define CC_SEC_OPEN 48                  ; (IV mask, 56 bytes for the channel's parameters)
+%define CC_SEC_SEAL 56                  ; (bytes, count, tag)
+%define CC_SEC_SIGN 64                  ; (methods, bytes, signature)
 
 %define CC_HEAD 56                      ; a sealed page: headers, tag, extra data
 %define CC_REG_MODE 0x590               ; bit 0 confidential mode, bit 1 for developers
@@ -16,3 +19,16 @@
 %define CC_FRAME 0x1200
 %define CC_CMD_MEMORY 0x20800afa        ; ctrl2080internal.h MEMMGR_MEMORY_TRANSFER_WITH_GSP
 %define CC_MEM_PARAMS 96
+%define CC_CMD_READY 0x20800ae7         ; CONF_COMPUTE_SET_GPU_STATE: take clients' work
+%define CC_CMD_MASKS 0x20800ae1         ; CONF_COMPUTE_DERIVE_SWL_KEYS: the security engine's keys, and its IV masks
+%define CC_MASKS_PARAMS 40              ; engine, then masks of 12 bytes: the driver's, a program's, the scrubber's
+
+; the security engine's channel
+%define CC_ENG_SEC 0x26                 ; cl2080_notification.h NV2080_ENGINE_TYPE_SEC2
+%define CC_RM_SEC 0x31                  ; gpu_engine_type.h RM_ENGINE_TYPE_SEC2, as the device table has it
+%define CC_CL_SEC 0xcba2                ; clcba2.h HOPPER_SEC2_WORK_LAUNCH_A
+%define CC_SECURE 4                     ; alloc_channel.h NVOS04_FLAGS_CC_SECURE: a channel with keys
+%define CC_CH_IV 312                    ; the channel's parameters: IV in, IV out, nonce
+%define CC_H_SGROUP 0xc1000011
+%define CC_H_SCH 0xc1000012
+%define CC_H_SEC 0xc1000013

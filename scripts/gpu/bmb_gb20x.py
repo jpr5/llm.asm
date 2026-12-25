@@ -61,9 +61,12 @@ CC = {
     "bmb_m2.inc": (
         ("    mov edi,NV_WPR2_LO_PFB\n    call gpu_rd32\n    mov r14d,eax\n", "    jmp .out\n.deny:\n", "    call cc_fb_page\n    jmp .out\n.deny:\n"),
         ("\nbar1_phys:\n", "\nbar1_phys:                               ; BAR 1 is closed; the console isn't there\n    mov byte [lg_live],1\n    ret\n"),
+        ("    mov byte [m2_step],0x11\n", "    call cc_sec_open\n    test eax,eax\n    jz .fail\n    mov byte [m2_step],0x11\n"),
         ("\nm2_sfb_reg:\n", "\nm2_sfb_reg:                              ; in this mode the fault buffers are the firmware's\n    ret\n"),
     ),
     "bmb_version.inc": (("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),),
+    "bmb_gpu.inc": (("    cmp esi,[m2_tok_e]\n    je .hit\n", "    cmp esi,[m2_tok_e]\n    je .hit\n    cmp esi,[cc_tok_s]\n    je .hit\n"),),
+    "bmb_sim_data.inc": (("sim_di:\n    dd 3,0\n", "sim_di:\n    dd 4,0\n    sim_di_entry CC_RM_SEC,5,'SEC2'\n"),),
     "bmb_sim.inc": (
         ("    sim_reg NV_PMC_BOOT_42,sim_h_boot\n", "    sim_reg NV_PMC_BOOT_42,sim_h_boot\n    sim_reg CC_REG_MODE,sim_h_ccmode\n"),
         ("    mov dword [sim_hwcfg2],HWCFG2_LOCKDOWN\n    mov dword [sim_state],2\n",
@@ -74,6 +77,11 @@ CC = {
         (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
         ("    call queue_pop\n", "    call sim_cc_pop\n", 2),
         ("    call queue_push\n", "    call sim_cc_push\n"),
+        ("%define SIM_MAXOBJ 16 ", "%define SIM_MAXOBJ 24 "),
+        ("\nsim_m2_gpfifo_ok:\n", "\nsim_m2_gpfifo_ok:\n    cmp dword [sim_body+M_ALLOC_HDR+CH_ENGINE],CC_ENG_SEC\n    je sim_cc_chan\n"),
+        ("\nsim_m2_control:\n    mov eax,[sim_body+8]\n", "\nsim_m2_control:\n    mov eax,[sim_body+8]\n    cmp eax,CC_CMD_READY\n    je sim_cc_ready\n"
+         "    cmp eax,CC_CMD_MASKS\n    je sim_cc_masks\n    cmp dword [sim_body+4],CC_H_SGROUP\n    je sim_cc_sched\n"),
+        ("    mov eax,esi\n    and eax,0xffff0000\n", "    mov eax,esi\n    and eax,0xffff0000\n    cmp eax,(1 << 30) | (5 << 16)\n    je sim_cc_db\n"),
     ),
 }
 CC_BLOBS = (('FMC = "GspRmFmcGfwProdSigned_GB202"\n', 'FMC = "GspRmCcFmcGfwProdSigned_GB202"\n'),

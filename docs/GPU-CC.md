@@ -718,7 +718,7 @@ image, each a check of the other.
 | the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
 | writing the GPU's memory through its firmware | `server/internal/gpucc/memory.go` | our model of the GPU |
 | all of that for the no-OS image | [`gpu/cc/session`](../gpu/cc/session/README.md) | our model of the GPU, and libspdm in the GPU's place |
-| the no-OS driver's start with all of that, up to the page tables | [`gpu/bm/gb20x/cc`](../gpu/bm/gb20x/cc) | a simulated GPU under QEMU, `make test-gpu-gb20x-cc` |
+| the no-OS driver's start with all of that, up to the page tables and the security engine's channel | [`gpu/bm/gb20x/cc`](../gpu/bm/gb20x/cc) | a simulated GPU under QEMU, `make test-gpu-gb20x-cc` |
 | the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
 
 `make test-gpu-cc` runs them.  Every message of a session is also changed, cut, repeated and left out, in both directions, and each time the
@@ -733,7 +733,9 @@ session ends.
 5. The session exports a secret.  From its first 32 bytes both sides make every other key, each by a name.  A copy channel's keys come from
    a seed that moves on with each such channel, so both sides have to open channels in the same order.
 6. The driver says that it has its keys, and the firmware goes on.  From here on each message to it is encrypted, in whole pages, and numbered.
-7. A heartbeat inside the session, every 4 seconds at the latest, from the moment the driver tells the firmware to expect it.
+7. The driver asks the firmware for the security engine's three IV masks, tells it to take clients' work, and opens channels.  The first count and nonce of a channel with keys go to the firmware in the request for it.
+
+There is a heartbeat too, for a driver that has told the firmware to expect one.  In NVIDIA's open driver 610.43.02 nothing does that, so our start goes without.
 
 **Does the GPU ask who is there?**  Not on Blackwell, by the source.  On Hopper (H100) it does: the driver answers with a certificate and a
 private key of NVIDIA's that stand in its source.  We don't use that key, so an H100 is out by this way.  What switches the question off is one line
@@ -776,7 +778,7 @@ change there, by NVIDIA's source.  All but the queues of the channels is built (
 | writes its page tables into the GPU's memory through the PCI window (BAR 1), and switches that window to plain addresses | the window is closed | asks the firmware to write them: the bytes encrypted in shared memory, the request in the encrypted queue |
 | reads the page tables back the same way | closed | the same request, the other way round |
 | reads where the firmware's protected memory lies (two registers) | may not be readable | NVIDIA's driver takes it as not there, before the start.  We do the same |
-| queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work) |
+| queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work).  The channel is there, and so far it brings in one page, for a test |
 | registers a buffer for memory faults | the firmware keeps its own | leave it out |
 | the start through the GPU's security processor, the mailboxes, the doorbells, the page for flushes | NVIDIA's driver does the same in this mode | nothing |
 
@@ -790,8 +792,7 @@ signature or the key exchange on top, which we would have to write.
 
 **What is still missing**
 
-- The channels' queues in the GPU's memory, their keys, and work through the security engine: in Go that has run on a card, in the no-OS driver it doesn't exist.
-- The heartbeat once the firmware runs.
+- The compute and copy channels as this mode wants them: their queues in the GPU's memory, the copy channels' keys, and the engine's work through them.  In Go that has run on a card.  The no-OS driver still opens them as outside this mode, and only the simulated GPU lets it.
 - The GPU's report as evidence.
 - The image itself: the platform for a GPU together with the one for confidential VMs, and memory for the GPU that the host may see.  Without a GPU our image [has run with AMD SEV](BAREMETAL-X86.md#amd-sev-on-google-cloud), which a G4 has.
 

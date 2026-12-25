@@ -18,7 +18,7 @@ default rel
 
 global cc_table, cc_random, cc_abort, memcpy, memmove, memset, memcmp, bcmp
 extern cc_size, cc_queue_seal, cc_queue_pages, cc_queue_open, cc_memory_keys
-extern cc_channel_size, cc_channel, cc_channel_seal, cc_channel_open, kputs, plat_fatal
+extern cc_channel_size, cc_channel, cc_channel_seal, cc_channel_open, cc_channel_sign, cc_security_keys, kputs, plat_fatal
 %ifdef BMB_SIM
 extern cc_open_test
 %else
@@ -97,6 +97,49 @@ c_mem_open:
     mov rsi,rdi
     lea rdi,[memory]
     jmp cc_channel_open
+
+; (IV mask, 56 bytes: IV in, IV out, nonce, as the channel's parameters have them) -> 0, or an error.
+; The keys are those of a program's channel, as in the Go program that ran on a card.
+c_sec_open:
+    push rbx
+    mov rbx,rsi
+    mov rdx,rdi
+    lea rdi,[session]
+    xor esi,esi
+    lea rcx,[bundle]
+    call cc_security_keys
+    test rax,rax
+    js .r
+    lea rsi,[bundle]
+    mov rdi,rbx
+    mov ecx,3
+    rep movsd
+    xor eax,eax                         ; it encrypts nothing for the CPU
+    mov ecx,3
+    rep stosd
+    lea rsi,[bundle+56]
+    mov ecx,8
+    rep movsd
+    lea rdi,[security]
+    lea rsi,[bundle]
+    call cc_channel
+    xor eax,eax
+.r: pop rbx
+    ret
+; (bytes, count, tag)
+c_sec_seal:
+    mov rcx,rdx
+    mov rdx,rsi
+    mov rsi,rdi
+    lea rdi,[security]
+    jmp cc_channel_seal
+; (methods, bytes, 32 bytes for the signature)
+c_sec_sign:
+    mov rcx,rdx
+    mov rdx,rsi
+    mov rsi,rdi
+    lea rdi,[security]
+    jmp cc_channel_sign
 
 ; cc_random(rdi = 32 bytes) -> rax = 0, or -1 without RDRAND or when it gives nothing
 cc_random:
@@ -185,10 +228,13 @@ anchor_end:
 section .data
 align 8
 cc_table:   dq c_open, c_seal, c_pages, c_unseal, c_mem_seal, c_mem_open
+            dq c_sec_open, c_sec_seal, c_sec_sign
 
 section .bss
 alignb 64
 session:    resb CC_ROOM
 memory:     resb CHANNEL_ROOM
+alignb 64
+security:   resb CHANNEL_ROOM
 way:        resq 2
 bundle:     resb BUNDLE

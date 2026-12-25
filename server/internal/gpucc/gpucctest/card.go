@@ -6,6 +6,7 @@
 package gpucctest
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -259,6 +260,12 @@ func (s *Side) Open(b []byte) ([]byte, error) { return s.in.Open(nil, step(&s.in
 
 // Seal encrypts the channel's next message from the card, its tag behind it.
 func (s *Side) Seal(b []byte) []byte { return s.out.Seal(nil, step(&s.outIV, s.outMask), b, nil) }
+
+// Starts says whether a channel's first IV and nonce are these: the driver gives
+// them to the firmware when it asks for the channel.
+func (s *Side) Starts(iv, nonce []byte) bool {
+	return bytes.Equal(iv, s.inIV[:]) && bytes.Equal(nonce, s.nonce[:])
+}
 
 // Signed checks the next signature on the channel.
 func (s *Side) Signed(methods, sign []byte) bool {

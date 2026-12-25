@@ -2939,16 +2939,16 @@ tokens, against two tiles of 32 tokens before: MXFP4 and Q8_0 rows at K = 2,880 
 cycles against 98,000, Q4_K rows at K = 2,560 33,000 against about 70,000.
 The L4 took about twice the cycles of that model, so something it leaves out holds the
 kernels back.  Beside the older ones, exact mode, 512 tokens of prompt / 128 written
-(December 24, 2026, tokens a second):
+(December 24, 2026, tokens a second; fast mode's from sessions of December 16 to 22):
 
-| | older kernels | `k_x_gs_*`, `k_x_gr_*` | llama.cpp v1.2.0 |
+| | older kernels | `k_x_gs_*`, `k_x_gr_*` | our fast mode |
 |---|---|---|---|
-| Qwen3-4B Q4_K_M, A10G | 3,539 / 107.5 | 4,524 / 126.5 | 7,146 / 151.1 |
-| Qwen3.5-4B Q4_K_M, A10G | 2,941 / 77.6 | 3,588 / 89.0 | 6,286 / 140.9 |
-| Qwen3-4B Q4_K_M, L4 | 2,403 / 63.7 | 3,220 / 75.3 | 5,664 / 86.7 |
-| Qwen3.5-4B Q4_K_M, L4 | 2,178 / 46.8 | 2,900 / 57.0 | 4,946 / 78.9 |
-| Qwen3-4B Q4_K_M, L40S | 7,729 / 151.5 | 10,840 / 178.5 | 16,525 / 225.3 |
-| Qwen3.5-4B Q4_K_M, L40S | 6,214 / 111.0 | 8,231 / 129.0 | 14,888 / 204.7 |
+| Qwen3-4B Q4_K_M, A10G | 3,539 / 107.5 | 4,524 / 126.5 | 7,776 / 164.5 |
+| Qwen3.5-4B Q4_K_M, A10G | 2,941 / 77.6 | 3,588 / 89.0 | 6,564 / 142.9 |
+| Qwen3-4B Q4_K_M, L4 | 2,403 / 63.7 | 3,220 / 75.3 | 5,300 / 91.6 |
+| Qwen3.5-4B Q4_K_M, L4 | 2,178 / 46.8 | 2,900 / 57.0 | 4,531 / 80.0 |
+| Qwen3-4B Q4_K_M, L40S | 7,729 / 151.5 | 10,840 / 178.5 | not measured |
+| Qwen3.5-4B Q4_K_M, L40S | 6,214 / 111.0 | 8,231 / 129.0 | 13,989 / 207.1 |
 
 The L4's logits of both files were the CPU engine's after seven prompts of 1 to 300
 tokens, and Nemotron 3 Nano 4B, whose matrices take these kernels too, gave its five
@@ -3010,6 +3010,36 @@ The prompt logits equal the x86 CPU engine's: Qwen3-4B's for prompts of 2 to
 and 1,100 ids and, one token at a time, 40 and 600. On an L4 and an L40S
 (December 23): both models' for prompts of 7, 40, 600 and 1,200 ids, with the
 eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
+
+**Other groups, and one pass over the chunks.** An L4 takes `k_x_attn_o_h64` and `k_x_attn_bk_h64`,
+which it has run (`x_newa_ran` in `exact_moe_args.inc`); the others, and all of them on other
+GPUs, are under test (`TIE_EXACT=t`).
+
+- `k_x_attn_o`, `k_x_attn_o_h64`: a prompt with any number of query heads a KV head. A CTA
+  takes 32 tokens of one query head, a warp four tokens one after the other, and reads each K and
+  V row once. The four tokens end at up to four different positions, so each has its own
+  count in the max, the sum and the output. Until now such a file (SmolLM2 and
+  Qwen3-1.7B, Phi-4-mini, Qwen2.5) read the cache anew for each token.
+- `k_x_attn_ca`, `k_x_attn_ma` and their `_h64`: one token with such groups, a CTA a chunk of 512
+  positions, then the merge. A group of 1 to 3 fills a CTA's four places with its last head
+  again; 5 to 8 heads take two CTAs. On the emulator only.
+- `k_x_attn_bk`, `k_x_attn_bk_h64`, `k_x_attn_bwk_h64`, and `k_x_attn_o*` too: a chunk's output needs its own max and sum
+  alone, so it waits in device memory until all are known, and the scores are computed once,
+  not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
+  name one: on an A10G two CTAs met in one place, and the logits were wrong.
+
+An L4 (Google's g2-standard-4, December 24, 2026), exact mode, Q4_K_M files, the kernels before /
+these, beside our fast mode:
+
+| prompt | SmolLM2-1.7B | fast | Llama-3.2-1B | fast |
+|---|---|---|---|---|
+| 512 tokens | 147 / 67 ms | 37 ms | 40 / 40 ms | 22 ms |
+| 2,048 | 2,090 / 364 ms | | 266 / 219 ms | 101 ms |
+| 7,000 | 34.4 / 2.37 s | | 1.83 / 1.31 s | |
+| 8,000 | 2.97 s (new) | 0.93 s | 2.34 / 1.65 s | 0.49 s |
+
+The logits after 1,700 and 7,000 tokens were the bytes of the kernels before for both files, on that L4 and
+on an A10G. SmolLM2's after 3, 20, 130 and 300 were the CPU engine's.
 
 ### Two programs on one card
 

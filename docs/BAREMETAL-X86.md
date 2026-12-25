@@ -71,6 +71,7 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-baremetal-echo-x86             # bm_test.py echo --arch x86
     make test-baremetal-tcp-x86              # tcp_test.py --arch x86
     make test-baremetal-sec-x86              # sec_test.py --arch x86
+    make test-baremetal-wd-x86               # the watchdog: wd_test.py --arch x86
     make test-baremetal-console-x86          # bm_test.py console --arch x86, against build/asm-llm
     make test-baremetal-server-x86           # bm_test.py server --arch x86, against server/ + build/asm-llm
     make test-baremetal-models-x86           # Q4_K and Q4_0 models, console
@@ -85,7 +86,7 @@ The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `LLM.CFG` is read by the same parser with the same keys
 ([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
 `mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
-`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`,
+`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`, `watchdog`,
 `sleep_button`, `metadata`, `metadata_addr`, `power` (here `off` or
 `pm1:HEXPORT` instead of ARM's GED / PL061 addresses), plus two
 of this platform:

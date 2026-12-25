@@ -21,11 +21,15 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_at
 ; ---- exact (exact_rows.inc's and dense_rows.inc's of heads of 128)
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_b, 0, k_x_rope_b_h64, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_rope_p, 0, k_x_rope_p_h64, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_b_na, 0, k_x_attn_bk_h64, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_b, 0, k_x_attn_b_h64, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_o_na, 0, k_x_attn_o_h64, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_t, 0, k_x_attn_t_h64, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_c, 0, k_x_attn_c_h64, 248, 0x2400, 128, 1, a_h_attn_c, 0, 0, 0
+XROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_ca, 0, k_x_attn_ca_h64, 248, 0x2400, 128, 1, a_x_attn_ca, 0, 0, 0
 EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_x_attn_h64, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
 ; a sliding window, sinks (exact_attn.inc's _w, exact_attnb.inc's bw, cw)
+XROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_bw, 0, k_x_attn_bwk_h64, 248, 0x18000, 256, 1, a_x_attn_bwk, 0, 26, 0, PM_WINDOW | PM_SINK
 EROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_bw, 0, k_x_attn_bw_h64, 248, 0x18000, 256, 1, a_x_attn_bw, 0, 26, 0, PM_WINDOW | PM_SINK
 EROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_t, 0, k_x_attn_tw_h64, 136, 0xC200, 128, 1, a_x_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_cw, 0, k_x_attn_cw_h64, 248, 0x2400, 128, 1, a_h_attn_cw, 0, 0, 0, PM_WINDOW | PM_SINK
@@ -40,6 +44,7 @@ EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm, 
 ; ---- Q8_0 rows of 128 k + 64 values (gpt-oss: 2880, Nemotron 3 Nano: 3136, Gemma 4
 ; 26B-A4B's feed-forward: 2112), exact, any family. A few tokens' matrices: newx_rows.inc
 EROW OP_EMBED, WT_Q8_0, LP, ANY, 0, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q80, 72, 0x400, 256, 1, a_h_embed, 0, 0, 0
+XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_w, 0, k_x_gw_q80, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_k64, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x_mv, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm64, 0, k_x_gt_q80, 248, 0x400, 128, 1, a_xgm, 0, 0, 0

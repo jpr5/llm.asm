@@ -183,7 +183,7 @@ extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> ra
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
-global engine_slots, engine_start, engine_cancel, engine_step
+global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 global engine_frame, engine_front
 global g_exact_ask, g_ple, g_ctx, g_full
 
@@ -792,6 +792,7 @@ hook_emit:
 ; keeps the network served; a cancel it reports is taken at the next token
 hook_poll:
     HSAVE
+    inc qword [rel g_chunks]
     mov rdx,[rel g_req]
     test rdx,rdx
     jz .r
@@ -964,6 +965,12 @@ engine_info:
 
 engine_slots:
     mov eax,1
+    ret
+
+; engine_beats() -> rax = a number that moves while a step is under way: the
+; prompt chunks run (another core asks, watchdog.asm)
+engine_beats:
+    mov rax,[rel g_chunks]
     ret
 
 engine_cancel:
@@ -1444,6 +1451,7 @@ g_ngen:         resq 1
 g_max:          resq 1                  ; the request's tokens at most
 g_decode_ns:    resq 1
 g_chunk:        resq 1
+g_chunks:       resq 1                  ; hook_poll calls (engine_beats)
 g_vocab:        resq 1
 g_lhost:        resq 1                  ; the logits' copy (coherent), or 0: no sampling
 g_probs:        resq 1

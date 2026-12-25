@@ -344,7 +344,7 @@ efi_entry:
         STG     x0, g_epoch_base
         mrs     x9, cntvct_el0
         STG     x9, g_epoch_cnt
-6:
+6:      bl      wd_efi                          // did the watchdog end the last start?
         // ---- what the ACPI tables say, printed while the firmware console
         // still works (the platform's own console depends on the SPCR) ----
         movz    w0, #0x5053

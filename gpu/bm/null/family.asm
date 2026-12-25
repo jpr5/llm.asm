@@ -19,6 +19,9 @@ default rel
 %endif                                  ; sizes its KV cache from it
 
 extern plat_alloc, kputs
+%ifdef NULL_HANG_AT
+extern g_wd_beat
+%endif
 global gpu_family_null
 
 section .text
@@ -137,6 +140,17 @@ null_dma_copy:
 null_submit:
     ret
 null_wait:
+%ifdef NULL_HANG_AT                     ; a test of the watchdog: a kernel that never ends, the
+    cmp qword [rel g_wd_beat],0         ; NULL_HANG_AT-th since the server's loop began
+    je .done
+    inc qword [rel null_waits]
+    cmp qword [rel null_waits],NULL_HANG_AT
+    jb .done
+.hang:
+    pause
+    jmp .hang
+.done:
+%endif
     mov eax,1
     ret
 null_fill_qmd:                          ; NULL_ADA: the pack takes it for an Ada card (kh_sm89)
@@ -159,6 +173,9 @@ k_vram_mark:    db "NULLVRAM"
 null_vram:      dq NULL_VRAM_BYTES
 section .bss
 null_taken:     resq 1
+%ifdef NULL_HANG_AT
+null_waits:     resq 1
+%endif
 
 section .rodata
 align 8

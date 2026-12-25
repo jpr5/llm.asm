@@ -418,6 +418,7 @@
 %define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
 %define PM_GMF          0x10            ; beside PM_FAST: a Gemma file and a GPU that has run it with the
 %define PM_GMX          0x20            ; newer kernels (prog.asm gm_mode); beside PM_EXACT
+%define PM_GMQ          0x40            ; beside PM_GMF: ... and its experts' Q5_1 rows as the file has them
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode

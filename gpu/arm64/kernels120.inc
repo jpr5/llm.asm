@@ -882,6 +882,9 @@
         .equ    KR_k_x_tiles, 56
         .equ    KS_k_x_tiles, 0x400
         .equ    KB_k_x_tiles, 32
+        .equ    KR_k_x_xst, 68
+        .equ    KS_k_x_xst, 0x400
+        .equ    KB_k_x_xst, 128
         .equ    KR_q35_k_attn_gate_256_half, 64
         .equ    KS_q35_k_attn_gate_256_half, 0x1400
         .equ    KB_q35_k_attn_gate_256_half, 128

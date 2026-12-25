@@ -1384,7 +1384,7 @@ runtime.
 
 ## Images with attestation, and the program tie
 
-**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it, and none of this has run in the release workflow yet.
+**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it.  It has run in dry runs of the release workflow only.
 
 With it, a tag does two more things:
 
@@ -1408,7 +1408,7 @@ The no-OS GPU images of the release go in as well, by the names of their AMIs.  
 
 ### No-OS images for confidential VMs
 
-**Off until `DIST_CVM` is `yes`,** and then for the rows of `DIST_ATTEST_ROWS` that have a raw image.  No release has had it, and none of this has run in the release workflow yet.
+**Off until `DIST_CVM` is `yes`,** and then for the rows of `DIST_ATTEST_ROWS` that have a raw image.  No release has had it.  It has run in dry runs of the release workflow only.
 
 With it, `tie start azure --no-os` and `tie start google --no-os` find images.  A tag does this besides:
 

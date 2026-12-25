@@ -9,7 +9,8 @@
 ;   4. the payload file LLM.CFG names: engine_load reads the byte ranges it
 ;      asks for (efi_file_read) into memory it asks for (efi_load_alloc); if
 ;      the engine leaves the file alone, read all of it into memory. A model
-;      over FAT32's 4 GiB is stored in parts and read as one file (parts.asm)
+;      over FAT32's 4 GiB is stored in parts and read as one file (parts.asm).
+;      A GPU image on AWS reads the bytes after ExitBootServices (late.asm)
 ;   5. one page below 1 MiB for the other cores' start code (smp.asm), the
 ;      TSC measured against the firmware's Stall() (clock.asm cross-check),
 ;      the wall-clock time
@@ -58,6 +59,7 @@ global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_efi_mo
 %ifdef BM_PAGER
 extern pg_load                          ; pager.asm: a model larger than the memory for it
 extern ple_load                         ; ple.asm: a second file
+extern late_file, g_late                ; late.asm: read after ExitBootServices
 %endif
 global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
 extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
@@ -381,6 +383,14 @@ efi_entry:
     jmp     .no_mem
 %endif
 .whole_mem:
+%ifdef BM_PAGER
+    xor     edi, edi
+    mov     rsi, r14
+    mov     rdx, [rel g_tmp]
+    call    late_file
+    test    rax, rax
+    jz      .whole_ok
+%endif
     xor     edi, edi
     mov     rsi, r14
     mov     rdx, [rel g_tmp]
@@ -407,6 +417,10 @@ efi_entry:
     call    efi_puts
     test    r15, r15
     jz      .load_close
+%ifdef BM_PAGER
+    cmp     qword [rel g_late], 0       ; not read yet
+    jne     .load_close
+%endif
     mov     rdi, r13                    ; blocks not yet checked, then the verdict
     call    vf_end
     test    rax, rax
@@ -433,6 +447,10 @@ efi_entry:
     call    [r15 + F_CLOSE]
     mov     qword [rel g_efi_model], 0
 .load_mark:
+%ifdef BM_PAGER
+    cmp     qword [rel g_late], 0
+    jne     .payload_done               ; (late.asm marks it)
+%endif
     mov     edi, BOOT_MODEL
     call    boot_mark
 .payload_done:

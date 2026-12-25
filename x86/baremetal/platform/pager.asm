@@ -4,11 +4,12 @@
 ; weights to the card and needs the file no more, so it need not be in memory
 ; all at once.
 ;
-; Before ExitBootServices (pg_load) the file is read once, through the firmware,
-; in chunks of 2 MiB.  Its SHA-256 is taken as the chunks pass: that is what
+; The file is read once from its start to its end, in chunks of 2 MiB (pg_pass): on
+; AWS after ExitBootServices, by our own driver (late.asm), elsewhere before it, through the
+; firmware (pg_load).  Its SHA-256 is taken as the chunks pass: that is what
 ; the image attests.  A chunk stays in memory where there is room (above 4 GiB: what
 ; is below is the engine's); of every other one its own SHA-256 is kept.
-; After it (pg_open) the file has an address range of its own, PG_BASE, read-only,
+; Then (pg_open) the file has an address range of its own, PG_BASE, read-only,
 ; with the chunks that are in memory mapped.  Touching another one faults, and
 ; the fault (pg_fault, from kernel.asm) gives the oldest chunk's place
 ; to it, reads it from the disk (nvme.asm) and compares its SHA-256 with the one
@@ -63,17 +64,19 @@
 
 extern g_efi_systab, g_efi_volume, g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_tmp2
 extern efi_pages_alloc, efi_file_read, efi_puts, part_name, g_part_size, g_part_n
-extern nvme_efi_note, nvme_open, nvme_read
+extern nvme_efi_note, nvme_open, nvme_read, nvme_ahead, nvme_wait
 extern sha256_init, sha256_update, sha256_final
 extern plat_alloc, plat_clock_ns, plat_fatal, g_pml4, g_nx, g_mmu_live, kputs, kputu
 extern g_payload, g_payload_len
+extern late_file
 
 section .text
 global pg_load, pg_open, pg_fault, g_pg_on, g_pg_sha
+global pg_pass, pg_from_disk, pg_ahead, fat_files, g_pg_len, g_pg_ext, g_pg_next ; late.asm
 
 ; ----------------------------------------------------------------------------
-; pg_load(rdi = bytes of the file) -> rax = 0, g_payload at PG_BASE and the file's SHA-256
-; in g_pg_sha; or -1 (said why, or the model check has the message)
+; pg_load(rdi = bytes of the file) -> rax = 0 and g_payload at PG_BASE; or -1 (said why, or the
+; model check has the message). The file's SHA-256 is in g_pg_sha, now or once late.asm has read it
 ; ----------------------------------------------------------------------------
 pg_load:
     push    rbx
@@ -91,8 +94,9 @@ pg_load:
     test    rax, rax
     jnz     .say
     call    fat_files                   ; g_pg_ext
+    lea     rdi, [rel s_no_map]
     test    rax, rax
-    jnz     .r                          ; (said)
+    jnz     .say
     ; the table of chunks
     lea     rbx, [r15 + PG_CHUNK - 1]
     shr     rbx, PG_SHIFT
@@ -117,46 +121,113 @@ pg_load:
     jb      .say
     lea     rdi, [rel s_paged]
     call    efi_puts
-    ; one pass over the file: chunk rbx
+    mov     rax, PG_BASE
+    mov     [rel g_payload], rax
+    mov     [rel g_payload_len], r15
+    mov     qword [rel g_pg_on], 1
+    xor     edi, edi
+    mov     rsi, r15
+    xor     edx, edx
+    call    late_file                   ; read after ExitBootServices?
+    test    rax, rax
+    jz      .r
+    lea     rdi, [rel efi_file_read]
+    xor     esi, esi
+    lea     rdx, [rel g_pg_sha]
+    xor     ecx, ecx
+    call    pg_pass
+    test    rax, rax
+    jz      .r
+    mov     qword [rel g_pg_on], 0
+    jmp     .r
+.say:
+    call    efi_puts
+    mov     rax, -1
+.r: add     rsp, 56
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; pg_pass(rdi = what reads: (byte of the file, bytes, where) -> 0 or -1, rsi = memory for all of the
+; file, or 0: chunk by chunk into the frames, rdx = 32 bytes, rcx = 0, or what asks for the
+; chunk after this one meanwhile: (the same)) -> rax = 0 and the file's SHA-256 at rdx, or -1. One
+; pass over g_pg_len bytes. What reads gives them to the model check too
+; The last two frames are everybody's, by turns: one is hashed while the other is filled
+; ----------------------------------------------------------------------------
+pg_pass:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 40
+    mov     [rsp], rdi
+    mov     [rsp + 8], rsi
+    mov     [rsp + 16], rdx
+    mov     [rsp + 24], rcx
+    mov     r14, [rel g_pg_nfr]
+    sub     r14, 2                      ; the first of the two
     lea     rdi, [rel g_pg_ctx]
     call    sha256_init
-    xor     ebx, ebx
+    xor     ebx, ebx                    ; chunk
 .chunk:
-    cmp     rbx, [rel g_pg_chunks]
-    jae     .read
-    mov     rbp, rbx                    ; its frame: the last one is everybody's
-    lea     rax, [r14 - 1]
-    cmp     rbp, rax
-    cmova   rbp, rax
-    mov     rdx, rbp
-    shl     rdx, 4                      ; FRAME_SIZE
-    add     rdx, [rel g_pg_fr]
-    mov     r13, [rdx + FR_ADDR]
-    mov     [rdx + FR_CHUNK], rbx
     mov     r12, rbx
     shl     r12, PG_SHIFT               ; byte of the file
-    mov     rsi, r15
-    sub     rsi, r12
-    mov     eax, PG_CHUNK
-    cmp     rsi, rax
-    cmova   rsi, rax
-    mov     [rsp + 40], rsi             ; its bytes
+    cmp     r12, [rel g_pg_len]
+    jae     .read
+    mov     rdi, rbx
+    call    .where
+    mov     r13, rdx
+    mov     rdi, rbx
+    call    bytes_of
+    mov     r15, rax
     mov     rdi, r12
+    mov     rsi, r15
     mov     rdx, r13
-    call    efi_file_read
+    call    [rsp]
     test    rax, rax
     jnz     .fail
+    ; the next one, while this one is hashed
+    cmp     qword [rsp + 24], 0
+    je      .hash
+    lea     rdi, [rbx + 1]
+    mov     rax, rdi
+    shl     rax, PG_SHIFT
+    cmp     rax, [rel g_pg_len]
+    jae     .hash
+    mov     [rsp + 32], rax
+    call    .where
+    lea     rdi, [rbx + 1]
+    call    bytes_of
+    mov     rsi, rax
+    mov     rdi, [rsp + 32]
+    call    [rsp + 24]                  ; (rdx: where)
+.hash:
     lea     rdi, [rel g_pg_ctx]
     mov     rsi, r13
-    mov     rdx, [rsp + 40]
+    mov     rdx, r15
     call    sha256_update
+    cmp     qword [rsp + 8], 0
+    jne     .keep
+    mov     rdi, rbx
+    call    frame_of
+    mov     rbp, rax
+    shl     rax, 4                      ; FRAME_SIZE
+    add     rax, [rel g_pg_fr]
+    mov     [rax + FR_CHUNK], rbx
     imul    r12, rbx, CH_SIZE
     add     r12, [rel g_pg_ch]
     lea     eax, [rbp + 1]
     mov     [r12 + CH_FRAME], eax
-    lea     rax, [rbx + 1]              ; does the next one take its place?
-    cmp     rax, r14
+    cmp     rbx, r14                    ; does a later one take its place?
     jb      .keep
+    lea     rax, [rbx + 2]
     cmp     rax, [rel g_pg_chunks]
     jae     .keep
     mov     dword [r12 + CH_FRAME], 0
@@ -168,25 +239,46 @@ pg_load:
     jmp     .chunk
 .read:
     lea     rdi, [rel g_pg_ctx]
-    lea     rsi, [rel g_pg_sha]
+    mov     rsi, [rsp + 16]
     call    sha256_final
-    mov     rax, PG_BASE
-    mov     [rel g_payload], rax
-    mov     [rel g_payload_len], r15
-    mov     qword [rel g_pg_on], 1
     xor     eax, eax
     jmp     .r
-.say:
-    call    efi_puts
 .fail:
     mov     rax, -1
-.r: add     rsp, 56
+.r: add     rsp, 40
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+.where:                                 ; rdi = chunk -> rdx = where it goes. Keeps rdi
+    mov     rdx, [rsp + 8 + 8]
+    test    rdx, rdx
+    jz      .in_frame
+    mov     rax, rdi
+    shl     rax, PG_SHIFT
+    add     rdx, rax
+    ret
+.in_frame:
+    call    frame_of
+    mov     rdx, rax
+    shl     rdx, 4
+    add     rdx, [rel g_pg_fr]
+    mov     rdx, [rdx + FR_ADDR]
+    ret
+
+; frame_of(rdi = chunk) -> rax = the frame pg_pass puts it in, r14 = the first of the last two
+frame_of:
+    mov     rax, rdi
+    sub     rax, r14
+    jb      .own
+    and     eax, 1
+    add     rax, r14
+    ret
+.own:
+    mov     rax, rdi
     ret
 
 ; bytes_of(rdi = chunk) -> rax = its bytes (the last one is shorter). Clobbers rcx
@@ -369,8 +461,8 @@ vol_read:
     pop     rbx
     ret
 
-; fat_files() -> rax = 0 and the pieces of every part of the model in g_pg_ext, or -1
-; (said why)
+; fat_files() -> rax = 0 and the pieces of every part of the file (g_pg_len bytes) in a new
+; g_pg_ext, or -1
 fat_files:
     push    rbx
     push    r12
@@ -395,6 +487,7 @@ fat_files:
     mov     [rel g_fat_dir], rax
     add     rax, CLUSTER_MAX
     mov     [rel g_pg_ext], rax
+    mov     qword [rel g_pg_next], 0
     ; the first sector
     xor     edi, edi
     mov     esi, 4096
@@ -444,7 +537,11 @@ fat_files:
     jbe     .ok
     mov     rcx, [rel g_part_size]
     cmp     rax, rcx
-    cmova   rax, rcx
+    jbe     .last
+    test    ecx, 4095                   ; parts of whole pages (with verify=0 nobody has asked)
+    jnz     .bad
+    mov     rax, rcx
+.last:
     mov     r15, rax                    ; its bytes
     mov     rdi, r14
     call    part_name
@@ -467,8 +564,6 @@ fat_files:
     xor     eax, eax
     jmp     .r
 .bad:
-    lea     rdi, [rel s_no_map]
-    call    efi_puts
     mov     rax, -1
 .r: add     rsp, 48
     pop     r15
@@ -907,33 +1002,13 @@ pg_fault:
     mov     rdi, r12
     call    bytes_of
     mov     rbp, rax                    ; bytes
-    mov     rbx, r12
-    shl     rbx, PG_SHIFT               ; byte of the file
-    mov     r15, rbp
-    add     r15, 4095                   ; (the file's last cluster is whole on the disk)
-    and     r15, -4096
-.piece:
-    test    r15, r15
-    jz      .check
-    mov     rdi, rbx
-    call    place                       ; rax = byte on the volume, rdx = bytes that follow there
-    test    rdx, rdx
-    jz      .disk
-    cmp     rdx, r15
-    cmova   rdx, r15
-    mov     [rsp], rdx
-    mov     rdi, rax
-    mov     rsi, rdx
-    mov     rdx, rbx
-    and     edx, PG_CHUNK - 1
-    add     rdx, r14
-    call    nvme_read
+    mov     rdi, r12
+    shl     rdi, PG_SHIFT
+    mov     rsi, rbp
+    mov     rdx, r14
+    call    pg_from_disk
     test    rax, rax
     jnz     .disk
-    add     rbx, [rsp]
-    sub     r15, [rsp]
-    jmp     .piece
-.check:
     lea     rdi, [rel g_pg_ctx1]
     call    sha256_init
     lea     rdi, [rel g_pg_ctx1]
@@ -981,6 +1056,101 @@ pg_fault:
 .changed:
     lea     rdi, [rel s_changed]
     jmp     plat_fatal
+
+; pg_from_disk(rdi = byte of the file, rsi = bytes, rdx = where, a whole page) -> rax = 0 or -1: from
+; where they lie on the disk, by our own driver. What is asked for ends with the file or
+; with a page, and there is memory to the end of the last page: what the disk has there after the file is
+; in no hash, so it becomes zeros
+pg_from_disk:
+    push    rbx
+    push    r12
+    push    r12
+    mov     r12, rsi
+    lea     rbx, [rdx + rsi]
+    call    pieces
+    test    rax, rax
+    jnz     .r
+    mov     rdi, rbx
+    mov     ecx, r12d
+    neg     ecx
+    and     ecx, 4095
+    rep     stosb
+.r: pop     r12
+    pop     r12
+    pop     rbx
+    ret
+
+pieces:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r14
+    mov     rbx, rdi
+    lea     r12, [rsi + 4095]           ; (the file's last cluster is whole on the disk)
+    and     r12, -4096
+    mov     r13, rdx
+    cmp     [rel g_pg_ahead], rbx
+    jne     .piece
+    mov     qword [rel g_pg_ahead], -1
+    call    nvme_wait
+    jmp     .r
+.piece:
+    test    r12, r12
+    jz      .ok
+    mov     rdi, rbx
+    call    place                       ; rax = byte on the volume, rdx = bytes that follow there
+    test    rdx, rdx
+    jz      .no
+    cmp     rdx, r12
+    cmova   rdx, r12
+    mov     r14, rdx
+    mov     rdi, rax
+    mov     rsi, rdx
+    mov     rdx, r13
+    call    nvme_read
+    test    rax, rax
+    jnz     .no
+    add     rbx, r14
+    add     r13, r14
+    sub     r12, r14
+    jmp     .piece
+.ok:
+    xor     eax, eax
+    jmp     .r
+.no:
+    mov     rax, -1
+.r: pop     r14
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; pg_ahead(the same): asks for it, if it lies in one piece. pg_from_disk then has to be called for
+; the same bytes before any others, and waits for them
+pg_ahead:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    lea     r12, [rsi + 4095]
+    and     r12, -4096
+    mov     r13, rdx
+    call    place
+    cmp     rdx, r12
+    jb      .r
+    mov     rdi, rax
+    mov     rsi, r12
+    mov     rdx, r13
+    call    nvme_ahead
+    test    rax, rax
+    jnz     .r
+    mov     [rel g_pg_ahead], rbx
+.r: pop     r13
+    pop     r12
+    pop     rbx
+    ret
 
 ; place(rdi = byte of the file) -> rax = where it is on the volume, rdx = bytes from there on
 ; in one piece (0: nowhere). The pieces are in the file's order
@@ -1031,6 +1201,10 @@ s_no_tables:    db "the model is larger than the memory for it, and there are no
 s_no_nvme:      db "the model is larger than the memory for it, and the disk cannot be read", 0
 s_unread:       db "a piece of the model could not be read from the disk again", 0
 s_changed:      db "the model on the disk is not the one that was read at the start: a piece has another SHA-256", 0
+
+section .data
+align 8
+g_pg_ahead:     dq -1                   ; the byte of the file that pg_ahead has asked for
 
 section .bss
 alignb 16

@@ -135,7 +135,7 @@ func TestFetchPLE(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	fetchHandler(&p).ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "downloading the PLE table") {
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "checking the PLE table") {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 	s.SHA256 = fetchSum([]byte("other"))

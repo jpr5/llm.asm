@@ -707,6 +707,7 @@ x_ml_glu:
 .fast:
     cmp r8d,WT_NVFP4
     je .nvf
+    mov dword [rel xm_placed],2         ; (the rows first in the grid, then the tiles)
     cmp r8d,WT_Q5_1
     je .q51f
     cmp r8d,WT_Q4_K
@@ -714,7 +715,7 @@ x_ml_glu:
     QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
     jmp .kindr
 .nvf:
-    mov dword [rel xm_placed],2
+    mov dword [rel xm_placed],3         ; (a grid of (1, the rows, the tiles))
     QNEW k_g_ink_tile8, 252, 0xf000, 256, 26, 0
     jmp .kindr
 .q4f:
@@ -783,10 +784,10 @@ x_ml_glu:
     mov esi,eax                         ; ... of rows
     pop rcx
     mov r8d,[rbx+MOA_NEXP]
-    cmp dword [rel xm_placed],2
+    cmp dword [rel xm_placed],3
     je .tl
-    cmp dword [rel xm_placed],0
-    je .rt
+    cmp dword [rel xm_placed],1
+    jne .rt
     mov rax,[rel xm_places]
     mov [rdi+0x1c8],rax
     cmp dword [rel xm_rtile],32         ; (k_x_gs_nv: 32 rows)
@@ -822,6 +823,14 @@ x_ml_glu:
     mov rax,[rel xm_tiles]
     mov [rdi+0x1b0],rax
     mov ecx,[rel xm_ntiles]
+    mov r8d,1
+    cmp dword [rel xm_placed],2
+    jne .grid
+    mov r8d,ecx
+    mov ecx,2
+    call ml_ahead
+    mov ecx,esi
+    mov esi,r8d
     mov r8d,1
 .grid:
     QG r15, ecx, esi, r8d

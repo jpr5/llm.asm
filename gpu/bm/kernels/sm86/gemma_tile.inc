@@ -12,8 +12,8 @@
 ; half h = c & 1 of shared memory through set h of registers. Round c: unpack c + 1,
 ; load c + 3, compute c, meet.
 ;
-;   grid = (the lists' tiles, or ceil(tokens / 64), ceil(M / 128)), k_g_ink_tile8: (1, ceil(M / 128), the
-;   tiles), so that the CTAs of an expert follow each other, block 256, regs 252,
+;   grid = (ceil(M / 128), the lists' tiles, or ceil(tokens / 64)), k_g_ink_tile8: (1, ceil(M / 128),
+;   the tiles), block 256, regs 252,
 ;   shared memory 0xf000; c0 as exact_gemms.inc's
 ;
 ; A half of shared memory, 0x7800 bytes: exact_gemmw.inc's half, then
@@ -388,13 +388,14 @@
     S_NOP               CTRL_ALU(4)
 %endmacro
 
-; GMT_HEAD the tile's place: the lane, the tile's expert R43 and first entry R63, its tokens R55, the warp's wm R237, wn R238
-; and first entry R62, the rows from the tile's first on R56; P3, P4 (a list), P5, P6 as set there
-%macro GMT_HEAD 1
+; GMT_HEAD: the lane, the tile's expert R43 and first entry R63, its tokens R55, the warp's wm R237, wn R238
+; and first entry R62, the rows from the tile's first on R56; P3, P4 (a list), P5, P6 as set there. Its two: the
+; grid's dimension of the lists' tiles, and that of the rows (GMT's: the rows first)
+%macro GMT_HEAD 0-2 SR_CTAID_X, SR_CTAID_Y
     X_ENTRY
     S_S2R               R40, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R41, %1, CTRL_WR(1, 1)
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_S2R               R42, %2, CTRL_WR(2, 1)
     S_MOV_I             R43, 0, CTRL_ALU(1)
     S_MOV_I             R1, 1, CTRL_ALU(1)
     XGW_E 4, S_MOV_I    (4 + _ew), XF_MAGIC, CTRL_ALU(1)
@@ -445,9 +446,9 @@
     S_ISETP_U32_I       CMP_NE, P6, R57, 0, CTRL_ALU(1)
 %endmacro
 ; GMT_OUT: the lane's sums R128 .. R159 into Y's rows R240 .. R247, or onto them; and the end
-%macro GMT_OUT 0
+%macro GMT_OUT 0-1 SR_CTAID_Y           ; the rows' dimension of the grid
     ; ---- the lane's 32 outputs: eight tokens, rows g + 8 r of the warp's 32
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(0, 1)
+    S_S2R               R42, %1, CTRL_WR(0, 1)
     S_MOV_C0            R43, 0x198, CTRL_ALU(1)                ; ldy
     S_MOV_C0            R50, 0x160, CTRL_ALU(1)
     S_MOV_C0            R51, 0x164, CTRL_ALU(1)
@@ -495,10 +496,10 @@
 align 256
 %1:
     %if %2 == 6
-    GMT_HEAD            SR_CTAID_Z
+    GMT_HEAD            SR_CTAID_Z, SR_CTAID_Y
     AH_PLACE            64, SR_CTAID_Y, SR_CTAID_Z, 0x1b0, 3   ; (moe_ahead.inc)
     %else
-    GMT_HEAD            SR_CTAID_X
+    GMT_HEAD            SR_CTAID_Y, SR_CTAID_X
     %endif
     %if %2 == 6                         ; (32 rows of a tile, or 96)
     S_IMAD_I            R58, 237, 32, RZ, CTRL_ALU(6)
@@ -647,6 +648,14 @@ align 256
     S_MOV_R             221, 67, CTRL_ALU(1)
     %endif
     S_NOP               CTRL_WAIT(1, 6)
+    %if %2 != 6
+    AH_PLACE            120, SR_CTAID_X, SR_CTAID_Y, 0x1b0, 1              ; (moe_ahead.inc: kept at R239, R248:R249)
+    AH_START            120, R40, 1
+    AH_STEP             120, 122, 2, 5
+    S_MOV_R             239, 120, CTRL_ALU(1)
+    S_MOV_R             248, 122, CTRL_ALU(1)
+    S_MOV_R             249, 123, CTRL_ALU(1)
+    %endif
     ; the outputs' rows of Y (all ones: none)
     S_MOV_I             R62, 0xffffffff, CTRL_ALU(6)
     %assign _j 0
@@ -729,6 +738,9 @@ align 256
     AH_STEP             218, 220, 2, 3
     %endif
 .last %+ _h:
+    %if %2 != 6
+    AH_STEP             239, 248, 1, 5
+    %endif
     S_ISETP_S32_I       CMP_LT, P4, R31, 2, CTRL_YLD(13)       ; one group is left
     S_BRA               .idle %+ _h, PRED_P6, CTRL_ALU(5)
     %if %2 == 0 || %2 == 5 || %2 == 6
@@ -754,7 +766,11 @@ align 256
     %endif
 .out:
     S_EXIT              PRED_P6, CTRL_ALU(5)
-    GMT_OUT
+    %if %2 == 6
+    GMT_OUT             SR_CTAID_Y
+    %else
+    GMT_OUT             SR_CTAID_X
+    %endif
     S_END_KERNEL
 %endmacro
 

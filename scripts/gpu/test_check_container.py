@@ -31,7 +31,7 @@ def good(family):
               c.NS + "model.upstream": "Qwen/Qwen3-4B@" + "b" * 40, c.NS + "model.name": "qwen3-4b"}
     return {"platforms": ["linux/amd64"], "predicates": {"https://spdx.dev/Document": {"packages": [{"name": "stdlib"}]},
                                                          "https://slsa.dev/provenance/v1": {"buildDefinition": {}}},
-            "config": {"Labels": labels, "User": "" if amd else "65532:65532"}, "files": files, "dirs": {"licenses": 0o755, "model": 0o755}}
+            "config": {"Labels": labels, "User": "" if amd else "65532:65532", "Entrypoint": ["/server"]}, "files": files, "dirs": {"licenses": 0o755, "model": 0o755}}
 
 
 FETCH = ("gpt-oss-20b-mxfp4", "qwen4-35b-a3b-ud-iq4_xs", "nemotron-3.5-lightning-30b-a3b-q4_0")
@@ -69,6 +69,10 @@ class Check(unittest.TestCase):
                 (FETCH[0], "MODEL_SIZE", env("MODEL_SIZE", None)),
                 (FETCH[0], "PLE_URL", env("PLE_URL", "https://x/y")),
                 (FETCH[1], "PLE_SHA256", env("PLE_SHA256", None)),
+                (FETCH[0], "settings that no image has: NO_API_KEY", env("NO_API_KEY", "1")),
+                (FETCH[0], "settings that no image has: SSL_CERT_FILE", env("SSL_CERT_FILE", "/models/ca.pem")),
+                (FETCH[0], "not /server alone", lambda i: i["config"].update(Entrypoint=["/tie-gpu"])),
+                (FETCH[0], "not /server alone", lambda i: i["config"].update(Cmd=["-no-api-key"])),
                 (FETCH[0], "is no volume", lambda i: i["config"].pop("Volumes")),
                 (FETCH[0], "no folder /models", lambda i: i["dirs"].pop("models")),
                 (FETCH[0], "missing: etc/ssl/certs/ca-certificates.crt", lambda i: i["files"].pop("etc/ssl/certs/ca-certificates.crt")),

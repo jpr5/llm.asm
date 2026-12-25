@@ -293,6 +293,9 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
   `scripts/tie build` also makes a no-OS image of it
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
+- On AWS the no-OS image reads the model with its own disk driver, 16 requests at a time, after the firmware's
+  services have ended (`x86/baremetal/platform/late.asm`).  Elsewhere, and on a volume that isn't FAT32 with clusters of
+  4 KiB or more, the firmware reads it.
 - The no-OS image takes a model file larger than the machine's memory, where it starts from
   an NVMe disk, as on AWS.  It reads the file once and hashes it, and keeps what fits above
   4 GB of memory.  The rest is read again when the GPU gets it, and each piece of 2 MiB has to
@@ -363,17 +366,36 @@ start and the console says so.
 The model engines prefill it in chunks of up to 512 tokens themselves.
 
 **A large model on AWS.**  A new disk fetches its blocks from the AMI's snapshot when they are
-first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk.  Most of a start is the first reading, which
-goes through the machine's firmware; it took 126 to 184 MB a second, so a disk of more than 300 MB/s
-doesn't help it:
+first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk:
 
 ```bash
-aws ec2 run-instances --image-id "$AMI" --instance-type g5.xlarge --user-data file://ud.txt ... \
-  --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=300,DeleteOnTermination=true}"
+aws ec2 run-instances --image-id "$AMI" --instance-type g6.xlarge --user-data file://ud.txt ... \
+  --block-device-mappings "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}"
 ```
 
 AWS charges for the first once per disk, by the size of the snapshot, and for the second by the
-hour ([prices](https://aws.amazon.com/ebs/pricing/)).
+hour ([prices](https://aws.amazon.com/ebs/pricing/)).  `tie start aws --gpu` orders the same.  From launch to serving, one start each on December 25, 2026:
+
+| | disk of 300 MB/s | 600 MB/s | 1,000 MB/s, 4,000 IOPS |
+|---|---|---|---|
+| gpt-oss-20b (12.1 GB), g6e.xlarge | 60 s | 45 s | 45 s |
+| gpt-oss-20b, g6.xlarge | not run | 46 s | not run |
+| gpt-oss-20b, g5.xlarge | 65 s | 54 s, ordered with 437 MB/s | not run |
+| Qwen4-35B-A3B with its table (32.0 GB), g6.xlarge | 247 s | 166 s | not run |
+
+A file that doesn't fit in memory, like Qwen4's on a g6.xlarge, is read twice.
+How fast the machine itself can read is AWS's limit for its type ([table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)):
+
+| | in bursts, half an hour a day | lasting |
+|---|---|---|
+| g5.xlarge | 437 MB/s | 87 MB/s |
+| g5.2xlarge | 437 MB/s | 106 MB/s |
+| g6.xlarge, g6e.xlarge | 625 MB/s | 125 MB/s |
+| g6.2xlarge, g6e.2xlarge | 625 MB/s | 250 MB/s |
+| g5.4xlarge | 593 MB/s | the same |
+| larger ones | 1,000 MB/s and more | the same |
+
+So a disk of more than 437 MB/s is money lost on a g5.xlarge, and one of more than 625 on a g6.xlarge.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
 parts of 4000 MiB, `MODEL.GGUF`, `MODEL.GGUF.2` ... (`scripts/gpu/image.sh`,
@@ -516,8 +538,12 @@ docker logs -f tie                                             # how far the dow
 - It needs `https://huggingface.co` once.  Without a way there, put the file into the volume
   yourself, under the name that the log gives.
 - A card that hasn't run the model refuses it, as with every image.
-- These five images themselves haven't run on a card yet.  Their engine, their server and these very
-  files have, on an A10G, an L4 and an L40S ([what was checked](#what-the-images-serve)).
+- Run on December 25, 2026 on an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's
+  driver 595.112.07, Docker 29.1.3, container toolkit 1.20.3), with `--gpus all` and one volume for all five: each
+  downloaded its model, one of them cut off on the way, and served in fast mode.  Started again from the volume with
+  `TIE_EXACT=1`, read-only and without capabilities, each gave the CPU engine's recorded answers, 5 of 5.  Qwen3.8-27B
+  has none recorded: on the L40S it gave the same tokens twice, each with a receipt, and on the A10G and L4 it stops
+  in exact mode and says why.  Those were the images that the release's workflow builds, before a release had them.
 
 Muse Glimmer 1.5 30B, Gemma 4 31B and Qwen3.6-35B-A3B can be built the same way, and no
 release has them: `scripts/tie build --row muse-glimmer-1.5-30b-q4_k --form container --gpu nvidia-linux`,

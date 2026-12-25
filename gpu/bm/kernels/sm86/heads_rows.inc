@@ -57,7 +57,7 @@ EROW OP_EMBED, WT_Q8_0, LP, ANY, 0, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q8
 %ifndef XGL_OFF
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
 %endif
-GXROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_gm_gs_w, 0, k_x_gw_q80, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_w, 0, k_x_gw_q80, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_k64, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x_mv, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm64, 0, k_x_gt_q80, 248, 0x400, 128, 1, a_xgm, 0, 0, 0

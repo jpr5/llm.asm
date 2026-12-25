@@ -4310,6 +4310,12 @@ test-exact-gpu-prompts-gptoss: $(TARGET)
 test-gpu-prompts-gptoss: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh
 
+# A chunk of 512 tokens takes tiles and no GEMV a token, for each family with experts as each card: the
+# launches are written down and counted, none runs (CARDS="l4": that one alone)
+.PHONY: test-gpu-expert-tiles
+test-gpu-expert-tiles:
+	sh scripts/gpu/test_expert_tiles.sh $(CARDS)
+
 # Fast mode of the dense families: Qwen3, Llama, Mistral, Qwen2, Phi and Granite (FAMILIES="qwen3 phi3": those alone;
 # CARD=l4 or l40s: as that card)
 .PHONY: test-gpu-prompts-dense

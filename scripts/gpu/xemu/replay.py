@@ -35,6 +35,7 @@ against the CPU engine on a small file.
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
   -v                  each launch
+  --names             run nothing: each launch's kernel and grid up to the argmax
 """
 import bisect
 import os
@@ -284,7 +285,7 @@ def main():
     made = pickle.load(open(madef, "rb")) if madef and os.path.exists(madef) else {}
     audit = "--audit" in sys.argv
     jobs = opt("--jobs", 1)
-    verbose = "-v" in sys.argv
+    verbose, names = "-v" in sys.argv, "--names" in sys.argv
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
     for line in subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n"):
@@ -387,7 +388,8 @@ def main():
                 allocs.sort()
                 mem.ranges.append((x, y))
             elif t in "DH":
-                mem.write(x, b[p:p + y])
+                if not names:
+                    mem.write(x, b[p:p + y])
                 p += (y + 7) & ~7
             elif t == "S":
                 p += 4 * x
@@ -396,6 +398,13 @@ def main():
             cb = b[p + 16 + 256:p + 16 + 1024]
             p += 16 + 1024
             pa = q[48] | ((q[49] & 0x1ffff) << 32)
+            if names:
+                name = name_at(pa)[1]
+                nargmax += is_argmax(name)
+                if nargmax == stop_n:
+                    return 0
+                print(name, q[12], q[13] & 0xffff, q[14] & 0xffff)
+                continue
             k, off, name = kernels_at(pa)
             if is_argmax(name):
                 nargmax += 1

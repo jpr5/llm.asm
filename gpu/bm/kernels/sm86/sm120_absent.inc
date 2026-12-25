@@ -29,6 +29,7 @@
 %define SM86ONLY_k_kq6_glu_128
 %define SM86ONLY_k_kq4_imma_128
 %define SM86ONLY_k_kq6_imma_128
+%define SM86ONLY_k_k80_imma_128
 ; the multi-arch engine (ma_*): SM86 code, not ported to SM120 upstream
 ; (00-engine/PORTING_SM120.md); q_new refuses its further launches too
 ; ma_k_bucket_slots: its row also serves Qwen3.5 (k_q4_bucket_slots); its
@@ -49,6 +50,9 @@
 %define k_x_gw_q80 pack_absent
 %define k_x_gw_q4k pack_absent
 %define k_x_gw_q4kg pack_absent
+%define k_x_gl_q80 pack_absent
+%define k_x_gl_q4k pack_absent
+%define k_x_delta35p pack_absent
 ; the lists of experts (moe_lists_args.inc) name these too: other models' kernels, and older ones
 ; that an sm120 build never had
 %define k_x_gw_mx pack_absent

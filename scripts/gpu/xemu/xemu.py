@@ -1256,6 +1256,7 @@ class Cta:
             m[i + j] = v
 
     def xS_ATOMG_E_INC_STRONG_GPU(self, w, a, g):
+        self.mem.atomic = True                  # (replay.py --jobs: this launch's CTAs need one memory)
         base = self.R64(w, a[2])
         b = self.R(w, a[3])
         for lane in np.nonzero(g)[0]:

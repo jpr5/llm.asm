@@ -244,7 +244,7 @@ def t_attnq256(rng):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc)).q(0x180, mem.put(x))
              .d(0x188, nh * hd).d(0x190, nkv * hd * 2).f(0x194, float(scale)).d(0x198, group).d(0x19c, B)
              .d(0x1a0, Q).d(0x1a4, 4 // Q).d(0x1a8, shift).d(0x1ac, start))
-        k.launch("k_h_attn_q256", (nkv << shift, -(-B // (64 // Q)), 1), 128, p.bytes(), mem, shmem=0xC000, regs=248)
+        k.launch("k_h_attn_q256", (nkv << shift, -(-B // (64 // Q)), 1), 128, p.bytes(), mem, shmem=0xC000, regs=250)
         want = np.array([[attend(q[b, h], kc[:start + b + 1, h // group], vc[:start + b + 1, h // group], scale) /
                           (1 + np.exp(-x[b, h, 1].astype(np.float64))) for h in range(nh)] for b in range(B)])
         tag = "attnq256 nkv=%d group=%d B=%d start=%d" % (nkv, group, B, start)

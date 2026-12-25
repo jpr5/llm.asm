@@ -108,6 +108,8 @@ jobs:
           - { what: Qwen4 with its second file, make: test-gpu-receipt RECEIPT_PART=qwen4 }
           - { what: a model larger than the memory, make: test-gpu-receipt RECEIPT_PART=pager }
           - { what: a disk that changes, make: test-gpu-receipt RECEIPT_PART=disk }
+          - { what: a model read after ExitBootServices, make: test-gpu-receipt RECEIPT_PART=aws }
+          - { what: a disk that lies about that model, make: test-gpu-receipt RECEIPT_PART=host }
           # (six minutes of it are waiting)
           - { what: a machine that switches itself off, make: test-gpu-receipt RECEIPT_PART=off }
           # A request that the GPU cannot compute ends in an error
@@ -127,7 +129,7 @@ jobs:
       - name: Install toolchain and QEMU
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk swtpm
       - run: sudo env "PATH=$PATH" make ${{ matrix.make }}
 
   programs:
@@ -173,6 +175,7 @@ jobs:
           - { what: Qwen3.5, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
           - { what: experts, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=experts }
           - { what: heads and rows, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=heads }
+          - { what: wide attention, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=wide }
           - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7
@@ -587,6 +590,18 @@ jobs:
       - run: make test-gpu-gemma-fast
         env:
           GEMMA: ${{ matrix.file }}
+
+  packregs:
+    name: Every launch of the NVIDIA packs is one that a card of its kind starts, with the registers its kernel names
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-gpu-packregs
 
   sm70:
     name: sm70 (Volta) pack (tieops built with it, its kernels' timing, its prompt GEMM against upstream's on the emulator)

@@ -15,7 +15,7 @@ import xemu
 
 K = None
 K1 = None                               # kern() with one chunk record in shared, the later ones in the output row
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_dot4 exact_attnb exact_attn35b exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_rope gemma_kernels gemma_attn heads_fast gemma_fast muse_kernels exact_attn35q"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_delta35 exact_dot4 exact_attnb exact_attn35b exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_rope gemma_kernels gemma_attn heads_fast gemma_fast muse_kernels exact_attn35q"
 F, P = np.float32, xtest.ptr
 
 
@@ -244,7 +244,7 @@ def gate_run(k, L, H, B, a, b, nea, dt):
 
 def t_delta(rng):
     k, L, ok = kern(), ref(), True
-    for hk, H, B in ((1, 2, 3), (2, 4, 1)):
+    for hk, H, B, name in ((1, 2, 3, "delta"), (2, 4, 1, "delta"), (1, 2, 1, "delta, one pass"), (2, 4, 2, "delta, one pass"), (1, 1, 3, "delta, one pass"), (1, 2, 11, "delta, one pass"), (3, 6, 20, "delta, one pass")):
         q, kk = noise(rng, (B, hk * 128), -6, -2), noise(rng, (B, hk * 128), -6, -2)
         v, S = noise(rng, (B, H * 128), -3, 3), noise(rng, (H, 128, 128), -4, 3)
         dec, beta = rng.random((B, H)).astype(F), rng.random((B, H)).astype(F)
@@ -252,7 +252,10 @@ def t_delta(rng):
         ST, O = mem.put(S), mem.zeros(4 * B * H * 128)
         p = (xemu.Params().q(0x160, mem.put(q)).q(0x168, mem.put(kk)).q(0x170, mem.put(v)).q(0x178, mem.put(dec))
              .q(0x180, mem.put(beta)).q(0x188, ST).q(0x190, O).d(0x198, hk).d(0x19c, H).d(0x1a0, B))
-        k.launch("k_x_delta35", (H, 1, 1), 128, p.bytes(), mem, shmem=1024)
+        if name == "delta":
+            k.launch("k_x_delta35", (H, 1, 1), 128, p.bytes(), mem, shmem=1024)
+        else:
+            k.launch("k_x_delta35p", (4 * H, 1, 1), 32, p.bytes(), mem, shmem=0x1800)
         w = c(S)
         out = np.zeros((B, H, 128), F)
         for h in range(H):
@@ -265,8 +268,8 @@ def t_delta(rng):
                 out[b, h] = o
             w[h] = s
         tag = "hk=%d H=%d B=%d" % (hk, H, B)
-        ok &= xtest.report("delta o " + tag, mem.get(O, F, B * H * 128), out.reshape(-1))
-        ok &= xtest.report("delta S " + tag, mem.get(ST, F, H * 16384), w.reshape(-1))
+        ok &= xtest.report(name + " o " + tag, mem.get(O, F, B * H * 128), out.reshape(-1))
+        ok &= xtest.report(name + " S " + tag, mem.get(ST, F, H * 16384), w.reshape(-1))
     return ok
 
 

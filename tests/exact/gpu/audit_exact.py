@@ -31,16 +31,18 @@ from sm86_macros import ctrl_fields  # noqa: E402
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_delta35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
-       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "gemma_tile.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "heads_wide.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "gemma_tile.inc"\n'
        '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_dot4.inc"\n'
-       '%include "exact_mamba.inc"\n%include "exact_scanp.inc"\n%include "exact_nmoe.inc"\n%include "exact_ink.inc"\n')
+       '%include "exact_mamba.inc"\n%include "exact_scanp.inc"\n%include "exact_nmoe.inc"\n%include "exact_ink.inc"\n%include "ink_fast.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
 MADE = []
 # test_xattn takes longer than all the others together: its heads of 64 (the groups named *_h64) are a share
 # of their own. A module of the whole run that is in none, or in two, stops every run
 PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35"],
-         "rest": ["test_xrows", "test_xheads", "test_xmoe", "test_xk64", "test_xgptoss", "test_xmath", "test_xmamba", "test_xnmoe", "test_xink", "test_x4"]}
+         "experts": ["test_xmoe", "test_xgptoss", "test_xnmoe", "test_xink"],
+         "heads": ["test_xheads", "test_xk64"],
+         "rest": ["test_xrows", "test_xmath", "test_xmamba", "test_x4"]}
 
 
 def extend(cta):

@@ -165,10 +165,12 @@ ROW OP_MOE_ROUTE, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mr, 0, q35_
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg1, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg_grp, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg_grp, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mg, 0, q35_k_moe_gate_up_swiglu_q4k, 64, 0x400, 128, 1, q_mg_small, 0, 9, 4096
+%ifndef SASS_SM120                      ; (Blackwell: exact mode's kernels, moe120_rows.inc)
 ; the experts' Q6_K down projections (Qwen3-30B-A3B): multi-arch's
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg6_1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg6_1, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_grp, 0, ma_k_bucket_slots, 40, 0x400, 128, 1, q_mg6_grp, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_small, 0, q35_k_moe_gate_up_swiglu_q4k, 64, 0x400, 128, 1, q_mg6_small, 0, 9, 4096
+%endif
 ROW OP_GATE_ADD, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_ga, 0, k_gate_add, 32, 0x400, 256, 1, q_ga, 0, 9, 4096
 ; Gated DeltaNet
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q_conv, 0, 9, 4096
@@ -183,10 +185,16 @@ ROW OP_ROPE_KV, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_q3, OP_ATT
 %endif
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_pair, OP_ATTENTION, ma_k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, q_q3_attn1, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, q_q3_rope, s_gy_b, 0, 0
+%ifndef SASS_SM120
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_q3_16, 0, k_h_attn_q16, 232, 0xC000, 128, 1, a_hw_attn16, 0, 26, 0
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_q3, 0, k_h_attn_q, 232, 0xC000, 128, 1, a_hw_attn, 0, 26, 0
+%endif
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_causal_gqa_batch_f16_outf32, 64, 0x4000, 256, 1, q_q3_attn, s_q3_attn, 0, 0
 ; gated attention (FP16 KV)
 ROW OP_ROPE_KV, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_qgate, 0, q35_k_qk_norm_rope_kv_half, 40, 0x400, 128, 1, q_rope, 0, 9, 4096
 %ifndef SASS_SM120
+; a group's heads together (heads_wide.inc)
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_256, 0, k_h_attn_q256, 248, 0xC000, 128, 1, a_hw_256, 0, 26, 0
 ; Ada, more than 32 tokens: four tiles of 16 tokens share the keys and values (flash4w.inc): the same bytes
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash4, 0, k_flash256_half_4w, 232, 0x6800, 128, 1, q_flash4, 0, 17, 12288
 %endif

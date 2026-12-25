@@ -36,8 +36,8 @@ FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Q
 # family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
 # are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
 OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg"}
-PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4"]
-CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4"]        # the bits of chips.s
+PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]
+CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4", "nemotronmoe", "nemotronh", "gemma4"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
 # fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
 # one is left out: a file that needs it is refused
@@ -87,6 +87,30 @@ MOE = ((14, 0, 1, 1, "k_x_rdots", 136, 0x400, 128, "a_xmr", "p_xmr", 1, 3),
        (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_x35_mm", 3, 2),
        (13, 8, 0x40, 0x40, "k_x_gr_q80", 88, 0x400, 128, "a_x35_glu1q8r", "p_x35_glu1", 3, 1),
        (13, 8, 0x40, 0x40, "k_x_gs_q80", 240, 0x12000, 256, "a_x35_glubq8s", "p_x35_glub", 3, 2))
+# And fast mode for the Nemotrons: their Q8_0 matrices, norms and experts on exact mode's kernels, for the same reason; the
+# attention of a prompt on the FP16 cache by Muse Glimmer's kernel.  MINE's columns
+NEMO = ((2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_nh_norm", ANY, 3),
+        (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_nh", ANY, 3),
+        (3, 8, 0x40, 1, "k_x_gd_q80", 254, 0x12000, 256, "a_xgs", "p_nh_gs", 0, 2),
+        (5, ANY, 1, 1, "k_g_attn_128", 128, 0xC000, 256, "a_gm_attnf", "p_nh_attf", ANY, 2))
+# And for Gemma 4 26B-A4B in Unsloth's types: all but RoPE and attention, which are the x86-64 engine's on the FP16 cache.
+# MINE's columns, the op that a row does as well; the last four rows of the attention: what takes a window, too (PM_WINDOW)
+GEMMA = (*((*r, 0, 1, 1) for r in (
+             (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_gm_k256", 0, 3),
+             (2, ANY, 1, 1, "k_x_norm", 56, 0x400, 32, "a_x_norm", "p_gm_norm", ANY, 3),
+             (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", "p_gm_q8e", ANY, 3),
+             (27, ANY, 1, 0x40, "k_x_geglu", 56, 0x400, 256, "a_x_swiglu", "p_gm_glu", ANY, 3),
+             (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_gr_few_g", 0, 3),
+             (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_h_gs_g", 0, 2))),
+         *((39, ANY, 1, 0x4100 if fuse else 0x41, "k_x_norm_mix%d" % n, 104, 0x6400, 512, "a_gm_mix", "p_gm_mix%s%d" % ("n" if fuse else "", n), ANY, 2, fuse, 1, 1)
+           for fuse in (2, 0) for n in (2, 1)),
+         *((*r, 0, 1, 0x101) for r in (
+             (4, ANY, 1, 1, "k_g_rope_256", 136, 0x400, 32, "a_gm_ropef", "p_gm_rope_256_r", ANY, 3),
+             (4, ANY, 1, 1, "k_g_rope_512", 136, 0x400, 32, "a_gm_ropef", "p_gm_rope_512_r", ANY, 3),
+             (5, ANY, 1, 1, "k_g_attn1_256", 112, 0x4100, 512, "a_gm_attnf1", "p_gm_attf_256", ANY, 1),
+             (5, ANY, 1, 1, "k_g_attn1_512", 112, 0x8100, 512, "a_gm_attnf1", "p_gm_attf_512", ANY, 1),
+             (5, ANY, 1, 1, "k_g_attn_256", 128, 0x10000, 256, "a_gm_attnf", "p_gm_attf_256", ANY, 2),
+             (5, ANY, 1, 1, "k_g_attn_512", 128, 0x18000, 256, "a_gm_attnf", "p_gm_attf_512", ANY, 2))))
 # Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
 # q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
 # k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
@@ -287,10 +311,10 @@ def pack():
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
     ahead = []
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE:
-        fuse, fam, mode = (*more, FTEST) if more else (0, 2, 1)
-        split = 26 if kernel.startswith("k_x_gs_") else 0
-        (ahead if more else rows).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE + tuple((*r, 0, 1, 1) for r in NEMO) + GEMMA:
+        fuse, fam, mode = (*more, FTEST)[:3] if more else (0, 2, 1)
+        split = 26 if kernel.startswith(("k_x_gs_", "k_x_gd_", "k_g_attn_", "k_g_attn1_512", "k_x_norm_mix")) else 0
+        (rows if mode == 1 and fam == 2 else first if mode & 1 else ahead).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
                     "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, 0" % (
                         op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam, split))
     hsec, h = x.index("pack_hold_ops")
@@ -301,17 +325,18 @@ def pack():
          "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *first, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
-        if struct.unpack_from("<I", table, r + 20)[0]:      # PL_AS, rows of another type (Q5_0, Q5_1): pack.s has no converter
+        if rel[r + 24] == "cv_bf16q":       # Gemma 4 E2B's and E4B's alone, which this engine has no rows for
             continue
-        o.append("        .word   %d, %d, %d, %d, %d, 0\n        .quad   %s" % (*struct.unpack_from("<5I", table, r), rel[r + 24]))
+        o.append("        .word   %d, %d, %d, %d, %d, %d\n        .quad   %s" % (*struct.unpack_from("<6I", table, r), rel[r + 24]))
     o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],
           '        .section .note.GNU-stack, "", %progbits']
     k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
     # what the writers start themselves (QNEW): registers, shared memory, block, as the row or the x86-64 writer has them
-    for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc"):
+    for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc", "exact_q4_args.inc",
+                 "mamba_args.inc", "nmoe_args.inc", "gemma_args.inc"):
         with open(os.path.join(PACK, name)) as f:
-            for n, *v in re.findall(r"^\s*QNEW (k_x_\w+), *(\d+), *(\w+), *(\d+), *\d+, *0", f.read(), re.M):
+            for n, *v in re.findall(r"^(?:\.\w+:)?\s*QNEW (k_x_\w+), *(\d+), *(\w+), *(\d+), *\d+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])
     k += ["// Their registers, shared memory and block"]
     k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]
@@ -321,7 +346,7 @@ def pack():
 def program(name):
     with tempfile.TemporaryDirectory() as d:
         o = os.path.join(d, "p")
-        subprocess.run([NASM, "-f", "bin", "-I", OPS + "/", "-o", o, os.path.join(OPS, "families", name + ".asm")], check=True, cwd=d)
+        subprocess.run([NASM, "-f", "bin", "-I", OPS + "/", "-I", os.path.join(OPS, "families") + "/", "-o", o, os.path.join(OPS, "families", name + ".asm")], check=True, cwd=d)
         with open(o, "rb") as f:
             return f.read()
 

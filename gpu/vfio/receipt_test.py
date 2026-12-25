@@ -183,7 +183,7 @@ def main():
             with open(m, "rb") as f:
                 head = f.read(4096)
             qwen4 = b"qwen4exp" in head
-            qwen35, thinks = b"qwen35" in head or qwen4, b"qwen3" in head or qwen4
+            qwen35, thinks = b"qwen35" in head or qwen4, b"qwen3" in head or qwen4 or b"gpt-oss" in head
             engine = a.cpu35 if qwen35 and a.cpu35 else a.cpu
             alone = engine or a.gpu
             if a.record:

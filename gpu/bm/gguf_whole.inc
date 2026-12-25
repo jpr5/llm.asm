@@ -239,8 +239,8 @@ gguf_whole:
 section .rodata
 gw_width:   db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8       ; GGUF value types: u8 .. f64
 align 4
-; ggml types: the values and the bytes of a block
+; ggml types: the values and the bytes of a block. Every type of prog.asm's type_blocks has to be here
 gw_types:   dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  3, 32, 20,  6, 32, 22,  7, 32, 24,  8, 32, 34
             dd 10, 256, 84,  11, 256, 110,  12, 256, 144,  13, 256, 176,  14, 256, 210
-            dd 20, 32, 18,  21, 256, 110,  23, 256, 136,  30, 1, 2,  39, 32, 17,  -1, 0, 0
+            dd 20, 32, 18,  21, 256, 110,  23, 256, 136,  30, 1, 2,  39, 32, 17,  40, 64, 36,  -1, 0, 0
 section .text

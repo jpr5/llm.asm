@@ -1121,8 +1121,9 @@ def gpu_check(report, disk=True, fams=()):
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(GPU_ENGINES)), arch))
     if arch in GPU_RAN and report.get("dim") not in GPU_RAN[arch]:
+        *some, last = GPU_RAN[arch].values()
         raise Refused("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it"
-                      % (arch, " and ".join(GPU_RAN[arch].values())))
+                      % (arch, " and ".join(filter(None, (", ".join(some), last)))))
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]
@@ -1994,13 +1995,27 @@ def chip(a):
         shutil.rmtree(work, ignore_errors=True)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A server that leads on is refused, as in the compiled tie: urllib would take the token along, to another
+    server, over plain HTTP, or to one on this computer."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Refused("the server redirects to %s: give --url the server itself" % printable(shown(newurl)))
+
+
+ANSWER_MAX = 64 << 20
+
+
 def http_json(url, token=None, body=None, timeout=600):
     req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as r:
+        b = r.read(ANSWER_MAX + 1)
+    if len(b) > ANSWER_MAX:
+        raise Refused("%s: an answer without end" % printable(url))
+    return json.loads(b)
 
 
 TIE_CHECKS = "10"        # const checks in server/cmd/tie/main.go
@@ -2400,7 +2415,7 @@ def replay(a):
         try:
             ans = http_json(url.rstrip("/") + "/v1/chat/completions", a.token, replay_body(raw, rec), timeout=3600)
         except urllib.error.HTTPError as e:
-            raise Refused("the server refused the replay (%d): %s" % (e.code, printable(e.read().decode("utf-8", "replace").strip())))
+            raise Refused("the server refused the replay (%d): %s" % (e.code, printable(e.read(1 << 20).decode("utf-8", "replace").strip())))
         except OSError as e:
             raise Refused("%s: %s" % (url, e))
     finally:

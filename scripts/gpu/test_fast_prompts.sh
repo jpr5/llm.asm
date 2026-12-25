@@ -20,6 +20,7 @@
 # generated one, whose attention shares the positions out (heads_args.inc p_hl; TIE_FAST=t takes it from 256 on).
 # long35: the same for Qwen3.5's gated heads of 256 (six query heads a KV head: Qwen3.8-27B's; build/asm-llm-qwen35).
 # long also without TIE_FAST, across the position from which on they are taken.
+# PACK=sm120: the Blackwell build's launches (SMS=82: on a GPU of so many SMs).
 # FAST=0: without the rows under test.
 # synth-nm-f4.gguf (mamba): 300 tokens as on an L4, whose tiles of 128 rows by 128 tokens are split between the SMs.
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
@@ -28,7 +29,7 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 fam=${1:-gptoss}
 case $fam in
 gptoss) models="synth-gptoss synth-gptoss-q8" ;;
-mamba) models="synth-nm-g4 synth-gh-g4 synth-nm-f4" ;;
+mamba) models="synth-nm-g4 synth-gh-g4"; [ -n "${PACK:-}" ] || models="$models synth-nm-f4" ;;
 nmoe) models="synth-nl-g4 synth-nl-g5" ;;
 ink) models="synth-ink-gf" ;;
 long35) models="synth-q35-27b"; CPU_ENGINE=${CPU_ENGINE:-$top/build/asm-llm-qwen35} ;;
@@ -50,8 +51,14 @@ b = bytearray(open(sys.argv[1], "rb").read()); k = b".context_length" + struct.p
 struct.pack_into("<I", b, i, 2048); open(sys.argv[1], "wb").write(b)' "$out/$m.gguf"
 done ;; esac
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
-CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-l4" > /dev/null
+if [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
+	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops120.log" 2>&1 || { tail -20 "$out/ops120.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-82} sh "$top/scripts/gpu/trace/link120.sh" ops "$out/tieops-trace" > /dev/null
+	export CODE="$top/build/gpu/ops/tieops"
+else
+	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+	CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-l4" > /dev/null
+fi
 
 # one MODEL TOKENS DECODE_STEPS
 one() {
@@ -63,8 +70,9 @@ one() {
 	s=$(seq 0 $(($2 - 1)) | awk -v v=$v '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % v }'); echo "$s" > "$d/ids"
 	(cd "$d" && TIE_FAST=${FAST:-t} TIE_MAX_SEQ=${SEQ:-1024} "$e" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$e" "$d/trace.bin" --jobs "${JOBS:-4}" --stop-at-argmax $(($3 + 1)) \
-		-v --head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
+		-v --head-ctas $h ${CODE:+--code "$CODE"} --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
 	case $fam in long*) false ;; esac || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
+	case $1.$fam.${FAST:-t} in synth-??-g4.long.t | *.long35.t) false ;; esac || grep -q k_h_attn_q "$d/replay.log" || { echo "$1: k_h_attn_q wasn't taken"; return 1; }
 	k=0
 	while [ $k -le "$3" ]; do
 		g=$d/gpu; [ $k -eq "$3" ] || g=$d/gpu.$((k + 1))

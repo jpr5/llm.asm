@@ -132,10 +132,15 @@ COPY server/cmd/tie-crc/ /src/server/cmd/tie-crc/
 COPY model/model.gguf /out/model.gguf
 RUN go build -trimpath -o /tie-crc ./cmd/tie-crc && /tie-crc write /out/model.gguf && rm /out/model.gguf
 
+# always the same date, as in the Dockerfile's weights stage: the same model, the same layer
+FROM --platform=\$BUILDPLATFORM $goimage AS model
+RUN --mount=type=bind,source=model,target=/in install -D -m 0555 /in/model.gguf /image/model/model.gguf \\
+ && touch -d @946684800 /image/model/model.gguf /image/model
+
 FROM scratch
 COPY --from=frontend /out/server /server
 COPY tie-gpu /tie-gpu
-COPY --chmod=0555 model/model.gguf /model/model.gguf
+COPY --from=model /image/ /
 $plecopy
 $fwcopy
 COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc

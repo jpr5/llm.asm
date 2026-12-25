@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"sort"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 // Qwen3 vocabulary ids the reranker prompt needs (Qwen3-Reranker-0.6B,
@@ -250,12 +252,12 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 
 	type result struct {
 		Index          int            `json:"index"`
-		RelevanceScore float64        `json:"relevance_score"`
+		RelevanceScore decimal.Number `json:"relevance_score"`
 		Document       map[string]any `json:"document,omitempty"`
 	}
 	results := make([]result, len(docs))
 	for i := range docs {
-		results[i] = result{Index: i, RelevanceScore: rerankScore(lp[i][0], lp[i][1])}
+		results[i] = result{Index: i, RelevanceScore: decimal.Number(rerankScore(lp[i][0], lp[i][1]))}
 		if req.ReturnDocuments {
 			results[i].Document = map[string]any{"text": docs[i]}
 		}

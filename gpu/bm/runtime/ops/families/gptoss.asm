@@ -78,6 +78,10 @@ act att    qd rows
 act ao     dim rows               ; attention's output before its bias
 act rt     2 * nused rows         ; routes: expert ids | weights
 act ed     nused * slot rows      ; a chunk's experts' rows, by slot
+%ifdef METAL                      ; (scripts/metal/build.sh: what its grouped experts and exact mode take)
+act eh     nused * eff rows       ; the experts' gated rows
+act mp     2 * nused + 4 rows     ; a prompt's expert map
+%endif
 act logits vocab
 
 state kc   nkv * MAXSEQ * hd * kvb
@@ -96,7 +100,11 @@ graph forward
     add_bias in=ao out=x w=bo[L] k=dim add=1
     norm in=x out=xn weight=ffn_norm[L]|pa_norm eps=eps k=dim m=dim
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1 bias=brouter[L]
+%ifdef METAL
+    moe_glu in=xn in2=rt out=x a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1 act=1 bg=bge[L] bu=bue[L] bd=bde[L]
+%else
     moe_glu in=xn in2=rt out=x a4=ed w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1 act=1 bg=bge[L] bu=bue[L] bd=bde[L]
+%endif
   end
 end
 

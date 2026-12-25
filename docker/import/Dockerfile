@@ -5,8 +5,8 @@
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #     --build-arg TIE_VERSION=0.6.0 -f docker/import/Dockerfile docker/import
-ARG RUST_IMAGE=rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
-ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG RUST_IMAGE=rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
+ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 FROM ${RUST_IMAGE} AS coldsnap
 ARG COLDSNAP_VERSION=0.12.0
@@ -31,6 +31,7 @@ ARG AWSCLI_SHA256_ARM64=52e04e8ca1543c04096cbea59e5cad719b7f3fbefe78745ada59eab3
 RUN test -n "${TIE_VERSION}" || { echo "build with --build-arg TIE_VERSION=MAJOR.MINOR.PATCH" >&2; exit 1; }
 RUN set -eu; \
     apt-get update; \
+    apt-get upgrade -y; \
     apt-get install -y --no-install-recommends ca-certificates curl unzip gzip; \
     case "${TARGETARCH}" in \
       amd64) CS=${COSIGN_SHA256_AMD64}; AA=x86_64;  AS=${AWSCLI_SHA256_AMD64} ;; \

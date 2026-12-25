@@ -296,14 +296,14 @@
     S_NOP               CTRL_ALU(4)
 %endmacro
 
-; GMT name, fm (0: Q8_0 rows, 2: the pack's Q4_K, 3: the file's, 5: Q5_1 rows)
-%macro GMT 2
-align 256
-%1:
+; GMT_HEAD: the lane, the tile's expert R43 and first entry R63, its tokens R55, the warp's wm R237, wn R238
+; and first entry R62, the rows from the tile's first on R56; P3, P4 (a list), P5, P6 as set there. Its two: the
+; grid's dimension of the lists' tiles, and that of the rows (GMT's: the rows first)
+%macro GMT_HEAD 0-2 SR_CTAID_X, SR_CTAID_Y
     X_ENTRY
     S_S2R               R40, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R41, SR_CTAID_Y, CTRL_WR(1, 1)
-    S_S2R               R42, SR_CTAID_X, CTRL_WR(2, 1)
+    S_S2R               R41, %1, CTRL_WR(1, 1)
+    S_S2R               R42, %2, CTRL_WR(2, 1)
     S_MOV_I             R43, 0, CTRL_ALU(1)
     S_MOV_I             R1, 1, CTRL_ALU(1)
     XGW_E 4, S_MOV_I    (4 + _ew), XF_MAGIC, CTRL_ALU(1)
@@ -352,6 +352,58 @@ align 256
     S_SEL_R             R58, R58, RZ, P5, CTRL_ALU(6)
     S_LOP3_R            R57, R57, R58, LOP3_OR, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P6, R57, 0, CTRL_ALU(1)
+%endmacro
+; GMT_OUT: the lane's sums R128 .. R159 into Y's rows R240 .. R247, or onto them; and the end
+%macro GMT_OUT 0-1 SR_CTAID_Y           ; the rows' dimension of the grid
+    ; ---- the lane's 32 outputs: eight tokens, rows g + 8 r of the warp's 32
+    S_S2R               R42, %1, CTRL_WR(0, 1)
+    S_MOV_C0            R43, 0x198, CTRL_ALU(1)                ; ldy
+    S_MOV_C0            R50, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R51, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R52, 0x194, CTRL_ALU(6)                ; add
+    S_IMAD_I            R47, R42, 128, R2, CTRL_WAIT(1, 6)
+    S_IMAD_I            R47, 237, 32, R47, CTRL_ALU(6)
+    XGW_E 8, S_IMAD_R   (56 + _ew), (240 + _ew), R43, R47, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P4, R52, 0, CTRL_ALU(6)
+    XGW_E 8, S_IMAD_WIDE_U32_I (32 + 2 * _ew), (56 + _ew), 4, R50, CTRL_ALU(1)
+    %assign _s 0
+    %rep 2                              ; tokens k = 0 .. 3, 4 .. 7
+    XGW_E 4, S_ISETP_U32_I CMP_NE, (P0 + _ew), (240 + 4 * _s + _ew), 0xffffffff, CTRL_ALU(1)
+    S_NOP               CTRL_YLD(13)
+    S_BRA               .store %+ _s, PRED_NP4, CTRL_ALU(5)
+    %assign _o 0
+    %rep 16
+    ; o = 8 mt + 4 (nt & 1) + i: token 2 nt + (i & 1), row g + 8 (2 mt + (i >> 1))
+    %assign _k (2 * ((_o >> 2) & 1) + (_o & 1))
+    S_LDG_E             (96 + _o), (32 + 8 * _s + 2 * _k), (32 * (2 * (_o >> 3) + ((_o >> 1) & 1))), CTRL_WR(0, (1 + _o / 15)), (P0 + _k)
+    %assign _o (_o + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(1, 9)
+    %assign _o 0
+    %rep 16
+    %assign _r (128 + 16 * (_o >> 3) + 8 * _s + (_o & 7))
+    S_FADD_R            _r, (96 + _o), _r, CTRL_ALU(1)
+    %assign _o (_o + 1)
+    %endrep
+.store %+ _s:
+    S_NOP               CTRL_ALU(5)
+    %assign _o 0
+    %rep 16
+    %assign _k (2 * ((_o >> 2) & 1) + (_o & 1))
+    %assign _r (128 + 16 * (_o >> 3) + 8 * _s + (_o & 7))
+    S_STG_E             (32 + 8 * _s + 2 * _k), (32 * (2 * (_o >> 3) + ((_o >> 1) & 1))), _r, CTRL_ALU(1), (P0 + _k)
+    %assign _o (_o + 1)
+    %endrep
+    %assign _s (_s + 1)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+
+; GMT name, fm (0: Q8_0 rows, 2: the pack's Q4_K, 3: the file's, 5: Q5_1 rows)
+%macro GMT 2
+align 256
+%1:
+    GMT_HEAD            SR_CTAID_Y, SR_CTAID_X
     ; eleven entries, R84 ..: the lane's eight output tokens, its two rows of codes, its row of xs
     S_IMAD_I            84, R3, 2, R62, CTRL_ALU(1)
     S_SHF_R_U32_I       94, R40, 1, CTRL_ALU(1)
@@ -565,48 +617,7 @@ align 256
     %endif
 .out:
     S_EXIT              PRED_P6, CTRL_ALU(5)
-    ; ---- the lane's 32 outputs: eight tokens, rows g + 8 r of the warp's 32
-    S_S2R               R42, SR_CTAID_X, CTRL_WR(0, 1)
-    S_MOV_C0            R43, 0x198, CTRL_ALU(1)                ; ldy
-    S_MOV_C0            R50, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R51, 0x164, CTRL_ALU(1)
-    S_MOV_C0            R52, 0x194, CTRL_ALU(6)                ; add
-    S_IMAD_I            R47, R42, 128, R2, CTRL_WAIT(1, 6)
-    S_IMAD_I            R47, 237, 32, R47, CTRL_ALU(6)
-    XGW_E 8, S_IMAD_R   (56 + _ew), (240 + _ew), R43, R47, CTRL_ALU(1)
-    S_ISETP_U32_I       CMP_NE, P4, R52, 0, CTRL_ALU(6)
-    XGW_E 8, S_IMAD_WIDE_U32_I (32 + 2 * _ew), (56 + _ew), 4, R50, CTRL_ALU(1)
-    %assign _s 0
-    %rep 2                              ; tokens k = 0 .. 3, 4 .. 7
-    XGW_E 4, S_ISETP_U32_I CMP_NE, (P0 + _ew), (240 + 4 * _s + _ew), 0xffffffff, CTRL_ALU(1)
-    S_NOP               CTRL_YLD(13)
-    S_BRA               .store %+ _s, PRED_NP4, CTRL_ALU(5)
-    %assign _o 0
-    %rep 16
-    ; o = 8 mt + 4 (nt & 1) + i: token 2 nt + (i & 1), row g + 8 (2 mt + (i >> 1))
-    %assign _k (2 * ((_o >> 2) & 1) + (_o & 1))
-    S_LDG_E             (96 + _o), (32 + 8 * _s + 2 * _k), (32 * (2 * (_o >> 3) + ((_o >> 1) & 1))), CTRL_WR(0, (1 + _o / 15)), (P0 + _k)
-    %assign _o (_o + 1)
-    %endrep
-    S_NOP               CTRL_WAIT(1, 9)
-    %assign _o 0
-    %rep 16
-    %assign _r (128 + 16 * (_o >> 3) + 8 * _s + (_o & 7))
-    S_FADD_R            _r, (96 + _o), _r, CTRL_ALU(1)
-    %assign _o (_o + 1)
-    %endrep
-.store %+ _s:
-    S_NOP               CTRL_ALU(5)
-    %assign _o 0
-    %rep 16
-    %assign _k (2 * ((_o >> 2) & 1) + (_o & 1))
-    %assign _r (128 + 16 * (_o >> 3) + 8 * _s + (_o & 7))
-    S_STG_E             (32 + 8 * _s + 2 * _k), (32 * (2 * (_o >> 3) + ((_o >> 1) & 1))), _r, CTRL_ALU(1), (P0 + _k)
-    %assign _o (_o + 1)
-    %endrep
-    %assign _s (_s + 1)
-    %endrep
-    S_EXIT              PRED_PT, CTRL_ALU(5)
+    GMT_OUT             SR_CTAID_X
     S_END_KERNEL
 %endmacro
 

@@ -170,12 +170,37 @@ p_ssm_scan:
     pop rdx
     ret
 
-XSP_MIN             equ 4               ; rows from which the staged scan is taken
-a_ssm_scan:
+; one token's convolution and the scan after it (r8 = its OPA): the steps beside the convolution
+p_ssm_convdt:
+    push rdx
+    call p_ssm_conv
+    pop rdi
+    test eax,eax
+    jnz p_ssm_scan
+    ret
+a_ssm_convdt:
     push rbx
     push r12
     sub rsp,8
+    mov r12,r8
     mov rbx,rsi
+    call a_ssm_conv.bank
+    mov dword [rdi+0x194],1
+    mov eax,[rbx+OPA_M]
+    add eax,255
+    shr eax,8
+    mov [rsp],eax
+    mov rbx,r12
+    add rdi,0x60
+    call a_ssm_steps
+    mov eax,[rbx+SSA_H]
+    add eax,255
+    shr eax,8
+    add eax,[rsp]
+    GRID eax,1,1
+    jmp a_ssm_scan_go
+; a_ssm_steps(rbx = OPA, rdi = k_x_ssm_dt's bank)
+a_ssm_steps:
     mov eax,[rbx+SSA_COL]
     shl rax,2
     add rax,[rbx+OPA_IN2_VA]
@@ -190,10 +215,21 @@ a_ssm_scan:
     mov [rdi+0x180],eax
     mov r8d,[rbx+SSA_LDZ]
     mov [rdi+0x184],r8d
+    ret
+
+XSP_MIN             equ 4               ; rows from which the staged scan is taken
+a_ssm_scan:
+    push rbx
+    push r12
+    sub rsp,8
+    mov rbx,rsi
+    call a_ssm_steps
+    mov eax,[rbx+SSA_H]
     add eax,31
     shr eax,5
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
+a_ssm_scan_go:                          ; (rbx = its OPA; rbx, r12 and eight bytes are on the stack)
     mov r12d,[rbx+SSA_P]
     add r12d,31
     shr r12d,5                          ; W: warps a head

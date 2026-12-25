@@ -16,9 +16,7 @@
 ;   (oldest first)  [0x178] Y rows [B][C]  [0x180] bias [C]  [0x188] u32 C
 ;   [0x18c] u32 X row stride (floats)  [0x194] u32 1: B is 1, and the state is written too
 ; ----------------------------------------------------------------------------
-align 256
-k_x_conv_ssm:
-    X_ENTRY
+%macro XSSM_CONV 1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -34,6 +32,12 @@ k_x_conv_ssm:
     S_MOV_C0            R11, 0x18c, CTRL_ALU(6)                ; ldx
     S_NOP               CTRL_WAIT(7, 6)
     S_IMAD_I            R14, R1, 256, R0, CTRL_ALU(6)          ; channel
+    %if %1                              ; the CTAs past the channels': the heads' steps
+    S_IADD3_I           R18, R10, 255, RZ, CTRL_ALU(6)
+    S_LOP3_I            R18, R18, 0xffffff00, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R14, R18, CTRL_YLD(13)
+    S_BRA               .steps, PRED_P0, CTRL_ALU(5)
+    %endif
     S_ISETP_U32_R       CMP_GE, P0, R14, R10, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R6, R14, 16, R6, CTRL_ALU(1)
@@ -83,6 +87,11 @@ k_x_conv_ssm:
     S_IMAD_WIDE_U32_I   R6, R18, 4, R6, CTRL_ALU(6)
     S_STG_E             R6, 0, R36, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+align 256
+k_x_conv_ssm:
+    X_ENTRY
+    XSSM_CONV           0
     S_END_KERNEL
 
 ; k_x_cstate_ssm: the conv's state after a chunk: its last three input rows (of
@@ -137,24 +146,29 @@ k_x_cstate_ssm:
 ;   [0x178] out rows [B][2 H]: d, then dA  [0x180] u32 H  [0x184] u32 dt row
 ;   stride (floats)
 ; ----------------------------------------------------------------------------
-align 256
-k_x_ssm_dt:
-    X_ENTRY
+; (its bank %1 bytes on; 1: after the convolution's CTAs, R14 the thread's number from there, R2 the row)
+%macro XSSM_DT 2
+    %if %2 == 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
-    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
-    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
-    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R10, 0x178, CTRL_ALU(1)
-    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
-    S_MOV_C0            R12, 0x180, CTRL_ALU(1)                ; H
-    S_MOV_C0            R13, 0x184, CTRL_ALU(6)
+    %endif
+    S_MOV_C0            R4, (0x160 + %1), CTRL_ALU(1)
+    S_MOV_C0            R5, (0x164 + %1), CTRL_ALU(1)
+    S_MOV_C0            R6, (0x168 + %1), CTRL_ALU(1)
+    S_MOV_C0            R7, (0x16c + %1), CTRL_ALU(1)
+    S_MOV_C0            R8, (0x170 + %1), CTRL_ALU(1)
+    S_MOV_C0            R9, (0x174 + %1), CTRL_ALU(1)
+    S_MOV_C0            R10, (0x178 + %1), CTRL_ALU(1)
+    S_MOV_C0            R11, (0x17c + %1), CTRL_ALU(1)
+    S_MOV_C0            R12, (0x180 + %1), CTRL_ALU(1)                ; H
+    S_MOV_C0            R13, (0x184 + %1), CTRL_ALU(6)
+    %if %2
+    S_ISUB_R            R14, R14, R18, CTRL_ALU(6)             ; h
+    %else
     S_NOP               CTRL_WAIT(7, 6)
     S_IMAD_I            R14, R1, 32, R0, CTRL_ALU(6)           ; h
+    %endif
     S_ISETP_U32_R       CMP_GE, P0, R14, R12, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMAD_R            R15, R2, R13, R14, CTRL_ALU(1)
@@ -193,6 +207,22 @@ k_x_ssm_dt:
     S_STG_E             R28, 0, R24, CTRL_ALU(1)
     S_STG_E             R30, 0, R25, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+align 256
+k_x_ssm_dt:
+    X_ENTRY
+    XSSM_DT             0, 0
+    S_END_KERNEL
+
+; k_x_conv_dt: one token's k_x_conv_ssm and k_x_ssm_dt side by side: neither reads what the other writes, and
+; the second is short but slow (a chain of binary64 steps).
+;   grid = (ceil(C / 256) + ceil(H / 256)), block 256, regs 104; k_x_conv_ssm's bank, k_x_ssm_dt's 0x60 on
+align 256
+k_x_conv_dt:
+    X_ENTRY
+    XSSM_CONV           1
+.steps:
+    XSSM_DT             0x60, 1
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------

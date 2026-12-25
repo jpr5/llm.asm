@@ -2,7 +2,7 @@
 """test_xnmoe.py -- Nemotron's routed experts in exact mode (gpu/bm/kernels/
 sm86/exact_nmoe.inc) on the emulator against the contract's reference, byte
 for byte: the sigmoid router with a choice bias (tests/exact/ref/model.py
-Hybrid.experts) and relu(up)^2 quantized; and the list GEMM on Q4_0 rows (exact_gemmt.inc
+Hybrid.experts) and relu(up)^2 quantized; and the list GEMM on Q4_0 rows (exact_gemms.inc
 k_x_gd_q40), the experts' in Nemotron 3.5 Lightning's Q4_0 file.
 test_xnmoe.py [GROUP ...]  (default: all)"""
 import ctypes

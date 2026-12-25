@@ -7,6 +7,8 @@
 ; predicates: mamba_args.inc
 ; ============================================================================
 ; the convolution, then the state it leaves
+; .. with the scan's first launch in it for one token
+BROW OP_CONV_SSM, WT_F32, LA, ONE, 0, FMT_F32, FMT_F32, PC_ANY, p_ssm_convdt, OP_SSM_SCAN, k_x_conv_dt, 104, 0x400, 256, 1, a_ssm_convdt, 0, 0, 0
 BROW OP_CONV_SSM, WT_F32, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_ssm_conv, 0, k_x_conv_ssm, 80, 0x400, 256, 1, a_ssm_conv, 0, 0, 0
 ; the steps and decays in binary64 into the scratch, then a CTA a head
 BROW OP_SSM_SCAN, WT_F32, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_ssm_scan, 0, k_x_ssm_dt, 104, 0x400, 32, 1, a_ssm_scan, 0, 0, 0

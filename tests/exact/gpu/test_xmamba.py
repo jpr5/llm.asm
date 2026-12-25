@@ -84,6 +84,20 @@ def t_dt(rng):
                 L.ref_ssm_dt(dt[b, h], bias[h], A[h], P(d), P(a))
                 want[b, 0, h], want[b, 1, h] = d[0], a[0]
         ok &= xtest.report("dt H=%d B=%d" % (H, B), mem.get(O, F, 2 * B * H), want.reshape(-1))
+        # beside one token's convolution, in one launch
+        C = {96: 288, 24: 512, 6: 7424}[H]
+        x, st, w, cb = noise(rng, (1, C), -3, 4), noise(rng, (3, C), -3, 4), noise(rng, (C, 4), -3, 3), noise(rng, C, -3, 2)
+        S, Y, O = mem.put(st), mem.zeros(4 * C + 64, 0xA5), mem.zeros(8 * H + 64, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(w)).q(0x170, S).q(0x178, Y).q(0x180, mem.put(cb)).d(0x188, C).d(0x18c, C)
+             .d(0x190, 1).d(0x194, 1).q(0x1c0, mem.put(dt)).q(0x1c8, mem.put(bias)).q(0x1d0, mem.put(A)).q(0x1d8, O).d(0x1e0, H).d(0x1e4, ld))
+        k.launch("k_x_conv_dt", ((C + 255) // 256 + 1, 1, 1), 256, p.bytes(), mem)
+        y, s = c(x[0]), c(st)
+        L.ref_conv4(P(y), P(s), P(c(w.T)), C)
+        y = y + cb
+        L.ref_silu_mul(P(y), P(np.ones(C, F)), C)
+        ok &= xtest.report("conv and dt C=%d H=%d" % (C, H), np.concatenate([mem.get(Y, F, C), mem.get(S, F, 3 * C), mem.get(O, F, 2 * H)]),
+                           np.concatenate([y, s.reshape(-1), want[0].reshape(-1)]))
+        ok &= bool((mem.get(Y + 4 * C, np.uint8, 64) == 0xA5).all()) and bool((mem.get(O + 8 * H, np.uint8, 64) == 0xA5).all())
     return ok
 
 

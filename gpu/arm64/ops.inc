@@ -241,6 +241,7 @@
         .equ    PM_FTEST, 8
         .equ    PM_GMF, 0x10
         .equ    PM_GMX, 0x20
+        .equ    PM_GMQ, 0x40
         .equ    PM_WINDOW, 0x100
         .equ    PM_SINK, 0x200
         .equ    PM_MOEX, 0x400

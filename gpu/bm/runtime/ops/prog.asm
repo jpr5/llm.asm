@@ -217,6 +217,9 @@ ops_entry:
     dec eax                             ; 1 or 2
     cmp eax,2
     jb .file
+%ifdef OPS_DRAFT
+    call gm_mode                        ; (the experts' rows depend on it)
+%endif
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
@@ -2540,6 +2543,11 @@ place:
     cmp eax,3                           ; for its type there, where the pack has one
     jne .pl
     mov edi,[rbx+TR_TYPE]
+    cmp edi,WT_Q5_1                     ; (rows for fast mode's kernels alone)
+    jne .ex
+    test dword [rel ops_mode],PM_FTEST | PM_GMQ
+    jz .pl
+.ex:
     or edi,WT_EXPERTS
     call layout_of
     test rax,rax
@@ -3339,9 +3347,9 @@ gm_mode:
     jne .n
     cmp edx,[rcx+4]
     je .y
-.n: add rcx,8
+.n: add rcx,12
     jmp .l
-.y: mov eax,PM_GMF
+.y: mov eax,[rcx+8]
     test dword [rel ops_mode],PM_EXACT
     jz .set
     mov eax,PM_GMX
@@ -6195,8 +6203,8 @@ s_k_hv:         db "@ssm.time_step_rank", 0
 s_k_expert_count: db "@expert_count", 0
 s_k_dim:        db "@embedding_length", 0
 align 4
-; the width of a Gemma model, SMs (A10G 80, L4 58)
-gm_sms:         dd 2816, 58,  2816, 80,  0
+; the width of a Gemma model, SMs (A10G 80, L4 58), what fast mode has there
+gm_sms:         dd 2816, 58, PM_GMF,  2816, 80, PM_GMF,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha

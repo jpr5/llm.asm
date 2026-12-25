@@ -3364,7 +3364,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 | `k_x_norm_mix1`, `_mix2`, `_mix1_120`, `_mix1_168` | `gemma_mix.inc` | both modes, `norm_mix`: one product's rows in or two, and rows of the 12B's and 31B's lengths |
 | `k_x_rdots_1`, `k_x_rdots_c` | `gemma_route.inc` | both modes, the router's logits for a few tokens, and in tiles of 32 tokens by 16 experts |
-| `k_gm_tile_q4kg`, `_q80`, `k_gm_tiles` | `gemma_tile.inc` | fast mode: a prompt's experts in tiles of 128 rows by 64 tokens (on an L4; under test elsewhere) |
+| `k_gm_tile_q4kg`, `_q80`, `_q51`, `k_gm_tiles`, `k_gm_gr_q51` | `gemma_tile.inc` | fast mode: a prompt's experts in tiles of 128 rows by 64 tokens (on an L4; under test elsewhere) |
 | `k_kq4_gelu_128`, `k_kq6_gelu_128`, `k_k80_gelu_128`, `k_k80_imma_128` | `kq128.inc` | fast mode on Ada: gate and up with GELU in one 128 x 128 tile, and the Q8_0 products in such tiles |
 
 The A10G and the L4 take the newer ones of these for 26B-A4B: `k_x_norm_mix*`,
@@ -3386,6 +3386,13 @@ four chains an output, so they read a row in two passes, and Q4_K's minimums in 
 Fast mode adds the blocks up as they come, in one pass, and has two chunks of a row
 on the way at a time.  `k_gm_tiles` makes the list for chunks of more than 512 tokens.
 `tests/exact/gpu/test_gemma_tile.py` checks all three on the emulator.
+
+**Q5_1 rows, under test** (`TIE_FAST=t`).  Unsloth's UD-Q4_K_M has the experts' down matrices in Q5_1.  Exact mode reads them as
+Q8_0 rows, 34 bytes for 32 weights (`cv_q51`).  With 512 tokens a prompt chunk reads nearly every expert once, and on an L40S that waits
+for the card's memory.  So fast mode can keep the file's weights, 24 bytes for 32 (`cv_q51r`), in an order that the
+kernels unpack quickly: `k_gm_tile_q51` for a chunk, `k_gm_gr_q51` for a few tokens.  The weights are then the file's,
+not rounded a second time.  `gm_sms`' third column (`PM_GMQ`) turns them on for a GPU that has run them.
+
 On the L4 the two products took 83 ms of a chunk of 512 tokens instead of 99, on the same machine: 3,110 tokens/s
 instead of 2,945, and 3,850 instead of 3,470 in chunks of 2,048.  On the chat text below
 the mean KL from llama.cpp's logits was 0.0028 for the answers and 0.0076 for the articles,

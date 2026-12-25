@@ -211,6 +211,8 @@ pack_layouts:
     dq cv_q51
     dd WT_EXPERTS | WT_Q4_K, 256, 144, 144, 16, WT_Q4_K   ; the file's blocks (k_x_gm_q4kg)
     dq cv_q4kb
+    dd WT_EXPERTS | WT_Q5_1, 64, 48, 48, 16, WT_Q5_1      ; the file's weights, for k_gm_tile_q51 (gemma_tile.inc)
+    dq cv_q51r
     dd WT_EXPERTS | WT_Q6_K, 256, 210, 272, 16, WT_Q8_0  ; the others as Q8_0 rows
     dq cv_q6k80
     dd WT_EXPERTS | WT_Q5_K, 256, 176, 272, 16, WT_Q8_0

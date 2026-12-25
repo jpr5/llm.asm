@@ -10,6 +10,7 @@
 ;   4 Q6_K, the pack's (ql and qh a super-block | int8 scales | fp16 d)
 ;   5 IQ4_XS, the file's, as the Q8_0 rows that the contract makes of them (k_x_cvf_iq4xs)
 ;   6 Q5_0, exact_q5r.inc's (low nibbles | sign bits | fp16), K a multiple of 32
+;   7 Q5_1, gemma_tile.inc's, fast mode's alone: no chains, a lane adds up its own blocks
 ;
 ; Lane l has 32-block b = l of each chunk of 32: its total T_b (but for Q8_0 and Q5_0: half
 ; of its block and half of its group's other, and lane l ^ 1 the other halves) and
@@ -131,6 +132,19 @@
     S_LDG_E_S8          (_gs + 1), R22, 4, _lc
     S_LDG_E_U16         (_gs + 2), R28, 0, _lc
     S_LDG_E             (_gs + 3), R32, 0, _lc
+    %elif %1 == 7
+    S_SHF_R_U32_I       R30, R6, 1, CTRL_WAIT(16, 1)           ; the group of 64
+    S_IMAD_WIDE_U32_I   R18, R6, 32, R12, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R22, R6, R80, R14, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R28, R6, R80, R86, CTRL_ALU(3)
+    S_IMAD_I            R16, R30, 48, R10, CTRL_ALU(1)
+    S_IMAD_I            R20, R30, 48, R2, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_R   R16, R16, R4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R20, R20, R4, R8, CTRL_ALU(6)
+    S_LDG_E_128         _gw, R16, 0, _lc
+    S_LDG_E             _gh, R20, 0, _lc                       ; the fifth bits
+    S_LDG_E             (_gh + 1), R20, 8, _lc                 ; {d, -m}
+    S_LDG_E             _gs, R28, 0, _lc
     %else
     S_SHF_R_U32_I       R30, R6, 3, CTRL_WAIT(16, 1)           ; the super-block
     S_IMAD_WIDE_U32_I   R18, R6, 32, R12, CTRL_ALU(1)
@@ -150,7 +164,7 @@
     S_LDG_E_128         _gh, R20, 0, _lc
     S_LDG_E             _gs, R28, 0, _lc
     %endif
-    %if %1 < 4 || %1 == 6
+    %if %1 < 4 || %1 >= 6
     S_LDG_E_128         _gx, R18, _xo, _lc
     S_LDG_E_128         (_gx + 4), R18, 16, _lc
     S_LDG_E             (_gs + 1), R22, 0, _lc
@@ -463,6 +477,9 @@
     S_LOP3_I            (20 + _k), (20 + _k), 0x0f0f0f0f, LOP3_AND, CTRL_ALU((1 + 2 * (_k / 3)))
     %assign _k (_k + 1)
     %endrep
+    %if %1 == 7
+    GMQ_BITS            16, _gh, 28
+    %endif
     %if %1 == 4
     %assign _k 0
     %rep 4
@@ -521,6 +538,11 @@
     %elif %1 == 4
     S_F16_TO_F32_H0     R41, (_gs + 2), CTRL_ALU(6)
     S_FMUL_R            R41, R41, (_gs + 3), CTRL_ALU(1)
+    %elif %1 == 7
+    S_F16_TO_F32_H0     R41, (_gh + 1), CTRL_ALU(1)
+    S_F16_TO_F32_H1     R36, (_gh + 1), CTRL_ALU(5)
+    S_FMUL_R            R41, R41, (_gs + 1), CTRL_ALU(1)
+    S_FMUL_R            R84, R36, _gs, CTRL_ALU(1)             ; -fl(m xsum)
     %else
     ; sc_b, m_b from the header (get_scale_min_k4, as k_x_gv_q4kg)
     S_SHF_R_U32_I       R28, (_gh + 1), 2, CTRL_ALU(1)
@@ -568,6 +590,15 @@
 ; XGR_ROW fm: the end of a row: t, the sum, Y, and the next row's start; temps R30 ..
 ; R33, R44, R45
 %macro XGR_ROW 1
+    %if %1 == 7                         ; the lanes' sums, R43, in five steps
+    %assign _d 1
+    %rep 5
+    S_SHFL_BFLY         R42, R43, _d, CTRL_WR(3, 2)
+    S_FADD_R            R43, R43, R42, CTRL_WAIT(8, 6)
+    %assign _d (_d * 2)
+    %endrep
+    S_MOV_I             R44, 0, CTRL_ALU(1)
+    %else
     %if %1 < 2 || %1 == 6
     S_MOV_I             R44, 0, CTRL_ALU(1)
     S_BRA               %%fold, PRED_NP1, CTRL_ALU(5)
@@ -615,6 +646,7 @@
     %endif
     %assign _d (3 - _d)
     %endrep
+    %endif
     S_MOV_C0            R30, 0x160, CTRL_ALU(1)
     S_MOV_C0            R31, 0x164, CTRL_ALU(1)
     S_MOV_C0            R32, 0x19c, CTRL_ALU(1)                ; ldy
@@ -673,6 +705,11 @@ align 256
     S_SHF_R_U32_I       R36, R25, 3, CTRL_ALU(6)
     S_IMAD_I            R36, R36, 5, RZ, CTRL_ALU(1)
     S_MOV_I             R34, 0x3e000000, CTRL_ALU(1)           ; 1 / 8
+    %elif %2 == 7                       ; in a group's 48 bytes: the nibbles 16 (l & 1), the bits 32 + 4 (l & 1)
+    S_MOV_R             R46, R5, CTRL_ALU(1)                   ; every block
+    S_IMAD_I            R10, R30, 16, RZ, CTRL_ALU(1)
+    S_IMAD_I            R2, R30, 4, RZ, CTRL_ALU(6)
+    S_IADD3_I           R2, R2, 32, RZ, CTRL_ALU(1)
     %else
     S_SHF_R_U32_I       R10, R25, (3 + 5 * (%2 / 4)), CTRL_ALU(1)
     %endif
@@ -690,6 +727,10 @@ align 256
     S_ISETP_U32_I       CMP_NE, P1, R31, 0, CTRL_ALU(1)
     S_IADD3_I           R85, R85, 0x4440, RZ, CTRL_ALU(1)
     S_MOV_I             R34, 0, CTRL_ALU(1)
+    %elif %2 == 7
+    S_MOV_C0            R86, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R87, 0x184, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R86, R37, 4, R86, CTRL_ALU(1)
     %endif
     S_MOV_R             R37, R1, CTRL_ALU(1)
     %if %2 == 4
@@ -746,6 +787,16 @@ align 256
     S_ISETP_U32_R       CMP_LT, P5, R7, R46, CTRL_ALU(1)       ; a block of the chains
     XGR_SUM             %2, _sl
     XGR_LOAD            %2, _sl
+    %if %2 == 7
+    S_NOP               CTRL_ALU(3)
+    S_FMUL_R            R44, R40, R41, CTRL_ALU(5)
+    S_FSUB_R            R44, R44, R84, CTRL_ALU(1)             ; fl(T s) + fl(m xsum)
+    S_IADD3_I           R47, R47, -1, RZ, CTRL_ALU(1)
+    S_IADD3_I           R7, R7, 32, RZ, CTRL_ALU(4)
+    S_SEL_R             R44, R44, RZ, P5, CTRL_ALU(6)
+    S_FADD_R            R43, R43, R44, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P6, R47, 0, CTRL_YLD(13)
+    %else
     S_MOV_I             R45, 0x80000000, CTRL_ALU(1)
     S_SEL_R             R44, R40, RZ, P5, CTRL_ALU(1)
     %if %2 == 2 || %2 == 3
@@ -766,6 +817,7 @@ align 256
     XGR_STEP            %2, _qx
     %assign _q (_q + 1)
     %endrep
+    %endif
     S_BRA               .next %+ _sl, PRED_NP6, CTRL_ALU(5)
     XGR_ROW             %2
 .next %+ _sl:

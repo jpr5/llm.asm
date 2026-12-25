@@ -26,6 +26,8 @@ ml_stride:
     imul eax,eax,144
     ret
 .mx:
+    cmp r8d,WT_Q5_1
+    je .q51
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
@@ -35,6 +37,10 @@ ml_stride:
     lea eax,[rax+rcx+15]
     and eax,-16
     pop rcx
+    ret
+.q51:                                   ; 48 bytes for 64 (gemma_tile.inc)
+    shr eax,6
+    imul eax,eax,48
     ret
 .q40:                                   ; nibbles, K / 32 fp16
     push rcx
@@ -121,8 +127,11 @@ p_ml_glu:
     jne .no
 .types:
     mov eax,[rdi+OPA_WT2]
+    cmp eax,WT_Q5_1                     ; (only when prog.asm made such rows)
+    je .w0
     call .type
     jne .no
+.w0:
     mov eax,[rdi+OPA_WT]
     call .type
     je .t
@@ -362,6 +371,17 @@ x_ml_glu:
 ; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
+%ifndef SASS_SM120
+    cmp dword [rbx+OPA_WT2],WT_Q5_1
+    jne .gv8
+    QNEW k_gm_gr_q51, 88, 0x400, 128, 0, 0
+    test rax,rax
+    jz .gvt
+    mov rcx,[rel xm_xsum]
+    mov [rax+256+0x180],rcx
+    jmp .gvt
+.gv8:
+%endif
     cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
     call x_new
@@ -501,12 +521,17 @@ x_ml_glu:
     jmp .kindr
 %ifndef SASS_SM120
 .fast:
+    cmp r8d,WT_Q5_1
+    je .q51f
     cmp r8d,WT_Q4_K
     je .q4f
     QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
     jmp .kindr
 .q4f:
     QNEW k_gm_tile_q4kg, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+.q51f:
+    QNEW k_gm_tile_q51, 252, 0xf000, 256, 26, 0
     jmp .kindr
 %endif
 .q4o:
@@ -591,6 +616,8 @@ p_ml_few:
     je .rows
     cmp ecx,WT_Q4_K
     jne .r
+    cmp dword [rdi+OPA_WT2],WT_Q5_1
+    je .rows
     cmp dword [rdi+OPA_WT2],WT_Q8_0
     jne .r
 .rows:

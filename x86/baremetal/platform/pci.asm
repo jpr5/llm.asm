@@ -15,6 +15,8 @@
 ; register through the ports as well. Writes elsewhere (the BAR placement of
 ; pci_bar_fix and pci_bar_size, for ENA, which comes with an MCFG table) reach
 ; only the copy.
+; A table can also leave bus 0 out: EC2's g6 machines, whose boot volume's
+; controller is on it. pci_at then makes such a copy of the one function asked for.
 ; ============================================================================
 
 %include "bm.inc"
@@ -137,13 +139,18 @@ pci_shadow:
     ret
 
 ; pci_cmd_out(rdi = function's page): the command register of the copy
-; written to the function through the ports (no MCFG). Clobbers rax, rdx.
+; written to the function through the ports (no MCFG, or not for its bus). Clobbers rax, rdx.
 pci_cmd_out:
+    lea     rax, [rel g_pci_one]
+    cmp     rdi, rax
+    mov     eax, [rel g_pci_one_at]
+    je      .out
     cmp     qword [rel g_pci_ports], 0
     je      .r
     mov     rax, rdi
     sub     rax, [rel g_pci_ecam]
     shr     rax, 12                     ; devfn on bus 0
+.out:
     shl     eax, 8
     or      eax, 0x80000004
     mov     edx, 0xCF8
@@ -229,7 +236,9 @@ pci_find:
     pop     rbx
     ret
 
-; pci_at(edi = bus << 8 | device << 3 | function) -> rax = the function's page, or 0: there is none
+; pci_at(edi = bus << 8 | device << 3 | function) -> rax = the function's page, or 0: there is none.
+; For a bus that the MCFG table leaves out, the page is a copy (g_pci_one, one function's at a
+; time): for pci_bar and pci_enable, and not for what goes by the page's address (pci_bdf)
 pci_at:
     push    rbx
     mov     ebx, edi
@@ -238,10 +247,13 @@ pci_at:
     jz      .r
     mov     ecx, ebx
     shr     ecx, 8
+%ifdef PCI_TEST_PORTS                   ; a test: as if the table left every bus out
+    jmp     .ports
+%endif
     cmp     rcx, [rel g_pci_bus0]
-    jb      .no
+    jb      .ports
     cmp     rcx, [rel g_pci_busn]
-    ja      .no
+    ja      .ports
     mov     rcx, [rel g_pci_bus0]
     shl     rcx, 8
     sub     rbx, rcx
@@ -253,6 +265,28 @@ pci_at:
     xor     eax, eax
 .r: pop     rbx
     ret
+.ports:
+    cmp     qword [rel g_pci_ports], 0  ; (no table at all: only bus 0 is known)
+    jne     .no
+    xor     esi, esi                    ; register
+.d: mov     eax, ebx
+    shl     eax, 8
+    or      eax, esi
+    or      eax, 0x80000000
+    mov     edx, 0xCF8
+    OUTD
+    mov     edx, 0xCFC
+    IND
+    lea     rdx, [rel g_pci_one]
+    mov     [rdx + rsi], eax
+    add     esi, 4
+    cmp     esi, 256
+    jb      .d
+    mov     [rel g_pci_one_at], ebx
+    lea     rax, [rel g_pci_one]
+    cmp     word [rax], 0xFFFF
+    je      .no
+    jmp     .r
 
 ; pci_bdf(rdi = function's page) -> rax = bus << 8 | device << 3 | function
 pci_bdf:
@@ -529,3 +563,5 @@ g_pci_bus0:     resq 1
 g_pci_busn:     resq 1
 g_pci_ports:    resq 1                  ; 1: the pages are a copy read through ports 0xCF8 / 0xCFC
 g_pci_tried:    resq 1
+g_pci_one:      resb 256                ; the copy of one function's registers, and which it is
+g_pci_one_at:   resd 1

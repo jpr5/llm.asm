@@ -175,6 +175,35 @@ def t_gemm(K, L, rng):
     return ok
 
 
+class Watched(xemu.Memory):
+    """a read that is not in one of the arrays stops the run"""
+    bulk_read = False
+
+    def __init__(self):
+        super().__init__()
+        self.arrays = []
+
+    def alloc(self, nbytes, align=256):
+        va = super().alloc(nbytes, align)
+        self.arrays.append((va, va + nbytes))
+        return va
+
+    def read(self, va, n):
+        if not any(a <= va and va + n <= b for a, b in self.arrays):
+            raise MemoryError("a read of %d bytes at %#x, in no array" % (n, va))
+        return super().read(va, n)
+
+
+def t_ahead(K, L, rng):
+    """moe_ahead.inc: a later workgroup's rows are fetched, and nothing past the matrix, wherever the grid ends"""
+    ok = True
+    for later in (0, 1, 2, 7, 40):
+        for rows, M, Kd, B, E, used in ((2, 192, 128, 5, 3, 2), (2, 64, 448, 66, 2, 1), (3, 256, 320, 34, 3, 2), (1, 128, 1152, 9, 4, 2)):
+            ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, 0, q40_rows, REF_Q4_0), "k_x_gd_q40", "with the rows of the CTA %d later" % later, 0,
+                           tile=64, block=256, shmem=0x12000, rows=rows, later=later, memory=Watched)
+    return ok
+
+
 def t_gemv(K, L, rng):
     ok = True
     for M, Kd, B, E, used, xmode, add in GEMV_CASES + [(10, 2688, 1, 2, 2, 0, 0), (7, 1856, 1, 3, 2, 1, 0)]:
@@ -202,7 +231,7 @@ def t_rdots(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act, "act2": t_act2, "sums": t_sums, "tiles": t_tiles}
+GROUPS = {"gemm": t_gemm, "ahead": t_ahead, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act, "act2": t_act2, "sums": t_sums, "tiles": t_tiles}
 F64 = ("route",)                                       # binary64 kernels (xemu alone runs them)
 
 

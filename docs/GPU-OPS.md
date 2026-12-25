@@ -553,13 +553,22 @@ memory; up to 15 tokens through `k_x_ge_q40`, a product a route. `k_x_nm_tiles` 
 experts' lists of tokens into a list of tiles of 64, so the product has a CTA for each tile
 that has tokens, and not for each that could have. Such a CTA takes two groups of 64 rows in
 turn (`XGS_ROWS`): it loads the first weights of the second while it computes the last products of
-the first. Before, it stood still at the start of every group, and it's alone on its SM. Both
+the first. It would stand still at the start of every group otherwise, and it's alone on its SM. Both
 prompt kernels load whole cache lines of 128 bytes, the tokens' codes and the Q8_0 weights alike.
 
-*The router.* A prompt's logits come from `k_x_nm_rdots`: a warp reads a token's row and eight
-experts' for eight products. `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c` (`gemma_route.inc`) for rows of
-128 k values, reads 8 tokens' rows and 16 experts' for 128. No card has run it yet, so it's under
-test (`TIE_FAST=t`, `TIE_EXACT=t`).
+*The next rows into the L2 cache* (`moe_ahead.inc`). With 512 tokens an expert gets a few dozen, and
+their products are done before its weights come. A CTA loads them in pieces of 128 bytes a row, which
+memory gives at two thirds of its rate. So while it computes, it has the rows of another CTA
+come into the L2 cache, in the order they lie in memory: those of the one that starts about when it
+ends, as many CTAs later as the card runs at once (`ml_ahead`). The loads go to no register and
+nothing waits for them, so an answer can't depend on them; they stay inside the matrix, which
+`test_xnmoe.py ahead` checks. It's on for the L40S alone. An A10G's L2 cache of 6 MB is too
+small for it. Any GEMM over the experts' lists can take these macros: it needs a grid
+with the rows first and the tiles second, eight registers at the start, three to keep, and a scoreboard.
+
+*The router.* A prompt's logits come from `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c`
+(`gemma_route.inc`) for rows of 128 k values: a warp reads 8 tokens' rows and 16 experts' for 128
+products.
 
 *Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
 layer, so most of what it reads from memory is their weights. A longer chunk reads them once

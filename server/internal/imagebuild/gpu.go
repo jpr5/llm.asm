@@ -53,7 +53,7 @@ var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "grani
 
 // gpuRan: a family of which GPUs have run some models only, by their width. The engine starts
 // with those alone.
-var gpuRan = map[string][]ranModel{"gemma4": {{2816, "26B-A4B"}, {5376, "31B"}}}
+var gpuRan = map[string][]ranModel{"gemma4": {{2816, "26B-A4B"}, {3840, "12B"}, {5376, "31B"}}}
 
 type ranModel struct {
 	dim  int64

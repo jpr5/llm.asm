@@ -285,7 +285,7 @@ def main():
             why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
-        for dim, needle in ((2816, None), (5376, None), (3840, "GPUs have run 26B-A4B and 31B only")):
+        for dim, needle in ((2816, None), (3840, None), (5376, None), (3072, "GPUs have run 26B-A4B and 12B and 31B only")):
             why = None
             try:
                 tie.gpu_check(dict(architecture="gemma4", dim=dim, head_dim=512, heads=16, kv_heads=2, layers=0, tensor_type={}, tensor_types={}, bytes=1))

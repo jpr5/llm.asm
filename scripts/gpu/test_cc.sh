@@ -13,6 +13,13 @@ if [ -z "${LIBSPDM_PEER:-}" ]; then
 	[ -x "$LIBSPDM_PEER" ] || sh server/internal/gpucc/spdm/testdata/libspdm/build.sh "$LIBSPDM_PEER"
 fi
 export LIBSPDM_PEER
+# the same session for the no-OS image, in a Linux program
+if [ -z "${CC_SESSION:-}" ]; then
+	CC_SESSION=$PWD/build/gpu/cc/session/cc_test
+	sh gpu/cc/session/build.sh fetch
+	sh gpu/cc/session/build.sh test "$CC_SESSION"
+fi
+export CC_SESSION
 log=$PWD/build/gpu/cc-test.log
 rc=0
 (cd server && go test -count=1 -v ./internal/gpucc/...) > "$log" 2>&1 || rc=$?

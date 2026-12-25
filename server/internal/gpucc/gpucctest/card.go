@@ -253,3 +253,22 @@ func (c *Card) decrypt(s *Side, dst, src uint64, n int, tag uint64) bool {
 	copy(c.at(dst, n, false), p)
 	return true
 }
+
+// Open decrypts the channel's next message to the card, its tag behind it.
+func (s *Side) Open(b []byte) ([]byte, error) { return s.in.Open(nil, step(&s.inIV, s.inMask), b, nil) }
+
+// Seal encrypts the channel's next message from the card, its tag behind it.
+func (s *Side) Seal(b []byte) []byte { return s.out.Seal(nil, step(&s.outIV, s.outMask), b, nil) }
+
+// Signed checks the next signature on the channel.
+func (s *Side) Signed(methods, sign []byte) bool {
+	for j := range s.nonce[:24] {
+		if s.nonce[j]++; s.nonce[j] != 0 {
+			break
+		}
+	}
+	h := hmac.New(sha256.New, s.sign)
+	h.Write(methods)
+	h.Write(s.nonce[:])
+	return hmac.Equal(h.Sum(nil), sign)
+}

@@ -707,14 +707,16 @@ hang left to explain.
 ## Without NVIDIA's driver
 
 **Being built.  No card has seen any of it.**  The aim is a GPU in confidential mode under our no-OS image: no Linux, and none of
-NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.  So far there is the part that needs no card, in Go: the session with
-the GPU, the keys that come out of it, and the encrypted messages to its firmware.
+NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.  So far there is the part that needs no card: the session with
+the GPU, the keys that come out of it, and the encrypted messages to its firmware.  It is here twice, in Go and as one object file for the
+image, each a check of the other.
 
 | part | where | held against |
 |---|---|---|
 | the session: SPDM 1.1 with secured messages | `server/internal/gpucc/spdm` | DMTF's libspdm 3.5.0 in the GPU's place, and in the driver's place against our model of the GPU |
 | the certificates, up to NVIDIA's root, before anything else is sent | `verify.SessionKey` | the chain and the report of a real RTX PRO 6000 |
 | the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
+| all of that for the no-OS image | [`gpu/cc/session`](../gpu/cc/session/README.md) | our model of the GPU, and libspdm in the GPU's place |
 | the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
 
 `make test-gpu-cc` runs them.  Every message of a session is also changed, cut, repeated and left out, in both directions, and each time the
@@ -754,8 +756,12 @@ are not: 610 puts two headers in front, and the tag behind the check sum.  Both 
 The formats are DMTF's standards DSP0274 and DSP0277.  The two certificates between NVIDIA's root and this chip are from a real card's report.
 Tests fetch libspdm by its sha256; nothing of it is here or in what we ship.
 
-**What is still missing:** the start of the firmware in this mode, page tables and channels through the encrypted queue, and the same session for the no-OS image, with
-proven code for the cryptography in place of Go's.
+**Whose cryptography.**  None of our own.  In Go it is Go's standard library.  In the object for the image it is [ring](https://github.com/briansmith/ring),
+with [webpki](https://github.com/rustls/webpki) for the certificates, the two that rustls stands on.  Cure53 looked at them in 2020, with rustls.  They are not
+formally proven.  The proven libraries don't have all that this chip asks for: HACL* has no P-384, and s2n-bignum has its arithmetic, but not the
+signature or the key exchange on top, which we would have to write.
+
+**What is still missing:** the start of the firmware in this mode, page tables and channels through the encrypted queue, and the object's place in the image.
 
 ## Before this is more than a proof
 

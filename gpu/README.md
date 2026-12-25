@@ -255,9 +255,9 @@ Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
 (how to make it faster: "A large model on AWS", below).
 On December 24, 2026 the no-OS images of gpt-oss-20b and Muse Glimmer
-ran on AWS's A10G and L4 in exact mode, with [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances):
-the CPU engine's five answers each, with evidence for every receipt.  gpt-oss-20b ran in
-fast mode too, on the L4.
+ran on AWS's A10G and L4, and that of Gemma 4 26B-A4B on the L4, in exact mode, with [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances):
+the CPU engine's five answers each, with evidence for every receipt.  Receipts replayed both
+ways between image and CPU engine.  In fast mode gpt-oss-20b and Gemma ran on the L4, and Muse Glimmer on the A10G.
 Qwen4-35B-A3B's no-OS image has not booted on a card yet; the model ran in the container on
 December 23, both files mounted.
 

@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -56,6 +57,64 @@ def second(d, program, image, job=ask, args=(), names=None, runs=1):
     print(out)
     os.remove(file)
     return rc if not left else -1, out, machines
+
+
+def oss(d, program, image, job=ask, args=(), names=None, runs=1, sha=None):
+    """gpt-oss, by a small file of its kind; its long question is cut short, which in this vocabulary takes nearly a token a
+    letter.  As second()"""
+    which, file = "gpt-oss-20b-mxfp4", os.path.join(d, "gpt-oss.gguf")
+    model, questions = ask.recorded(which)
+    e.tape.model("gptoss", file)
+    real, size, vocab = ask.words.prompts, os.path.getsize(file), len(ask.words.Words(file).id)
+    ask.words.prompts = lambda path, n: {k: v[:1500] for k, v in real(path, n).items()}
+    made = ask.words.prompts(file, ask.QUESTIONS)
+    flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / vocab))[0]))
+
+    def zeros():
+        return [dict(q, ids=None, sha=sha or ask.words.digest(made[q["name"]]), want=[x % vocab for x in q["want"]],
+                     lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
+    asked = [q for n in names for q in zeros() if q["name"] == n] if names else zeros()
+    left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
+    left = [x % vocab for x in TOKENS] if TOKENS else left
+    keep, other = (ask.recorded, ask.build, ask.checksum, ask.available), ask.recorded()
+    ask.recorded = lambda w=None: (dict(model, bytes=size), zeros()) if w == which else other
+    ask.build, ask.checksum, ask.available = lambda folder: program, lambda path: model["sha256"], lambda: 110.0
+    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
+
+    def work(m, l):
+        if l["at"] == last:
+            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+    machines = [e.Gpu(image, work) for _ in range(runs)]
+    rc, out, log, more = t.job(program, list(machines), job, [file, *args], 0)
+    ask.recorded, ask.build, ask.checksum, ask.available = keep
+    ask.words.prompts = real
+    print(out)
+    os.remove(file)
+    return rc if not left else -1, out, machines
+
+
+def third(d, program, image):
+    """gpt-oss: what words.py makes of a text with a file's vocabulary is what the CPU engine makes of it (CPU names it); the
+    job makes the questions' ids itself, and one that isn't the recorded one is found"""
+    file, questions = os.path.join(d, "gpt-oss.gguf"), ask.recorded("gpt-oss-20b-mxfp4")[1]
+    t.check("gpt-oss-20b: four questions without ids", [q["name"] for q in questions] == list(ask.QUESTIONS) and not any(q["ids"] for q in questions))
+    if os.environ.get("CPU"):
+        e.tape.model("gptoss", file)
+        w = ask.words.Words(file)
+        with open(ask.words.REQUESTS, encoding="utf-8") as f:
+            texts = [r["body"]["messages"][-1]["content"][:3000] for n, r in json.load(f)["chat-dated"].items() if n != "sampled"]
+        for text in texts + ["It's 2 a.m., I'LL  go\n\n\tNow... http://x.y/z//\n 12345 ABc don'T   "]:
+            p = subprocess.run([os.environ["CPU"], "-m", file, "--raw", "-p", text, "-n", "1", "-c", "4096", "--print-tokens"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            out = p.stdout.decode("utf-8", "replace")
+            ids = " ".join(map(str, w.ids(text)))
+            t.check("%d ids of a text as the CPU engine's" % len(ids.split()), ids in re.sub(r"[\s,\[\]]+", " ", out), (ids[:300], out[:600]))
+        os.remove(file)
+    rc, out, _ = oss(d, program, image)
+    t.check("gpt-oss: every token right, twice, the questions made from the file", rc == 0 and out.count(": right") == 8, out)
+    rc, out, _ = oss(d, program, image, args=["--fast"], runs=2)
+    t.check("gpt-oss, --fast: the same", rc == 0 and out.count("every token exact mode's") == 4, out)
+    rc, out, m = oss(d, program, image, sha="0" * 64)
+    t.check("other ids than the recorded ones: nothing is started", rc == -1 and "NOT RUN: the questions" in out and "'capital' is not" in out and not m[0].list, out)
 
 
 def main():
@@ -154,6 +213,7 @@ def main():
     ask.recorded, ask.build, ask.checksum = keep
     ask.available = free
     os.remove(file)
+    third(d, program, image)
     rc, out, _ = second(d, program, image)
     t.check("Qwen3.5-4B: every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out, out)
     rc, out, m = second(d, program, image, args=["--fast"], runs=2)

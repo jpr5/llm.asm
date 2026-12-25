@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""ask.py -- Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU: four questions, each
-answer checked token by token against the recorded one.
+"""ask.py -- Qwen3-4B, Qwen3.5-4B or gpt-oss-20b on a DGX Spark's GPU: four questions,
+each answer checked token by token against the recorded one.
 
     python3 gpu/spark/ask.py /path/to/Qwen3-4B-Q4_K_M.gguf
     python3 gpu/spark/ask.py /path/to/Qwen3.5-4B-Q4_K_M.gguf [--how 0]
+    python3 gpu/spark/ask.py /path/to/gpt-oss-20b-MXFP4.gguf
 
 It downloads nothing: the file is yours, from huggingface.co, one of
   unsloth/Qwen3-4B-GGUF, commit 22c9fc8a8c7700b76a1789366280a6a5a1ad1120,
   2,497,281,312 bytes
   unsloth/Qwen3.5-4B-GGUF, commit e87f176479d0855a907a41277aca2f8ee7a09523,
   2,740,937,888 bytes
+  ggml-org/gpt-oss-20b-GGUF, commit 41e8a94d15d62070b36cf4553a0250717ecf46b8,
+  12,109,566,624 bytes
 Its SHA-256 is checked before the GPU is opened, and any other file is refused.
 
 It builds TIE's engine (gpu/arm64) with the system's as and ld in
@@ -25,8 +28,8 @@ in ~/tie-spark/build until the end.  With --how 115 or 243: its kernels under te
 (gpu/spark/spark.inc, HOW_NEXT and HOW_INT8).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
-network.  It takes 5 to 7 GiB of memory and does not start with less than 16 GiB
-free, nor while another program computes on the GPU.  It is over within 10
+network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
+than 16 GiB free, with gpt-oss-20b not with less than 42; nor does it while another program computes on the GPU.  It is over within 10
 minutes (usually 2).  The first failure ends it, and nothing is tried again.  The
 log goes to ~/tie-spark/logs.  The summary has no name, path, address or serial
 number in it.
@@ -45,11 +48,13 @@ import subprocess
 import sys
 
 import job
+import words
 from look import note, say
 
 ROOT = os.path.dirname(os.path.dirname(job.HERE))
 ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
-MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046}       # and the token that ends a turn
+MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046, "gpt-oss-20b-mxfp4": 200002}      # and the token that ends a turn
+QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
 EXACT, FAST = 35, 51                    # tie-nv's HOW (gpu/spark/spark.inc)
@@ -60,23 +65,41 @@ NEAR = 0.05
 
 
 def recorded(which="qwen3-4b-q4_k_m"):
-    """-> the file's facts, the questions: name, ids, the tokens to write, the right text, its log-probabilities' sum"""
+    """-> the file's facts, the questions: name, ids (None: words.py makes them from the file, for the sum in "sha"), the tokens
+    to write, the right text, its log-probabilities' sum"""
     with open(os.path.join(ANSWERS, which + ".json")) as f:
         rec = json.load(f)
     with open(os.path.join(job.HERE, "ask.json")) as f:
-        ids = json.load(f)[which]
+        ids = json.load(f).get(which) or dict.fromkeys(QUESTIONS)
     out = []
     for name, i in ids.items():
         a = rec["answers"][name]
-        if hashlib.sha256(struct.pack("<%dI" % len(i), *i)).hexdigest() != a["prompt_sha256"]:
+        if i and words.digest(i) != a["prompt_sha256"]:
             raise SystemExit("ask.json: '%s' is not the recorded question" % name)
-        out.append({"name": name, "ids": i, "want": a["output"] + ([MODELS[which]] if a["finish_reason"] == "stop" else []), "n": len(a["output"]),
+        out.append({"name": name, "ids": i, "sha": a["prompt_sha256"], "want": a["output"] + ([MODELS[which]] if a["finish_reason"] == "stop" else []), "n": len(a["output"]),
                     "text": a["text"], "lnp": a["logprobs_sha256"]})
     return rec["model"], out
 
 
+def read_questions(path, questions):
+    """The ids that the record doesn't have, from the file's own vocabulary -> they are what was recorded"""
+    names = [q["name"] for q in questions if not q["ids"]]
+    try:
+        made = words.prompts(path, names) if names else {}
+    except (ValueError, KeyError, struct.error) as e:
+        say("the questions", "the file's vocabulary could not be read: %r" % e)
+        return False
+    for q in questions:
+        q["ids"] = q["ids"] or made[q["name"]]
+        if q["name"] in made and words.digest(q["ids"]) != q["sha"]:
+            say("the questions", "'%s' is not in the recorded question's token ids (%d of them)" % (q["name"], len(q["ids"])))
+            note("ids: %s" % q["ids"])
+            return False
+    return True
+
+
 def model_of(path):
-    """Which of the two a file is, by its size (right_file looks closer)"""
+    """Which of these a file is, by its size (right_file looks closer)"""
     for which in MODELS:
         model, questions = recorded(which)
         if os.path.exists(path) and os.path.getsize(path) == model["bytes"]:
@@ -259,11 +282,13 @@ def play(folder, path, a):
     model, questions = model_of(path)
     need = 8 + 3 * model["bytes"] / (1 << 30)           # (as main.s: 8 GiB stay free, three times the file)
     free = available()
-    say("memory", "%.0f GiB available; this takes 5 to 7 and wants %.0f free" % (free, need))
+    say("memory", "%.0f GiB available; this wants %.0f free" % (free, need))
     if free < need:
         return 3
     if not right_file(path, model):
         return 6
+    if not read_questions(path, questions):
+        return 8
     engine = build(folder)
     if not engine:
         return 1
@@ -280,11 +305,12 @@ def play(folder, path, a):
 
 
 JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
-       "Runs Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
+       "Runs Qwen3-4B, Qwen3.5-4B or gpt-oss-20b on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
         3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file",
-        7: "FAST MODE IS FURTHER from exact mode than on the other cards"},
-       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)",
+        7: "FAST MODE IS FURTHER from exact mode than on the other cards", 8: "NOT RUN: the questions could not be made from the file"},
+       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes), or ggml-org's "
+       "gpt-oss-20b-MXFP4.gguf (12,109,566,624 bytes)",
        options)
 
 if __name__ == "__main__":

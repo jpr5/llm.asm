@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """versus.py -- TIE, llama.cpp and vLLM one after the other on a DGX Spark, with
-Qwen3-4B or Qwen3.5-4B, as its owner has them installed.
+Qwen3-4B, Qwen3.5-4B or gpt-oss-20b, as its owner has them installed.
 
 llama.cpp and vLLM may round as they like, so TIE's fast mode, which may too, is what
 stands beside them.  TIE's exact mode, whose answers are the same bytes on every
@@ -290,7 +290,13 @@ def play(folder, path, a):
         return 3
     if not ask.right_file(path, model):
         return 6
-    if (a.vllm or a.vllm_image) and "3.5" in model["file"]:
+    if not ask.read_questions(path, questions):
+        return 8
+    oss = model["file"].startswith("gpt-oss")
+    if a.next and oss:
+        say("--next", "those kernels are for the two Qwen files")
+        return 8
+    if (a.vllm or a.vllm_image) and not model["file"].startswith("Qwen3-4B"):
         say("vLLM", "its checkpoint is Qwen3-4B's, the file is another model's")
         return 8
     if not ready(a):
@@ -299,7 +305,7 @@ def play(folder, path, a):
     if not engine:
         return 1
     texts, table, long = prompts(questions), [], next(q for q in questions if q["name"] == "long")
-    parts = [("TIE fast", "fast mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long, True)),
+    parts = [("TIE fast", "fast mode, the same file" if oss else "fast mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long, True)),
              ("TIE exact", "exact mode, the same file", lambda: tie(engine, path, folder, texts, a.how, long)),
              *([("TIE fast, new", "fast mode with the kernels under test for a prompt's attention", lambda: tie(engine, path, folder, texts, a.how | 64, long, True)),
                 ("TIE fast, 8 bits", "and with a prompt's matrices in 8 bits", lambda: tie(engine, path, folder, texts, a.how | 192, long, True)),
@@ -344,10 +350,11 @@ def play(folder, path, a):
 
 
 JOB = ("TIE on a DGX Spark: beside llama.cpp and vLLM", "versus",
-       "Measures TIE's fast and exact mode, llama.cpp and vLLM with Qwen3-4B or Qwen3.5-4B on a DGX Spark, one after the other.", play,
+       "Measures TIE's fast and exact mode, llama.cpp and vLLM with Qwen3-4B, Qwen3.5-4B or gpt-oss-20b on a DGX Spark, one after the other.", play,
        {0: "MEASURED", 1: "NOT MEASURED: TIE's part did not end well", 3: "NOT RUN: too little free memory", 6: "NOT RUN: another file",
         8: "NOT RUN: something is missing, and nothing was started", 7: "MEASURED, but not all of them"},
-       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)", options)
+       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes), or ggml-org's "
+       "gpt-oss-20b-MXFP4.gguf (12,109,566,624 bytes)", options)
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

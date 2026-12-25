@@ -156,6 +156,12 @@ def third(d, program, image):
     t.check("Qwen3.5-4B: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
     rc, out, _ = ask_test.second(d, program, image, versus, ["--vllm-image", "x"], None, 1)
     t.check("Qwen3.5-4B with vLLM: refused, its checkpoint is another model's", rc == -1 and "another model's" in out and "nothing was started" in out, out)
+    keep, versus.ROUNDS = versus.ROUNDS, 2
+    long = next(q["want"] for q in ask.recorded("gpt-oss-20b-mxfp4")[1] if q["name"] == "long")
+    ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
+    rc, out, _ = ask_test.oss(d, program, image, versus, (), None, 2)
+    ask_test.TOKENS, versus.ROUNDS = None, keep
+    t.check("gpt-oss: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
     return [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
 
 

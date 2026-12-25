@@ -128,6 +128,12 @@ def main():
             {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}]
     t.check("Qwen3.5-4B, --next: the same", rc == 0 and new[:6] == ways * 2 and new[6] == ways[0] and new[7] in ways[1:] and "fast mode alone" in out, (new, out))
 
+    rc, out, machines = ask_test.oss(d, program, image, pace, ["--fast"], pace.NAMES, 6)
+    new = [any(names[l["at"]] == "k_h_attn_1bw" for l in m.list) for m in machines]
+    t.check("gpt-oss, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_gs_mx" in out, (new, out))
+    rc, out, machines = ask_test.oss(d, program, image, pace, ["--next"], pace.NAMES, 1)
+    t.check("gpt-oss, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
+
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:
         f.write("#!/bin/sh\necho $$ > " + smi + ".pid\nwhile :; do echo '2418, [N/A], 61.20, 55, 0x0000000000000004'; echo '300, [N/A], 9, 50, 0x0000000000000001'; sleep 0.05; done\n")

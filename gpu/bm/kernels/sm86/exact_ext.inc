@@ -48,6 +48,14 @@
 %endmacro
 %endif
 
+%ifnmacro S_VOTE_ANY 4-5
+; S_VOTE_ANY Rd, Pd, Ps, ctrl [, pred]: Rd = the lanes whose Ps is set, Pd = any of them (upstream's, as qwen4_kernels.inc has it)
+%macro S_VOTE_ANY 4-5 PRED_PT
+    dq (0x0806 | (((%5) & 15) << 12) | (((%1) & 255) << 16))
+    dq (0x0000000000000100 | (((%2) & 7) << 17) | (((%3) & 7) << 23) | (%4))
+%endmacro
+%endif
+
 %ifnmacro S_STS_64
 ; S_STS_64 Ra, off, Rs, ctrl [, pred] (upstream's, sass_qwen35_ext.inc)
 %macro S_STS_64 4-5 PRED_PT

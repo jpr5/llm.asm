@@ -694,8 +694,9 @@ share, in as many waves as leave a warp 8 at most.
 Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in
 exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotron_rows.inc`, `nmoe_rows.inc` and
 `q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts of other types
-and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
+and Granite's start in neither mode. `tie build` has no GPU form for a file of yours of any of these models;
 `scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
+3.5 Lightning's has [an image of its own](../gpu/README.md#images-that-download-their-model).
 
 On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24 and 25, 2026),
 against the CPU engine with `--exact` on the same machine:

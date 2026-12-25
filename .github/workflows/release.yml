@@ -165,6 +165,10 @@ on:
         description: "Rows whose GPU images and containers to build, or none (default: DIST_GPU_ROWS); on a branch nothing is pushed"
         type: string
         default: ""
+      gpu_disk_rows:
+        description: "Those of them whose no-OS GPU images to build although their container downloads the model (default: DIST_GPU_DISK_ROWS)"
+        type: string
+        default: ""
       attest_rows:
         description: "Rows whose server image to build with attestation too, and the program tie (default: DIST_ATTEST_ROWS)"
         type: string
@@ -311,6 +315,7 @@ jobs:
           IN_KINDS: ${{ inputs.kinds || 'server eval raw' }}
           IN_DRY: ${{ inputs.dry_run == true }}
           IN_GPU_ROWS: ${{ inputs.gpu_rows || vars.DIST_GPU_ROWS }}
+          IN_GPU_DISK_ROWS: ${{ inputs.gpu_disk_rows || vars.DIST_GPU_DISK_ROWS }}
           IN_ATTEST_ROWS: ${{ inputs.attest_rows || vars.DIST_ATTEST_ROWS }}
           IN_CVM: ${{ inputs.cvm == true && 'yes' || vars.DIST_CVM }}
         run: |
@@ -320,7 +325,7 @@ jobs:
           # (the whole text, a second line too: it goes into outputs, tags and file names)
           python3 -c 'import re, sys; sys.exit(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?", sys.argv[1]))' "$VERSION" ||
             { echo "::error::the version is not MAJOR.MINOR.PATCH"; exit 1; }
-          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" "$IN_CVM" <<'PY'
+          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" "$IN_ATTEST_ROWS" "$IN_CVM" "$IN_GPU_DISK_ROWS" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           order = list(rows)
@@ -375,16 +380,26 @@ jobs:
                       row = max(mine, key=lambda r: (int(sizes[r][c]) if sizes[r][c] != "-" else 0, -order.index(r)))
                       boot.append({"row": row, "arch": a, "instance": sizes[row][c + 2]})
           # the no-OS GPU images: one per row of DIST_GPU_ROWS and GPU family
-          # the row lists as a form gpu-FAMILY (amd64 only)
-          gpu = []
+          # the row lists as a form gpu-FAMILY (amd64 only).  A fetch row's container
+          # downloads its model, and its disk images would carry it, many GB each:
+          # they are made only for the rows of DIST_GPU_DISK_ROWS
+          gpu, disks = [], sys.argv[6].split()
+          for name in disks:
+              if name not in sys.argv[3].split():
+                  sys.exit("::error::row %s is in DIST_GPU_DISK_ROWS and not in DIST_GPU_ROWS" % name)
           for name in sys.argv[3].split():
               if name not in rows:
                   sys.exit("::error::no row %s in scripts/dist/models.tsv (DIST_GPU_ROWS)" % name)
-              fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
-              if not fams:
-                  sys.exit("::error::row %s lists no GPU family (a form gpu-FAMILY in models.tsv)" % name)
-              if rows[name]["kind"] == "fetch":
-                  sys.exit("::error::row %s is a fetch row: a GPU image carries its model" % name)
+              forms = rows[name]["forms"].split(",")
+              fams = [f[4:] for f in forms if f.startswith("gpu-")]
+              if not fams and "container-nvidia-linux" not in forms:
+                  sys.exit("::error::row %s lists no GPU (a form gpu-FAMILY or container-nvidia-linux in models.tsv)" % name)
+              if rows[name]["ship"] != "yes":
+                  sys.exit("::error::row %s is on hold in models.tsv: no GPU image of it is published (docs/DISTRIBUTION.md, GPU containers)" % name)
+              if name in disks and not fams:
+                  sys.exit("::error::row %s of DIST_GPU_DISK_ROWS lists no form gpu-FAMILY in models.tsv" % name)
+              if rows[name]["kind"] == "fetch" and name not in disks:
+                  fams = []
               gpu += [{"row": name, "family": f} for f in fams]
           # the server images with attestation, beside the ordinary ones: MODEL=ROW for the
           # `tie` job. A fetch row's image has no model in it that its manifest could name
@@ -1260,6 +1275,7 @@ jobs:
       - name: Model file (pinned sources)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
+          FETCH_HERE: 1                       # a fetch row's too: this image carries it
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
       # downloads NVIDIA's driver package from NVIDIA, checks its size and
@@ -1424,7 +1440,7 @@ jobs:
   gpu-container:
     name: gpu container
     needs: plan
-    if: needs.plan.outputs.gpu != '[]' && needs.plan.outputs.gpu != ''
+    if: needs.plan.outputs.gpu_rows != ''
     permissions:
       contents: read
       packages: write      # push to ghcr.io
@@ -2027,7 +2043,7 @@ jobs:
       needs.raw.result == 'success' && needs.mac.result == 'success' &&
       (needs.tie.result == 'success' || (needs.tie.result == 'skipped' && needs.plan.outputs.attest == '')) &&
       (needs.gpu.result == 'success' || (needs.gpu.result == 'skipped' && needs.plan.outputs.gpu == '[]') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
-      (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu == '[]')) &&
+      (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu_rows == '')) &&
       (needs.gpu-container-amd.result == 'success' || (needs.gpu-container-amd.result == 'skipped' && needs.plan.outputs.v710_rows == '') || vars.DIST_PUBLISH_WITHOUT_GPU == github.ref_name) &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&

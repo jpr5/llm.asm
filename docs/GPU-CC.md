@@ -2,7 +2,7 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. **Nothing of this is released.** The hang that we had at the start
+schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. On December 25, 2026, our image without an operating system ran there: with NVIDIA's firmware 610.57.04 the recorded answers came out right, and with 595.112.07 the evidence passes every check.  Both with one firmware is [still to be shown](#what-was-shown-and-where).  **Nothing of this is released.** The hang that we had at the start
 of some sessions is gone since we changed one thing ([below](#the-proof)). How somebody else would check it: [step by step](#checking-the-evidence-step-by-step).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
@@ -328,7 +328,7 @@ What each platform shows today:
 | `sev-snp` (AWS, Google) | none | the firmware's launch measurement | no | no | there is no register to put it in |
 | `google-vtpm`: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | PCRs 0-9 and 11-15, the boot log, the GPU's report | Google's virtual TPM has them (PCRs 4, 8, 9), signed by Google, not by AMD | no | the sealed disk |
 | `nitrotpm` (AWS Graviton, a Linux image) | none | PCRs, 4, 7 and 12 to pin | only as one signed file | no | |
-| our bare-metal image | none: it has no NVIDIA driver | the whole image in PCR 4 | yes, there is no Linux | does not apply | |
+| our bare-metal image | RTX PRO 6000, g4-standard-48 ([not released](#without-nvidias-driver)) | the whole image in PCR 4, the GPU's session in PCR 15, the GPU's report | yes, there is no Linux | does not apply | |
 
 **We build for the G4 first**, with the weaker claim, as for AWS Graviton: Google vouches for
 the VM. The full chain, with Intel or AMD vouching, would need Google's
@@ -599,7 +599,8 @@ What stays open:
 - **Without the pins the gap is wide open.** The report then says only that somebody has a genuine GPU.
 - **Google** could give false PCR values, and with them any program.
 - That the driver and the engine behave so is read from NVIDIA's source and ours. **We have not tried a false or a distant GPU against them.**
-- We know of nothing in the report that names the VM, so no verifier can close the gap from the GPU's side.
+- We know of nothing in the report that names the VM, so no verifier can close the gap from the GPU's side.  From the VM's side it can be: [our no-OS image](#the-evidence-of-this-image)
+  has the GPU's signature under the key exchange measured.  NVIDIA's driver, which makes the exchange under Linux, keeps it to itself.
 
 ### Try to break it
 
@@ -703,6 +704,258 @@ card dropping its clocks, looks innocent: one session rested eight times for 20 
 that we take for the clocks going up came back after each rest, and every answer was right, the security
 engine's in 0.55 ms. We did not read the clocks, and the test with locked clocks was not run, as there was no
 hang left to explain.
+
+## Without NVIDIA's driver
+
+**It works on a card, and nothing of it is released.**  Our no-OS image ran on a GPU in confidential mode (RTX PRO 6000 Blackwell, Google's g4-standard-48) on December 25, 2026:
+no Linux, and none of NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.
+
+### What was shown, and where
+
+| | on the card | on the simulated card only |
+|---|---|---|
+| the start, the session, its keys, encrypted messages to the firmware | yes, at every start | each message changed, cut, repeated or left out: the session ends |
+| page tables, the security engine, the copy engine, compute | yes: a page in and out again, the same bytes; a small kernel with 256 of 256 right | bytes changed on the way, in both directions: the driver stops |
+| answers | with 610.57.04 exact mode's, the same as the CPU engine's: Qwen3-4B's five [recorded answers](EXACT.md#reference-answers), which ARM and x86-64 CPUs, NVIDIA GPUs and an AMD one gave too, token for token, before and after a second start; and three of Qwen3-0.6B, in two starts.  With 595.112.07 **only one short answer** ("The capital of France is Paris."), the same as with 610.57.04: the connection broke before the recorded ones | |
+| fast mode | no | the start and a request; nothing is computed there |
+| the short way for a token | it's in the code that gave those answers, which takes it by itself; nothing on the card counted it | 58 of 60 tokens |
+| new keys for the copy channel | **no**: they come after 370 GB, and no run was that long | yes, after every 8 MB |
+| the evidence, for a nonce and for a receipt | with 595.112.07 yes, every check: Google's word on the start and the encrypted memory, the VM's name, our files, the GPU's certificates and signature, the session, the version of its boot code, and all 41 measurements for which NVIDIA publishes a value.  With 610.57.04 all but [one that this firmware can't pass](#the-one-check-that-fails) | a TPM that gives wrong lengths, a card that doesn't answer |
+| one bit of that evidence changed | refused, with either firmware, in each of ten places: the quote, its signature, PCR 15, two entries of the boot log, the model's entry, the report, its nonce, its signature, the key exchange.  A letter of the answer changed: refused | |
+| a stop and a second start | with 610.57.04: stopped from the cloud's side, off after 40 s, started again, the same answers and new evidence.  The GPU's report or session of the one start in the evidence of the other is refused.  Whether our driver shut the GPU down in that stop we don't know: Google drops the console when the machine goes off | |
+| runs of hours, many clients, a model larger than Qwen3-4B | no | no |
+
+How the first starts on a card went, and what each one taught, is [below](#what-the-first-starts-on-a-card-taught).
+
+### Which code does the cryptography
+
+| what | whose code | checked by |
+|---|---|---|
+| the session with the GPU: ECDHE and ECDSA on P-384, SHA-384, HKDF, HMAC, AES-256-GCM | [ring](https://github.com/briansmith/ring) 0.17.14 | Cure53, in 2020, with rustls.  Not formally proven |
+| everything that crosses to the GPU: weights, tokens, results (AES-256-GCM), and the signatures for the security engine (HMAC) | ring | the same |
+| the GPU's certificates, up to NVIDIA's root | [webpki](https://github.com/rustls/webpki) 0.103.17 | the same |
+| random numbers | the CPU's RDRAND | |
+| SHA-256 of what the image measures: settings, manifest, model, firmware, session, and the nonces | **ours**, `x86/baremetal/platform/sha256.asm`, as in our other images that attest | the verifier computes the same values with Go's library: one wrong bit and no evidence passes |
+| the TPM's quote | Google's virtual TPM | |
+| the GPU's report | the GPU | |
+| the check, `tie verify` | Go's standard library | |
+
+So no cipher, signature or key exchange is ours.  ring makes and compares every tag.  Laying out the messages, counting, and choosing which key goes where are ours, in `gpu/cc/session/src`.
+Tests hold that against a second version in Go, against DMTF's libspdm and against the recording of NVIDIA's driver.
+
+### How it's built
+
+The session, the keys and the encrypted messages are here twice, in Go and as one object file for the image, each a check of the other.
+
+| part | where | held against |
+|---|---|---|
+| the session: SPDM 1.1 with secured messages | `server/internal/gpucc/spdm` | DMTF's libspdm 3.5.0 in the GPU's place, and in the driver's place against our model of the GPU |
+| the certificates, up to NVIDIA's root, before anything else is sent | `verify.SessionKey` | the chain and the report of a real RTX PRO 6000 |
+| the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
+| writing the GPU's memory through its firmware | `server/internal/gpucc/memory.go` | our model of the GPU |
+| all of that for the no-OS image | [`gpu/cc/session`](../gpu/cc/session/README.md) | our model of the GPU, and libspdm in the GPU's place |
+| the no-OS driver's start with all of that, through the page tables and the three channels to a first launch | [`gpu/bm/gb20x/cc`](../gpu/bm/gb20x/cc) | a card, and a simulated GPU under QEMU, on a machine like Google's and with simulated encrypted memory: `make test-gpu-gb20x-cc` |
+| the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
+
+`make test-gpu-cc` runs them.  Every message of a session is also changed, cut, repeated and left out, in both directions, and each time the
+session ends.
+
+**The steps**, as NVIDIA's open driver does them for this chip:
+
+1. The driver starts the GPU's firmware and gives it the address of one shared buffer, 4,608 bytes.  Two mailbox registers say whose turn it is.
+2. Version, capabilities, algorithms: one set of each (ECDHE and ECDSA on P-384, SHA-384, AES-256-GCM).  Anything else ends it.
+3. The GPU gives its two certificates.  We check them here.  NVIDIA's driver leaves NVIDIA's root to the verifier.
+4. A signed key exchange, then a proof from each side that it saw the same messages.
+5. The session exports a secret.  From its first 32 bytes both sides make every other key, each by a name.  A copy channel's keys come from
+   a seed that moves on with each such channel, so both sides have to open channels in the same order.
+6. The driver says that it has its keys, and the firmware goes on.  From here on each message to it is encrypted, in whole pages, and numbered.
+7. The driver asks the firmware for the security engine's three IV masks, then tells it to take clients' work, and opens channels.  The first count and nonce of a channel with keys go to the firmware in the request for it.
+
+At the end the driver sends the unload message.  When the firmware has wiped its keys, it says so in the second mailbox and waits for the driver's word there.
+
+There is a heartbeat too, for a driver that has told the firmware to expect one.  In NVIDIA's open driver 610.43.02 nothing does that, so our start goes without.
+
+**Does the GPU ask who is there?**  Not on Blackwell, by the source.  On Hopper (H100) it does: the driver answers with a certificate and a
+private key of NVIDIA's that stand in its source.  We don't use that key, so an H100 is out by this way.  What switches the question off is one line
+of generated code, `spdmMutualAuthSupported` in `src/nvidia/generated/g_spdm_nvoc.c`: `GH100` gets the function that returns true, every other chip the
+one that returns false.
+
+| driver | lines |
+|---|---|
+| 595.112.07 | 361 to 370 |
+| 610.43.02 and 610.57.04 | 363 to 372 |
+| 620.85.02 | 308 to 317 |
+
+A later firmware could ask all the same.  The GPU's capabilities say today that it could, and we only take the ones it has today.  If its
+answer to the key exchange asks for a certificate, our side stops and says so.
+
+**Recording NVIDIA's driver.**  All of this came from reading, so the first thing on a card was to listen.  [`gpu/cc/record/record.py`](../gpu/cc/record/record.py) puts a recorder into
+a copy of NVIDIA's open modules: every message of the session, everything that is encrypted, with its keys, the signatures, and every register.  `go test -v ./internal/gpucc/recording` with
+`TIE_CC_RECORDING=FILE` (in `server`) holds a recording against our side.  A recording has the session's keys in it: only on a machine that is thrown away, with nothing secret on it, and delete it afterwards.  We did, and there is none here.
+
+#### What the recording showed
+
+One card, driver 595.112.07 once and 610.43.02 twice, each with a small program that opens the three kinds of channel.
+
+- **The session:** our four requests before the key exchange are the driver's, byte for byte, and so is the key exchange but for its random numbers.  The card's certificates lead to NVIDIA's root.
+- **The keys:** every encrypted message, about 1,400 to the firmware in each run and some hundred through the channels, has a key that we make too, the count that we expect, and our tag.
+- **The message queue:** the heads of all messages to the firmware are ours, in both forms (48 bytes for 595, 56 for 610).
+- **The security engine:** all signatures and nonces are ours, and the operations have the methods that ours have.
+- **The channels:** which of them have keys, where their queues and end pointers lie, the first counts and nonces: as here.
+
+Not compared: what goes into the queues of the copy channels, which the recorder doesn't see, and the proof that ends the session, which nobody can open afterwards.
+
+What was wrong on our side, by the recording or by the first starts on a card:
+
+| | we had | right in this mode |
+|---|---|---|
+| the firmware's second stage | the ordinary one | one of its own, 503,808 bytes, from the same source release |
+| a request for the certificates | 1,024 bytes | 4,096; the card has 1,598 and gives them at once |
+| settings in the start parameters | none | 0x40, encryption on NVLink, which NVIDIA's driver sets on this chip even for one card |
+| memory for the firmware's heap | 135 MiB, for a card of 32 GB | 132 MiB; the driver can't read the card's size before the start |
+| order | "ready", then the masks | the masks first |
+| the length of a page's head, in the firmware's arguments | 16 bytes | 56.  With 16 the firmware stops before it reads a message |
+| the falcon's state register before the start | a pattern that says "locked" | 0 |
+| where our memory may lie | the unprotected part | the protected part, which is all of it |
+| the PCI bus | bus 0, on a machine without a table of its buses | all of them: the card is on bus 5, behind a second root bridge |
+
+After NVIDIA's driver was unloaded, the next one didn't take the card until it had a function reset (PCIe FLR), which a program in the VM can ask for.  The VM needn't be started again.
+
+#### Two releases of the firmware
+
+**What changes with the driver's version.**  Between 595.112.07 and 610 the session and the keys are the same line for line.  620.85.02 changes the heartbeat, which we haven't followed.
+The image is built for one of two releases of NVIDIA's firmware, `GB20X_CC=595` or `GB20X_CC=610`.  This is all that differs for our driver, by the sizes and offsets that a compiler gives for the structures of both
+source releases, and by reading the code that fills them:
+
+| | 610.57.04 | 595.112.07 |
+|---|---|---|
+| the head of a page in the message queue | 56 bytes: two headers, check sum, number, length, tag, extra data | 48 bytes: tag, extra data, check sum, number, how many pages |
+| the firmware's arguments | 152 bytes | 136: none for a file of tables at the end, which we leave 0 |
+| system information, the second message | 952 bytes | 944: without the last field |
+| the firmware's answer about the card | 1,600 bytes | 1,592: the handles from 1,536 on, not 1,544 |
+| the request for a channel | 376 bytes | 368: one handle fewer, so all behind it is 8 lower |
+| which copy engines there are | places for 64 units | for 32 |
+| the version of the messages, in the first call | 0x2e, 0x0d | 0x2d, 0x03 |
+| memory that the GPU's power controller keeps, at the end | 0x19A0000 bytes | 0x1920000 |
+| the firmware and its two stages for this mode | NVIDIA's of that release | NVIDIA's of that release; the same sizes for the stages |
+
+The same in both: the start parameters with the shared buffer, the numbers of the messages and commands, the registers, the classes, the page tables, the heap's size.
+
+**Where it comes from.**  Read, not copied: NVIDIA's open kernel modules (MIT), `src/nvidia/src/kernel/gpu/spdm/spdm.c` and `arch/hopper/spdm_gh100.c`,
+`conf_compute/conf_compute.c`, `ccsl.c`, `arch/hopper/conf_compute_keystore_gh100.c` and `arch/blackwell/conf_compute_keystore_gb100.c`,
+`gsp/message_queue_cpu.c` and `gsp/arch/hopper/kernel_gsp_gh100.c`, `mem_mgr/mem_utils.c`, `bus/arch/maxwell/kern_bus_gm107.c`, and for the parameters `gspifpub.h`; DMTF's libspdm (BSD, 3 clauses), whose copy in NVIDIA's tree the driver runs.
+The formats are DMTF's standards DSP0274 and DSP0277.  The two certificates between NVIDIA's root and this chip are from a real card's report.
+Tests fetch libspdm by its sha256; nothing of it is here or in what we ship.
+
+#### What the first starts on a card taught
+
+Each of these stopped a start, or a check, on December 25, 2026, and none of them showed on the simulated GPU, which now refuses them all.
+
+| | we had | what a card needs |
+|---|---|---|
+| the security engine took its channel and did nothing | no context for it | 64 KB of the GPU's memory, zeroed, mapped in the channel's address space, and the firmware told (0x2080012b) before the first work |
+| no copy engine said that it encrypts | the question that NVIDIA's CPU driver answers itself (0x20802a03) | the firmware's own (0x20802a07), after telling it which engines there are (0x20802a0d).  None may be shared with the graphics engine: a shared one doesn't encrypt |
+| the GPU's report was good, but named no driver, VBIOS and board, so NVIDIA's reference values for it couldn't be found | nothing | one more command (0x20800ad9, type 4), with which the firmware gives those names to the part that signs |
+
+When a channel's work doesn't end, the console now has the channel's state and the registers of its runlist.
+
+### What this mode closes for our no-OS driver
+
+Our no-OS image can start a Blackwell GPU without this mode ([gpu/README.md](../gpu/README.md)), with a driver that writes only the registers on one list.  This is what has to
+change there, by NVIDIA's source.  All of it is built (`gpu/bm/gb20x/cc`).  It runs on a card.  Whether a GPU is in confidential mode, it says in bit 0 of its register 0x590.
+
+| what it does today | in confidential mode | instead |
+|---|---|---|
+| starts the firmware's ordinary first and second stage, with the ordinary signature | NVIDIA's driver takes others | the two stages for this mode, out of the same source release, and the signature for it, which is in the firmware file that we have (`.fwsignature_cc_gb20x`) |
+| start parameters without a session | the first stage waits for one | the address and size of the shared buffer, at 56, 64 and 72 of the parameters |
+| puts the first two messages (system information, settings) in the queue before the start | the firmware takes only encrypted ones | the session first, then the two messages, encrypted.  The firmware waits for them |
+| writes its page tables into the GPU's memory through the PCI window (BAR 1), and switches that window to plain addresses | the window is closed | asks the firmware to write them: the bytes encrypted in shared memory, the request in the encrypted queue |
+| reads the page tables back the same way | closed | the same request, the other way round |
+| reads where the firmware's protected memory lies (two registers) | may not be readable | NVIDIA's driver takes it as not there, before the start.  We do the same |
+| queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work).  The queues lie in the GPU's memory |
+| makes the page tables in memory that the GPU can read | the host can write there too, and could turn a page of the GPU's memory into one of its own before the table is encrypted | makes them in the VM's encrypted memory, and compares what comes back with that |
+| the engine writes and reads the GPU's memory itself | closed | [the calls of the worker](#go-and-the-assembly-worker), answered in the image itself: `gpu/bm/gb20x/cc/gb20x_cc_work.inc` |
+| registers a buffer for memory faults | the firmware keeps its own | leave it out |
+| the start through the GPU's security processor, the mailboxes, the doorbells, the page for flushes | NVIDIA's driver does the same in this mode | nothing |
+
+The fourth row was the open question: how page tables get into closed memory before there is a channel to write them with.  The firmware has a command for it (0x20800afa),
+with a pair of keys of its own, and NVIDIA's driver tests it at every start before it relies on it.  It copies, both ways, and fills.
+
+**Why ring.**  The [cryptography](#which-code-does-the-cryptography) is audited, not formally proven.  The proven libraries don't have all that this chip asks for: HACL* has no P-384, and s2n-bignum has
+its arithmetic, but not the signature or the key exchange on top, which we would have to write.
+
+**The engine in the image.**  It makes the same calls as the worker under Linux, and the driver answers them, with one copy channel in place of two.  What the engine
+writes itself lies in the VM's encrypted memory, and the GPU has memory of its own mapped at the same addresses; the engine says what has to go over.  All of the GPU's
+free memory is mapped once, before the GPU sees the tables, so nothing has to be flushed later.  Bytes on their way are encrypted and checked in memory that the host doesn't see, and copied from there.
+After the first error nothing more is sent.
+
+On the simulated GPU, `make test-gpu-gb20x-cc`, the image loads a small model and answers a request.  The simulated GPU reads the page tables that the driver wrote and translates every
+address by them, checks every signature and every tag, and stops at what a real one wouldn't allow.  It doesn't compute: whether an answer is right, only a card can show, and [one did](#what-was-shown-and-where).
+
+**New keys.**  After 23.3 billion blocks and messages, about 370 GB, or half of the messages that a count has room for, the driver asks the firmware for the
+copy channel's next keys (0x20800b07) and makes the same ones itself.  It does so when nothing is under way: before a call of the engine's, and after each GB of a long one.  If the firmware refuses, nothing more goes to the card.  In the test
+new keys come after every 8 MB.  A card hasn't been asked for them yet.
+
+**The short way for a token**, as [above](#what-crosses-for-one-token), but with one copy channel instead of two and without a doorbell for the GPU: the CPU rings twice, first for the state block
+and then, when the GPU says that the block is in, for the launch.  The security engine has no part in it.  Any other call of the engine's goes back to the long way, and so does the token at which new keys are due.
+
+### The evidence of this image
+
+The image answers `GET /v1/attestation` ([how to check it](ATTESTATION.md#the-no-os-image-with-a-gpu-in-confidential-mode)).  Two sign: Google's virtual TPM for what the VM started, and the GPU for its own
+firmware.  Neither says anything about the other, so the image ties them together:
+
+```
+the firmware measures  the image                                        -> PCR 4 -+
+the image measures     LLM.CFG, manifest, model, GPU firmware  -+                 |
+the GPU signs          this start's key exchange (its session) -+-> PCR 15 -------+-> Google's TPM signs PCRs and nonce
+                              ^                                       |
+                       the same key signs the GPU's report over the nonce and PCR 15
+```
+
+- The key exchange holds random numbers and one-time keys of both sides, so no two starts have the same.  The image checks NVIDIA's signature chain and this signature
+  before anything else goes to the GPU, and puts the SHA-256 of all that was signed into PCR 15.  The evidence has the bytes.
+- The GPU makes the key that signs at each of its own starts.  The same key has to be under the key exchange and under the report.
+- The report's nonce is a hash of the client's nonce and PCR 15, so it is for this session too.
+
+What somebody who runs or reaches the machine could swap, and whether `tie verify` notices:
+
+| swapped | noticed |
+|---|---|
+| the boot file, `LLM.CFG`, the model, the GPU's firmware file | **yes**: PCR 4 and 15, against the files you give |
+| the report of another genuine GPU, made for the same nonce | **yes**: another key than the one under the key exchange |
+| the report or the session of another start, or of another VM with the same image and model | **yes**: PCR 15 is another |
+| all of the evidence, by that of another VM with the same image | only with `--machine-id`: Google's certificate names the project, the zone and the VM.  Without it a warning says so |
+| the GPU, by another genuine one, before the start | no.  The evidence shows which GPU it is: its certificate has a digest that stays the same |
+| the wire: the GPU is somewhere else, and somebody passes the messages on | no.  Whoever passes them on has neither the keys nor the text; that person can stop them, and sees sizes and times |
+| old contents of the VM's memory, put back | no.  AMD SEV as the G4 has it encrypts memory but doesn't check it |
+| **the session's keys, read out of the VM** | **no.**  SEV without SEV-ES leaves the CPU's registers open to the host at every exit, and the keys are in registers while the image encrypts.  A host that wants to can take them.  This is the weakest place, and it belongs to the machine: SEV-SNP or Intel TDX with such a GPU would close it |
+| Google's word | no.  Google makes the TPM's signature and could write any PCR |
+
+So the evidence is good against everybody but the host itself, which on a G4 is Google.  The claim stays the one of [`google-vtpm`](ATTESTATION.md#google-cloud-with-an-nvidia-gpu), but one gap is
+closed: under Linux [the relay gap](#the-relay-gap) rests on the pinned image alone, and here the verifier sees for itself that the GPU in the report has the other end of the session.
+
+**The firmware for it.**  NVIDIA publishes reference values for 25 releases of its driver for this chip (as of December 25, 2026), 595.112.07 and 610.57.04 among them, and none for 610.43.02, which our other images have.  So the image for confidential mode
+has one of these two (`gpu/firmware-cc-595.pins`, `gpu/firmware-cc-610.pins`).  Between 610.43.02 and 610.57.04, by NVIDIA's source, nothing that our driver uses is different: the messages, the commands and their layouts, the registers, the heap's size and the checks
+are the same.  What changed for us is the firmware file and its length, the two stages of this mode, and the version's name.  [595.112.07 differs more](#two-releases-of-the-firmware).  The new release also sets a longer time limit for answers on the PCI bus on
+cards for servers; we don't.  The recording on a card was of 610.43.02.  Our driver started a card with these two.
+
+#### The one check that fails
+
+With the firmware 610.57.04, `tie verify --fetch-certs` ends with a failure on this evidence, and it should.  NVIDIA's file for this card's VBIOS asks that the report give the security version of the code in the GPU's boot processor, 3 at least.
+The firmware 610.57.04 writes its reports in the older form, which has no place for it.  So nothing shows whether that code is one with known holes.  NVIDIA's own verifier counts a missing version as a failure too.
+The report of driver 595.112.07 from the same kind of card has it, and says 3.  Held against NVIDIA's values of today, that report passes every check of `tie gpu --fetch-certs`.  So we take 595.112.07.  Our driver has its
+messages and start parameters now, and with it the evidence of our image passes this check and all others, on the same kind of card.  We haven't loosened the check.
+
+**What the check doesn't use.**  The boot log's entries carry text beside their digests.  `tie verify` replays the digests and believes a text only where it draws something from it, the memory's encryption, and there it
+checks the text against its digest.  A changed letter in another entry's text goes unnoticed, and nothing follows from it.
+
+**What is still missing**
+
+- With 595.112.07 on a card: the recorded answers, a stop and a second start.
+- New keys on a card, runs of hours, more than one client at a time, larger models.
+- Fast mode, and sampling at length.
+- The image as something to download.  `GB20X_CC=595 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
+- A machine that hides the CPU's registers from its host: SEV-SNP or Intel TDX with such a GPU.
 
 ## Before this is more than a proof
 

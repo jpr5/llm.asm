@@ -4,13 +4,8 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
-	"net/url"
 	"os"
-	"strings"
-	"time"
 
 	"github.com/google/go-tpm/tpm2/transport/linuxtpm"
 
@@ -34,7 +29,7 @@ func openGoogleVTPM(cfg Config, opt attest.Options, log *slog.Logger) (*attest.D
 		report, chain, err := gpu.Report(nonce)
 		return &attest.GPUReport{Report: report, Chain: chain}, err
 	}
-	opt.CACert = fetchGoogleCA
+	opt.CACert = attest.FetchGoogleCA
 	t, err := linuxtpm.Open(cfg.AttestTPM)
 	if err != nil {
 		gpu.Close()
@@ -51,27 +46,4 @@ func openGoogleVTPM(cfg Config, opt attest.Options, log *slog.Logger) (*attest.D
 			"project", vm.ProjectID, "project_number", vm.ProjectNumber, "vm", vm.Instance, "vm_id", vm.InstanceID, "zone", vm.Zone)
 	}
 	return d, nil
-}
-
-// fetchGoogleCA gets one of Google's CA certificates from the address that a
-// certificate names. They are served over plain HTTP; the verifier checks them
-// against its own copy of the root, so nothing here is trusted.
-func fetchGoogleCA(address string) ([]byte, error) {
-	u, err := url.Parse(address)
-	if err != nil {
-		return nil, err
-	}
-	if h := u.Hostname(); u.Scheme != "http" && u.Scheme != "https" || !strings.HasSuffix(h, ".storage.googleapis.com") && h != "pki.goog" {
-		return nil, fmt.Errorf("%s: not an address of Google's CA", address)
-	}
-	c := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	r, err := c.Get(u.String())
-	if err != nil {
-		return nil, err
-	}
-	defer r.Body.Close()
-	if r.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", address, r.Status)
-	}
-	return io.ReadAll(io.LimitReader(r.Body, 64<<10))
 }

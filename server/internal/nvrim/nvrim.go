@@ -102,8 +102,10 @@ func references(g verify.GPUFacts) ([]reference, error) {
 		prefix = "NV_GPU_CC_DRIVER_" + product + "_"
 	}
 	project, sku, chip := text(g, fieldProject), text(g, fieldProjectSKU), text(g, fieldChipSKU)
-	if driver == "" || project == "" || sku == "" || chip == "" || g.VBIOS == "" {
-		return nil, errors.New("the report does not name its driver, VBIOS and board")
+	for _, x := range [][2]string{{"driver's version", driver}, {"VBIOS", g.VBIOS}, {"board", project}, {"board's variant", sku}, {"chip's variant", chip}} {
+		if x[1] == "" {
+			return nil, fmt.Errorf("the GPU's report does not name its %s, so NVIDIA's reference values for it can't be found", x[0])
+		}
 	}
 	refs := []reference{
 		{"driver " + driver, prefix + driver, driver, product},

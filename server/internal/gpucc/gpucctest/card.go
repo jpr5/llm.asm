@@ -6,6 +6,7 @@
 package gpucctest
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -90,6 +91,7 @@ func step(iv *[12]byte, mask [12]byte) []byte {
 
 // Card executes pushbuffers.
 type Card struct {
+	Again   func() bool // after Run has returned false: from that semaphore on
 	Mem     func(va uint64, n int) (b []byte, shared bool)
 	Bell    uint64            // the doorbell's address for the GPU
 	Launch  func(desc uint64) // the compute channel's launch
@@ -130,8 +132,9 @@ const (
 
 // Run executes a pushbuffer. It returns false at a semaphore that is not
 // there yet, before anything of what follows; a caller runs it again.
-func (c *Card) Run(pb []byte, k Kind, s *Side) bool {
-	reg := map[uint32]uint32{}
+func (c *Card) Run(pb []byte, k Kind, s *Side) bool { return c.run(pb, k, s, map[uint32]uint32{}) }
+
+func (c *Card) run(pb []byte, k Kind, s *Side, reg map[uint32]uint32) bool {
 	addr := func(h uint32) uint64 { return uint64(reg[h])<<32 | uint64(reg[h+4]) }
 	sub := map[Kind]uint32{Security: 1, Copy: 4, Compute: 1}[k]
 	var signed []byte
@@ -184,6 +187,7 @@ func (c *Card) Run(pb []byte, k Kind, s *Side) bool {
 					le.PutUint64(b, v)
 				case 3 | 1<<24:
 					if int64(le.Uint64(b)-v) < 0 {
+						c.Again = func() bool { return c.run(pb, k, s, reg) }
 						return false
 					}
 				default:
@@ -252,4 +256,29 @@ func (c *Card) decrypt(s *Side, dst, src uint64, n int, tag uint64) bool {
 	}
 	copy(c.at(dst, n, false), p)
 	return true
+}
+
+// Open decrypts the channel's next message to the card, its tag behind it.
+func (s *Side) Open(b []byte) ([]byte, error) { return s.in.Open(nil, step(&s.inIV, s.inMask), b, nil) }
+
+// Seal encrypts the channel's next message from the card, its tag behind it.
+func (s *Side) Seal(b []byte) []byte { return s.out.Seal(nil, step(&s.outIV, s.outMask), b, nil) }
+
+// Starts says whether a channel's first IV and nonce are these: the driver gives
+// them to the firmware when it asks for the channel.
+func (s *Side) Starts(iv, nonce []byte) bool {
+	return bytes.Equal(iv, s.inIV[:]) && bytes.Equal(nonce, s.nonce[:])
+}
+
+// Signed checks the next signature on the channel.
+func (s *Side) Signed(methods, sign []byte) bool {
+	for j := range s.nonce[:24] {
+		if s.nonce[j]++; s.nonce[j] != 0 {
+			break
+		}
+	}
+	h := hmac.New(sha256.New, s.sign)
+	h.Write(methods)
+	h.Write(s.nonce[:])
+	return hmac.Equal(h.Sum(nil), sign)
 }

@@ -234,7 +234,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy gcc libc6-dev libssl-dev
       - run: make test-gpu-cc
 
   prompts:
@@ -651,9 +651,13 @@ jobs:
   blackwell:
     name: The GPU container's engine as on a Blackwell card (sm120 pack, refusals, launches; the other cards' driver code unchanged)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
@@ -663,6 +667,10 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf ipxe-qemu
           make test-gpu-gb20x
+      # The same on a card in confidential mode: the session, sealed messages, the card's memory by its firmware
+      - run: |
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev xz-utils
+          make test-gpu-gb20x-cc
 
   v710:
     name: GPU container for the Radeon PRO V710 (no card; its engine and the container on the wave32 emulator, AMD's firmware and licence)

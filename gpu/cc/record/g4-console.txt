@@ -1,0 +1,367 @@
+# The console of our no-OS image's first right answers on a card in confidential mode: Google g4-standard-48 (RTX PRO 6000 Blackwell), December 25, 2026,
+# commit 9218fc90, Qwen3-0.6B, exact mode. Network addresses changed. docs/GPU-CC.md
+BdsDxe: loading Boot0001 "UEFI nvme_card-pd" from PciRoot(0x0)/Pci(0x4,0x0)/NVMe(0x1,00-00-00-00-00-00-00-00)
+BdsDxe: starting Boot0001 "UEFI nvme_card-pd" from PciRoot(0x0)/Pci(0x4,0x0)/NVMe(0x1,00-00-00-00-00-00-00-00)
+
+UEFI: Attempting to start image.
+Description: UEFI nvme_card-pd
+FilePath: PciRoot(0x0)/Pci(0x4,0x0)/NVMe(0x1,00-00-00-00-00-00-00-00)
+OptionNumber: 1.
+
+
+llm.asm bare metal (UEFI, x86-64)
+loading MODEL.GGUFgpu: GSP.DAT read, length and CRC32 as pinned
+............................................................................
+model check: verified against MODEL.CRC
+firmware network protocols present: SNP no, TCP4 no
+acpi: RSDP 0x7f57e014, MADT cpus 48, PM timer port 0xb008
+attest: PCR 15: config, manifest, model and GPU firmware, in 550 ms
+leaving boot services
+mmu: identity map of 186368 MiB in 2 MiB pages, 880640 bytes of page tables
+sev: AMD SEV guest, memory encrypted, address bit 51
+clock: TSC 2700006 kHz from pmtimer; sources kHz: pmtimer 2700006 stall 2700371
+cpu: local APIC xAPIC at 00000000fee00000, boot core id 0
+cpu: 48 of 48 cores started in 11819 us
+power: ACPI fixed power button and sleep button (power off), PM1 event block at port 0x000000000000b000
+platform: x86-64, 48 cpus, 183534 MiB free, payload 639446688 bytes at 0000002d59e00000, loaded 0 bytes (at most 0)
+gvnic: PCI function (bus/dev/fn) 0000000000000018
+gvnic: register BAR 0000000090202000
+gvnic: doorbell BAR 0000000090100000
+gvnic: MSI-X messages go to a spare page at 0000000002c00000
+gvnic: MSI-X vectors 0000000000000021
+gvnic: options offered (bit 2 GQI-RDA, 3 GQI-QPL, 4 DQO-RDA, 7 DQO-QPL) 0000000000004e58
+gvnic: up, queue format GQI-QPL, MTU 1460, ring entries TX 1024 RX 1024
+net: gvnic, mac 42:01:0a:80:00:02
+net: keys from RDSEED
+net: address 10.128.0.2 mask 255.255.255.255 gateway 10.128.0.1 (the DHCP server answered DISCOVER number 2)
+metadata: token from the Google Cloud user data (1 ms)
+gpu engine: family nvidia-gb20x, kernels sm120, exact mode (the CPU engines' bytes)
+
+BM-B S9 fw 610.57.04: GB202 GSP boot from UEFI boot services.
+Never: ExitBootServices, cli/hlt, port I/O, PCI config writes, fan/clock/power/fuse/VBIOS.
+No SimpleTextInputEx on ConIn: LED channel off.
+Version table: fw 610.57.04 FRTS 01BC0000 pmuReserved 019A0000 nonWprHeap 00300000 gspFwHeap 08400000
+Allowed MMIO writes: 110040=AFAFAFAF 110040=59D35DED 110044=59D35EAC 110080=00000000 110C00=00000000 8A1D58=D11lo 8A1D5C=D11hi 8F2AC0=01000000 8F2AC0=02000000 8F2AC4=any 8F2C00=00000000 8F2C04=00000360 8F2C80=00000000 8F2C84=00000000 B80F60=00000000 BB0090=00000000
+B0 preflight (reads only)
+GPU 0000:05:00.0 2BB510DE rev A1 sub 204E10DE
+PCI command 0403 attributes 0000000000000300
+BAR0 0000012000000000 len 0000000004000000
+FB 0000010000000000 len 0000002000000000 INST 0000012004000000 len 0000000002000000
+BOOT_0 1B2000A1 BOOT_42 1B2A1000 VRAM MiB 0 FSP ucode 44D
+I2CS 000000FFconfidential mode register 00000001
+ HWCFG2 00000000
+FSP queue 00000000/00000000 msgq 00000000/00000000 FMC_ERROR 00000000
+FLUSH B0 lo 00000000 hi 00000000
+FSP scratch group 2: 0000009F 54500003 00000000 0000000A
+B0 ok: FSP up, WPR2 down, target mask held, queues idle.
+S9 RAM log: from the B8 LOG line to the GSP unload the console is not used;
+then the log replays page by page and a cold reset follows at B8 + T s.
+T, if the console stays dark (picture frozen, then POST):
+  300 GSP_INIT_DONE result nonzero   320 no GSP_INIT_DONE in 10 s
+  340 other failure in B8            360 unload ok, GSP halted, BM off
+  380 unload reply result nonzero    400 no unload reply in 10 s
+  420 other failure after INIT_DONE  180 watchdog: stuck before replay
+  440 M1 or M2 failed (unload ok; M2 PASS shows as 360)
+  460-600 watchdog: stuck in the replay (T + 160). Codes 20 s apart:
+  take the largest code at or below R + 5 s.
+B1 load and hash (no GPU access)
+\BMB\GSP.ELF bytes 84310168 sha256 ok
+\BMB\FMC.BIN bytes 257096 sha256 ok
+\BMB\FMCHASH.BIN bytes 48 sha256 ok
+\BMB\FMCSIG.BIN bytes 96 sha256 ok
+\BMB\FMCPKEY.BIN bytes 97 sha256 ok
+\BMB\RMBOOT.BIN bytes 503808 sha256 ok
+\BMB\RMDESC.BIN bytes 92 sha256 ok
+GSP.ELF sections ok: .fwimage, .fwversion 610.57.04, .fwsignature_gb20x at 000000000505E06E
+B2 map and build (no GPU access)
+D1 FMC    pages 0003F host 0000200002C55000 dev 0000000002C55000
+D2 PARAMS pages 00001 host 0000200002C94000 dev 0000000002C94000
+D3 WPRMET pages 00001 host 0000200002C95000 dev 0000000002C95000
+D4 GSPELF pages 05069 host 0000200007400000 dev 0000000007400000
+D5 RADIX3 pages 0002B host 000020000C469000 dev 000000000C469000
+D6 SIGN   pages 00001 host 000020000C494000 dev 000000000C494000
+D7 RMBOOT pages 0007B host 000020000C495000 dev 000000000C495000
+D8 LIBOS  pages 000C5 host 000020000C510000 dev 000000000C510000
+D9 RMARGS pages 00001 host 000020000C5D5000 dev 000000000C5D5000
+D10 QUEUES pages 00081 host 000020000C600000 dev 000000000C600000
+D11 FLUSH  pages 00001 host 000020000C681000 dev 000000000C681000
+D12 SPDM   pages 00002 host 000020000C682000 dev 000000000C682000
+D13 MOVE   pages 00001 host 000020000C684000 dev 000000000C684000
+IOMMU: device address != host address (translated) for buffers: 13
+COT v2 size 35C fmc 0000000002C55000 frts vid 01BC0000/100000 bootargs 0000000002C94000
+COT hash E06948D6.. pkey 048BF118.. sig E61751C0
+WprMeta radix3 000000000C469000 size 0505B000 rmboot 000000000C495000 size 07B000
+WprMeta code 0B300 data 00A00 manifest 00000 sig 000000000C494000
+WprMeta nonWpr 00300000 heap 08400000 frts 00100000 vga 00020000 pmu 019A0000
+FMC params target 1 desc 0000000002C95000 rmboot 1 rm target 1 bootargs 000000000C510000
+CMDQ write ptr 00 RPCs queued 00
+B3 bus master on (PciIo Attributes Enable)
+PCI command 0407
+B4 sysmem flush page: HI 0x8A1D5C then LO 0x8A1D58 = D11 device address
+FLUSH wrote     lo 0C681000 hi 00000000
+FLUSH read back lo 0C681000 hi 00000000
+FLUSH ok: read-back equals the D11 device address.
+B4 COT to FSP
+COT sent (217 dwords).
+FSP reply bytes 0014 C0000000 1510DE7E 00000001 00000014 00000000
+B4 ok: FSP accepted the COT.
+B5 wait for target mask release
+ HWCFG2 8187A7F7
+CC session with the card (SPDM)
+CC session open: the card's certificate leads to NVIDIA, keys made, first messages sealed.
+B6 wait for lockdown release
+ MAILBOX0 00000000 FMC_ERROR 00000000
+WPR2_HI pfb 0x1FA828 00000000 hubmmu 0x88A828 00000000
+FSP scratch group 2: 0000009F 54500003 00000000 0000000A
+B6 ok: lockdown released, MAILBOX0 0, FMC_ERROR 0.
+S9 RAM log: from the B8 LOG line to the GSP unload the console is not used;
+then the log replays page by page and a cold reset follows at B8 + T s.
+T, if the console stays dark (picture frozen, then POST):
+  300 GSP_INIT_DONE result nonzero   320 no GSP_INIT_DONE in 10 s
+  340 other failure in B8            360 unload ok, GSP halted, BM off
+  380 unload reply result nonzero    400 no unload reply in 10 s
+  420 other failure after INIT_DONE  180 watchdog: stuck before replay
+  440 M1 or M2 failed (unload ok; M2 PASS shows as 360)
+  460-600 watchdog: stuck in the replay (T + 160). Codes 20 s apart:
+  take the largest code at or below R + 5 s.
+B7 FALCON_OS and doorbell
+RISC-V CPUCTL 00000180
+B8 wait for GSP_INIT_DONE
+B8 LOG: console unused from here until GSP is unloaded. Time this line.
+M1 RM objects over GSP RPC
+event 0041 len 00000660 result 00000000
+FB length 00000017E5F00000name NVIDIA RTX PRO 6000 Blackwell Server Edition
+internal client C2000005 device ABCD0080 subdevice ABCD2080
+FB region 0 base 0000000000000000 limit 00000017D3B9FFFF reserved 0000000000000000 prot 1
+FB region 1 base 00000017D3BA0000 limit 00000017D69DFFFF reserved 0000000002E40000 prot 1
+FB region 2 base 00000017D69E0000 limit 00000017D6A3FFFF reserved 0000000000060000 prot 1
+FB region 3 base 00000017D6A40000 limit 00000017E5EFFFFF reserved 000000000F4C0000 prot 1
+alloc class 0000 handle C1E00004
+event 0067 len 000000B8 result 00000000
+alloc class 0080 handle C1000002
+event 0067 len 00000078 result 00000000
+alloc class 2080 handle C1000003
+event 0067 len 00000044 result 00000000
+control 20800110
+event 004C len 0000008C result 00000000
+name NVIDIA RTX PRO 6000 Blackwell Server Edition (static info: same)
+control 20801701
+event 004C len 00000058 result 00000000
+arch 01B0 impl 02 rev A1
+control 20801112
+event 004C len 00000CD4 result 00000000
+engine type 01 runlist 00 GR0
+engine type 02 runlist 01 GR1
+engine type 03 runlist 02 GR2
+engine type 04 runlist 03 GR3
+engine type 31 runlist 04 SEC2
+engine type 25 runlist 05 NVENC0
+engine type 26 runlist 06 NVENC1
+engine type 27 runlist 07 NVENC2
+engine type 28 runlist 08 NVENC3
+engine type 1D runlist 09 NVDEC0
+engine type 1E runlist 0A NVDEC1
+engine type 1F runlist 0B NVDEC2
+engine type 20 runlist 0C NVDEC3
+engine type 09 runlist 00 CE0
+engine type 0A runlist 01 CE1
+engine type 0B runlist 02 CE2
+engine type 0C runlist 03 CE3
+engine type 0D runlist 0D CE4
+engine type 0E runlist 0E CE5
+engine type 0F runlist 0F CE6
+engine type 10 runlist 10 CE7
+engine type 36 runlist 11 NVJPG0
+engine type 37 runlist 12 NVJPG1
+engine type 38 runlist 13 NVJPG2
+engine type 39 runlist 14 NVJPG3
+engine type 3E runlist 15 OFA
+engine type 2D runlist 15 SOFTWARE
+ runlist GR0 00000000 COPY0 00000000
+alloc class 90F1 handle C1000004
+event 0067 len 00000078 result 00000000
+M2 channels and the SM120 hello kernel
+GR state at M2 start, before any M2 RPC (reads only):
+GR 400100 400108 400118 FECS 409C18 4096E4: 00000000 00000000 00000000 00000000 00000000
+FECS mailbox 409800..83C: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 exception 2C90: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 2C98: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC6..10 at stride 10000, 2C90 2C98 pairs: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+control 20800A32 handle C1000003
+event 004C len 000006C8 result 00000000
+ctx buf 00 at 00200000 size 00377000
+ctx buf 01 at 00577000 size 00009000
+ctx buf 02 at 00580000 size 00003000
+ctx buf 03 at 00583000 size 00020000
+ctx buf 04 at 00600000 size 03400000
+ctx buf 05 at 03A00000 size 00080000
+ctx buf 06 at 03A80000 size 00001000
+ctx buf 07 at 03A81000 size 00001000
+ctx buf 08 at 03A82000 size 00010000
+ctx buf 09 at 03A92000 size 00080000
+ctx buf 0A at 03B12000 size 00080000
+ctx buf 0B at 03B92000 size 00377000
+ctx buf 0C at 03F09000 size 00009000
+ctx buf 0D at 03F12000 size 00009000
+arena bytes 04A00000
+arena host 000020000CA00000 device 000000000CA00000
+FB slab (CPU writes only its page tables) 0000000010000000
+control 20800AFA
+event 004C len 000000A8 result 00000000
+control 20800AFA
+event 004C len 000000A8 result 00000000
+control 20800AFA
+event 004C len 000000A8 result 00000000
+page tables in FB 0000000010100000 bytes 000EB000, written through BAR1 and read back.
+page walk ok: every fixed page and buffer edge maps as built.
+alloc class 90F1 handle C1000005
+event 0067 len 00000078 result 00000000
+control 90F10106 handle C1000005
+event 004C len 00000100 result 00000000
+page walk ok: every fixed page and buffer edge maps as built.
+golden channel shape 3
+alloc class C96F handle C1000006
+event 0067 len 000001B8 result 00000000
+golden channel accepted, shape 3
+GR state after the golden channel, before the promote:
+GR 400100 400108 400118 FECS 409C18 4096E4: 00000000 00000000 00000000 00000000 00000000
+FECS mailbox 409800..83C: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 exception 2C90: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 2C98: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC6..10 at stride 10000, 2C90 2C98 pairs: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+control 2080012B handle C1000003
+event 004C len 00000278 result 00000000
+page walk ok: every fixed page and buffer edge maps as built.
+GR state after the promote, before CE97:
+GR 400100 400108 400118 FECS 409C18 4096E4: 00000000 00000000 00000000 00000000 00000000
+FECS mailbox 409800..83C: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 exception 2C90: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 2C98: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC6..10 at stride 10000, 2C90 2C98 pairs: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+alloc class CE97 handle C1000007
+event 0067 len 00000040 result 00000000
+FB table qword 00005008 filled by GSP 00000017D5CD0012
+page walk ok: every fixed page and buffer edge maps as built.
+GR state after the golden object (reads only):
+GR 400100 400108 400118 FECS 409C18 4096E4: 00000000 00000000 00000000 00000000 00000000
+FECS mailbox 409800..83C: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 exception 2C90: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 2C98: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC6..10 at stride 10000, 2C90 2C98 pairs: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GR state 200 ms later:
+GR 400100 400108 400118 FECS 409C18 4096E4: 00000000 00000000 00000000 00000000 00000000
+FECS mailbox 409800..83C: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 exception 2C90: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC0..10 2C98: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+GPC6..10 at stride 10000, 2C90 2C98 pairs: 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+alloc class 90F1 handle C1000009
+event 0067 len 00000078 result 00000000
+set page directory (RPC 0036)
+event 0036 len 00000020 result 00000000
+control 20800AE1
+event 101C len 00000021 result 00000000 lockdown 01
+event 101C len 00000021 result 00000000 lockdown 00
+event 101C len 00000021 result 00000000 lockdown 01
+event 101C len 00000021 result 00000000 lockdown 00
+event 101C len 00000021 result 00000000 lockdown 01
+event 101C len 00000021 result 00000000 lockdown 00
+event 004C len 00000070 result 00000000
+control 20800AE7
+event 004C len 00000049 result 00000000
+control 20801112
+event 004C len 00000CD4 result 00000000
+alloc class A06C handle C1000011
+event 0067 len 00000054 result 00000000
+alloc class C96F handle C1000012
+event 0067 len 000001B8 result 00000000
+control 20800AFA
+event 004C len 000000A8 result 00000000
+control 2080012B handle C1000003
+event 004C len 00000278 result 00000000
+alloc class CBA2 handle C1000013
+event 0067 len 00000040 result 00000000
+control A06C0101 handle C1000011
+event 004C len 0000004B result 00000000
+control C36F0108 handle C1000012
+event 004C len 0000004C result 00000000
+CC security engine: a page into the card's memory, and the same bytes back.
+control 20802A0D
+event 004C len 00000164 result 00000000
+control 20802A06
+event 004C len 0000004C result 00000000
+control 20802A07
+event 004C len 00000050 result 00000000
+ status 0000001F
+control 20802A07
+event 004C len 00000050 result 00000000
+ status 0000001F
+control 20802A07
+event 004C len 00000050 result 00000000
+ status 0000001F
+control 20802A07
+event 004C len 00000050 result 00000000
+ status 0000001F
+control 20802A07
+event 004C len 00000050 result 00000000
+control 20801112
+event 004C len 00000CD4 result 00000000
+alloc class A06C handle C1000014
+event 0067 len 00000054 result 00000000
+alloc class C96F handle C1000015
+event 101C len 00000021 result 00000000 lockdown 01
+event 101C len 00000021 result 00000000 lockdown 00
+event 101C len 00000021 result 00000000 lockdown 01
+event 101C len 00000021 result 00000000 lockdown 00
+event 0067 len 000001B8 result 00000000
+alloc class CAB5 handle C1000016
+event 0067 len 00000048 result 00000000
+control A06C0101 handle C1000014
+event 004C len 0000004B result 00000000
+control C36F0108 handle C1000015
+event 004C len 0000004C result 00000000
+CC copy channel: its queue in the card's memory; a page out, another in and out, the same bytes.
+alloc class A06C handle C100000A
+event 0067 len 00000054 result 00000000
+alloc class 9067 handle C100000B
+event 0067 len 0000004C result 00000000
+alloc class C96F handle C100000C
+event 0067 len 000001B8 result 00000000
+alloc class CEC0 handle C100000D
+event 0067 len 00000040 result 00000000
+control 2080012B handle C1000003
+event 004C len 00000278 result 00000000
+control 2080012B handle C1000003
+event 004C len 00000278 result 00000000
+control A06C0101 handle C100000A
+event 004C len 0000004B result 00000000
+control C36F0108 handle C100000C
+event 004C len 0000004C result 00000000
+CC compute channel: its queue in the card's memory; the hello kernel ran there, 256 of 256 answers right.
+control 20800A9A
+event 004C len 00000050 result 00000000
+control 20801228
+event 004C len 00000258 result 00000000
+gpu: nvidia-gb20x ready: GSP-RM up, compute and copy channels, 188 SMs, 97048 MiB free
+attest: the GPU's session is in PCR 15 too, and Google's key is there
+gpu engine: model engine blob at 0000000019a00000
+ops: qwen3 on the op runtime, kernel pack sm120
+ops: ready
+gpu engine: ready: Qwen3 0.6B Instruct, context 32768
+engine: qwen3-0.6b, context 32768, threads 1
+tcp: per-peer cap 16 connections per client address
+http: slots 1, queue 16
+http: listening on 10.128.0.2:8080 (bearer token required)
+boot ms since entry: model_loaded 4506 exit_boot_services 5104 platform_up 5151 engine_ready 9689 nic_up 5172 address_bound 5430 listening 9691
+model read: 639446688 of 639446688 bytes in 3830 ms
+model check: verified, 24 ms, 0 bytes read again
+memory bytes: payload 639446688, loaded 0, page tables 880640, engine 396468224, in use besides payload and loaded 479940608, free 191970340864
+watchdog: the machine restarts when the engine stands still for 120 s
+http: 200 POST /v1/chat/completions
+first request ms since entry: received 23186, first token 23193, done 23213
+http: 200 POST /v1/chat/completions
+http: 200 POST /v1/chat/completions
+http: 401 GET /v1/attestation
+http: 200 GET /v1/attestation
+http: 200 POST /v1/chat/completions
+http: 401 GET /v1/attestation
+http: 200 GET /v1/attestation

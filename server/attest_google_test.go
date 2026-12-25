@@ -36,7 +36,7 @@ func TestAttestGoogleConfig(t *testing.T) {
 	}
 	// the server follows no other address than Google's
 	for _, a := range []string{"http://169.254.169.254/x", "file:///etc/passwd", "http://storage.googleapis.com.test/ca.crt", "http://ca.test/ca.crt"} {
-		if _, err := fetchGoogleCA(a); err == nil || !strings.Contains(err.Error(), "not an address of Google's CA") {
+		if _, err := attest.FetchGoogleCA(a); err == nil || !strings.Contains(err.Error(), "not an address of Google's CA") {
 			t.Errorf("%s: %v", a, err)
 		}
 	}

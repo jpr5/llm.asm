@@ -23,7 +23,8 @@
 # dosfstools, gdisk.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
-pins=$top/gpu/firmware.pins
+case ${GB20X_CC:-} in "" | 595 | 610) ;; *) echo "bm.sh: GB20X_CC is 595 or 610: which of NVIDIA's releases (gpu/firmware-cc-*.pins)" >&2; exit 2 ;; esac
+pins=$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins
 version=$(awk '$1 == "version" { print $2 }' "$pins")
 fw=$top/build/gpu/firmware/$version
 sha() {
@@ -107,7 +108,9 @@ else
 	ops=$top/build/gpu/$o
 fi
 cp "$ops/tops.blob" "$out/tops.blob"
-if [ "$dir" != cc ] && [ "$dir" != amd ]; then
+ccimg=	# the no-OS image for a card in confidential mode: the op runtime alone too, with the calls of gpu/bm/cc
+[ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || ccimg=yes
+if [ "$dir" != cc ] && [ "$dir" != amd ] && [ -z "$ccimg" ]; then
 make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
 q=$bm/qwen35/build
 [ "$isa" != sm86 ] || python3 "$top/scripts/gpu/fmnmx_stalls.py" "$q/kernels.o"
@@ -134,8 +137,8 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 	printf ' -D%s_DRAFT=%s' "$1" "${_o:-0}"
 }
 blobsyms=$(opsyms BLOB "$ops/tops.elf")
-if [ "$dir" = cc ]; then
-	# the runtime's calls beyond bm_env (gpu/bm/cc/client.asm)
+if [ "$dir" = cc ] || [ -n "$ccimg" ]; then
+	# the runtime's calls beyond bm_env (gpu/bm/cc/client.asm; gpu/bm/gb20x/cc)
 	for _s in SEND:g_fam_send BACK:g_fam_back ARM:g_fam_arm TURN:g_fam_turn; do
 		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
 	done
@@ -168,17 +171,20 @@ famflags=
 gspflags() { # the GSP firmware the image will accept as GSP.DAT
 	echo "-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 }
-bmb_image() { # [nasm options]: upstream's Blackwell driver with TIE's hook, its page table window for 96 GB
-	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g}
-	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 "$@" -I"$out/" \
-		-I"$top/gpu/bm/gb20x/hook/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
-	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/"
+bmb_edit() { # our places in the build's copy of upstream's Blackwell driver (GB20X_CC: for confidential mode, being built)
+	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g} ${GB20X_CC:+--cc "$GB20X_CC" "$bm/tests/bmb_blobs.py"}
+}
+bmb_image() { # [nasm options]: that driver with TIE's hook
+	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 ${GB20X_CC:+-DCC_FW=$GB20X_CC} "$@" -I"$out/" \
+		-I"$top/gpu/bm/gb20x/hook/" -I"$top/gpu/bm/gb20x/cc/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
+	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/ ${GB20X_CC:+-DBM_CC}"
 }
 if [ "$dir" = linux ]; then
 	famflags="-I$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/"
 elif [ -n "${GB20X_SIM:-}" ] && [ "$dir" = gb20x ]; then
 	# a test build (scripts/gpu/test_gb20x.sh): upstream's simulated GPU behind
 	# QEMU's edu device, made-up firmware, GSP.DAT for its disk beside it
+	bmb_edit
 	python3 "$bm/tests/bmb_blobs.py" synth "$out/media" "$out/bmb-pins.inc"
 	mv "$out/media/BMB/GSP.ELF" "$out/GSP.DAT"
 	gsp=$out/GSP.DAT
@@ -206,6 +212,7 @@ EOF
 		# upstream's Blackwell driver, a program of its own (gpu/bm/gb20x/
 		# family.asm), its engine replaced by TIE's hook, and the FSP and
 		# GSP boot images it checks against upstream's pins
+		bmb_edit
 		python3 "$bm/tests/bmb_blobs.py" pins 610 "$out/bmb-pins.inc"
 		python3 "$bm/tests/bmb_blobs.py" media 610 "$ogkm" "$gsp" "$out/media" > "$out/media.log"
 		rm -f "$out/media/BMB/GSP.ELF"
@@ -249,18 +256,31 @@ case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0
 #    what attests on AWS), and the image.
 #    main and metadata are built again with ENGINE_LATE: a server asks the
 #    cloud for the user data first, so TIE_EXACT there reaches engine_init.
-make -s -C "$top" baremetal-gpu-objs > /dev/null
+cvm= cvmsrc=	# with a card in confidential mode: a confidential VM (the test's: sev_sim.asm)
+[ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || cvm=-cc cvmsrc="google tis cvm hv_tdcall tdx sev"
+[ -z "$cvm" ] || [ -z "${GB20X_SIM:-}" ] || cvm=-ccsim cvmsrc="$cvmsrc sev_sim"
+make -s -C "$top" baremetal-gpu$cvm-objs > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
-plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile")"
+plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile") $cvmsrc"
+[ -z "$cvm" ] || plat=$(echo " $plat " | sed 's/ nitro / /')	# (google in its place)
 objs=
 for o in $plat; do
 	case $o in
 	main | metadata)
-		nasm -f elf64 -DENGINE_LATE -DBM_NITRO -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
+		nasm -f elf64 -DENGINE_LATE -DBM_NITRO ${cvm:+-DBM_CVM} $([ "$cvm" != -ccsim ] || echo -DBM_SEVSIM -DBM_SIM) -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
 		objs="$objs $out/$o.o" ;;
-	*) objs="$objs $top/build/x86/bm/platform-gpu/$o.o" ;;
+	*) objs="$objs $top/build/x86/bm/platform-gpu$cvm/$o.o" ;;
 	esac
 done
+if [ -n "${GB20X_CC:-}" ] && [ "$dir" = gb20x ]; then
+	# the session with a card in confidential mode; the test's (GB20X_SIM) takes the certificate GB20X_CC_ANCHOR in NVIDIA's place
+	s=$top/gpu/cc/session/build.sh
+	[ -n "${GB20X_CC_SESSION:-}" ] || sh "$s" fetch
+	if [ -n "${GB20X_CC_SESSION:-}" ]; then cp "$GB20X_CC_SESSION" "$out/cc.o"	# built before
+	elif [ -n "${GB20X_SIM:-}" ]; then sh "$s" test "$out/cc_test"; mv "$out/cc_test.o" "$out/cc.o"; else sh "$s" lib "$out/cc.o"; fi
+	nasm -f elf64 -DCC_FW="$GB20X_CC" ${GB20X_SIM:+-DBMB_SIM -DCC_ANCHOR="'$GB20X_CC_ANCHOR'"} "$top/gpu/bm/gb20x/cc/glue.asm" -o "$out/glue.o"
+	objs="$objs $out/glue.o $out/cc.o"
+fi
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
 	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/front_base.o" "$out/front_q35.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"

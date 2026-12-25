@@ -119,6 +119,10 @@ func eccPublic(k *ecdsa.PublicKey) []byte {
 
 // quote puts a TPM's quote over ev.PCRs into ev, for the PCRs given.
 func quote(ev *attest.Evidence, k *ecdsa.PrivateKey, pcrs []int) {
+	quoteOver(ev, k, pcrs, attest.QualifyingData(must(hex.DecodeString(ev.Nonce))))
+}
+
+func quoteOver(ev *attest.Evidence, k *ecdsa.PrivateKey, pcrs []int, signed []byte) {
 	var sel []uint
 	h := sha256.New()
 	for p := 0; p < 24; p++ {
@@ -129,8 +133,7 @@ func quote(ev *attest.Evidence, k *ecdsa.PrivateKey, pcrs []int) {
 			}
 		}
 	}
-	nonce := must(hex.DecodeString(ev.Nonce))
-	a := tpm2.TPMSAttest{Magic: tpm2.TPMGeneratedValue, Type: tpm2.TPMSTAttestQuote, ExtraData: tpm2.TPM2BData{Buffer: attest.QualifyingData(nonce)},
+	a := tpm2.TPMSAttest{Magic: tpm2.TPMGeneratedValue, Type: tpm2.TPMSTAttestQuote, ExtraData: tpm2.TPM2BData{Buffer: signed},
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
 			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(sel...)}}},
 			PCRDigest: tpm2.TPM2BDigest{Buffer: h.Sum(nil)}})}

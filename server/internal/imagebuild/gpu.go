@@ -168,7 +168,11 @@ func (s *shape) gpuCheck() (string, error) {
 		for _, m := range ran {
 			l = append(l, m.name)
 		}
-		return "", refuse("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it", s.arch, strings.Join(l, " and "))
+		names := l[len(l)-1]
+		if n := len(l) - 1; n > 0 {
+			names = strings.Join(l[:n], ", ") + " and " + names
+		}
+		return "", refuse("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it", s.arch, names)
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"

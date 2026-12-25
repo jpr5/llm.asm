@@ -158,8 +158,8 @@ def norm_rows(rng, n):
     return x
 
 
-def t_norm(K, L, rng, fast="k_x_norm_qf", shmem=0x3400, regs=80, warps=16,
-           cases=((32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0))):
+def t_norm(K, L, rng, fast="k_x_norm_qf", shmem=0x3400, regs=80,
+           cases=((32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0)), warps=16):
     """k_x_norm_qf (or another): the bytes of k_x_norm_q, and the reference's"""
     ok = True
     for n, ldb, eps in cases:

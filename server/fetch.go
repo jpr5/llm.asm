@@ -13,6 +13,9 @@ package main
 //     the next start), its size and sha256 checked, and only then renamed to
 //     MODEL_PATH. A part that does not check out is deleted.
 //
+// Where the sizes are known, the disk has to have room for all that is still
+// missing, of every file, before the first byte is asked for.
+//
 // Once the file is the pinned one, its check file MODEL_PATH.crc is written
 // beside it (internal/modelcrc, from the same read as the sha256 where there
 // is one), so every later start checks the file in a fraction of the time a
@@ -218,6 +221,52 @@ func writeCheckFile(path string, sc *modelcrc.Sidecar, always bool, log *slog.Lo
 
 var errFatal = errors.New("model file")
 
+// gb: a size for people
+func gb(n int64) string { return fmt.Sprintf("%.1f GB", float64(n)/1e9) }
+
+// errFull: the disk has no room, and what to do about it
+func errFull(s fetchSpec, more string) error {
+	dir := filepath.Dir(s.Path)
+	return fmt.Errorf("%w: no room for the %s in %s%s.  Make room, or mount a larger volume there, e.g. -v /large/disk/tie-models:%s; "+
+		"what is downloaded already is kept", errFatal, s.what(), dir, more, dir)
+}
+
+// roomFor: is there room for what is still missing of the files? A file whose
+// size is not known in advance does not count; it stops when the disk is full.
+func roomFor(specs []fetchSpec, free func(string) (int64, error)) error {
+	need := map[string]int64{}
+	for _, s := range specs {
+		if _, err := os.Stat(s.Path); err == nil || s.Size == 0 {
+			continue
+		}
+		left := s.Size + s.Size/8192 + 1<<20 // the check file and the marker too
+		if st, err := os.Stat(s.Path + ".part"); err == nil {
+			left -= min(st.Size(), s.Size)
+		}
+		dir := filepath.Dir(s.Path)
+		need[dir] += left
+		have, err := free(dir)
+		if err != nil {
+			continue // the download says what is wrong with the folder
+		}
+		if have < need[dir] {
+			return errFull(s, fmt.Sprintf(": %s more are needed, %s are free", gb(need[dir]), gb(have)))
+		}
+	}
+	return nil
+}
+
+// onlyHTTPS: a pinned file's address may send the client on, but not to plain HTTP
+func onlyHTTPS(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return errors.New("it redirects to plain HTTP")
+	}
+	if len(via) >= 10 {
+		return errors.New("it redirects without end")
+	}
+	return nil
+}
+
 // download: one attempt, continuing MODEL_PATH.part where it ends
 func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.Logger, p *fetchProgress) error {
 	part := s.Path + ".part"
@@ -318,6 +367,9 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 			if n > 0 {
 				last.Store(time.Now().UnixNano())
 				if _, werr = f.Write(buf[:n]); werr != nil {
+					if errors.Is(werr, syscall.ENOSPC) || errors.Is(werr, syscall.EDQUOT) {
+						werr = errFull(s, " after "+p.String())
+					}
 					break
 				}
 				h.Write(buf[:n])
@@ -338,8 +390,11 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 				break
 			}
 		}
-		if err := f.Sync(); werr == nil {
+		if err := f.Sync(); werr == nil && err != nil {
 			werr = err
+			if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+				werr = errFull(s, " after "+p.String())
+			}
 		}
 		if err := f.Close(); werr == nil {
 			werr = err
@@ -438,14 +493,17 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 	} else {
 		go serve(hs, limitConns(ln, cfg.MaxConns))
 	}
-	client := &http.Client{Transport: &http.Transport{
+	client := &http.Client{CheckRedirect: onlyHTTPS, Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
 		IdleConnTimeout:       time.Minute,
 	}}
-	var err error
+	err := roomFor(specs, diskFree)
 	for _, s := range specs {
+		if err != nil {
+			break
+		}
 		if err = ensureModel(ctx, s, client, log, &p); err != nil {
 			err = fmt.Errorf("%s: %w", s.what(), err)
 			break

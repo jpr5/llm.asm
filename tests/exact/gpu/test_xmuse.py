@@ -207,7 +207,30 @@ def t_norm(rng):
     return test_xgptoss.t_norm(kern(), xtest.ref(), rng, "k_x_norm_q13", 0x6c00, 124, ((6656, 32, 1e-5), (6656, 64, 0.0)))
 
 
-GROUPS = {"fast": t_fast, "rope": t_rope, "gate": t_gate, "attn": t_attn, "attnq": t_attnq, "attn1": t_attn1, "norm": t_norm}
+def t_normadd(rng):
+    """k_g_norm_add13: x + y w / sqrt(mean(y^2) + eps) in binary64, within eight steps of float32 (chains of 13 squares, a table root); y small and large, a zero row"""
+    k, ok, K = kern(), True, 6656
+    for B, eps in [(5, 1e-5), (1, 1e-6)]:
+        y = (rng.standard_normal((B, K)) * np.exp2(rng.integers(-6, 12, (B, 1)))).astype(F)
+        if B > 1:
+            y[B - 1] = 0
+        x, w = (rng.standard_normal((B, K)) * 4).astype(F), rng.uniform(0.1, 3, K).astype(F)
+        mem = xemu.Memory()
+        X = mem.zeros((B * K + 64) * 4, 0xA5)
+        mem.write(X, x.tobytes())
+        p = (xemu.Params().q(0x160, X).q(0x168, mem.put(y)).q(0x170, mem.put(w)).d(0x178, K).f(0x17c, eps)
+             .d(0x180, K).d(0x184, K).d(0x188, 0).q(0x190, 0))
+        k.launch("k_g_norm_add13", (B, 1, 1), 128, p.bytes(), mem, shmem=0x400, regs=224)
+        d = y.astype(np.float64)
+        add = d * w / np.sqrt((d * d).mean(1, keepdims=True) + eps)
+        off = np.abs(mem.get(X, F, B * K).reshape(B, K) - (x + add)) / (np.abs(x) + np.abs(add) + 1e-30)
+        good = off.max() < 1e-6 and g.untouched("norm_add13", mem.get(X + B * K * 4, np.uint8, 256))
+        print("%s norm_add13 B=%d: at most %.1e of the values" % ("PASS" if good else "FAIL", B, off.max()))
+        ok &= bool(good)
+    return ok
+
+
+GROUPS = {"normadd": t_normadd, "fast": t_fast, "rope": t_rope, "gate": t_gate, "attn": t_attn, "attnq": t_attnq, "attn1": t_attn1, "norm": t_norm}
 
 
 def main():

@@ -21,7 +21,7 @@
 # long35: the same for Qwen3.5's gated heads of 256 (six query heads a KV head: Qwen3.8-27B's; build/asm-llm-qwen35).
 # long also without TIE_FAST, across the position from which on they are taken.
 # PACK=sm120: the Blackwell build's launches (SMS=82: on a GPU of so many SMs).
-# FAST=0: without the rows under test.
+# FAST=0: without the rows under test. CARD=l4 or l40s: as that card (default: an A10G).
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -68,7 +68,7 @@ one() {
 	(cd "$d" && TIE_FAST=${FAST:-t} TIE_MAX_SEQ=${SEQ:-1024} "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
 		-v --head-ctas $h ${CODE:+--code "$CODE"} --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
-	case $fam in long*) false ;; esac || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
+	case $fam.${FAST:-t} in long*.t) false ;; esac || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
 	case $1.$fam.${FAST:-t} in synth-??-g4.long.t | *.long35.t) false ;; esac || grep -q k_h_attn_q "$d/replay.log" || { echo "$1: k_h_attn_q wasn't taken"; return 1; }
 	k=0
 	while [ $k -le "$3" ]; do

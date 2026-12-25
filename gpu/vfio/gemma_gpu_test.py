@@ -87,7 +87,7 @@ def main():
                  ("the 31B's shapes", os.path.join(td, files[1]), "tie-gpu86", untested, exact),
                  ("the 26B-A4B's shapes", os.path.join(td, files[2]), "tie-gpu86", untested, exact),
                  ("the 12B's heads on a V100", os.path.join(td, files[0]), "tie-gpu70", "no kernel for one of its operations", exact),
-                 ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", "none for its attention heads", exact)]
+                 ("the 12B's heads on a Blackwell card", os.path.join(td, files[0]), "tie-gpu120", untested, exact)]
         for name, path, prog, fast, exact in cases:
             prog = os.path.join(B, prog)
             for mode, why in (("--fast", fast), ("--exact", exact)):

@@ -479,28 +479,44 @@ with Llama-3.2-1B on the L40S after 2,048.
 `make test-gpu-prompts-long` and `test-gpu-prompts-long35` hold the logits after 1,030 tokens close to the CPU
 engine's, the first one across a change of kernels too; `test_xheads.py long long256` has the kernels alone.
 
-### A chunk's attention after a long prompt on sm86 (fast mode, under test)
+### A chunk's attention after a long prompt on sm86 (fast mode)
 
-Each row of a chunk reads the keys and values of all positions before it. With 8,000 tokens
-of Qwen3-4B that took 54% of the prompt's time on an A10G, 35% on an L4 and 26% on an L40S
-(`k_causal_gqa_hmma_batch_f16`, `k_atk_*`), and an A10G spends it waiting for memory: a workgroup
-has 16 rows of one or two heads, so a chunk of 512 reads the cache again and again. Qwen3.5's
-`k_flash256_half_4w` also computes each score four times.
-
+Each row of a chunk reads the keys and values of all positions before it. An A10G waits for its
+memory there: with 16 rows of one or two heads in a workgroup, a chunk of 512 reads the cache again and again.
 `heads_wide.inc` has kernels whose workgroups take four heads of a group together:
+
 - `k_h_attn_q`, heads of 128: 32 rows of each. With one or two heads in a group, 128 or 64 rows.
 - `k_h_attn_q16`: 16 rows, for a GPU with as many SMs as the first one has workgroups.
 - `k_h_attn_q256`, Qwen3.5's gated heads of 256: 16 rows, tiles of 16 keys.
 - `k_h_attn_qw`, `k_h_attn_qw16`: the first two with a sliding window over a ring of rows and groups
-  of up to 16, for Muse Glimmer. `k_g_attn_128` shares the cache among as many rows, but each score is
-  computed twice.
+  of up to 16, for Muse Glimmer on an A10G. On an L4 and an L40S they are under test (`TIE_FAST=t`), and `k_g_attn_128`
+  serves it: it shares the cache among as many rows, but computes each score twice.
 
-`k_h_attn_q` and `_q16` write f32 rows. Where the next product reads int8 rows, `k_quant_q8_batch`
-follows in a second launch.
+The next tile of keys and values is on its way while the warps compute. `k_h_attn_q` and `_q16` write f32 rows; where
+the next product reads int8 rows, `k_quant_q8_batch` follows in a second launch. That costs an L4 more than it gains
+while there are few positions, so on Ada the first 512 tokens of a prompt stay with `k_atk_q8`, and Qwen3.5's with
+`k_flash256_half_4w` (`hw_early`). Qwen3-30B-A3B's products read f32 rows, so it takes the new kernel from the start.
 
-The next tile of keys and values is on its way while the warps compute. No card has run them:
-`TIE_FAST=t` takes them, on the emulator so far (`test_xheads.py attnq attnq256 attnqw`, chunks of up to 2,048 rows;
-`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` run whole small models with them).
+Reading 8,000 tokens (Phi-4-mini: 4,000), tokens/s, TIE's fast mode / llama.cpp v1.2.0 with `-ngl 99 -fa 1`, each pair on
+one machine (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver 595.112.07, December 25, 2026):
+
+| Q4_K_M | A10G | L4 | L40S |
+|---|---|---|---|
+| Qwen3-4B | 5,605 / 5,531 | 4,438 / 4,437 | 12,611 / 13,480 |
+| Qwen3-8B | 3,587 / 3,576 | 2,707 / 2,736 | 8,672 / 9,346 |
+| Llama 3.1 8B | 3,694 / 3,688 | 2,709 / 2,742 | 9,011 / 9,640 |
+| Qwen2.5-7B | 4,055 / 4,099 | | |
+| Granite 4.1 8B | 3,174 / 3,152 | | |
+| Phi-4-mini | 7,263 / 6,922 | 5,713 / 5,573 | |
+| Qwen3.5-4B | 6,618 / 6,036 | 4,467 / 4,706 | 13,644 / 14,450 |
+| Qwen3.8-27B | | | 2,912 / 2,900 |
+| Qwen3-30B-A3B | 3,421 / 3,699 | 2,497 / 2,759 | 7,247 / 8,993 |
+
+After prompts of 300, 1,020, 4,000 and 7,000 made-up tokens the logits were as near to exact mode's as with the kernels before,
+KL 1e-4 to 9e-4, for Phi-4-mini up to 3e-3 and for the mixtures up to 7e-3. After 1,500 and 6,000 tokens of text Qwen3.5-4B's was below 1e-4.
+
+Without a GPU: `test_xheads.py attnq attnq256 attnqw` runs the kernels against binary64, with chunks of up to 2,048 rows, and
+`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` whole small models.
 
 ### gpt-oss on sm86
 
@@ -694,8 +710,9 @@ share, in as many waves as leave a warp 8 at most.
 Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in
 exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotron_rows.inc`, `nmoe_rows.inc` and
 `q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts of other types
-and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
+and Granite's start in neither mode. `tie build` has no GPU form for a file of yours of any of these models;
 `scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
+3.5 Lightning's has [an image of its own](../gpu/README.md#images-that-download-their-model).
 
 On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24 and 25, 2026),
 against the CPU engine with `--exact` on the same machine:
@@ -870,7 +887,7 @@ pack's code image) where an op reads part of a wider row:
 | `hc_add` 23 | `k_q4_hc_add` (the inject at column 256 of those rows), `flags=1` `k_hc_broadcast` |
 | `ple_rows` 24 | the host: each token's 2- and 3-gram hashes, the table's 16 IQ4_NL rows decoded to f32 into a host-visible buffer when the state block is written (`q4_ple_stage`, from `pack_state`; upstream's `qwen4_ple_stage`), then `k_vram_copy_128` to the GPU |
 | `ple_mix` 25 | five launches: `k_hc_norm4` (keys, in place), `k_hc_norm4` (the streams into A4), `k_ple_gate_bcast` (the gated value into the keys' rows), `k_hc_norm4` (its norm into A4), `k_ple_conv_add` (conv over the 9-row history, SiLU, both into the streams) |
-| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends. The indexer's keys are not kept yet.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
+| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends.  Rows for longer contexts are under test, below.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
 | `matmul` BF16 | `k_q4_mv_bf16` (the indexer's q_proj / k_proj: a warp a row, any B) |
 | `matmul` M = 64 n + 4 | a chunk of 16 or more: the Q8_0 IMMA GEMM on the first M - 4 rows, the B-row GEMV on the last 4 (upstream's lo and inject slices of `hc_*_down_inject`) |
 | `matmul` BF16, a chunk of 16 or more | the Q8_0 GEMMs, on Q8_0 rows made once at the start (`pack_derive_alt`), as exact mode has them |
@@ -893,6 +910,16 @@ The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
 and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
 which `size_context` rounds down to 2,048.
+
+*Past them, under test:* no card has run this yet, so only `TIE_FAST=t` and `TIE_EXACT=t` start with a longer
+context, of up to 32,768 tokens.  Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
+the queries and keys, `k_x_ipool` the key of each block of four cells, `k_x_iscore` a token's scores and `k_x_isel` the
+512 best blocks in their order.  The attention then reads those blocks and the last, incomplete one as if they
+stood side by side: `k_x_attn35_l` in exact mode, `k_q4_attn_l2` (`heads_long256.inc`) in fast mode.  One token's cells are shared
+out to several CTAs, a prompt's token has one CTA for each four query heads.  An attention row that reads
+every cell refuses a call that needs the lists (`q4_lists`), so a shape without a row for them stops there too.
+With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`): it reads the keys that one writes.
+`make test-gpu-prompts-q4idx` and `make test-exact-gpu-prompts-q4idx` run small files past the limit on the emulator.
 
 A prompt goes through in chunks of up to 2,048 tokens in fast mode (`rows_max` in
 `prog.asm`), not 512 as elsewhere: a chunk reads nearly all of a layer's 256 experts, and a
@@ -953,7 +980,8 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and a card that has run the indexer's
+selection past 2,050 positions.
 
 #### Qwen4 in exact mode
 

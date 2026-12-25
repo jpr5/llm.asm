@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/exact_rows.inc,
-heads_rows.inc, qwen35_rows.inc, gemma_rows.inc, gptoss_rows.inc, newx_rows.inc, q5r_rows.inc, nemotron_rows.inc, mamba_rows.inc, nmoe_rows.inc, muse_rows.inc and ink_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
+heads_rows.inc, qwen35_rows.inc, gemma_rows.inc, gptoss_rows.inc, newx_rows.inc, q5r_rows.inc, nemotron_rows.inc, mamba_rows.inc, nmoe_rows.inc, muse_rows.inc, ink_rows.inc and qwen4_rows.inc with their fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
 with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
@@ -18,7 +18,7 @@ import xemu
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
       '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n' \
       '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "heads_wide.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "gemma_tile.inc"\n' \
-      '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_dot4.inc"\n' \
+      '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_q4i.inc"\n%include "exact_dot4.inc"\n' \
       '%include "exact_mamba.inc"\n%include "exact_scanp.inc"\n%include "exact_nmoe.inc"\n%include "exact_ink.inc"\n%include "ink_fast.inc"\n'
 
 
@@ -28,10 +28,10 @@ def main():
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
             + open(os.path.join(d, "exact_q4_rows.inc")).readlines() \
-            + sum((open(os.path.join(d, x)).readlines() for x in ("qwen35_rows.inc", "heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "q5r_rows.inc", "new120_rows.inc", "nemotron_rows.inc", "mamba_rows.inc", "nmoe_rows.inc", "muse_rows.inc", "ink_rows.inc")), []):
+            + sum((open(os.path.join(d, x)).readlines() for x in ("qwen35_rows.inc", "heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "q5r_rows.inc", "new120_rows.inc", "nemotron_rows.inc", "mamba_rows.inc", "nmoe_rows.inc", "muse_rows.inc", "ink_rows.inc", "qwen4_rows.inc")), []):
         if re.match(r"\s*(%1|[XBEMT]?ROWF?)\s+OP_", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
-            if f[10].startswith(("k_x_", "k_h_", "k_g_")):
+            if f[10].startswith(("k_x_", "k_h_", "k_g_", "k_q4_attn_")):
                 rows[f[10]] = min(rows.get(f[10], 1 << 16), int(f[11]))
                 # a graph of one token gives a launch 32 KiB of shared memory unless its row names a carveout: more never starts
                 if f[3] != "MANY" and int(f[12], 0) > 0x8000 and f[17] == "0":

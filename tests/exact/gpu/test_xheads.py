@@ -414,7 +414,42 @@ def t_quant(rng):
     return ok
 
 
-GROUPS = {"long": t_long, "long256": t_long256, "quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn, "attnq": t_attnq, "attnq256": t_attnq256, "attnqw": t_attnqw}
+def t_list256(rng):
+    """k_q4_attn_l2: k_h_attn_l256_2 over the blocks of four cells of a list and the cells after them: one token by
+    several CTAs, a chunk's by one each; tokens with fewer whole blocks than are kept; the rows that no list has NaN"""
+    k, ok, hd, nkv = kern(), True, 256, 2
+    for group, start, B, maxseq, keep, S in [(8, 2051, 1, 2304, 512, 29), (8, 2300, 1, 4096, 512, 3), (8, 60, 5, 128, 16, 1), (4, 63, 2, 128, 4, 1), (8, 3, 1, 64, 4, 5),
+                                             (8, 700, 1, 1024, 128, 32), (8, 4000, 2, 4096, 512, 1)]:
+        nh, scale, parts, ld = nkv * group, np.float32(1 / 16), 2 if group > 4 else 1, keep + 4
+        x = rng.standard_normal((B, nh, 2, hd)).astype(np.float32) * 2       # [token][head][q | gate]
+        q = x[:, :, 0].copy()
+        kc, vc = ((rng.standard_normal((maxseq, nkv, hd)) * a).astype(np.float16) for a in (2, 1))
+        lists, cells, seen = np.full((B, ld), 1 << 20, np.uint32), [], np.zeros(maxseq, bool)
+        for b in range(B):
+            n = start + b + 1
+            w = sorted(rng.choice(n // 4, min(n // 4, keep), False)) + [n // 4]
+            lists[b, :len(w)] = w
+            cells.append([4 * j + i for j in w for i in range(4) if 4 * j + i < n])
+            seen[cells[-1]] = True
+        kf, vf = kc.copy(), vc.copy()
+        kf[~seen], vf[~seen] = np.nan, np.nan
+        mem = xemu.Memory()
+        O, J, st = mem.zeros(B * nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), np.zeros(16, np.uint32)
+        st[1], st[2] = start, B
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kf)).q(0x178, mem.put(vf)).q(0x180, mem.put(st)).q(0x188, mem.put(x))
+             .d(0x190, parts - 1).f(0x194, float(scale)).d(0x198, group // parts).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S)
+             .q(0x1b0, mem.put(lists)).d(0x1b8, ld).d(0x1bc, 4 * keep).d(0x1c0, nh * hd * 4))
+        want = np.array([[attend(q[b, h], kc[cells[b], h // group], vc[cells[b], h // group], scale) / (1 + np.exp(-x[b, h, 1].astype(np.float64)))
+                          for h in range(nh)] for b in range(B)])
+        for i in range(2 if S > 1 else 1):
+            k.launch("k_q4_attn_l2", (nkv * parts * S, B, 1), 256, p.bytes(), mem, shmem=0x4800, regs=252)
+            got = np.frombuffer(mem.read(O, B * nh * hd * 4 + 256), np.float32)
+            ok &= close("q4_attn group=%d start=%d B=%d keep=%d S=%d" % (group, start, B, keep, S), got[:B * nh * hd], want, 2e-5)
+            ok &= (got[B * nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()
+    return ok
+
+
+GROUPS = {"long": t_long, "list256": t_list256, "long256": t_long256, "quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn, "attnq": t_attnq, "attnq256": t_attnq256, "attnqw": t_attnqw}
 
 
 def main():

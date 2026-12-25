@@ -211,3 +211,53 @@ func TestFetchHandler(t *testing.T) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
 }
+
+// A part of the file can be on the disk from an earlier start, and the file itself
+func TestFetchRoom(t *testing.T) {
+	dir := t.TempDir()
+	model := fetchSpec{Var: "MODEL", Size: 20e9, Path: filepath.Join(dir, "m.gguf")}
+	ple := fetchSpec{Var: "PLE", Size: 11e9, Path: filepath.Join(dir, "ple.gguf")}
+	room := func(free int64, specs ...fetchSpec) error {
+		return roomFor(specs, func(string) (int64, error) { return free, nil })
+	}
+	if err := room(21e9, model); err != nil {
+		t.Fatal(err)
+	}
+	err := room(21e9, model, ple) // room for the first alone: said before anything is downloaded
+	if !errors.Is(err, errFatal) || !strings.Contains(err.Error(), "PLE table in "+dir) || !strings.Contains(err.Error(), "21.0 GB are free") {
+		t.Fatalf("err %v", err)
+	}
+	if err := room(1e9, model); err == nil || !strings.Contains(err.Error(), "20.0 GB more are needed, 1.0 GB are free") {
+		t.Fatalf("err %v", err)
+	}
+	f, _ := os.Create(model.Path + ".part")
+	f.Truncate(19.5e9)
+	f.Close()
+	if err := room(1e9, model); err != nil {
+		t.Fatalf("a part is there: %v", err)
+	}
+	os.Rename(model.Path+".part", model.Path)
+	if err := room(12e9, model, ple); err != nil {
+		t.Fatalf("the model is there: %v", err)
+	}
+	if err := room(0, fetchSpec{Path: filepath.Join(dir, "x")}); err != nil {
+		t.Fatalf("size not known: %v", err)
+	}
+	if n, err := diskFree(dir); n <= 0 || err != nil {
+		t.Fatalf("free %d, %v", n, err)
+	}
+}
+
+func TestFetchLeavesPlainHTTPAlone(t *testing.T) {
+	var plain atomic.Int32
+	to := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { plain.Add(1); w.Write(fetchBody) }))
+	defer to.Close()
+	srv := httptest.NewTLSServer(http.RedirectHandler(to.URL, http.StatusFound))
+	defer srv.Close()
+	c := srv.Client()
+	c.CheckRedirect = onlyHTTPS
+	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Path: filepath.Join(t.TempDir(), "m")}
+	if err := download(context.Background(), s, c, quietLog(), &fetchProgress{}); err == nil || !strings.Contains(err.Error(), "plain HTTP") || plain.Load() != 0 {
+		t.Fatalf("err %v, %d requests", err, plain.Load())
+	}
+}

@@ -255,15 +255,16 @@ server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
 (how to make it faster: "A large model on AWS", below).
-On December 24, 2026 the no-OS images of four larger models ran on AWS in exact mode, with
+On December 24, 2026 the no-OS images of five larger models ran on AWS in exact mode, with
 [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances): the CPU engine's five answers each, with
 evidence for every receipt, and the CPU engine's receipts replayed on the image.  "Fast" where fast mode ran too.
 
 | no-OS image | A10G (g5.xlarge) | L4 (g6.xlarge) | L40S (g6e.xlarge) |
 |---|---|---|---|
-| gpt-oss-20b | exact | exact, fast | not run |
+| gpt-oss-20b | exact | exact, fast | exact |
 | Muse Glimmer 1.5 30B | exact, fast | exact | exact |
-| Gemma 4 26B-A4B | exact | exact, fast | not run |
+| Gemma 4 26B-A4B | exact | exact, fast | exact |
+| Qwen3.8-27B | not run | not run | exact, fast |
 | Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
@@ -362,7 +363,7 @@ The model engines prefill it in chunks of up to 512 tokens themselves.
 
 **A large model on AWS.**  A new disk fetches its blocks from the AMI's snapshot when they are
 first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk.  Most of a start is the first reading, which
-goes through the machine's firmware; it took 126 to 182 MB a second, so a disk of more than 300 MB/s
+goes through the machine's firmware; it took 126 to 184 MB a second, so a disk of more than 300 MB/s
 doesn't help it:
 
 ```bash

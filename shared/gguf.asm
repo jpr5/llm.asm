@@ -147,6 +147,7 @@ global g_gh_eps
 global gguf_load
 global ld_view
 global g_gg_q6
+global g_gg_mxg
 global g_gg_embq6
 global g_gg_lmq6
 global g_gg_q6grp
@@ -943,6 +944,10 @@ mr_f_%1_e:
     xor     ecx, ecx
 %elifidn %1, MX
     mov     ecx, ET_MX
+    cmp     dword [rel g_gg_mxg], 0     ; in groups of 16 rows for mxg_rows
+    je      %%mx
+    mov     ecx, ET_MXG
+%%mx:
 %elifidn %1, XNV
     lea     edi, [r12 + K_%2]
     call    gg_nv_et
@@ -1016,6 +1021,7 @@ MR_READ MR_NUM
 %define ET_Q4K          2
 %define ET_Q6K          3               ; Q6_K rows as in the file (HDR_FLAG_Q4_PL layers)
 %define ET_Q5           6               ; Q5_0 rows, bits rearranged (gg_q5p_row; nemotron_h_moe experts)
+%define ET_MXG          8               ; MXFP4 rows in groups of 16 (gg_e_mx; matmul_q40.inc mxg_rows)
 %define ET_Q40          7               ; Q4_0 rows in groups of 16 (gg_q40g_row; nemotron_h_moe experts, both stacks Q4_0)
 
 ; tensor records (gg_tens): layer * TN_PER_LAYER + kind, then the embedding, the final norm
@@ -6754,6 +6760,9 @@ gg_e_fb:
 ; gg_e_mx(edi = record, esi = rows, edx = K): MXFP4 rows (a stack of gg_d2
 ; matrices) as the engine reads them (matmul_mx.inc): each row's code bytes,
 ; then its K/32 scale bytes; no arithmetic. Pass 1 checks the tensor.
+; With gg_rt ET_MXG in groups of 16 rows, 17 K / 32 bytes a row too: for each
+; four blocks (then for those left) n * 256 code bytes, dword r of a block's
+; z-th 64 being row r's code bytes 4z .. 4z + 3, then n * 16 scale bytes.
 gg_e_mx:
     push    rbx
     push    rbp
@@ -6791,6 +6800,8 @@ gg_e_mx:
     call    gg_src
     mov     rsi, rax
     pop     rdi
+    cmp     dword [rel gg_rt], ET_MXG
+    je      .grow
     mov     r8, r12
     shr     r8, 1
     add     r8, rdi                     ; the row's scale bytes
@@ -6806,6 +6817,42 @@ gg_e_mx:
     dec     ecx
     jnz     .blk
     mov     rdi, r8
+    dec     r13d
+    jmp     .row
+.grow:                                  ; rdi = the group; a stack has whole ones (F, dim: K % 32 = 0)
+    push    rdi
+    mov     r8d, ebp
+    sub     r8d, r13d
+    and     r8d, 15                     ; the row's place
+    mov     edx, r14d
+.gu:
+    mov     r9d, 4                      ; four blocks, or those left
+    cmp     edx, r9d
+    cmovb   r9d, edx
+    mov     r10d, r9d
+    shl     r10d, 8
+    add     r10, rdi                    ; their scales
+    mov     r11d, r9d
+.gb:
+    mov     al, [rsi]
+    mov     [r10 + r8], al
+%assign gg_z 0
+%rep 4
+    mov     eax, [rsi + 1 + 4*gg_z]
+    mov     [rdi + r8*4 + 64*gg_z], eax
+%assign gg_z gg_z + 1
+%endrep
+    add     rsi, 17
+    add     rdi, 256
+    add     r10, 16
+    dec     r11d
+    jnz     .gb
+    mov     rdi, r10
+    sub     edx, r9d
+    jnz     .gu
+    pop     rax                         ; the group again, or past its 16th row the next
+    cmp     r8d, 15
+    cmovne  rdi, rax
     dec     r13d
     jmp     .row
 .adv:
@@ -11759,6 +11806,8 @@ gg_tens:        resb TN_COUNT * TN_SIZE
 gg_zero_end:
 
 section .bss
+alignb 8
+g_gg_mxg:       resd 1                  ; 1: MXFP4 experts in groups of 16 rows (main.asm: AVX-512 VNNI)
 alignb 8
 g_gg_q6:        resd 1                  ; 1: exact mode, --fast-native: Q6_K matrices keep their rows
 g_gg_embq6:     resd 1                  ; ... the tied embedding / LM head is Q6_K rows

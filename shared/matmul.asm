@@ -198,6 +198,7 @@ global q5_batch_any
 global q8_quant_amx
 global q40_slot
 global q40_rows
+global mxg_rows
 global q8_xp
 %endif
 global matmul_q8_0_range_any

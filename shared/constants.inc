@@ -336,7 +336,7 @@
 %define GO_WGU              112         ; the experts' gate rows (E x F), then their up rows
 %define GO_WD               120         ; their down rows (E x dim, F wide)
 %define GO_FL               128         ; GOF_*
-%define GO_WT               136         ; engine weight types: bytes gate | up, down (0 Q8_0, 5 MXFP4)
+%define GO_WT               136         ; engine weight types: bytes gate | up, down (0 Q8_0, 5 MXFP4, 8 MXFP4 in groups of 16 rows)
 %define GO_LT_SZ            144
 %define GOF_SWA             1           ; a sliding-window layer
 %ifdef BARE_METAL

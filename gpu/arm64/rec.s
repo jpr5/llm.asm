@@ -632,6 +632,40 @@ select:
 row_base_match:
         stp     x29, x30, [sp, #-32]!
         str     x0, [sp, #16]
+        mov     w11, #0                         // what the call asks for beyond its op: only a row that says so has it
+        ldr     w9, [x0, #OPA_OP]
+        cmp     w9, #OP_ATTENTION
+        b.ne    11f
+        ldr     w9, [x0, #ATA_WINDOW]
+        cmp     w9, #0
+        mov     w9, #PM_WINDOW
+        csel    w11, wzr, w9, eq
+        ldr     x9, [x0, #ATA_SINK]
+        cbz     x9, 13f
+        orr     w11, w11, #PM_SINK
+        b       13f
+11:     cmp     w9, #OP_MOE_ROUTE
+        ccmp    w9, #OP_MOE_GLU, #4, ne
+        b.ne    13f
+        cmp     w9, #OP_MOE_GLU
+        cset    x12, eq                         // (OP_MOE_GLU without a gate)
+        ldr     x10, [x0, #OPA_W1]
+        cmp     x10, #0
+        csel    x12, x12, xzr, eq
+        ldr     w9, [x0, #MOA_FLAGS]            // (bit 0 alone: every row's)
+        orr     x12, x12, x9, lsr #1
+        ldr     w9, [x0, #MOA_ACT]
+        orr     x12, x12, x9
+        ldr     w9, [x0, #MOA_SUM]
+        orr     x12, x12, x9
+        ldr     x9, [x0, #MOA_BIAS]             // (MOA_BG)
+        orr     x12, x12, x9
+        cmp     x12, #0
+        mov     w9, #PM_MOEX
+        csel    w11, wzr, w9, eq
+13:     ldr     w9, [x1, #PE_MODE]
+        bics    wzr, w11, w9
+        b.ne    8f
         LDRG    w10, ops_mode
         ldr     w9, [x1, #PE_MODE]
         tst     w9, w10

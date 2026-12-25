@@ -3396,10 +3396,34 @@ more than 512 experts or 16 per token, an expert or shared width not a
 multiple of 32, dim over 8192. The Q4_K_M file keeps the experts as Q5_0 /
 Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
 with no arithmetic, the shared expert's up rows Q5_1 (through float32,
-`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory. Nemotron 3.5
-Lightning's file has them as Q4_0 (`gg_q40_rows`: Q8_0 rows of the codes
-c - 8, the block's own scale); the x86 loader writes Q4_0 as Q5_0 rows
-(`gg_q40_q50`: the codes c + 8), so its Q5_0 kernels read them.
+`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory.
+
+Nemotron 3.5 Lightning's file has them as Q4_0, and both engines keep them in
+4 bits, 16.5 GB as in the file: groups of 16 rows, one row a lane of the
+kernel, each block's scales beside its codes. The integer totals are those of
+the codes c - 8 and the float steps those of the Q8_0 rows in their order, so
+the bytes are those of the same weights as Q8_0 rows.
+
+- ARM64: `aarch64/q40.inc`, weight type 8 (`gg_q40g_rows`). With i8mm a vector
+  has 8 bytes of two rows, for `smmla` on two or four tokens at a time and
+  `sdot` on a lone one. Without i8mm (`g_q40_mm` 0, known before the load) it
+  has 4 bytes of four rows, for `sdot` by element on up to four tokens: a lane is
+  a row, so nothing is added across. A group of rows meets all its tokens before
+  the next group. A chunk's jobs are those of `tfb_moe` (`moe_bgu_range`,
+  `moe_bdn_range`), with up to 8 pairs a call. The up job's items go through the
+  experts first, then the blocks of rows: one expert can have many times the
+  tokens of another, and in expert order one thread was left with it while the
+  others waited. One token: a job for the selected experts' up rows, one for their
+  down rows (`moe_q40_range`). The ARMv8.0 build has no `sdot` and keeps Q8_0
+  rows (`gg_q40_rows`).
+- x86-64: `shared/matmul_q40.inc`, `GHL_EWT` 2 (`gg_q40g_row`). `vpdpbusd` on
+  AVX-512 VNNI for up to four tokens at a time, also on CPUs with AMX;
+  `vpmaddubsw` on AVX2 for two. A chunk (`nme_chunk_g`) takes five pool jobs
+  with every expert in each: the routes and the tokens' quantized x, the up
+  rows, h, the down rows, each token's fma chain.
+
+A file with one stack Q4_0 and the other not: Q8_0 rows on ARM64, and on
+x86-64 the Q4_0 one as Q5_0 rows (`gg_q40_q50`: the codes c + 8).
 
 The x86 engine runs them in `shared/nemoe.inc`, in the default build beside
 `granite.inc` (its `moe.inc` belongs to the Qwen3.5 build, which has no

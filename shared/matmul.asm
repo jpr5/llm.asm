@@ -196,6 +196,8 @@ global matmul_q8_0_range_px
 global matmul_q5_0_range_px
 global q5_batch_any
 global q8_quant_amx
+global q40_slot
+global q40_rows
 global q8_xp
 %endif
 global matmul_q8_0_range_any
@@ -1615,6 +1617,7 @@ q5_batch_wide:
     pop     rbp
     pop     rbx
     ret
+%include "matmul_q40.inc"
 section .text
 %endif
 

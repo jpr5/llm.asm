@@ -575,7 +575,7 @@ x_ml_glu:
     je .q40
     cmp r8d,WT_NVFP4
     je .nv
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .words
 %ifndef SASS_SM120
     cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)

@@ -1180,9 +1180,9 @@ align 256
     S_END_KERNEL
 %endmacro
 
-%ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGSM k_x_gs_mx, 1, 0
 XGSM k_x_gs_q4kg, 3, 0
+%ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGSM k_x_gs_nv, 5, 0
 %ifndef XGS_DEEP
 %define XGS_DEEP 2

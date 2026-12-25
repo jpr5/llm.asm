@@ -19,6 +19,9 @@ BUILD = os.path.join(ROOT, "build", "xemu")
 
 
 def kernels(src, defines=()):
+    """(XEMU_SCHED=sm120: with the barriers, waits and stalls of a Blackwell build, under its distances)"""
+    if os.environ.get("XEMU_SCHED") == "sm120":
+        src = xemu.sm120() + src
     code, syms = xemu.assemble(src, defines, extra_inc=[HERE + "/"])
     return xemu.Kernels(code, syms)
 

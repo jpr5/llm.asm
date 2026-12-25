@@ -30,6 +30,7 @@ Needs jinja2 for the template cases (SKIP without it).
 """
 import argparse
 import hashlib
+import http.server
 import importlib.machinery
 import importlib.util
 import json
@@ -41,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(HERE, "tie")))
@@ -180,6 +182,57 @@ http.server.HTTPServer((h, int(p)), H).serve_forever()
             ok("no such model" in str(e), "replay: its server stops and says why")
 
 
+def hostile_server():
+    """verify --url and replay ask a server that may be anybody's: it can't lead the token on to another one, or to one
+    on this computer, nor answer without end."""
+    asked = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+
+    class Hostile(Other):
+        def do_GET(self):
+            if self.path == "/endless":
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b" " * 65536)
+                except OSError:
+                    return
+            self.send_response(int(self.path[1:]))
+            self.send_header("Location", "http://localhost:%d/\x1b[2J" % other.server_port)
+            self.end_headers()
+        do_POST = do_GET
+    other, server = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), h) for h in (Other, Hostile))
+    for x in (other, server):
+        threading.Thread(target=x.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/" % server.server_port
+    for code, body in ((301, None), (302, {}), (303, {}), (307, None), (308, None)):
+        try:
+            tie.http_json(url + str(code), "a-token", body)
+            ok(False, "a server that answers %d is refused" % code)
+        except tie.Refused as e:
+            ok("redirects" in str(e) and "\x1b" not in str(e) and not asked, "a server that answers %d leads nowhere, and the token stays" % code)
+    most, tie.ANSWER_MAX = tie.ANSWER_MAX, 1 << 20
+    try:
+        tie.http_json(url + "endless")
+        ok(False, "an answer without end is refused")
+    except tie.Refused as e:
+        ok("without end" in str(e), "an answer without end is refused")
+    tie.ANSWER_MAX = most
+    for x in (server, other):
+        x.shutdown()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
@@ -202,6 +255,7 @@ def main():
         ok(good, "%s refused: %s" % (f, msg.strip().splitlines()[0][:100]))
 
     talkative()
+    hostile_server()
     if a.tie:
         env = dict(os.environ, TIE_SCRIPT_ONLY="1")
         both = [[os.path.abspath(a.tie)], [sys.executable, os.path.join(HERE, "tie")]]

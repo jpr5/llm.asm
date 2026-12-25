@@ -164,7 +164,18 @@ func number(v any) (*big.Rat, bool) {
 	return nil, false
 }
 
+// numberMost: a longer number is compared digit by digit. Its value would take minutes to
+// work out, and the server or the file it is from can be anybody's.
+const numberMost = 4000
+
+func long(v any) bool { n, ok := v.(json.Number); return ok && len(n) > numberMost }
+
 func equal(a, b any) bool {
+	if long(a) || long(b) {
+		x, ok1 := a.(json.Number)
+		y, ok2 := b.(json.Number)
+		return ok1 && ok2 && x == y
+	}
 	if x, ok := number(a); ok {
 		y, ok := number(b)
 		return ok && x.Cmp(y) == 0

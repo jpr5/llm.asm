@@ -31,8 +31,10 @@
     %endrep
 %endmacro
 
+; XRDOTSC name, lg: 2^lg steps a turn, K a multiple of 32 2^lg
+%macro XRDOTSC 2
 align 256
-k_x_rdots_c:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               231, SR_CTAID_X, CTRL_WR(1, 1)
@@ -77,14 +79,14 @@ k_x_rdots_c:
     S_MOV_I             (100 + _i), 0, CTRL_ALU(1)
     %assign _i (_i + 1)
     %endrep
-    S_SHF_R_U32_I       R98, R98, 8, CTRL_ALU(6)
+    S_SHF_R_U32_I       R98, R98, (5 + %2), CTRL_ALU(6)
     XRC_LOAD            0, 0, PRED_PT
     XRC_LOAD            1, 1, PRED_PT
-.lp:                                    ; eight steps
+.lp:                                    ; eight steps (four)
     S_ISETP_U32_I       CMP_GT, P0, R98, 1, CTRL_ALU(1)
     S_IADD3_I           R98, R98, -1, RZ, CTRL_YLD(13)
     %assign _s 0
-    %rep 8
+    %rep (1 << %2)
     S_NOP               CTRL_WAIT((1 << (_s & 1)), 1)
     %assign _t 0
     %rep 8
@@ -95,7 +97,7 @@ k_x_rdots_c:
     %endrep
     %assign _t (_t + 1)
     %endrep
-    %if _s < 6
+    %if _s < (1 << %2) - 2
     XRC_LOAD            (_s & 1), (_s + 2), PRED_PT
     %else
     XRC_LOAD            (_s & 1), (_s + 2), PRED_P0
@@ -105,7 +107,7 @@ k_x_rdots_c:
     S_NOP               CTRL_WAIT(48, 1)                       ; the addresses are read
     %assign _i 0
     %rep 24
-    S_IMAD_WIDE_U32_I   (2 + 2 * _i), R1, 1024, (2 + 2 * _i), CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   (2 + 2 * _i), R1, (128 << %2), (2 + 2 * _i), CTRL_ALU(1)
     %assign _i (_i + 1)
     %endrep
     S_BRA               .lp, PRED_P0, CTRL_ALU(5)
@@ -161,5 +163,8 @@ k_x_rdots_c:
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+XRDOTSC k_x_rdots_c, 3
+XRDOTSC k_x_nm_rdotsc, 2                 ; Nemotron-H's: rows of 2,688
 
 XRDOTS2 k_x_rdots_1, 0

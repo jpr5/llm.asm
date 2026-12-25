@@ -27,6 +27,7 @@ u32 sel   = dim > 4096 ? 2 : nh % 3 == 0 ? 3 : 4
 u32 lg    = !has(head) || (rows(emb) << 1) >= cols(emb) && CHUNK != 1
 f32 fs    = 1.0 / sqrt(hd) * f32(sel) - 2. + 1.5E-2
 u32 cmp   = theta > 1000.0
+visits count=sel + 2 layer=V < 3 ? V : V - 2
 u32 back  = u32(eps * 1e6) + min(max(dim, 7), nh) - (MAXSEQ - B)
 f32 inf   = 3.4e38
 context cap=max(meta_or(@context_length,4096),512) per_pos=dim*4 reserve=WTS+(hd<<20)
@@ -40,6 +41,7 @@ state cs   dim * 4 when (L + 1) % 4 != 0 zero
 state rs   dim zero
 rope  rp   static dims=hd theta=theta
 rope  ra   angles theta=10000.0 dims=hd/2
+rope  rl   logscale theta=0.5 dims=hd
 
 graph head
   if B > 1 && has(wq[L]|wk)

@@ -23,9 +23,13 @@
 .macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
         CQ      \off, OPA_\slot\()_VA
 .endm
-.macro  QNEW    k, split=0                      // -> x0 = one more launch's slot, or 0
+.macro  QNEW    k, split=0, regs=0              // -> x0 = one more launch's slot, or 0
         IMM     w0, KO_\k
+  .if \regs
+        mov     w1, #\regs
+  .else
         mov     w1, #KR_\k
+  .endif
         IMM     w2, KS_\k
         mov     w3, #KB_\k
         mov     w4, #\split

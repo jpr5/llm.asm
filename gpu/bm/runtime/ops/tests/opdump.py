@@ -24,7 +24,8 @@ OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swi
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
        23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index',
        18: 'norm_add', 19: 'softcap', 27: 'geglu', 28: 'add_bias', 29: 'norm_mul', 30: 'sgate',
-       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto', 37: 'copy', 38: 'hc_cat', 39: 'norm_mix', 40: 'lane'}
+       32: 'conv_ssm', 33: 'ssm_scan', 34: 'ssm_norm', 35: 'relu2', 36: 'addto', 37: 'copy', 38: 'hc_cat', 39: 'norm_mix', 40: 'lane',
+       31: 'res_mix', 41: 'res_ctl', 42: 'conv_res', 43: 'heads', 44: 'attn_rel'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 300: ('rows', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -39,9 +40,10 @@ DELTA = {48: ('state', 8), 56: ('nqk', 1), 60: ('nv', 1), 64: ('dk', 1), 68: ('d
 PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'rope_kv': ATT, 'attention': ATT, 'conv_l2': {**DELTA, 72: ('eps', 2), 76: ('ldx', 1)},
           'delta': DELTA, 'gated_norm': {56: ('eps', 2), 60: ('hdim', 1), 64: ('flags', 1), 68: ('ldz', 1)},
-          'moe_route': {48: ('used', 1), 52: ('flags', 1), 64: ('bias', 6), 92: ('scale', 2)},
+          'moe_route': {48: ('used', 1), 52: ('flags', 1), 64: ('bias', 6), 92: ('scale', 2), 96: ('ds', 6)},
           'moe_glu': {48: ('used', 1), 52: ('flags', 1), 56: ('nexp', 1), 64: ('bg', 6), 72: ('bu', 6), 80: ('bd', 6),
-                      88: ('act', 1), 96: ('ds', 6), 104: ('sum', 1)},
+                      88: ('act', 1), 96: ('ds', 6), 104: ('sum', 1),
+                      112: ('gs', 6), 120: ('beta', 2), 124: ('beta2', 2)},
           'hc_pre': HC, 'hc_act': {**HC, 64: ('ldx', 1)}, 'hc_mix': HC, 'hc_cat': HC,
           'hc_add': {**HC, 60: ('col', 1), 64: ('ldx', 1)},
           'ple_rows': {48: ('state', 8), 56: ('n', 1), 60: ('per', 1), 64: ('eos', 1)},
@@ -53,12 +55,17 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'ssm_scan': {48: ('state', 8), 56: ('nh', 1), 60: ('hdim', 1), 64: ('n', 1), 68: ('groups', 1),
                        72: ('ldz', 1), 76: ('col', 1)},
           'ssm_norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('hdim', 1), 64: ('ldx', 1)},
+          'res_mix': {48: ('n', 1), 52: ('first', 1), 56: ('slots', 1), 60: ('eps', 2)},
+          'res_ctl': {48: ('eps', 2)},
+          'conv_res': {48: ('state', 8), 56: ('c', 2), 60: ('hdim', 1)},
+          'heads': {48: ('scale', 6), 56: ('tau', 9), 64: ('cache', 8), 72: ('nh', 1), 76: ('hdim', 1), 80: ('ring', 1), 84: ('max', 2), 88: ('eps', 2)},
+          'attn_rel': {64: ('kcache', 8), 72: ('vcache', 8), 96: ('nh', 1), 100: ('nkv', 1), 104: ('hdim', 1), 108: ('kvstride', 1), 112: ('scale', 2), 160: ('window', 1), 164: ('ring', 1)},
           'scale': {48: ('c', 2)}, 'softcap': {48: ('c', 2)},
           'norm_mul': {48: ('weight', 6), 56: ('eps', 2), 64: ('c', 2)},
           'norm_mix': {48: ('weight', 6), 56: ('eps', 2), 60: ('c', 2), 64: ('scale', 6), 72: ('wa', 6), 80: ('wb', 6), 88: ('wf', 6),
                        96: ('wr', 6), 104: ('we', 6)},
           'norm_add': {48: ('weight', 6), 56: ('eps', 2), 64: ('scale', 6)}}
-GTYPES = {0: 'f32', 1: 'f16', 2: 'q4_0', 6: 'q5_0', 7: 'q5_1', 8: 'q8_0', 11: 'q3_k', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 21: 'iq3_s', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
+GTYPES = {0: 'f32', 1: 'f16', 2: 'q4_0', 5: 'nvfp4', 6: 'q5_0', 7: 'q5_1', 8: 'q8_0', 11: 'q3_k', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 21: 'iq3_s', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',
        0x22: '>>', 0x30: '+.', 0x31: '-.', 0x32: '*.', 0x33: '/.', 0x37: '<.', 0x38: '>.'}
@@ -108,10 +115,11 @@ class Prog:
         if self.ext:
             h['ext'] = self.ext
             (n,) = self.table('ext', 1, '<I')[0:1][0]
-            need(n in (2, 3, 7), 'extension count %d' % n)
+            need(n in (2, 3, 7, 9), 'extension count %d' % n)
             h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
             h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n >= 3 else NONE
-            h['tt'], h['cache'], h['check'], h['sh'] = struct.unpack_from('<IIII', b, self.ext + 16) if n == 7 else (0, NONE, NONE, 0)
+            h['tt'], h['cache'], h['check'], h['sh'] = struct.unpack_from('<IIII', b, self.ext + 16) if n >= 7 else (0, NONE, NONE, 0)
+            h['visits'], h['layer'] = struct.unpack_from('<II', b, self.ext + 32) if n == 9 else (NONE, NONE)
             self.secs[-1] = ('ext', self.ext, self.ext + 4 + 4 * n)
             need(h['rx'] or h['tx'] or h['req'] != NONE or h['tt'] or h['cache'] != NONE or h['check'] != NONE or h['sh'], 'an empty extension table')
             self.extsecs.append('ext')
@@ -170,7 +178,7 @@ class Prog:
                 self.eref(w)
             need(z in (0, 1), 'state zero flag')
         for k, t, d in self.ropes:
-            need(k in (1, 2), 'rope kind %d' % k)
+            need(k in (1, 2, 3), 'rope kind %d' % k)
             self.eref(t)
             self.eref(d)
         for r, f, a in self.rx:
@@ -180,8 +188,8 @@ class Prog:
             if f != NONE:
                 self.tref(f)
         for (k, a, r, n) in self.tx:
-            need(k in (0, 1, 2, 3, 4), 'row order %d' % k)
-            need((k in (0, 3)) == (a == NONE) and (k == 2) == (r != NONE) and (k == 2) == (n != NONE),
+            need(k in (0, 1, 2, 3, 4, 5), 'row order %d' % k)
+            need((k in (0, 3, 5)) == (a == NONE) and (k == 2) == (r != NONE) and (k == 2) == (n != NONE),
                  'row order %d expressions' % k)
             for e in (a, r, n):
                 if e != NONE:
@@ -278,6 +286,8 @@ class Prog:
                 st.append({6: 'L', 10: 'B', 11: 'WTS', 12: 'MAXSEQ', 13: 'EXACT', 14: 'CHUNK'}[c])
             elif c == 15:
                 st.append('count(%s)' % self.sref(imm()))
+            elif c == 0x29:
+                st.append('V')
             elif c == 0x27:
                 st.append('DRAFT')
             elif c == 0x28:
@@ -389,6 +399,8 @@ class Prog:
             o.append('requires ' + self.eref(h['req']))
         if h.get('check', NONE) != NONE:
             o.append('check ' + self.eref(h['check']))
+        if h.get('visits', NONE) != NONE:
+            o.append('visits count=%s layer=%s' % (self.eref(h['visits']), self.eref(h['layer'])))
         o.append('strings ' + ' '.join('%d:"%s"' % x for x in enumerate(self.strings)))
         for i, (e, f) in enumerate(self.scalars):
             o.append('%s s%d = %s' % ('f32' if f else 'u32', i, self.eref(e)))
@@ -403,6 +415,8 @@ class Prog:
                 perm = ' perm partial hd=%s rot=%s rows=%s' % (self.eref(pa), self.eref(pr), self.eref(pn))
             elif pk == 3:
                 perm = ' perm experts'
+            elif pk == 5:
+                perm = ' perm floats'
             elif pk == 4:
                 perm = ' perm pad to=%s' % self.eref(pa)
             shape = ' shape k=%s%s' % (self.eref(sk), '' if sm == NONE else ' m=' + self.eref(sm))
@@ -420,7 +434,7 @@ class Prog:
             x = ''.join(s for s in ((' rot=' + self.eref(rr)) if rr != NONE else '',
                                     (' freqs=' + self.tref(rf)) if rf != NONE else '',
                                     (' factor=' + self.eref(ra)) if ra != NONE else ''))
-            o.append('rope r%d %s theta=%s dims=%s%s' % (i, {1: 'static', 2: 'angles'}[k], self.eref(t), self.eref(d), x))
+            o.append('rope r%d %s theta=%s dims=%s%s' % (i, {1: 'static', 2: 'angles', 3: 'logscale'}[k], self.eref(t), self.eref(d), x))
         for g in ('forward', 'head'):
             o.append('graph ' + g)
             o += self.code[g]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""test_gemma_shapes.py [TIEOPS] [--keep DIR] [--models 12b,31b,26b-a4b,muse]: the real shapes of Gemma 4 12B, 31B and
-26B-A4B, and of Muse Glimmer 1.5 30B, start and record, without a GPU.
+"""test_gemma_shapes.py [TIEOPS] [--keep DIR] [--models 12b,31b,26b-a4b,muse,inkling]: the real shapes of Gemma 4 12B, 31B and
+26B-A4B, of Muse Glimmer 1.5 30B and of Inkling 2 Mini, start and record, without a GPU.
 
 The small files of gen_fam_gguf.py have the real head groupings and small everything else. Here: sparse files with
 the real models' dimensions, layer pattern, vocabulary size and per-tensor types (their matrices are holes, so a
@@ -23,13 +23,16 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
 import gemma_test as gt  # noqa: E402
 import muse_test as mt  # noqa: E402
+import inkling_test as it  # noqa: E402
 
 Q8, Q4, Q6 = gt.T_Q8_0, gt.T_Q4_K, gt.T_Q6_K
 MODELS = {"12b": dict(dim=3840, hidden=15360, layers=48, heads=16, kvs=8, kvg=1),
           "31b": dict(dim=5376, hidden=21504, layers=60, heads=32, kvs=16, kvg=4),
           "26b-a4b": dict(dim=2816, hidden=2112, layers=30, heads=16, kvs=8, kvg=2, moe=(128, 8, 704)),
-          "muse": dict(dim=6656, hidden=19968, layers=52, heads=32, kvh=2)}
-MIXES = {"muse": ("q4_k", "q4_k_m")}          # (Meta's file; Q6_K among the types)
+          "muse": dict(dim=6656, hidden=19968, layers=52, heads=32, kvh=2),
+          "inkling": dict(dim=2304, heads=24, kvh=8, hd=128, layers=24, block=6, core=(6, 18), passes=3, rank=64, experts=128, used=8, ffn=1152,
+                          window=1024, extent=1024, floor=8192, q8_from=20, padded=201024)}
+MIXES = {"muse": ("q4_k", "q4_k_m"), "inkling": ("ud-q4_k_m",)}      # (Meta's file; Q6_K among the types)
 WINDOW = 1024
 RAN = (("31b", "q4_k_m"), ("31b", "q8_0"), ("26b-a4b", "q4_k_m"))   # (the 31B's Q8_0 rows are Qwen3's, by the width)
 
@@ -59,10 +62,17 @@ def write_muse(mix):
                     types=t, blank=True, **m)
 
 
+def write_inkling():
+    rng = np.random.default_rng(1)
+    tokens, ttypes, merges = it.vocabulary(rng)
+    more = range(len(tokens), 200058)
+    return it.build(rng, vocab=(tokens + [b"<more%d>" % i for i in more], ttypes + [1] * len(more), merges), blank=True, **MODELS["inkling"])
+
+
 def write(path, name, mix, vocab):
     m = MODELS[name]
     pattern = [(i + 1) % 6 != 0 for i in range(m["layers"])]
-    head, vecs, size = write_muse(mix) if name == "muse" else gt.build(np.random.default_rng(1), dim=m["dim"], hidden=m["hidden"], pattern=pattern, heads=m["heads"],
+    head, vecs, size = write_muse(mix) if name == "muse" else write_inkling() if name == "inkling" else gt.build(np.random.default_rng(1), dim=m["dim"], hidden=m["hidden"], pattern=pattern, heads=m["heads"],
                                 kvs=m["kvs"], hds=256, kvg=m["kvg"], hdg=512, window=WINDOW, softcap=30.0, vocab=vocab[0],
                                 merges=vocab[1], types=types_of(mix, m["layers"], m.get("moe")), ctx=262144, moe=m.get("moe"),
                                 blank=True)

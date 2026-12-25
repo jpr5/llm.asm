@@ -92,6 +92,7 @@ a_x_quant:
         ret
 
 // the matrix products' common part
+        .globl  mm_common
 mm_common:
         CQ      0x160, OPA_OUT_VA
         CQ      0x168, OPA_W
@@ -245,6 +246,7 @@ a_x_attn:
 // att_groups() -> w9 CTAs in x for the kernels of groups of 4: a group of 8 (of
 // heads of 256: of 6 and 7, too) is two on one KV head, which take 8 less the
 // group's heads twice
+        .globl  att_groups
 att_groups:
         ldr     w10, [x1, #ATA_NH]
         ldr     w9, [x1, #ATA_NKV]
@@ -545,6 +547,7 @@ a_x35_conv:
         mov     w11, #1
         GRID    w9, w11, w11
 9:      LEAVE
+        .globl  conv_bank
 conv_bank:
         OA      0x160, IN
         CQ      0x168, OPA_W
@@ -1004,7 +1007,14 @@ p_x35_dot:
         tst     w9, #255
         cset    w0, eq
         ret
-p_x35_dotf:                             // (k_x_dot_q8f and k_x_dot_f32f: no Blackwell chip has run them)
+p_x35_dotf:                             // k_x_dot_q8f, k_x_dot_f32f, for rows of 512 k values: no Blackwell chip
+        ldr     w9, [x0, #OPA_K]                // has run them, so for the mixtures, which are under test as a whole, and
+        tst     w9, #511                        // with the kernels under test
+        b.ne    no
+        LDRG    x9, g_moe
+        LDRG    x10, g_new
+        orr     x9, x9, x10
+        cbnz    x9, p_x35_dot
         b       no
 p_x35_conv:
         ldr     w10, [x0, #OPA_M]

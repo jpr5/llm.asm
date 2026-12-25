@@ -25,6 +25,9 @@
 
 section Q8X_TEXT
 
+global q4g_slot
+global q4g_rows
+
 ; q4g_slot(rdi = x, rsi = K, rdx = slot): x quantized (quantize_x_q8_0) into it
 q4g_slot:
     lea     rcx, [rdx + Q40S_XS]
@@ -185,7 +188,7 @@ q4g_rows:
     shl     r9, 2
     mov     [rsp + Q4G_R0], r8
     mov     [rsp + Q4G_R1], r9
-    vpbroadcastb zmm31, [rel q5_c0f]
+    vpbroadcastb zmm31, [rel q40_c0f]
     vpbroadcastd zmm28, [rel q4kf_dw15]
     vpbroadcastd zmm27, [rel q4k_dw3]
 .batch:                                 ; up to Q4G_N items, every group of rows

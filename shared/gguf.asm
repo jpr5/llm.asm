@@ -885,9 +885,14 @@ mr_f_%1_e:
     mov     [rel gg_d2], rax
 %endif
     MR_ROWTYPE %3, %{4:-1}
-%if mr_lay == LAY_GM && mr_x
+%if mr_x && (mr_lay == LAY_GM || (mr_lay == LAY_Q35 && XG_ON))
     cmp     dword [rel g_gg_mxg], 0     ; the experts' Q8_0, Q4_K rows in groups of 16
     je      %%nog
+%if mr_lay == LAY_Q35
+    MR_W    eax, DIM                    ; (moe.inc's room for a row of x: MOE_BDIM)
+    cmp     eax, 4096
+    ja      %%nog
+%endif
     test    ecx, ecx
     mov     ecx, ET_Q4G
     mov     eax, ET_Q8G
@@ -895,6 +900,25 @@ mr_f_%1_e:
 %%nog:
 %endif
     mov     [rel gg_rt], ecx
+%if mr_lay == LAY_GH
+%ifidn %1, SIN
+    cmp     dword [rel g_gg_mxg], 0     ; a Mamba-2 layer's input matrix, Q5_0 in the file: in
+    je      %%nos                       ; 5 bits, in groups of 16 rows (granite.inc gh_win)
+    lea     edi, [r12 + K_%4]
+    call    gg_rec
+    cmp     qword [rax + TN_TYPE], GT_Q5_0
+    mov     ecx, [rel gg_rt]
+    jne     %%nos0
+    MR_W    eax, %5
+    test    al, 15
+    jnz     %%nos0
+    mov     ecx, ET_Q5G
+%%nos0:
+    mov     [rel gg_rt], ecx
+%%nos:
+    mov     ecx, [rel gg_rt]
+%endif
+%endif
 %if mr_lay == LAY_GM
     mov     rax, [rel gg_gm_cur]
     mov     [rax + GM_WT + MRB_GM_%1], cl
@@ -8222,6 +8246,8 @@ gg_rows:
 %if GH_ON
     cmp     r13d, ET_Q40
     je      .q40
+%endif
+%if XG_ON
     cmp     r13d, ET_Q8G
     jae     .grp
 %endif
@@ -8250,6 +8276,8 @@ gg_rows:
     neg     ecx
     and     ecx, 15
     call    gg_q40g_row
+%endif
+%if XG_ON
 .gnext:
     lea     eax, [rbp - 1]
     test    al, 15
@@ -8259,8 +8287,10 @@ gg_rows:
     add     [rsp], rax
     jmp     .next
 .grp:                                   ; the row as ever, then into its lane
+%if GH_ON
     cmp     r13d, ET_Q5G
     je      .grp5
+%endif
     lea     rdi, [rel gg_gbuf]
     mov     ecx, [rbx + TN_TYPE]
     xor     r8d, r8d
@@ -8281,6 +8311,7 @@ gg_rows:
     cmovne  rax, r8
     call    rax
     jmp     .gnext
+%if GH_ON
 .grp5:
     cmp     qword [rbx + TN_TYPE], GT_Q4_0 ; (beside another type: first as Q5_0 blocks)
     jne     .g5
@@ -8295,6 +8326,7 @@ gg_rows:
     and     ecx, 15
     call    gg_q5g_row
     jmp     .gnext
+%endif
 %endif
 .done:
     add     rsp, 40
@@ -8498,7 +8530,7 @@ gg_q40g_row:
     ret
 %endif
 
-%if GH_ON
+%if XG_ON
 ; gg_q8g_row, gg_q4g_row(rsi = engine row, rdi = its group, edx = K, ecx = its
 ; place there, 0 .. 15): a Q8_0 (Q4_K) row into its lane of a group of 16
 ; (matmul_q40.inc; matmul_q4g.inc). Leaf; clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
@@ -11995,7 +12027,7 @@ gg_zero_end:
 section .bss
 alignb 8
 g_gg_mxg:       resd 1                  ; 1: the experts in groups of 16 rows (main.asm: AVX-512 VNNI)
-%if GH_ON
+%if XG_ON
 alignb 64
 gg_gbuf:        resb 32768              ; gg_rows: a row on its way into a group (K + K / 16, vector writes past it)
 %endif

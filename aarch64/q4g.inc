@@ -267,6 +267,81 @@
         sdot    v\d\().4s, v27.16b, v\x\().4b[\l]
 .endm
 
+// one item (what writing has): both nibbles of a code vector from one load, so two sub-blocks at
+// once, accumulators \a and \a + 1: totals v0 .., v8 ..; mm as above (0 or 2)
+.macro  Q4G_ONE mm, a
+        .irp    v, 0, 1, 2, 3, 8, 9, 10, 11
+        Q4G_Z   \v
+        .endr
+        .if     \mm == 2
+        ldp     q16, q17, [x5], #32
+        ldp     q18, q19, [x5], #32
+        .irp    z, 0, 1, 2, 3
+        Q4G_OZ  \z, \z, 16, 18
+        .endr
+        .irp    z, 0, 1, 2, 3
+        Q4G_OZ  (4 + \z), \z, 17, 19
+        .endr
+        .else
+        .irp    v, 4, 5, 6, 7, 12, 13, 14, 15
+        Q4G_Z   \v
+        .endr
+        .irp    c, 0, 1, 2, 3
+        ldr     d16, [x5, #(8 * \c)]
+        ldr     d17, [x5, #(8 * \c + 32)]
+        dup     v16.2d, v16.d[0]
+        dup     v17.2d, v17.d[0]
+        Q4G_OP  (128 * \c), 0, 1, 8, 9
+        Q4G_OP  (128 * \c + 32), 2, 3, 10, 11
+        Q4G_OP  (128 * \c + 64), 4, 5, 12, 13
+        Q4G_OP  (128 * \c + 96), 6, 7, 14, 15
+        .endr
+        add     x5, x5, #64
+        .endif
+        ldp     q24, q25, [x15], #32
+        ldp     q26, q27, [x15], #32
+        .if     \mm == 2
+        Q4G_AC4 0, \a, x9, 0, 1, 2, 3
+        .else
+        Q4G_ACP 0, \a, x9, addp, 0, 1, 2, 3, 4, 5, 6, 7
+        .endif
+        ldp     q24, q25, [x15], #32
+        ldp     q26, q27, [x15], #32
+        .if     \mm == 2
+        Q4G_AC4 0, (\a + 1), x9, 8, 9, 10, 11
+        .else
+        Q4G_ACP 0, (\a + 1), x9, addp, 8, 9, 10, 11, 12, 13, 14, 15
+        .endif
+.endm
+.macro  Q4G_OP  o, a, b, c, d
+        ldp     q20, q21, [x17, #\o]
+        ushr    v22.16b, v20.16b, #4
+        ushr    v23.16b, v21.16b, #4
+        and     v20.16b, v20.16b, v28.16b
+        and     v21.16b, v21.16b, v28.16b
+        sdot    v\a\().4s, v20.16b, v16.16b
+        sdot    v\b\().4s, v21.16b, v16.16b
+        sdot    v\c\().4s, v22.16b, v17.16b
+        sdot    v\d\().4s, v23.16b, v17.16b
+.endm
+.macro  Q4G_OZ  z, l, lo, hi
+        ldp     q24, q25, [x17, #(64 * \z)]
+        ldp     q26, q27, [x17, #(64 * \z + 32)]
+        ushr    v20.16b, v24.16b, #4
+        ushr    v21.16b, v25.16b, #4
+        ushr    v22.16b, v26.16b, #4
+        ushr    v23.16b, v27.16b, #4
+        and     v24.16b, v24.16b, v28.16b
+        and     v25.16b, v25.16b, v28.16b
+        and     v26.16b, v26.16b, v28.16b
+        and     v27.16b, v27.16b, v28.16b
+        Q4G_LS  \l, \lo, 0, 1, 2, 3
+        sdot    v8.4s, v20.16b, v\hi\().4b[\l]
+        sdot    v9.4s, v21.16b, v\hi\().4b[\l]
+        sdot    v10.4s, v22.16b, v\hi\().4b[\l]
+        sdot    v11.4s, v23.16b, v\hi\().4b[\l]
+.endm
+
 // the batch at x16 (its first item's record), F at x14: a super-block's codes against \n items
 .macro  Q4G_ITEMS n, mm
         ldp     x5, x9, [x16]
@@ -281,11 +356,17 @@
         add     x15, sp, #Q4G_TAB
         mov     x13, #2
 30:
+        .if     \n == 1
+        Q4G_ONE \mm, 0
+        add     x17, x17, #512
+        Q4G_ONE \mm, 2
+        .else
         Q4G_SUB \n, \mm, 0, 0
         Q4G_SUB \n, \mm, 1, 1
         add     x17, x17, #512
         Q4G_SUB \n, \mm, 0, 2
         Q4G_SUB \n, \mm, 1, 3
+        .endif
         add     x17, x17, #512
         subs    x13, x13, #1
         b.ne    30b

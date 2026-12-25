@@ -43,6 +43,15 @@
 
 section Q8X_TEXT
 
+global q40_slot
+global q40_rows
+global mxg_rows
+global q8g_rows
+global q5g_rows
+section .rodata
+q40_c0f:    db 0x0F
+section Q8X_TEXT
+
 ; q40_slot(rdi = x, rsi = K, rdx = slot): x quantized (quantize_x_q8_0) into it
 q40_slot:
     push    rbx
@@ -442,7 +451,7 @@ q40_rows:
 %if Q8V
     cmp     dword [rel g_q8vnni], 0
     je      .avx2
-    vpbroadcastb zmm31, [rel q5_c0f]
+    vpbroadcastb zmm31, [rel q40_c0f]
 .g5:
     mov     rsi, [rsp]
     mov     rdx, [rsp + 8]
@@ -473,7 +482,7 @@ q40_rows:
     jmp     .out
 .avx2:
 %endif
-    vpbroadcastb ymm15, [rel q5_c0f]
+    vpbroadcastb ymm15, [rel q40_c0f]
     vpbroadcastw ymm14, [rel q8_one16]
 .g2:
     mov     rsi, [rsp]
@@ -538,7 +547,7 @@ mxg_rows:
     add     rdi, r8
     shl     r9, 2
     mov     [rsp + 24], r9
-    vpbroadcastb zmm31, [rel q5_c0f]
+    vpbroadcastb zmm31, [rel q40_c0f]
     vbroadcasti32x4 zmm30, [rel mxg_v12]
     vpbroadcastd zmm29, [rel mxg_one]
     vpbroadcastd zmm28, [rel mxg_2m128]
@@ -678,7 +687,7 @@ q5g_rows:
     add     rdi, r8
     shl     r9, 2
     mov     [rsp + 24], r9
-    vpbroadcastb zmm31, [rel q5_c0f]
+    vpbroadcastb zmm31, [rel q40_c0f]
     vpbroadcastb zmm30, [rel q5g_c10]
 .g5:
     mov     rsi, [rsp]

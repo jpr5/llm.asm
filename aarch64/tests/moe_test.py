@@ -21,6 +21,9 @@ On the files gen_moe_gguf.py wrote (DIR/moe.json):
   modes    a chat prompt of two chunks read in chunks (the default) gives the
            last logits and the text of one token at a time (--dump-all-logits)
   bad      each refusal prints its line, exit status 2
+  same     with --same: every binary's bytes of the threads and modes checks are the
+           first one's (exact mode of the ARM and x86 engines)
+A --bin or --native may have flags after the path; --native runs without --run.
 moe.json's "loose" names files and the tolerances that replace these for the
 14-token prompt: "long" (of the spread) and "sets", for files where an int8
 rounding that falls the other way flips a near tie of the router and the
@@ -47,7 +50,8 @@ LONG = [5, 1000, 1200, 198, 2000, 3000, 77, 10000, 10001, 10002, 3, 4, 5, 6]
 
 
 def tag(b):
-    return os.path.join(os.path.basename(os.path.dirname(b)), os.path.basename(b))
+    path, *flags = b.split()
+    return " ".join([os.path.join(os.path.basename(os.path.dirname(path)), os.path.basename(path))] + flags)
 
 
 def run(cmd, run_prefix):
@@ -58,7 +62,7 @@ def logits(binp, model, toks, threads, run_prefix, experts=None, extra=()):
     with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as f:
         path = f.name
     try:
-        r = run([binp, "-m", model, "--raw", "--tokens", ",".join(map(str, toks)), "-n", "4", "-t", str(threads),
+        r = run(binp.split() + ["-m", model, "--raw", "--tokens", ",".join(map(str, toks)), "-n", "4", "-t", str(threads),
                  "--dump-all-logits", path] + (["--dump-experts", experts] if experts else []) + list(extra),
                 run_prefix)
         if r.returncode:
@@ -70,14 +74,16 @@ def logits(binp, model, toks, threads, run_prefix, experts=None, extra=()):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", action="append", required=True)
+    ap.add_argument("--bin", action="append", default=[])
+    ap.add_argument("--native", action="append", default=[], help="a binary run without --run")
+    ap.add_argument("--same", action="store_true", help="every binary's bytes are the first one's")
     ap.add_argument("--dir", required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--quick", action="store_true", help="one-token prompts and the thread check only")
     ap.add_argument("--hashes", help="write the sha256 of each file's and binary's thread-check bytes "
                     "(logits and text) to this JSON file, to compare engines on other machines")
     a = ap.parse_args()
-    rp = a.run.split()
+    bins = [(b, a.run.split()) for b in a.bin] + [(b, []) for b in a.native]
     np.seterr(over="ignore")
     files = json.load(open(os.path.join(a.dir, "moe.json")))
     ok = True
@@ -99,7 +105,8 @@ def main():
             ref.route_log = []
             want[tuple(p)] = ref.logits(p)
             routes[tuple(p)] = np.stack(ref.route_log, 1)          # [tokens, layers, k]
-        for b in a.bin:
+        same = {}
+        for b, rp in bins:
             tight = 0
             for p in prompts:
                 tol = lo.get("long", 2e-2) if len(p) > 1 else 2e-2
@@ -133,6 +140,7 @@ def main():
                 l, out = logits(b, model, LONG, t, rp)
                 seen.add((l.tobytes(), out))
             check(len(seen) == 1, "threads %s %s: the same bytes at 1, 3, 8, 17" % (name, tag(b)))
+            same.setdefault("threads", []).append(seen)
             if a.hashes is not None:
                 lb, ob = next(iter(seen))
                 hashes["%s %s" % (name, tag(b))] = hashlib.sha256(lb + b"\0" + ob).hexdigest()
@@ -141,19 +149,23 @@ def main():
                 # their inputs per 256, by design not one token's bytes
                 pr = ["-p", "Hello there, how are you today? " * 14, "-n", "8", "-t", "4", "--no-q4k-batch"]
                 with tempfile.TemporaryDirectory() as d:
-                    x = run([b, "-m", model] + pr + ["--dump-logits", d + "/c"], rp).stdout
-                    y = run([b, "-m", model] + pr + ["--dump-logits", d + "/o", "--dump-all-logits", d + "/a"],
+                    x = run(b.split() + ["-m", model] + pr + ["--dump-logits", d + "/c"], rp).stdout
+                    y = run(b.split() + ["-m", model] + pr + ["--dump-logits", d + "/o", "--dump-all-logits", d + "/a"],
                             rp).stdout
-                    same = open(d + "/c", "rb").read() == open(d + "/o", "rb").read()
+                    alike = open(d + "/c", "rb").read() == open(d + "/o", "rb").read()
                     strip = lambda s: b"\n".join(l for l in s.split(b"\n") if not l.startswith(b"[asm-llm]"))
+                    same.setdefault("modes", []).append((open(d + "/c", "rb").read(), strip(x)))
                     if a.hashes is not None:
                         hashes["%s %s chat" % (name, tag(b))] = hashlib.sha256(
                             open(d + "/c", "rb").read() + b"\0" + strip(x)).hexdigest()
-                check(same and strip(x) == strip(y), "modes %s %s: chunked prompt == one token at a time (logits, text)"
+                check(alike and strip(x) == strip(y), "modes %s %s: chunked prompt == one token at a time (logits, text)"
                       % (name, tag(b)))
+        if a.same:
+            for what, got in same.items():
+                check(all(g == got[0] for g in got), "same %s: %s, %d binaries, the same bytes" % (name, what, len(got)))
     for name, line in files["bad"].items():
-        for b in a.bin:
-            r = run([b, "-m", os.path.join(a.dir, name), "-p", "hi", "-n", "1"], rp)
+        for b, rp in bins:
+            r = run(b.split() + ["-m", os.path.join(a.dir, name), "-p", "hi", "-n", "1"], rp)
             err = r.stderr.decode(errors="replace").strip().split("\n")[0]
             check(r.returncode == 2 and err == line, "bad %s %s: %s" % (name, tag(b), err))
     if a.hashes is not None:

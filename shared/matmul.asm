@@ -196,13 +196,6 @@ global matmul_q8_0_range_px
 global matmul_q5_0_range_px
 global q5_batch_any
 global q8_quant_amx
-global q40_slot
-global q40_rows
-global mxg_rows
-global q8g_rows
-global q5g_rows
-global q4g_rows
-global q4g_slot
 global q8_xp
 %endif
 global matmul_q8_0_range_any
@@ -1622,8 +1615,10 @@ q5_batch_wide:
     pop     rbp
     pop     rbx
     ret
+%ifndef QWEN35
 %include "matmul_q40.inc"
 %include "matmul_q4g.inc"
+%endif
 section .text
 %endif
 
@@ -3448,6 +3443,8 @@ matmul_q8_0_range_any_lone:
 %include "matmul_q4kv.inc"
 %include "matmul_q4ka.inc"
 %include "matmul_q8e.inc"
+%include "matmul_q40.inc"
+%include "matmul_q4g.inc"
 %endif
 %if Q4KF35
 %include "matmul_q4kf.inc"

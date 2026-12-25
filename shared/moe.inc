@@ -72,7 +72,13 @@
 %define MJ_DRB          184             ; ... output rows per item of the down job
 %define MJ_FGU          192             ; ... kernels with a token range: gate | up, down
 %define MJ_FDN          200
+%define MJ_GGU          208             ; rows in groups (types 9 Q8_0, 10 Q4_K; else 0): their
+%define MJ_GDN          216             ; kernels, gate | up and down
 %define MJ_SIZE         256
+%define MOE_TG          9               ; the weight types from here on: rows in groups of 16
+%define MOE_GSX         (Q40S_X + MOE_BDIM + 64)  ; a slot (q40_slot, q4g_slot) for x
+%define MOE_GSH         (Q40S_X + MOE_MAX_F + 64) ; and for an h
+%define MOE_GP          8               ; pairs a block of rows serves at a time
 ; moe_xp records (32 bytes: codes, scales, sums, weight type)
 %define XP_XGU          0               ; x, the experts' gate | up type
 %define XP_XSH          32              ; x, the shared expert's gate | up type
@@ -101,6 +107,10 @@ extern q4kf_nf
 ; as a range of batch slots
 %if FAST_Q8 && AVX1 == 0 && Q35B
 %define MOE_PJ 1
+extern q8g_rows
+extern q4g_rows
+extern q40_slot
+extern q4g_slot
 extern q8f_vnni_tr
 extern q4ke_tr
 extern q8v_prep
@@ -140,11 +150,13 @@ global q35_moe_dump_fd
     mov     [%1 + 24], %3
 %endmacro
 
-; %1 = bytes of a row of K = %2 weights of engine type %3 (0 Q8_0, 2 Q4_K): K (or K / 2) + K / 16
+; %1 = bytes of a row of K = %2 weights of engine type %3 (0, 9 Q8_0, 2, 10 Q4_K): K (or K / 2) + K / 16
 %macro MOE_RS 3
     mov     %1, %2
-    cmp     %3, 2
-    jne     %%q8
+    test    %3, %3
+    jz      %%q8
+    cmp     %3, MOE_TG
+    je      %%q8
     shr     %1, 1
 %%q8:
     push    %2
@@ -254,6 +266,21 @@ moe_ffn:
     mov     rax, [rbp + MJ_K]
     imul    rax, [rbp + MJ_F]
     shr     rax, 1                      ; k * 2F / MOE_RB items
+%if MOE_PJ
+    cmp     qword [rbp + MJ_GGU], 0     ; rows in groups: 32 rows an item
+    je      .nexp
+    shr     rax, 3
+    push    rax
+    push    rax
+    mov     rdi, [rbx + CTX_BUF_XB]
+    mov     rsi, [rbp + MJ_DIM]
+    lea     rdx, [rel moe_gsx]
+    mov     rcx, [rbp + MJ_TGU]
+    call    moe_gslot
+    pop     rax
+    pop     rax
+.nexp:
+%endif
     mov     [rbp + MJ_NEXP], rax
     mov     rsi, [rbp + MJ_FS]
     shr     rsi, 1                      ; and 2 Fs / MOE_RB
@@ -274,6 +301,19 @@ moe_ffn:
     lea     rsi, [rdi + r14*4]
     mov     rdx, r14
     call    silu_mul_avx2
+%if MOE_PJ
+    cmp     qword [rbp + MJ_GGU], 0
+    je      .sq
+    mov     rdi, r15
+    mov     rsi, r14
+    imul    rdx, r13, MOE_GSH
+    lea     rcx, [rel moe_gsh]
+    add     rdx, rcx
+    mov     rcx, [rbp + MJ_TDN]
+    call    moe_gslot
+    jmp     .sq_n
+.sq:
+%endif
     mov     rax, r13
     shl     rax, 5
     lea     rcx, [rel moe_xp]
@@ -284,6 +324,7 @@ moe_ffn:
     mov     rcx, [rax + 8]
     mov     r8, [rax + 16]
     call    quantize_x_q8_0_to
+.sq_n:
     inc     r13
     cmp     r13, [rbp + MJ_K]
     jb      .swiglu
@@ -448,6 +489,21 @@ moe_setup:
     MOE_XP  rcx + XP_HS, MOE_MAX_K, edx
     mov     [rbp + MJ_TGU], r13
     mov     [rbp + MJ_TDN], r14
+%if MOE_PJ
+    xor     eax, eax
+    mov     [rbp + MJ_GGU], rax
+    cmp     r13d, MOE_TG
+    jb      .rows
+    lea     r8, [rel q8g_rows]
+    lea     r9, [rel q4g_rows]
+    mov     rax, r8
+    cmovne  rax, r9
+    mov     [rbp + MJ_GGU], rax
+    cmp     r14d, MOE_TG
+    cmovne  r8, r9
+    mov     [rbp + MJ_GDN], r8
+.rows:
+%endif
     mov     [rbp + MJ_TSGU], r15
     mov     [rbp + MJ_TSDN], rdx
 %assign s 0
@@ -712,6 +768,47 @@ moe_gu_range:
     mov     rax, rbx
     sub     rax, [rbp + MJ_NEXP]
     jae     .shared
+%if MOE_PJ
+    cmp     qword [rbp + MJ_GGU], 0
+    je      .rows
+    ; rows in groups: slot b / (F / 16), rows 32 bb of [gate F | up F]
+    mov     rcx, [rbp + MJ_F]
+    shr     rcx, 4
+    mov     rax, rbx
+    xor     edx, edx
+    div     rcx
+    lea     rsi, [rel moe_sel]
+    mov     edi, [rsi + rax*4]          ; the slot's expert
+    mov     r15, [rbp + MJ_F]
+    imul    rax, r15
+    shl     rax, 3
+    shl     rdx, 5
+    lea     rax, [rax + rdx*4]
+    lea     rsi, [rel moe_gu]
+    add     rax, rsi                    ; the block's output
+    cmp     rdx, r15
+    jb      .gg
+    add     rdi, [rbp + MJ_E]
+    sub     rdx, r15
+.gg:
+    imul    rdi, r15
+    add     rdi, rdx                    ; its first row in the stack
+    imul    rdi, [rbp + MJ_RSGU]
+    add     rdi, [rbp + MJ_EGU]
+    lea     rsi, [rel moe_gsx]
+    push    rax                         ; the item {slot, out}
+    push    rsi
+    mov     rsi, rsp
+    mov     edx, 1
+    mov     rcx, [rbp + MJ_DIM]
+    xor     r8d, r8d
+    mov     r9d, 32
+    call    [rbp + MJ_GGU]
+    add     rsp, 16
+    inc     rbx
+    jmp     .lp
+.rows:
+%endif
     mov     rcx, [rbp + MJ_F]
     shr     rcx, 1                      ; blocks per slot
     mov     rax, rbx
@@ -811,6 +908,25 @@ moe_dn_range:
     shl     rdx, 2
     lea     rcx, [rel moe_y]
     add     rdx, rcx                    ; moe_y[slot]
+%if MOE_PJ
+    cmp     qword [rbp + MJ_GGU], 0
+    je      .exr
+    imul    rax, rax, MOE_GSH
+    lea     rcx, [rel moe_gsh]
+    add     rax, rcx
+    push    rdx                         ; the item {slot, out}
+    push    rax
+    mov     rsi, rsp
+    mov     edx, 1
+    mov     rcx, [rbp + MJ_F]
+    mov     r8, r13
+    mov     r9, r14
+    call    [rbp + MJ_GDN]
+    add     rsp, 16
+    inc     r15
+    jmp     .ex
+.exr:
+%endif
     shl     rax, 5
     lea     rsi, [rel moe_xp + XP_H]
     add     rsi, rax
@@ -1072,10 +1188,16 @@ moe_chunk:
     cmp     rcx, r10
     jb      .grp
 %if MOE_PJ
+    cmp     qword [rbp + MJ_GGU], 0
+    je      .pj
+    call    moe_pjg                     ; rows in groups
+    jmp     .pj_done
+.pj:
     call    moe_pj_ok
     test    eax, eax
     jz      .per_expert
     call    moe_pj                      ; c and d as pool jobs
+.pj_done:
     mov     dword [rel q35b_qmain], 0
     xor     edi, edi
     call    matmul_set_wq4
@@ -1455,7 +1577,19 @@ moe_pj:
     lea     rdi, [rel moe_pgu_range]
     call    tp_run
 
-    ; 3. down, the fma chain, the shared expert
+    call    moe_pj_down
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; moe_pj's job 3: down, the fma chain, the shared expert. rbp = moe_j
+moe_pj_down:
+    sub     rsp, 8
     mov     rcx, [rel tp_n_threads]
     shl     rcx, 2                      ; at least 4 items a thread
     mov     r8d, 64
@@ -1484,6 +1618,226 @@ moe_pj:
     lea     rdi, [rel moe_pdn_range]
     call    tp_run
     add     rsp, 8
+    ret
+
+; moe_gslot(rdi = x, rsi = K, rdx = slot, ecx = the rows' type): x quantized as
+; the kernel of those rows in groups reads it
+moe_gslot:
+    cmp     ecx, MOE_TG
+    je      q40_slot
+    jmp     q4g_slot
+
+; ----------------------------------------------------------------------------
+; moe_pjg: moe_pj with the experts' rows in groups of 16 (types 9, 10): each
+; token's x quantized once (moe_gq_range), then (expert with tokens, block of 32
+; rows of its gate and of its up rows) items, the experts side by side, so that
+; every thread's range has rows of each (moe_ggu_range), then moe_pj's down job on
+; the pairs' h in moe_gsh. The same operations: the same bytes.
+; ----------------------------------------------------------------------------
+moe_pjg:
+    push    rbp
+    lea     rbp, [rel moe_j]
+    lea     r8, [rel moe_cnt]
+    lea     r9, [rel moe_act]
+    xor     eax, eax
+    xor     ecx, ecx
+.act:
+    cmp     dword [r8 + rax*4], 0
+    je      .act_n
+    mov     [r9 + rcx*4], eax
+    inc     rcx
+.act_n:
+    inc     rax
+    cmp     rax, [rbp + MJ_E]
+    jb      .act
+    mov     [rbp + MJ_NA], rcx
+    mov     rsi, [rel q35b_n]
+    lea     rdi, [rel moe_gq_range]
+    call    tp_run
+    mov     rsi, [rbp + MJ_F]
+    shr     rsi, 5
+    imul    rsi, [rbp + MJ_NA]
+    lea     rdi, [rel moe_ggu_range]
+    call    tp_run
+    call    moe_pj_down
+    pop     rbp
+    ret
+
+moe_gq_range:
+    push    rbx
+    push    rbp
+    push    r12
+    lea     rbp, [rel moe_j]
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     rdi, rbx
+    call    moe_tbuf
+    add     rax, [rel q35b_off + 1*8]
+    mov     rdi, rax
+    mov     rsi, [rbp + MJ_DIM]
+    imul    rdx, rbx, MOE_GSX
+    lea     rcx, [rel moe_gsx]
+    add     rdx, rcx
+    mov     rcx, [rbp + MJ_TGU]
+    call    moe_gslot
+    inc     rbx
+    jmp     .lp
+.done:
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+%define GG_BUF      (16 * MOE_GP)       ; frame: the items, then gate | up of the block, a pair 256 bytes
+%define GG_V        (GG_BUF + 256 * MOE_GP)
+%define GG_P1       GG_V                ; the pairs' end, those of the call
+%define GG_N        (GG_V + 8)
+%define GG_SP       (GG_V + 16)
+%define GG_W        (GG_V + 24)         ; the block's gate rows
+%define GG_FRAME    (GG_V + 64)
+moe_ggu_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rax, rsp
+    sub     rsp, GG_FRAME
+    and     rsp, -64
+    mov     [rsp + GG_SP], rax
+    lea     rbp, [rel moe_j]
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     rax, rbx
+    xor     edx, edx
+    div     qword [rbp + MJ_NA]
+    mov     r14, rax                    ; b
+    lea     rcx, [rel moe_act]
+    mov     eax, [rcx + rdx*4]          ; e
+    lea     rcx, [rel moe_off]
+    mov     r15d, [rcx + rax*4]         ; its first pair
+    lea     rcx, [rel moe_cnt]
+    mov     edx, [rcx + rax*4]
+    add     rdx, r15
+    mov     [rsp + GG_P1], rdx
+    imul    rax, [rbp + MJ_F]
+    mov     rdx, r14
+    shl     rdx, 5
+    add     rax, rdx                    ; gate: row e F + 32 b
+    imul    rax, [rbp + MJ_RSGU]
+    add     rax, [rbp + MJ_EGU]
+    mov     [rsp + GG_W], rax
+.p:
+    mov     r13, [rsp + GG_P1]
+    sub     r13, r15
+    mov     eax, MOE_GP
+    cmp     r13, rax
+    cmova   r13, rax
+    mov     [rsp + GG_N], r13
+    lea     r8, [rel moe_pt]
+    lea     r8, [r8 + r15*4]
+    lea     r9, [rel moe_gsx]
+    lea     r10, [rsp + GG_BUF]
+    xor     ecx, ecx
+.i:
+    mov     eax, [r8 + rcx*4]           ; its token's x
+    imul    rax, rax, MOE_GSX
+    add     rax, r9
+    mov     rdx, rcx
+    shl     rdx, 4
+    mov     [rsp + rdx], rax
+    mov     [rsp + rdx + 8], r10
+    add     r10, 256
+    inc     ecx
+    cmp     rcx, r13
+    jb      .i
+    mov     rdi, [rsp + GG_W]
+    mov     rsi, rsp
+    mov     rdx, r13
+    mov     rcx, [rbp + MJ_DIM]
+    xor     r8d, r8d
+    mov     r9d, 32
+    call    [rbp + MJ_GGU]
+    xor     ecx, ecx                    ; up: E F rows on, 32 floats on
+.iu:
+    mov     rdx, rcx
+    shl     rdx, 4
+    add     qword [rsp + rdx + 8], 128
+    inc     ecx
+    cmp     rcx, r13
+    jb      .iu
+    mov     rdi, [rbp + MJ_E]
+    imul    rdi, [rbp + MJ_F]
+    imul    rdi, [rbp + MJ_RSGU]
+    add     rdi, [rsp + GG_W]
+    mov     rsi, rsp
+    mov     rdx, r13
+    mov     rcx, [rbp + MJ_DIM]
+    xor     r8d, r8d
+    mov     r9d, 32
+    call    [rbp + MJ_GGU]
+    xor     r13d, r13d                  ; h of each pair, quantized
+.h:
+    mov     rdi, r13
+    shl     rdi, 8
+    lea     rdi, [rsp + rdi + GG_BUF]
+    lea     rsi, [rdi + 128]
+    mov     edx, 32
+    call    silu_mul_avx2
+    lea     r9, [r15 + r13]
+    imul    r9, r9, MOE_GSH
+    lea     rax, [rel moe_gsh]
+    add     r9, rax
+    mov     rdi, r13
+    shl     rdi, 8
+    lea     rdi, [rsp + rdi + GG_BUF]
+    mov     esi, 32
+    mov     rax, r14
+    shl     rax, 5
+    lea     rdx, [r9 + rax + Q40S_X]
+    lea     rcx, [r9 + r14*4 + Q40S_XS]
+    lea     r8, [r9 + r14*4 + Q40S_SUM]
+    push    rdx
+    push    r8
+    call    quantize_x_q8_0_to
+    pop     r8
+    pop     rdx
+    cmp     qword [rbp + MJ_TDN], MOE_TG
+    jne     .hn
+    vpcmpeqb ymm3, ymm3, ymm3           ; Q8_0 rows: -8 * the codes' sum (q40_slot)
+    vpabsb  ymm3, ymm3
+    vpsrlw  ymm4, ymm3, 8               ; (words of 1)
+    vpmaddubsw ymm0, ymm3, [rdx]
+    vpmaddwd ymm0, ymm0, ymm4
+    vextracti128 xmm1, ymm0, 1
+    vpaddd  xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0x4E
+    vpaddd  xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0xB1
+    vpaddd  xmm0, xmm0, xmm1
+    vmovd   eax, xmm0
+    neg     eax
+    shl     eax, 3
+    mov     [r8], eax
+.hn:
+    inc     r13
+    cmp     r13, [rsp + GG_N]
+    jb      .h
+    add     r15, r13
+    cmp     r15, [rsp + GG_P1]
+    jb      .p
+    inc     rbx
+    jmp     .lp
+.done:
+    vzeroupper
+    mov     rsp, [rsp + GG_SP]
     pop     r15
     pop     r14
     pop     r13
@@ -1733,7 +2087,8 @@ moe_pgu_range:
 %define PD_A            8               ; index in moe_act
 %define PD_P1           16              ; pair end
 %define PD_SP           24
-%define PD_FRAME        64
+%define PD_IT           64              ; rows in groups: the pairs' items
+%define PD_FRAME        (PD_IT + 16 * PREFILL_BATCH_MAX)
 moe_pdn_range:
     push    rbx
     push    rbp
@@ -1790,6 +2145,41 @@ moe_pdn_range:
     mov     eax, [rcx + r14*4]
     add     rax, r15
     mov     [rsp + PD_P1], rax
+    cmp     qword [rbp + MJ_GGU], 0
+    je      .rows
+    mov     rdx, rax                    ; rows in groups: each pair's {h, moe_py}
+    sub     rdx, r15
+    lea     rsi, [rsp + PD_IT]
+    imul    r8, r15, MOE_GSH
+    lea     rcx, [rel moe_gsh]
+    add     r8, rcx
+    mov     r10, [rbp + MJ_DIM]
+    shl     r10, 2
+    mov     r9, r15
+    imul    r9, r10
+    lea     rcx, [rel moe_py]
+    add     r9, rcx
+    xor     ecx, ecx
+.it:
+    mov     [rsi], r8
+    mov     [rsi + 8], r9
+    add     rsi, 16
+    add     r8, MOE_GSH
+    add     r9, r10
+    inc     rcx
+    cmp     rcx, rdx
+    jb      .it
+    lea     rsi, [rsp + PD_IT]
+    mov     rdi, r14
+    imul    rdi, [rbp + MJ_RSDN]
+    add     rdi, [rbp + MJ_EDN]
+    mov     rcx, [rbp + MJ_F]
+    mov     r8, r13
+    mov     r9, r13
+    add     r9, [rbp + MJ_DRB]
+    call    [rbp + MJ_GDN]
+    jmp     .acc
+.rows:
     lea     rsi, [rax + MOE_SH]
     shl     rsi, 32
     lea     rcx, [r15 + MOE_SH]
@@ -1945,6 +2335,8 @@ moe_act:        resd MOE_MAX_E          ; moe_pj: the experts with tokens, ascen
 alignb 64
 moe_pgu:        resb 4 * 2 * MOE_MAX_F * MOE_PMAX ; ... per pair: gate F, then up F
 moe_py:         resb 4 * MOE_BDIM * MOE_PMAX    ; ... per pair: its expert's down rows
+moe_gsx:        resb MOE_GSX * PREFILL_BATCH_MAX ; rows in groups: each token's x, each pair's h quantized
+moe_gsh:        resb MOE_GSH * MOE_PMAX
 %endif
 %endif
 

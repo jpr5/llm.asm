@@ -274,6 +274,29 @@
 %ifndef GM_ON
 %define GM_ON               0
 %endif
+; the experts' Q8_0 and Q4_K rows in groups of 16 (gguf.asm ET_Q8G, ET_Q4G, matmul_q40.inc,
+; matmul_q4g.inc): that build and the Qwen3.5 one for Linux (moe.inc)
+%if GH_ON
+%define XG_ON               1
+%else
+%ifdef QWEN35
+%ifndef BARE_METAL
+%ifdef FAST_Q8
+%if FAST_Q8
+%define XG_ON               1
+%ifdef AVX1
+%if AVX1
+%undef XG_ON
+%endif
+%endif
+%endif
+%endif
+%endif
+%endif
+%endif
+%ifndef XG_ON
+%define XG_ON               0
+%endif
 %define AF_NO_QKNORM        1           ; g_arch_flags: no per-head QK RMSNorm
 %define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)
 %define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
@@ -397,7 +420,7 @@
 %define GHL_NPTR            8           ; (pointer fields above)
 %define GHL_ORD             64          ; u32 state index (Mamba-2 layers counted)
 %define GHL_TYPE            68          ; u8 LAYER_TYPE_MAMBA2, or 0: attention
-%define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K) of W_in, W_out
+%define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K; W_in also 11, Q5_0 rows in groups of 16) of W_in, W_out
 %define GHL_NOFFN           71          ; u8 1: no FFN block after the mixer (Nemotron-H; every layer)
 %define GHL_ROUT            72          ; nemotron_h_moe (nemoe.inc): the router f32 [E][dim],
 %define GHL_PB              80          ; exp_probs_b f32 [E], the experts' up rows (E x F, Q8_0,

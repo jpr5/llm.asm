@@ -221,7 +221,7 @@ x_ml_glu:
     jz .r
     mov r15,rax
     lea rdi,[rax+256]
-    call ml_tiles
+    call ml_places
     mov [rdi+0x184],eax
     mov [rdi+0x188],ecx
     mov rax,[rel xm_cnt]
@@ -665,6 +665,7 @@ x_ml_glu:
     QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
     jmp .kindr
 .nvf:
+    mov dword [rel xm_placed],2
     QNEW k_g_ink_tile8, 252, 0xf000, 256, 26, 0
     jmp .kindr
 .q4f:
@@ -730,6 +731,8 @@ x_ml_glu:
     mov esi,eax                         ; ... of rows
     pop rcx
     mov r8d,[rbx+MOA_NEXP]
+    cmp dword [rel xm_placed],2
+    je .tl
     cmp dword [rel xm_placed],0
     je .rt
     mov rax,[rel xm_places]
@@ -744,8 +747,21 @@ x_ml_glu:
     div ecx
     mov esi,eax
 .pl:
-    call ml_tiles
+    call ml_places
     mov r8d,eax
+    cmp dword [rel xm_rtile],32
+    je .pg
+    mov ecx,XGS_ROWS
+    call ml_ahead
+.pg:
+    mov ecx,1
+    jmp .grid
+.tl:                                    ; (k_g_ink_tile8: the rows' tiles are the fast dimension)
+    mov rax,[rel xm_tiles]
+    mov [rdi+0x1b0],rax
+    mov r8d,[rel xm_ntiles]
+    mov ecx,2
+    call ml_ahead
     mov ecx,1
     jmp .grid
 .rt:
@@ -760,9 +776,9 @@ x_ml_glu:
     mov rax,r15
     ret
 
-; ml_tiles(rbx = OPA) -> eax places for the tiles of 64 tokens that the lists can fill, ecx those
+; ml_places(rbx = OPA) -> eax places for the tiles of 64 tokens that the lists can fill, ecx those
 ; of one list: (B used + 63 E) / 64 at most, and no more than all lists could have
-ml_tiles:
+ml_places:
     push rdx
     mov ecx,[rbx+OPA_ROWS]
     mov eax,ecx
@@ -778,6 +794,37 @@ ml_tiles:
     cmova eax,edx
     pop rdx
     ret
+
+; ml_ahead(rdi = a GEMM's bank, esi = the CTAs that share a tile's rows: its grid's fast dimension, r8d =
+; the tiles' places, the slow one, ecx = groups of 64 rows a CTA): moe_ahead.inc's words: the CTA
+; whose rows each has come into the L2 cache is as many later as the GPU runs at once. An L40S and
+; an L4 have run it (142 and 58 SMs), and no other GPU takes it; an A10G's cache of 6 MB doesn't
+; hold them. Keeps rdi, rsi, r8
+%ifndef AH_WAVE
+%define AH_WAVE 4                       ; quarters of the SMs
+%endif
+ml_ahead:
+    mov [rdi+0x1e4],ecx
+    mov dword [rdi+0x1dc],0
+    push r8
+    call kh_sm89
+    pop r8
+    imul eax,[rel ops_ctx+OC_SMS]
+    cmp eax,142
+    je .on
+    cmp eax,58
+    jne .r
+.on:
+    imul eax,eax,AH_WAVE
+    shr eax,2
+    jz .r
+    xor edx,edx
+    div esi
+    mov [rdi+0x1d4],edx
+    mov [rdi+0x1d8],eax
+    mov [rdi+0x1dc],r8d
+    mov [rdi+0x1e0],esi
+.r: ret
 
 ; ---- a few tokens (one while generating): a GEMV for each (token,
 ; route) in the lists' place, gate and up in one launch; then as above

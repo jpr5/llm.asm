@@ -102,9 +102,9 @@ def places(K, mem, cnt, longest, n):
     return T, np.array(want + [0xFFFFFFFF] * (n - len(want)) + [0xA5A5A5A5], np.uint32)
 
 
-def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rtile=64, rows=1):
+def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rtile=64, rows=1, later=3, memory=xemu.Memory):
     """a list-of-tokens GEMM in tiles of rtile rows by tile tokens on Case c against the reference, its rows' ends untouched; rows: a CTA's groups of 64"""
-    mem = xemu.Memory()
+    mem = memory()
     ldy = c.M + 8
     y = np.full((c.B * c.used, ldy), 7.5, np.float32)
     y[:, :c.M] = c.y0
@@ -124,6 +124,7 @@ def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rtile=64, r
         n = int(((cnt + 63) // 64).sum()) + 2
         p.q(0x1c8, places(K, mem, np.asarray(cnt, np.uint32), c.B, n)[0])
         grid = (1, grid[1], n)
+        p.d(0x1d4, later % grid[1]).d(0x1d8, later // grid[1]).d(0x1dc, n).d(0x1e0, grid[1]).d(0x1e4, rows)      # (moe_ahead.inc: the CTA so many later)
     K.launch(kname, grid, block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
     ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d groups of rows a CTA" % rows if rows > 1 else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),

@@ -553,17 +553,27 @@ memory; up to 15 tokens through `k_x_ge_q40`, a product a route. `k_x_nm_tiles` 
 experts' lists of tokens into a list of tiles of 64, so the product has a CTA for each tile
 that has tokens, and not for each that could have. Such a CTA takes two groups of 64 rows in
 turn (`XGS_ROWS`): it loads the first weights of the second while it computes the last products of
-the first. Before, it stood still at the start of every group, and it's alone on its SM. Both
+the first. It would stand still at the start of every group otherwise, and it's alone on its SM. Both
 prompt kernels load whole cache lines of 128 bytes, the tokens' codes and the Q8_0 weights alike.
 
-*The router.* A prompt's logits come from `k_x_nm_rdots`: a warp reads a token's row and eight
-experts' for eight products. `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c` (`gemma_route.inc`) for rows of
-128 k values, reads 8 tokens' rows and 16 experts' for 128. No card has run it yet, so it's under
-test (`TIE_FAST=t`, `TIE_EXACT=t`).
+*The next rows into the L2 cache* (`moe_ahead.inc`). With 512 tokens an expert gets a few dozen, and
+their products are done before its weights come. A CTA loads them in pieces of 128 bytes a row, which
+memory gives at two thirds of its rate. So while it computes, it has the rows of another CTA
+come into the L2 cache, in the order they lie in memory: those of the one that starts about when it
+ends, as many CTAs later as the card runs at once (`ml_ahead`). The loads go to no register and
+nothing waits for them, so an answer can't depend on them; they stay inside the matrix, which
+`test_xnmoe.py ahead` checks. It's on for the L40S and the L4. An A10G's L2 cache of 6 MB is too
+small for it. Any GEMM over the experts' lists can take these macros: it needs a grid
+with the rows first and the tiles second, eight registers at the start, three to keep, and a scoreboard.
+
+*The router.* A prompt's logits come from `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c`
+(`gemma_route.inc`) for rows of 128 k values: a warp reads 8 tokens' rows and 16 experts' for 128
+products.
 
 *Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
 layer, so most of what it reads from memory is their weights. A longer chunk reads them once
 too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_max`, `BIG_CHUNK`).
+The 4B takes them too: a launch of a longer chunk leaves fewer SMs without a tile at its end.
 
 *Fewer launches a token.* A launch costs about a microsecond before it does anything. For one
 token the convolution writes its own state and has the heads' steps beside it (`k_x_conv_dt`), the
@@ -585,11 +595,11 @@ exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotr
 and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
 `scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
-On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24, 2026),
+On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24 and 25, 2026),
 against the CPU engine with `--exact` on the same machine:
 
 - NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`: all logits after prompts of 1, 20, 106
-  and 600 tokens, the same bytes; the five recorded requests
+  and 600 tokens and of 2,000 in one chunk, the same bytes; the five recorded requests
   ([EXACT.md](EXACT.md#reference-answers)) through the server and `tie-gpu`, the recorded
   tokens. The matrices' kernels before these (`k_x_mv_*`, `k_x_mm_*`, `k_x_gt_q80`) gave
   the same, and all logits of 48 written tokens after two prompts were the same with both.
@@ -610,33 +620,33 @@ v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
 
 | tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
 |---|---|---|---|---|---|---|
-| A10G | 7,248 | 5,950 ± 125 | 7,035 | 6,004 | 156.5 | 155.7 |
-| L4 | 5,134 | 4,782 ± 80 | 4,864 | 4,747 | 85.0 | 85.0 |
-| L40S | 16,075 | 15,948 ± 675 | 15,439 | 16,217 | 221.3 | 222.1 |
+| A10G | 7,235 | 5,949 ± 125 | 7,599 | 6,001 | 156.6 | 155.7 |
+| L4 | 5,027 | 4,742 ± 74 | 4,962 | 4,741 | 85.1 | 85.1 |
+| L40S | 15,827 | 16,036 ± 691 | 17,449 | 16,294 | 221.1 | 222.0 |
 
 Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 5,070 (30%) | 4,155 (41%) | 153.0 (2%) |
-| L4 | 3,874 (25%) | 3,109 (36%) | 82.9 (2%) |
-| L40S | 13,245 (18%) | 10,856 (30%) | 216.3 (2%) |
+| A10G | 5,064 (30%) | 4,190 (45%) | 153.0 (2%) |
+| L4 | 3,860 (23%) | 3,179 (36%) | 83.0 (2%) |
+| L40S | 13,394 (15%) | 11,679 (33%) | 216.7 (2%) |
 
 Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
 
 | tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
 |---|---|---|---|---|---|---|
-| A10G | 4,584 | 3,120 | 6,397 | 4,301 | 138.7 | 137.2 |
+| A10G | 4,691 | 3,184 ± 316 | 6,633 | 4,309 | 138.4 | 137.4 |
 | L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
-| L40S | 9,552 | 10,026 ± 253 | 15,138 | 10,122 | 197.7 | 194.5 |
+| L40S | 10,486 | 9,710 ± 604 | 15,777 | 10,037 | 197.6 | 194.7 |
 
 Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 4,028 (12%) | 4,830 (24%) | 135.7 (2%) |
+| A10G | 4,135 (12%) | 5,034 (24%) | 135.5 (2%) |
 | L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
-| L40S | 8,948 (6%) | 12,395 (18%) | 193.0 (2%) |
+| L40S | 9,852 (6%) | 12,865 (18%) | 192.9 (2%) |
 
 Of a written token of the 4B on the L4 in fast mode, the matrices are 91%: the Q5_0 ones 47%, the
 Q4_K ones 18%, the LM head and the other Q8_0 ones 15%, the Q6_K ones 11%.

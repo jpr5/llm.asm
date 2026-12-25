@@ -413,7 +413,7 @@ k_g_ink_mix:
 
 align 256
 k_g_ink_tile:
-    GMT_HEAD
+    GMT_HEAD            SR_CTAID_X
     S_IMAD_I            R58, 237, 32, RZ, CTRL_ALU(6)
     S_ISETP_S32_R       CMP_GE, P0, R58, R56, CTRL_YLD(13)     ; rows past the matrix's
     S_MOV_I             R57, 1, CTRL_ALU(6), PRED_P0

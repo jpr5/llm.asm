@@ -12,7 +12,8 @@
 ; half h = c & 1 of shared memory through set h of registers. Round c: unpack c + 1,
 ; load c + 3, compute c, meet.
 ;
-;   grid = (the lists' tiles, or ceil(tokens / 64), ceil(M / 128)), block 256, regs 252,
+;   grid = (the lists' tiles, or ceil(tokens / 64), ceil(M / 128)), k_g_ink_tile8: (1, ceil(M / 128), the
+;   tiles), so that the CTAs of an expert follow each other, block 256, regs 252,
 ;   shared memory 0xf000; c0 as exact_gemms.inc's
 ;
 ; A half of shared memory, 0x7800 bytes: exact_gemmw.inc's half, then
@@ -323,12 +324,12 @@
     S_NOP               CTRL_ALU(4)
 %endmacro
 
-; GMT_HEAD: the lane, the tile's expert R43 and first entry R63, its tokens R55, the warp's wm R237, wn R238
+; GMT_HEAD the tile's place: the lane, the tile's expert R43 and first entry R63, its tokens R55, the warp's wm R237, wn R238
 ; and first entry R62, the rows from the tile's first on R56; P3, P4 (a list), P5, P6 as set there
-%macro GMT_HEAD 0
+%macro GMT_HEAD 1
     X_ENTRY
     S_S2R               R40, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R41, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R41, %1, CTRL_WR(1, 1)
     S_S2R               R42, SR_CTAID_Y, CTRL_WR(2, 1)
     S_MOV_I             R43, 0, CTRL_ALU(1)
     S_MOV_I             R1, 1, CTRL_ALU(1)
@@ -429,7 +430,12 @@
 %macro GMT 2
 align 256
 %1:
-    GMT_HEAD
+    %if %2 == 5
+    GMT_HEAD            SR_CTAID_Z
+    AH_PLACE            64, SR_CTAID_Y, SR_CTAID_Z, 0x1b0, 3   ; (moe_ahead.inc)
+    %else
+    GMT_HEAD            SR_CTAID_X
+    %endif
     %if %2 == 5                         ; (32 rows of a tile, or 96)
     S_IMAD_I            R58, 237, 32, RZ, CTRL_ALU(6)
     S_ISETP_S32_R       CMP_GE, P0, R58, R56, CTRL_YLD(13)     ; rows past the matrix's
@@ -551,6 +557,13 @@ align 256
     S_IADD3_I           R59, R31, -2, RZ, CTRL_ALU(6)
     GMT_LOADW           %2, 0, R31
     GMT_LOADW           %2, 1, R59
+    %if %2 == 5
+    AH_START            64, R40, 3
+    AH_STEP             64, 66, 2, 3
+    S_MOV_R             218, 64, CTRL_ALU(1)                   ; (kept)
+    S_MOV_R             220, 66, CTRL_ALU(1)
+    S_MOV_R             221, 67, CTRL_ALU(1)
+    %endif
     S_NOP               CTRL_WAIT(1, 6)
     ; the outputs' rows of Y (all ones: none)
     S_MOV_I             R62, 0xffffffff, CTRL_ALU(6)
@@ -630,6 +643,9 @@ align 256
     GMT_PUT             %2, (1 - _h)
     GMT_LOADW           %2, (1 - _h), R124
     GMT_LOADC           %2, (1 - _h), R124
+    %if %2 == 5
+    AH_STEP             218, 220, 2, 3
+    %endif
 .last %+ _h:
     S_ISETP_S32_I       CMP_LT, P4, R31, 2, CTRL_YLD(13)       ; one group is left
     S_BRA               .idle %+ _h, PRED_P6, CTRL_ALU(5)

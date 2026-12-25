@@ -4,8 +4,9 @@
 #
 # MODEL is a GGUF file, or a name from models.tsv: that file is downloaded into
 # model/ the first time and checked against its sha256. Without MODEL: MODEL_PATH,
-# or the model in model/ (model/model.path: where it lies). A Qwen4 model's PLE
-# table: TIE_PLE, or model/ple/, or model/ple.path.
+# or the model in model/ (model/model.path: where it lies). A Qwen4 model
+# has a second file, its PLE table: PLE_PATH (or TIE_PLE, its older name), or
+# the one in model/ple/, or the one that model/ple.path names.
 #
 # No token is asked for on this Mac alone (127.0.0.1).  With a LISTEN that others
 # reach, or -listen, it needs API_KEY, or NO_API_KEY=1.
@@ -43,11 +44,20 @@ esac
 [ -n "$m" ] || [ ! -f "$d/model/model.path" ] || m=$(cat "$d/model/model.path")
 [ -n "$m" ] || { echo "tie-serve: no model." >&2; names; exit 1; }
 [ -n "${MODEL_URL:-}" ] || [ -f "$m" ] || fail "$m: no such file (a drive not attached?)"
-p=${TIE_PLE:-}
-[ -n "$p" ] || p=$(ls "$d"/model/ple/*.gguf 2>/dev/null | head -1)
-[ -n "$p" ] || [ ! -f "$d/model/ple.path" ] || p=$(cat "$d/model/ple.path")
-[ -z "$p" ] || [ -f "$p" ] || fail "$p: no such file (a drive not attached?)"
-[ -z "$p" ] || export TIE_PLE="$p"
+# The server hands the table to the engine, and refuses one beside a model that
+# has none: the package's is for a Qwen4 file (the architecture is in its head)
+two() { [ ! -f "$m" ] || head -c 65536 "$m" | LC_ALL=C grep -aq qwen4exp; }
+p=${PLE_PATH:-}
+case " ${ENGINE_ARGS:-} $* " in *" --ple "* | *" -ple "* | *" -ple="* | *" --ple="*) ;; *)
+    if [ -z "$p" ] && two; then
+        p=${TIE_PLE:-}
+        [ -n "$p" ] || p=$(ls "$d"/model/ple/*.gguf 2>/dev/null | head -1)
+        [ -n "$p" ] || [ ! -f "$d/model/ple.path" ] || p=$(cat "$d/model/ple.path")
+    fi ;;
+esac
+[ -z "$p" ] || [ -n "${PLE_URL:-}" ] || [ -f "$p" ] || fail "$p: no such file (a drive not attached?)"
+[ -z "$p" ] || export PLE_PATH="$p"
+unset TIE_PLE
 export ENGINE_PATH="$d/bin/tie-metal" MODEL_PATH="$m" MODEL_NAME="${MODEL_NAME:-${n:-$(basename "$m" .gguf)}}"
 export SLOTS="${SLOTS:-1}" WORKERS="${WORKERS:-1}" LISTEN="${LISTEN:-127.0.0.1:8080}"
 export CTX_LEN="${CTX_LEN:-auto}"

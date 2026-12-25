@@ -848,8 +848,9 @@ with a model an answer in fast mode and exact mode's
 [reference answers](EXACT.md#reference-answers). Run on the M5 Max on December 23,
 2026: Qwen3-0.6B, Qwen3-4B and Qwen3.5-4B Q4_K_M gave all five.
 
-`tie-serve` passes the PLE table to the engine as `TIE_PLE` (its own
-`TIE_PLE`, else `model/ple/`, else `model/ple.path`), says so and stops when
+`tie-serve` names a Qwen4 model's PLE table to the server as `PLE_PATH` (its own
+`PLE_PATH`, or `TIE_PLE`, the older name; else the file in `model/ple/`, else the one that
+`model/ple.path` names), and the server hands it to the engine.  It says so and stops when
 a linked file is not there (a drive not attached), and runs the server with
 the model's own context (`CTX_LEN=auto`, up to 65,536 tokens) unless
 `CTX_LEN` says otherwise. The worker's READY carries the file's template as
@@ -873,6 +874,13 @@ upstream pins it) are two files. With both in one directory D:
 
     make metal-macos MODEL=D/Qwen4-...-Q4_K_M.gguf PLE=D/Qwen4-...-PLE.gguf LINK=1
     build/metal/tie-macos/bin/tie-serve         # 127.0.0.1:8080, fast mode
+
+or with the [download](#the-download), without a build:
+
+    PLE_PATH=D/Qwen4-...-PLE.gguf tie-serve D/Qwen4-...-Q4_K_M.gguf
+
+**Up to v0.8.6, set `PLE_PATH` yourself, always.**  `tie-serve` doesn't find the table in the
+package there, and the server stops with "needs its PLE table".
 
 then any OpenAI client on `http://127.0.0.1:8080/v1/chat/completions`
 (model id: the file name without `.gguf`). Drop `LINK=1` to copy both files

@@ -55,12 +55,12 @@
 
 extern kputs, kputu, plat_unix_time, plat_date
 extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq, cpu_vec_on
-extern model_load, mode_pick, mode_settle, cpu_has_isa, g_model_err ; the engine's
+extern g_layers_run, model_load, mode_pick, mode_settle, cpu_has_isa, g_model_err ; the engine's
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step
-global guest_stdin, guest_stdout, guest_poll
+global engine_beats, guest_stdin, guest_stdout, guest_poll
 
 ; ARG reg: append to g_argv (rbx = g_argv, r12 = count)
 %macro  ARG 1
@@ -783,6 +783,12 @@ engine_generate:
 ; READY frame: 1 without --slots, or for a model without batched decode)
 engine_slots:
     mov     rax, [rel g_nslots]
+    ret
+
+; engine_beats() -> rax = a number that moves while a step is under way: the
+; layers run (another core asks, watchdog.asm)
+engine_beats:
+    mov     rax, [rel g_layers_run]
     ret
 
 ; ----------------------------------------------------------------------------

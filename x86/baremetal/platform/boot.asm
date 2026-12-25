@@ -11,7 +11,7 @@
 %include "bm.inc"
 
 extern kputs, kputu, clock_ms, plat_mem_total, plat_ncpus, g_mem_used, g_load, g_payload_len
-extern g_tsc_hz, g_engine_info, ob_s, ob_c, ob_u, power_json, nic_json, vf_json, vf_print
+extern g_tsc_hz, g_engine_info, ob_s, ob_c, ob_u, power_json, nic_json, wd_json, vf_json, vf_print
 
 section .text
 global boot_mark, boot_mem_mark, boot_print, boot_json, g_boot_t0, g_boot_load_tsc, g_boot_ticks
@@ -249,6 +249,9 @@ boot_json:
     lea     rdi, [rel s_j_power]
     call    ob_s
     call    power_json
+    lea     rdi, [rel s_j_wd]
+    call    ob_s
+    call    wd_json
     lea     rdi, [rel s_j_nic]
     call    ob_s
     call    nic_json
@@ -288,6 +291,7 @@ s_j_free:       db `,"free":`, 0
 s_j_cpus:       db `},"cpus":`, 0
 s_j_threads:    db `,"threads":`, 0
 s_j_power:      db `,"power":`, 0
+s_j_wd:         db `,"watchdog":`, 0
 s_j_nic:        db `,"nic":`, 0
 s_j_end:        db `}\n`, 0
 

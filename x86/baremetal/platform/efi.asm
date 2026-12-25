@@ -49,7 +49,7 @@ extern _image_base, _rela, _erela
 extern cfg_parse, cfg_defaults, g_cfg, g_rsdp
 extern cpu_discover, plat_ncpus, env_fill, engine_load
 extern boot_mark, g_boot_t0, g_boot_load_tsc, kernel_main
-extern g_tsc_stall_hz, g_tramp_page
+extern g_tsc_stall_hz, g_tramp_page, wd_efi
 
 section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
@@ -461,6 +461,7 @@ efi_entry:
     or      rax, rdx
     mov     [rel g_epoch_tsc], rax
 .no_time:
+    call    wd_efi                      ; did the watchdog end the last start?
     ; ---- what the ACPI tables say, while the firmware console still works ----
     call    efi_acpi_report
 %ifdef BM_CVMPROBE

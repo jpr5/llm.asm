@@ -5,6 +5,9 @@
 // piece per engine_step for each of its slots= requests at once.
 // The conversion runs through plat_parallel_for, so booting this engine
 // exercises the platform, the HTTP path and the core pool without any model.
+// Three messages are for the watchdog's test (watchdog.s): "#hang" never ends;
+// "#busy" never ends either, but counts as an engine at work does; "#long" is
+// a step of LONG_NS that counts, and then an answer like any other.
 // Build with BM_ENGINE=echo.
 // ============================================================================
 
@@ -16,6 +19,8 @@
         .equ    BUF_SIZE,       262144
         .equ    CHECK_N,        1000
         .equ    DEF_SLOTS,      4
+        .equ    LONG_NS,        8000000000
+        .equ    BEAT_NS,        100000000
         // a slot: its request, the upper-cased text, how much of it is out
         .equ    ES_REQ,         0
         .equ    ES_LEN,         8
@@ -27,7 +32,7 @@
 
         .text
         .global engine_load, engine_init, engine_info, engine_generate
-        .global engine_slots, engine_start, engine_cancel, engine_step
+        .global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 
 // engine_load(x0 = plat_env) -> LOAD_WHOLE: no model here; a payload file, if
 // there is one, arrives whole in ENV_PAYLOAD as before.
@@ -144,7 +149,22 @@ engine_start:
         b.ls    2f
         mov     x0, #GEN_TOO_LONG
         b       9f
-2:      ADRL    x23, g_es
+2:      cmp     x22, #5
+        b.ne    3f
+        ldrb    w9, [x21]
+        cmp     w9, #'#'
+        b.ne    3f
+        ldur    w9, [x21, #1]
+        ldr     w10, w_hang
+        cmp     w9, w10
+        b.eq    .Lhang
+        ldr     w10, w_busy
+        cmp     w9, w10
+        b.eq    .Lbusy
+        ldr     w10, w_long
+        cmp     w9, w10
+        b.eq    .Llong
+3:      ADRL    x23, g_es
         mov     x9, #ES_SIZE
         madd    x23, x20, x9, x23               // the slot
         STG     x21, g_src
@@ -162,7 +182,48 @@ engine_start:
         str     x19, [x23, #ES_REQ]
         mov     x0, #0
 9:      LEAVE
+.Lhang: yield
+        b       .Lhang
+.Lbusy: bl      beat
+        b       .Lbusy
+.Llong: bl      plat_clock_ns
+        ldr     x24, =LONG_NS
+        add     x24, x24, x0
+4:      bl      beat
+        cmp     x0, x24
+        b.lo    4b
+        b       3b
         .size engine_start, . - engine_start
+        .ltorg
+        .balign 4
+w_hang: .ascii  "hang"
+w_busy: .ascii  "busy"
+w_long: .ascii  "long"
+
+// beat() -> x0 = plat_clock_ns after BEAT_NS more; counts one
+beat:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        bl      plat_clock_ns
+        ldr     x19, =BEAT_NS
+        add     x19, x19, x0
+1:      yield
+        bl      plat_clock_ns
+        cmp     x0, x19
+        b.lo    1b
+        LDG     x9, g_beats
+        add     x9, x9, #1
+        STG     x9, g_beats
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .ltorg
+
+// engine_beats() -> x0: moves while a step is under way
+engine_beats:
+        LDG     x0, g_beats
+        ret
 
 // engine_cancel(x0 = slot)
         .type engine_cancel, %function
@@ -295,4 +356,5 @@ g_sum:  .quad 0
 g_src:  .quad 0
 g_len:  .quad 0
 g_nslots: .quad 0
+g_beats: .quad 0
 g_es:   .skip MAX_SLOTS * ES_SIZE

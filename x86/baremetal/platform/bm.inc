@@ -166,11 +166,12 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define CFG_MODEL_CRC   240             ; what a replay receipt says of the image (receipt.asm)
 %define CFG_VERSION     248
 %define CFG_COMMIT      256
+%define CFG_WATCHDOG    264             ; watchdog=N: seconds without a step (watchdog.asm)
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    264             ; test image only: selftest.asm
-%define CFG_COUNT       34
+%define CFG_SELFTEST    272             ; test image only: selftest.asm
+%define CFG_COUNT       35
 %else
-%define CFG_COUNT       33
+%define CFG_COUNT       34
 %endif
 %define CFG_BUF_SIZE    4096
 

@@ -215,7 +215,7 @@ EOF
 	famflags="$famflags $(gspflags)"
 fi
 # BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST=1 or 2, gpu/bm/null/family.asm;
-# -DANY_MODEL, gpu/bm/amd/family.asm)
+# -DNULL_HANG_AT=N, the watchdog's test; -DANY_MODEL, gpu/bm/amd/family.asm)
 nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
 # 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:

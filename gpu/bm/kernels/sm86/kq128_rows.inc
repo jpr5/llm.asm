@@ -1,7 +1,7 @@
 ; ============================================================================
 ; kernels/sm86/kq128_rows.inc - the 128 x 128 prompt GEMMs on Ada (kq128.inc;
 ; predicates and argument writers: kq128_args.inc), before the 64 x 128
-; rows they replace there; GA10x takes those (kh_sm89 is 0 there).
+; rows they replace there; an A10G takes them for some families (kh_tiles).
 ;   1. the gate|up product with its SwiGLU (fused with the SWIGLU call: the
 ;      down GEMM's FMT_Q8S rows in the activation)
 ;   2. the down GEMM on those rows

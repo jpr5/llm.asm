@@ -13,6 +13,7 @@ import xtest
 import xemu
 from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv
 from test_xmoe import lists, quant_rows, tiles
+from test_xnmoe import Watched
 
 sys.path.insert(0, os.path.join(xtest.ROOT, "tests", "exact", "ref"))
 import model as R  # noqa: E402
@@ -288,7 +289,7 @@ def t_tile(K, rng):
     for M, Kd, B, E, used, xmode, add in ((128, 128, 5, 1, 1, 0, 0), (32, 64, 3, 1, 1, 0, 1), (192, 192, 70, 1, 1, 0, 1), (64, 320, 34, 1, 1, 0, 0),
                                           (128, 256, 66, 3, 2, 0, 0), (96, 448, 40, 5, 4, 1, 0), (160, 2304, 17, 2, 1, 0, 0)):
         c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
-        mem, ldy, n = xemu.Memory(), M + 8, B * used
+        mem, ldy, n = Watched(), M + 8, B * used
         y = np.full((n, ldy), 7.5, F)
         y[:, :M] = c.y0
         Y = mem.put(y)
@@ -298,13 +299,19 @@ def t_tile(K, rng):
             w = tiles(cnt, 2)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(w)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * c.dev.shape[1])
             nt = len(w)
-        K.launch("k_g_ink_tile", (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0xc000)
-        got = mem.get(Y, F, n * ldy).reshape(n, ldy)
-        want = (c.y0 + c.want if add else c.want).astype(np.float64)
-        err = np.abs(got[:, :M] - want).max() / np.sqrt((want * want).mean())
-        good = bool(err < 4e-3 and (got[:, M:] == 7.5).all())
-        print("%s fast tile M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d: %.1e" % ("PASS" if good else "FAIL", M, Kd, B, E, used, xmode, add, err), flush=True)
-        ok &= good
+        for later in (0, 1, 2, 3, 40) if E > 1 else (0,):
+            Y = mem.put(y)
+            p.q(0x160, Y)
+            rt = (M + 127) // 128
+            # (moe_ahead.inc: the rows of the CTA so many later come too, and nothing past the matrix)
+            p.d(0x1d4, later % rt).d(0x1d8, later // rt).d(0x1dc, nt if E > 1 else 0).d(0x1e0, rt).d(0x1e4, 2)
+            K.launch("k_g_ink_tile8", (1, rt, nt), 256, p.bytes(), mem, shmem=0xf000)
+            got = mem.get(Y, F, n * ldy).reshape(n, ldy)
+            want = (c.y0 + c.want if add else c.want).astype(np.float64)
+            err = np.abs(got[:, :M] - want).max() / np.sqrt((want * want).mean())
+            good = bool(err < 5e-2 and (got[:, M:] == 7.5).all())
+            print("%s k_g_ink_tile8 M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d later=%d: %.1e" % ("PASS" if good else "FAIL", M, Kd, B, E, used, xmode, add, later, err), flush=True)
+            ok &= good
     return ok
 
 

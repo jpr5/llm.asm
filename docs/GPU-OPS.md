@@ -541,15 +541,19 @@ one machine (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver 595.112.07
 
 | Q4_K_M | A10G | L4 | L40S |
 |---|---|---|---|
-| Qwen3-4B | 5,605 / 5,531 | 4,438 / 4,437 | 12,611 / 13,480 |
+| Qwen3-4B | 5,946 / 5,544 | 4,438 / 4,437 | 12,611 / 13,480 |
 | Qwen3-8B | 3,587 / 3,576 | 2,707 / 2,736 | 8,672 / 9,346 |
-| Llama 3.1 8B | 3,694 / 3,688 | 2,709 / 2,742 | 9,011 / 9,640 |
+| Llama 3.1 8B | 3,875 / 3,693 | 2,709 / 2,742 | 9,011 / 9,640 |
 | Qwen2.5-7B | 4,055 / 4,099 | | |
 | Granite 4.1 8B | 3,174 / 3,152 | | |
 | Phi-4-mini | 7,263 / 6,922 | 5,713 / 5,573 | |
 | Qwen3.5-4B | 6,618 / 6,036 | 4,467 / 4,706 | 13,644 / 14,450 |
 | Qwen3.8-27B | | | 2,912 / 2,900 |
 | Qwen3-30B-A3B | 3,421 / 3,699 | 2,497 / 2,759 | 7,247 / 8,993 |
+
+The A10G's Qwen3-4B and Llama 3.1 8B are from runs with the state block on the card and the 128 x 128 tiles, which
+that card takes for the Q4_K and Q6_K matrices of Qwen3, Llama and Mistral files, Muse Glimmer and Gemma 4's (`kh_tiles`); for
+other dense models there they are under test. The other numbers were taken with the block in the computer's memory.
 
 After prompts of 300, 1,020, 4,000 and 7,000 made-up tokens the logits were as near to exact mode's as with the kernels before,
 KL 1e-4 to 9e-4, for Phi-4-mini up to 3e-3 and for the mixtures up to 7e-3. After 1,500 and 6,000 tokens of text Qwen3.5-4B's was below 1e-4.
@@ -857,11 +861,12 @@ Kernels of the contract's steps are in `exact_ink.inc`:
 - A token's experts take `k_x_ge_nv`, a chunk's `k_x_gs_nv`, with a workgroup for each tile of 64 tokens that the lists fill
   (`k_x_nm_tiles`).
 
-Fast mode has kernels of its own in `ink_fast.inc`:
+Fast mode has kernels of its own, in `ink_fast.inc` but for the first:
 
-- `k_g_ink_tile`, a chunk's products with NVFP4 rows, on `gemma_tile.inc`'s tiles of 128 rows by 64 tokens.  A weight times its
-  scale fits a half exactly, so an `HMMA.16816` takes the 16 weights of a scale, and nothing is left to do between two of
-  them.  The inputs are halves too, rounded from their int8 codes.
+- `k_g_ink_tile8` (`gemma_tile.inc`), a chunk's products with NVFP4 rows, in tiles of 128 rows by 64 tokens.  It makes the
+  weights int8 as it loads them, with one scale for 32 of them where the file has one for 16.  The rounding is half a step of
+  1/127 of the 32 weights' largest possible value at most.  The products are then `IMMA`'s, as with Q8_0 rows.  On the L40S
+  and the L4 it has the next rows come into the L2 cache (`moe_ahead.inc`).
 - `k_g_attn_i`, a chunk's attention in tiles of 32 queries by 32 keys, and `k_g_attn1_i`, one token's with 16 warps a query
   head.  Both are Gemma 4's (`GF_ATTN`, `GF_ATTN1` in `gemma_fast.inc`) with the bias, the sinks and an f32 cache.
 - `k_g_ink_mix`, `k_g_ink_act` and `k_g_ink_route`, near the exact ones, and `k_g_ink_dn1` and `k_g_ink_up1` for one token's
@@ -888,28 +893,29 @@ file ([MODELS.md](MODELS.md#inkling-2-gguf)), the same on all three:
 - Exact mode: the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 1,520 tokens, after 8 and 16
   tokens more, and at 1,536 places of six other chats, one token at a time and 96 places 16 at a time.  Three greedy
   answers are the CPU's.
-- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off): 0.0022 at 3,840
-  places of the model's own answers, exact mode 0.0021.  At 1,536 places of documents in a question: 0.078 and 0.079.
+- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off), one token at a time:
+  0.0021 at 3,840 places of the model's own answers, exact mode 0.0021.  At 1,536 places of documents in a question: 0.068
+  and 0.079.  With the prompt's tiles, 16 tokens at a time, at 240 places of the answers: 0.0026 and 0.0023.
 
-Seven questions through the server in fast mode, on the A10G and the L40S: four answers are the CPU's, the other three are
-worded another way and right.
+Seven questions through the server in fast mode: two answers are the CPU's, two have its text after other thinking, and three
+are worded another way.  All seven are right.
 
 | Tokens a second | prompt of 512 | prompt of 2,048 | writing |
 | --- | --- | --- | --- |
-| L4, fast mode | 1,538 | 1,879 | 49.4 |
-| L4, exact mode | 1,201 | 1,092 | 44.9 |
-| L4, llama.cpp v1.2.0 | 1,334 | 1,354 | 49.1 |
-| A10G, fast mode | 2,111 | 2,597 | 79.9 |
-| A10G, exact mode | 1,694 | 1,627 | 66.6 |
-| A10G, llama.cpp v1.2.0 | 1,698 | 1,872 | 71.1 |
-| L40S, fast mode | 4,620 | 6,530 | 113.2 |
-| L40S, exact mode | 4,060 | 3,879 | 94.9 |
-| L40S, llama.cpp v1.2.0 | 5,070 | 4,626 | 106.6 |
+| L4, fast mode | 1,831 | 2,087 | 49.6 |
+| L4, exact mode | 1,207 | 1,095 | 44.9 |
+| L4, llama.cpp v1.2.0 | 1,306 | 1,346 | 49.0 |
+| A10G, fast mode | 2,552 | 3,067 | 80.1 |
+| A10G, exact mode | 1,695 | 1,628 | 66.7 |
+| A10G, llama.cpp v1.2.0 | 1,709 | 1,870 | 71.2 |
+| L40S, fast mode | 5,726 | 7,330 | 113.6 |
+| L40S, exact mode | 4,078 | 3,907 | 95.2 |
+| L40S, llama.cpp v1.2.0 | 5,046 | 4,588 | 106.7 |
 
-In a prompt of 512 tokens on the L40S `k_g_ink_tile` takes half of fast mode's time.
+In a prompt of 2,048 tokens on the L40S `k_g_ink_tile8` takes 34% of fast mode's time.  In exact mode `k_x_gs_nv` takes 36%
+and `k_x_attn_iq` 28%.
 
-Not run on a card: prompts past 2,048 tokens, exact mode through the server, and on the L4 fast mode through the server
-with these kernels.
+Not run on a card: prompts past 2,048 tokens and exact mode through the server.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 
@@ -3804,7 +3810,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
 | `k_g_attn_i`, `k_g_attn1_i` | `ink_fast.inc` | the two above for Inkling 2: an f32 cache, a bias by distance, sinks |
-| `k_g_ink_tile` | `ink_fast.inc` | fast mode's prompt GEMM on NVFP4 rows by expert, on HMMA.16816, 128 rows by 64 tokens a tile |
+| `k_g_ink_tile8` | `gemma_tile.inc` | fast mode's prompt GEMM on NVFP4 rows by expert, made int8 as they're loaded, 128 rows by 64 tokens a tile |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 | `k_x_norm_mix1`, `_mix2`, `_mix1_120`, `_mix1_168` | `gemma_mix.inc` | both modes, `norm_mix`: one product's rows in or two, and rows of the 12B's and 31B's lengths |
 | `k_x_rdots_1`, `k_x_rdots_c` | `gemma_route.inc` | both modes, the router's logits for a few tokens, and in tiles of 32 tokens by 16 experts |
@@ -4083,6 +4089,8 @@ and Gemma 4's `gemma_args.inc`.
 | `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows |
 | `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
 | `k_x_attn_q128` | `muse_attn.inc` | a prompt's exact attention with four query heads a warp |
+| `k_g_norm_add13` | `muse_kernels.inc` | on an A10G, a chunk's norm after attention and feed-forward, added to the residual: the row in registers from one round of loads |
+| `k_h_attn_qw`, `k_h_attn_qw16` | `heads_wide.inc` | on an A10G, a chunk's fast attention ([above](#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)) |
 | `k_x_norm_q13` | `muse_norm.inc` | the exact norm that quantizes too, for the model's rows of 6,656 values |
 
 The sliding layers' caches are rings of 4,096 rows ("Shorter caches"); the RoPE and
@@ -4115,14 +4123,19 @@ Speed, with `lbench` at a context of 4,096 tokens, llama.cpp v1.2.0 with `-ngl 9
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
 | A10G, exact | 785 | 689 | 25.3 |
-| A10G, fast | 1,335 | 1,300 | 31.7 |
-| A10G, llama.cpp v1.2.0 | 1,322 ± 13 | 1,325 ± 1 | 30.3 |
+| A10G, fast | 1,402 | 1,377 | 31.6 |
+| A10G, llama.cpp v1.2.0 | 1,159 ± 52 | 1,309 ± 2 | 30.3 |
 | L4, exact | 577 | 502 | 14.2 |
 | L4, fast | 960 | 955 | 16.7 |
 | L4, llama.cpp v1.2.0 | 832 ± 19 | 911 ± 3 | 16.1 |
 | L40S, exact | 2,070 | 1,760 | 39.2 |
 | L40S, fast | 3,570 | 3,440 | 44.4 |
 | L40S, llama.cpp v1.2.0 | 3,458 ± 11 | 3,385 ± 33 | 43.9 |
+
+The A10G's fast prompts and llama.cpp's beside them are from December 25: five rounds in turns on one machine at a
+context of 8,704 tokens, writing too. A prompt of 8,000 there:
+1,324 and 1,283.4 ± 0.1. An A10G takes the 128 x 128 tiles for this model's Q4_K products (`kh_tiles`), with
+the SwiGLU in the gate and up matrices' launch.
 
 TIE's are from the second run on.  Most of the time goes to the Q4_K products: 89 to 94%
 of a written token in exact mode, 86 to 88% of an exact prompt of 512.  Attention is 15 to

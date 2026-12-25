@@ -957,6 +957,25 @@ r7i.4xlarge (Xeon, Sapphire Rapids, 16 vCPU), x86 engine (experts as the file's 
 
 The two rounds were within 2% of each other on every row.
 
+## Nemotron 3.5 Lightning 30B-A3B (Q4_0)
+
+ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (18.9 GB), pinned in `pins.tsv`, against llama.cpp v1.2.0 built on each machine (`GGML_NATIVE=ON`), on December 24, 2026. Reading: a prompt of 512 or 2,048 tokens (`llama-bench -p`). Writing: 64 tokens after that prompt (`llama-bench -n 64 -d`). Median of 3 rounds, 4 on Graviton2, TIE and llama.cpp in turns; tok/s. Fast mode is what the images use on that CPU: `--fast` on ARM and Ice Lake, `--fast-prompt` on Sapphire Rapids, `--fast-native` on Zen 4.
+
+| machine | threads | prompt | reading, fast | llama.cpp | exact | writing, fast | llama.cpp | exact |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| m8g.4xlarge (Graviton4) | 16 | 512 | 299 | 191 | 300 | 81.8 | 68.1 | 81.1 |
+| | | 2,048 | 284 | 152 | 288 | 77.4 | 62.6 | 74.8 |
+| m6g.4xlarge (Graviton2) | 16 | 512 | 150 | 134 | 150 | 43.8 | 42.1 | 43.9 |
+| | | 2,048 | 144 | 129 | 145 | 42.9 | 37.8 | 39.3 |
+| m7i.4xlarge (Sapphire Rapids) | 16 | 512 | 303 | 129 | 306 | 33.4 | 29.1 | 33.8 |
+| | | 2,048 | 295 | 126 | 291 | 33.0 | 27.9 | 32.0 |
+| m7a.4xlarge (Zen 4) | 16 | 512 | 374 | 205 | 381 | 26.0 | 24.4 | 25.9 |
+| | | 2,048 | 378 | 198 | 379 | 25.8 | 23.9 | 24.9 |
+| r6id.2xlarge (Ice Lake) | 8 | 512 | 89.9 | 44.9 | 90.1 | 15.7 | 12.9 | 14.7 |
+| | | 2,048 | 87.2 | 44.1 | 88.0 | 16.5 | 12.1 | 16.1 |
+
+TIE read 1.1 to 2.3 times as fast as llama.cpp and wrote 1.04 to 1.4 times as fast. Exact mode reads as fast as fast mode, within 2%; writing it is level after the short prompt but on Ice Lake (6% slower), and up to 9% slower after the long one. The machines are shared, and single writing runs strayed from the median by about a fifth at most. TIE wrote the same text in every round of a mode.
+
 ## x86, SmolLM2 and Granite 3.x
 
 The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, mean of 2 runs; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on. tok/s, TIE / llama.cpp:

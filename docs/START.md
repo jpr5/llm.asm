@@ -104,6 +104,6 @@ scripts/tie build --row qwen3-4b-q4_k_m --form server --attest       # or a mode
 tie start azure --image REGISTRY/NAME@sha256:… --manifest BUILD.JSON [--server-sha256 HEX]
 ```
 
-The machine has to be able to pull the image without a login.
+The machine has to be able to pull the image without a login.  The first command only writes a file: `--push` puts the image into the registry that `REGISTRY`, `OWNER` and `IMAGE_NAME` name, or for a model of your own `--push REGISTRY/OWNER/NAME`.
 
 Without an operating system, `--image` is your cloud's name for the image (on Google Cloud `PROJECT/IMAGE`, on AWS the AMI's id), and `--expect IMAGE.img.expect.json` says what it has to be ([how to make that file](ATTESTATION.md#on-awss-gpu-instances)).

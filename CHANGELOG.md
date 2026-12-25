@@ -68,6 +68,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Qwen4-35B-A3B can write faster on an A10G, L4 or L40S: it guesses the token after the next one with an extra layer in its file, and computes two tokens in one pass.  `TIE_DRAFT=1` in the GPU container turns it on; it's off otherwise.  The answers are the same with it.  It gains most on code and arithmetic, and next to nothing on a story.  It ran on an L4 and an L40S; the A10G hasn't run it yet ([docs](docs/QWEN4.md#drafting)).
 
 **Changed**
+- `make image-server-multi` and `make image-eval-multi` push only with `PUSH=1`, and `scripts/tie build --row` only with `--push`.  Without it, `scripts/tie` writes the image to a file, and `make` asks which you want.
 - `tie verify` judges the firmware of AMD's chips by AMD's security bulletins.  It fails when the host could have forged the report, and otherwise a warning names the fixes that are missing.  Azure's chips in westus lack the four newest.  With `--fetch-certs` it also checks AMD's revocation list ([docs](docs/ATTESTATION.md#amds-firmware-levels)).
 - On Azure, `tie verify` fails for the no-OS image when the drivers loaded before it (PCR 2) aren't ones you pinned or ones TIE has seen there.  It used to warn ([docs](docs/ATTESTATION.md#the-boot-drivers-on-azure)).
 - The no-OS image for confidential VMs answers requests for evidence in the order they came.  On Azure a new report takes up to about two seconds, so requests that come faster wait for each other.  Chats go on meanwhile.

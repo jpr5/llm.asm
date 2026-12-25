@@ -53,7 +53,6 @@ grids:
         cells: {cpu: released, nvidia: released, v100: none, blackwell: fast, v710: none, apple: released}
       - name: Qwen3.6-35B-A3B
         cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: released}
-        notes: {nvidia: "A10G and L4"}
       - name: Qwen4-35B-A3B
         cells: {cpu: released, nvidia: fast, v100: none, blackwell: none, v710: none, apple: released}
         notes: {cpu: from source, nvidia: "exact in the next release", apple: "needs PLE_PATH set"}

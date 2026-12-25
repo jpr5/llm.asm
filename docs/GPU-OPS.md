@@ -206,7 +206,7 @@ cache and attention in one launch), `k_qk_norm_rope_kv_batch_f16`, then
 `k_causal_gqa_batch_f16_outf32` / `_hmma_batch_f16_outf32` (more than 32
 rows). `programs.asm` lists `qwen35moe` and `qwen3moe` for NVIDIA.
 
-Under test (`TIE_FAST=t`), on Ada, a prompt's Q8_0 matmuls take `k_k80_imma_128`, whose tiles have
+On Ada a prompt's Q8_0 matmuls take `k_k80_imma_128`, whose tiles have
 128 rows by 128 tokens (`kq128.inc`).  A launch is whole tiles where their rounds leave few SMs idle.
 Else its tiles are split between CTAs along K, and `k_kq_fixup_128w` adds up the parts (`kg80_ctas` in
 `kq128_args.inc`).  The shared expert's gate and up go the same way when they aren't adjacent in the file
@@ -217,7 +217,8 @@ The experts' prompt GEMMs are upstream's, with one change that `scripts/gpu/moe_
 build: each workgroup has the rows of a later one come into the L2 cache, as
 [Nemotron's](#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h) do.  Qwen3-30B-A3B's kernels get it
 too.  The answers are the same bytes, and no load leaves the matrix: `make test-gpu-iq4xs` checks both
-(`test_moe_ahead.py`).  `q_mg_ahead` in `moe_args.inc` says how much later.  It's off until a card has been measured.
+(`test_moe_ahead.py`).  `q_mg_ahead` in `moe_args.inc` says how much later: half as many workgroups as the L4 or the L40S
+runs at once (`MG_GU`, `MG_DN`).  Twice that was no faster.  An A10G has none, its L2 cache doesn't hold them.
 
 Upstream's `prepare_imma_weights` planar Q8_0 copies (`LAY_Q8PLANAR`) are
 made in place: the pack's `pack_derive` says so (`ecx` 1), the runtime
@@ -327,10 +328,10 @@ On that L40S both models' logits after each of 2,000 tokens, and after chunks of
 tokens of the same text, were the same bytes with the newer kernels as with the older ones, and the
 five recorded answers came out.
 
-*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G and an L4
+*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G, an L4 and an L40S
 (`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there on
-December 25, 2026 (AWS g5.xlarge and g6.xlarge, driver 595.112.07), and exact mode gave the five
-recorded answers, as it did on an L40S the day before.  `lbench` at the context that
+December 25, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07), and exact mode gave the five
+recorded answers on all three.  `lbench` at the context that
 `CTX_LEN=auto` finds, 128 tokens written, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the
 same machine, tokens/s:
 
@@ -344,9 +345,12 @@ same machine, tokens/s:
 | | llama.cpp | 2,549 ± 168 | 3,034 | 3,047 | 76.9 |
 | | exact | 1,671 | 2,160 | | 66.8 |
 | | exact, share of fast | 57% | 57% | | 85% |
+| L40S | fast | 10,024 | 13,446 | | 191.2 |
+| | llama.cpp | 9,891 ± 480 | 9,415 | | 178.6 |
+| | exact | 6,103 | 5,503 | | 143.9 |
 
-The model doesn't start with this engine on other cards yet: on the L40S fast mode reads a
-prompt of 512 tokens more slowly than llama.cpp.
+On the L40S a second session gave 9,958 for a prompt of 512, and 9,982 ± 146 for llama.cpp: the two are level there.
+Its exact mode read in chunks of 512.  The model doesn't start with this engine on other cards yet.
 
 Fast mode's distance from exact mode, KL after the same text of 2,000 tokens: a token at a time the
 median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007, and
@@ -741,7 +745,7 @@ results: one launch squares the experts' rows and the shared expert's (`moe_glu 
 (`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
 share, in as many waves as leave a warp 8 at most.
 
-*Q8_0 rows of a prompt in fast mode.* Under test on Ada: `k_k80_imma_128`, tiles of 128 rows by 128
+*Q8_0 rows of a prompt in fast mode.* On Ada they take `k_k80_imma_128`, tiles of 128 rows by 128
 tokens, split between the SMs where whole ones would leave many idle (`p_nh80` in `kq128_args.inc`).
 In the 4B these are the Q5_0 matrices, whose rows the pack stores as Q8_0.
 
@@ -3430,15 +3434,24 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
   alone, so it waits in device memory until all are known, and the scores are computed once,
   not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
   name one: on an A10G two CTAs met in one place, and the logits were wrong.
-- `k_x_gl_q4k`, `k_x_gl_q80` (`exact_gemml.inc`), under test (`TIE_EXACT=t`), not on a card yet: a prompt's matrices in
+- `k_x_gl_q4k`, `k_x_gl_q80` (`exact_gemml.inc`): a prompt's matrices in
   tiles of 128 rows by 64 tokens that load whole cache lines. With parts of `k_x_gw_*` cut out, the largest
   part of its time on an L40S was its loads of weights and codes, and after them shared memory and the pass over the
   blocks' minimums. A load costs by the lines it touches, and `k_x_gw_*` reads each line twice, half of it
   each time, because it holds two of the contract's four chains. These hold all four, with the
-  weights in shared memory as they are packed. On the emulator a tile touches 352 lines for each 256 values of a Q4_K
-  row and not 1,376, and 560 and not 1,824 for Q8_0. The build switches `XGL_OFF`, `XGL_RAW=0` (each chunk's
-  scales by themselves) and `XGL_DN=n` (the rows of the tile n quarters of the GPU's SMs later come into the L2
-  cache, as for the experts) are there to compare them on a card.
+  weights in shared memory as they are packed.
+- `k_x_delta35p` (`exact_delta35.inc`): the gated delta rule of a prompt's chunk with the state in registers, in one pass
+  where `k_x_delta35` takes two, by four CTAs a value head.
+
+The A10G, the L4 and the L40S take these two kinds (`x_new`). `XGL_OFF` and `X5D_OFF` build without them, to compare. On those three
+cards (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 25, 2026) the logits after 40, 600 and 1,900 tokens were the
+bytes of the kernels before, and the same on every card that ran the file. Milliseconds for a prompt in exact mode / in our fast mode, in the same session:
+
+| | A10G, 512 | L4, 512 | L40S, 512 |
+|---|---|---|---|
+| Qwen3-8B Q4_K_M |  |  | 54 / 40 |
+| Muse Glimmer 1.5 30B Q4_K | 483 / 383 | 667 / 520 | 182 / 143 |
+| Qwen3.8-27B Q4_K_M |  |  | 195 / 156 |
 
 An L4 (Google's g2-standard-4, December 24, 2026), exact mode, Q4_K_M files, the kernels before /
 these, beside our fast mode:

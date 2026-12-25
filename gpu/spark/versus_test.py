@@ -160,8 +160,12 @@ def third(d, program, image):
     long = next(q["want"] for q in ask.recorded("gpt-oss-20b-mxfp4")[1] if q["name"] == "long")
     ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
     rc, out, _ = ask_test.oss(d, program, image, versus, (), None, 2)
-    ask_test.TOKENS, versus.ROUNDS = None, keep
     t.check("gpt-oss: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
+    long = next(q["want"] for q in ask.recorded("qwen4-35b-a3b-ud-iq4_xs")[1] if q["name"] == "long")
+    ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
+    rc, out, _ = ask_test.four(d, program, image, versus, (), None, 2)
+    ask_test.TOKENS, versus.ROUNDS = None, keep
+    t.check("Qwen4: measured with what its context holds", rc == 0 and "read 1,792" in out and "the recorded question got the recorded answer" in out, out)
     return [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
 
 

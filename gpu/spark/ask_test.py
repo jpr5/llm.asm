@@ -143,6 +143,7 @@ def four(d, program, image, job=ask, args=(), names=None, runs=1, table=True):
     zeros = lambda: [dict(q, ids=None, sha=ask.words.digest(made[q["name"]]), lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
     asked = [q for n in names for q in questions if q["name"] == n] if names else questions
     left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
+    left = list(TOKENS or left)
     keep, other = (ask.recorded, ask.build, ask.checksum, ask.available), ask.recorded()
     size = lambda p: os.path.getsize(p) if os.path.exists(p) else 1
     facts = dict(model, bytes=size(file), ple=dict(model["ple"], bytes=size(ask.second_file(file))))

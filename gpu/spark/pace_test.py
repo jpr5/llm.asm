@@ -131,6 +131,9 @@ def main():
     rc, out, machines = ask_test.oss(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_h_attn_1bw" for l in m.list) for m in machines]
     t.check("gpt-oss, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_gs_mx" in out, (new, out))
+    rc, out, machines = ask_test.four(d, program, image, pace, ["--fast"], pace.NAMES, 6)
+    new = [any(names[l["at"]] == "k_quant_q8_1_vec" for l in m.list) for m in machines]
+    t.check("Qwen4, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_ple_gate" in out, (new, out))
     rc, out, machines = ask_test.oss(d, program, image, pace, ["--next"], pace.NAMES, 1)
     t.check("gpt-oss, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
 

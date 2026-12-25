@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """versus.py -- TIE, llama.cpp and vLLM one after the other on a DGX Spark, with
-one of ask.py's files (not Qwen4's, whose context is too short), as its owner has them installed.
+one of ask.py's files, as its owner has them installed.
 
 llama.cpp and vLLM may round as they like, so TIE's fast mode, which may too, is what
 stands beside them.  TIE's exact mode, whose answers are the same bytes on every
@@ -11,8 +11,8 @@ exact mode to set beside the others; that was no fair comparison.)
         [--llama-bench PATH]
         [--vllm-image IMAGE | --vllm 'COMMAND'] [--vllm-model FOLDER] [--vllm-memory 0.25]
 
-One request at a time: a prompt of 512 and one of 4,096 tokens, then 128 tokens
-written after each.  One run to warm up, then the median of five.  Each engine
+One request at a time: a prompt of 512 and one of 4,096 tokens (1,792 with Qwen4, whose
+context is 2,048 tokens here), then 128 tokens written after each.  One run to warm up, then the median of five.  Each engine
 has the GPU to itself, and this refuses to start one while something else
 computes there.
 
@@ -126,7 +126,7 @@ def tie(engine, path, folder, texts, how, long, fast=False):
         for n in SIZES:
             f.write((" ".join(map(str, [WRITE + 1] + texts[n])) + "\n") * ROUNDS)
     lines = []
-    status = job.attempt([engine, path, p, str(CONTEXT), str(LIMITS["TIE"] - 10), "-", "-", str(how | 16 * fast)], LIMITS["TIE"], lines)
+    status = job.attempt([engine, path, p, str(CONTEXT), str(LIMITS["TIE"] - 10), "-", "-", str(how | 16 * fast), *ask.rest(path)], LIMITS["TIE"], lines)
     os.remove(p)
     if status:
         return None
@@ -282,6 +282,7 @@ def ready(a):
 
 
 def play(folder, path, a):
+    global SIZES
     model, questions = ask.model_of(path)
     free = ask.available()
     need = max(ask.needed(model), 128 * a.vllm_memory + 16 if a.vllm or a.vllm_image else 0)
@@ -293,9 +294,7 @@ def play(folder, path, a):
     if not ask.read_questions(path, questions):
         return 8
     large = ask.mixture(model)
-    if "ple" in model:
-        say("the file", "Qwen4's context is 2,048 tokens here, and this reads 4,096")
-        return 8
+    SIZES = (512, 1792) if "ple" in model else (512, 4096)
     if a.next and large:
         say("--next", "those kernels are for the two 4B files")
         return 8
@@ -337,17 +336,18 @@ def play(folder, path, a):
             table.append((name + (" " + got[1].split()[0] if name == "llama.cpp" else ""), got[0]))
     say("")
     say("tokens/s, one request, the median of %d" % (ROUNDS - 1))
-    say("%-17s%12s%12s%16s%16s" % ("", "read 512", "read 4,096", "write at 512", "write at 4,096"))
+    more = "{:,}".format(SIZES[1])
+    say("%-17s%12s%12s%16s%16s" % ("", "read 512", "read " + more, "write at 512", "write at " + more))
     for name, got in table:
         say("%-17s" % name + "".join("%*s" % (w, "%.*f" % (k[0] == "write", got[k]) if k in got else "-") for w, k in (
-            (12, ("read", 512)), (12, ("read", 4096)), (16, ("write", 512)), (16, ("write", 4096)))))
+            (12, ("read", 512)), (12, ("read", SIZES[1])), (16, ("write", 512)), (16, ("write", SIZES[1])))))
     many = next((got["many", 512] for _, got in table if ("many", 512) in got), None)
     if many:
         say("vLLM, 16 requests at once, 512 tokens read each: %.0f tokens/s written in all; TIE and llama-bench: not measured" % many)
     a_, b_ = (dict(table)[n] for n in ("TIE fast", "TIE exact"))
     say("Compare TIE fast with the other engines: all of these may round.  TIE exact writes the same bytes on every machine;")
     say("that costs, against TIE fast: " + ", ".join("%.0f%% of the speed %s" % (100 * (1 - b_[k] / a_[k]), w) for k, w in (
-        (("read", 512), "reading 512"), (("read", 4096), "4,096"), (("write", 512), "writing at 512"), (("write", 4096), "at 4,096"))) + ".")
+        (("read", 512), "reading 512"), (("read", SIZES[1]), more), (("write", 512), "writing at 512"), (("write", SIZES[1]), "at " + more))) + ".")
     say("(Job 6 set exact mode beside engines that may round.  That was no fair comparison.)")
     return 0 if len(table) == sum(bool(p[2]) for p in parts) else 7
 

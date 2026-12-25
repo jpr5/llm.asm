@@ -15,7 +15,7 @@ from test_x35 import c, noise
 from test_xmoe import quant_rows
 
 K = None
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba exact_scanp exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_mamba exact_scanp"
 F, P = np.float32, xtest.ptr
 
 
@@ -171,11 +171,14 @@ def t_norm(rng):
         ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
         # the same groups straight into FMT_Q8E; a row out of the short divisions' range too
         for tag, scale in (("", 1), (", tiny", 1e-25), (", a group of zeros", 0)):
-            v = [c(z[b, :M]) for b in range(B)]
+            z1 = z.copy()
+            z1[0, :n] = np.where(z1[0, :n] == 0, 0, 100) if scale != 1 else z1[0, :n]          # (silu(100) = 100)
+            y1 = y.copy()
+            y1[0, :n] *= F(scale)
+            v = [c(z1[b, :M]) for b in range(B)]
             for b in range(B):
-                L.ref_silu_mul(P(v[b]), P(c(y[b])), M)
+                L.ref_silu_mul(P(v[b]), P(c(y1[b])), M)
             v = np.stack(v)
-            v[0, :n] *= F(scale)
             want = []
             for b in range(B):
                 for g in range(G):
@@ -185,9 +188,10 @@ def t_norm(rng):
             q, s, x = quant_rows(L, np.concatenate(want).reshape(B, M))
             ldb = (B + 31) // 32 * 32
             Q, S, X = mem.zeros(B * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
-            I, Y = mem.put(v), mem.zeros(4 * B * M, 0xA5)
+            I, Y = mem.zeros(4 * B * M, 0xA5), mem.zeros(4 * B * M, 0xA5)
             p = (xemu.Params().q(0x160, Y).q(0x168, I).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
-                 .d(0x188, 0).d(0x18c, G).q(0x190, Q).q(0x198, S).q(0x1a0, X).d(0x1a8, ldb).d(0x1ac, 16).f(0x1b0, 1 / F(n)).d(0x1b4, G.bit_length() - 1))
+                 .d(0x188, 0).d(0x18c, G).q(0x190, Q).q(0x198, S).q(0x1a0, X).d(0x1a8, ldb).d(0x1ac, 16).f(0x1b0, 1 / F(n)).d(0x1b4, G.bit_length() - 1)
+                 .q(0x1b8, mem.put(y1)).q(0x1c0, mem.put(z1)).d(0x1c8, ld))
             k.launch("k_x_norm_gqf", (B * G, 1, 1), 512, p.bytes(), mem, shmem=0x3400)
             tag = "gated norm to Q8E M=%d G=%d B=%d%s" % (M, G, B, tag)
             ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, B * M).astype(F), q.ravel().astype(F))

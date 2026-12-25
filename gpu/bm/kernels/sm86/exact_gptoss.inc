@@ -251,9 +251,10 @@ k_x_go_act:
     S_NOP               CTRL_WAIT(1, 1)
 %endmacro
 
-; XNORM_QF name, warps: XNF_P blocks a warp. groups 1 (k_x_norm_gqf): a row is group g of a
+; XNORM_QF name, warps: XNF_P blocks a warp. groups 1 (k_x_norm_gqf, exact_mamba.inc): a row is group g of a
 ; token's G, x rows [B G][n]; the weights are [G][n], codes, xs and xsum those of rows of G n
-; values. y is not x's place. [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
+; values. x is silu(z) v ("SwiGLU"'s steps), v rows [0x1b8] [B G][n], z's [0x1c0] a token's
+; u32 [0x1c8] floats apart; it goes to x's place first, which is not y's (.slow reads it). [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
 %macro XNORM_QF 2-3 0
 align 256
 %1:
@@ -307,18 +308,48 @@ align 256
     S_IMAD_WIDE_U32_I   R10, R29, 4, R10, CTRL_ALU(2)          ; xs, xsum [w][row]; 
     %if %3
     S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_ALU(1)
+    S_MOV_C0            R66, 0x1b8, CTRL_ALU(1)
+    S_MOV_C0            R67, 0x1bc, CTRL_ALU(1)
+    S_MOV_C0            R68, 0x1c0, CTRL_ALU(1)
+    S_MOV_C0            R69, 0x1c4, CTRL_ALU(1)
+    S_MOV_C0            R70, 0x1c8, CTRL_ALU(6)
+    S_IMAD_R            R70, R19, R70, R25, CTRL_ALU(1)        ; b ldz + g n + column
+    S_IMAD_WIDE_U32_I   R66, R26, 4, R66, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R68, R70, 4, R68, CTRL_ALU(1)
     S_IMAD_I            R25, R1, 32, R0, CTRL_YLD(13)
     %else
     S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_YLD(13)
     %endif
     %assign _k 0
     %rep XNF_P
+    %if %3
+    S_LDG_E             XNF(0, _k), R68, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    S_LDG_E             XNF(2, _k), R66, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    %else
     S_LDG_E             XNF(0, _k), R4, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    %endif
     S_LDG_E             XNF(1, _k), R6, (128 * %2 * _k), CTRL_WR(1, (1 + _k / 5)), (P1 + _k)
     %assign _k (_k + 1)
     %endrep
     S_IMAD_I            R25, R25, 4, RZ, CTRL_ALU(6)           ; shared memory [blocks][32]
     S_NOP               CTRL_WAIT(1, 2)
+    %if %3
+    ; (a turn for each block the warp has: the first always, then while there are more)
+    %assign _k 0
+    %rep XNF_P
+    %if _k
+    S_ISETP_S32_I       CMP_LE, P0, R20, (%2 * _k), CTRL_YLD(13)
+    S_BRA               .gated, PRED_P0, CTRL_ALU(5)
+    %endif
+    XSILU               XNF(0, _k), R64, R65, 48
+    S_FMUL_R            XNF(0, _k), XNF(0, _k), XNF(2, _k), XC
+    %assign _k (_k + 1)
+    %endrep
+.gated:
+    XNF_EACH            S_ISETP_S32_I CMP_GT, (P1 + _blk), R20, (%2 * _blk), CTRL_ALU(1)  ; (XSILU's temporaries)
+    S_NOP               CTRL_YLD(13)
+    XNF_EACH            S_STG_E R4, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5)), (P1 + _blk)
+    %endif
     XNF_EACH            S_STS R25, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5))
     S_NOP               CTRL_WAIT(4, 2)
     S_BAR_SYNC          CTRL_ALU(6)
@@ -502,9 +533,6 @@ align 256
 %endmacro
 XNORM_QF k_x_norm_qf, 16
 XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
-%ifndef SASS_SM120                      ; (sm120_absent.inc)
-XNORM_QF k_x_norm_gqf, 16, 1            ; the state-space norm's groups (mamba_args.inc)
-%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots: the router's logits l_be = fl(dot_f32(x_b, W_e) + bias_e):

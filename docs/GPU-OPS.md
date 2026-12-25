@@ -475,8 +475,9 @@ layer, so most of what it reads from memory is their weights. A longer chunk rea
 too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_max`, `BIG_CHUNK`).
 
 *Fewer launches a token.* A launch costs about a microsecond before it does anything. For one
-token the convolution writes its own state, and the state-space norm (`k_x_norm_gqf`) and the
-squared ReLU (`k_x_nm_act`) write the int8 rows of the next product beside their f32 rows.
+token the convolution writes its own state and has the heads' steps beside it (`k_x_conv_dt`), the
+gate, the state-space norm and the int8 rows of the next product are one launch
+(`k_x_norm_gqf`), and so are the squared ReLU and its int8 rows (`k_x_nm_act`).
 
 *Rows shared out evenly.* A one-token product is as slow as its last warp, so the kernels
 `k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch

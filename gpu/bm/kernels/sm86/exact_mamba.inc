@@ -489,6 +489,11 @@ k_x_norm_grp:
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 
+; ... with the gate in front and FMT_Q8E beside the rows (exact_gptoss.inc's XNORM_QF)
+%ifndef SASS_SM120                      ; (sm120_absent.inc)
+XNORM_QF k_x_norm_gqf, 16, 1
+%endif
+
 ; ----------------------------------------------------------------------------
 ; k_x_relu2: out = fl(m m), m = x > 0 ? x : +0 (Nemotron's FFN).
 ;   grid = (ceil(K / 256), B), block 256, regs 24

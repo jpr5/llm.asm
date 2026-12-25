@@ -345,7 +345,7 @@ p_ssm_norm:
     pop rdx
     ret
 
-; ... and into FMT_Q8E for the product after it (k_x_norm_gqf): up to 64 tokens (silu(z) y lies
+; ... and into FMT_Q8E for the product after it, in one launch (k_x_norm_gqf): up to 64 tokens (silu(z) y lies
 ; behind their int8 rows meanwhile), groups of at most 96 32-blocks, a power of two of them
 p_ssm_normq:
     call p_nh
@@ -357,34 +357,21 @@ p_ssm_normq:
     cmp dword [rdi+SNA_HDIM],96 * 32
     jbe p_ssm_norm
 .r: ret
-a_ssm_normq:
+a_ssm_normq:                            ; (rdi, rcx: the launch's bank and QMD, rdx the context)
     push rbx
-    push r12
-    push r13
     mov rbx,rsi
-    mov r12,rdx
-    mov rax,[rbx+OPA_OUT_VA]
-    push rax
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x190],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x198],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x1a0],rax
     mov eax,[rbx+OPA_M]
     imul eax,[rbx+OPA_ROWS]
     add eax,255
     and eax,-256
-    add rax,[r12+OC_Q8E]
-    mov [rbx+OPA_OUT_VA],rax
-    call a_ssm_mul
-    pop rax
-    mov [rbx+OPA_OUT_VA],rax
-    QNEW k_x_norm_gqf, 80, 0x3400, 512, 0, 0
-    test rax,rax
-    jz .r
-    mov r13,rax
-    lea rdi,[rax+256]
-    mov rax,[r12+OC_Q8E]
-    mov [rdi+0x190],rax
-    mov rax,[r12+OC_Q8E_XS]
-    mov [rdi+0x198],rax
-    mov rax,[r12+OC_Q8E_XSUM]
-    mov [rdi+0x1a0],rax
+    add rax,[rdx+OC_Q8E]                ; the gated rows
+    push rax
     mov eax,[rbx+OPA_ROWS]
     XLDB
     mov [rdi+0x1a8],eax
@@ -399,17 +386,19 @@ a_ssm_normq:
     div dword [rbx+SNA_HDIM]
     bsr eax,eax
     mov [rdi+0x1b4],eax
-    mov rcx,r13
-    call a_ssm_grp
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x1b8],rax
+    mov rax,[rbx+OPA_IN_VA]
+    mov [rdi+0x1c0],rax
+    mov eax,[rbx+SNA_LDX]
+    test eax,eax
+    jnz .ld
     mov eax,[rbx+OPA_M]
-    imul eax,[rbx+OPA_ROWS]
-    lea rdi,[r13+256]
-    add eax,255
-    and eax,-256
-    add rax,[r12+OC_Q8E]
+.ld:
+    mov [rdi+0x1c8],eax
+    call a_ssm_grp
+    pop rax
     mov [rdi+0x168],rax
-.r: pop r13
-    pop r12
     pop rbx
     ret
 

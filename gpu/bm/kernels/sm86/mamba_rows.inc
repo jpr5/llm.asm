@@ -13,7 +13,7 @@ BROW OP_CONV_SSM, WT_F32, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_ssm_conv, 0, k
 ; the steps and decays in binary64 into the scratch, then a CTA a head
 BROW OP_SSM_SCAN, WT_F32, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_ssm_scan, 0, k_x_ssm_dt, 104, 0x400, 32, 1, a_ssm_scan, 0, 0, 0
 ; silu(z) y, then the norm a group
-BROW OP_SSM_NORM, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_ssm_normq, 0, k_x_ssm_mul, 64, 0x400, 256, 1, a_ssm_normq, 0, 0, 0
+BROW OP_SSM_NORM, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_ssm_normq, 0, k_x_norm_gqf, 80, 0x3400, 512, 1, a_ssm_normq, 0, 0, 0
 BROW OP_SSM_NORM, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_ssm_norm, 0, k_x_ssm_mul, 64, 0x400, 256, 1, a_ssm_norm, 0, 0, 0
 BROW OP_RELU2, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_relu2q, 0, k_x_nm_act, 64, 0x400, 256, 1, a_relu2q, 0, 0, 0
 BROW OP_RELU2, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_relu2, 24, 0x400, 256, 1, a_relu2, 0, 0, 0

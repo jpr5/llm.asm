@@ -12,7 +12,7 @@
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/expert-tiles
-files=${FILES:-synth-q3moe-g4 synth-q35moe-g4 qwen4-ud synth-gptoss synth-gptoss-e synth-gptoss-q8 synth-gm-a4b synth-nl-g4 synth-nl-g5}
+files=${FILES:-synth-q3moe-f4 synth-q35moe-f4 qwen4-ud synth-gptoss synth-gptoss-e synth-gptoss-q8 synth-gm-a4b synth-nl-g4 synth-nl-g5}
 mkdir -p "$out/lib"
 for f in $files; do
 	case $f in
@@ -47,7 +47,7 @@ for c in $cards; do
 			python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-$c" "$d/trace.bin" --names > "$d/names"
 			ran="$ran $f"
 			awk -v what="$what" '
-				$1 ~ /^(q35_|ma_)?k_(x_)?(gr|gv|mv|gemv|matvec)_/ && $1 !~ /_f32_/ && $2 >= 4 && ($3 >= 16 || $4 >= 16) { bad[$1 " " $2 "x" $3 "x" $4]++; nb++ }
+				$1 ~ /^(q35_|ma_)?k_(x_)?(gr_|gv_|mv_|gemv_|matvec_|moe_gate_up|moe_down_q[45]k)/ && $1 !~ /_f32_/ && $2 >= 4 && ($3 >= 16 || $4 >= 16) { bad[$1 " " $2 "x" $3 "x" $4]++; nb++ }
 				$1 ~ /_(gs|gm|gt|gw|mm|cvg)_|gemm|grouped/ { tiles++ }
 				END {
 					for (k in bad) print what ": " bad[k] " times a GEMV for a chunk: " k

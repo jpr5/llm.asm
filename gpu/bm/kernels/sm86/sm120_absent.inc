@@ -49,6 +49,9 @@
 %define k_x_gw_q80 pack_absent
 %define k_x_gw_q4k pack_absent
 %define k_x_gw_q4kg pack_absent
+%define k_x_gl_q80 pack_absent
+%define k_x_gl_q4k pack_absent
+%define k_x_delta35p pack_absent
 ; the lists of experts (moe_lists_args.inc) name these too: other models' kernels, and older ones
 ; that an sm120 build never had
 %define k_x_gw_mx pack_absent

@@ -96,6 +96,7 @@ extern pack_absent
 %define LP LAY_PACK
 %define LA LAY_ANY
 %include "tie_rows.inc"
+%include "exact_gemml_defs.inc"
 
 section .data
 align 8

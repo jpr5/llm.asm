@@ -2870,7 +2870,7 @@ have:
 |---|---|
 | `matmul` (`ssm_alpha`, `ssm_beta`) | `k_x_dot_q8g`, `k_x_dot_f32g`, `k_x_dot_q4kg`: f32 dots over the file's Q8_0, F32 or Q4_K blocks as floats, 32 lanes and the tree; at most 64 rows. A file with another type there is refused in exact mode |
 | `conv_l2` | `k_x_conv35`: a warp a head and token, the 4-tap fma chain, silu, the q / k norms; then `k_x_cstate35`, the state after the chunk |
-| `delta` | `k_x_gate35`: decay and beta in binary64 as the CPU's; then `k_x_delta35`: a CTA a value head, its 128 x 128 state in registers, the chunk's tokens one after another |
+| `delta` | `k_x_gate35`: decay and beta in binary64 as the CPU's; then `k_x_delta35`: a CTA a value head, its 128 x 128 state in registers, the chunk's tokens one after another. Under test (`TIE_EXACT=t`), not on a card yet: `k_x_delta35p` (`exact_delta35.inc`) for 8 tokens or more, a warp for 32 of a head's columns, which goes over the keys once a token and not twice, with the tokens' inputs loaded ahead |
 | `gated_norm` | `k_x_gnorm35` |
 | `rope_kv`, `attention` | `k_x_rope35`, `k_x_attn35` and (a group of 4, a prompt) `k_x_attn35_t`; for groups of 4, 6, 7 and 8 `k_x_attn35_b` (a prompt) and `k_x_attn35_c` (one token): heads of 256, 64 rotary dims, the output gate; the attention steps are `k_x_attn`'s |
 | `ffn_glu` | gate and up by the Q4_K GEMM or GEMV, `k_x_swiglu` |
@@ -3315,6 +3315,15 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
   alone, so it waits in device memory until all are known, and the scores are computed once,
   not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
   name one: on an A10G two CTAs met in one place, and the logits were wrong.
+- `k_x_gl_q4k`, `k_x_gl_q80` (`exact_gemml.inc`), under test (`TIE_EXACT=t`), not on a card yet: a prompt's matrices in
+  tiles of 128 rows by 64 tokens that load whole cache lines. With parts of `k_x_gw_*` cut out, the largest
+  part of its time on an L40S was its loads of weights and codes, and after them shared memory and the pass over the
+  blocks' minimums. A load costs by the lines it touches, and `k_x_gw_*` reads each line twice, half of it
+  each time, because it holds two of the contract's four chains. These hold all four, with the
+  weights in shared memory as they are packed. On the emulator a tile touches 352 lines for each 256 values of a Q4_K
+  row and not 1,376, and 560 and not 1,824 for Q8_0. The build switches `XGL_OFF`, `XGL_RAW=0` (each chunk's
+  scales by themselves) and `XGL_DN=n` (the rows of the tile n quarters of the GPU's SMs later come into the L2
+  cache, as for the experts) are there to compare them on a card.
 
 An L4 (Google's g2-standard-4, December 24, 2026), exact mode, Q4_K_M files, the kernels before /
 these, beside our fast mode:

@@ -396,6 +396,9 @@
         .equ    KR_k_x_delta35, 240
         .equ    KS_k_x_delta35, 0x400
         .equ    KB_k_x_delta35, 128
+        .equ    KR_k_x_delta35p, 252
+        .equ    KS_k_x_delta35p, 0x1800
+        .equ    KB_k_x_delta35p, 32
         .equ    KR_k_x_dot_f32f, 72
         .equ    KS_k_x_dot_f32f, 0x400
         .equ    KB_k_x_dot_f32f, 32

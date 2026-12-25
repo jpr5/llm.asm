@@ -303,7 +303,7 @@ a_x4_delta:
     add eax,31
     shr eax,5
     GRID eax,1,1
-    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    call x35_delta_new                  ; -> r11d CTAs a value head
     test rax,rax
     jz .r
     mov rcx,rax
@@ -330,6 +330,7 @@ a_x4_delta:
     mov [rdi+0x1a0],eax
     mov eax,[rbx+DTA_NV]
     mov [rdi+0x19c],eax
+    imul eax,r11d
     QG rcx, eax, 1, 1
 .r: pop rbx
     ret

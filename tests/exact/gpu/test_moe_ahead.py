@@ -91,9 +91,45 @@ def run_ma(k, name, mode, seed, M, K, counts, later, memory):
     return mem.get(Y, np.uint8, slots * M * 4 + 64), getattr(mem, "bytes", 0)
 
 
-def qwen3():
+def lists_by_expert(k):
+    """k_grouped_q6k with an expert's slots at its offset in the list, and X's rows in that order (moe_args.inc q_mg6_lists):
+    the bytes of the form with 512 slots an expert; more than 512 slots of one too"""
     ok = True
+    for M, K, counts, later in ((128, 768, [3, 0, 70, 20], None), (64, 2048, [9, 65], 1), (64, 256, [0, 130, 1], 2), (64, 256, [20, 600, 0, 3], 1)):
+        rng, E = np.random.default_rng(5), len(counts)
+        slots = sum(counts) + 7
+        w = rng.integers(0, 256, (E * M, K // 256, 210), dtype=np.uint8)
+        w[:, :, 208:210] = (rng.uniform(0.5, 1.5, (E * M, K // 256, 1)) / 4096).astype(np.float16).view(np.uint8).reshape(E * M, K // 256, 2)
+        order, off = rng.permutation(slots), np.concatenate([[0], np.cumsum(counts)]).astype(np.uint32)
+        x, prob = rng.standard_normal((slots, K)).astype(F), rng.uniform(0.1, 1, slots).astype(F)
+        out = []
+        for compact in (False, True):
+            got = np.full((slots, M), 7.5, F)
+            # (the older form: 512 slots of an expert at a time, each with a table of its own)
+            for piece in range(1 if compact else (max(counts) + 511) // 512):
+                mem = Watched()
+                Y = mem.put(got)
+                n = [min(max(c - 512 * piece, 0), 512) for c in counts]
+                lists = np.zeros((E, 512), np.uint32)
+                for e in range(E):
+                    lists[e, :n[e]] = order[off[e] + 512 * piece:][:n[e]]
+                p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(w)).q(0x170, mem.put(x[order] if compact else x)).q(0x178, mem.put(prob))
+                     .q(0x180, mem.put(np.array(counts if compact else n, np.uint32))).q(0x188, mem.put(off) if compact else 0)
+                     .q(0x190, mem.put(order.astype(np.uint32) if compact else lists)).d(0x198, M).d(0x19c, K).d(0x1a0, K // 256 * 210).d(0x1a4, 2))
+                if later is not None:
+                    p.d(0x1a8, 0).d(0x1ac, later).d(0x1b0, E).d(0x1b4, M // 64)
+                k.launch("k_grouped_q6k", (M // 64, E, (max(counts) + 63) // 64), 128, p.bytes(), mem, shmem=0x4000, regs=128, audit=False)
+                got = mem.get(Y, F, slots * M).reshape(slots, M)
+            out.append(got)
+        same = out[0].tobytes() == out[1].tobytes() and np.isfinite(out[0]).all() and (out[0] != 7.5).any(axis=1).sum() == sum(counts)
+        ok &= bool(same)
+        print("%s k_grouped_q6k M=%d K=%d, lists by expert, %s tokens: %s" % ("PASS" if same else "FAIL", M, K, counts, "the same bytes" if same else "other bytes"), flush=True)
+    return ok
+
+
+def qwen3():
     old, new = build_ma(False), build_ma(True)
+    ok = lists_by_expert(new)
     for name, mode, M, K, counts in (("k_grouped_q4k", 0, 128, 512, [3, 0, 70, 20]), ("k_grouped_q4k", 1, 192, 2048, [17, 40]), ("k_grouped_q4k", 2, 128, 256, [5, 1, 0]),
                                      ("k_grouped_q6k", 2, 128, 768, [3, 0, 70, 20]), ("k_grouped_q6k", 2, 64, 2048, [9, 65])):
         want, _ = run_ma(old, name, mode, 3, M, K, counts, None, xemu.Memory)

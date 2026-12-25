@@ -12,10 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"llm-asm/server/internal/modelcrc"
 )
@@ -260,11 +264,95 @@ func TestFetchModelAnswersUntilStopped(t *testing.T) {
 			t.Errorf("%s: %d %s", path, r.StatusCode, b)
 		}
 	}
-	stop()
-	if ln, err = net.Listen("tcp", cfg.Listen); err != nil {
-		t.Fatal("the address is not free afterwards: ", err)
+	if ln, err = stop(); err != nil {
+		t.Fatal(err)
 	}
 	ln.Close()
+}
+
+// The server takes the address over while it is open: nobody is refused in between, however
+// quickly it follows, and whatever processes start meanwhile (each has a copy of the socket
+// for a moment, so an address that was closed could still be in use)
+func TestFetchModelHandsTheAddressOver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(path, fetchBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
+	ln.Close()
+	done, busy := make(chan struct{}), sync.WaitGroup{}
+	for i := 0; i < 4; i++ {
+		busy.Add(1)
+		go func() {
+			defer busy.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					exec.Command(os.Args[0], "-test.run=^$").Run()
+				}
+			}
+		}()
+	}
+	defer busy.Wait()
+	defer close(done)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	for i := 0; i < 40; i++ {
+		next := fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
+		if next == nil {
+			t.Fatal("start ", i, ": no model, or the address is in use")
+		}
+		stop, asked := make(chan struct{}), make(chan error, 1)
+		go func() {
+			var bad error
+			for {
+				select {
+				case <-stop:
+					asked <- bad
+					return
+				default:
+				}
+				if r, err := client.Get("http://" + cfg.Listen + "/healthz"); err == nil {
+					r.Body.Close()
+				} else if errors.Is(err, syscall.ECONNREFUSED) {
+					bad = err
+				}
+			}
+		}()
+		time.Sleep(time.Duration(i%4) * time.Millisecond)
+		ln, err := next()
+		if err != nil {
+			t.Fatal("start ", i, ": ", err)
+		}
+		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("the server\n")) })}
+		go hs.Serve(ln)
+		r, err := client.Get("http://" + cfg.Listen + "/healthz")
+		if err != nil {
+			t.Fatal("start ", i, ": ", err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if string(b) != "the server\n" {
+			t.Fatalf("start %d: %q from the server that waited", i, b)
+		}
+		close(stop)
+		if err := <-asked; err != nil {
+			t.Fatal("start ", i, ": refused in between: ", err)
+		}
+		hs.Close()
+		for n := 0; n < 200; n++ { // (this test's own next start, not the server's: a process may still have a copy)
+			if l, err := net.Listen("tcp", cfg.Listen); err == nil {
+				l.Close()
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 }
 
 // A part of the file can be on the disk from an earlier start, and the file itself

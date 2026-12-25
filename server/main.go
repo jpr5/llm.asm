@@ -588,7 +588,7 @@ func main() {
 	}
 
 	// the model's files first: the prompt mode reads the model's header
-	stopWaiting := func() {} // while they download and are checked, the listen address answers for itself
+	listen := func() (net.Listener, error) { return net.Listen("tcp", cfg.Listen) }
 	if specs, err := fetchSpecsFromEnv(cfg); err != nil {
 		log.Error("model files", "err", err)
 		os.Exit(2)
@@ -596,7 +596,8 @@ func main() {
 		if cfg.DefaultMode == "" { // (an engine that doesn't run on the CPU has the model in the GPU's memory)
 			warnMemory(specs[0], workerMemory(cgroupMemFiles), log)
 		}
-		if stopWaiting = fetchModel(cfg, specs, tlsConf, log); stopWaiting == nil {
+		// while they download and are checked, the listen address answers for itself
+		if listen = fetchModel(cfg, specs, tlsConf, log); listen == nil {
 			os.Exit(1)
 		}
 	}
@@ -734,8 +735,7 @@ func main() {
 	if reloader != nil {
 		go reloader.watch(baseCtx, cfg.TLSReload)
 	}
-	stopWaiting()
-	ln, err := net.Listen("tcp", cfg.Listen)
+	ln, err := listen()
 	if err != nil {
 		log.Error("listen", "err", err)
 		os.Exit(1)

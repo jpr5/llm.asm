@@ -345,6 +345,12 @@ x_ml_glu:
     QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
+    call x_many
+    test eax,eax
+    jz .gvm2
+    QNEW k_x_gr_mxs, 104, 0x400, 128, 0, 0
+    jmp .gvt
+.gvm2:
     QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
 .gvt:
     add rsp,8
@@ -411,11 +417,24 @@ x_ml_glu:
     je .q40
     test dword [rel ops_mode],PM_NEW
     jnz .words
-    cmp r8d,WT_Q4_K                     ; (its other ones are under test)
-    je .q4o
+    cmp r8d,WT_Q4_K
+    je .q4
     call x_new
     jz .old
-.words:                                 ; a CTA a tile that there is
+    cmp r8d,WT_MXFP4
+    je .mx
+    QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.mx:
+    QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.q4:
+    call x_newe                         ; (else the older one)
+    jz .q4o
+    QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
+    jmp .kind
+.words:                                 ; tiles of 128 rows, a CTA a tile that there is: under test
+    mov dword [rel xm_rtile],128
     push r13
     push rbp
     push r8
@@ -428,28 +447,16 @@ x_ml_glu:
     test rax,rax
     jz .kindr
     cmp r8d,WT_Q4_K
-    je .q4
-    test dword [rel ops_mode],PM_NEW
-    jnz .wide
-    cmp r8d,WT_MXFP4
-    je .mx
-    QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
-    jmp .kind
-.mx:
-    QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
-    jmp .kind
-.q4:
-    QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
-    jmp .kindw
-.wide:
+    je .q4w
     cmp r8d,WT_MXFP4
     je .mxw
     QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
-    jmp .kindw
+    jmp .kindr
 .mxw:
     QNEW k_x_gw_mx, 252, 0x15800, 256, 26, 0
-.kindw:                                 ; (tiles of 128 rows)
-    mov dword [rel xm_rtile],128
+    jmp .kindr
+.q4w:
+    QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
     jmp .kindr
 .q4o:
     mov dword [rel xm_tile],32
@@ -509,7 +516,7 @@ x_ml_glu:
     mov esi,eax                         ; ... of rows
     pop rcx
     mov r8d,[rbx+MOA_NEXP]
-    cmp dword [rel xm_tile],64
+    cmp dword [rel xm_rtile],128
     jne .grid
     mov rax,[rel xm_tiles]
     mov [rdi+0x1b0],rax
@@ -537,6 +544,21 @@ p_ml_few:
 .rows:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
+.r: ret
+
+p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gives each less of its memory:
+    push rdi                            ; three pieces of a row on the way (an L40S: 3 to 4 us of 29 to 53)
+    call x_many
+    pop rdi
+    test eax,eax
+    jnz p_ml_few
+    ret
+x_many:                                 ; -> eax 1: k_x_gr_mxs
+    xor eax,eax
+    test dword [rel ops_mode],XGV_MXS
+    jz .r
+    cmp dword [rel ops_ctx+OC_SMS],XGV_MANY
+    setae al
 .r: ret
 
 x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)

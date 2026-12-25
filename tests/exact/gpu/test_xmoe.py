@@ -239,12 +239,12 @@ def t_gemm(K, L, rng):
             if gs:
                 Y = mem.put(y)
                 p.q(0x160, Y)
-                nt = (B + 63) // 64
-                if E > 1:
+                nt, ne = (B + 63) // 64, E
+                if E > 1 and gs == 2:
                     words = tiles(cnt, 2)
-                    nt = len(words)
+                    nt, ne = len(words), 1
                     p.q(0x1b0, mem.put(words))
-                K.launch("k_x_g%s_%s" % ("sw"[gs - 1], "q4kg" if typ == "q4" else "q80"), (nt, (M + 64 * gs - 1) // (64 * gs), 1), 256, p.bytes(), mem,
+                K.launch("k_x_g%s_%s" % ("sw"[gs - 1], "q4kg" if typ == "q4" else "q80"), (nt, (M + 64 * gs - 1) // (64 * gs), ne), 256, p.bytes(), mem,
                          shmem=(0x12000, 0x15800)[gs - 1])
             got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
             ok &= xtest.report("gemm%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (("", "s", "w")[gs], typ, M, Kd, B, E, used, xmode, add),

@@ -12,6 +12,7 @@
         .equ    SYS_exit_group, 94
         .equ    SYS_setitimer, 103
         .equ    SYS_mmap, 222
+        .equ    SYS_mprotect, 226
         .equ    O_RDWR_CLOEXEC, 0x80002
         .equ    MAP_SHARED, 1
         .equ    MAP_FIXED_NOREPLACE, 0x100000
@@ -54,8 +55,11 @@
         .equ    QMD_REL_STAMP, 1 << 23          // release: four words, the GPU's time (ns) in the last two
         .equ    HOW_HUGE, 1                     // g_mem_how: buffers of 2 MiB and more in pages of 2 MiB
         .equ    HOW_L2, 2                       // in the GPU's L2 cache, coherent with the CPU (where the driver says so)
-        .equ    HOW_NEW, 8                      // (gpu/arm64: the kernels under test, new120_rows.inc)
-        .equ    HOW_FAST, 3                     // both: the engine's way
+        .equ    HOW_NEW, 8                      // (gpu/arm64: the kernels under test, new120_rows.inc; in fast mode a prompt's matrices cut otherwise, fast.s)
+        .equ    HOW_FAST, 3                     // both: memory for the CPU and the GPU
+        .equ    HOW_ROUND, 16                   // (gpu/arm64: fast mode, which may round as it likes, in place of exact mode)
+        .equ    HOW_OWN, 32                     // with both: what mem_new gives in pages of 2 MiB is the GPU's own (nvrm.s, "The GPU's own memory")
+        .equ    HOW_ENGINE, HOW_FAST + HOW_OWN  // the engine's way
         .equ    HOW_LIGHT, 4                    // (gpu/arm64: between launches a barrier for the GPU alone)
         .equ    QMD_REL0_FLAGS, 0xa0880000      // release: two words, 64 bits, with a system barrier
 

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""versus.py -- TIE's exact mode, llama.cpp and vLLM one after the other on a
-DGX Spark, with Qwen3-4B, as its owner has them installed.
+"""versus.py -- TIE, llama.cpp and vLLM one after the other on a DGX Spark, with
+Qwen3-4B or Qwen3.5-4B, as its owner has them installed.
 
-    python3 gpu/spark/versus.py Qwen3-4B-Q4_K_M.gguf [--how N]
+llama.cpp and vLLM may round as they like, so TIE's fast mode, which may too, is what
+stands beside them.  TIE's exact mode, whose answers are the same bytes on every
+machine, stands beside TIE's fast mode: that is what exactness costs.  (Job 6 had only
+exact mode to set beside the others; that was no fair comparison.)
+
+    python3 gpu/spark/versus.py FILE.gguf [--how N]
         [--llama-bench PATH]
         [--vllm-image IMAGE | --vllm 'COMMAND'] [--vllm-model FOLDER] [--vllm-memory 0.25]
 
@@ -11,12 +16,12 @@ written after each.  One run to warm up, then the median of five.  Each engine
 has the GPU to itself, and this refuses to start one while something else
 computes there.
 
-TIE         the file of ask.py, exact mode; one of ask.py's questions comes first and
-            has to get its recorded answer.  --how: how it asks for memory (pace.py;
-            3, the engine's own way, without it)
+TIE         a file of ask.py's, fast mode, then exact mode, where one of ask.py's
+            questions comes first and has to get its recorded answer.  --how: how it
+            asks for memory (pace.py; 35, the engine's own way, without it)
 llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
             pieces of 512 and of 2,048 tokens, of which the faster counts
-vLLM        a checkpoint of its own, because its GGUF support is experimental and
+vLLM        with Qwen3-4B only: a checkpoint of its own, because its GGUF support is experimental and
             slow by its own word: Qwen/Qwen3-4B-AWQ, 4 bits like the file, whose
             size and SHA-256 are checked.  Prefix caching is off, or a prompt that
             is read again costs nothing.  Also 16 requests at once, which is what
@@ -111,7 +116,7 @@ def outside(cmd, limit):
     return text
 
 
-def tie(engine, path, folder, texts, how, long):
+def tie(engine, path, folder, texts, how, long, fast=False):
     """-> {("read" or "write", n): tokens/s}, what it is"""
     p = os.path.join(folder, "prompts")
     with open(p, "w") as f:
@@ -119,13 +124,13 @@ def tie(engine, path, folder, texts, how, long):
         for n in SIZES:
             f.write((" ".join(map(str, [WRITE + 1] + texts[n])) + "\n") * ROUNDS)
     lines = []
-    status = job.attempt([engine, path, p, str(CONTEXT), str(LIMITS["TIE"] - 10), "-", "-", str(how)], LIMITS["TIE"], lines)
+    status = job.attempt([engine, path, p, str(CONTEXT), str(LIMITS["TIE"] - 10), "-", "-", str(how | 16 * fast)], LIMITS["TIE"], lines)
     os.remove(p)
     if status:
         return None
     text = "\n".join(lines)
     first = re.search(r"^answer 1: \d+ steps in \d+ us, tokens(.*)\n# lnp(.*)", text, re.M)
-    if not first or [int(x) for x in first.group(1).split()] != long["want"] or ask.sums(first.group(2), long["n"]) != long["lnp"]:
+    if not first or not fast and [int(x) for x in first.group(1).split()] != long["want"] or not fast and ask.sums(first.group(2), long["n"]) != long["lnp"]:
         say("  OTHER TOKENS or probabilities than the recorded ones")
         return None
     read = [int(x) for x in re.findall(r"^prompt \d+: \d+ tokens in (\d+) us", text, re.M)][1:]
@@ -136,15 +141,17 @@ def tie(engine, path, folder, texts, how, long):
     answers = re.findall(r"^answer \d+: .*, tokens(.*)\n# lnp(.*)", text, re.M)[1:]
     if any(len(set(answers[i * ROUNDS:(i + 1) * ROUNDS])) != 1 for i in range(len(SIZES))):
         say("  the same prompt got different answers")
-        return None
-    say("  the recorded question got the recorded answer, and every round wrote the same tokens with the same probabilities")
+        if not fast:
+            return None
+    elif not fast:
+        say("  the recorded question got the recorded answer, and every round wrote the same tokens with the same probabilities")
     out = {}
     for i, n in enumerate(SIZES):
         part = slice(i * ROUNDS + 1, (i + 1) * ROUNDS)
         out["read", n] = n * 1e6 / statistics.median(read[part])
         out["write", n] = WRITE * 1e6 / statistics.median(wrote[part])
     version = re.search(r"tie-exact/([\d.]+)", text)
-    return out, "tie-exact/%s, memory as --how %d" % (version.group(1) if version else "?", how)
+    return out, ("tie-exact/%s" % (version.group(1) if version else "?") if not fast else "it may round") + ", memory as --how %d" % how
 
 
 def llama(bench, path):
@@ -241,7 +248,7 @@ def vllm(a, folder, texts):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, default=3, choices=range(16), help="how TIE asks for memory (pace.py)")
+    ap.add_argument("--how", type=int, default=ask.EXACT, choices=[n for n in range(48) if not n & 16], help="how TIE asks for memory (pace.py)")
     ap.add_argument("--llama-bench", help="the owner's llama-bench")
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--vllm-image", help="a docker image with vLLM that is here already, best with its sha256")
@@ -272,7 +279,7 @@ def ready(a):
 
 
 def play(folder, path, a):
-    model, questions = ask.recorded()
+    model, questions = ask.model_of(path)
     free = ask.available()
     need = max(8 + 3 * model["bytes"] / (1 << 30), 128 * a.vllm_memory + 16 if a.vllm or a.vllm_image else 0)
     say("memory", "%.0f GiB available; this wants %.0f free" % (free, need))
@@ -280,13 +287,17 @@ def play(folder, path, a):
         return 3
     if not ask.right_file(path, model):
         return 6
+    if (a.vllm or a.vllm_image) and "3.5" in model["file"]:
+        say("vLLM", "its checkpoint is Qwen3-4B's, the file is another model's")
+        return 8
     if not ready(a):
         return 8
     engine = ask.build(folder)
     if not engine:
         return 1
     texts, table, long = prompts(questions), [], next(q for q in questions if q["name"] == "long")
-    parts = [("TIE", "exact mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long)),
+    parts = [("TIE fast", "fast mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long, True)),
+             ("TIE exact", "exact mode, the same file", lambda: tie(engine, path, folder, texts, a.how, long)),
              ("llama.cpp", "the same file", a.llama_bench and (lambda: llama(a.llama_bench, path))),
              ("vLLM", "its own checkpoint", (a.vllm or a.vllm_image) and (lambda: vllm(a, folder, texts)))]
     for name, words, part in parts:
@@ -296,7 +307,7 @@ def play(folder, path, a):
             continue
         say("%s, %s:" % (name, words))
         got = part() if alone() else None
-        if not got and name == "TIE":
+        if not got and name.startswith("TIE"):
             return 1
         if got:
             say("  " + got[1])
@@ -310,15 +321,19 @@ def play(folder, path, a):
     many = next((got["many", 512] for _, got in table if ("many", 512) in got), None)
     if many:
         say("vLLM, 16 requests at once, 512 tokens read each: %.0f tokens/s written in all; TIE and llama-bench: not measured" % many)
-    say("TIE's answers are the same bytes on every machine.  The other two don't promise that, and may round more.")
+    a_, b_ = (dict(table)[n] for n in ("TIE fast", "TIE exact"))
+    say("Compare TIE fast with the other engines: all of these may round.  TIE exact writes the same bytes on every machine;")
+    say("that costs, against TIE fast: " + ", ".join("%.0f%% of the speed %s" % (100 * (1 - b_[k] / a_[k]), w) for k, w in (
+        (("read", 512), "reading 512"), (("read", 4096), "4,096"), (("write", 512), "writing at 512"), (("write", 4096), "at 4,096"))) + ".")
+    say("(Job 6 set exact mode beside engines that may round.  That was no fair comparison.)")
     return 0 if len(table) == sum(bool(p[2]) for p in parts) else 7
 
 
-JOB = ("TIE on a DGX Spark, job 6: beside llama.cpp and vLLM", "j6-versus",
-       "Measures TIE's exact mode, llama.cpp and vLLM with Qwen3-4B on a DGX Spark, one after the other.", play,
+JOB = ("TIE on a DGX Spark: beside llama.cpp and vLLM", "versus",
+       "Measures TIE's fast and exact mode, llama.cpp and vLLM with Qwen3-4B or Qwen3.5-4B on a DGX Spark, one after the other.", play,
        {0: "MEASURED", 1: "NOT MEASURED: TIE's part did not end well", 3: "NOT RUN: too little free memory", 6: "NOT RUN: another file",
         8: "NOT RUN: something is missing, and nothing was started", 7: "MEASURED, but not all of them"},
-       "Qwen3-4B-Q4_K_M.gguf, unsloth's, 2,497,281,312 bytes", options)
+       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)", options)
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

@@ -33,7 +33,7 @@ mu_ran:
 .r: ret
 
 section .data
-mu_not_ran:     db "Muse Glimmer has run on NVIDIA's L4 alone, so it does not start on this GPU (for a test on it: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+mu_not_ran:     db "Muse Glimmer has run on NVIDIA's A10G, L4 and L40S alone, so it does not start on this GPU (for a test on it: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 section .text
 
 ; attention, where no row before these takes it: a window, or a group of 16
@@ -56,6 +56,39 @@ p_mu_att:
     mov r8d,128
     jmp p_gm_att
 .r: ret
+
+p_mu_attq:                              ; whole fours of query heads, caches of whole eights
+    call p_mu_att                       ; of rows (a ring's rows are a power of two)
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+ATA_KVSTRIDE],8 * 512 - 1
+    jnz .r
+    call gm_group
+    test ecx,3
+    mov eax,0                           ; (the flags stay)
+    setz al
+.r: ret
+
+a_mu_attq:                              ; k_x_attn_g128's bank, a CTA eight tokens of four
+    call a_gm_attn
+    mov eax,[rdi+0x1c4]
+    mov [rdi+0x1ac],eax                 ; 16 / the group
+    mov dword [rdi+0x1a0],8
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    mov r8d,[rsi+OPA_ROWS]
+    add r8d,7
+    shr r8d,3
+    mov eax,[rsi+ATA_NH]
+    shr eax,2
+    GRID eax,r8w,1
+    ret
+
+p_mu_norm_q:                            ; thirteen blocks of 32 for each of sixteen warps
+    xor eax,eax
+    cmp dword [rdi+OPA_K],6656
+    je p_x_norm_q
+    ret
 
 p_mu_att1:                              ; (the kernel's warps: a group of 16)
     call p_mu_wide

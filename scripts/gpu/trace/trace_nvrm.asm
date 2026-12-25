@@ -63,6 +63,9 @@ gpu_init:
 
 ; gpu_alloc(rdi = size, esi = flags) -> rax = va, rdx = handle
 gpu_alloc:
+    mov rcx,ARENA_BYTES
+    cmp rdi,rcx
+    ja .full                          ; (more than any card has: refused, as a driver does)
     push rbx
     mov rbx,0x1000
     test esi,1                        ; SYSMEM
@@ -81,6 +84,9 @@ gpu_alloc:
     not rdx
     and rcx,rdx
     lea rax,[rcx+rdi]
+    mov rdx,ARENA + ARENA_BYTES
+    cmp rax,rdx
+    ja .fullp
     mov [rel cur],rax
     ; CPU-visible (flags bit 1) and at most 8 MiB (Qwen4's staged PLE rows are
     ; 4 MiB): hashed at each submit
@@ -110,6 +116,11 @@ gpu_alloc:
     pop rax
     mov rdx,rax
     pop rbx
+    ret
+.fullp:
+    pop rbx
+.full:
+    xor eax,eax
     ret
 
 ; gpu_dma_copy(rdi = dst, rsi = src, rdx = bytes)

@@ -65,6 +65,9 @@
 %define LAY_Q4ROWS      5               ; the pack's Q4_K rows made on the GPU from the
                                         ; file's blocks: exact mode of a family whose
                                         ; weights are the GGUF's (pack_derive_alt)
+%define LAY_Q5ROWS      6               ; Q5_0 rows in five bits a weight, made on the GPU
+                                        ; from its Q8_0 device rows (PL_AS): one token's
+                                        ; products read them (pack_derive_alt)
 %define LAY_ANY         0xffffffff
 
 ; ---------------------------------------------------------------------------
@@ -143,6 +146,9 @@
                                 ;  (A0's rows SNA_LDX apart)
 %define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
 %define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
+%define OP_COPY         37      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
+%define OP_HC_CAT       38      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
+                                ;  (Qwen4's draft block: the token's embedding beside each stream)
 %define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
@@ -457,9 +463,15 @@
 %define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
 %define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
 %define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
-%define OC_SIZE         192
+%define OC_SEQ          192     ; u32 positions of the context
+%define OC_XATT_N       196     ; u32 slots there are at OC_XATT
+%define OC_XATT         200     ; u64 a prompt's attention, chunk by chunk (k_x_attn_p)
+%define OC_SIZE         208
+%define XATT_SLOT       2304    ; bytes of a slot (exact_attnp.inc's XP_SLOT)
+%define XATT_MOST       116508  ; slots at most: 256 MiB
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
+%define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
 
 ; graph kinds (ops_begin): carveout and prefetch defaults of their launches
 %define GK_DECODE       0

@@ -15,9 +15,8 @@
 ; So weights are unpacked once for 64 tokens, and no warp waits for global memory.
 ; A warp without tokens does its share for the others. One CTA fills an SM.
 ;
-;   grid = (ceil(tokens / 64), or the lists' tiles, M / 64), block 256, regs 240, shared
-;   memory 0x12000; c0 as exact_gemmg.inc's, but [0x1b0] with a list: k_x_tiles's words, a CTA's
-;   tile at its x, and none where that is all ones
+;   grid = (ceil(most tokens / 64), M / 64, experts or 1), block 256, regs 240, shared
+;   memory 0x12000; c0 as exact_gemmg.inc's
 ;
 ; A half of shared memory, 0x9000 bytes (p a block of the chunk, 0 .. 7; wm the 32 rows
 ; of a warp, wn its 16 tokens; a warp's lane = 4 g + t as in exact_gemm.inc):
@@ -215,10 +214,10 @@
     %endif
     S_NOP               CTRL_WAIT((1 << (_p & 1)), 2)
     %if _p & 1
-    XGS_MMAS            208, 220
+    XG_MMAS             208, 220
     XGS_EPI             _ch, 216, 224
     %else
-    XGS_MMAS            32, 56
+    XG_MMAS             32, 56
     XGS_EPI             _ch, 60, 128
     %endif
     %if _p + 2 < %2
@@ -227,37 +226,23 @@
     %assign _p (_p + 1)
     %endrep
 %endmacro
-; XGS_EPI chain's first register, scales, xs: XG_EPI_Q80S. No FFMA has its three sources in one of
-; the register file's two banks (even, odd), whose one read port it would keep for three cycles
+; XGS_EPI chain's first register, scales, xs: XG_EPI_Q80S
 %macro XGS_EPI 3
     %assign _q 0
     %rep 4                              ; m tile, n tile
     %assign _i 0
     %rep 4
     S_FADD_I            (40 + 4 * _q + _i), (40 + 4 * _q + _i), XG_MAGIC_NEG, CTRL_ALU(1)              ; float(T)
+    S_FMUL_R            (132 + _i), (%2 + 2 * (_q >> 1) + (_i >> 1)), (%3 + 2 * (_q & 1) + (_i & 1)), CTRL_ALU(1)     ; s = fl(ws xs)
     %assign _i (_i + 1)
-    %endrep
-    %assign _j 0
-    %rep 4
-    %assign _i (_j ^ (_j >> 1))
-    S_FMUL_R            (132 + (_i ^ 1)), (%2 + 2 * (_q >> 1) + (_i >> 1)), (%3 + 2 * (_q & 1) + (_i & 1)), CTRL_ALU((1 + _j / 3))     ; s = fl(ws xs)
-    %assign _j (_j + 1)
     %endrep
     %assign _i 0
     %rep 4
-    S_FFMA_R            (%1 + 4 * _q + _i), (40 + 4 * _q + _i), (132 + (_i ^ 1)), (%1 + 4 * _q + _i), CTRL_ALU(1)
+    S_FFMA_R            (%1 + 4 * _q + _i), (40 + 4 * _q + _i), (132 + _i), (%1 + 4 * _q + _i), CTRL_ALU(1)
     %assign _i (_i + 1)
     %endrep
     %assign _q (_q + 1)
     %endrep
-%endmacro
-; XGS_MMAS A, B: XG_MMAS, a source at a time changed
-%macro XGS_MMAS 2
-    S_IMMA_16832_S8     R40, %1, %2, R4, CTRL_ALU(2)
-    S_IMMA_16832_S8     R44, %1, (%2 + 2), R4, CTRL_ALU(2)
-    S_IMMA_16832_S8     R52, (%1 + 4), (%2 + 2), R4, CTRL_ALU(2)
-    S_IMMA_16832_S8     R48, (%1 + 4), %2, R4, CTRL_YLD(15)
-    S_NOP               CTRL_ALU(10)
 %endmacro
 
 ; XGS_MINS half: a warp's G chains (R80 .. R143: G[p & 3][o]) over the four super-blocks in that
@@ -356,26 +341,20 @@ align 256
     S_NOP               CTRL_WAIT(15, 1)
     S_LOP3_I            R0, R40, 31, LOP3_AND, CTRL_ALU(1)     ; lane
     S_SHF_R_U32_I       R54, R40, 5, CTRL_ALU(1)               ; warp
-    S_LOP3_R            R62, R50, R51, LOP3_OR, CTRL_ALU(4)
+    S_IMAD_I            R63, R41, 64, RZ, CTRL_ALU(1)          ; the tile's first entry
+    S_LOP3_R            R62, R50, R51, LOP3_OR, CTRL_ALU(3)
     S_SHF_R_U32_I       R2, R0, 2, CTRL_ALU(1)                 ; g
     S_LOP3_I            R3, R0, 3, LOP3_AND, CTRL_ALU(1)       ; t
     S_LOP3_I            172, R54, 1, LOP3_AND, CTRL_ALU(1)     ; wm
     S_SHF_R_U32_I       173, R54, 1, CTRL_ALU(1)               ; wn
     S_ISETP_U32_I       CMP_NE, P4, R62, 0, CTRL_ALU(1)        ; a list
     S_ISETP_U32_I       CMP_NE, P3, R49, 0, CTRL_ALU(1)
-    S_MOV_I             192, 0, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R52, R41, 4, R52, CTRL_YLD(13)
-    S_LDG_E             192, R52, 0, CTRL_WR(0, 2), PRED_P4    ; the tile (k_x_tiles)
-    S_NOP               CTRL_WAIT(1, 1)
-    S_ISETP_U32_I       CMP_EQ, P0, 192, 0xffffffff, CTRL_ALU(1)               ; past the last
-    S_LOP3_I            R43, 192, 511, LOP3_AND, CTRL_ALU(1), PRED_P4          ; its expert
-    S_SHF_R_U32_I       R41, 192, 9, CTRL_ALU(1), PRED_P4
-    S_SHF_R_U32_I       R55, 192, 18, CTRL_YLD(10), PRED_P4                    ; the expert's tokens
-    S_EXIT              PRED_P0, CTRL_ALU(5)
-    S_LOP3_I            R41, R41, 511, LOP3_AND, CTRL_ALU(6)
-    S_IMAD_I            R63, R41, 64, RZ, CTRL_ALU(6)          ; its first entry
-    S_IMAD_I            R62, 173, 16, R63, CTRL_ALU(6)         ; the warp's first entry
+    S_IMAD_WIDE_U32_I   R52, R43, 4, R52, CTRL_YLD(13)
+    S_LDG_E             R55, R52, 0, CTRL_WR(0, 2), PRED_P4    ; its tokens
+    S_IMAD_I            R62, 173, 16, R63, CTRL_WAIT(1, 6)     ; the warp's first entry
+    S_ISETP_U32_R       CMP_GE, P0, R63, R55, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_GE, P6, R62, R55, CTRL_YLD(13)     ; P6: a warp without tokens (kept)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
     ; seven entries: the lane's four output tokens, its two rows of codes, its row of xs
     S_IMAD_I            200, R3, 2, R62, CTRL_ALU(1)
     S_LOP3_I            206, R54, 3, LOP3_AND, CTRL_ALU(5)

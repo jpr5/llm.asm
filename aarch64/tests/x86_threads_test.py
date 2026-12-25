@@ -192,7 +192,7 @@ def main():
             got = p.stderr.decode(errors="replace").strip()
             check(p.returncode == 0 and got == want,
                   "auto %s %d CPUs: %r, want %r" % (name, ncpu, got, want))
-        if not run and aff >= 2 and shutil.which("taskset"):
+        if not run and {0, 1} <= os.sched_getaffinity(0) and shutil.which("taskset"):
             # a real run, CPUs 0 and 1 as two L3 domains: the one thread is pinned to CPU 0
             proc = subprocess.Popen(["taskset", "-c", "0,1", a.bin, "-m", a.model, "-p", "Hi", "-n", "4000",
                                      "-t", "1", "--sysfs-cpu", topos["two"]],
@@ -218,7 +218,7 @@ def main():
                 proc.wait()
             check(allowed == "0", "pinning: Cpus_allowed_list %r, want '0'" % allowed)
         else:
-            print("x86_threads_test: pinning check skipped (needs taskset, 2 CPUs, no runner)")
+            print("x86_threads_test: pinning check skipped (needs taskset, CPUs 0 and 1, no runner)")
 
         # usage text names the default
         p = subprocess.run(run + [a.bin], capture_output=True, timeout=60)

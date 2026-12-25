@@ -43,6 +43,30 @@
 ; Two sets of operands: A R32, R92; scales R72, R100; xs R76, R104; B R84, R112; T R40 ..
 ; R71; s R120 ..; the chains R128, R160; loads on their way R192 .. R223
 
+; XGW_EPI chain's first register, scales, xs: XG_EPI_Q80S. No FFMA has its three sources in one of
+; the register file's two banks (even, odd), whose one read port it would keep for three cycles
+%macro XGW_EPI 3
+    %assign _q 0
+    %rep 4                              ; m tile, n tile
+    %assign _i 0
+    %rep 4
+    S_FADD_I            (40 + 4 * _q + _i), (40 + 4 * _q + _i), XG_MAGIC_NEG, CTRL_ALU(1)              ; float(T)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _j 0
+    %rep 4
+    %assign _i (_j ^ (_j >> 1))
+    S_FMUL_R            (132 + (_i ^ 1)), (%2 + 2 * (_q >> 1) + (_i >> 1)), (%3 + 2 * (_q & 1) + (_i & 1)), CTRL_ALU((1 + _j / 3))     ; s = fl(ws xs)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_FFMA_R            (%1 + 4 * _q + _i), (40 + 4 * _q + _i), (132 + (_i ^ 1)), (%1 + 4 * _q + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _q (_q + 1)
+    %endrep
+%endmacro
 %macro XGW_E 2+                         ; a line for each of %1, _ew its number
     %assign _ew 0
     %rep %1
@@ -196,7 +220,7 @@
     S_LDS_128           _lx, R29, ((%3) * XGW_HALF + 256 * (%2)), CTRL_WR(%1, 1)
     S_LDS_128           (_lx + 4), R29, ((%3) * XGW_HALF + 256 * (%2) + 64), CTRL_WR(%1, 2)
 %endmacro
-; XGW_ONE set, chain: a block's products, and XGS_EPI's steps for the eight pairs of tiles
+; XGW_ONE set, chain: a block's products, and XGW_EPI's steps for the eight pairs of tiles
 ; q = 4 (rows' tile) + the tokens'
 %macro XGW_ONE 2
     %if %1

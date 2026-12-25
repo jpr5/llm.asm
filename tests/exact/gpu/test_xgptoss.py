@@ -158,25 +158,26 @@ def norm_rows(rng, n):
     return x
 
 
-def t_norm(K, L, rng):
-    """k_x_norm_qf: the bytes of k_x_norm_q, and the reference's"""
+def t_norm(K, L, rng, fast="k_x_norm_qf", shmem=0x3400, regs=80,
+           cases=((32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0))):
+    """k_x_norm_qf (or another): the bytes of k_x_norm_q, and the reference's"""
     ok = True
-    for n, ldb, eps in [(32, 32, 0.0), (96, 64, 1e-5), (512, 32, 1e-5), (544, 32, 1e-5), (2880, 32, 1e-5), (3072, 32, 0.0)]:
+    for n, ldb, eps in cases:
         x = norm_rows(rng, n)
         g = (rng.standard_normal(n) * 0.5 + 1).astype(np.float32)
         g[-1] = np.float32(2.0 ** -70)                          # (and the last block small by its weights)
         g[-32:-1] *= np.float32(2.0 ** -66)
         B, nb, out = len(x), n // 32, {}
-        for name in ("k_x_norm_q", "k_x_norm_qf"):
+        for name in ("k_x_norm_q", fast):
             mem = xemu.Memory()
             sizes = (4 * B * n, B * n, 4 * ldb * nb, 4 * ldb * nb)
             Y, Q, S, U = (mem.zeros(z + 256, 0xA5) for z in sizes)
             p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(x)).q(0x170, mem.put(g)).d(0x178, n).f(0x17c, eps).d(0x180, n)
                  .d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb).d(0x1ac, 16)
                  .f(0x1b0, np.float32(1) / np.float32(n)))
-            K.launch(name, (B, 1, 1), 512, p.bytes(), mem, shmem=0x3400, regs=80)
+            K.launch(name, (B, 1, 1), 512, p.bytes(), mem, shmem=shmem, regs=regs)
             out[name] = [mem.read(a, z + 256) for a, z in zip((Y, Q, S, U), sizes)]
-        same = [a == b for a, b in zip(out["k_x_norm_q"], out["k_x_norm_qf"])]
+        same = [a == b for a, b in zip(out["k_x_norm_q"], out[fast])]
         print("%s norm n=%d: y, codes, xs, xsum as k_x_norm_q's %s" % ("PASS" if all(same) else "FAIL", n, same))
         ok &= all(same)
         for b in (0, 1, 5, 6) if eps else (0, 5, 6):         # (a row of zeros has no root with eps 0)
@@ -184,7 +185,7 @@ def t_norm(K, L, rng):
             row = x[b].copy()
             L.ref_rmsnorm(xtest.ptr(y), xtest.ptr(row), xtest.ptr(g), n, np.float32(eps))
             L.ref_quant_q8(xtest.ptr(y), n, xtest.ptr(q), xtest.ptr(s), xtest.ptr(u))
-            gy, gq, gs, gu = (np.frombuffer(o[:z], d) for o, z, d in zip(out["k_x_norm_qf"], sizes, (np.float32, np.int8, np.float32, np.float32)))
+            gy, gq, gs, gu = (np.frombuffer(o[:z], d) for o, z, d in zip(out[fast], sizes, (np.float32, np.int8, np.float32, np.float32)))
             got = np.concatenate([gy[b * n:(b + 1) * n], gq[b * n:(b + 1) * n].astype(np.float32), gs[b::ldb], gu[b::ldb]])
             ok &= xtest.report("norm n=%d row %d" % (n, b), got, np.concatenate([y, q.astype(np.float32), s, u]))
     return ok

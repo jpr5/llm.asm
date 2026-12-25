@@ -70,6 +70,9 @@ EROW OP_EMBED,  WT_Q8_0, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embe
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_l, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_lq, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm_l, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm_l, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
+%ifndef SASS_SM120
+XROW OP_NORM,   WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm16, 0, k_x_norm_16, 80, 0x400, 32, 1, a_x_norm, 0, 0, 0
+%endif
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 EROW OP_QUANT,  WT_NONE, LA, ANY, F35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm, 0, k_x_gm_q4kg, 248, 0x400, 128, 1, a_xgm, 0, 0, 0

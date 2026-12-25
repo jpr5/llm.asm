@@ -110,7 +110,7 @@ def main():
     files, tables = [g for g in every if g.arch], [g for g in every if not g.arch]
     bad = 0
     with tempfile.TemporaryDirectory(prefix="hostile-") as td:
-        file, table = os.path.join(td, "m.gguf"), None
+        file, table, place = os.path.join(td, "m.gguf"), None, {}
         if tables:                                      # Qwen4's second file, as it is
             table = os.path.join(td, "table.gguf")
             fuzz.apply(tables[0], [], table)
@@ -157,7 +157,7 @@ def main():
 
                 def one(what, ops, must):
                     nonlocal bad, n, refused, taken
-                    fuzz.apply(g, ops, file)
+                    fuzz.apply(g, ops, file, place)
                     rc, err, up = run(g)
                     why = fuzz.judge(rc, b"", b"error\n" + err)
                     if not why and must and up:
@@ -175,7 +175,7 @@ def main():
                             json.dump(dict(file=g.name, arch=g.arch, why=why, engine=name, ops=ops, options=[]), open(os.path.join(a.keep, "gpu-%s-%d.json" % (g.name[:-5], bad)), "w"))
                 for c in cases(g):
                     if c[2] is False:
-                        fuzz.apply(g, [], file)
+                        fuzz.apply(g, [], file, place)
                         no = run(g)[1]
                         if name.startswith("tie") and "nv" not in name and "metal" not in name and re.search(b"no kernel|no graph program|has not run on (a card|this GPU)", no):
                             print("      %s does not run %s: only that it refuses the others too" % (name, g.name)); continue
@@ -185,7 +185,7 @@ def main():
                     try:
                         one("at random", fuzz.mutate(g, rnd), None)
                     except (struct.error, OverflowError, OSError):
-                        pass
+                        place.clear()
                 print("%s  %s, %s: %d files, %d refused, %d taken" % ("ok  " if not bad else "    ", name, g.name, n, refused, taken), flush=True)
     print("test_hostile_files: %s" % ("%d FAILED" % bad if bad else "ok"))
     return bad != 0

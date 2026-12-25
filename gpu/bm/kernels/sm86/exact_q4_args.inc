@@ -454,7 +454,7 @@ x4_gu:
     jbe .n
     mov ebp,[rsp+32]
 .n: ; the rows
-    test dword [rel ops_mode],PM_NEW    ; (else the one that a card has run)
+    call x_newe                         ; (else the older one)
     jz .cvo
     QNEW k_x_cvg_iq4xs, 120, 0x400, 128, 0, 0
     jmp .cvd

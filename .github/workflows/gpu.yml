@@ -95,9 +95,21 @@ jobs:
           done
 
   receipts:
-    name: Replay receipts of the GPU container and image (no GPU)
+    name: Replay receipts of the GPU container and image, ${{ matrix.what }} (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # (the parts of scripts/gpu/test_receipt.sh)
+        include:
+          - { what: "Phi-3, Granite, Llama and Qwen3.5", make: test-gpu-receipt RECEIPT_PART=plain }
+          - { what: Muse Glimmer and gpt-oss, make: test-gpu-receipt RECEIPT_PART=filters }
+          - { what: Qwen4 with its second file, make: test-gpu-receipt RECEIPT_PART=qwen4 }
+          - { what: a model larger than the memory, make: test-gpu-receipt RECEIPT_PART=pager }
+          - { what: a disk that changes, make: test-gpu-receipt RECEIPT_PART=disk }
+          # A request that the GPU cannot compute ends in an error
+          - { what: requests that fail, make: test-gpu-fail }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -114,9 +126,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk
-      - run: sudo env "PATH=$PATH" make test-gpu-receipt
-      - name: A request that the GPU cannot compute ends in an error
-        run: sudo env "PATH=$PATH" make test-gpu-fail
+      - run: sudo env "PATH=$PATH" make ${{ matrix.make }}
 
   programs:
     name: Graph programs (NASM source, read back whole)

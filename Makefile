@@ -4100,9 +4100,10 @@ test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
-# Needs root and a 1 GiB hugepage.
+# Needs root and a 1 GiB hugepage. RECEIPT_PART="plain filters ...": these parts only.
+RECEIPT_PART ?=
 test-gpu-receipt:
-	sh scripts/gpu/test_receipt.sh
+	sh scripts/gpu/test_receipt.sh $(RECEIPT_PART)
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency

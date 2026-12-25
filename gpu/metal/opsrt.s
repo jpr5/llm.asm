@@ -492,7 +492,15 @@ ops_rec:
         ldr     w1, [x19, #ATA_FLAGS]
         tst     w1, #ATF_QGATE
         b.eq    5f
-45:     tst     w0, #PF_NEEDSSQ
+45:     tst     w0, #PF_OSS                     // gpt-oss's attention rows
+        b.eq    46f
+        ldr     w1, [x19, #ATA_FLAGS]
+        and     x1, x1, #ATF_BIAS
+        ldr     x2, [x19, #ATA_SINK]
+        cmp     w24, #OP_ATTENTION
+        csel    x1, x2, x1, eq
+        cbz     x1, 5f
+46:     tst     w0, #PF_NEEDSSQ
         b.eq    6f
         cbz     w28, 5f
         b       6f

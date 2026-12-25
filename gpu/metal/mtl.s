@@ -745,6 +745,15 @@ kernel_names:
         .asciz  "xp_conv"
         .asciz  "xq_prep"
         .asciz  "xq_score"
+        .asciz  "k_moe_mgu_mx"
+        .asciz  "ko_rope"
+        .asciz  "ko_fa"
+        .asciz  "ko_attn"
+        .asciz  "k_moe_mdown_mx"
+        .asciz  "ko_attn_red"
+        .asciz  "xo_rope"
+        .asciz  "xo_attn"
+        .asciz  "xo_bias"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

@@ -26,6 +26,7 @@ using namespace metal;
 #define WT_Q5_K 13
 #define WT_Q6_K 14
 #define WT_BF16 30
+#define WT_MXFP4 39
 
 #define HD 128                  // head_dim (Qwen3 dense: 128)
 
@@ -168,6 +169,16 @@ static inline void deq16_q80(device const uchar *blk, int kk, thread half *o) {
     float d = float(*(device const half *)blk);
     device const char *q = (device const char *)(blk + 2) + (kk & 16);
     for (int i = 0; i < 16; i++) o[i] = half(d * float(q[i]));
+}
+
+// MXFP4: { u8 e; u8 q[16] } = 17 bytes, 32 weights: weight j low, 16 + j high; twice the format's value
+// (0 1 2 3 4 6 8 12) times 2^(e - 128)
+constant half MXH[16] = {0.0h, 1.0h, 2.0h, 3.0h, 4.0h, 6.0h, 8.0h, 12.0h, 0.0h, -1.0h, -2.0h, -3.0h, -4.0h, -6.0h, -8.0h, -12.0h};
+static inline void deq16_mx(device const uchar *blk, int kk, thread half *o) {
+    const uint e = blk[0];
+    const float d = as_type<float>(e < 2 ? 0u : (e - 1) << 23);
+    const int sh = (kk & 16) ? 4 : 0;
+    for (int i = 0; i < 16; i++) o[i] = half(d * float(MXH[(blk[1 + i] >> sh) & 15]));
 }
 
 // BF16: 16 values from element kk of the row (Qwen4's indexer projections)
@@ -1137,13 +1148,15 @@ static inline void deq16w(device const uchar *row, uint type, uint k, thread hal
     if (type == WT_Q4_K)      deq16_q4k(row + (k >> 8) * 144, k & 255, v);
     else if (type == WT_Q5_K) deq16_q5k(row + (k >> 8) * 176, k & 255, v);
     else if (type == WT_Q6_K) deq16_q6k(row + (k >> 8) * 210, k & 255, v);
+    else if (type == WT_MXFP4) deq16_mx(row + (k >> 5) * 17, k & 31, v);
     else                      deq16_q80(row + (k >> 5) * 34, k & 31, v);
 }
 
 struct MoeRArgs {               // routing: rt[b] = k expert ids (u32 bits) | k weights
     ulong wr, rt;
     uint  B, E, used, flags;    // flags 1: the top k's weights renormalized (softmax over them)
-    uint  ldrt, pad0, pad1, pad2;
+    uint  ldrt, pad0;
+    ulong br;                   // the router's bias, f32 [E] in W (0: none)
     MoeIn in;
 };
 kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
@@ -1160,7 +1173,7 @@ kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[b
         float acc = 0.0f;
         for (uint i = lane; i < a.in.K; i += 32) acc += w[i] * xs[i];
         acc = simd_sum(acc);
-        if (lane == 0) lg[e] = acc;
+        if (lane == 0) lg[e] = a.br ? acc + ((device const float *)(W + a.br))[e] : acc;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid == 0) {
@@ -1192,7 +1205,17 @@ struct MoeGArgs {               // the experts: h[b][j] = silu(Wg[e] x) * (Wu[e]
     uint  ldh, ldy, tgu, td;    // ldh floats; the types
     uint  ldgu, ldd, add, pad0; // row bytes (gate / up, down)
     MoeIn in;
+    ulong bg, bu, bd;           // biases, f32 [experts][M], [M], [K] in W (0: none)
+    uint  act, pad1;            // 0 silu(g) u; 1 gpt-oss's
 };
+// h of a gate and an up value: silu(g) u, or gpt-oss's X sigmoid(1.702 X) (Y + 1), X = min(g, 7), Y = u in -7 .. 7
+static inline float moe_act(uint act, float g, float u) {
+    if (act == 1) {
+        const float x = min(g, 7.0f);
+        return x / (1.0f + exp(-1.702f * x)) * (clamp(u, -7.0f, 7.0f) + 1.0f);
+    }
+    return g / (1.0f + exp(-g)) * u;
+}
 // gate | up: a simdgroup per (row r of the expert, b, j); 8 a threadgroup
 kernel void k_moe_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                      constant MoeGArgs &a [[buffer(2)]],
@@ -1216,7 +1239,11 @@ kernel void k_moe_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buff
         }
     }
     g = simd_sum(g); u = simd_sum(u);
-    if (lane == 0) ((device float *)(A + a.h))[(ulong)b * a.ldh + j * a.M + r] = g / (1.0f + exp(-g)) * u;
+    if (lane == 0) {
+        if (a.bg) g += ((device const float *)(W + a.bg))[(ulong)e * a.M + r];
+        if (a.bu) u += ((device const float *)(W + a.bu))[(ulong)e * a.M + r];
+        ((device float *)(A + a.h))[(ulong)b * a.ldh + j * a.M + r] = moe_act(a.act, g, u);
+    }
 }
 // down: a simdgroup per (output row n, b), the k experts in order
 kernel void k_moe_down(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
@@ -1237,7 +1264,9 @@ kernel void k_moe_down(device const uchar *W [[buffer(0)]], device uchar *A [[bu
             deq16w(rd, a.td, c * 16, v);
             for (uint i = 0; i < 16; i++) s += float(v[i]) * h[j * a.M + c * 16 + i];
         }
-        acc += wt[j] * simd_sum(s);
+        s = simd_sum(s);
+        if (a.bd) s += ((device const float *)(W + a.bd))[(ulong)ids[j] * a.in.K + n];
+        acc += wt[j] * s;
     }
     if (lane == 0) {
         device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + n;
@@ -1291,6 +1320,8 @@ struct MoeXArgs {
     uint  E, tmax, ldy, add;
     uint  ldgu, ldd, tgu, td;   // row bytes; the types
     MoeIn in;                   // the input rows (K = the model's width)
+    ulong bg, bu, bd;           // as MoeGArgs
+    uint  act, pad1;
 };
 #define MX_NT 32                // entries a tile (the GEMMs' token side)
 
@@ -1339,6 +1370,7 @@ static inline void deq16t(device const uchar *row, int k, thread half *v) {
     if (WT == WT_Q4_K)      deq16_q4k(row + (k >> 8) * 144, k & 255, v);
     else if (WT == WT_Q6_K) deq16_q6k(row + (k >> 8) * 210, k & 255, v);
     else if (WT == WT_Q5_K) deq16_q5k(row + (k >> 8) * 176, k & 255, v);
+    else if (WT == WT_MXFP4) deq16_mx(row + (k >> 5) * 17, k & 31, v);
     else                    deq16_q80(row + (k >> 5) * 34, k & 31, v);
 }
 static inline void st16(threadgroup half *d, thread const half *v) {
@@ -1377,15 +1409,16 @@ kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
         for (int it = tid; it < 256; it += 128) {
             const int row = it >> 2, k = k0 + (it & 3) * 16;
             half v[16];
-            if (r0 + row < M) deq16t<WT>(wg + (ulong)(r0 + row) * a.ldgu, k, v);
+            if (r0 + row < M && k < K) deq16t<WT>(wg + (ulong)(r0 + row) * a.ldgu, k, v);
             else for (int i = 0; i < 16; i++) v[i] = 0;
             st16(sg + row * 64 + (it & 3) * 16, v);
-            if (r0 + row < M) deq16t<WT>(wu + (ulong)(r0 + row) * a.ldgu, k, v);
+            if (r0 + row < M && k < K) deq16t<WT>(wu + (ulong)(r0 + row) * a.ldgu, k, v);
             st16(su + row * 64 + (it & 3) * 16, v);
         }
         {
             half v[16];
-            for (int i = 0; i < 16; i++) v[i] = xv ? half(moe_x(W, A, a.in, xb, k0 + xr * 16 + i, 1.0f)) : half(0);
+            const bool in = xv && k0 + int(xr) * 16 < K;
+            for (int i = 0; i < 16; i++) v[i] = in ? half(moe_x(W, A, a.in, xb, k0 + xr * 16 + i, 1.0f)) : half(0);
             st16(sx + xi * 64 + xr * 16, v);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1403,8 +1436,10 @@ kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     for (uint i = tid; i < MX_NT * 64; i += 128) {
         const uint t = i >> 6, r = i & 63;
         if (t < n && r0 + int(r) < M) {
-            const float g = pg[i], u = pu[i];
-            h[(ulong)(first + t) * M + r0 + r] = half(g / (1.0f + exp(-g)) * u);
+            float g = pg[i], u = pu[i];
+            if (a.bg) g += ((device const float *)(W + a.bg))[(ulong)e * M + r0 + r];
+            if (a.bu) u += ((device const float *)(W + a.bu))[(ulong)e * M + r0 + r];
+            h[(ulong)(first + t) * M + r0 + r] = half(moe_act(a.act, g, u));
         }
     }
 }
@@ -1433,7 +1468,7 @@ kernel void k_moe_mdown(device const uchar *W [[buffer(0)]], device uchar *A [[b
         for (int it = tid; it < 256; it += 128) {
             const int row = it >> 2, k = k0 + (it & 3) * 16;
             half v[16];
-            if (r0 + row < K) deq16t<WT>(wd + (ulong)(r0 + row) * a.ldd, k, v);
+            if (r0 + row < K && k < M) deq16t<WT>(wd + (ulong)(r0 + row) * a.ldd, k, v);
             else for (int i = 0; i < 16; i++) v[i] = 0;
             st16(sw + row * 64 + (it & 3) * 16, v);
         }
@@ -1457,9 +1492,11 @@ kernel void k_moe_comb(device const uchar *W [[buffer(0)]], device uchar *A [[bu
     device const float *ed = (device const float *)(A + a.ed);
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
     const uint K = a.in.K;
+    device const uint *ids = (device const uint *)(A + a.rt) + (ulong)b * a.ldrt;
+    device const float *bd = (device const float *)(W + a.bd);
     for (uint i = tid; i < K; i += 256) {
         float acc = 0.0f;
-        for (uint j = 0; j < a.used; j++) acc += wt[j] * ed[(ulong)inv[j] * K + i];
+        for (uint j = 0; j < a.used; j++) acc += wt[j] * (ed[(ulong)inv[j] * K + i] + (a.bd ? bd[(ulong)ids[j] * K + i] : 0.0f));
         y[i] = a.add ? y[i] + acc : acc;
     }
 }
@@ -1468,10 +1505,12 @@ template [[host_name("k_moe_mgu_q4k")]] kernel void k_moe_mgu<WT_Q4_K>(device co
 template [[host_name("k_moe_mgu_q5k")]] kernel void k_moe_mgu<WT_Q5_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mgu_q6k")]] kernel void k_moe_mgu<WT_Q6_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mgu_q80")]] kernel void k_moe_mgu<WT_Q8_0>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mgu_mx")]] kernel void k_moe_mgu<WT_MXFP4>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mdown_q4k")]] kernel void k_moe_mdown<WT_Q4_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mdown_q5k")]] kernel void k_moe_mdown<WT_Q5_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mdown_q6k")]] kernel void k_moe_mdown<WT_Q6_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mdown_q80")]] kernel void k_moe_mdown<WT_Q8_0>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mdown_mx")]] kernel void k_moe_mdown<WT_MXFP4>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 
 // ============================================================================
 // Qwen4 (qwen4exp), fast mode: hyper-connections (hc residual streams of K)
@@ -1814,4 +1853,218 @@ kernel void k_qsa_sel(device const uchar *W [[buffer(0)]], device uchar *A [[buf
         else if (u == prefix) { if (ne < kk) sel[1 + ng + ne] = j; ne++; }
     }
     if (tid == 0) sel[0] = k;
+}
+
+// ============================================================================
+// gpt-oss, fast mode: heads of 64 with biases on q, k and v, a sliding window on every second layer and
+// a sink a head (a score without a value).  RoPE's cos and sin come from the host's tables, which have
+// the file's YaRN scaling in them.
+// ============================================================================
+#define OHD 64
+struct OrArgs {                 // rows of q | k | v: biases, RoPE; K and V into the half cache; q back as half
+    ulong qkv, bq, bk, bv, kc, vc, cs;          // rows (stride 2 ld halfs), times `scale`; cs: cos | sin [ctx][32]
+    uint  sp, nh, nkv, ctx;
+    uint  B, ld; float scale; uint pad;
+};
+#define OR_MAXH 64
+// a threadgroup per row, a simdgroup per head (lane l: dims l and l + 32, one RoPE pair)
+kernel void ko_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                    constant OrArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                    uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]],
+                    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+                    ushort nsg [[simdgroups_per_threadgroup]]) {
+    threadgroup half qs[OR_MAXH * OHD];
+    const uint pos = a.sp + b;
+    device float *row = (device float *)(A + a.qkv) + (ulong)b * a.ld;
+    const float c = LOADF(a.cs)[(ulong)pos * 32 + lane], s = LOADF(a.cs)[((ulong)a.ctx + pos) * 32 + lane];
+    for (uint u = sg; u < a.nh + 2 * a.nkv; u += nsg) {
+        const uint h = u < a.nh ? u : (u < a.nh + a.nkv ? u - a.nh : u - a.nh - a.nkv);
+        device const float *bias = (device const float *)(W + (u < a.nh ? a.bq : (u < a.nh + a.nkv ? a.bk : a.bv))) + h * OHD;
+        const float x0 = row[u * OHD + lane] + bias[lane], x1 = row[u * OHD + 32 + lane] + bias[32 + lane];
+        const float y0 = x0 * c - x1 * s, y1 = x0 * s + x1 * c;
+        if (u < a.nh) {
+            qs[u * OHD + lane] = half(y0 * a.scale);
+            qs[u * OHD + 32 + lane] = half(y1 * a.scale);
+        } else {
+            const bool k = u < a.nh + a.nkv;
+            device half *dst = (device half *)(A + (k ? a.kc : a.vc)) + ((ulong)h * a.ctx + pos) * OHD;
+            dst[lane] = half(k ? y0 : x0);
+            dst[32 + lane] = half(k ? y1 : x1);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    device half *qo = (device half *)row;
+    for (uint i = tid; i < a.nh * OHD; i += nt) qo[i] = qs[i];
+}
+
+struct OaArgs {                 // attention over the cache: prompt rows (ko_fa) or one token (ko_attn)
+    ulong q, kc, vc, o, snk;    // q half rows (stride ldq halfs), scaled; o f32 rows; snk f32 [nh] in W
+    ulong part;                 // ko_attn: the chunks' partials
+    uint  sp, nh, nkv, ctx;
+    uint  B, ldq, ldo, win;     // win: positions a row sees, its own among them (0: all)
+    uint  c0, nchunks;          // ko_attn: the first chunk of OA_CHUNK positions, how many
+};
+#define OA_CHUNK 256
+
+// Prompt rows: k_fa's flash attention with heads of 64, the window and the sink
+kernel void ko_fa(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                  constant OaArgs &a [[buffer(2)]],
+                  uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                  uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float ss[FA_Q * FA_C];
+    threadgroup half  sp[FA_Q * FA_C];
+    threadgroup float sr[FA_Q];
+    threadgroup int   sf[1];
+    constexpr int NQ = FA_Q / FA_NSG;
+    const uint hq = tg.x, q0 = tg.y * FA_Q;
+    const uint G = a.nh / a.nkv, hk = hq / G;
+    const int ldq = int(a.ldq), ldo = int(a.ldo);
+    device half *qp = (device half *)(A + a.q) + (ulong)q0 * ldq + hq * OHD;
+    device half *kc = (device half *)(A + a.kc) + (ulong)hk * a.ctx * OHD;
+    device half *vc = (device half *)(A + a.vc) + (ulong)hk * a.ctx * OHD;
+    const float snk = ((device const float *)(W + a.snk))[hq];
+    const uint nq = min(uint(FA_Q), a.B - q0);
+    const uint kend = a.sp + q0 + nq;                  // keys [kbeg, kend), kbeg a whole block
+    const uint win = a.win ? a.win : 0x7fffffffu, p0 = a.sp + q0 + 1;
+    const uint kbeg = (p0 > win ? p0 - win : 0) & ~uint(FA_C - 1);
+
+    auto tq = tensor(qp, dextents<int32_t, 2>(OHD, FA_Q), array<int, 2>({1, ldq}));
+    auto ts = tensor(ss, dextents<int32_t, 2>(FA_C, FA_Q));
+    auto tp = tensor(sp, dextents<int32_t, 2>(FA_C, FA_Q));
+    auto tv0 = tensor(vc, dextents<int32_t, 2>(OHD, FA_C), array<int, 2>({1, OHD}));
+    mpp::tensor_ops::matmul2d<
+        mpp::tensor_ops::matmul2d_descriptor(FA_Q, FA_C, OHD, false, true, false,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply),
+        execution_simdgroups<FA_NSG>> mm_qk;
+    mpp::tensor_ops::matmul2d<
+        mpp::tensor_ops::matmul2d_descriptor(FA_Q, OHD, FA_C, false, false, false,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
+        execution_simdgroups<FA_NSG>> mm_pv;
+    auto co = mm_pv.get_destination_cooperative_tensor<decltype(tp), decltype(tv0), float>();
+    for (short i = 0; i < co.get_capacity(); ++i)
+        if (co.is_valid_element(i)) co[i] = 0.0f;
+    float M[NQ], S[NQ];
+    for (int jj = 0; jj < NQ; ++jj) { M[jj] = -FLT_MAX / 2; S[jj] = 0.0f; }
+    if (tid == 0) sf[0] = 0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint kb = kbeg, ib = 1; kb < kend; kb += FA_C, ++ib) {
+        auto tk = tensor(kc + (ulong)kb * OHD, dextents<int32_t, 2>(OHD, FA_C), array<int, 2>({1, OHD}));
+        mm_qk.run(tq, tk, ts);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int jj = 0; jj < NQ; ++jj) {
+            const uint j = jj * FA_NSG + sg;
+            const uint qpos = a.sp + q0 + j;
+            const uint t0 = kb + lane, t1 = kb + 32 + lane;
+            const bool v0 = t0 <= qpos && t0 + win > qpos, v1 = t1 <= qpos && t1 + win > qpos;
+            const float s0 = v0 ? ss[j * FA_C + lane] : -INFINITY;
+            const float s1 = v1 ? ss[j * FA_C + 32 + lane] : -INFINITY;
+            float m = simd_max(max(max(s0, s1), M[jj]));
+            float ms = 1.0f;
+            if (m > M[jj] + 8.0f) {
+                ms = exp(M[jj] - m);
+                M[jj] = m;
+                if (lane == 0) sf[0] = int(ib);
+            }
+            const half p0 = half(v0 ? exp(s0 - M[jj]) : 0.0f);
+            const half p1 = half(v1 ? exp(s1 - M[jj]) : 0.0f);
+            sp[j * FA_C + lane] = p0;
+            sp[j * FA_C + 32 + lane] = p1;
+            S[jj] = S[jj] * ms + simd_sum(float(p0) + float(p1));
+            if (lane == 0) sr[j] = ms;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sf[0] == int(ib)) {
+            for (short i = 0; i < co.get_capacity(); ++i)
+                if (co.is_valid_element(i)) co[i] *= sr[co.get_multidimensional_index(i)[1]];
+        }
+        auto tv = tensor(vc + (ulong)kb * OHD, dextents<int32_t, 2>(OHD, FA_C), array<int, 2>({1, OHD}));
+        mm_pv.run(tp, tv, co);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (int jj = 0; jj < NQ; ++jj) {
+        const uint j = jj * FA_NSG + sg;
+        if (lane == 0) sr[j] = 1.0f / (S[jj] + exp(snk - M[jj]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (short i = 0; i < co.get_capacity(); ++i)
+        if (co.is_valid_element(i)) co[i] *= sr[co.get_multidimensional_index(i)[1]];
+    device float *op = (device float *)(A + a.o) + (ulong)q0 * ldo + hq * OHD;
+    auto td = tensor(op, dextents<int32_t, 2>(OHD, int(nq)), array<int, 2>({1, ldo}));
+    co.store(td);
+}
+
+// One token: k_attn_dec's online softmax with heads of 64.  A threadgroup per (head, chunk of positions),
+// 4 simdgroups; each takes 16 keys at a time, 2 lanes a key (32 dims each), V rows 2 dims a lane.
+kernel void ko_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                    constant OaArgs &a [[buffer(2)]],
+                    uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float ml[4][2];
+    threadgroup float2 osum[4][32];
+    const uint hq = tg.x, c = a.c0 + tg.y, h = hq / (a.nh / a.nkv), pos = a.sp;
+    device const half *kc = (device const half *)(A + a.kc) + (ulong)h * a.ctx * OHD;
+    device const half *vc = (device const half *)(A + a.vc) + (ulong)h * a.ctx * OHD;
+    device const half4 *q = (device const half4 *)((device const half *)(A + a.q) + hq * OHD);
+    const uint lo = (a.win && pos + 1 > a.win) ? pos + 1 - a.win : 0;
+    const uint t0 = max(c * OA_CHUNK, lo), t1 = min((c + 1) * OA_CHUNK, pos + 1);
+    const uint kq = lane >> 1, part = lane & 1;
+    float4 qf[8];
+    for (uint i = 0; i < 8; i++) qf[i] = float4(q[8 * part + i]);
+    float m = -INFINITY, l = 0.0f;
+    float2 o = 0.0f;
+    for (uint base = t0 + sg * 16; base < t1; base += 64) {
+        const uint t = base + kq;
+        const bool valid = t < t1;
+        float s = 0.0f;
+        if (valid) {
+            device const half4 *kr = (device const half4 *)(kc + (ulong)t * OHD + 32 * part);
+            for (uint i = 0; i < 8; i++) s += dot(float4(kr[i]), qf[i]);
+        }
+        s += simd_shuffle_xor(s, ushort(1));
+        const float sv = valid ? s : -INFINITY;
+        const float mn = max(m, simd_max(sv));
+        const float al = exp(m - mn);
+        const float p = valid ? exp(sv - mn) : 0.0f;
+        l = l * al + simd_sum(part == 0 ? p : 0.0f);
+        o *= al;
+        m = mn;
+        const uint nk = min(16u, t1 - base);
+        for (uint k = 0; k < nk; k++)
+            o += simd_shuffle(p, ushort(2 * k)) * float2(*((device const half2 *)(vc + (ulong)(base + k) * OHD) + lane));
+    }
+    if (lane == 0) { ml[sg][0] = m; ml[sg][1] = l; }
+    osum[sg][lane] = o;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid >= OHD) return;
+    const float M = max(max(ml[0][0], ml[1][0]), max(ml[2][0], ml[3][0]));
+    float L = 0.0f, O = 0.0f;
+    for (uint i = 0; i < 4; i++) {
+        const float e = (ml[i][1] > 0.0f) ? exp(ml[i][0] - M) : 0.0f;
+        L += ml[i][1] * e;
+        O += ((threadgroup float *)&osum[i][0])[tid] * e;
+    }
+    if (a.nchunks == 1) {
+        ((device float *)(A + a.o))[hq * OHD + tid] = O / (L + exp(((device const float *)(W + a.snk))[hq] - M));
+    } else {
+        device float *pp = (device float *)(A + a.part) + ((ulong)hq * a.nchunks + tg.y) * (OHD + 4);
+        if (tid == 0) { pp[0] = M; pp[1] = L; }
+        pp[4 + tid] = O;
+    }
+}
+// its chunks and the sink: a threadgroup per head, 64 threads
+kernel void ko_attn_red(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                        constant OaArgs &a [[buffer(2)]],
+                        uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    device const float *pp = (device const float *)(A + a.part) + (ulong)tg * a.nchunks * (OHD + 4);
+    float M = -INFINITY;
+    for (uint c = 0; c < a.nchunks; c++) M = max(M, pp[c * (OHD + 4)]);
+    float L = exp(((device const float *)(W + a.snk))[tg] - M), O = 0.0f;
+    for (uint c = 0; c < a.nchunks; c++) {
+        device const float *q = pp + c * (OHD + 4);
+        const float e = exp(q[0] - M);
+        L += q[1] * e;
+        O += q[4 + tid] * e;
+    }
+    ((device float *)(A + a.o))[tg * OHD + tid] = O / L;
 }

@@ -36,6 +36,12 @@
 .equ MOA_USED,      48      // u32
 .equ MOA_FLAGS,     52      // u32 1: renormalized
 .equ MOA_NEXP,      56      // u32 MOE_GLU: experts (0: not given; the grouped form needs it, A4 and A5)
+.equ MOA_BIAS,      64      // u64 MOE_ROUTE: the router's bias (0: none)
+.equ MOA_BG,        64      // u64 MOE_GLU: biases of gate, up and down (0: none)
+.equ MOA_BU,        72
+.equ MOA_BD,        80
+.equ MOA_ACT,       88      // u32 MOE_GLU: 0 silu(g) u, 1 gpt-oss's
+.equ OP_ADD_BIAS,   28      // A2 (+)= A0 + W0 (the sum rounded first)
 .equ OP_HC_PRE,     20      // Qwen4: rmsnorm of each hyper-connection stream
 .equ OP_HC_ACT,     21      // silu(A0 / hc), M columns
 .equ OP_HC_MIX,     22      // the streams' mean of A0 sigmoid(A1)
@@ -117,9 +123,13 @@
 .equ ATA_EPS,       116     // f32
 .equ ATA_FLAGS,     120     // u32 ATF_*
 .equ ATA_ROT,       124     // u32 rotary dims (0: head dim)
+.equ ATA_BIAS,      128     // u64 x 3: q, k, v biases (ATF_BIAS)
 .equ ATA_MAXSEQ,    152     // u32
 .equ ATA_KPOOL,     156     // u32 ATTENTION with A4 (Qwen4's QSA selection): its block size
+.equ ATA_WINDOW,    160     // u32 ATTENTION: the positions a row sees, its own among them (0: all)
+.equ ATA_SINK,      168     // u64 ATTENTION: a sink a head, a score without a value (0: none)
 .equ ATF_QKNORM,    1
+.equ ATF_BIAS,      4
 .equ ATF_F16KV,     2
 .equ ATF_QGATE,     8       // q and its gate interleaved per head (Qwen3.5)
 .equ ATF_GATE,      16      // ATTENTION: out *= sigmoid(gate)
@@ -209,6 +219,7 @@
 .equ PF_FOLD,       8       // reads A0 in form MADD and leaves it f32 (adds t in place)
 .equ PF_NEEDSSQ,    16      // only when A0 has partial sums of squares
 .equ PF_Q35,        32      // ROPE_KV / ATTENTION: only with ATF_QGATE (Qwen3.5's gated attention)
+.equ PF_OSS,        64      // ROPE_KV only with biases, ATTENTION only with sinks (gpt-oss)
 
 // ---- launch descriptors: a row's argument writer fills one or two ----------
 // (the backend runs them in order, with a barrier between)

@@ -263,7 +263,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 |---|---|---|---|
 | gpt-oss-20b | exact | exact, fast | exact |
 | Muse Glimmer 1.5 30B | exact, fast | exact | exact |
-| Gemma 4 26B-A4B | exact | exact, fast | not run |
+| Gemma 4 26B-A4B | exact | exact, fast | exact |
 | Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and

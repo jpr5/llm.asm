@@ -171,11 +171,12 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define CFG_PLE         264             ; the GPU images: ple=, a Qwen4 model's second file (ple.asm),
 %define CFG_PLE_SHA     272             ; and ple_sha256=, ple_crc= for the receipts
 %define CFG_PLE_CRC     280
+%define CFG_WATCHDOG    288             ; watchdog=N: seconds without a step (watchdog.asm)
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    288             ; test image only: selftest.asm
-%define CFG_COUNT       37
+%define CFG_SELFTEST    296             ; test image only: selftest.asm
+%define CFG_COUNT       38
 %else
-%define CFG_COUNT       36
+%define CFG_COUNT       37
 %endif
 %define CFG_BUF_SIZE    4096
 

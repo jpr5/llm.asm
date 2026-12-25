@@ -293,7 +293,8 @@ kernel_main:
         mrs     x9, hcr_el2
         str     x9, [x12, #40]
         msr     vbar_el2, x13
-2:      isb
+2:      EVENT_STREAM x9
+        isb
         msr     fpcr, xzr
 
         bl      con_init
@@ -534,6 +535,7 @@ psci_call:
         .type plat_exit, %function
 plat_exit:
         mov     x19, x0
+        bl      wd_fault                        // not timed any more (or a fault in its restart)
         KPUTS   "\n[exit "
         mov     x0, x19
         bl      kputu
@@ -545,10 +547,7 @@ plat_exit:
         cmp     w9, #'h'
         b.eq    3f
         cmp     w9, #'r'
-        b.ne    2f
-        ldr     x0, =0x84000009                 // SYSTEM_RESET
-        bl      psci_call
-        b       3f
+        b.eq    plat_reset
 2:      cbz     x19, 5f
         bl      acpi_google
         cbz     x0, 5f
@@ -568,6 +567,16 @@ plat_exit:
 3:      wfi
         b       3b
         .size plat_exit, . - plat_exit
+
+// plat_reset(): a cold restart
+        .global plat_reset
+        .type plat_reset, %function
+plat_reset:
+        ldr     x0, =0x84000009                 // SYSTEM_RESET
+        bl      psci_call
+1:      wfi
+        b       1b
+        .size plat_reset, . - plat_reset
         .ltorg
 
         .section .rodata

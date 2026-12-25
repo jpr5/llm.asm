@@ -104,6 +104,7 @@ exists even if the platform's own console does not come up.
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)) |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
+| `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)) |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
@@ -679,6 +680,64 @@ The console shows `power: ...` (the source and pins) at boot, then
 `power: power button: stop requested` (or `sleep button`, `HTTP`;
 `reboot requested`), and `power: off` or `power: reset`.
 
+### Watchdog
+
+When the engine stands still, the machine restarts by itself.  Without this,
+an engine that hangs would take the whole machine with it: one program runs
+here, and `/healthz` stops with it.  This holds for the CPU images on ARM64 and
+x86-64 and for the GPU images (`platform/watchdog.s`, `watchdog.asm`).
+
+**What counts as standing still.**  The server's loop does one step of the
+engine per turn: a chunk of each prompt that is being read, and one token of
+each answer.  `watchdog=` (120 s) is how long it may go without a step.  Long
+prompts and long answers are many steps, however long they take.  Inside a long
+step every layer counts too (on a GPU, every chunk of the prompt), so a slow
+machine with a large model isn't restarted.  An engine that counts layers for
+ever without finishing a step is stopped after 30 times as long.  Loading the
+model, its check and the engine's start aren't timed.  Nor is the time in which
+the host has paused the machine.
+
+**Who watches.**  Nothing in the image takes interrupts, so the cores that wait
+for work look at the two counters about ten times a second.  A machine with one
+core has nobody to watch it, and says so on the console.  If every core hangs at
+the same moment, nobody notices either.
+
+**What an operator sees.**  On the console:
+
+```
+watchdog: the engine has made no step for 120 s
+watchdog: restarting the machine, restart in a row: 1
+```
+
+and after the restart:
+
+```
+watchdog: this machine was restarted because the engine stood still on 2026-12-24 at 16:40:51 UTC; restarts in a row: 1
+```
+
+`GET /v1/internal/boot` has the same under `watchdog`:
+`{"seconds":120,"restarts_in_a_row":1,"restarted_at":1798159251,"served_s":5400}`.
+`restarted_at` is in seconds since 1970, and `served_s` is how long the machine
+had served before.  All three are 0 if the last start had another reason, and
+`seconds` is 0 when nothing watches.  Requests that were running are lost, and
+their connections end.
+
+**No restarts for ever.**  The number of restarts in a row and the time are kept
+in a UEFI variable (`TieWatchdog`).  The next start reads it and deletes it.  A
+machine that had served for an hour starts a new count.  After three restarts in
+a row it isn't restarted again: it says so on the console and stays as it is, so
+its health check fails and a load balancer leaves it out.  A restart by the owner
+starts the count anew.  Where the firmware doesn't keep variables, and on Intel
+TDX, where the image doesn't call the firmware, the machine is only restarted if
+it had served for an hour.
+
+**Attestation.**  The restarted image is measured as at any start, with the same
+result: the variable isn't among those that firmware measures, and its content
+decides nothing but the count.
+
+The restart itself, and the variable, have run under QEMU only, not yet on a
+cloud's machines.
+
 ## Engine interface
 
 Eight functions, AAPCS64 (arguments x0.., result x0, x19-x28 and the low
@@ -731,6 +790,11 @@ NUL-terminated), `EI_CTX`, `EI_MAX_TOKENS` (largest completion), `EI_THREADS`,
 `EI_SLOTS` (requests at once).
 
 **`engine_slots() -> n`**: requests `engine_start` can run at once, 1 to 16.
+
+**`engine_beats() -> n`**: a number that moves while a step is under way (the
+CPU engine: layers run; the GPU engine: prompt chunks).  Another core calls it
+([Watchdog](#watchdog)): it only reads a counter.  An engine whose steps are
+short returns 0.
 
 **`engine_start(req, slot) -> 0 | GEN_BAD_REQUEST | GEN_TOO_LONG | START_AGAIN | negative`**
 starts a request (the fields of `engine_generate` below) in a slot that has

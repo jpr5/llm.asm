@@ -60,6 +60,7 @@ pack_code_start:
 %include "gemma_tile.inc"               ; ... in one pass, for fast mode
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
+%include "exact_attnc.inc"              ; ... and Gemma 4's: K and V once for 32 queries
 %include "exact_q4i.inc"                ; Qwen4's indexer (exact_q4_rows.inc)
 %include "exact_dot4.inc"               ; ... and its alpha and beta for a prompt
 %include "exact_mamba.inc"              ; Mamba-2 (mamba_rows.inc)

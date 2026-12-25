@@ -3391,6 +3391,15 @@ which thread holds what:
   another through the tokens' heads, so a group of 6 has no head twice, and each query
   ends at its own position.  K and V rows come straight from the cache, four at a time
   with the next four on their way.  Caches of up to 32,768 positions.
+- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`), under test (`TIE_EXACT=t`), not on a card yet: the
+  same bytes as `k_x_attn35_q`, and for Gemma 4 as `k_x_attn_gb256` and `_gb512`, with fewer loads.  On the emulator's
+  count those wait for the unit that loads: `k_x_attn35_q` loads K and V once a warp, and `k_x_attn_gb*` read K 32
+  bytes of a cache line at a time.  Here a CTA has 32 queries of a KV head, eight a warp, and loads every row of K and V once, in
+  whole lines, a tile of 16 KB at a time into one of two places in shared memory.  A prompt of several
+  chunks takes one pass, with the chunks' outputs in memory as `k_x_attn_bk` has them: 32 KiB a chunk of 512 positions
+  and SM for Qwen3.5, 64 KiB for Gemma 4, for 64 chunks at most.  Without that memory, or past it, two passes.  The
+  gate's division is a reciprocal and two corrections by multiply-add, eight at a time, where that is the
+  nearest float for certain (`GC_DIV8`), and `XDIV` elsewhere.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which
@@ -3764,6 +3773,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_gm_pin`, `k_x_gm_pgate` | `gemma_kernels.inc` | both modes, E2B's and E4B's per-layer inputs and their gate |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
 | `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory |
+| `k_x_attn_gc256`, `_gc512` | `exact_attnc.inc` | the same bytes with eight queries a warp, K and V loaded once for 32 queries, one pass over several chunks; under test |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |

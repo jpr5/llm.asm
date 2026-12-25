@@ -12,6 +12,7 @@ import sys
 import numpy as np
 
 import xlayout
+from test_xattn import free, places
 import xtest
 import xemu
 
@@ -23,7 +24,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
-                          '%include "gemma_kernels.inc"\n%include "exact_attnb.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "exact_moe.inc"\n%include "gemma_moe.inc"\n%include "exact_gemm.inc"\n%include "exact_cv5.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n')
+                          '%include "gemma_kernels.inc"\n%include "exact_attnb.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "exact_attnc.inc"\n%include "exact_moe.inc"\n%include "gemma_moe.inc"\n%include "exact_gemm.inc"\n%include "exact_cv5.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "gemma_mix.inc"\n%include "gemma_route.inc"\n')
     return K
 
 
@@ -429,6 +430,58 @@ def t_attnb(rng):
     return ok
 
 
+KEPT = (("", 0, 0), (", kept", 64, 0), (", kept in the free places", 5, 0), (", no room", 64, 16))
+
+
+def t_attnc(rng):
+    """the same by k_x_attn_gc*: groups that do not divide a CTA's 32 queries, a last CTA and a last warp of a few queries,
+    queries of one chunk beside others of two, three chunks; the chunks' outputs in memory
+    with places for all, with some taken, without memory and with too little (two passes)"""
+    k, ok = kern(), True
+    for hd, nkv, g, B, start, rows, win, ring in [
+            (256, 2, 2, 5, 0, 32, 1024, 0), (256, 1, 1, 16, 130, 192, 50, 0), (256, 2, 1, 41, 505, 560, 100, 0),
+            (256, 1, 2, 17, 1550, 1600, 1024, 0), (512, 1, 16, 2, 40, 64, 0, 0), (512, 2, 8, 3, 510, 544, 0, 0),
+            (512, 1, 4, 9, 77, 96, 33, 0), (256, 1, 2, 8, 300, 128, 64, 1), (512, 2, 4, 8, 1020, 1056, 0, 0),
+            (256, 1, 1, 16, 250, 288, 200, 0), (256, 1, 6, 7, 508, 544, 0, 0), (512, 1, 3, 11, 1019, 1056, 512, 0),
+            (512, 1, 32, 1, 3, 32, 0, 0), (256, 1, 2, 20, 500, 544, 12, 0)]:
+        nh = nkv * g
+        qd = (nh + 2 * nkv) * hd
+        x = rng.standard_normal((B, qd)).astype(F)
+        kc, vc = caches(rng, nkv, start + B if ring else rows, hd, start + B)
+        kr, vr = kc, vc
+        if ring:                                               # position p's row: p mod rows
+            kr, vr = np.full((nkv, rows, hd), np.nan, F), np.full((nkv, rows, hd), np.nan, F)
+            for t in range(max(0, start + B - rows), start + B):
+                kr[:, t % rows], vr[:, t % rows] = kc[:, t], vc[:, t]
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * hd * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kr)).q(0x178, mem.put(vr))
+             .q(0x180, state(mem, start, B)).d(0x188, qd).d(0x18c, nh * hd).d(0x190, rows * hd * 4).f(0x194, 1.0)
+             .d(0x19c, B).d(0x1a4, win or 0x7fffffff).d(0x1a8, rows - 1 if ring else 0xffffffff).d(0x1b4, g | (32767 + g) // g << 16))
+        got = []
+        for how, sms, less in KEPT:
+            size = -(-(start + B) // 512) * 128 * hd - less
+            at, words = places(mem, size, sms, [0, 1, 4] if sms == 5 else []) if sms else (0, None)
+            p.q(0x1d0, at).d(0x1d8, size).d(0x1dc, sms)
+            k.launch("k_x_attn_gc%d" % hd, (nkv, (B * g + 31) // 32, 1), 128, p.bytes(), mem, shmem=0x18000)
+            ok &= not sms or free(mem, at + size * sms, words)
+            got.append((how, mem.get(O, F, B * nh * hd)))
+            ok &= untouched(how, mem.get(O + B * nh * hd * 4, np.uint8, nh * hd * 4))
+            if (start + B - 1) // 512 == max(start + 1 - win, 0) // 512 or not win and start + B <= 512:
+                break                                          # one chunk: no memory asked for
+            mem.write(O, b"\xA5" * (B * nh * hd * 4))
+        want = np.zeros((B, nh, hd), F)
+        for b in range(B):
+            n = start + b + 1
+            lo = max(n - win, 0) if win else 0
+            for h in range(nh):
+                want[b, h] = attend(x[b, h * hd:(h + 1) * hd], kc[h // g, lo:n], vc[h // g, lo:n], lo)
+        tag = "attnc hd=%d nkv=%d group=%d B=%d start=%d window=%d%s" % (hd, nkv, g, B, start, win, " ring" if ring else "")
+        for how, o in got:
+            ok &= xtest.report(tag + how, o, want.ravel())
+    return ok
+
+
 def t_attn1(rng):
     """one token: a CTA a chunk of 512, then the sum"""
     k, ok = kern(), True
@@ -455,7 +508,7 @@ def t_attn1(rng):
     return ok
 
 
-GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "mix": t_mix, "rdots": t_rdots, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attn1": t_attn1}
+GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "mix": t_mix, "rdots": t_rdots, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attnc": t_attnc, "attn1": t_attn1}
 
 
 def main():

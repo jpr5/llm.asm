@@ -12,10 +12,12 @@ import numpy as np
 import xlayout
 import xtest
 import xemu
+from test_xattn import free, places
+from test_xgemma import KEPT
 
 K = None
 K1 = None                               # kern() with one chunk record in shared, the later ones in the output row
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_delta35 exact_dot4 exact_attnb exact_attn35b exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_rope gemma_kernels gemma_attn heads_fast gemma_fast muse_kernels exact_attn35q"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_delta35 exact_dot4 exact_attnb exact_attn35b exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_rope gemma_kernels gemma_attn heads_fast gemma_fast muse_kernels exact_attn35q exact_attnc"
 F, P = np.float32, xtest.ptr
 
 
@@ -390,6 +392,43 @@ def t_attnq(rng):
     return ok
 
 
+def t_attnr(rng):
+    """the same with K and V once for 32 queries (k_x_attn35_r); outputs of zero, tiny ones and gates of both ends"""
+    k, L, HD, ok = kern(), ref(), 256, True
+    for nkv, start, B, g in ((1, 0, 2, 4), (2, 0, 1, 6), (1, 5, 7, 6), (1, 97, 9, 4), (1, 26, 6, 8), (1, 510, 4, 6), (1, 1023, 2, 6), (1, 500, 5, 3), (2, 13, 3, 7), (1, 1530, 9, 2)):
+        nh, ms = g * nkv, (start + B + 31) // 32 * 32
+        q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
+        qg[0, 0, 1, :8] = [0, -0.0, 120, -120, 88, -88, 1e-30, -1e-30]
+        kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
+        vc[:, :, 40:48], vc[:, :, 80:84] = 0, vc[:, :, 80:84] * F(1e-36)
+        kc[:, start + B:], vc[:, start + B:] = np.nan, np.nan
+        mem = xemu.Memory()
+        O = mem.zeros(4 * B * nh * HD + 4096, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4).d(0x1b4, g | (32767 + g) // g << 16)
+             .f(0x194, 0.0625).d(0x19c, B).d(0x1a4, 0x7fffffff).d(0x1a8, 0xffffffff).q(0x1c0, mem.put(qg)).d(0x1b8, 2 * nh * HD))
+        got = []
+        for how, sms, less in KEPT[:1 if start + B <= 512 else 4]:
+            size = -(-(start + B) // 512) * 128 * HD - less
+            at, words = places(mem, size, sms, [0, 1, 4] if sms == 5 else []) if sms else (0, None)
+            p.q(0x1d0, at).d(0x1d8, size).d(0x1dc, sms)
+            k.launch("k_x_attn35_r", (nkv, (B * g + 31) // 32, 1), 128, p.bytes(), mem, shmem=0x18000)
+            ok &= not sms or free(mem, at + size * sms, words)
+            ok &= bool((mem.get(O + 4 * B * nh * HD, np.uint8, 4096) == 0xA5).all())
+            got.append((how, mem.get(O, F, B * nh * HD)))
+            mem.write(O, b"\xA5" * (4 * B * nh * HD))
+        want = []
+        for b in range(B):
+            for h in range(nh):
+                n, o = start + b + 1, np.zeros(HD, F)
+                L.ref_attend_head(P(c(q[b, h])), P(c(kc[h // g, :n])), P(c(vc[h // g, :n])), n, HD, F(0.0625), 512, P(o))
+                L.ref_sigmoid_mul(P(o), P(c(qg[b, h, 1])), HD)
+                want.append(o)
+        for how, o in got:
+            ok &= xtest.report("attn35 r nkv=%d group=%d start=%d B=%d%s" % (nkv, g, start, B, how), o, np.concatenate(want))
+    return ok
+
+
 def t_attn(rng):
     k, L, HD, ok = kern(), ref(), 256, True
     cases = [("k_x_attn35", 4, 1, 0, 1), ("k_x_attn35", 4, 1, 69, 1), ("k_x_attn35_t", 4, 1, 1, 2),
@@ -417,7 +456,7 @@ def t_attn(rng):
 
 
 GROUPS = {"cv": t_cv, "dot": t_dot, "dot4": t_dot4, "norm16": t_norm16, "conv": t_conv, "gate": t_gate, "delta": t_delta, "gnorm": t_gnorm,
-          "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attnq": t_attnq}
+          "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attnq": t_attnq, "attnr": t_attnr}
 
 
 def main(names=()):

@@ -4209,6 +4209,11 @@ test-exact-gpu-moe120:
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4.py
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot
 	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xheads.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmamba.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xnmoe.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgemma.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_gemma_fast.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmuse.py
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)

@@ -78,6 +78,11 @@ def code_of(engine):
 
     def find(name):
         va = syms.get(name)
+        if name == "k_f16p":                                    # no sm_86 build has it
+            if name not in images:
+                with open(os.path.join(HERE, "..", "..", "..", "gpu", "arm64", "f16p.asm")) as f:
+                    images[name] = xemu.Kernels(xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0], {})
+            return images[name], 0
         img = va and next(((syms[s], syms[e]) for s, e in IMAGES.items() if s in syms and syms[s] <= va < syms[e]), None)
         if not img:
             raise SystemExit("replay: %s has no kernel %s" % (engine, name))

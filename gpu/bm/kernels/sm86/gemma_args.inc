@@ -36,16 +36,24 @@ p_gm_ran:
     jnz .r
     push rdx
     push rsi
+%ifdef SASS_SM120
+    call gm_width
+    lea rsi,[rel gm_ran120]
+    mov edx,2
+%else
     call kh_sm89
     mov edx,eax                         ; 1: Ada
     mov eax,[rdi+OPA_K]
     lea rsi,[rel gm_ran]
+%endif
 .l: cmp dword [rsi],0
     je .no
     cmp eax,[rsi]
     jne .n
+%ifndef SASS_SM120                      ; (Blackwell: fast mode too asks for the card)
     test dword [rel ops_mode],PM_EXACT
     jz .yes
+%endif
     cmp edx,[rsi+4]
     jne .n
     mov ecx,[rel ops_ctx+OC_SMS]
@@ -79,8 +87,25 @@ gm_ran:
     dd 3840, 0, 80
     dd 3840, 1, 142
     dd 0
+%ifdef SASS_SM120
+gm_ran120:                              ; ... Blackwell's (2)
+    dd 0
+%endif
 gm_fast_not:    db "fast mode is switched off for this model: no card has run it yet (the CPU engines run it)", 10, 0
 section .text
+
+%ifdef SASS_SM120
+gm_width:                               ; -> eax the model's width: its embedding's columns.  Keeps rdi
+    push rdi
+    lea rdi,[rel x_emb]
+    mov esi,x_emb_n
+    call t_find
+    pop rdi
+    test rax,rax
+    jz .r
+    mov eax,[rax+TR_NE0]
+.r: ret
+%endif
 
 ; gpt-oss's fast rows for Q8_0 matrices of 128 k + 64 values, for this family
 p_gm_q8e:                               ; -> eax 1: Gemma's

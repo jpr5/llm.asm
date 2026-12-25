@@ -36,6 +36,11 @@ FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Q
 # family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
 # are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
 OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35", "a_x4_mg"}
+# rows whose writers pack.s hasn't got yet: Nemotron's (nemo120_rows.inc) and Gemma 4's (gemma120_rows.inc)
+LATER = {"a_mu_attq", "a_gm_attn1", "a_gm_attn", "a_q5r", "a_xwv_even", "a_nh_norm_qf", "a_ssm_convdt", "a_ssm_conv",
+         "a_ssm_scan", "a_ssm_normq", "a_ssm_norm", "a_relu2q", "a_relu2", "a_addsum", "a_nm_route", "a_nm_routec", "a_gm_norm_add", "a_gm_norm_mul",
+         "a_gm_softcap", "a_gm_route_1", "a_gm_route_c", "a_gm_mix", "a_gm_rope", "a_gm_attnb"}
+LATER_IF = ("p_nh_", "p_ml_few2", "p_ml_few_g", "p_ml_glu_g", "p_gm_", "p_gr_few_g", "p_h_gs_g")
 PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4"]
 CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe", "qwen4"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
@@ -263,6 +268,8 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
+        if args in LATER or (pred or "").startswith(LATER_IF) or kernel == "k_x_geglu" or f[0] == 15 and f[1] == 2:
+            continue
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]
         if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
@@ -301,7 +308,7 @@ def pack():
          "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *first, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
-        if struct.unpack_from("<I", table, r + 20)[0]:      # PL_AS, rows of another type (Q5_0, Q5_1): pack.s has no converter
+        if struct.unpack_from("<I", table, r + 20)[0] or rel[r + 24] == "cv_q40":   # PL_AS, rows of another type (Q5_0, Q5_1), and Q4_0:
             continue
         o.append("        .word   %d, %d, %d, %d, %d, 0\n        .quad   %s" % (*struct.unpack_from("<5I", table, r), rel[r + 24]))
     o += ["pack_layouts_end:", "pack_hold_ops:  .word 0x%x" % struct.unpack_from("<I", x.data(hsec), h)[0],

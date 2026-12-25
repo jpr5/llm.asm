@@ -1174,13 +1174,11 @@ x_mg:
 
 ; x_mg_glu(rbx = OPA, eax = h's ldb) -> rax the launch or 0 (clobbers r15, rbp):
 ; h = silu(gate) up, quantized (k_x_swiglu on the B used rows of A4)
-%ifndef SASS_SM120
 x_mg_gelu:                              ; the same with gelu(gate)
     mov ebp,eax
     sub rsp,8
     QNEW k_x_geglu, 64, 0x400, 256, 0, 0
     jmp x_mg_glu.bank
-%endif
 x_mg_glu:
     mov ebp,eax
     sub rsp,8

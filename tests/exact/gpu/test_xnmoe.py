@@ -17,7 +17,7 @@ from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv, places
 from test_xmoe import fma32, quant_rows
 
 F = np.float32
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_gemms exact_nmoe"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_gemms gemma_route exact_nmoe"
 REF_Q4_0 = 1
 
 
@@ -184,7 +184,7 @@ def t_gemv(K, L, rng):
 
 def t_rdots(K, L, rng):
     ok = True
-    for E, Kd, B in ((8, 96, 3), (128, 2688, 1), (16, 288, 6)):
+    for E, Kd, B in ((8, 96, 3), (128, 2688, 1), (16, 288, 6), (32, 384, 35), (16, 256, 9)):
         W, X = noise(rng, (E, Kd), -3, 4), noise(rng, (B, Kd), -3, 4)
         want = [L.ref_dot_f32(xtest.ptr(W[e]), xtest.ptr(X[b]), Kd) for b in range(B) for e in range(E)]
         mem = xemu.Memory()
@@ -193,6 +193,10 @@ def t_rdots(K, L, rng):
         K.launch("k_x_nm_rdots", (E // 8, (B + 3) // 4, 1), 128, p.bytes(), mem)
         ok &= xtest.report("rdots E=%d K=%d B=%d" % (E, Kd, B), mem.get(Y, F, B * E), np.array(want, F))
         Y = mem.zeros(4 * B * E, 0xA5)
+        if not (E & 15 or Kd & 127):
+            Y = mem.zeros(4 * B * E, 0xA5)
+            K.launch("k_x_nm_rdotsc", (E // 16, (B + 31) // 32, 1), 128, p.q(0x160, Y).bytes(), mem)
+            ok &= xtest.report("rdotsc E=%d K=%d B=%d" % (E, Kd, B), mem.get(Y, F, B * E), np.array(want, F))
         K.launch("k_x_nm_rdots2", (E // 4, B, 1), 64, p.q(0x160, Y).bytes(), mem)
         ok &= xtest.report("rdots2 E=%d K=%d B=%d" % (E, Kd, B), mem.get(Y, F, B * E), np.array(want, F))
     return ok

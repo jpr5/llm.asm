@@ -38,7 +38,21 @@ p_nm_route2:
     jbe p_nm_route
 .r: ret
 
+; ... a chunk's, in tiles of 32 tokens by 16 experts: k_x_nm_rdotsc (gemma_route.inc)
+p_nm_routec:
+    xor eax,eax
+    test dword [rdi+OPA_M],15
+    jnz .r
+    test dword [rdi+OPA_K],127
+    jz p_nm_route
+.r: ret
+
+a_nm_routec:
+    mov r11d,1
+    jmp a_nm_route.go
 a_nm_route:
+    xor r11d,r11d
+.go:
     push rbx
     mov rbx,rsi
     mov rax,[rel xm_logits]
@@ -62,7 +76,13 @@ a_nm_route:
     shr edx,2
     jmp .dots
 .four:
-    add eax,3
+    test r11d,r11d
+    jz .f
+    add eax,31
+    shr eax,5
+    shr edx,4
+    jmp .dots
+.f: add eax,3
     shr eax,2
     shr edx,3
 .dots:

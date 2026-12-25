@@ -556,6 +556,10 @@ turn (`XGS_ROWS`): it loads the first weights of the second while it computes th
 the first. Before, it stood still at the start of every group, and it's alone on its SM. Both
 prompt kernels load whole cache lines of 128 bytes, the tokens' codes and the Q8_0 weights alike.
 
+*The router.* A prompt's logits come from `k_x_nm_rdotsc`, Gemma's `k_x_rdots_c`
+(`gemma_route.inc`) for rows of 128 k values: a warp reads 8 tokens' rows and 16 experts' for 128
+products. Before, it read a token's row and eight experts' for eight.
+
 *Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
 layer, so most of what it reads from memory is their weights. A longer chunk reads them once
 too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_max`, `BIG_CHUNK`).

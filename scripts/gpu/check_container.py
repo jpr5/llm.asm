@@ -147,6 +147,11 @@ def problems(image, row, family, version, revision=None):
                  (OCI + "ref.name", "%s-%s-v%s" % (KINDS[family], row, version))):
         want(label(k) == v, "label %s is %r, not %r" % (k, label(k), v))
     want(("LicenseRef-LICENSE.amdgpu" in (label(OCI + "licenses") or "").split(" AND ")) == amd, "label %slicenses: %r" % (OCI, label(OCI + "licenses")))
+    want(config.get("Entrypoint") == ["/server"] and not config.get("Cmd"), "starts %r %r, not /server alone" % (config.get("Entrypoint"), config.get("Cmd")))
+    known = {"PATH", "LISTEN", "ENGINE_PATH", "ENGINE_DEFAULT_MODE", "MODEL_PATH", "MODEL_NAME", "CTX_LEN", "SLOTS", "WORKERS", "PLE_PATH"} | set(settings)
+    known |= {"TIE_FIRMWARE", "TIE_AMDVF_BAR0"} if amd else set()
+    # (NO_API_KEY, TIE_VERIFY, a proxy or other certificates would be for whoever starts it to choose)
+    want(not set(env) - known, "settings that no image has: " + " ".join(sorted(set(env) - known)))
     want((config.get("User") or "0") == ("0" if amd else "65532:65532"), "runs as user %r" % config.get("User"))
     return bad
 

@@ -1,0 +1,302 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"llm-asm/server/internal/modelcrc"
+)
+
+// What a volume can hold that the download has to live with, and where the token and a
+// signed address must not go.
+
+func fetchWithin(t *testing.T, s fetchSpec, c *http.Client) error {
+	t.Helper()
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { done <- ensureModel(ctx, s, c, quietLog(), &fetchProgress{}) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(20 * time.Second):
+		t.Fatal("no end")
+		return nil
+	}
+}
+
+func isThePinnedFile(t *testing.T, path string) {
+	t.Helper()
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(fetchBody) {
+		t.Fatalf("%s is not the pinned file: %d bytes, %v", path, len(b), err)
+	}
+	if r, err := modelcrc.CheckFile(path); r != modelcrc.Verified || err != nil {
+		t.Fatalf("its check file: %v %v", r, err)
+	}
+	if st, _ := os.Stat(path); readMarker(path+".sha256") != markerLine(fetchSum(fetchBody), st) {
+		t.Fatal("no marker for it")
+	}
+	left, _ := filepath.Glob(path + ".*")
+	if len(left) != 2 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+// Several servers start on one volume that has a part from before (a Deployment whose pods
+// share a claim, restarted). Each used to write into the part what it was sent and to check
+// only that: the first to finish said "downloaded and checked" of a file with much of it
+// twice, and gave that to its engine.
+func TestFetchTwoStartsOnOneVolume(t *testing.T) {
+	old := partPoll
+	partPoll = 20 * time.Millisecond
+	defer func() { partPoll = old }()
+	var asked atomic.Int32
+	const have = 300000
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		from := 0
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from); err == nil {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(fetchBody)-1, len(fetchBody)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		for b := fetchBody[from:]; len(b) > 0; { // slowly enough for the others to come in between
+			n := min(100000, len(b))
+			w.Write(b[:n])
+			w.(http.Flusher).Flush()
+			b = b[n:]
+			time.Sleep(20 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path+".part", fetchBody[:have], 0o644)
+	s := fetchSpec{URL: srv.URL, SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = ensureModel(context.Background(), s, srv.Client(), quietLog(), &fetchProgress{})
+			if b, _ := os.ReadFile(path); errs[i] == nil && string(b) != string(fetchBody) { // what its engine would load now
+				errs[i] = fmt.Errorf("start %d: done, and the file has %d bytes, not the %d pinned ones", i, len(b), len(fetchBody))
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	isThePinnedFile(t, path)
+	if asked.Load() != 1 {
+		t.Errorf("%d downloads for one file", asked.Load())
+	}
+}
+
+// Without locks (some network file systems), or beside a server of an earlier release: what
+// another one writes into the part is noticed, since the disk is checked and not the network.
+func TestFetchChecksTheDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	var asked atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1) == 1 {
+			w.Write(fetchBody[:500000])
+			w.(http.Flusher).Flush()
+			for range 500 {
+				if st, err := os.Stat(path + ".part"); err == nil && st.Size() == 500000 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			f, err := os.OpenFile(path+".part", os.O_WRONLY, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			f.WriteAt([]byte("other bytes"), 1000)
+			f.Close()
+			w.Write(fetchBody[500000:])
+			return
+		}
+		w.Write(fetchBody)
+	}))
+	defer srv.Close()
+	s := fetchSpec{URL: srv.URL, SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+	if err := fetchWithin(t, s, srv.Client()); !errors.Is(err, errFatal) || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("err %v", err)
+	}
+	if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+	if err := fetchWithin(t, s, srv.Client()); err != nil {
+		t.Fatal(err)
+	}
+	isThePinnedFile(t, path)
+}
+
+// A machine that went down can leave a part with a hole of zeros: the same start gets the file anyway.
+func TestFetchDamagedPart(t *testing.T) {
+	srv, gets, ranges := fileServer(t, fetchBody, 0, false)
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+	for _, part := range [][]byte{make([]byte, 5000), make([]byte, len(fetchBody)), make([]byte, len(fetchBody)+5)} {
+		os.WriteFile(path+".part", part, 0o644)
+		var p fetchProgress
+		for try := 0; ; try++ {
+			err := downloadOnce(t, s, srv.Client(), &p)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, errFatal) || try == 1 {
+				t.Fatalf("a part of %d bytes, try %d: %v", len(part), try, err)
+			}
+		}
+		isThePinnedFile(t, path)
+		os.Remove(path)
+		os.Remove(path + ".sha256")
+		os.Remove(path + modelcrc.Suffix)
+	}
+	if gets.Load() != 4 || ranges.Load() != 1 {
+		t.Errorf("%d GETs, %d with Range", gets.Load(), ranges.Load())
+	}
+}
+
+// What a start that was killed leaves of the small files
+func TestFetchHalfWrittenProof(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path, fetchBody, 0o644)
+	os.WriteFile(path+".sha256", []byte(fetchSum(fetchBody)[:20]), 0o644)
+	os.WriteFile(path+modelcrc.Suffix, []byte("MCRC"), 0o644)
+	s := fetchSpec{URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Path: path}
+	if err := fetchWithin(t, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	isThePinnedFile(t, path)
+}
+
+// What an earlier release could leave: a file that is too long, with a marker that says it's the pinned one
+func TestFetchMarkedButTooLong(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path, append(append([]byte{}, fetchBody...), "more"...), 0o644)
+	st, _ := os.Stat(path)
+	os.WriteFile(path+".sha256", []byte(markerLine(fetchSum(fetchBody), st)), 0o644)
+	s := fetchSpec{URL: "https://unused.invalid/m", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+	if err := fetchWithin(t, s, nil); err == nil || !strings.Contains(err.Error(), "not the pinned") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// Links in the volume lead to files that are none of the download's
+func TestFetchWritesThroughNoLink(t *testing.T) {
+	srv, _, _ := fileServer(t, fetchBody, 0, false)
+	for _, name := range []string{".part", ".sha256", modelcrc.Suffix, modelcrc.Suffix + ".part"} {
+		dir := t.TempDir()
+		path, other := filepath.Join(dir, "m.gguf"), filepath.Join(t.TempDir(), "other")
+		os.WriteFile(other, []byte("precious"), 0o644)
+		if err := os.Symlink(other, path+name); err != nil {
+			t.Fatal(err)
+		}
+		s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+		err := fetchWithin(t, s, srv.Client())
+		if b, _ := os.ReadFile(other); string(b) != "precious" {
+			t.Errorf("%s: wrote through the link: %d bytes there now", name, len(b))
+		}
+		if name == ".part" {
+			if !errors.Is(err, errFatal) || !strings.Contains(err.Error(), "is a link") {
+				t.Errorf("%s: %v", name, err)
+			}
+		} else if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Pipes and folders where files belong: an error or a new file, and no start that hangs
+func TestFetchNoFiles(t *testing.T) {
+	srv, _, _ := fileServer(t, fetchBody, 0, false)
+	for _, name := range []string{"", ".part", ".sha256", modelcrc.Suffix} {
+		for kind, make := range map[string]func(string) error{
+			"pipe":   func(p string) error { return syscall.Mkfifo(p, 0o644) },
+			"folder": func(p string) error { return os.Mkdir(p, 0o755) },
+		} {
+			path := filepath.Join(t.TempDir(), "m.gguf")
+			if err := make(path + name); err != nil {
+				t.Fatal(err)
+			}
+			s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
+			err := fetchWithin(t, s, srv.Client())
+			if ok := kind == "pipe" && (name == ".sha256" || name == modelcrc.Suffix); ok != (err == nil) {
+				t.Errorf("m.gguf%s is a %s: %v", name, kind, err)
+			}
+		}
+	}
+}
+
+// The check file is read before the engine starts, whatever is in its place
+func TestCheckFileThatIsNone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	os.WriteFile(path, fetchBody, 0o644)
+	if err := os.Symlink("/dev/zero", path+modelcrc.Suffix); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := modelcrc.CheckFile(path); err == nil {
+		t.Fatalf("/dev/zero: %v", r)
+	}
+	os.Remove(path + modelcrc.Suffix)
+	f, _ := os.Create(path + modelcrc.Suffix)
+	f.Truncate(1 << 40)
+	f.Close()
+	if r, err := modelcrc.CheckFile(path); err == nil {
+		t.Fatalf("a terabyte: %v", r)
+	}
+}
+
+// The host that the file comes from learns nothing of the server's token, and the one that it
+// sends the client on to (Hugging Face: a CDN) nothing of a signature or login in the address.
+func TestFetchTellsTheHostNothing(t *testing.T) {
+	t.Setenv("API_KEY", "the-servers-token")
+	seen := make(chan http.Header, 2)
+	cdn := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		w.Write(fetchBody)
+	}))
+	defer cdn.Close()
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		http.Redirect(w, r, strings.Replace(cdn.URL, "127.0.0.1", "example.com", 1)+"/file", http.StatusFound)
+	}))
+	defer first.Close()
+	c := first.Client() // example.com is this machine here
+	tr := c.Transport.(*http.Transport)
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, strings.Replace(addr, "example.com", "127.0.0.1", 1))
+	}
+	c.CheckRedirect = onlyHTTPS
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	s := fetchSpec{URL: strings.Replace(first.URL, "https://", "https://user:login@", 1) + "/m?signature=secret", SHA256: fetchSum(fetchBody), Path: path}
+	if err := fetchWithin(t, s, c); err != nil {
+		t.Fatal(err)
+	}
+	a, b := <-seen, <-seen
+	if all := fmt.Sprint(a); strings.Contains(all, "the-servers-token") {
+		t.Errorf("the first host was told the token: %v", a)
+	}
+	if all := fmt.Sprint(b); strings.Contains(all, "the-servers-token") || strings.Contains(all, "secret") || b.Get("Authorization") != "" || b.Get("Referer") != "" {
+		t.Errorf("the second host was told: %v", b)
+	}
+}

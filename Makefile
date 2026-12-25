@@ -4467,6 +4467,14 @@ test-exact-gpu-prompts-gptoss: $(TARGET)
 test-gpu-prompts-gptoss: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh
 
+# The state block and a prompt's ids in the card's memory: the same logits as with them in the computer's, no kernel
+# reads the computer's memory (FILES="synth-ll-g4 ..": those alone); and the block from request to request
+.PHONY: test-gpu-state test-gpu-state-requests
+test-gpu-state:
+	sh scripts/gpu/test_state.sh $(FILES)
+test-gpu-state-requests:
+	sh scripts/gpu/test_state.sh requests
+
 # A chunk of 512 tokens takes tiles and no GEMV a token, for each family with experts as each card: the
 # launches are written down and counted, none runs (CARDS="l4": that one alone)
 .PHONY: test-gpu-expert-tiles

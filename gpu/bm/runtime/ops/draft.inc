@@ -967,7 +967,8 @@ dr_step:
     mov rdi,[rel ops_ctx+OC_IDS]
     mov [rdi],ebx
     mov [rdi+4],r13d
-    mov [rel ops_run_ids],rdi
+    lea rax,[rel dr_tok0]
+    mov [rel ops_run_ids],rax           ; (the CPU reads them)
     mov esi,8
     call fam_send
     lea rsi,[rel dr_tok0]

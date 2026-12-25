@@ -492,6 +492,28 @@ with Llama-3.2-1B on the L40S after 2,048.
 `make test-gpu-prompts-long` and `test-gpu-prompts-long35` hold the logits after 1,030 tokens close to the CPU
 engine's, the first one across a change of kernels too; `test_xheads.py long long256` has the kernels alone.
 
+### The state block in the card's memory
+
+A graph is recorded with a pointer to the state block, which holds the rows of the chunk, its first
+position and one token's id.  The CPU writes the block and a chunk's ids for every run, and each warp of a kernel that
+wants the number of rows loads it.  In a chunk of 512 the kernels that take one row per
+workgroup do that 4,096 times a launch, and the prompt GEMMs eight times a tile.
+
+On sm86 and sm70 both are in the card's memory, and the CPU writes them there through the BAR, as it does with the
+launch descriptors and the RoPE angles (`STATE_VRAM`: `ops.sh`, `ops_sm70.sh`, `alloc_forms` in `prog.asm`).
+So no kernel reads the computer's memory, but for the one that copies the rows of Qwen4's second file.
+The container and the no-OS image have the same runtime.
+
+- The CPU reads one thing back, the token that the argmax writes into the block.  That memory is
+  write-combined, so an `lfence` comes before the load (`out_token`).  Qwen4's second file is looked up
+  with the caller's ids, not with those in the block.
+- Blackwell keeps the block in the computer's memory: no such card has run with it elsewhere, and in
+  confidential mode the server copies it (`gpu/bm/cc`).  AMD keeps it there too.
+- `STATE_HOST=1 sh scripts/gpu/ops.sh` builds sm86 with the block in the computer's memory, to compare.
+- `make test-gpu-state` runs each family in both modes with the two builds on the emulator: the same logits, and
+  `replay.py --host-reads` counts the loads from the computer's memory.  `make test-gpu-state-requests` has the
+  engine give the GPU what a new engine does after a request that was ended, after several, and with drafts.
+
 ### A chunk's attention after a long prompt on sm86 (fast mode, under test)
 
 Each row of a chunk reads the keys and values of all positions before it. With 8,000 tokens
@@ -1359,9 +1381,8 @@ that path without a card (`gpu/vfio/volta_test.py`): the program linked against
 the tracing NVRM (`trace/link.sh gpu70`), its launches against `tieops`', the
 refusals, and the logits on the emulator.
 
-The state block (and the ids) sits in BAR VRAM on sm70 (`prog.asm`
-STATE_VRAM, set by `ops_sm70.sh`), as upstream's Volta engine mirrors its
-state into VRAM: a prompt chunk's kernels read it from every CTA. A decode
+The state block (and the ids) sits in the card's memory
+([above](#the-state-block-in-the-cards-memory)), as upstream's Volta engine mirrors its state there. A decode
 step is the Volta engine's launches (the attention writes the o-proj's Q8_1,
 gate|up and SwiGLU in one GEMV). On a V100 (Dec 19), Qwen's Qwen3-4B /
 Qwen3-8B Q4_K_M, pp512 / tg128 tok/s: TIE 5,729 / 227 and 3,105 / 128

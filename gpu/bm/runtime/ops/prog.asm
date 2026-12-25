@@ -4300,8 +4300,8 @@ alloc_forms:
 .mk:
     mov r12,[rel g_maxk]
     lea rbx,[rel ops_ctx]
-    ; the state block and ids: coherent system memory; STATE_VRAM
-    ; (ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
+    ; the state block and ids: coherent system memory; STATE_VRAM (ops.sh,
+    ; ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
     ; engine mirrors its state there (GMOD_VA_VRAM_STATE): a prompt chunk's
     ; kernels read it from every CTA, over PCIe from system memory (a V100's
     ; 512-token prefill: 286 ms there, 92 ms in VRAM)
@@ -6032,7 +6032,8 @@ out_token:
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok                   ; -> eax offset in the state block
     mov rcx,[rel ops_ctx+OC_STATE]
-    mov eax,[rcx+rax]
+    lfence                              ; (write-combined memory with STATE_VRAM: a read
+    mov eax,[rcx+rax]                   ; there may run ahead of the wait before it)
     ret
 
 gpu_timeout:
@@ -6201,8 +6202,8 @@ lo_prefill:
     call fam_send
     ; the state block and RoPE rows first: the encoder may start the
     ; graph's first segment while it records the rest (enc_maybe_split)
-    mov rax,[rel ops_ctx+OC_IDS]
-    mov [rel ops_run_ids],rax           ; the run's tokens (pack_state may read them)
+    mov [rel ops_run_ids],r12           ; the run's tokens (pack_state may read them: the
+                                        ; caller's, OC_IDS may be the card's memory)
     xor edi,edi
     mov esi,[rel g_pos]
     mov edx,r14d

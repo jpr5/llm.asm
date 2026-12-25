@@ -124,7 +124,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
 | `smmu` `selftest` `sha256` `util` | 4 | nothing directly | `make test-sha256-a64` `make test-baremetal-wx-a64` |
-| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` |
+| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server; `worker` also in the Mac's engine | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` `gpu/metal/tests/frames_test.py` |
 | `client` `handover` | 4 | messages between the engine and the GPU's secure channel | `TestHandover` `TestRanges` `make test-gpu-cc` |
 
 ## File formats

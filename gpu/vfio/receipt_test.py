@@ -196,7 +196,7 @@ def main():
                 with urllib.request.urlopen(gpu.url + "/v1/models") as r:
                     ctx = int(re.search(r'"(?:context_length|max_model_len)":(\d+)', r.read().decode()).group(1))
                 for what, q in REQUESTS + ([LONG] if ctx == 2048 else [LONGER] if ctx > 2500 else []) + \
-                        ([FULL] if ctx <= 512 or not a.same else []):
+                        ([FULL] if ctx <= 512 or not (a.same or a.recorded) else []):
                     body = json.dumps(dict(q, receipt=True)).encode()
                     (cs, ct), (gs, gt) = cpu.post(body), gpu.post(body)
                     if q.get("think") and not thinks:       # refused, in the same words; then without it

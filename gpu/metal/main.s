@@ -12,8 +12,9 @@
 //
 //   tie-metal -m MODEL.gguf [-c CTX|auto] [-t N] [--fast] --worker
 //       the worker protocol on stdin / stdout (gpu/metal/worker.s), for
-//       TIE's Go server; -t and --fast are the CPU engines' flags, accepted,
-//       and so is --kv f32 in exact mode, whose KV cache is that
+//       TIE's Go server; -t, --slots and --fast are the CPU engines' flags,
+//       accepted (one request at a time whatever --slots says, as READY has
+//       it), and so is --kv f32 in exact mode, whose KV cache is that
 //
 // Generated ids go to stdout, one line; timings to stderr.
 // ============================================================================
@@ -51,6 +52,14 @@ _main:
         mov     x0, #PM_EXACT                   // exact mode unless --fast (the CPU engines' default)
         adrp    x1, ops_mode@PAGE
         str     x0, [x1, ops_mode@PAGEOFF]
+        sub     w9, w19, #1                     // a server's command line ends with --worker: what is
+        ldr     x0, [x20, w9, uxtw #3]          // wrong in it stays wrong, so no further starts
+        LADR    x1, o_worker
+        bl      streq
+        cbz     x0, 1f
+        adrp    x1, g_exit@PAGE
+        mov     w0, #EXIT_REFUSED
+        str     w0, [x1, g_exit@PAGEOFF]
 1:      cmp     w21, w19
         b.hs    20f
         ldr     x27, [x20, x21, lsl #3]
@@ -111,8 +120,12 @@ _main:
 51:     mov     x0, x27
         LADR    x1, o_t                         // -t N: threads, a CPU engine's flag (ignored)
         bl      streq
+        cbnz    x0, 511f
+        mov     x0, x27
+        LADR    x1, o_slots                     // --slots N: the same (READY says one)
+        bl      streq
         cbz     x0, 52f
-        bl      next_arg
+511:    bl      next_arg
         b       1b
 52:     mov     x0, x27
         LADR    x1, o_tok                       // --tokenize TEXT: the CPU engine's chat ids
@@ -779,6 +792,7 @@ o_worker: .asciz "--worker"
 o_t:      .asciz "-t"
 o_fast:   .asciz "--fast"
 o_exact:  .asciz "--exact"
+o_slots:  .asciz "--slots"
 o_kv:     .asciz "--kv"
 o_f32:    .asciz "f32"
 o_dump:   .asciz "--dump-logits"

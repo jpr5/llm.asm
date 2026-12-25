@@ -4443,5 +4443,12 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
+# on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
+# back there. -null: without a GPU, as CI does it
+.PHONY: test-metal-receipt test-metal-receipt-null
+test-metal-receipt test-metal-receipt-null:
+	@test -d "$(DIR)/cpu" || { echo "$@ DIR=...: made on Linux by scripts/metal/test_receipt.sh cpu DIR"; exit 1; }
+	sh scripts/metal/test_receipt.sh mac "$(DIR)" $(if $(findstring null,$@),null)
 metal-macos:
 	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)

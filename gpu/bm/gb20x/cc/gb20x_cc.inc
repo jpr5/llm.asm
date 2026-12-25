@@ -2,7 +2,7 @@
 ; gpu/bm/gb20x/cc/gb20x_cc.inc -- upstream's Blackwell driver on a card in
 ; confidential mode (docs/GPU-CC.md, "Without NVIDIA's driver"). Included into
 ; the build's copy of bmb.asm by scripts/gpu/bmb_gb20x.py --cc, which also leads
-; its places of call here. BEING BUILT: no card has seen it, and the engine
+; its places of call here. BEING BUILT: a card has seen it up to the first objects, and the engine
 ; doesn't run on these channels yet.
 ;
 ;   cc_mode      before anything: is the card in that mode, and not in the one
@@ -455,6 +455,59 @@ cc_fb_page:
     test eax,eax
     ret
 
+; cc_clear() -> eax = 1: the slab's part for the channels' instance blocks and method buffers is
+; zeros, by the firmware
+cc_clear:
+    push rbx
+    xor ebx,ebx
+.n: call m_clear
+    lea rdi,[m_tx+M_CTL_HDR]
+    mov rax,[m2_fb]
+    add rax,rbx
+    mov [rdi+48],rax
+    mov qword [rdi+56],0x10000
+    mov dword [rdi+72],2
+    mov dword [rdi+76],2
+    mov qword [rdi+80],0x10000
+    mov dword [rdi+92],1                ; fill, with zeros
+    mov edx,CC_CMD_MEMORY
+    mov ecx,CC_MEM_PARAMS
+    call m_ctl
+    test eax,eax
+    jz .no
+    add ebx,0x10000
+    cmp ebx,CC_SLAB
+    jb .n
+    mov eax,1
+    pop rbx
+    ret
+.no:
+    say k_cc_memory
+    xor eax,eax
+    pop rbx
+    ret
+
+; cc_goodbye: after the unload message the firmware says that its keys are gone, and waits for us
+cc_goodbye:
+    poll_until .gone,4000
+    test eax,eax
+    jz .r
+    mov edi,NV_GSP_MAILBOX1
+    mov esi,CC_MB_BYE
+    call gpu_wr32
+.r: ret
+.gone:
+    mov edi,NV_GSP_MAILBOX1
+    call gpu_rd32
+    xor ecx,ecx
+    cmp eax,CC_MB_GONE
+    sete cl
+    cmp eax,CC_MB_GONE+0x1c
+    sete al
+    or al,cl
+    movzx eax,al
+    ret
+
 ; ---------------------------------------------------------------------------
 ; The security engine's channel. Its queue, end pointer and pushbuffers are in
 ; shared memory, and it does nothing that isn't signed: it decrypts bytes of
@@ -493,6 +546,9 @@ cc_fb_page:
 %define F_SINST 0x18000                 ; in the slab: instance block and RAMFC, the method buffer at +0x1000
 %if CC_AREA < A_OUT2+0x1000 || CC_AREA+CC_AREA_BYTES > A_CTX || F_SINST < F_EINST+0x1000+M2_MTHD || F_AINST < F_SINST+0x1000+M2_MTHD || F_AINST+0x1000+M2_MTHD > F_PT
 %error the security engine's memory overlaps something
+%endif
+%if F_AINST+0x1000+M2_MTHD > CC_SLAB || CC_SLAB > F_PT
+%error cc_clear leaves a channel out, or takes the page tables
 %endif
 %define SEC_SRC 0x400                   ; clcba2.h; an address is two methods, its upper half first
 %define SEC_DST 0x408
@@ -1790,6 +1846,10 @@ sim_h_ccmode:
 %endif
     ret
 
+sim_h_ccmb1:
+    mov eax,[sim_cc_mb1]
+    ret
+
 ; the first stage is up: it wants the session's buffer in its parameters, and an empty queue
 sim_cc_up:
     mov rsi,[buf_host+8*D2]
@@ -1875,6 +1935,23 @@ sim_cc_push:                            ; as queue_push
 sim_cc_memory:
     push rbx
     lea rbx,[sim_body+M_CTL_HDR]
+    cmp dword [rbx+92],1                ; a fill: with zeros, in the slab
+    jne .copy
+    cmp dword [rbx+72],2
+    jne .bad
+    mov rax,[rbx+48]
+    sub rax,[m2_fb]
+    cmp rax,F_PT-0x10000
+    ja .bad
+    cmp qword [rbx+80],0x10000
+    ja .bad
+    lea rdi,[rbx]
+    mov ecx,6
+    xor eax,eax
+    repe scasq
+    jne .bad
+    jmp .r
+.copy:
     cmp qword [rbx+80],4096
     jne .bad
     cmp dword [rbx+92],0

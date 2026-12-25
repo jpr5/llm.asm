@@ -19,10 +19,13 @@
 %define CC_MB_REQUEST 0xAFAFAFAF
 %define CC_MB_ANSWER 0xFAFAFAFA
 %define CC_MB_KEYS 0x59D35DED
+%define CC_MB_GONE 0x59D35EDE           ; in mailbox 1 at the end: the firmware has wiped its keys (or, EFA, could not)
+%define CC_MB_BYE 0x59D35EAC            ; and our answer
 %define CC_FRAME 0x1200
 %define CC_SETTINGS 0x40                ; gsp_proxy_reg.h NVLINK_ENCRYPTION: NVIDIA's driver always asks for it on this chip
 %define CC_CMD_MEMORY 0x20800afa        ; ctrl2080internal.h MEMMGR_MEMORY_TRANSFER_WITH_GSP
 %define CC_MEM_PARAMS 96
+%define CC_SLAB 0x30000                 ; the slab up to here is the channels'
 %define CC_CMD_READY 0x20800ae7         ; CONF_COMPUTE_SET_GPU_STATE: take clients' work
 %define CC_CMD_MASKS 0x20800ae1         ; CONF_COMPUTE_DERIVE_SWL_KEYS: the security engine's keys, and its IV masks
 %define CC_MASKS_PARAMS 40              ; engine, then masks of 12 bytes: the driver's, a program's, the scrubber's

@@ -46,8 +46,9 @@ CC = {
          "    call cc_session\n    test eax,eax\n    jz x1\n    mov byte [phase],6\n    call b6_lockdown\n"),
         ("    call queue_pop\n", "    call cc_pop\n"),
         ("    dd NV_GSP_FALCON_OS,0,0             ; W7", "    dd NV_GSP_MAILBOX0,CC_MB_REQUEST,0  ; a frame of the session\n"
-         "    dd NV_GSP_MAILBOX0,CC_MB_KEYS,0     ; the keys are made\n    dd NV_GSP_FALCON_OS,0,0             ; W7"),
+         "    dd NV_GSP_MAILBOX0,CC_MB_KEYS,0     ; the keys are made\n    dd NV_GSP_MAILBOX1,CC_MB_BYE,0      ; and gone\n    dd NV_GSP_FALCON_OS,0,0             ; W7"),
         ("s_fwsig: db '.fwsignature_gb20x',0", "s_fwsig: db '.fwsignature_cc_gb20x',0"),
+        (".suspend:\n    poll_until chk_unloaded,2000\n", ".suspend:\n    call cc_goodbye\n    poll_until chk_unloaded,2000\n"),
         ('%include "drivers/nvidia_gb20x/bmb_gpu.inc"\n', '%include "gb20x_cc_defs.inc"\n%include "drivers/nvidia_gb20x/bmb_gpu.inc"\n'),
         ('%include "drivers/nvidia_gb20x/bmb_m2.inc"\n', '%include "drivers/nvidia_gb20x/bmb_m2.inc"\n%include "gb20x_cc.inc"\n'),
         ("sys_table: resq 1\n", 'sys_table: resq 1\n%include "gb20x_cc_bss.inc"\n'),
@@ -64,6 +65,10 @@ CC = {
          "    mov dword [rdi+72],CC_FRAME         ; gspSpdmParams.payloadBufferSize\n"),
     ),
     "bmb_m2.inc": (
+        ("    cmp byte [rcx+30],0                         ; bProtected\n    jne .next\n",
+         "    cmp byte [rcx+30],0                         ; bProtected: in this mode that is what nobody else reads\n    je .next\n"),
+        ("    mov byte [m2_ctx_fb],1\n    xor edi,edi ", "    mov byte [m2_ctx_fb],1\n    call cc_clear\n    test eax,eax\n    jz .fail\n    xor edi,edi "),
+        ("%define M2_GOLD_FIRST 4 ", "%define M2_GOLD_FIRST 3 "),      # its memory in the card, as NVIDIA's driver
         ("    mov edi,NV_WPR2_LO_PFB\n    call gpu_rd32\n    mov r14d,eax\n", "    jmp .out\n.deny:\n", "    call cc_fb_page\n    jmp .out\n.deny:\n"),
         ("\nbar1_phys:\n", "\nbar1_phys:                               ; BAR 1 is closed; the console isn't there\n    mov byte [lg_live],1\n    ret\n"),
         ("    mov byte [m2_step],0x11\n", "    call cc_sec_open\n    test eax,eax\n    jz .fail\n    call cc_copy_open\n    test eax,eax\n    jz .fail\n    mov byte [m2_step],0x11\n"),
@@ -77,13 +82,18 @@ CC = {
         ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
     ),
     "bmb_gpu.inc": (("    cmp esi,[m2_tok_e]\n    je .hit\n", "    cmp esi,[m2_tok_e]\n    je .hit\n    cmp esi,[cc_tok_s]\n    je .hit\n    cmp esi,[cc_tok_a]\n    je .hit\n"),),
-    "bmb_sim_data.inc": (("sim_hwcfg2: dd HWCFG2_TARGET_MASK\n", "sim_hwcfg2: dd 0\n"), ("sim_di:\n    dd 3,0\n", "sim_di:\n    dd 5,0\n    sim_di_entry CC_RM_SEC,5,'SEC2'\n    sim_di_entry SIM_CE,6,'CE2'\n"),),
+    "bmb_sim_data.inc": (("sim_hwcfg2: dd HWCFG2_TARGET_MASK\n", "sim_hwcfg2: dd 0\n"),
+        ("    db 1,1,0                            ; supportCompressed, supportISO, bProtected\n", "    db 1,1,1\n"),
+        ("    dq 0x7c0000000,0x7ffffffff,0x0      ; region 1: protected (WPR)\n", "    dq 0x7c0000000,0x7ffffffff,0x40000000 ; the firmware's\n"),
+        ("sim_di:\n    dd 3,0\n", "sim_di:\n    dd 5,0\n    sim_di_entry CC_RM_SEC,5,'SEC2'\n    sim_di_entry SIM_CE,6,'CE2'\n"),),
     "bmb_sim.inc": (
         ("    sim_reg NV_PMC_BOOT_42,sim_h_boot\n", "    sim_reg NV_PMC_BOOT_42,sim_h_boot\n    sim_reg CC_REG_MODE,sim_h_ccmode\n"),
         ("    mov dword [sim_hwcfg2],HWCFG2_LOCKDOWN\n    mov dword [sim_state],2\n",
          "    mov dword [sim_hwcfg2],HWCFG2_LOCKDOWN\n    mov dword [sim_state],4             ; the session first\n    call sim_cc_up\n"),
-        ("    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n", "    cmp edi,NV_GSP_MAILBOX0\n    je .ccmb\n    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n"),
-        (".falcon_os:\n", ".ccmb:\n    call sim_cc_mb0\n    jmp .out\n.falcon_os:\n"),
+        ("    sim_reg NV_GSP_MAILBOX1,sim_h_mb1\n", "    sim_reg NV_GSP_MAILBOX1,sim_h_ccmb1\n"),
+        ("    mov dword [sim_mb0],MAILBOX0_UNLOADED\n", "    mov dword [sim_cc_mb1],CC_MB_GONE\n", 2),
+        ("    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n", "    cmp edi,NV_GSP_MAILBOX0\n    je .ccmb\n    cmp edi,NV_GSP_MAILBOX1\n    je .ccmb1\n    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n"),
+        (".falcon_os:\n", ".ccmb:\n    call sim_cc_mb0\n    jmp .out\n.ccmb1:\n    mov dword [sim_mb0],MAILBOX0_UNLOADED\n    jmp .out\n.falcon_os:\n"),
         ("    cmp eax,M_CMD_DI\n    je .di\n", "    cmp eax,M_CMD_DI\n    je .di\n    cmp eax,CC_CMD_MEMORY\n    je .ccmem\n"),
         (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
         ("    call queue_pop\n", "    call sim_cc_pop\n", 2),

@@ -1,6 +1,6 @@
 # A GPU in confidential mode, for the no-OS image
 
-Being built, and in no image yet.  No card has seen it.  What it does and where it comes from: [docs/GPU-CC.md](../../../docs/GPU-CC.md#without-nvidias-driver).
+Being built, and in no released image.  A card (RTX PRO 6000 Blackwell) has taken its session, its keys and its messages.  What it does and where it comes from: [docs/GPU-CC.md](../../../docs/GPU-CC.md#without-nvidias-driver).
 
 | part | whose code | checked how |
 |---|---|---|

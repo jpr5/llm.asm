@@ -31,6 +31,8 @@ against the CPU engine on a small file.
                       that touches what a launch of the chain beside it wrote is
                       an error: on a GPU the two run at the same time.  The one
                       exception is said where it is made
+  --no-noise          MUFU without the emulator's 0 .. 2 ulp of its own: for two traces whose bytes are compared (the
+                      noise goes by CTA, and which one joins a launch's parts is open)
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
@@ -361,6 +363,8 @@ def main():
     madef = opt("--made", None, str)
     made = pickle.load(open(madef, "rb")) if madef and os.path.exists(madef) else {}
     audit = "--audit" in sys.argv
+    if "--no-noise" in sys.argv:
+        xemu.Cta.ulps = lambda self: np.zeros(self.L, np.int32)
     jobs = opt("--jobs", 1)
     verbose, names = "-v" in sys.argv, "--names" in sys.argv
     host_reads = "--host-reads" in sys.argv

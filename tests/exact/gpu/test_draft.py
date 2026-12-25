@@ -15,7 +15,9 @@ The tracing driver computes nothing, so the host reads token 0 each time and dra
 those that TIE_DRAFT_MISS changes to 1.
   CASE  LEN[:CHUNK]+N[/MISS][,fast][,second]: a prompt of LEN made-up ids in chunks of CHUNK, N tokens after its
         first, every MISSth draft wrong (0: none).  fast: fast mode, whose reference is itself without drafts: a step's logits and
-        those after a right draft have to be the same bytes.  idx: a file whose indexer keeps 16 cells and not every one.  second: where two lanes run side by side, the emulator
+        those after a right draft have to be the same bytes.  idx: a file whose indexer keeps 16 cells and not every one.
+        wide: a file with the real one's 16 query heads on 2 KV heads (fast mode has kernels of its own for them: from position 256 on
+        one token's positions are shared out, and past the indexer's limit).  second: where two lanes run side by side, the emulator
         runs the second one's launches first (without it, the first's).  Either way a launch must not touch what one
         beside it wrote
 """
@@ -34,17 +36,18 @@ sys.path[:0] = [os.path.join(ROOT, "tests/exact"), os.path.join(ROOT, "tests/exa
 import model as R  # noqa: E402
 import models_test as MT  # noqa: E402
 
-CASES = ["3+3", "5:4+4/2", "20:16+4/2", "3+3,second", "3+3,fast", "5:4+3/2,fast", "14+6/2,idx", "17+4,idx,second"]
+CASES = ["3+3", "5:4+4/2", "20:16+4/2", "3+3,second", "3+3,fast", "5:4+3/2,fast", "33+6/2,idx", "33+4,idx,second", "33+4/2,fast,idx,wide", "260+3,fast,wide"]
 N, NF = 512, 256                                        # logits compared; fast mode's head has 4 a CTA
 
 
-def gguf(idx=False):
+def gguf(idx=False, wide=False):
     q5, block = MT.Q5K, {}
     for n in ("attn_k", "attn_output", "attn_q", "attn_v", "ffn_down_exps", "ffn_gate_exps", "ffn_up_exps", "ffn_down_shexp", "ffn_gate_shexp",
               "ffn_up_shexp", "hc_attn_down_inject", "hc_attn_up", "hc_ffn_down_inject", "hc_ffn_up", "nextn.eh_proj", "nextn.hc_head_down",
               "nextn.hc_head_up"):
         block["_l4__" + n] = q5
-    return MT.qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=16 if idx else 64, ih=4 if idx else 2), table=MT.IQ4NL, **block, ffn_gate_exps=MT.IQ4XS,
+    return MT.qwen4(shape=dict(dim=512, heads=16 if wide else 8, kv_heads=2 if wide else 1, head_dim=256, rot=64, per=2,
+                               top_k=16 if idx else 1024 if wide else 64, ih=4 if idx else 2), table=MT.IQ4NL, **block, ffn_gate_exps=MT.IQ4XS,
                     ffn_up_exps=MT.IQ4XS, ffn_down_exps=MT.Q4K, attn_qkv_gate=q5, hc_attn_up=MT.Q6K, hc_ffn_up=MT.Q6K, ple_key=MT.BF16T,
                     ple_value=MT.BF16T, token_embd=q5, output=MT.Q6K)
 
@@ -118,7 +121,7 @@ def tieops(tie, path, d, ids, ch, steps, **env):
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     r = subprocess.run(os.environ.get("DRAFT_RUN", "").split() + [tie, path, "ids", "ids", str(steps + 1)], cwd=d, capture_output=True, text=True,
-                       env=dict(os.environ, TIE_PLE=path + ".ple", TIE_MAX_SEQ="64", TIE_CHUNK=str(ch), **env))
+                       env=dict(os.environ, TIE_PLE=path + ".ple", TIE_MAX_SEQ="64" if len(ids) + steps < 60 else "512", TIE_CHUNK=str(ch), **env))
     if r.returncode or ("TIE_DRAFT" in env) != ("drafting with" in r.stderr):
         raise RuntimeError("tieops: " + r.stderr[-600:])
     return r.stderr
@@ -129,7 +132,7 @@ class Itself:
 
     def __init__(self, tie, path, d, ids, ch, steps):
         tieops(tie, path, d, ids, ch, steps, TIE_FAST="t")
-        self.n, self.z = len(ids), replay(tie, d, ids, steps + 1)
+        self.n, self.z = len(ids), replay(tie, d, ids, steps + 1, ["--no-noise"])
 
     def logits(self, ids):
         i = len(ids) - self.n
@@ -139,8 +142,8 @@ class Itself:
         return None
 
 
-def save(path, idx=False):
-    main_, table = gguf(idx)
+def save(path, idx=False, wide=False):
+    main_, table = gguf(idx, wide)
     with open(path, "wb") as f, open(path + ".ple", "wb") as g:
         f.write(main_)
         g.write(table)
@@ -154,7 +157,6 @@ def main():
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, "draft.gguf")
     save(path)
-    save(path + "x", True)
     R.load(build_dir=os.path.join(d, "lib"))
     refs, bad, plain = {}, 0, path
     for c in cases:
@@ -163,7 +165,9 @@ def main():
         ln, ch, steps, miss = int(ln), int(ch or 512), int(steps), int(miss or 0)
         ids = [(i * 7919 + 1013) % 150000 + 300 for i in range(ln)]
         c = " ".join([c] + how)
-        path = plain + ("x" if "idx" in how else "")
+        path = plain + "x" * ("idx" in how) + "w" * ("wide" in how)
+        if not os.path.exists(path):
+            save(path, "idx" in how, "wide" in how)
         try:
             if "fast" in how:
                 want = expected(Itself(tie, path, d, ids, ch, steps), ids, steps, miss)
@@ -173,9 +177,11 @@ def main():
             if "second" in how:                       # (the second lane's argmax is the first to run)
                 for i in range(2, len(want), 3):
                     want[i:i + 2] = want[i + 1], want[i]
+            if "idx" in how:                          # the draft block attends every cell here: a guess, not the reference's
+                want = [(w, None if w.startswith("the draft") else z) for w, z in want]
             said = tieops(tie, path, d, ids, ch, steps, TIE_DRAFT="1", TIE_DRAFT_MISS=str(miss),
                           **({"TIE_FAST": "t"} if "fast" in how else {"TIE_EXACT": "t"}))
-            got = replay(tie, d, ids, len(want), ["--last-first"] if "second" in how else [])
+            got = replay(tie, d, ids, len(want), (["--last-first"] if "second" in how else []) + (["--no-noise"] if "fast" in how else []))
         except RuntimeError as e:
             print("FAIL  %s: %s" % (c, e), flush=True)
             bad += 1

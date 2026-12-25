@@ -600,6 +600,11 @@ a_h_attn_c:
 %define HL_HEADS    128
 %define HL_BYTES    (HL_HEADS * (HL_CTAS * (128 * 4 + 8) + 4))
 %endif
+%ifdef OPS_DRAFT
+HL_LANE     equ (HL_BYTES + 255) & ~255 ; the second of two tokens' that run side by side (draft_args.inc pack_lane)
+%else
+HL_LANE     equ 0
+%endif
 %define HL_ONE64    (4608 * 64)         ; HL_ONE, heads of 64
 %define HL_ONE      (1536 * 128)
 %define HL_LONE     3072
@@ -687,14 +692,14 @@ p_hl:
     push rdx
     push rcx
     sub rsp,8
-    mov edi,HL_BYTES
+    mov edi,HL_BYTES + HL_LANE
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .a
     mov [rel hl_join],rax
     mov rdi,rax
-    mov edx,HL_BYTES
+    mov edx,HL_BYTES + HL_LANE
     call zero_dev                       ; the arrivals: 0 between launches
 .a: add rsp,8
     pop rcx

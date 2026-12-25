@@ -54,6 +54,9 @@ S_DR_EH_LEN     equ $ - s_dr_eh
 
 section .bss
 alignb 8
+global dr_lane
+dr_lane:        resd 1                  ; the pair's token that is recorded: 1, 2; 0: no pair
+                resd 1
 dr_rounds:      resq 1                  ; pairs run, and drafts that were right
 dr_right:       resq 1
 dr_l1:          resq MAX_ACT            ; the second token's buffers
@@ -473,7 +476,9 @@ dr_lanes:
     xor edx,edx
     call ops_begin
     mov dword [rel dr_noting],1
+    mov dword [rel dr_lane],1
     call .lane
+    mov dword [rel dr_lane],0
     mov dword [rel dr_noting],0
     test rax,rax
     jnz .r
@@ -481,7 +486,9 @@ dr_lanes:
     jne .full
     mov r12d,[rel g_dr_pair+4]          ; its launches so far (the encoder's GRA_N)
     call dr_lane2
+    mov dword [rel dr_lane],2
     call .lane
+    mov dword [rel dr_lane],0
     mov r13,rax
     call dr_lane1
     mov rax,r13

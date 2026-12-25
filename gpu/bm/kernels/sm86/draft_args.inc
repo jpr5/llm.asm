@@ -129,6 +129,7 @@ lane_tab:
     ; (a step's lists: one a route, OC_MAX_CHUNK entries apart)
     dq xm_list, MOE_MAX_E / 2 * MAX_CHUNK * 8, 0, xm_logits, XM_LOGITS * MAX_CHUNK / 2, 0
     dq xm_cv, XM_CV / 2, 0
+    dq hl_join, HL_LANE, 0              ; (heads_args.inc: the join of one token's positions)
 LANE_TAB_N equ ($ - lane_tab) / 24
     dq 0
 section .bss

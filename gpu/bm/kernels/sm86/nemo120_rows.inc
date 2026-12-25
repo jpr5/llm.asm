@@ -11,8 +11,8 @@ BROW OP_EMBED, WT_Q8_0, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_nh_k128, 0, k_
 ROW OP_NORM, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_nh_k128, 0, k_h_quant_q8, 48, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
 ; ---- attention with 16 query heads a KV head: muse_rows.inc's
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_nh_attq, 0, k_x_attn_q128, 224, 0x16400, 256, 1, a_mu_attq, 0, 26, 0
-EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_nh_att1, 0, k_x_attn_gd128, 128, 0x10A00, 512, 1, a_gm_attn1, 0, 26, 0
-EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_nh_att, 0, k_x_attn_g128, 128, 0x10A00, 512, 1, a_gm_attn, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_nh_att1, 0, k_x_attn_gd128, 126, 0x10A00, 512, 1, a_gm_attn1, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_nh_att, 0, k_x_attn_g128, 126, 0x10A00, 512, 1, a_gm_attn, 0, 26, 0
 ROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_nh_attf, 0, k_g_attn1_128, 112, 0x2100, 512, 1, a_gm_attnf1, 0, 26, 0
 ; ---- a prompt's rows for the FP16 GEMMs on Q4_K and Q6_K matrices (this build has upstream's int8 ones not):
 ; what the mixer and the activation write is f32

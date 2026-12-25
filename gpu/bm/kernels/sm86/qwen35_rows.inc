@@ -194,7 +194,7 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 
 ROW OP_ROPE_KV, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_qgate, 0, q35_k_qk_norm_rope_kv_half, 40, 0x400, 128, 1, q_rope, 0, 9, 4096
 %ifndef SASS_SM120
 ; a group's heads together (heads_wide.inc)
-TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_256, 0, k_h_attn_q256, 248, 0xC000, 128, 1, a_hw_256, 0, 26, 0
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_256, 0, k_h_attn_q256, 250, 0xC000, 128, 1, a_hw_256, 0, 26, 0
 ; Ada, more than 32 tokens: four tiles of 16 tokens share the keys and values (flash4w.inc): the same bytes
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash4, 0, k_flash256_half_4w, 232, 0x6800, 128, 1, q_flash4, 0, 17, 12288
 %endif

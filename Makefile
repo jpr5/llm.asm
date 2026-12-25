@@ -4214,6 +4214,15 @@ test-exact-gpu-audit-f64:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
+# Every row of the NVIDIA packs as they are built (sm86, sm120, sm70, and the ARM64 engine's), and every launch that a row's
+# writer adds: does a card of that kind start it, and has it the registers that its kernel names?  No emulator shows either
+# (x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy)
+.PHONY: test-gpu-packregs
+test-gpu-packregs:
+	sh scripts/gpu/ops.sh > /dev/null
+	sh scripts/gpu/ops_sm120.sh > /dev/null
+	sh scripts/gpu/ops_sm70.sh > /dev/null
+	$(PYTHON) tests/exact/gpu/test_packregs.py
 # The mixtures' kernels (gpt-oss, Qwen3.5 and 3.6, Qwen4) as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
 # hazard under Blackwell's distances ends it (needs nasm, python3 with numpy, cc)
 .PHONY: test-exact-gpu-moe120

@@ -591,6 +591,18 @@ jobs:
         env:
           GEMMA: ${{ matrix.file }}
 
+  packregs:
+    name: Every launch of the NVIDIA packs is one that a card of its kind starts, with the registers its kernel names
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-gpu-packregs
+
   sm70:
     name: sm70 (Volta) pack (tieops built with it, its kernels' timing, its prompt GEMM against upstream's on the emulator)
     runs-on: ubuntu-latest

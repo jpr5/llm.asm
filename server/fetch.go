@@ -81,6 +81,7 @@ func (s fetchSpec) what() string {
 type fetchProgress struct {
 	have, want atomic.Int64
 	what       atomic.Value // string: the file being fetched
+	checking   atomic.Bool  // not downloading (any more): reading the file to check it
 }
 
 func (p *fetchProgress) String() string {
@@ -145,6 +146,7 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 		return err
 	}
 	p.what.Store(s.what())
+	p.checking.Store(false)
 	p.have.Store(0)
 	p.want.Store(s.Size)
 	if st, err := os.Stat(s.Path); err == nil {
@@ -153,6 +155,7 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 			return writeCheckFile(s.Path, nil, false, log)
 		}
 		log.Info(s.what()+" present: checking its sha256", "path", s.Path, "bytes", st.Size())
+		p.checking.Store(true)
 		h := sha256.New()
 		cw := modelcrc.NewWriter(0)
 		if _, err := hashFile(s.Path, io.MultiWriter(h, cw), nil); err != nil {
@@ -190,6 +193,7 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 	if err != nil {
 		return err
 	}
+	p.checking.Store(true)
 	st, err := os.Stat(s.Path)
 	if err != nil {
 		return err
@@ -422,7 +426,7 @@ verify:
 	return nil
 }
 
-// fetchHandler: what the listen address answers while the file downloads
+// fetchHandler: what the listen address answers while the files download and are checked
 func fetchHandler(p *fetchProgress) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -433,11 +437,14 @@ func fetchHandler(p *fetchProgress) http.Handler {
 		if what == "" {
 			what = "model file"
 		}
+		says := "downloading the " + what + ": " + p.String()
+		if p.checking.Load() {
+			says = "checking the " + what
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n",
-			strconv.Quote("downloading the "+what+": "+p.String()))
+		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n", strconv.Quote(says))
 	})
 }
 
@@ -470,8 +477,10 @@ func fetchSpecsFromEnv(c Config) ([]fetchSpec, error) {
 
 // fetchModel: ensureModel for each file while the listen address answers fetchHandler;
 // SIGTERM or SIGINT stops the download (the part stays for the next start).
-// False: a file is not there, the reason logged.
-func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) bool {
+// The address goes on answering until the caller calls what it gets back: the
+// files are read once more before the engine starts, which takes a while.
+// nil: a file is not there, the reason logged.
+func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
@@ -486,10 +495,10 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 		}
 	}()
 	var p fetchProgress
-	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, ctx, log)
+	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, context.Background(), log)
 	if ln, err := net.Listen("tcp", cfg.Listen); err != nil {
 		log.Error("listen", "err", err)
-		return false
+		return nil
 	} else {
 		go serve(hs, limitConns(ln, cfg.MaxConns))
 	}
@@ -509,12 +518,17 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 			break
 		}
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
-	hs.Shutdown(sctx)
-	scancel()
-	if err != nil {
-		log.Error("model files", "err", err)
-		return false
+	stop = func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		hs.Shutdown(sctx)
+		scancel()
 	}
-	return true
+	if err != nil {
+		stop()
+		log.Error("model files", "err", err)
+		return nil
+	}
+	p.what.Store("model files")
+	p.checking.Store(true)
+	return stop
 }

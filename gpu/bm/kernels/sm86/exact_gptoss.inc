@@ -226,7 +226,7 @@ k_x_go_act:
 ;   (W = 16), and [0x1b0] f32 fl(1 / n)
 ; The divisions and the square root are Newton steps on a bit seed and one
 ; fused correction: the correctly rounded values, checked for every mantissa
-; (fl(ss / n) for every n = 32 k <= 3072), where nothing leaves the normal
+; (fl(ss / n) for every n = 32 k <= 3264), where nothing leaves the normal
 ; range: ss in [2^-60, 2^100), each block's maximum in [2^-64, 2^120). 1 / s
 ; has one mantissa it misses, all ones. A row or a warp outside takes
 ; k_x_norm_q's own steps, from the start.
@@ -251,8 +251,12 @@ k_x_go_act:
     S_NOP               CTRL_WAIT(1, 1)
 %endmacro
 
-; XNORM_F name, codes: 0: k_x_norm's row alone (k_x_norm_f, its bank and [0x1b0]; past its range warp 0 takes k_x_norm's steps)
-%macro XNORM_F 2
+; XNORM_QF name, warps: XNF_P blocks a warp. groups 1 (k_x_norm_gqf, exact_mamba.inc): a row is group g of a
+; token's G, x rows [B G][n]; the weights are [G][n], codes, xs and xsum those of rows of G n
+; values. x is silu(z) v ("SwiGLU"'s steps), v rows [0x1b8] [B G][n], z's [0x1c0] a token's
+; u32 [0x1c8] floats apart; it goes to x's place first, which is not y's (.slow reads it). [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
+; codes 0: k_x_norm's row alone (k_x_norm_f, its bank and [0x1b0]; past its range warp 0 takes k_x_norm's steps)
+%macro XNORM_QF 2-4 0, 1
 align 256
 %1:
     X_ENTRY
@@ -282,26 +286,72 @@ align 256
     S_SHF_R_U32_I       R16, R14, 5, CTRL_ALU(6)               ; blocks
     S_IMAD_I            R25, R1, 32, R0, CTRL_ALU(1)           ; the first value's column
     S_ISUB_R            R20, R16, R1, CTRL_ALU(6)
-    XNF_EACH            S_ISETP_S32_I CMP_GT, (P1 + _blk), R20, (16 * _blk), CTRL_ALU(1)  ; P1 + k: the row has block w + 16 k
+    XNF_EACH            S_ISETP_S32_I CMP_GT, (P1 + _blk), R20, (%2 * _blk), CTRL_ALU(1)  ; P1 + k: the row has that block
     S_IMAD_R            R26, R15, R22, R25, CTRL_ALU(1)        ; row ldx + column
     S_IMAD_R            R27, R15, R23, R25, CTRL_ALU(1)
     S_IMAD_R            R28, R15, R14, R25, CTRL_ALU(1)        ; row n + column
+    %if %3
+    S_MOV_C0            R18, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R19, 0x1b4, CTRL_ALU(6)
+    S_IADD3_I           R18, R18, -1, RZ, CTRL_ALU(1)
+    S_SHF_R_U32_R       R19, R15, R19, CTRL_ALU(5)             ; b
+    S_LOP3_R            R18, R15, R18, LOP3_AND, CTRL_ALU(6)   ; g
+    S_IMAD_R            R29, R18, R16, R1, CTRL_ALU(1)         ; the block of the token's row
+    S_IMAD_R            R25, R18, R14, R25, CTRL_ALU(5)        ; the weight's column
+    S_IMAD_R            R29, R29, R17, R19, CTRL_ALU(4)        ; .. ldb + b
+    %else
     S_IMAD_R            R29, R1, R17, R15, CTRL_ALU(4)         ; w ldb + row
+    %endif
     S_IMAD_WIDE_U32_I   R4, R26, 4, R4, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R2, R27, 4, R2, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R6, R25, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R28, 1, R8, CTRL_ALU(2)
-    S_IMAD_WIDE_U32_I   R10, R29, 4, R10, CTRL_ALU(2)          ; xs, xsum [w][row]; 16 ldb a block
+    S_IMAD_WIDE_U32_I   R10, R29, 4, R10, CTRL_ALU(2)          ; xs, xsum [w][row]; 
+    %if %3
+    S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_ALU(1)
+    S_MOV_C0            R66, 0x1b8, CTRL_ALU(1)
+    S_MOV_C0            R67, 0x1bc, CTRL_ALU(1)
+    S_MOV_C0            R68, 0x1c0, CTRL_ALU(1)
+    S_MOV_C0            R69, 0x1c4, CTRL_ALU(1)
+    S_MOV_C0            R70, 0x1c8, CTRL_ALU(6)
+    S_IMAD_R            R70, R19, R70, R25, CTRL_ALU(1)        ; b ldz + g n + column
+    S_IMAD_WIDE_U32_I   R66, R26, 4, R66, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R68, R70, 4, R68, CTRL_ALU(1)
+    S_IMAD_I            R25, R1, 32, R0, CTRL_YLD(13)
+    %else
     S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_YLD(13)
+    %endif
     %assign _k 0
     %rep XNF_P
-    S_LDG_E             XNF(0, _k), R4, (2048 * _k), CTRL_WR(0, 1), (P1 + _k)
-    S_LDG_E             XNF(1, _k), R6, (2048 * _k), CTRL_WR(1, (1 + _k / 5)), (P1 + _k)
+    %if %3
+    S_LDG_E             XNF(0, _k), R68, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    S_LDG_E             XNF(2, _k), R66, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    %else
+    S_LDG_E             XNF(0, _k), R4, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
+    %endif
+    S_LDG_E             XNF(1, _k), R6, (128 * %2 * _k), CTRL_WR(1, (1 + _k / 5)), (P1 + _k)
     %assign _k (_k + 1)
     %endrep
-    S_IMAD_I            R25, R25, 4, RZ, CTRL_ALU(6)           ; shared memory [96 blocks][32]
+    S_IMAD_I            R25, R25, 4, RZ, CTRL_ALU(6)           ; shared memory [blocks][32]
     S_NOP               CTRL_WAIT(1, 2)
-    XNF_EACH            S_STS R25, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5))
+    %if %3
+    ; (a turn for each block the warp has: the first always, then while there are more)
+    %assign _k 0
+    %rep XNF_P
+    %if _k
+    S_ISETP_S32_I       CMP_LE, P0, R20, (%2 * _k), CTRL_YLD(13)
+    S_BRA               .gated, PRED_P0, CTRL_ALU(5)
+    %endif
+    XSILU               XNF(0, _k), R64, R65, 48
+    S_FMUL_R            XNF(0, _k), XNF(0, _k), XNF(2, _k), XC
+    %assign _k (_k + 1)
+    %endrep
+.gated:
+    XNF_EACH            S_ISETP_S32_I CMP_GT, (P1 + _blk), R20, (%2 * _blk), CTRL_ALU(1)  ; (XSILU's temporaries)
+    S_NOP               CTRL_YLD(13)
+    XNF_EACH            S_STG_E R4, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5)), (P1 + _blk)
+    %endif
+    XNF_EACH            S_STS R25, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, (1 + _blk / 5))
     S_NOP               CTRL_WAIT(4, 2)
     S_BAR_SYNC          CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
@@ -317,7 +367,7 @@ align 256
     %assign _j (_j + 1)
     %endrep
     %assign _k 0
-    %rep XNF_P
+    %rep (XNF_P * %2 + 15) / 16
     S_ISETP_S32_I       CMP_LE, P0, R16, (16 * _k + 16), CTRL_ALU(1)   ; the last sixteen
     %assign _j 0
     %rep 16
@@ -326,11 +376,19 @@ align 256
     %elif _j == 8
     S_NOP               CTRL_WAIT(16, 1)
     %endif
+    %if 16 * _k + _j < XNF_P * %2
     S_FFMA_R            R20, (42 + _j), (42 + _j), R20, CTRL_ALU(2)
+    %else
+    S_NOP               CTRL_ALU(2)
+    %endif
+    %if 16 * _k + _j + 8 < 104           ; (shared memory's end)
     S_LDS               (42 + ((_j + 8) & 15)), R25, (128 * (16 * _k + _j + 8)), CTRL_WR((4 - _j / 8), 2)
+    %else
+    S_NOP               CTRL_ALU(2)
+    %endif
     %assign _j (_j + 1)
     %endrep
-    %if _k < XNF_P - 1
+    %if _k < (XNF_P * %2 + 15) / 16 - 1
     S_BRA               .sum, PRED_P0, CTRL_ALU(5)
     %endif
     %assign _k (_k + 1)
@@ -402,7 +460,7 @@ align 256
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), R19, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 1)
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), XNF(1, _blk), CTRL_ALU(1)     ; y
-    %if %2 == 0
+    %if %4 == 0
     S_NOP               CTRL_ALU(5)
     XNF_EACH            S_STG_E R2, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
     S_EXIT              PRED_PT, CTRL_ALU(5)
@@ -446,8 +504,8 @@ align 256
     XNF_EACH            S_FMUL_R XNF(6, _blk), XNF(0, _blk), XNF(4, _blk), CTRL_ALU(1)
     XNF_EACH            S_FADD_I XNF(6, _blk), XNF(6, _blk), XF_MAGIC, CTRL_ALU(1)
     XNF_EACH            S_MOV_R XNF(1, _blk), XNF(6, _blk), CTRL_ALU(1)
-    XNF_EACH            S_STG_E R2, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
-    XNF_EACH            S_STG_E_U8 R8, (512 * _blk), XNF(6, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    XNF_EACH            S_STG_E R2, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    XNF_EACH            S_STG_E_U8 R8, (32 * %2 * _blk), XNF(6, _blk), CTRL_RD(2, 1), (P1 + _blk)
     ; xsum = fl(float(sum of the codes) xs)
     %assign _d 16
     %rep 5
@@ -461,7 +519,7 @@ align 256
     S_NOP               CTRL_ALU(1)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     XNF_EACH            S_FMUL_R XNF(1, _blk), XNF(1, _blk), XNF(5, _blk), CTRL_ALU(1)
-    S_IMAD_I            R17, R17, 64, RZ, CTRL_ALU(1)          ; 16 ldb 4
+    S_IMAD_I            R17, R17, (4 * %2), RZ, CTRL_ALU(1)    ; a round of blocks
     S_MOV_I             R21, 1, CTRL_ALU(5)
     %assign _k 0
     %rep XNF_P
@@ -477,8 +535,8 @@ align 256
     %endif
 .slow:
     S_NOP               CTRL_WAIT(63, 6)
-    %if %2
-    XNORM_Q
+    %if %4
+    XNORM_Q             %3
     %else
     S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
@@ -486,9 +544,10 @@ align 256
     %endif
     S_END_KERNEL
 %endmacro
-XNORM_F k_x_norm_qf, 1
+XNORM_QF k_x_norm_qf, 16
+XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
 %ifndef X_NO_KEEP
-XNORM_F k_x_norm_f, 0
+XNORM_QF k_x_norm_f, 16, 0, 0
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -687,7 +746,7 @@ XRGDOTS k_x_nm_rdots, 0
     %endrep
 %endmacro
 
-; XRDOTS2 name, a bias
+; XRDOTS2 name, a bias (0: k_x_nm_rdots2, the dots alone)
 %macro XRDOTS2 2
 align 256
 %1:
@@ -771,23 +830,22 @@ align 256
     %if %2
     S_MOV_C0            R2, 0x188, CTRL_ALU(1)
     S_MOV_C0            R3, 0x18c, CTRL_ALU(1)
+    %endif
     S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
-    S_IMAD_WIDE_U32_I   R4, R17, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R4, R17, 4, R4, CTRL_ALU((1 + 5 * (1 - (%2))))
+    %if %2
     S_IMAD_WIDE_U32_I   R2, R1, 4, R2, CTRL_ALU(6)
     S_LDG_E_64          R12, R2, 0, CTRL_WR(0, 2)
     S_NOP               CTRL_WAIT(1, 6)
     S_FADD_R            R10, R10, R12, CTRL_ALU(1)
     S_FADD_R            R11, R11, R13, CTRL_ALU(6)
-    %else
-    S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
-    S_IMAD_WIDE_U32_I   R4, R17, 4, R4, CTRL_ALU(6)
     %endif
     S_STG_E_64          R4, 0, R10, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 %endmacro
-
 XRDOTS2 k_x_go_rdots2, 1
+XRDOTS2 k_x_nm_rdots2, 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_moe_sumb: the routes' sum with each expert's bias (exact_moe.inc XMSUM)

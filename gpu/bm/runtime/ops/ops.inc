@@ -146,7 +146,7 @@
 %define OP_SSM_NORM     34      ; A2[B, M] = rmsnorm per group of SNA_HDIM (silu(A0) * A1) * SNA_W
                                 ;  (A0's rows SNA_LDX apart)
 %define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
-%define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
+%define OP_ADDTO        36      ; A2[B, K] += A0[B, K]; with A1 (routes, M a row) and A3 (their rows): += sum + A0
 %define OP_COPY         37      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
 %define OP_HC_CAT       38      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
                                 ;  (Qwen4's draft block: the token's embedding beside each stream)
@@ -320,7 +320,8 @@
 %define MOA_SCALE       (OPA_AUX + 44)  ; f32 (OP_MOE_ROUTE) a factor on the weights
 %define MOA_DS          (OPA_AUX + 48)  ; u64 a scale an expert on its output (f32 [experts]), 0: none
 %define MOA_SUM         (OPA_AUX + 56)  ; u32 0: ascending expert id by fma; 1: rank order, each product
-                                        ;  rounded, the first term as it is
+                                        ;  rounded, the first term as it is; 2: none yet (OP_ADDTO has it):
+                                        ;  the rows stay in A4, and A2 = max(A2, 0)^2 beside them
 %define MOA_ACT_SITU    4               ;  b tanh(g / b) sigmoid(g) b2 tanh(u / b2) (MOA_BETA, MOA_BETA2)
 %define MOA_GS          (OPA_AUX + 64)  ; u64 OP_MOE_GLU: a scale an expert on g and u (f32 [experts]), 0: none
 %define MOA_BETA        (OPA_AUX + 72)  ; f32
@@ -486,7 +487,7 @@
 ; The run-time context the pack's functions see (rdx / rcx above).
 ; ---------------------------------------------------------------------------
 %define OC_STATE        0       ; u64 state block VA (its layout: pack_state)
-%define OC_IDS          8       ; u64 prompt ids VA (u32 [MAX_CHUNK])
+%define OC_IDS          8       ; u64 prompt ids VA (u32 [OC_MAX_CHUNK])
 %define OC_Q81          16      ; u64 Q8_1 scratch: int8 [max K]
 %define OC_Q81_DS       24      ; u64 {d, s} per 32
 %define OC_F16P         32      ; u64 packed FP16 scratch [OC_MAX_CHUNK][max K]
@@ -512,7 +513,7 @@
 %define OC_Q8X_SC       144     ; u64 its scales
 %define OC_Q8X_SS       152     ; u64 its per-256 sums
 %define OC_KQ_FX        160     ; u64 stream-K partial tiles (GGUF-block GEMMs)
-%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
+%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [OC_MAX_CHUNK][max K]
 %define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
 %define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
 %define OC_SEQ          192     ; u32 positions of the context

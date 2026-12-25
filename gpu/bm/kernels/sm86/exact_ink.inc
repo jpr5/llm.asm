@@ -821,7 +821,7 @@ XATTN k_x_attn_i, 0, 128, 2
 ;   [0x1b0] u32 used  [0x1b8] f32 beta', fl(1 / beta')
 ; ----------------------------------------------------------------------------
 XNMR k_x_ink_route, 1
-XGVR k_x_gr_nv, 7, 2
+XGVR k_x_gr_nv, 8, 2
 align 256
 k_x_ink_act:
     X_ENTRY

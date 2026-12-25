@@ -879,31 +879,6 @@ model_init:
     mov     rax, [rbx + CTX_Q_DIM]
 .no_gate_dim:
     mov     [rbx + CTX_GATE_DIM], rax
-    mov     eax, [r15 + HDR_N_LIN_V_HEADS]
-    mov     [rbx + CTX_LIN_HEADS], rax
-    mov     ecx, [r15 + HDR_LIN_V_DIM]
-    mov     [rbx + CTX_LIN_DIM], rcx
-    imul    rax, rcx
-    mov     [rbx + CTX_VAL_DIM], rax            ; Hv * Dv
-    mov     edx, [r15 + HDR_N_LIN_K_HEADS]
-    imul    edx, [r15 + HDR_LIN_K_DIM]          ; Hk * Dk
-    mov     [rbx + CTX_KEY_DIM], rdx
-    lea     rdx, [rax + rdx*2]
-    mov     [rbx + CTX_CONV_DIM], rdx           ; 2*Hk*Dk + Hv*Dv
-    ; value heads per key head (model_check: Hk divides Hv; 1 for a pure full-attention model)
-    mov     edx, [r15 + HDR_N_LIN_V_HEADS]
-    mov     r8d, [r15 + HDR_N_LIN_K_HEADS]
-    xor     r9d, r9d
-    test    r8d, r8d
-    jz      .grp_done
-.grp_lp:
-    cmp     edx, r8d
-    jb      .grp_done
-    sub     edx, r8d
-    inc     r9d
-    jmp     .grp_lp
-.grp_done:
-    mov     [rbx + CTX_LIN_GROUP], r9
     mov     eax, [r15 + HDR_ARGMAX_LIMIT]
     test    eax, eax
     jnz     .samp_ok
@@ -1013,7 +988,7 @@ model_init:
     mov     [rbx + CTX_N_FULL], r12
     mov     [rbx + CTX_N_LIN], r13
     test    r13, r13
-    jz      .lin_cfg_ok
+    jz      .no_lin
     ; DeltaNet kernel assumptions: Hv in 1..64, Hk divides Hv, Dk == Dv == 128, conv kernel 4
     mov     eax, [r15 + HDR_N_LIN_V_HEADS]
     cmp     eax, 64
@@ -1039,6 +1014,38 @@ model_init:
     jne     .err_layer_type
     cmp     dword [r15 + HDR_CONV_K], 4
     jne     .err_layer_type
+    mov     eax, [r15 + HDR_N_LIN_V_HEADS]
+    mov     [rbx + CTX_LIN_HEADS], rax
+    mov     ecx, [r15 + HDR_LIN_V_DIM]
+    mov     [rbx + CTX_LIN_DIM], rcx
+    imul    rax, rcx
+    mov     [rbx + CTX_VAL_DIM], rax            ; Hv * Dv
+    mov     edx, [r15 + HDR_N_LIN_K_HEADS]
+    imul    edx, [r15 + HDR_LIN_K_DIM]          ; Hk * Dk
+    mov     [rbx + CTX_KEY_DIM], rdx
+    lea     rdx, [rax + rdx*2]
+    mov     [rbx + CTX_CONV_DIM], rdx           ; 2*Hk*Dk + Hv*Dv
+    ; value heads per key head (Hk divides Hv)
+    mov     edx, [r15 + HDR_N_LIN_V_HEADS]
+    mov     r8d, [r15 + HDR_N_LIN_K_HEADS]
+    xor     r9d, r9d
+.grp_lp:
+    cmp     edx, r8d
+    jb      .grp_done
+    sub     edx, r8d
+    inc     r9d
+    jmp     .grp_lp
+.grp_done:
+    mov     [rbx + CTX_LIN_GROUP], r9
+    jmp     .lin_cfg_ok
+.no_lin:                                ; the header's sizes of such a layer count for nothing then
+    xor     eax, eax                    ; (nobody has checked them)
+    mov     [rbx + CTX_LIN_HEADS], rax
+    mov     [rbx + CTX_LIN_DIM], rax
+    mov     [rbx + CTX_VAL_DIM], rax
+    mov     [rbx + CTX_KEY_DIM], rax
+    mov     [rbx + CTX_CONV_DIM], rax
+    mov     [rbx + CTX_LIN_GROUP], rax
 .lin_cfg_ok:
 
 %endif

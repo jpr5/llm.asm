@@ -8,7 +8,7 @@
 ;
 ; Its matrices with rows of the model's width (3136, no multiple of 256) are
 ; Q5_0 in a Q4_K_M file: the pack holds them as Q8_0 rows, as the CPU engines
-; do. ssm_in's rows are padded to a multiple of 64 (the GEMMs' tile). The
+; do. ssm_in's rows are padded to a multiple of 128 (the GEMMs' tile). The
 ; dense kernels rotate q and k: by the angle 0 here (rot=0). Its kernels are
 ; the dense family's (family id 1) and mamba_rows.inc's.
 ; ============================================================================
@@ -63,7 +63,7 @@ u32 sh     = meta(@ssm.time_step_rank)
 u32 sp     = inner / sh
 u32 conv   = inner + 2 * sg * sn
 ; ssm_in's outputs: z, the conv's input [X | B | C], the steps, and the padding
-u32 pw     = (inner + conv + sh + 63) / 64 * 64
+u32 pw     = (inner + conv + sh + 127) / 128 * 128
 u32 sbytes = sh * ((sp + 31) / 32) * sn * 128
 scratch max(max(dim, qd), max(ff, inner))
 
@@ -74,7 +74,7 @@ context cap=min(meta_or(@context_length,2048),32768) per_pos=metasum(@attention.
 
 tensor  emb      "token_embd.weight"  types q5_0 q5_1 q8_0 q4_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32  shape k=dim
-ltensor ssm_in   "blk.%d.ssm_in.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k perm pad to=64  shape k=dim m=inner + conv + sh
+ltensor ssm_in   "blk.%d.ssm_in.weight" optional  types q5_0 q5_1 q8_0 q4_k q5_k q6_k perm pad to=128  shape k=dim m=inner + conv + sh
 ltensor taps     "blk.%d.ssm_conv1d.weight" optional  types f32  shape k=4 m=conv
 ltensor cbias    "blk.%d.ssm_conv1d.bias" optional  types f32  shape k=conv
 ltensor dtbias   "blk.%d.ssm_dt.bias" optional  types f32  shape k=sh
@@ -155,11 +155,19 @@ graph forward
       else
 %ifdef NM_MOE
         moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=2+ews bias=choice[L] scale=ewsc
-        moe_glu in=xn in2=rt out=eo a4=ed w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
-        matmul w=wus[L] in=xn out=gu k=dim
-        relu2 in=gu out=gu k=ff m=ff
-        matmul w=wds[L] in=gu out=eo add=1 m=dim k=ff
-        addto in=eo out=x k=dim
+        if CHUNK
+          moe_glu in=xn in2=rt out=eo a4=ed w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
+          matmul w=wus[L] in=xn out=gu k=dim
+          relu2 in=gu out=gu k=ff m=ff
+          matmul w=wds[L] in=gu out=eo add=1 m=dim k=ff
+          addto in=eo out=x k=dim
+        else
+          ; the same steps in fewer launches: relu2 with the experts' own, both sums in one
+          matmul w=wus[L] in=xn out=gu k=dim
+          moe_glu in=xn in2=rt out=gu a4=ed w=wue[L] w2=wde[L] m=eff k=dim ldy=ff used=nused nexp=nexp act=3 sum=2
+          matmul w=wds[L] in=gu out=eo m=dim k=ff
+          addto in=eo in2=rt a3=ed out=x m=nused k=dim
+        end
 %else
         matmul w=wup[L] in=xn out=gu k=dim
         relu2 in=gu out=gu k=ff m=ff

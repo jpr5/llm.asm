@@ -2343,7 +2343,7 @@ global k_kq4_imma_128, k_kq6_imma_128, k_kq4_glu_128, k_kq6_glu_128, k_kq_fixup_
 global k_kq4g_imma_128, k_kq4g_glu_128, k_kq6g_imma_128, k_kq_fixup_128w, k_kq_fixup_128e
 global k_kq5g_imma_128
 %ifndef SASS_SM120                          ; (Gemma 4's: no Blackwell engine takes them)
-global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128
+global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_imma_128
 %endif
 %define KH_K            R172
 %define KH_KEND         R173
@@ -2362,6 +2362,7 @@ k_kq4_glu_128:
 align 256
 k_k80_imma_128:
     KH_GEMM 8, 0
+%include "kq6r.inc"
 %define KH_GELU         1
 align 256
 k_kq4_gelu_128:

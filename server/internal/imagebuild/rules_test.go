@@ -261,7 +261,7 @@ func TestGPURules(t *testing.T) {
 				}
 			}
 		})
-		for _, dim := range []int64{2816, 5376, 3840} { // Gemma 4's: 26B-A4B, 31B, 12B
+		for _, dim := range []int64{2816, 5376, 3840, 1536} { // Gemma 4's: 26B-A4B, 31B, 12B, E2B
 			for _, ty := range []string{"Q4_K", "Q6_K"} {
 				add(func(f *file) {
 					f.HeadDim, f.KVHeads, f.Dim = 512, 2, dim

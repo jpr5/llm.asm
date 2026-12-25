@@ -263,8 +263,8 @@ own row count beside the chunk's B; and Q8_0 in `qwen3.ops`.
 CPU engines' worker protocol (aarch64/DESIGN.md, "Worker mode") on stdin and
 stdout, so TIE's Go server (`server/`) runs it as it runs `asm-llm`:
 `ENGINE_PATH=tie-metal`, `MODEL_PATH=MODEL.gguf`, `SLOTS=1`, `WORKERS=1`
-(`-t` and `--fast`, which the server passes, are accepted and change
-nothing). `gpu/metal/worker.s`:
+(`-t`, which the server passes, is accepted and changes nothing).
+`gpu/metal/worker.s`:
 
 - READY: 36 bytes, one slot; the server renders the Qwen3 template itself
   and sends TOKENS and TEXT segments (CHAT works too).
@@ -273,7 +273,8 @@ nothing). `gpu/metal/worker.s`:
   completes; with a temperature the CPU engine's `sample_top_p` picks from
   the logits where the GPU left them (shared memory), one step at a time.
   Stops at EOS, `max_tokens` or the context; CANCEL and end of input are
-  polled between tokens, as the CPU engine does.
+  polled between tokens, as the CPU engine does. With PROMPT the prompt's ids
+  come back first, for [receipts](#receipts).
 - SCORE (`/v1/decide`): the prefix once, each group's own tokens after it,
   each candidate's first token from the group's logits and one pass per
   further token; ln p as the CPU engine computes it (`rs_prep` / `rs_lp`:
@@ -309,6 +310,19 @@ bool and a four-option question. The same SCORE frame on the CPU engine
 against -28.69 / -31.36 / -38.70). `server/integration_worker_test.go`
 (written for the NVIDIA worker) expects `/v1/decide` to be refused, which
 tie-metal serves, so it stops at that check.
+
+### Receipts
+
+In exact mode (`TIE_EXACT=1`) a request can ask for a [replay receipt](RECEIPTS.md) (`"receipt": true`), as on the
+other engines. The bytes are the CPU engine's, so the receipt is too: it says nothing of a Mac, replays on a
+CPU, and a CPU's receipt replays here. `tie replay ANSWER REQUEST --engine build/metal/tie-metal --model MODEL.gguf`
+needs no server; for that, the engine takes `--kv f32`, exact mode's KV cache, and refuses every other format.
+
+Run on the M5 Max on December 24, 2026 (`scripts/metal/test_receipt.sh`), with small files of random weights of Qwen3, Qwen3.5,
+Qwen3.5's mixture of experts and Qwen4: byte for byte the ARM64 engine's receipts, and replays in both directions.
+
+`scripts/metal/build.sh null` builds the engine without a GPU: its own worker, loader and tokenizer, with made-up
+tokens (`gpu/metal/tests/null.s`). GitHub's Macs can test the protocol with it.
 
 ## Correctness
 

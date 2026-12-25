@@ -10,6 +10,10 @@
 # gpu/bm/runtime/ops/families/qwen3.asm (the op layer's tree; NASM, through
 # gpu/bm/runtime/ops/opg.inc) and built in;
 # OPS_TREE names another checkout that has them.
+#
+# build.sh null: build/metal/null/tie-metal, the same worker, loader and
+# tokenizer with made-up tokens in place of the GPU's (gpu/metal/tests/null.s),
+# for tests on any Mac. Needs neither NASM nor the Metal toolchain.
 set -eu
 cd "$(dirname "$0")/../.."
 B=${BUILD_DIR:-build/metal}
@@ -23,7 +27,14 @@ NR=${MV_NR:-4}
 NSG=${MV_NSG:-2}
 M2=${MV2_MAXM:-0}
 SM=${STACK_MINROWS:-4096}
+NULL=
+case "${1:-}" in
+"") ;;
+null) NULL=1 B=$B/null && mkdir -p "$B" ;;
+*) echo "build.sh: $1? (null, or nothing)" >&2; exit 2 ;;
+esac
 O=$T/gpu/bm/runtime/ops
+if [ -z "$NULL" ]; then
 if [ ! -f "$O/opg.inc" ] || [ ! -f "$O/families/qwen3.asm" ]; then
     echo "build.sh: no gpu/bm/runtime/ops/opg.inc and families/qwen3.asm under $T (set OPS_TREE)" >&2
     exit 1
@@ -36,6 +47,7 @@ xcrun -sdk macosx metal -mmacosx-version-min=$MACOS_MIN -std=metal4.0 -O3 -DMV_N
 # exact mode's kernels: IEEE arithmetic, no contraction (docs/EXACT.md)
 xcrun -sdk macosx metal -mmacosx-version-min=$MACOS_MIN -std=metal4.0 -O3 -fno-fast-math -ffp-contract=off -c gpu/metal/kernels_exact.metal -o "$B/kernels_exact.air"
 xcrun -sdk macosx metallib "$B/kernels.air" "$B/kernels_exact.air" -o "$B/tie.metallib"
+fi
 # the CPU engine's tokenizer and sampler (aarch64/), assembled for Mach-O
 python3 scripts/metal/macho.py "$B/cpu" aarch64/constants.inc aarch64/unicode.inc shared/model_rules.inc shared/iq3s_grid.inc \
     aarch64/gguf.s aarch64/tokenizer.s aarch64/pretok.s aarch64/arch.s aarch64/math.s
@@ -46,9 +58,15 @@ for f in gguf tokenizer pretok arch math; do
 done
 clang -c -arch arm64 -mmacosx-version-min=$MACOS_MIN -I "$B/cpu" -o "$B/cpuglue.o" gpu/metal/cpuglue.s
 OBJS="$OBJS $B/cpuglue.o"
-for f in util mtl gguf opsrt pack backend prog worker main; do
+if [ -n "$NULL" ]; then
+    clang -c -arch arm64 -mmacosx-version-min=$MACOS_MIN -I gpu/metal -o "$B/null.o" gpu/metal/tests/null.s
+    OBJS="$OBJS $B/null.o"
+fi
+for f in util gguf worker main ${NULL:+-} mtl opsrt pack backend prog; do
+    [ "$f" != - ] || break              # the rest is the GPU's part
     clang -c -arch arm64 -mmacosx-version-min=$MACOS_MIN -I "$B" -I gpu/metal -Wa,--defsym,MV_NR=$NR -Wa,--defsym,MV_NSG=$NSG -Wa,--defsym,MV2_MAXM=$M2 -Wa,--defsym,STACK_MINROWS=$SM -o "$B/$f.o" "gpu/metal/$f.s"
     OBJS="$OBJS $B/$f.o"
 done
-clang -arch arm64 -mmacosx-version-min=$MACOS_MIN -o "$B/tie-metal" $OBJS -framework Metal -framework CoreFoundation -lobjc
+[ -n "$NULL" ] && L= || L="-framework Metal -framework CoreFoundation -lobjc"
+clang -arch arm64 -mmacosx-version-min=$MACOS_MIN -o "$B/tie-metal" $OBJS $L
 echo "$B/tie-metal"

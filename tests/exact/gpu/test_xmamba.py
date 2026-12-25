@@ -12,9 +12,10 @@ import numpy as np
 import xtest
 import xemu
 from test_x35 import c, noise
+from test_xmoe import quant_rows
 
 K = None
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_mamba exact_scanp"
 F, P = np.float32, xtest.ptr
 
 
@@ -36,17 +37,18 @@ def ref():
 
 def t_conv(rng):
     k, L, ok = kern(), ref(), True
-    for C, ldx, B in ((288, 320, 1), (512, 512, 2), (96, 200, 5), (4352, 4416, 1)):
+    for C, ldx, B, own in ((288, 320, 1, 0), (512, 512, 2, 0), (96, 200, 5, 0), (4352, 4416, 1, 0), (288, 320, 1, 1), (4352, 4416, 1, 1)):
         x, st = noise(rng, (B, ldx), -3, 4), noise(rng, (3, C), -3, 4)
         w, bias = noise(rng, (C, 4), -3, 3), noise(rng, C, -3, 2)
         x[0, 32:40] = [0, -0.0, 100, -100, 1e-20, -1e-20, 60, -60]
         mem = xemu.Memory()
         S, Y = mem.put(st), mem.zeros(4 * B * C + 64, 0xA5)
         p = (xemu.Params().q(0x160, mem.put(x) + 32 * 4 if ldx > C else mem.put(x)).q(0x168, mem.put(w)).q(0x170, S)
-             .q(0x178, Y).q(0x180, mem.put(bias)).d(0x188, C).d(0x18c, ldx).d(0x190, B))
+             .q(0x178, Y).q(0x180, mem.put(bias)).d(0x188, C).d(0x18c, ldx).d(0x190, B).d(0x194, own))
         col = 32 if ldx > C else 0
         k.launch("k_x_conv_ssm", ((C + 255) // 256, B, 1), 256, p.bytes(), mem)
-        k.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        if not own:                                         # (one token's convolution can write the state too)
+            k.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
         s, wt, out = c(st), c(w.T), []
         for b in range(B):
             y = c(x[b, col:col + C])
@@ -54,7 +56,7 @@ def t_conv(rng):
             y = y + bias
             L.ref_silu_mul(P(y), P(np.ones(C, F)), C)
             out.append(y)
-        tag = "C=%d ldx=%d B=%d" % (C, ldx, B)
+        tag = "C=%d ldx=%d B=%d%s" % (C, ldx, B, ", in one launch" if own else "")
         ok &= xtest.report("conv " + tag, mem.get(Y, F, B * C), np.concatenate(out))
         ok &= xtest.report("conv state " + tag, mem.get(S, F, 3 * C), s.reshape(-1))
         ok &= bool((mem.get(Y + 4 * B * C, np.uint8, 64) == 0xA5).all())
@@ -82,12 +84,26 @@ def t_dt(rng):
                 L.ref_ssm_dt(dt[b, h], bias[h], A[h], P(d), P(a))
                 want[b, 0, h], want[b, 1, h] = d[0], a[0]
         ok &= xtest.report("dt H=%d B=%d" % (H, B), mem.get(O, F, 2 * B * H), want.reshape(-1))
+        # beside one token's convolution, in one launch
+        C = {96: 288, 24: 512, 6: 7424}[H]
+        x, st, w, cb = noise(rng, (1, C), -3, 4), noise(rng, (3, C), -3, 4), noise(rng, (C, 4), -3, 3), noise(rng, C, -3, 2)
+        S, Y, O = mem.put(st), mem.zeros(4 * C + 64, 0xA5), mem.zeros(8 * H + 64, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(w)).q(0x170, S).q(0x178, Y).q(0x180, mem.put(cb)).d(0x188, C).d(0x18c, C)
+             .d(0x190, 1).d(0x194, 1).q(0x1c0, mem.put(dt)).q(0x1c8, mem.put(bias)).q(0x1d0, mem.put(A)).q(0x1d8, O).d(0x1e0, H).d(0x1e4, ld))
+        k.launch("k_x_conv_dt", ((C + 255) // 256 + 1, 1, 1), 256, p.bytes(), mem)
+        y, s = c(x[0]), c(st)
+        L.ref_conv4(P(y), P(s), P(c(w.T)), C)
+        y = y + cb
+        L.ref_silu_mul(P(y), P(np.ones(C, F)), C)
+        ok &= xtest.report("conv and dt C=%d H=%d" % (C, H), np.concatenate([mem.get(Y, F, C), mem.get(S, F, 3 * C), mem.get(O, F, 2 * H)]),
+                           np.concatenate([y, s.reshape(-1), want[0].reshape(-1)]))
+        ok &= bool((mem.get(Y + 4 * C, np.uint8, 64) == 0xA5).all()) and bool((mem.get(O + 8 * H, np.uint8, 64) == 0xA5).all())
     return ok
 
 
-def t_scan(rng):
+def t_scan(rng, name="k_x_ssm_scan", shapes=((6, 32, 16, 2, 3), (8, 32, 16, 1, 1), (4, 64, 128, 1, 2), (8, 80, 128, 8, 2), (2, 48, 32, 2, 4), (2, 32, 64, 1, 2))):
     k, L, ok = kern(), ref(), True
-    for H, Pc, N, G, B in ((6, 32, 16, 2, 3), (8, 32, 16, 1, 1), (4, 64, 128, 1, 2), (8, 80, 128, 8, 2), (2, 48, 32, 2, 4), (2, 32, 64, 1, 2)):
+    for H, Pc, N, G, B in shapes:
         inner, W = H * Pc, (Pc + 31) // 32
         ldx = inner + 2 * G * N + 32
         x, st = noise(rng, (B, ldx), -4, 2), rng.random((B, 2, H)).astype(F)
@@ -101,7 +117,12 @@ def t_scan(rng):
         p = (xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(st)).q(0x170, mem.put(D)).q(0x178, SD).q(0x180, O)
              .d(0x188, ldx).d(0x18c, H).d(0x190, Pc).d(0x194, N).d(0x198, G).d(0x19c, B)
              .d(0x1a0, -(-65536 // (H // G))).d(0x1a4, W))
-        k.launch("k_x_ssm_scan", (H, 1, 1), 32 * W, p.bytes(), mem)
+        w2, stages = (Pc + 63) // 64, N // 32
+        if name == "k_x_ssm_scan":
+            k.launch(name, (H, 1, 1), 32 * W, p.bytes(), mem)
+        else:
+            p.d(0x1a8, w2 - 1).d(0x1ac, 1024 + 4096 * stages)
+            k.launch(name, (H, 1, 1), 32 * w2 * stages, p.bytes(), mem, shmem=1024 + stages * (4096 + 8192 * w2), regs=232)
         out, s = np.zeros((B, H, Pc), F), c(S)
         for h in range(H):
             sh, g = c(s[h]), h // (H // G)
@@ -114,10 +135,15 @@ def t_scan(rng):
             s[h] = sh
         got = mem.get(SD, F, H * W * N * 32).reshape(H, W, N, 32)
         gs = np.stack([got[:, p_ // 32, :, p_ % 32] for p_ in range(Pc)], axis=2)
-        tag = "H=%d P=%d N=%d G=%d B=%d" % (H, Pc, N, G, B)
+        tag = "%sH=%d P=%d N=%d G=%d B=%d" % ("" if name == "k_x_ssm_scan" else "in stages ", H, Pc, N, G, B)
         ok &= xtest.report("scan y " + tag, mem.get(O, F, B * inner), out.reshape(-1))
         ok &= xtest.report("scan S " + tag, gs.reshape(-1), s.reshape(-1))
     return ok
+
+
+def t_scanp(rng):
+    return t_scan(rng, "k_x_ssm_scanp", ((2, 64, 128, 1, 40), (4, 64, 128, 2, 9), (2, 80, 128, 1, 17), (2, 64, 32, 1, 8), (2, 128, 64, 2, 15),
+                                         (2, 96, 128, 1, 1), (4, 65, 64, 1, 33)))
 
 
 def t_norm(rng):
@@ -143,6 +169,35 @@ def t_norm(rng):
                 want.append(o)
         ok &= xtest.report("gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
         ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
+        # the same groups straight into FMT_Q8E; a row out of the short divisions' range too
+        for tag, scale in (("", 1), (", tiny", 1e-25), (", a group of zeros", 0)):
+            z1 = z.copy()
+            z1[0, :n] = np.where(z1[0, :n] == 0, 0, 100) if scale != 1 else z1[0, :n]          # (silu(100) = 100)
+            y1 = y.copy()
+            y1[0, :n] *= F(scale)
+            v = [c(z1[b, :M]) for b in range(B)]
+            for b in range(B):
+                L.ref_silu_mul(P(v[b]), P(c(y1[b])), M)
+            v = np.stack(v)
+            want = []
+            for b in range(B):
+                for g in range(G):
+                    o = np.zeros(n, F)
+                    L.ref_rmsnorm(P(o), P(c(v[b, g * n:g * n + n])), P(c(w[g * n:g * n + n])), n, F(eps))
+                    want.append(o)
+            q, s, x = quant_rows(L, np.concatenate(want).reshape(B, M))
+            ldb = (B + 31) // 32 * 32
+            Q, S, X = mem.zeros(B * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
+            I, Y = mem.zeros(4 * B * M, 0xA5), mem.zeros(4 * B * M, 0xA5)
+            p = (xemu.Params().q(0x160, Y).q(0x168, I).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
+                 .d(0x188, 0).d(0x18c, G).q(0x190, Q).q(0x198, S).q(0x1a0, X).d(0x1a8, ldb).d(0x1ac, 16).f(0x1b0, 1 / F(n)).d(0x1b4, G.bit_length() - 1)
+                 .q(0x1b8, mem.put(y1)).q(0x1c0, mem.put(z1)).d(0x1c8, ld))
+            k.launch("k_x_norm_gqf", (B * G, 1, 1), 512, p.bytes(), mem, shmem=0x3400)
+            tag = "gated norm to Q8E M=%d G=%d B=%d%s" % (M, G, B, tag)
+            ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, B * M).astype(F), q.ravel().astype(F))
+            ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :B].T.ravel(), s.ravel())
+            ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * M // 32).reshape(-1, ldb)[:, :B].T.ravel(), x.ravel())
+            ok &= xtest.report(tag + " f32", mem.get(Y, F, B * M), np.concatenate(want))
     return ok
 
 
@@ -157,7 +212,7 @@ def t_relu2(rng):
     return xtest.report("relu2", mem.get(O, F, B * KK), (m * m).reshape(-1))
 
 
-GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "norm": t_norm, "relu2": t_relu2}
+GROUPS = {"conv": t_conv, "dt": t_dt, "scan": t_scan, "scanp": t_scanp, "norm": t_norm, "relu2": t_relu2}
 F64 = ("dt",)                                          # binary64 kernels (xemu alone runs them)
 
 

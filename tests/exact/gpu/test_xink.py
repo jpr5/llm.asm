@@ -19,7 +19,7 @@ import model as R  # noqa: E402
 
 F = np.float32
 MODS = ("exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr "
-        "exact_mamba exact_gptoss exact_gemms exact_nmoe exact_ink exact_rope exact_attnb heads_fast gemma_kernels gemma_attn gemma_attnb gemma_fast muse_kernels ink_fast")
+        "exact_gptoss exact_mamba exact_gemms exact_nmoe exact_ink exact_rope exact_attnb heads_fast gemma_kernels gemma_attn gemma_attnb gemma_fast muse_kernels ink_fast")
 
 
 class Ink(R.Inkling):
@@ -286,10 +286,10 @@ def t_route(K, rng):
         O = mem.zeros(8 * B * used, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(l)).d(0x178, E).d(0x180, used).d(0x188, 2 * used)
              .q(0x190, mem.put(b)).d(0x198, bits(scale)).d(0x19c, 1).q(0x1a0, mem.put(d) if ds else 0))
-        K.launch("k_x_ink_route", (B, 1, 1), 32, p.bytes(), mem)
+        K.launch("k_x_ink_route", (B, 1, 1), (E + 31) // 32 * 32, p.bytes(), mem, shmem=0x800)
         ok &= xtest.report("route E=%d used=%d ds=%d" % (E, used, ds), mem.get(O, F, 2 * B * used), want.ravel().view(F))
         O = mem.zeros(8 * B * used, 0xA5)                       # fast mode's: the same experts, weights near
-        K.launch("k_g_ink_route", (B, 1, 1), 32, p.q(0x160, O).bytes(), mem)
+        K.launch("k_g_ink_route", (B, 1, 1), (E + 31) // 32 * 32, p.q(0x160, O).bytes(), mem, shmem=0x800)
         got = mem.get(O, np.uint32, 2 * B * used).reshape(B, 2, used)
         g, w = got[:-1, 1].view(F).astype(np.float64), want[:-1, 1].view(F).astype(np.float64)
         good = bool((got[:-1, 0] == want[:-1, 0]).all() and (np.abs(g - w) <= 1e-5 * np.abs(w)).all()) if B > 1 else bool((got[:, 0] == want[:, 0]).all())

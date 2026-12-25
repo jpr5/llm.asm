@@ -3067,6 +3067,9 @@ hostile-asmbin:
 test-hostile-files: $(HOSTILE_DEPS)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
 
 fuzz-files: $(HOSTILE_DEPS) gguf-faults-files hostile-asmbin
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
@@ -3488,6 +3491,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-clock-x86                      which figure for the TSC's frequency is used
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
+#   make test-baremetal-sev-x86              its AMD SEV paths, by the page tables (test image)
 #   make test-baremetal-tdx-x86              its Intel TDX paths, a stand-in for the TDX module (test image)
 #   make test-baremetal-nitro-x86            the images' attestation on AWS, a stand-in for NitroTPM
 #   make test-gvnic-x86                      gVNIC driver against a device model, also with shared memory
@@ -3590,7 +3594,7 @@ baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 # evidence.asm. Release images of the CPU engine have nitro.asm in its place (AWS).
 #   [LICENSES_DIR=dir] make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
 #     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img (LICENSES_DIR/BUILD.JSON: the measured manifest)
-BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-cvm/$(o).o)
 $(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM $< -o $@
@@ -3637,10 +3641,10 @@ baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # tdx_sim.asm in the place of the TDX module, the host and the firmware, and a Go
 # test plays the quoting service and checks the evidence (server/internal/attest/
 # verify/image_qemu_test.go). Never shipped, and not TDX.
-BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
 $(BMX_BUILD)/platform-tdxsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM $< -o $@
+	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM -DBM_SIM $< -o $@
 $(BMX_BUILD)/platform-tdxsim/tdx_sim.o: $(BMX_DIR)/tests/tdx_sim.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
@@ -3655,6 +3659,26 @@ $(BMX_BUILD)/tdxsim/BOOTX64.EFI: $(BMX_BUILD)/tdxsim/image.elf
 test-baremetal-tdx-x86: $(BMX_BUILD)/tdxsim/BOOTX64.EFI
 	cd server && TIE_TDX_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		$(GO) test -count=1 -v -timeout 20m -run '^TestTDXImage$$' ./internal/attest/verify
+
+# Its AMD SEV paths (sev.asm) under QEMU: "encrypted" is a bit that the CPU ignores, and
+# x86/baremetal/tests/sev_sim.asm looks at the page tables. Never shipped, and not SEV.
+BMX_SEVSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev,$(BMX_BUILD)/platform-sevsim/$(o).o) $(BMX_BUILD)/platform-sevsim/sev_sim.o
+$(BMX_BUILD)/platform-sevsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_SEVSIM -DBM_SIM $< -o $@
+$(BMX_BUILD)/platform-sevsim/sev_sim.o: $(BMX_DIR)/tests/sev_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/sevsim/image.elf: $(BMX_SEVSIM_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_SEVSIM_OBJS) $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/sevsim/BOOTX64.EFI: $(BMX_BUILD)/sevsim/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+.PHONY: test-baremetal-sev-x86
+test-baremetal-sev-x86: $(BMX_BUILD)/sevsim/BOOTX64.EFI
+	$(PYTHON) $(BMX_TEST_PY) --efi $< --fw $(BMX_FW) --mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" sev
 
 # That image itself, with stand-ins for what it finds on Azure's Intel TDX but
 # VMBus (test-hyperv-tdx-x86): the vTPM and its paravisor, and the host's quoting

@@ -287,6 +287,11 @@
 0.2 nemotron-3-nano-4b-q4_k_m code agreed 4482cb006f63709306337793ec74e19e59351e00ced3ce87da17247e1c163900
 0.2 nemotron-3-nano-4b-q4_k_m sampled agreed 63f8e58df2955a53bd7ac3c9d230ff7971753964a63fcf6ed50ba228ebadcaa3
 0.2 nemotron-3-nano-4b-q4_k_m long agreed 67e2de2795c32d107d12e26f64f621095c30e482d0e7a89ceaca07e21d2835b0
+0.2 nemotron-3.5-lightning-30b-a3b-q4_0 capital agreed 67a58d21de943e6b36b37817c52ebcaa475adfeed296003afdf0f03fe4690b1e
+0.2 nemotron-3.5-lightning-30b-a3b-q4_0 turns agreed f5fe5be0c693b99d0a8bc42ef5953531b5f75b14ee7b1df82fe770bc658dd5ae
+0.2 nemotron-3.5-lightning-30b-a3b-q4_0 code agreed ab0d29740321c6102b86d164a47be2320e1bcf8cb9c46d2bba1848bb76354cee
+0.2 nemotron-3.5-lightning-30b-a3b-q4_0 sampled agreed 2c18ab6132bd928b9b5914520afa5d810ead04fdb8c16cebcaec686ca447b450
+0.2 nemotron-3.5-lightning-30b-a3b-q4_0 long agreed b8ab0893ba3acea798745581d9bea2bc8923f4464442ee13f4fced6b566304dc
 0.2 phi-4-mini-instruct-q4_k_m capital agreed 5b4d7fb22129698fcbf96688afdaaa08292a8379653f7249a29931420ad6ff71
 0.2 phi-4-mini-instruct-q4_k_m turns agreed 2c6a346ec9b87595bd6ab3e5f3d4074b194fd6f90b12b84debdd7e73f1cbdc1d
 0.2 phi-4-mini-instruct-q4_k_m code agreed 8276486fccf5a183497a1c6d6a9a4297628b0762610f5bd6fb92e6be3e5b8a4e

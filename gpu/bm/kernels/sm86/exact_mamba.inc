@@ -14,11 +14,9 @@
 ;   grid = (ceil(C / 256), B), block 256, regs 80
 ;   c0[0x160] X (row 0's first channel)  [0x168] W [C][4]  [0x170] state [3][C]
 ;   (oldest first)  [0x178] Y rows [B][C]  [0x180] bias [C]  [0x188] u32 C
-;   [0x18c] u32 X row stride (floats)
+;   [0x18c] u32 X row stride (floats)  [0x194] u32 1: B is 1, and the state is written too
 ; ----------------------------------------------------------------------------
-align 256
-k_x_conv_ssm:
-    X_ENTRY
+%macro XSSM_CONV 1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -34,6 +32,12 @@ k_x_conv_ssm:
     S_MOV_C0            R11, 0x18c, CTRL_ALU(6)                ; ldx
     S_NOP               CTRL_WAIT(7, 6)
     S_IMAD_I            R14, R1, 256, R0, CTRL_ALU(6)          ; channel
+    %if %1                              ; the CTAs past the channels': the heads' steps
+    S_IADD3_I           R18, R10, 255, RZ, CTRL_ALU(6)
+    S_LOP3_I            R18, R18, 0xffffff00, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R14, R18, CTRL_YLD(13)
+    S_BRA               .steps, PRED_P0, CTRL_ALU(5)
+    %endif
     S_ISETP_U32_R       CMP_GE, P0, R14, R10, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R6, R14, 16, R6, CTRL_ALU(1)
@@ -56,6 +60,18 @@ k_x_conv_ssm:
     %assign _n (_n + 1)
     %endrep
     S_NOP               CTRL_WAIT(1, 6)
+    ; one token ([0x194] 1): the state after it too, by the lanes that have read it
+    S_MOV_C0            R18, 0x194, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R18, 0, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R14, 4, R8, CTRL_ALU(1)
+    S_IADD3_R           R18, R10, R14, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R16, R18, 4, R8, CTRL_ALU(1)
+    S_IADD3_R           R18, R10, R18, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R18, R18, 4, R8, CTRL_YLD(13)
+    S_STG_E             R12, 0, R37, CTRL_RD(1, 1), PRED_P0
+    S_STG_E             R16, 0, R38, CTRL_RD(1, 1), PRED_P0
+    S_STG_E             R18, 0, R39, CTRL_RD(1, 2), PRED_P0
+    S_NOP               CTRL_WAIT(2, 1)
     S_FMUL_R            R36, R36, R20, XC
     S_FMUL_R            R37, R37, R21, XC
     S_FMUL_R            R38, R38, R22, XC
@@ -71,6 +87,11 @@ k_x_conv_ssm:
     S_IMAD_WIDE_U32_I   R6, R18, 4, R6, CTRL_ALU(6)
     S_STG_E             R6, 0, R36, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+align 256
+k_x_conv_ssm:
+    X_ENTRY
+    XSSM_CONV           0
     S_END_KERNEL
 
 ; k_x_cstate_ssm: the conv's state after a chunk: its last three input rows (of
@@ -125,24 +146,29 @@ k_x_cstate_ssm:
 ;   [0x178] out rows [B][2 H]: d, then dA  [0x180] u32 H  [0x184] u32 dt row
 ;   stride (floats)
 ; ----------------------------------------------------------------------------
-align 256
-k_x_ssm_dt:
-    X_ENTRY
+; (its bank %1 bytes on; 1: after the convolution's CTAs, R14 the thread's number from there, R2 the row)
+%macro XSSM_DT 2
+    %if %2 == 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
-    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
-    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
-    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R10, 0x178, CTRL_ALU(1)
-    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
-    S_MOV_C0            R12, 0x180, CTRL_ALU(1)                ; H
-    S_MOV_C0            R13, 0x184, CTRL_ALU(6)
+    %endif
+    S_MOV_C0            R4, (0x160 + %1), CTRL_ALU(1)
+    S_MOV_C0            R5, (0x164 + %1), CTRL_ALU(1)
+    S_MOV_C0            R6, (0x168 + %1), CTRL_ALU(1)
+    S_MOV_C0            R7, (0x16c + %1), CTRL_ALU(1)
+    S_MOV_C0            R8, (0x170 + %1), CTRL_ALU(1)
+    S_MOV_C0            R9, (0x174 + %1), CTRL_ALU(1)
+    S_MOV_C0            R10, (0x178 + %1), CTRL_ALU(1)
+    S_MOV_C0            R11, (0x17c + %1), CTRL_ALU(1)
+    S_MOV_C0            R12, (0x180 + %1), CTRL_ALU(1)                ; H
+    S_MOV_C0            R13, (0x184 + %1), CTRL_ALU(6)
+    %if %2
+    S_ISUB_R            R14, R14, R18, CTRL_ALU(6)             ; h
+    %else
     S_NOP               CTRL_WAIT(7, 6)
     S_IMAD_I            R14, R1, 32, R0, CTRL_ALU(6)           ; h
+    %endif
     S_ISETP_U32_R       CMP_GE, P0, R14, R12, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMAD_R            R15, R2, R13, R14, CTRL_ALU(1)
@@ -181,6 +207,22 @@ k_x_ssm_dt:
     S_STG_E             R28, 0, R24, CTRL_ALU(1)
     S_STG_E             R30, 0, R25, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+align 256
+k_x_ssm_dt:
+    X_ENTRY
+    XSSM_DT             0, 0
+    S_END_KERNEL
+
+; k_x_conv_dt: one token's k_x_conv_ssm and k_x_ssm_dt side by side: neither reads what the other writes, and
+; the second is short but slow (a chain of binary64 steps).
+;   grid = (ceil(C / 256) + ceil(H / 256)), block 256, regs 104; k_x_conv_ssm's bank, k_x_ssm_dt's 0x60 on
+align 256
+k_x_conv_dt:
+    X_ENTRY
+    XSSM_CONV           1
+.steps:
+    XSSM_DT             0x60, 1
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
@@ -398,34 +440,59 @@ k_x_ssm_mul:
 
 ; k_x_norm_grp: k_x_norm over the groups of the rows, a warp a (row, group): the
 ; weights of group g after those of the ones before (row r of the grid is group
-; r mod G of token r / G; G a power of two). In place.
-;   grid = (B G), block 32, regs 64; k_x_norm's bank, [0x18c] u32 G
+; r mod G of token r / G; G a power of two). In place, up to sixteen blocks of 32 on their
+; way at once. grid = (B G), block 32, regs 72; k_x_norm's bank, [0x18c] u32 G
 align 256
 k_x_norm_grp:
     X_ENTRY
-    XNORM_INV 0
+    XNORM_INV 0, 1
     S_MOV_C0            R23, 0x18c, CTRL_ALU(6)
     S_IADD3_I           R23, R23, -1, RZ, CTRL_ALU(6)
     S_LOP3_R            R23, R27, R23, LOP3_AND, CTRL_ALU(6)   ; g
     S_IMAD_R            R23, R23, R24, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R23, 4, R6, CTRL_ALU(6)
     S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(6)
-.y_lp:
-    S_ISETP_U32_I       CMP_EQ, P1, R30, 0, CTRL_YLD(13)
-    S_BRA               .y_done, PRED_P1, CTRL_ALU(5)
-    S_LDG_E             R10, R4, 0, CTRL_WR(0, 1)
-    S_LDG_E             R11, R6, 0, CTRL_WR(0, 2)
-    S_IMAD_WIDE_U32_I   R4, R31, 128, R4, CTRL_WAIT(1, 6)
-    S_IMAD_WIDE_U32_I   R6, R31, 128, R6, CTRL_ALU(6)
-    S_FMUL_R            R10, R10, R22, CTRL_ALU(6)
-    S_FMUL_R            R10, R10, R11, CTRL_ALU(6)
-    S_STG_E             R2, 0, R10, CTRL_RD(2, 2)
-    S_IMAD_WIDE_U32_I   R2, R31, 128, R2, CTRL_WAIT(4, 6)
-    S_IADD3_I           R30, R30, -1, RZ, CTRL_ALU(6)
-    S_BRA               .y_lp, PRED_PT, CTRL_ALU(5)
-.y_done:
+    %assign _z 16
+    %rep 5
+.y %+ _z:
+    S_ISETP_U32_I       CMP_GE, P1, R30, _z, CTRL_YLD(13)
+    S_BRA               .n %+ _z, PRED_NP1, CTRL_ALU(5)
+    %assign _j 0
+    %rep _z
+    S_LDG_E             (32 + _j), R4, (128 * _j), CTRL_WR(0, 1)
+    S_LDG_E             (48 + _j), R6, (128 * _j), CTRL_WR(0, 2)
+    %assign _j (_j + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R4, R31, (128 * _z), R4, CTRL_WAIT(1, 4)
+    S_IMAD_WIDE_U32_I   R6, R31, (128 * _z), R6, CTRL_ALU(1)
+    %assign _j 0
+    %rep _z
+    S_FMUL_R            (32 + _j), (32 + _j), R22, CTRL_ALU((1 + 5 * (_j == _z - 1)))
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _z
+    S_FMUL_R            (32 + _j), (32 + _j), (48 + _j), CTRL_ALU((1 + 5 * (_j == _z - 1)))
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _z
+    S_STG_E             R2, (128 * _j), (32 + _j), CTRL_RD(2, 2)
+    %assign _j (_j + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R2, R31, (128 * _z), R2, CTRL_WAIT(4, 1)
+    S_IADD3_I           R30, R30, -_z, RZ, CTRL_ALU(6)
+    S_BRA               .y %+ _z, PRED_PT, CTRL_ALU(5)
+.n %+ _z:
+    %assign _z (_z / 2)
+    %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+; ... with the gate in front and FMT_Q8E beside the rows (exact_gptoss.inc's XNORM_QF)
+%ifndef SASS_SM120                      ; (sm120_absent.inc)
+XNORM_QF k_x_norm_gqf, 16, 1
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_relu2: out = fl(m m), m = x > 0 ? x : +0 (Nemotron's FFN).

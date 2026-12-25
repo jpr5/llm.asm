@@ -242,7 +242,8 @@ k_x_embed_q80g:
     %endrep
     S_NOP               CTRL_YLD(13)
 %endmacro
-%macro XMSUM 2
+; shared 1 (k_x_moe_sums, regs 56): fl(acc + S[b][r]) for acc; [0x198] S rows, ldo apart
+%macro XMSUM 2-3 0
 align 256
 %1:
     X_ENTRY
@@ -268,6 +269,11 @@ align 256
     S_IMAD_R            R12, R2, R23, R25, CTRL_ALU(6)         ; b ldo + r
     S_IMAD_WIDE_U32_I   R4, R11, 1, R4, CTRL_ALU(1)            ; the token's routes
     S_IMAD_WIDE_U32_I   R8, R12, 4, R8, CTRL_ALU(1)
+    %if %3
+    S_MOV_C0            R52, 0x198, CTRL_ALU(1)
+    S_MOV_C0            R53, 0x19c, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R52, R12, 4, R52, CTRL_ALU(1)
+    %endif
     S_ISETP_U32_R       CMP_LT, P0, R0, R21, CTRL_ALU(1)       ; a slot's thread
     S_ISETP_U32_R       CMP_LT, P5, R25, R20, CTRL_ALU(1)      ; a row's
     S_MOV_I             R14, 0, CTRL_ALU(1)                    ; rank
@@ -325,6 +331,9 @@ align 256
     S_MOV_I             R27, 0, CTRL_ALU(1)                    ; acc = +0
     S_MOV_I             R15, 0, CTRL_YLD(13)
     S_LDG_E             R19, R8, 0, CTRL_WR(5, 2), PRED_P6     ; OUT
+    %if %3
+    S_LDG_E             R18, R52, 0, CTRL_WR(5, 2)
+    %endif
 .lp:
     %assign _h 0
     %rep 2
@@ -421,6 +430,9 @@ align 256
     S_ISETP_U32_R       CMP_LT, P1, R15, R21, CTRL_YLD(13)
     S_BRA               .lp, PRED_P1, CTRL_ALU(5)
     S_NOP               CTRL_WAIT(32, 6)
+    %if %3
+    S_FADD_R            R27, R27, R18, CTRL_ALU(6)
+    %endif
     S_FADD_R            R27, R19, R27, CTRL_ALU(6), PRED_P6
     S_STG_E             R8, 0, R27, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(5)

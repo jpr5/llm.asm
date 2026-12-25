@@ -224,6 +224,7 @@ ARM64 and x86-64 CPUs gave.
 | gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 3 of 3, also on an L4 and an L40S ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
+| Nemotron 3.5 Lightning 30B-A3B (ggml-org's Q4_0), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -255,15 +256,16 @@ server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
 (how to make it faster: "A large model on AWS", below).
-On December 24, 2026 the no-OS images of four larger models ran on AWS in exact mode, with
+On December 24, 2026 the no-OS images of five larger models ran on AWS in exact mode, with
 [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances): the CPU engine's five answers each, with
 evidence for every receipt, and the CPU engine's receipts replayed on the image.  "Fast" where fast mode ran too.
 
 | no-OS image | A10G (g5.xlarge) | L4 (g6.xlarge) | L40S (g6e.xlarge) |
 |---|---|---|---|
-| gpt-oss-20b | exact | exact, fast | not run |
+| gpt-oss-20b | exact | exact, fast | exact |
 | Muse Glimmer 1.5 30B | exact, fast | exact | exact |
-| Gemma 4 26B-A4B | exact | exact, fast | not run |
+| Gemma 4 26B-A4B | exact | exact, fast | exact |
+| Qwen3.8-27B | not run | not run | exact, fast |
 | Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
@@ -301,9 +303,10 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   that way on machines of 16 GB.  1.3 to 3.2 GB were read twice, of Qwen4 17.7 GB.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
-- Nemotron 3 Nano 4B runs in exact mode on the A10G, the L4 and the L40S alone.  Nemotron 3 Nano 30B-A3B,
-  Nemotron 3.5 Lightning and Granite 4.0-H are switched off until a card has run
-  them.  `scripts/tie build --gpu` takes none of these.
+- Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
+  the A10G, the L4 and the L40S alone.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
+  Granite 4.0-H are switched off until a card has run them.  `scripts/tie build --gpu` takes
+  none of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
   which the GPU engine does not read.
 - Qwen2.5-3B in fast mode wrote nonsense for short prompts on the A10G: some
@@ -355,14 +358,14 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`,
-Gemma 4 26B-A4B, gpt-oss), Muse Glimmer and Nemotron 3 Nano 4B.  Asked for exact mode where it has none, the engine does not
+Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
 
 **A large model on AWS.**  A new disk fetches its blocks from the AMI's snapshot when they are
 first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk.  Most of a start is the first reading, which
-goes through the machine's firmware; it took 126 to 182 MB a second, so a disk of more than 300 MB/s
+goes through the machine's firmware; it took 126 to 184 MB a second, so a disk of more than 300 MB/s
 doesn't help it:
 
 ```bash

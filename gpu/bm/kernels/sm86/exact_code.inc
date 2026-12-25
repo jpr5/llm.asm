@@ -39,7 +39,9 @@ pack_code_start:
 %include "exact_q5r.inc"               ; ... and Q5_0 rows for it
 %endif
 %include "heads_fast.inc"
-%include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
+%ifndef SASS_SM120
+%include "exact_scanp.inc"             ; ... its scan of a chunk, in stages
+%endif
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"
 %include "gemma_attnb.inc"
@@ -54,6 +56,7 @@ pack_code_start:
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
 %include "exact_dot4.inc"               ; ... and its alpha and beta for a prompt
+%include "exact_mamba.inc"              ; Mamba-2 (mamba_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %include "exact_ink.inc"                ; Inkling 2 (ink_rows.inc)
 %include "ink_fast.inc"

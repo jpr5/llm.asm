@@ -329,7 +329,14 @@ a_x4_tail4:                                     // 64 n + 4 rows: the GEMM for a
 // --------------------------------------------------------------- conditions --
 no:     mov     w0, #0
         ret
-        .globl  p_hc4, p_hcbc, p_hcadd, p_x4_hc, p_plerows, p_x4_ple, p_qsa, p_x4_conv, p_x4_delta, p_x4_gnorm, p_x4_ga, p_x4_tail4
+        .globl  p_hc4, p_hcbc, p_hcadd, p_x4_hc, p_x4_hcf, p_plerows, p_x4_ple, p_qsa, p_x4_conv, p_x4_delta, p_x4_gnorm, p_x4_ga, p_x4_tail4
+p_x4_hcf:                                       // ... of 2,048 values, for a few tokens
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #2048
+        b.ne    no
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #16
+        b.hi    no
 p_x4_hc:                                        // four streams, rows of 32 k values
         ldr     w9, [x0, #OPA_K]
         tst     w9, #31

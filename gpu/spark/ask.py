@@ -60,6 +60,7 @@ import words
 from look import note, say
 
 ROOT = os.path.dirname(os.path.dirname(job.HERE))
+os.environ.update(TIE_EXACT="t", TIE_FAST="t")  # these jobs are what a model's first run on a Spark is (gpu/arm64/main.s, allowed)
 ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
 MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046, "gpt-oss-20b-mxfp4": 200002, "qwen3.6-35b-a3b-ud-q4_k_m": 248046,
           "qwen3.5-35b-a3b-q4_k_m": 248046, "qwen4-35b-a3b-ud-iq4_xs": 248046}             # and the token that ends a turn

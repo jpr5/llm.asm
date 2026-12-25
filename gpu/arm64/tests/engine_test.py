@@ -3,6 +3,7 @@
 NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
 
     engine_test.py launches [--trace ENGINE]   every launch is the x86-64 engine's
+                                               (and a mixture that no Spark has run is refused)
     engine_test.py shape [--trace ENGINE]      the same for files of Qwen3-4B's, Qwen3.5-4B's, gpt-oss-20b's,
                                                Qwen3.6-35B-A3B's and Qwen4-35B-A3B's shape
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
@@ -152,7 +153,10 @@ def build(folder):
         return os.path.join(folder, "tie-nv"), f.read()
 
 
-def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=()):
+ASKED = {"TIE_EXACT": "t", "TIE_FAST": "t"}     # what a mixture wants that this chip hasn't run (main.s, allowed)
+
+
+def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=(), asked=ASKED):
     """-> status, what it said, the scores"""
     p, s = os.path.join(folder, "ids"), os.path.join(folder, "scores")
     with open(p, "w") as f:
@@ -161,7 +165,7 @@ def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, mo
         os.remove(s)
     if os.path.exists(file + ".ple"):               # Qwen4's second file: the last of the program's arguments
         more = [*more, "-", "-", "-"][:3] + [file + ".ple"]
-    rc, out = model.run(RUN + [program, file, p, str(context), "0", s, *more], gpu, timeout)
+    rc, out = model.run(RUN + [program, file, p, str(context), "0", s, *more], gpu, timeout, env=dict(os.environ, **asked))
     scores = b""
     if os.path.exists(s):
         with open(s, "rb") as f:
@@ -475,6 +479,16 @@ def launches(a, work):
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, NEW)
         if name != "mixed":
             one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
+    # a mixture starts only when it's asked for in its mode
+    for name in ("gpt-oss", "Qwen3.6", "Qwen4"):
+        if a.only and name != a.only:
+            continue
+        file, off = os.path.join(work, name + ".gguf"), {"TIE_EXACT": "1", "TIE_FAST": "1"}
+        for mode, how, asked in (("exact", EXACT, off), ("exact", EXACT, dict(off, TIE_FAST="t")), ("fast", FAST, off), ("fast", FAST, dict(off, TIE_EXACT="t"))):
+            gpu = Gpu(image)
+            rc, out, _ = engine(program, gpu, file, [5], 1, 512, work, more=how, asked=asked)
+            check("%s, %s mode with %s: refused, nothing launched" % (name, mode, " and ".join("%s=%s" % x for x in asked.items())),
+                  rc == 1 and not gpu.list and "no GPU of this kind has run this model yet" in out, (rc, len(gpu.list), out[-300:]))
     # a second conversation in one run starts where the first did
     gen = generator()
     version = gen.exact_version()

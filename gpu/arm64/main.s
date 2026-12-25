@@ -20,6 +20,8 @@
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
+// A mixture of experts that this chip has no row for in gpu/chips.tsv starts only when it's
+// asked for: TIE_EXACT=t in the environment, for fast mode TIE_FAST=t.
 // TABLE: Qwen4's second file, its n-gram table.  The CPU reads a token's 16 rows of it where they are.
 //
 // It says, for the log too ('#'): the memory it took, each prompt's time, the
@@ -159,12 +161,14 @@ _start:
         mov     x9, #1
         stg     x9, g_moe
         stg     x9, g_q4
-28:     ldg     x9, g_round
+28:     mov     w26, w0
+        ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
         b       25f
 24:     bl      proven
-25:
+25:     mov     w0, w26
+        bl      allowed
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -391,6 +395,43 @@ proven:
 6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
 
+// allowed(w0 = the family's bit): a mixture of experts that no chip of this kind has run right
+// starts only with TIE_EXACT=t, in fast mode with TIE_FAST=t; else the program ends here
+allowed:
+        enter
+        ldg     x9, g_moe
+        cbz     x9, 9f
+        la      x10, chips
+        la      x11, chips_end
+        ldg     x12, g_chip
+1:      cmp     x10, x11
+        b.hs    3f
+        ldr     x9, [x10]
+        cmp     x9, x12
+        b.eq    2f
+        add     x10, x10, #32
+        b       1b
+2:      ldr     w9, [x10, #8]
+        lsr     w9, w9, w0
+        tbnz    w9, #0, 9f
+3:      la      x20, s_ask
+        mov     x21, #(s_ask_fast - s_ask)
+        ldg     x9, g_round
+        cbz     x9, 4f
+        la      x20, s_ask_fast
+        mov     x21, #(s_ask_end - s_ask_fast)
+4:      ldr     x9, [x28, #-16]                 // the environment, after the arguments and a zero
+        add     x22, x28, x9, lsl #3
+5:      ldr     x0, [x22], #8
+        cbz     x0, 6f
+        mov     x1, x20                         // (with their final zeros)
+        mov     x2, x21
+        bl      memeq
+        cbz     x0, 5b
+9:      leave
+6:      la      x0, s_locked
+        bl      die
+
 // pickable(): a Qwen3.5 file's ids from the first trailing UNUSED entry on are
 // never written, so its log-probabilities leave them out (docs/EXACT.md)
 pickable:
@@ -553,6 +594,10 @@ no_scores:
         .section .rodata
 s_types:        .ascii  "tokenizer.ggml.token_type"
 s_types_end:
+s_ask:          .asciz  "TIE_EXACT=t"
+s_ask_fast:     .asciz  "TIE_FAST=t"
+s_ask_end:
+s_locked:       .asciz  "no GPU of this kind has run this model yet, so it starts only with TIE_EXACT=t, or in fast mode with TIE_FAST=t"
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

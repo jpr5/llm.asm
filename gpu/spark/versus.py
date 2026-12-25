@@ -156,9 +156,9 @@ def tie(engine, path, folder, texts, how, long, fast=False):
     return out, ("tie-exact/%s" % (version.group(1) if version else "?") if not fast else "it may round") + ", memory as --how %d" % how, answers
 
 
-def llama(bench, path):
-    """llama-bench, twice: prompts, then writing after as many tokens as the prompts have"""
-    every = [bench, "-m", path, "-ngl", "99", "-fa", "1", "-r", str(ROUNDS - 1), "-o", "json"]
+def llama(bench, path, *place):
+    """llama-bench, twice: prompts, then writing after as many tokens as the prompts have.  place: where it puts what"""
+    every = [bench, "-m", path, "-ngl", "99", "-fa", "1", "-r", str(ROUNDS - 1), "-o", "json", *place]
     out, what = {}, ""
     for more in (["-p", ",".join(map(str, SIZES)), "-n", "0", "-ub", "512,2048"],
                  ["-p", "0", "-n", str(WRITE), "-d", ",".join(map(str, SIZES)), "-ub", "2048"]):
@@ -312,7 +312,9 @@ def play(folder, path, a):
              *([("TIE fast, new", "fast mode with the kernels under test for a prompt's attention", lambda: tie(engine, path, folder, texts, a.how | 64, long, True)),
                 ("TIE fast, 8 bits", "and with a prompt's matrices in 8 bits", lambda: tie(engine, path, folder, texts, a.how | 192, long, True)),
                 ("TIE exact, new", "exact mode with the kernels under test", lambda: tie(engine, path, folder, texts, a.how | 8, long))] if a.next else []),
-             ("llama.cpp", "the same file", a.llama_bench and (lambda: llama(a.llama_bench, path))),
+             ("llama.cpp", "the same file", a.llama_bench and (lambda: llama(a.llama_bench, path) or
+                                                                  # (Qwen4's table in the CPU's part: how it ran on other cards)
+                                                                  ("ple" in model and alone() and llama(a.llama_bench, path, "-ot", "per_layer_token_embd=CPU")))),
              ("vLLM", "its own checkpoint", (a.vllm or a.vllm_image) and (lambda: vllm(a, folder, texts)))]
     exact = []
     for name, words, part in parts:

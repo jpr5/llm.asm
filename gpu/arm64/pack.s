@@ -1007,7 +1007,14 @@ p_x35_dot:
         tst     w9, #255
         cset    w0, eq
         ret
-p_x35_dotf:                             // (k_x_dot_q8f and k_x_dot_f32f: no Blackwell chip has run them)
+p_x35_dotf:                             // k_x_dot_q8f, k_x_dot_f32f, for rows of 512 k values: no Blackwell chip
+        ldr     w9, [x0, #OPA_K]                // has run them, so for the mixtures, which are under test as a whole, and
+        tst     w9, #511                        // with the kernels under test
+        b.ne    no
+        LDRG    x9, g_moe
+        LDRG    x10, g_new
+        orr     x9, x9, x10
+        cbnz    x9, p_x35_dot
         b       no
 p_x35_conv:
         ldr     w10, [x0, #OPA_M]

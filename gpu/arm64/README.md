@@ -11,7 +11,9 @@ its probability as recorded.
 It reads mixtures of experts, too: gpt-oss (experts in MXFP4 or Q8_0, the rest in Q8_0) and
 Qwen3.5's and Qwen3.6's (experts in Q4_K, Q5_K and Q6_K), and Qwen4 (its experts' gates and
 ups in Q4_K or IQ4_XS), all in both modes.  No Blackwell GPU has run them yet: so far there are the
-tests below, on small files of their kinds.
+tests below, on small files of their kinds.  Until a chip has its row for them in
+[gpu/chips.tsv](../chips.tsv), they start only with `TIE_EXACT=t` in the environment, and in
+fast mode only with `TIE_FAST=t`.  The Spark's jobs (`gpu/spark`) set both.
 
 Qwen4 is two files.  The second one, its n-gram table, is the program's last argument
 (TABLE): it stays in the file's mapping, and the CPU reads each token's 16 rows of it.  The
@@ -76,7 +78,7 @@ number and not by the shader model, and says whether its kernels ever ran right 
 that chip: [gpu/chips.tsv](../chips.tsv) is the record, one row for each run, with
 the kernels that it started and their bytes.  A kernel that has changed since is not
 proven there any more, and the engine says so.  A chip without a row is told and used
-all the same.
+all the same, but not for a mixture of experts (above).
 
 ## Tests, without a GPU
 

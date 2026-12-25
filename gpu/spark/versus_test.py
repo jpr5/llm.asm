@@ -243,6 +243,13 @@ def main():
                                ["--vllm-memory", "0.25"], 0)
     t.check("one that fails: said, and the next goes on", rc == 1 and "ended badly: status 3" in out and "but not all of them" in out and "no such option" in log and
             "awq, 4 bits weights" in out, out)
+    with open(bad, "w") as f:
+        f.write('#!/bin/sh\ncase "$*" in *" -ot per_layer_token_embd=CPU"*) exec %s "$@" ;; esac\nexit 3\n' % bench)
+    ask.recorded = lambda which=None: (dict(model, file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", ple={}), questions)
+    rc, out, log, left = t.job("", [], versus, ["model.gguf", "--llama-bench", bad], 0)
+    ask.recorded = lambda which=None: (model, questions)
+    t.check("Qwen4: where llama.cpp fails, once more with the table in the CPU's part", rc == 0 and "ended badly: status 3" in out and
+            "\nllama.cpp b9000 " in out and "read 1,792" in out, out)
     versus.LIMITS["llama.cpp"], t0 = 1, time.time()
     with open(bad, "w") as f:
         f.write("#!/bin/sh\nsleep 60\n")

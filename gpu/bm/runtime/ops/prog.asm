@@ -3143,7 +3143,16 @@ size_context:
     call say_dec
     lea rdi,[rel s_ctx_top_of]
     call say
-.r: pop r12
+.r:
+%ifdef OPS_DRAFT
+    cmp dword [rel g_rows_fit],0
+    je .rf
+    sub rsp,8
+    call rows_fit
+    add rsp,8
+.rf:
+%endif
+    pop r12
     pop rbx
     ret
 
@@ -3281,14 +3290,76 @@ rows_bytes:
     ret
 %endif
 
+%ifdef OPS_DRAFT
+; rows_fit(rbx = positions, r12 = the program): OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
+; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK
+rows_fit:
+    push r13
+    push r14
+    sub rsp,8
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r13,rax
+    call der_bytes
+    add r13,rax
+    call alt_bytes
+    add r13,rax
+    call ctx_bytes
+    add r13,rax
+    mov rcx,[rel g_env]
+    mov r14,[rcx+QE_VRAM_FREE]
+    sub r14,r13
+    jbe .r
+    mov dword [rel ops_ctx+OC_MAX_CHUNK],BIG_CHUNK
+.t: call rows_bytes                     ; (0 for MAX_CHUNK)
+    cmp rax,r14
+    jbe .ok
+    shr dword [rel ops_ctx+OC_MAX_CHUNK],1
+    jmp .t
+.ok:
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rel g_chunk_max],rax
+    cmp eax,MAX_CHUNK
+    je .r
+    lea rdi,[rel s_chunks]
+    call say
+    mov rdi,[rel g_chunk_max]
+    call say_dec
+    lea rdi,[rel s_chunks_of]
+    call say
+.r: add rsp,8
+    pop r14
+    pop r13
+    ret
+%endif
+
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
-; of what a chunk reads, and more tokens read them only once too
+; of what a chunk reads, and more tokens read them only once too. For Qwen3.5's mixtures too, if
+; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; TIE_CHUNK's, fit or not
 rows_max:
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
     mov rcx,[rel g_arch]
+    mov rdx,'qwen35mo'
+    cmp [rcx],rdx
+    jne .q4
+    cmp dword [rel g_rows_fit],0        ; (a second start: g_chunk_max is the first's)
+    jne .set
+    mov rcx,[rel g_chunk_max]
+    test rcx,rcx
+    jnz .asked
+    mov dword [rel g_rows_fit],1
+    jmp .set
+.asked:
+    cmp rcx,rax
+    jbe .set
+    lea eax,[rcx+63]
+    and eax,-64
+    jmp .set
+.q4:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     jne .set
@@ -6030,6 +6101,8 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
+s_chunks:       db "ops: prompts go in chunks of up to ", 0
+s_chunks_of:    db " tokens", 10, 0
 align 4
 q36_sms:        dd 0                    ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
@@ -6074,6 +6147,7 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
+g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)

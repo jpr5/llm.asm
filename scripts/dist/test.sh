@@ -1809,6 +1809,21 @@ for _r in $(awk -F '\t' '$4 == "fetch" && $10 ~ /container-nvidia-linux/ {print 
 	reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" "$_r" gpu-container "$T/lic-$_r"
 	check "licenses: $_r, a GPU container without its model" sh -c "[ $_rc -eq 0 ] && grep -q '^Model file: not in this image' '$T/lic-$_r/NOTICE.TXT' && grep -q '^CA certificates' '$T/lic-$_r/NOTICE.TXT' && ! grep -q '@' '$T/lic-$_r/NOTICE.TXT'"
 done
+# the file that a row pins is the file whose answers were recorded, on a GPU too (Qwen3.8-27B's aren't: docs/GPU-OPS.md)
+runs python3 - "$SRC" <<'PY'
+import csv, json, os, sys
+top, seen = sys.argv[1], 0
+for r in csv.DictReader(open(top + "/scripts/dist/models.tsv"), delimiter="\t"):
+    if r["kind"] != "fetch" or "container-nvidia-linux" not in r["forms"].split(",") or r["row"] == "qwen3.8-27b-q4_k_m":
+        continue
+    pins = [l.rstrip("\n").split("\t") for l in open("%s/scripts/dist/pins/%s.tsv" % (top, r["row"])) if not l.startswith("#")]
+    text = open("%s/tests/exact/answers/recorded/%s.json" % (top, r["row"])).read()
+    if not all(p[1] in text and p[3] in text for p in pins) or "nvidia" not in text.lower():
+        sys.exit("%s: not the recorded file, or no GPU gave its answers" % r["row"])
+    seen += 1
+print(seen, "rows")
+PY
+check "GPU containers: each row pins the file that ran" out_has "^7 rows"
 check "licenses: Nemotron 3.5's own licence" cmp "$T/lic-nemotron-3.5-lightning-30b-a3b-q4_0/WEIGHTS-LICENSE.TXT" "$SRC/licenses/weights-nemotron-3.5-lightning-30b-a3b.txt"
 check "licenses: Qwen4's PLE table" grep -q "^PLE table: not in this image" "$T/lic-qwen4-35b-a3b-ud-iq4_xs/NOTICE.TXT"
 reset; runs env PROJECT=tie OWNER=jpr5 COPYRIGHT_NOTICE='Copyright (c) 2026 X' sh "$SRC/scripts/dist/licenses.sh" gpt-oss-20b-mxfp4 raw "$T/lic-disk"

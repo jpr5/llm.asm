@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""fetch_container_test.py IMAGE [--says TEXT] [--pins] -- a GPU container that downloads its model, tried without a GPU
+"""fetch_container_test.py IMAGE [--pins] -- a GPU container that downloads its model, tried without a GPU
 
 The image's own settings name files of 12 to 21 GB.  Here it gets others: small ones, from a server on this machine with a
 certificate of its own.  It has to
   download them, going on where the server cut it off, say so to who asks meanwhile, and then start the engine, which
-    finds no GPU and says TEXT
+    opens the model and says SAYS.  (There is nothing in these to run; that the engine finds no GPU here is checked
+    with the images that have their model in them, whose program is the same)
   start again on the same volume without asking the server for anything
   go on with a part that an earlier start left behind
   refuse a file with other bytes, and one that is too long, and leave neither in the volume
@@ -18,6 +19,7 @@ import http.server
 import json
 import os
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,6 +30,14 @@ import urllib.request
 import uuid
 
 SIZE = {"MODEL": 24 << 20, "PLE": 6 << 20}
+SAYS = " MiB mapped"
+
+
+def gguf(arch, size):
+    """A GGUF file of one key, its architecture, and noise"""
+    key, value = b"general.architecture", arch.encode()
+    b = b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value
+    return b + os.urandom(size - len(b))
 
 
 def docker(*a, check=True):
@@ -89,7 +99,8 @@ class Try:
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], check=True, stderr=subprocess.DEVNULL)
         os.chmod(tmp, 0o755)
         os.chmod(cert, 0o644)
-        Files.files = {v: b"GGUF" + os.urandom(SIZE[v] - 4) for v in self.names}
+        arch = "qwen4exp" if "PLE" in self.names else "qwen3"
+        Files.files = {v: gguf(arch, SIZE[v]) for v in self.names}
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
         c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         c.load_cert_chain(cert, key)
@@ -154,14 +165,14 @@ class Try:
 
         kept = self.volume()
         at = ["-v", kept + ":/models"]
-        log = self.until(self.start("cut", at), self.a.says)
-        self.check("downloads %s, checks them and starts the engine" % " and ".join(self.names), self.a.says in log and log.count("downloaded and checked") == len(names), log)
+        log = self.until(self.start("cut", at), SAYS)
+        self.check("downloads %s, checks them and starts the engine" % " and ".join(self.names), SAYS in log and log.count("downloaded and checked") == len(names), log)
         self.check("goes on where it was cut off", all(any(w == "cut" and n == v and r for w, n, r in Files.seen) for v in self.names), Files.seen)
         self.check("keeps them in the volume, each with its check file", self.left(kept) == whole, self.left(kept))
 
         n = len(Files.seen)
-        log = self.until(self.start("cut", at), self.a.says)
-        self.check("starts again without a download", self.a.says in log and len(Files.seen) == n, log)
+        log = self.until(self.start("cut", at), SAYS)
+        self.check("starts again without a download", SAYS in log and len(Files.seen) == n, log)
 
         part = self.volume()
         c = self.start("slow", ["-v", part + ":/models"])
@@ -175,15 +186,15 @@ class Try:
         docker("stop", "-t", "10", c)
         self.check("keeps the part when it is stopped", self.left(part) == [names[0] + ".part"], self.left(part))
         n = len(Files.seen)
-        log = self.until(self.start("cut", ["-v", part + ":/models"]), self.a.says)
+        log = self.until(self.start("cut", ["-v", part + ":/models"]), SAYS)
         first = Files.seen[n:][:1]
-        self.check("the next start goes on with the part", self.a.says in log and first and first[0][2] not in (None, "bytes=0-"), (first, log))
+        self.check("the next start goes on with the part", SAYS in log and first and first[0][2] not in (None, "bytes=0-"), (first, log))
 
         for way, says in (("wrong", "expected"), ("long", "larger than MODEL_SIZE")):
             v = self.volume()
             c = self.start(way, ["-v", v + ":/models"])
             log = self.until(c, "no such line")
-            self.check("refuses a file that is %s" % way, says in log and self.a.says not in log and docker("inspect", "-f", "{{.State.ExitCode}}", c) == "1", log)
+            self.check("refuses a file that is %s" % way, says in log and SAYS not in log and docker("inspect", "-f", "{{.State.ExitCode}}", c) == "1", log)
             self.check("and leaves nothing of it", self.left(v) == [], self.left(v))
 
         n = len(Files.seen)
@@ -212,7 +223,6 @@ class Try:
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split("\n")[0])
     p.add_argument("image")
-    p.add_argument("--says", default="cannot open /dev/nvidiactl")
     p.add_argument("--pins", action="store_true")
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:

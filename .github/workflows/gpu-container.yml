@@ -288,7 +288,7 @@ jobs:
           fi
           ls -l kit.tgz
           if [ -n "$FETCH" ]; then
-            python3 scripts/gpu/fetch_container_test.py "$IMG" --says "$SAYS" --pins
+            python3 scripts/gpu/fetch_container_test.py "$IMG" --pins
             exit 0
           fi
           docker run -d --name tie-gpu-check -e NO_API_KEY=1 --read-only --cap-drop ALL "$IMG" > /dev/null

@@ -14,8 +14,8 @@ has to go on to its SM120 driver code and kernels by itself.
             with their arguments, in fast and exact mode
   refused   exact mode for a file whose kind has not run in it on such a card, and what the sm120 pack cannot
             compute: exit 78 and the reason on the last line
-  mixtures  gpt-oss's, Qwen3.5's experts under test on such a card (80 SMs, not a DGX Spark's 48): every launch of a prompt and of
-            a written token finds its kernel
+  mixtures  Qwen3.5's experts in fast mode, and gpt-oss's and Qwen3.5's under test, on such a card (80 SMs, not a DGX Spark's 48):
+            every launch of a prompt and of a written token finds its kernel
 
 make test-gpu-blackwell builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
@@ -104,11 +104,13 @@ def main():
             check("%s, %s mode: does not start" % (name, mode[2:]), r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last))
         with open(os.path.join(td, "ids"), "w") as f:
             f.write(",".join(str(30 + i % 900) for i in range(600)))
-        for name, path, how in (("gpt-oss", "oss.gguf", "TIE_FAST"), ("gpt-oss", "oss.gguf", "TIE_EXACT"), ("Qwen3.5-35B-A3B's kind", "moe35.gguf", "TIE_EXACT")):
+        save("moe35f.gguf", gen_fam_gguf.build_moe(rng(7), False, True))
+        for name, path, how, val in (("gpt-oss", "oss.gguf", "TIE_FAST", "t"), ("gpt-oss", "oss.gguf", "TIE_EXACT", "t"), ("Qwen3.5-35B-A3B's kind", "moe35.gguf", "TIE_EXACT", "t"),
+                                     ("Qwen3.5-35B-A3B's kind", "moe35f.gguf", "TIE_EXACT", "0")):
             for chunk in (1, 7, 40, 512):
                 r = subprocess.run([v.OPS, path, "ids", "ids", "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
-                                   env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: "t"}))
-                check("%s under test, %s=t, %d tokens at once: it reads and writes" % (name, how, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr and "ops_err" not in r.stderr,
+                                   env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: val}))
+                check("%s, %s=%s, %d tokens at once: it reads and writes" % (name, how, val, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr and "ops_err" not in r.stderr,
                       r.stderr[-300:] if r.returncode or "ops_err" in r.stderr else "")
         # (ctx: the engine's context for the file; exact mode's arguments hold it)
         for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "65536", (1, 9, 70, 513))):

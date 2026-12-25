@@ -5,7 +5,8 @@ The no-OS GPU image on AWS with a disk that lies. Whoever runs the machine has t
 question for a block with other bytes than the first. The disk here is a program (NBD), the TPM is swtpm, whose log has
 the measurements. What PCR 15 gets has to be the SHA-256 of the bytes that the image uses (x86/baremetal/platform/late.asm).
 
-  honest     the model's own SHA-256, and every block of it read once after the firmware has gone
+  honest     the model's own SHA-256, and every block of it read once (but for those at its ends, which the firmware
+             reads too when they lie beside a file of its own)
   flipped    one bit differs in the only reading: the measurement is that of the changed file
   again      whatever is asked for a second time comes back changed: measured is what was served last
   checked    the same two with a check file: the image stops, and measures nothing
@@ -37,6 +38,7 @@ sys.path.insert(0, os.path.join(TOP, "aarch64", "baremetal", "tests"))
 import bm_test  # noqa: E402
 
 PAGE = 4096
+EDGE = 64                                   # pages: the firmware reads more than it's asked for, so what's beside another file too
 CFG = "mode=server\nmodel=model.bin\nport=8080\nmetadata=off\n"
 MARK = b"the host's own bytes, in no hash" * 2
 LISTENS, CHANGED = b"http: listening", b"the model on the disk is not the one that was read at the start"
@@ -56,7 +58,7 @@ class Disk:
         self.served = bytearray(model)      # the model as the image has got it last
         self.pages = (len(model) + PAGE - 1) // PAGE
         self.at, self.reads = self.find(model), {}
-        self.late = False                   # the image's own driver reads: the firmware never asks for the first page
+        self.late = False                   # the image's own driver reads: the firmware never asks for the middle
         self.listener = socket.socket(socket.AF_UNIX)
         self.listener.bind(sock)
         self.listener.listen(4)
@@ -81,6 +83,9 @@ class Disk:
             raise SystemExit("host_test: the model isn't on the disk in whole pages")
         return out
 
+    def inside(self, page):
+        return EDGE <= page < self.pages - EDGE
+
     def answer(self, off, n):
         self.f.seek(off)
         b = bytearray(self.f.read(n))
@@ -88,14 +93,14 @@ class Disk:
             page = self.at.get(at)
             if page is None:
                 continue
-            self.late = self.late or page == 0
-            self.reads[page] = count = self.reads.get(page, 0) + self.late
+            self.reads[page] = count = self.reads.get(page, 0) + 1
             lo, hi = max(at, off), min(at + PAGE, off + n)
             middle = page == self.pages // 2
+            self.late = self.late or middle
             if (self.mode == "flipped" and middle) or (self.mode == "second" and middle and count == 2) or \
-                    (self.mode == "third" and count == 3):
+                    (self.mode == "third" and self.inside(page) and count == 3):
                 b[lo - off] ^= 1
-            if self.mode == "again" and count > 1:
+            if self.mode == "again" and count > 1 and page >= EDGE:    # (not the header: a bent one isn't served)
                 b[lo - off] ^= 1
             if self.mode == "tail" and page == self.pages - 1 and self.late:
                 end = at + len(self.served) % PAGE
@@ -286,7 +291,8 @@ def main():
         subprocess.run([sys.executable, os.path.join(TOP, "scripts", "tiecrc.py"), "write", "--part", str(8 << 20), "-o", crc, f.name],
                        check=True, stdout=subprocess.DEVNULL)
         s, ev, disk, _ = boot(a, a.efi, model, "honest")
-        case("honest", LISTENS in s and len(ev) == 4 and ev[2] == sha(model) and set(disk.reads.values()) == {1}, s)
+        case("honest", LISTENS in s and len(ev) == 4 and ev[2] == sha(model) and
+             {n for page, n in disk.reads.items() if disk.inside(page)} == {1}, s)
         for mode in ("flipped", "again"):
             s, ev, disk, _ = boot(a, a.efi, model, mode)
             case(mode, LISTENS in s and len(ev) == 4 and ev[2] == sha(disk.served) and (mode == "again" or ev[2] != sha(model)), s)

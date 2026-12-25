@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/kq128_args.inc - predicates and argument writers of the
-; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles; for Gemma 4 kh_tiles),
+; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles), or an A10G too (kh_tiles),
 ; the dense IMMA GEMMs' conditions (p_kqd) with M a multiple of 128.
 ;
 ; The gate|up product with its SwiGLU (p_kh_glu, q_kh_glu) writes the down
@@ -92,7 +92,8 @@ p_kh:
     jmp kh_tiles
 .r: ret
 
-; kh_tiles() -> eax 1: a GPU that takes these tiles for Q4_K and Q6_K: Ada, and for Gemma 4 an A10G too
+; kh_tiles() -> eax 1: a GPU that takes these tiles for Q4_K and Q6_K: Ada, and an A10G for the families that were
+; faster with them there: Muse Glimmer, Qwen3, Llama and Gemma 4
 ; (gm_mode; the 12B's file has run there with them). Keeps rdi, rsi, rdx
 kh_tiles:
     call kh_sm89
@@ -101,6 +102,16 @@ kh_tiles:
     test dword [rel ops_mode],PM_FTEST  ; (under test there for every dense model)
     setnz al
     jnz .r
+    mov eax,1
+    cmp dword [rel g_arch_buf],'muse'
+    je .r
+    cmp dword [rel g_arch_buf],'llam'
+    je .r
+    cmp dword [rel g_arch_buf],'qwen'
+    jne .g
+    cmp word [rel g_arch_buf+4],'3'     ; ("qwen3" and its end)
+    je .r
+.g: xor eax,eax
     cmp dword [rel g_arch_buf+4],'a4'
     jne .r
     test dword [rel ops_mode],PM_GMF

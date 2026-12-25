@@ -21,5 +21,5 @@
  {"family": "qwen4", "title": "Qwen4", "cpu": "yes", "nvidia": "on the A10G, L4 and L40S, Unsloth's UD-IQ4_XS; others refuse to start", "amd": "no", "metal": "yes"},
  {"family": "gptoss", "title": "gpt-oss", "cpu": "yes", "nvidia": "on the A10G, L4 and L40S; others refuse to start", "amd": "no", "metal": "no"},
  {"family": "gemma4moe", "title": "Gemma 4 26B-A4B", "cpu": "yes", "nvidia": "on the A10G, L4 and L40S; others refuse to start", "amd": "no", "metal": "no"},
- {"family": "nemotronmoe", "title": "Nemotron 3 Nano and 3.5 Lightning 30B-A3B", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"}
+ {"family": "nemotronmoe", "title": "Nemotron 3 Nano and 3.5 Lightning 30B-A3B", "cpu": "yes", "nvidia": "3.5 Lightning on the A10G, L4 and L40S; others refuse to start", "amd": "no", "metal": "no"}
 ]

@@ -551,7 +551,10 @@ is the squared ReLU of `up`. The experts run on `moe_lists_args.inc`. Nemotron
 the pack's Q4_K rows. A prompt's tokens go through `k_x_gd_q40`, with its operands in shared
 memory; up to 15 tokens through `k_x_ge_q40`, a product a route. `k_x_nm_tiles` turns the
 experts' lists of tokens into a list of tiles of 64, so the product has a CTA for each tile
-that has tokens, and not for each that could have.
+that has tokens, and not for each that could have. Such a CTA takes two groups of 64 rows in
+turn (`XGS_ROWS`): it loads the first weights of the second while it computes the last products of
+the first. Before, it stood still at the start of every group, and it's alone on its SM. Both
+prompt kernels load whole cache lines of 128 bytes, the tokens' codes and the Q8_0 weights alike.
 
 *Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
 layer, so most of what it reads from memory is their weights. A longer chunk reads them once
@@ -570,14 +573,12 @@ results: one launch squares the experts' rows and the shared expert's (`moe_glu 
 (`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
 share, in as many waves as leave a warp 8 at most.
 
-*Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B. So that file
-starts in fast mode on the cards of this pack, and in exact mode on those three (`x_ran`, by the
-architecture `nemotron_h`). Its rows are in `mamba_rows.inc`, `nemotron_rows.inc` and
-`q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts and
-Granite's start in neither mode: the experts' rows and the attention with 16 heads a KV
-head are `MROW`s, a `TROW` and an `XROW` in one ("Rows that no card has run"). `tie build`
-has no GPU form for any of these models; `scripts/gpu/container.sh` makes the container for
-the 4B ([gpu/README.md](../gpu/README.md#the-gpu-container)).
+*Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B and Nemotron 3.5
+Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in
+exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotron_rows.inc`, `nmoe_rows.inc` and
+`q5r_rows.inc`, and `p_nh` keeps every other file out of them. Files with experts of other types
+and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
+`scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
 On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24, 2026),
 against the CPU engine with `--exact` on the same machine:
@@ -592,6 +593,12 @@ against the CPU engine with `--exact` on the same machine:
   the same bytes.
 - Fast mode, the 4B: KL to exact mode's logits 0.9e-3 to 1.3e-3 after prompts of 100, 106
   and 700 tokens, with the same top token.
+- ggml-org's `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf`: all logits after prompts of 1, 3, 130,
+  600 and 2,000 tokens and one of real text, the same bytes as the CPU engines'; the five recorded
+  requests, the recorded tokens. Here the CPU engines ran elsewhere
+  ([VERIFICATION.md](VERIFICATION.md#nemotron-35-lightning-30b-a3b-q4_0-real-file)), and the context was 4,096 tokens.
+- Fast mode, 3.5 Lightning: KL to exact mode's logits at most 7.3e-3 after the same prompts, with
+  the same top token.
 
 Speed of fast mode with `lbench` (medians; 128 tokens written), llama.cpp v1.2.0
 (`-ngl 99 -fa 1`) on the same L4 and L40S and file:
@@ -612,7 +619,23 @@ Exact mode on the same machines, and what it costs against fast mode:
 | L4 | 3,640 (26%) | 3,020 (35%) | 77.1 (3%) |
 | L40S | 10,270 (18%) | 8,920 (28%) | 188.6 (3%) |
 
-Of a written token on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
+Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
+
+| tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
+|---|---|---|---|---|---|---|
+| A10G | 4,584 | 3,120 | 6,397 | 4,301 | 138.7 | 137.2 |
+| L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
+| L40S | 9,521 | 10,030 ± 275 | 14,831 | 10,146 | 194.7 | 194.5 |
+
+Its exact mode, and what it costs against fast mode:
+
+| tokens/s | prompt of 512 | prompt of 2,048 | writing |
+|---|---|---|---|
+| A10G | 4,028 (12%) | 4,830 (24%) | 135.7 (2%) |
+| L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
+| L40S | 8,857 (7%) | 12,104 (18%) | 190.5 (2%) |
+
+Of a written token of the 4B on the L4 in fast mode, the matrices are 86%: the Q5_0 ones 45%, the
 Q4_K ones 17%, the LM head and the other Q8_0 one 14%.
 
 `make test-exact-gpu-prompts-mamba` and

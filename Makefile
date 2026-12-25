@@ -4260,6 +4260,7 @@ test-gpu-iq4:
 .PHONY: test-gpu-iq4xs
 test-gpu-iq4xs:
 	$(PYTHON) tests/exact/gpu/test_iq4xs.py
+	$(PYTHON) tests/exact/gpu/test_moe_ahead.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc

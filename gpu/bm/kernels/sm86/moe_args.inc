@@ -830,6 +830,41 @@ q_mg_small:
     pop rbx
     ret
 
+; q_mg_ahead(rdi = the bank of a grouped GEMM, ecx, edx = its grid's X and Y, r8d = quarters of
+; an SM's workgroups): the workgroup whose rows each has come into the L2 cache (scripts/gpu/moe_ahead.py)
+; is so many quarters times the SMs later; none with r8d = 0, or on GA10x, whose cache doesn't hold
+; them. Keeps the registers but r8, r9
+%ifndef MG_GU
+%define MG_GU 0                         ; quarters of what the GPU runs at once: gate and up (two workgroups
+%define MG_DN 0                         ; an SM), down (four); (no card has run them yet)
+%endif
+q_mg_ahead:
+    push rax
+    push rdx
+    push rcx
+    mov dword [rdi+QA(0x50)],0
+    mov [rdi+QA(0x54)],ecx
+    push r8
+    call kh_sm89
+    pop r8
+    mov ecx,[rsp]
+    test eax,eax
+    jz .r
+    mov eax,[rel ops_ctx+OC_SMS]
+    imul eax,r8d
+    shr eax,2
+    jz .r
+    xor edx,edx
+    div ecx
+    mov [rdi+QA(0x48)],edx
+    mov [rdi+QA(0x4c)],eax
+    mov edx,[rsp+8]
+    mov [rdi+QA(0x50)],edx
+.r: pop rcx
+    pop rdx
+    pop rax
+    ret
+
 ; a chunk of 16 or more (upstream's .moe grouped path): the bucketing into
 ; compact expert descriptors (counts, a scan, a scatter of (token, slot,
 ; weight) by expert), the grouped Q4_K gate | up GEMM with SwiGLU into the
@@ -955,6 +990,8 @@ q_mg_grp:
     mov edx,r14d
     shr edx,6
     add edx,[rbx+MOA_NEXP]
+    mov r8d,2 * MG_GU
+    call q_mg_ahead
     QG rax, ecx, edx, 1
     ; down with the route's weight
     lea rsi,[rel q35_k_moe_grouped_q5k_hmma]
@@ -991,6 +1028,8 @@ q_mg_grp:
     mov edx,r14d
     shr edx,6
     add edx,[rbx+MOA_NEXP]
+    mov r8d,4 * MG_DN
+    call q_mg_ahead
     QG r15, ecx, edx, 1
     ; the routes' sum in rank order: OUT += (add) or = it
     QNEW q35_k_moe_scatter_add, 32, 0x400, 128, 9, 4096

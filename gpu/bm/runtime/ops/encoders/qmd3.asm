@@ -150,9 +150,6 @@ enc_init:
 %ifdef QMD_V02
     jmp .noprof                         ; (no profiling on v02_02)
 %endif
-%ifdef SASS_SM120
-    jmp .noprof                         ; (not on v05 yet)
-%endif
     mov edi,MAX_SLOTS * 32              ; end stamps, then segment start stamps
     mov esi,ALLOC_SYS
     call fam_alloc

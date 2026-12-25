@@ -581,7 +581,7 @@ The image has a third set of kernels, for NVIDIA's
 Blackwell GPUs, and takes them when the driver says that the card is one.  Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
 can't run stops with the reason.  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
 its arithmetic ran on an RTX PRO 6000, driver 610.43.02, and gave the CPU engines'
-bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  For every
+bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  An RTX PRO 4500 gave Qwen3-4B's recorded answers.  For every
 other file `TIE_EXACT=1` stops the container with the reason.  Give the card to one container
 ([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
 
@@ -589,8 +589,9 @@ Run on December 23, 2026 on an RTX PRO 4500 Blackwell (AWS g7.2xlarge), NVIDIA's
 driver 610.43.02, with the three device nodes by name, read-only and without
 capabilities: Qwen3-4B, ready 4 s after the start, answered three requests in
 fast mode.  On an RTX PRO 6000 the engine and the Go server ran without the
-container.  Not run: the container on an RTX PRO 6000, Qwen3.5 in the container,
-`--gpus all`, exact mode on an RTX PRO 4500 with 0.2.  `make
+container.  On December 25 the engine and the
+Go server ran Qwen3-4B on the RTX PRO 4500 in exact mode, also without the container.
+Not run: the container on an RTX PRO 6000, Qwen3.5 in the container, `--gpus all`.  `make
 test-gpu-blackwell` checks its start and its launches without a card.
 
 ### Tests without a card

@@ -72,6 +72,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "exact_gptoss.inc"
 %include "exact_gemms.inc"
+%include "exact_gemmw.inc"              ; ... in tiles of 128 rows
 %include "exact_q5r.inc"                ; Nemotron (nemo120_rows.inc)
 %include "exact_scanp.inc"
 %include "exact_mamba.inc"

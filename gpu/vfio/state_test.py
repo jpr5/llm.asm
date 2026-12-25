@@ -4,7 +4,7 @@
 The state block (a chunk's length, its first position, a step's token) and a prompt's ids from request to request, without
 a GPU: the container's engine linked against the tracing NVRM with TRACE_DATA=1 (scripts/gpu/test_state.sh requests).
 
-  where     on sm86 and the V100 the block is card memory that the CPU writes, on a Blackwell card the computer's
+  where     on sm86, the V100 and Blackwell the block is card memory that the CPU writes
   requests  what every launch of a request is given (its kernel, its grid, the block and the chunk's ids at that submit)
             is what a new engine gives it: after a request that was cancelled between two of its prompt's chunks or
             between two tokens, after a longer one, after several; fast and exact mode, and with drafts by Qwen4's
@@ -225,7 +225,7 @@ def main():
             va, flags = block_of(b)
             return given(b, at, len(b), va), flags, end, notes
 
-        for card, prog, want in (("sm86", a.gpu, 16), ("a V100", a.volta, 16), ("a Blackwell card", a.blackwell, 1)):
+        for card, prog, want in (("sm86", a.gpu, 16), ("a V100", a.volta, 16), ("a Blackwell card", a.blackwell, 16)):
             if prog:
                 _, flags, _, _ = run(prog, ll, "--fast", 64, base, [], (list(range(5, 12)), 2))
                 check("%s: the block is %s memory" % (card, "the card's" if want == 16 else "the computer's"), "" if flags & 17 == want else "flags %d" % flags)

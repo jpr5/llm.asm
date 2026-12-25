@@ -1,10 +1,11 @@
 ; ============================================================================
 ; kernels/sm86/new120_rows.inc - Blackwell: exact mode's matrices of the dense Qwen3 and
 ; Qwen3.5 files on the kernels for a row in one piece (exact_gemvr.inc) and for a prompt's
-; tiles in shared memory (exact_gemms.inc): a DGX Spark's GPU ran them right (gpu/chips.tsv), so
-; they are ahead of the older rows there (x_new, exact_moe_args.inc; gpu/arm64 always). And
-; Qwen3's prompt attention that reads the keys once (exact_attnp.inc), which no Blackwell card
-; has run: under test (TIE_EXACT=t; tie-nv's HOW 8)
+; tiles in shared memory (exact_gemms.inc): a DGX Spark's GPU and then an RTX PRO 4500 ran them
+; right, so they are ahead of the older rows there (x_new, exact_moe_args.inc; gpu/arm64 always).
+; And Qwen3's prompt attention that reads the keys once (exact_attnp.inc): under test (TIE_EXACT=t;
+; tie-nv's HOW 8).  The RTX PRO 4500 ran it right too, but it needs up to 256 MB that nothing counts
+; when the context's size is chosen
 ; ============================================================================
 ; ---- one token
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv_n, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0

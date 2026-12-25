@@ -566,7 +566,7 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
-    cmp dword [rel pack_name],'sm12'    ; (no Blackwell card has, however many SMs it has)
+    cmp dword [rel pack_name],'sm12'    ; (on Blackwell only for a test, however many SMs it has)
     je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
@@ -4309,15 +4309,17 @@ alloc_forms:
     mov r12,[rel g_maxk]
     lea rbx,[rel ops_ctx]
     ; the state block and ids: coherent system memory; STATE_VRAM (ops.sh,
-    ; ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
+    ; ops_sm120.sh, ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
     ; engine mirrors its state there (GMOD_VA_VRAM_STATE): a prompt chunk's
     ; kernels read it from every CTA, over PCIe from system memory (a V100's
     ; 512-token prefill: 286 ms there, 92 ms in VRAM)
     mov edi,16384
-%ifdef STATE_VRAM
-    mov esi,ALLOC_BARVRAM & ~8
-%else
     mov esi,ALLOC_SYS
+%ifdef STATE_VRAM
+    cmp qword [rel g_fam_send],0        ; (a card in confidential mode: the CPU can't write its
+    jne .state                          ; memory, and the server copies the block, gpu/bm/cc)
+    mov esi,ALLOC_BARVRAM & ~8
+.state:
 %endif
     call fam_alloc
     test rax,rax

@@ -3596,7 +3596,7 @@ baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # instance with NitroTPM (nitro.asm) and measures the GPU's firmware too, and takes a model
 # larger than the memory (pager.asm) and a second file (ple.asm). nitro-echo is the same with
 # the test engine.
-BMX_GPU_SRC := $(BMX_PLAT_SRC) $(BMX_NITRO_SRC) nvme pager ple
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)

@@ -416,7 +416,7 @@ x_ml_glu:
     mov r11d,[rbx+MOA_USED]
     imul r11d,[rbx+OPA_ROWS]
     mov ebx,eax
-.gvr:                                   ; each route's rows are rounded up to whole CTAs: when that
+.gvs:                                   ; each route's rows are rounded up to whole CTAs: when that
     mov [r15+256+0x1bc],ebx             ; makes more than there is room for, a row more a warp
     lea r8d,[rbx*4]
     lea eax,[r9+r8-1]
@@ -426,7 +426,7 @@ x_ml_glu:
     imul eax,r11d
     inc ebx
     cmp eax,r10d
-    ja .gvr
+    ja .gvs
     pop rbx
     jmp .gvg
 .gv16:

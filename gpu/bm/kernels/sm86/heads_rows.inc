@@ -54,6 +54,9 @@ EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_h_mm, 
 ; ---- Q8_0 rows of 128 k + 64 values (gpt-oss: 2880, Nemotron 3 Nano: 3136, Gemma 4
 ; 26B-A4B's feed-forward: 2112), exact, any family. A few tokens' matrices: newx_rows.inc
 EROW OP_EMBED, WT_Q8_0, LP, ANY, 0, 0, FMT_F32, PC_ANY, p_h_k64, 0, k_h_embed_q80, 72, 0x400, 256, 1, a_h_embed, 0, 0, 0
+%ifndef XGL_OFF
+XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgl, 0, 26, 0
+%endif
 XROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_w, 0, k_x_gw_q80, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_n, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LP, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_k64, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x_mv, 0, 0, 0

@@ -173,6 +173,7 @@ jobs:
           - { what: Qwen3.5, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
           - { what: experts, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=experts }
           - { what: heads and rows, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=heads }
+          - { what: wide attention, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=wide }
           - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7

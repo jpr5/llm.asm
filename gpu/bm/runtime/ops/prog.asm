@@ -4386,6 +4386,10 @@ alloc_forms:
     jz .oom
     mov [rbx+OC_Q8B_SS],rax
     mov edi,KQ_FX_BYTES                 ; stream-K partial tiles of its GEMMs
+    mov eax,[rel ops_ctx+OC_SMS]        ; (a tile of 128 x 128 for each SM: q_nh80)
+    shl eax,16
+    cmp eax,edi
+    cmova edi,eax
     xor esi,esi
     call fam_alloc
     test rax,rax

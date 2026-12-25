@@ -7,17 +7,17 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Family | CPU | NVIDIA GPU images |
 |---|---|---|
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build` |
-| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only |
+| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only.  Qwen3.8-27B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)) |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
-| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
-| Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
+| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G and the L4, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
+| Qwen4-35B-A3B | ARM64, x86-64, from source | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
 | Nemotron 3 Nano 4B | ARM64, x86-64 | container with `scripts/gpu/container.sh`; exact mode on the A10G, L4 and L40S ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
-| Nemotron 3.5 Lightning 30B-A3B | ARM64, x86-64 | container with `scripts/gpu/container.sh`, on the A10G, L4 and L40S, ggml-org's Q4_0 file, in exact and fast mode ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
-| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B and 31B: container with `scripts/tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S.  The 12B doesn't start yet ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
+| Nemotron 3.5 Lightning 30B-A3B | ARM64, x86-64 | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/gpu/container.sh`; on the A10G, L4 and L40S, ggml-org's Q4_0 file, in exact and fast mode ([more](GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) |
+| Gemma 4 12B, 31B and 26B-A4B | ARM64, x86-64 | 26B-A4B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)); container with `scripts/tie build`; exact mode on the A10G, L4 and L40S, the 31B's on the L40S ([more](GPU-OPS.md#gemma-4-12b-31b-26b-a4b)) |
 | Muse Glimmer 1.5 30B | ARM64, x86-64 | on the A10G, L4 and L40S, Meta's Q4_K file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#muse-glimmer)) |
-| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: container with `scripts/tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
+| gpt-oss-20b | ARM64, x86-64 | on the A10G, the L4 and the L40S, ggml-org's MXFP4 file, in exact and fast mode: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/tie build` ([more](GPU-OPS.md#gpt-oss-on-sm86)) |
 | Qwen3-Next, Gemma 4 E2B and E4B, Inkling 2 Mini, Nemotron 3 Nano 30B-A3B, Nemotron 3.5 Lightning 30B-A3B, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 
@@ -882,7 +882,7 @@ Not run: speed on a CPU machine of its own, files with other K-quants (Unsloth's
 | Reasoning | a reply is messages of thoughts and of text; the text is the answer. `--think` (the server's `think`) also writes the thoughts between `<think>` and `</think>`. The server's `reasoning_effort` takes `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` (0, 0.1, 0.2, 0.7, 0.9, 0.99, 0.99); without it, and always in the no-OS images, 0.9, the template's default. At `none` the model can still think briefly. The thoughts count towards `max_tokens` |
 | Weights | the experts' gate and up rows as NVFP4 or Q4_K, their down rows as NVFP4, as the file has them; everything else as Q8_0 rows |
 
-Refused with one line: a file without the loop, attention-residual or window keys, a loop of varying length, RoPE, sizes past the buffers (512 experts, 32 per token, 128 layer runs), a vocabulary where `<|message_model|>` doesn't follow `<|message_user|>`, another template. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Tool calls are not offered. The GPU engines don't read it.
+Refused with one line: a file without the loop, attention-residual or window keys, a loop of varying length, RoPE, sizes past the buffers (512 experts, 32 per token, 128 layer runs), a vocabulary where `<|message_model|>` doesn't follow `<|message_user|>`, another template. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Tool calls are not offered. NVIDIA GPUs refuse it, because its kernels there are under test ([GPU-OPS.md](GPU-OPS.md#inkling-2-on-sm86)); the other GPU engines don't read it.
 
 Checked with generated files (`make test-inkling-a64`, `make test-inkling-x86`, `make test-inkling-cross`, [TESTING.md](TESTING.md)): token and chat ids; logits against a NumPy forward pass of llama.cpp's graph, past the window; the same bytes from the x86 engine and the ARM64 exact and run-time builds, prompts read in chunks or one token at a time; refusals. The exact reference (`tests/exact`, [EXACT.md](EXACT.md)) gives the same bytes for six small models.
 

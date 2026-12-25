@@ -1,0 +1,48 @@
+#!/bin/sh
+# test_fast_lists.sh [q4idx] -- fast mode's logits for a small file of Qwen3.5-35B-A3B's shapes (synth-q35moe-f6.gguf), from the op
+# runtime's kernels on the SASS emulator, against the CPU engine's exact ones (tests/exact/gpu/fast_prompts.py), after 600
+# equal tokens in one chunk.  The same few experts get them all, more than the 512 that one list of an expert's
+# tokens holds (gpu/bm/kernels/sm86/moe_args.inc mg6_proj).
+# q4idx: for a small file of Qwen4-35B-A3B's shapes whose indexer keeps 16 cells, past the 19 positions where it keeps
+# every one: a chunk that crosses them, generated tokens that do, chunks of 8, a longer one; and not the logits of the
+# same file with every cell kept.  CASES: others.
+# Needs python3 with numpy, and build/asm-llm-qwen35 (CPU_ENGINE=FILE: another).  No GPU.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+fam=${1:-q35moe}
+out=$top/build/gpu/fprompts-$fam
+cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+[ -x "$cpu" ] || { echo "test_fast_lists: no CPU engine at $cpu (make inference MODEL_ARCH=qwen35)"; exit 1; }
+mkdir -p "$out"
+case $fam in
+q35moe) python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35moe-f6.gguf > "$out/gguf.log" ;;
+q4idx) python3 - "$top" "$out" <<'P'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "tests/exact"))
+import models_test as M
+for name, top in (("q4idx", 16), ("every-cell", 64)):
+    blob, table = M.qwen4(shape=dict(dim=512, heads=16, kv_heads=2, head_dim=256, rot=64, per=2, top_k=top, ih=4), table=M.IQ4NL, ffn_gate_exps=M.IQ4XS,
+                          ffn_up_exps=M.IQ4XS, ffn_down_exps=M.Q4K, attn_qkv_gate=M.Q5K, hc_attn_up=M.Q6K, hc_ffn_up=M.Q6K, ple_key=M.BF16T,
+                          ple_value=M.BF16T, token_embd=M.Q5K, output=M.Q6K)
+    for end, b in ((".gguf", blob), (".gguf.ple", table)):
+        with open(os.path.join(sys.argv[2], name + end), "wb") as f:
+            f.write(b)
+P
+	;;
+*) echo "usage: test_fast_lists.sh [q4idx]" >&2; exit 2 ;;
+esac
+sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
+CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+check() { python3 "$top/tests/exact/gpu/fast_prompts.py" --jobs "${JOBS:-4}" "$out/tieops-trace" "$cpu" "$@"; }
+if [ "$fam" = q4idx ]; then
+	c=
+	for k in ${CASES:-20 17+4 24:8+2 40}; do
+		n=${k%%[:+]*}
+		python3 -c "import sys; print(','.join(str((i * 7919 + 1013) % 150000 + 300) for i in range(int(sys.argv[1]))))" "$n" > "$out/ids$n"
+		c="$c $out/ids$k"
+	done
+	TIE_MAX_SEQ=64 check --not "$out/every-cell.gguf" "$out/q4idx.gguf" $c
+else
+	seq 600 | awk '{ printf "%s77", (NR > 1 ? "," : "") }' > "$out/ids"
+	TIE_MAX_SEQ=2048 check "$out/synth-q35moe-f6.gguf" "$out/ids:2048"
+fi

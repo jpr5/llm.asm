@@ -173,6 +173,8 @@ CASES.update({
     "gpt-oss": case(lambda: gptoss_test.build(rng(7)), n=24), "gpt-oss-f16": case(lambda: gptoss_test.build(rng(7)), n=24, kv=1),
     "gpt-oss-edge": case(lambda: gptoss_test.build(rng(7), edge=True, experts=32), n=24),
     "gpt-oss-window": case(lambda: gptoss_test.build(rng(7), layers=2, window=100), n=640),
+    # the 20B's proportions: 64 heads on 8, 32 experts, rows of 64 values times an odd number
+    "gpt-oss-wide": case(lambda: gptoss_test.build(rng(7), dim=448, heads=64, kvh=8, layers=2, experts=32, ffn=448, window=20), n=40),
 })
 
 

@@ -108,6 +108,7 @@ default rel
 %define EXT_TT          16              ; u32 (a count of 7) u32 per tensor decl: the types under test (0: none)
 %define EXT_CACHE       20              ; ... the expression of a position's bytes in a layer (-1: none)
 %define EXT_CHK         24              ; ... the check's expression (-1: none)
+%define EXT_VIS         32              ; u32 x 2 (a count of 9) the visits' count and layer expressions
 %define EXT_SHP         28              ; ... and u32 x 2 per tensor decl: weights per row, rows (-1: 1)
 
 ; field kinds
@@ -217,6 +218,9 @@ ops_entry:
     dec eax                             ; 1 or 2
     cmp eax,2
     jb .file
+%ifdef OPS_DRAFT
+    call gm_mode                        ; (the experts' rows depend on it)
+%endif
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
@@ -562,6 +566,8 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
+    cmp dword [rel pack_name],'sm12'    ; (no Blackwell card has, however many SMs it has)
+    je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
 .l: cmp dword [rcx],0
@@ -582,6 +588,8 @@ q35_ran:
     cmp r12d,6
     jne .no
     cmp r13d,WT_F32
+    je .no
+    cmp dword [rel pack_name],'sm12'    ; (nor a Blackwell card)
     je .no
     mov eax,[rel gpu_sm_count]
     cmp eax,142
@@ -1496,6 +1504,7 @@ prog_str:
 %define E_COUNT  15
 %define E_ENDS   0x26
 %define E_DRAFT  0x27
+%define E_VISIT  0x29
 %define E_META_MAX 0x24
 %define E_META_SUM 0x25
 %define E_SERVES 0x28
@@ -1570,6 +1579,8 @@ eval:
     je .serves
     cmp eax,E_DRAFT
     je .draft
+    cmp eax,E_VISIT
+    je .visit
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1809,6 +1820,10 @@ eval:
     mov eax,[rel g_L]
     PUSHV rax
     jmp .l
+.visit:
+    mov eax,[rel g_V]
+    PUSHV rax
+    jmp .l
 .brows:
     mov eax,[rel g_rows]
     PUSHV rax
@@ -1886,7 +1901,14 @@ eval:
     test rax,rax
     jz .absent
     cmp edx,9
-    jne .absent
+    je .mar
+    sub edx,4                           ; one value for every layer
+    cmp edx,1
+    ja .absent
+    mov esi,[rax]
+    PUSHV rsi
+    jmp .l
+.mar:
     mov ecx,[rax]
     sub ecx,4
     cmp ecx,1
@@ -2452,8 +2474,15 @@ type_ok:
     mov ecx,[rdi+TR_TYPE]
     cmp ecx,WT_MXFP4                    ; (in the masks' bit 31)
     je .mx
+    cmp ecx,WT_NVFP4                    ; (in bit 5: a type that ggml took back)
+    je .nv
+    cmp ecx,5
+    je .no
     cmp ecx,31
     jae .no
+    jmp .bit
+.nv:
+    mov ecx,5
     jmp .bit
 .mx:
     mov ecx,31
@@ -2537,9 +2566,20 @@ place:
     test eax,eax
     jnz .bad
     call tx_kind                        ; an expert stack (perm experts): the layout
-    cmp eax,3                           ; for its type there, where the pack has one
+    mov edi,[rbx+TR_TYPE]               ; for its type there, where the pack has one
+    cmp eax,5                           ; (perm floats: a BF16 matrix's)
+    jne .ex
+    cmp edi,WT_BF16
     jne .pl
-    mov edi,[rbx+TR_TYPE]
+    mov eax,3
+.ex:
+    cmp eax,3
+    jne .pl
+    cmp edi,WT_Q5_1                     ; (rows for fast mode's kernels alone)
+    jne .exl
+    test dword [rel ops_mode],PM_FTEST | PM_GMQ
+    jz .pl
+.exl:
     or edi,WT_EXPERTS
     call layout_of
     test rax,rax
@@ -2710,6 +2750,8 @@ plan_perm:
     cmp dword [r13],0
     je .none
     cmp dword [r13],3                   ; (place's)
+    je .none
+    cmp dword [r13],5
     je .none
     cmp dword [r13],4                   ; pad, of a tensor read in place: no room
     je .bad
@@ -3203,20 +3245,60 @@ ctx_bytes:
     mov r13d,[r12+rax+EXT_CACHE]
     cmp r13d,-1
     je .d
-    mov dword [rel g_L],0
-.l: mov eax,[rel g_L]
-    cmp eax,[rel g_nlayers]
+    xor r12d,r12d
+.l: call visits_n
+    cmp r12d,eax
     jae .z
+    mov eax,r12d
+    call visit_set
     mov edi,r13d
     call eval
     add rbx,rax
-    inc dword [rel g_L]
+    inc r12d
     jmp .l
-.z: mov dword [rel g_L],0
+.z: xor eax,eax
+    call visit_at0
 .d: mov rax,rbx
     pop r13
     pop r12
     pop rbx
+    ret
+
+; visits_n() -> eax: a loop's turns over the layers: as many as there are, or as the
+; program says (visits: a layer may come more than once)
+visits_n:
+    mov rcx,[rel g_prog]
+    mov eax,[rcx+PH_EXT]
+    test eax,eax
+    jz .l
+    add rcx,rax
+    cmp dword [rcx],9
+    jb .l
+    mov edi,[rcx+EXT_VIS]
+    jmp eval
+.l: mov eax,[rel g_nlayers]
+    ret
+
+; visit_set(eax = a visit): it is the one at hand, and its layer (g_V, g_L)
+visit_set:
+    mov [rel g_V],eax
+    mov rcx,[rel g_prog]
+    mov edx,[rcx+PH_EXT]
+    test edx,edx
+    jz .l
+    add rcx,rdx
+    cmp dword [rcx],9
+    jb .l
+    mov edi,[rcx+EXT_VIS+4]
+    sub rsp,8
+    call eval
+    add rsp,8
+.l: mov [rel g_L],eax
+    ret
+; none at hand (eax 0)
+visit_at0:
+    mov [rel g_V],eax
+    mov [rel g_L],eax
     ret
 
 ; der_bytes() -> rax: the bytes derive_weights allocates for the layouts
@@ -3305,9 +3387,12 @@ rows_bytes:
     cmova r15,rax
     jmp .a
 .d: lea rax,[r15+r14*2]
-    mov rcx,[rel g_arch]                ; (Gemma has two forms, one of them twice)
+    mov rcx,[rel g_arch]                ; (Gemma and Inkling have two forms, one of them twice)
+    cmp dword [rcx],'inkl'
+    je .two
     cmp dword [rcx],'gemm'
     jne .g
+.two:
     add rax,r15
 .g: lea rax,[rax*2+16384]
     mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
@@ -3339,9 +3424,9 @@ gm_mode:
     jne .n
     cmp edx,[rcx+4]
     je .y
-.n: add rcx,8
+.n: add rcx,12
     jmp .l
-.y: mov eax,PM_GMF
+.y: mov eax,[rcx+8]
     test dword [rel ops_mode],PM_EXACT
     jz .set
     mov eax,PM_GMX
@@ -3349,12 +3434,23 @@ gm_mode:
     or [rel ops_mode],eax
 .r: ret
 
-; rows_fit(rbx = positions, r12 = the program): OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
-; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK
+; rows_fit(rbx = positions, r12 = the program) -> rbx: OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
+; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK.
+; A context that nobody asked for (rbx) gives up to an eighth of itself for them.
+; The program's reserve is a round number, more than what is allocated beside the weights, and
+; a context is chosen with it.  What is left over goes by what the engine did allocate for
+; Qwen3.6-35B-A3B at 512 rows (scripts/gpu/trace): 210 MiB in fast mode and 311 in exact mode,
+; whose attention may ask for 2.5 KiB a position more (exact_args.inc x_keep, on 80 SMs).  A larger model
+; goes by the reserve
+%define FIT_OVER_F      ((610 - 240) << 20)
+%define FIT_OVER_X      ((610 - 350) << 20)
+%define FIT_XPOS        4096
 rows_fit:
     push r13
     push r14
-    sub rsp,8
+    push r15
+    push rbp
+    sub rsp,24                          ; [rsp] a position's bytes, [rsp+8] the least context
     mov edi,[r12+PH_RESERVE]
     call eval
     mov r13,rax
@@ -3362,19 +3458,70 @@ rows_fit:
     add r13,rax
     call alt_bytes
     add r13,rax
-    call ctx_bytes
-    add r13,rax
+    mov edi,[r12+PH_PERPOS]
+    call eval
+    mov [rsp],rax
+    xor r15d,r15d                       ; exact mode's more a position
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .avail
+    cmp rax,2048
+    ja .avail
+    cmp dword [rel g_nlayers],40
+    ja .avail
+    mov eax,FIT_OVER_F
+    test dword [rel ops_mode],PM_EXACT
+    jz .over
+    mov eax,FIT_OVER_X
+    mov r15d,FIT_XPOS
+.over:
+    sub r13,rax
+    add [rsp],r15
+.avail:
     mov rcx,[rel g_env]
     mov r14,[rcx+QE_VRAM_FREE]
-    sub r14,r13
+    sub r14,r13                         ; for the context and the rows
     jbe .r
+    mov rax,rbx
+    mov rdx,[rcx+QE_MAX_SEQ]
+    test rdx,rdx
+    jnz .least
+    shr rax,3
+    neg rax
+    add rax,rbx
+    cmp rax,2048
+    jae .least
+    mov eax,2048
+.least:
+    mov [rsp+8],rax
     mov dword [rel ops_ctx+OC_MAX_CHUNK],BIG_CHUNK
 .t: call rows_bytes                     ; (0 for MAX_CHUNK)
-    cmp rax,r14
+    mov rbp,rax
+    call ctx_bytes
+    mov rcx,rbx
+    imul rcx,r15
+    add rax,rcx
+    add rax,rbp
+    sub rax,r14                         ; what is missing
     jbe .ok
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+    jbe .ok
+    xor edx,edx                         ; that many positions fewer, in steps of 512
+    div qword [rsp]
+    mov rcx,rbx
+    sub rcx,rax
+    jbe .half
+    dec rcx
+    and rcx,-512
+    cmp rcx,[rsp+8]
+    jb .half
+    mov rbx,rcx
+    jmp .ok
+.half:
     shr dword [rel ops_ctx+OC_MAX_CHUNK],1
     jmp .t
 .ok:
+    mov [rel g_max_seq],rbx
     mov eax,[rel ops_ctx+OC_MAX_CHUNK]
     mov [rel g_chunk_max],rax
     cmp eax,MAX_CHUNK
@@ -3385,7 +3532,10 @@ rows_fit:
     call say_dec
     lea rdi,[rel s_chunks_of]
     call say
-.r: add rsp,8
+.r: mov [rel g_max_seq],rbx
+    add rsp,24
+    pop rbp
+    pop r15
     pop r14
     pop r13
     ret
@@ -3395,8 +3545,10 @@ rows_fit:
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too. So for Nemotron's files with
-; experts (128), and for Gemma 4's (128), on the GPUs of gm_mode. For Qwen3.5's mixtures too, if
-; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode,
+; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
+; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
+; Qwen3.5's mixtures too, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
 %ifdef OPS_DRAFT
@@ -3407,15 +3559,7 @@ rows_max:
     mov rcx,[rel g_arch]
     mov rdx,'nemotron'
     cmp [rcx],rdx
-    jne .q35
-    mov rdx,'_h_moe'                    ; (and its 0)
-    shl rdx,16
-    mov rcx,[rcx+8]
-    shl rcx,16
-    cmp rcx,rdx
     je .big
-    jmp .set
-.q35:
     mov rcx,[rel g_arch]
     mov rdx,'qwen35mo'
     cmp [rcx],rdx
@@ -3437,17 +3581,17 @@ rows_max:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
+    mov rdx,'inkling2'                  ; (its 128 experts: under test)
+    cmp [rcx],rdx
+    je .ink
     cmp dword [rcx],'gemm'
     jne .set
     test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
     jz .set
-    lea rdi,[rel s_k_expert_count]
-    call meta_value
-    mov ecx,0
-    cmovc eax,ecx
-    test eax,eax
-    mov eax,MAX_CHUNK
-    jz .set                             ; (no experts)
+    jmp .big
+.ink:
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jz .set
 .big:
     mov eax,BIG_CHUNK
 .set:
@@ -4080,9 +4224,11 @@ alloc_buffers:
     xor r14d,r14d                       ; layer
     xor r15d,r15d                       ; bytes
 .sl:
-    cmp r14d,[rel g_nlayers]
+    call visits_n
+    cmp r14d,eax
     jae .sl_d
-    mov [rel g_L],r14d
+    mov eax,r14d
+    call visit_set
     mov eax,1
     cmp dword [r13+4],-1
     je .on
@@ -4306,6 +4452,8 @@ alloc_ropes:
     mov edi,[r13+8]
     call eval
     mov [rel g_rope_dims],rax
+    cmp dword [r13],3
+    je .logs
     lea rcx,[rax-2]                     ; 2 .. MAX_ROPE, even: what inv_freq, rope_freq, rope_cache
     cmp rcx,MAX_ROPE-2                  ; and rope_host hold
     ja .bad
@@ -4335,6 +4483,15 @@ alloc_ropes:
     mov [rcx+rbx*8],rax
 .n: inc ebx
     jmp .r
+.logs:
+    call logscale
+    test rax,rax
+    jz .bad
+    lea rcx,[rel g_ro_cos]
+    mov [rcx+rbx*8],rax
+    lea rcx,[rel g_ro_sin]
+    mov [rcx+rbx*8],rax
+    jmp .n
 .ok:
     xor eax,eax
     jmp .ret
@@ -4342,6 +4499,72 @@ alloc_ropes:
     mov rax,-1
 .ret:
     pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; logscale() -> rax VA | 0: f32 [max_seq]: (float)(1 + double(theta) log(double(p + 1) /
+; double(dims))) for position p from dims on, 1 before (docs/EXACT.md "Inkling 2")
+logscale:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    cmp qword [rel g_rope_dims],0
+    je .oom
+    mov rdi,[rel g_max_seq]
+    shl rdi,2
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov r15,rax
+    xor r12d,r12d                       ; position
+.piece:
+    mov r13,r12
+    xor ebx,ebx                         ; in this piece
+.p: cmp r12,[rel g_max_seq]
+    jae .send
+    cmp ebx,STAGE_BYTES / 4
+    jae .send
+    mov eax,0x3f800000
+    lea r14,[r12+1]
+    cmp r14,[rel g_rope_dims]
+    jbe .put
+    cvtsi2sd xmm0,r14
+    cvtsi2sd xmm1,qword [rel g_rope_dims]
+    divsd xmm0,xmm1
+    call log_f64
+    cvtss2sd xmm1,dword [rel g_rope_theta]
+    mulsd xmm0,xmm1
+    mov eax,1
+    cvtsi2sd xmm1,eax
+    addsd xmm0,xmm1
+    cvtsd2ss xmm0,xmm0
+    movd eax,xmm0
+.put:
+    mov rcx,[rel g_stage]
+    mov [rcx+rbx*4],eax
+    inc rbx
+    inc r12
+    jmp .p
+.send:
+    test ebx,ebx
+    jz .d
+    sfence
+    lea rdi,[r15+r13*4]
+    mov rsi,[rel g_stage]
+    lea rdx,[rbx*4]
+    call fam_dma
+    jmp .piece
+.d: mov rax,r15
+    jmp .r
+.oom:
+    xor eax,eax
+.r: pop r15
     pop r14
     pop r13
     pop r12
@@ -4873,26 +5096,9 @@ rope_angles:
 .live:
     xor ebx,ebx
     lea rdi,[rel rope_host]
-    lea r9,[rel rope_freq]
 .at:
     lea eax,[r12+rbx]
-    cvtsi2ss xmm0,rax
-    xor ecx,ecx
-    mov rdx,[rel g_rope_dims]
-    shr rdx,1
-.ap:
-    movss xmm1,[r9+rcx*4]
-    mulss xmm1,xmm0
-    movss [rel g_ftmp],xmm1
-    fld dword [rel g_ftmp]
-    fsincos
-    fstp dword [rdi+rcx*4]
-    lea r8,[rdi+rdx*4]
-    fstp dword [r8+rcx*4]
-    inc rcx
-    cmp rcx,rdx
-    jb .ap
-    lea rdi,[rdi+rdx*8]
+    call rope_live
     inc ebx
     cmp ebx,r13d
     jb .at
@@ -4901,7 +5107,23 @@ rope_angles:
     sub rdx,rsi
     mov rdi,[rel g_angles_va]
     call stream
-.d: mov rdi,[rel g_angles_va]
+.d: call rope_begun                      ; Qwen4's indexer: after them the first position's of the block
+    jne .sent                           ; that the rows find begun
+    mov eax,r12d
+    and eax,-4
+    lea rdi,[rel rope_host]
+    call rope_live
+    mov rdx,[rel g_rope_dims]
+    shl rdx,2
+    mov eax,r13d
+    imul rax,rdx
+    lea rsi,[rel rope_host]
+    mov rdi,[rel g_angles_va]
+    add rdi,rax
+    call stream
+    inc r13d
+.sent:
+    mov rdi,[rel g_angles_va]
     mov esi,r13d
     imul rsi,[rel g_rope_dims]
     shl rsi,2
@@ -4926,13 +5148,60 @@ rope_angles:
     inc ebx
     cmp ebx,r13d
     jb .xp
+    call rope_begun                     ; (the block's, as above)
+    jne .all
+    mov rcx,[rel g_rope_dims]
+    mov eax,r13d
+    inc r13d
+    imul rax,rcx
+    shr rcx,1
+    lea rdi,[rel rope_host]
+    lea rdi,[rdi+rax*4]
+    lea rsi,[rdi+rcx*4]
+    lea rdx,[rel rope_freq]
+    mov r8d,r12d
+    and r8d,-4
+    call compute_rope_cs
+.all:
     mov eax,r13d
     imul rax,[rel g_rope_dims]
     lea rdx,[rax*4]
     lea rsi,[rel rope_host]
     mov rdi,[rel g_angles_va]
     call stream
-    jmp .d
+    jmp .sent
+
+; rope_begun -> ZF set: a model whose indexer wants the angles of a block begun before the rows
+rope_begun:
+    mov rax,'qwen4exp'
+    cmp [rel g_arch_buf],rax
+    jne .r
+    cmp qword [rel g_rope_dims],128
+    ja .r
+    cmp eax,eax
+.r: ret
+
+; rope_live(eax = position, rdi = its row) -> rdi the next row
+rope_live:
+    cvtsi2ss xmm0,rax
+    lea r9,[rel rope_freq]
+    xor ecx,ecx
+    mov rdx,[rel g_rope_dims]
+    shr rdx,1
+.ap:
+    movss xmm1,[r9+rcx*4]
+    mulss xmm1,xmm0
+    movss [rel g_ftmp],xmm1
+    fld dword [rel g_ftmp]
+    fsincos
+    fstp dword [rdi+rcx*4]
+    lea r8,[rdi+rdx*4]
+    fstp dword [r8+rcx*4]
+    inc rcx
+    cmp rcx,rdx
+    jb .ap
+    lea rdi,[rdi+rdx*8]
+    ret
 
 ; ===========================================================================
 ; The interpreter: a graph's code into op calls
@@ -4974,13 +5243,15 @@ run_code:
     mov r14d,[rbx+8]                    ; body bytes
     lea r15,[rbx+12]                    ; body
     push qword [rel g_L]
+    push qword [rel g_V]
     xor ecx,ecx
 .fl:
     cmp ecx,r13d
     jae .fd
-    mov [rel g_L],ecx
     push rcx
     push rcx
+    mov eax,ecx
+    call visit_set
     mov rdi,r15
     mov esi,r14d
     call run_code
@@ -4991,11 +5262,17 @@ run_code:
     inc ecx
     jmp .fl
 .fd:
-    pop qword [rel g_L]
+    pop rax
+    mov [rel g_V],eax
+    pop rax
+    mov [rel g_L],eax
     lea rbx,[r15+r14]
     jmp .l
 .bad_pop:
-    pop qword [rel g_L]
+    pop rax
+    mov [rel g_V],eax
+    pop rax
+    mov [rel g_L],eax
     jmp .bad
 .if:
     mov edi,[rbx+4]
@@ -5232,8 +5509,21 @@ do_op:
     mov [r12+r15],edi
     jmp .fn
 .state:
-    imul ecx,edi,MAX_LAYERS
-    add ecx,[rel g_L]
+    mov eax,[r12+OPA_OP]                ; (ATA_KVOF: another layer's caches)
+    xor ecx,ecx
+    cmp eax,OP_ROPE_KV
+    je .kvof
+    cmp eax,OP_ATTENTION
+    jne .st
+.kvof:
+    mov ecx,[r12+ATA_KVOF]
+.st:
+    dec ecx
+    cmovs ecx,[rel g_V]
+    cmp ecx,MAX_LAYERS
+    jae .bad
+    imul eax,edi,MAX_LAYERS
+    add ecx,eax
     lea rdx,[rel g_st_off]
     mov rax,[rdx+rcx*8]
     cmp rax,-1
@@ -5312,6 +5602,18 @@ do_op:
     mov eax,[r12+OPA_M]
     mov [rel vocab],rax
 .rec2:
+    cmp dword [rel g_head_mode],0       ; a head's attention stands at the last row's position
+    je .rec3
+    mov eax,[r12+OPA_OP]
+    cmp eax,OP_ROPE_KV
+    je .hp
+    cmp eax,OP_ATTENTION
+    jne .rec3
+.hp:
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    je .rec3                            ; (its block has no second one, and a draft's head its own place)
+    mov dword [r12+OPA_STATE],HEAD_STATE
+.rec3:
     mov rdi,r12
     call ops_record
     jmp .ret
@@ -5649,6 +5951,16 @@ set_state:
     mov ecx,r13d
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
+    mov r8d,[rel ops_ctx+OC_FAM]
+    cmp r8d,FAM_QWEN35
+    je .one
+    mov rdi,[rel ops_ctx+OC_STATE]      ; and the same for the last row alone (HEAD_STATE)
+    add rdi,HEAD_STATE
+    mov esi,ebx
+    lea edx,[r12+r13-1]
+    mov ecx,1
+    call pack_state
+.one:
     mov edi,r12d
     mov esi,r13d
     call rope_angles
@@ -6197,7 +6509,7 @@ s_fast_off:     db "fast mode is switched off for this model: no card has run it
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
-q36_sms:        dd 80, 0                ; SMs (A10G 80, L4 58, L40S 142), then 0
+q36_sms:        dd 58, 80, 0            ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
@@ -6207,8 +6519,9 @@ s_k_hv:         db "@ssm.time_step_rank", 0
 s_k_expert_count: db "@expert_count", 0
 s_k_dim:        db "@embedding_length", 0
 align 4
-; the width of a Gemma model, SMs (A10G 80, L4 58)
-gm_sms:         dd 2816, 58,  2816, 80,  0
+; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
+gm_sms:         dd 2816, 58, PM_GMF | PM_GMQ,  2816, 80, PM_GMF | PM_GMQ,  2816, 142, PM_GMF | PM_GMQ,  5376, 142, PM_GMF
+                dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha
@@ -6240,13 +6553,14 @@ gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
 type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  11, 256, 110,  21, 256, 110,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
+                dd 14, 256, 210,  30, 1, 2,  11, 256, 110,  21, 256, 110,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  WT_NVFP4, 64, 36,  -1, 0, 0
 
 section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
+global g_angles_va
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
 global g_xcount
@@ -6352,6 +6666,7 @@ vocab:          resq 1
 g_lay:          resd 1
 g_pdecl:        resd 1                  ; plan_tensors: the decl being placed
 g_L:            resd 1
+g_V:            resd 1                  ; the visit (visit_set)
 g_rows:         resd 1
 g_head_b:       resd 1
 g_head_mode:    resd 1

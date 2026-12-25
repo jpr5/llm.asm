@@ -63,6 +63,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 - **They have no TLS yet,** so `start` goes on only with `--plain-http`.  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
+- **It starts only images that prove what they run.**  The [GPU container](../gpu/README.md#the-gpu-container) runs more models, and can't do that, so `start` doesn't start it.
 
 | cloud | machine | about | default place |
 |---|---|---|---|

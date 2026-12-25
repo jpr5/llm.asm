@@ -11,8 +11,8 @@ EROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_
 EROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 %ifndef X_NO_KEEP
 ; ... a row in sixteen warps, for any number of rows
-XROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qf, 0, 0, 0
-XROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm_f, 0, k_x_norm_f, 80, 0x3400, 32, 1, a_x_norm_f, 0, 0, 0
+EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_f_na, 0, k_x_norm_qf, 80, 0x3400, 32, 1, a_x_norm_qf, 0, 0, 0
+EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm_f_na, 0, k_x_norm_f, 80, 0x3400, 32, 1, a_x_norm_f, 0, 0, 0
 %endif
 EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 ; the norm and its consumer's FMT_Q8E in one launch (a held norm whose reader
@@ -31,20 +31,20 @@ EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att,
 ; a chunk's rows with groups of 4: 8 tokens a CTA (exact_attnb.inc; 100 KB
 ; carveout: one CTA a SM)
 %ifndef X_NO_KEEP
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_bk, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b_na, 0, k_x_attn_bk, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
 %endif
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_b, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
-; ... with any other group: 32 tokens of one query head a CTA; under test
+; ... with any other group: 32 tokens of one query head a CTA
 %ifndef X_NO_KEEP
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_o, 0, k_x_attn_o, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_o_na, 0, k_x_attn_o, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
 %endif
 ; a chunk's rows with a group of 4 or more: K through a shared tile (100 KB
 ; carveout: two CTAs a SM)
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
-; one token: a CTA a chunk of 512 positions, then the merge: any group, in eight warps, under
-; test; groups of 4
+; one token: a CTA a chunk of 512 positions, then the merge: any group, in eight warps (groups
+; of 4 up to X_D_END positions); groups of 4
 %ifndef X_NO_KEEP
-XROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_d, 0, k_x_attn_d, 248, 0x2400, 256, 1, a_x_attn_d, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_d_na, 0, k_x_attn_d, 248, 0x2400, 256, 1, a_x_attn_d, 0, 26, 0
 %endif
 EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_c, 0, k_x_attn_c, 248, 0x2400, 128, 1, a_x_attn_c, 0, 0, 0
 EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0

@@ -74,5 +74,10 @@ func ImageOf(s *Server) (Image, error) {
 	case len(names) == 0:
 		return Image{}, fmt.Errorf("this release has no such image for %s.  Name one of your own: --image IMAGE %s", s.Cloud, own)
 	}
-	return Image{}, fmt.Errorf("--model %q: for this, start has %s", s.Model, strings.Join(names, ", "))
+	also := ""
+	if s.Kind == GPU {
+		also = ".  TIE's GPU container runs more models, on a machine with NVIDIA's driver that you set up, and proves nothing: " +
+			"https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#the-gpu-container"
+	}
+	return Image{}, fmt.Errorf("--model %q: for this, start has %s%s", s.Model, strings.Join(names, ", "), also)
 }

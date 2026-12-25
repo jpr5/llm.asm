@@ -3,7 +3,8 @@
 on the emulator, under the scoreboard / latency audit and the static pass, against upstream's
 that they replace (without it), bit for bit: a chunk's delta rule
 (k_delta128_prefill), an f32 chunk times a few Q4_K rows (k_gemv_q4k_1w), one token's Q6_K product (k_matvec_q6_k_q8_1),
-a chunk's int8 rows (k_quant_q8_xs_batch).  Nothing written past the results.  Run scripts/gpu/ops.sh first: it
+a chunk's int8 rows (k_quant_q8_xs_batch).  And the lists of tokens by expert (qwen4_kernels.inc
+k_q4_bucket_slots), whole however many an expert gets.  Nothing written past the results.  Run scripts/gpu/ops.sh first: it
 builds upstream's.  test_fast35.py [GROUP ...]"""
 import os
 import sys
@@ -107,6 +108,33 @@ def t_quant(up, own, rng):
     return ok
 
 
+def t_lists(up, own, rng):
+    """an expert's slots in order, 512 to a piece of the lists, and each piece's count"""
+    ok, kk = True, xemu.Kernels(*xemu.assemble('%include "exact_ext.inc"\n%include "qwen4_kernels.inc"\n'))
+    for B, how in ((40, "any"), (512, "one"), (513, "one"), (1100, "one"), (2048, "few"), (2048, "one")):
+        E, P = 256, (B + 511) // 512
+        ids = np.array([rng.choice({"any": E, "few": 20, "one": E}[how], 8, False) for _ in range(B)], np.uint32)
+        if how == "one":                # (every token goes to expert 7, and to others)
+            ids[:, 3] = 7
+            ids[:, [0, 1, 2, 4, 5, 6, 7]] = 8 + ids[:, [0, 1, 2, 4, 5, 6, 7]] % (E - 8)
+        ids, mem = ids.ravel(), xemu.Memory()
+        cnt, lists, state = mem.put(np.full(4 * E + 64, 0xA5A5A5A5, np.uint32)), mem.put(np.full(P * E * 512 + 64, 0xA5A5A5A5, np.uint32)), np.zeros(8, np.uint32)
+        state[4] = B
+        p = xemu.Params().q(0x160, mem.put(ids)).q(0x168, cnt).q(0x170, mem.put(state)).q(0x178, lists).d(0x180, E).d(0x184, P)
+        kk.launch("k_q4_bucket_slots", (E // 4, 1, 1), 128, p.bytes(), mem, shmem=0x400)
+        want, n = np.full(P * E * 512 + 64, 0xA5A5A5A5, np.uint32), np.full(4 * E + 64, 0xA5A5A5A5, np.uint32)
+        for e in range(E):
+            of = np.nonzero(ids == e)[0]
+            for q in range(P):
+                piece = of[512 * q:512 * (q + 1)]
+                n[q * E + e] = len(piece)
+                want[(q * E + e) * 512:][:len(piece)] = piece
+        tag = "lists of %d tokens, at most %d an expert" % (B, np.bincount(ids).max())
+        ok &= same(tag + ": counts", n.view(np.uint8), mem.get(cnt, np.uint8, 4 * len(n)), 0)
+        ok &= same(tag, want.view(np.uint8), mem.get(lists, np.uint8, 4 * len(want)), 0)
+    return ok
+
+
 noisy = xemu.Cta.ulps
 
 
@@ -124,7 +152,7 @@ def static():
     return not bad
 
 
-GROUPS = {"delta": t_delta, "dot": t_dot, "mv6": t_mv6, "quant": t_quant}
+GROUPS = {"delta": t_delta, "dot": t_dot, "mv6": t_mv6, "quant": t_quant, "lists": t_lists}
 
 
 def main(names):

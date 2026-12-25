@@ -80,7 +80,7 @@ for c in "$@"; do
 			"$tie" "$model" ids "$d/ids" $((step + 1)) > tie.out 2> tie.err ) ||
 			{ echo "exact_prompts: $c: tieops failed"; tail -3 "$d/tie.err"; rc=1; continue; }
 		python3 "$top/scripts/gpu/xemu/replay.py" "$tie" "$d/trace.bin" --head-ctas "${EMU_CTAS:-64}" \
-			--ids "$d/ids" --made "$tmp/made" --stop-at-argmax $((step + 1)) --logits "$d/gpu.f32" > "$d/replay.log" 2>&1 ||
+			--ids "$d/ids" --made "$tmp/made" --stop-at-argmax $((step + 1)) --logits "$d/gpu.f32" ${CODE:+--code "$CODE"} > "$d/replay.log" 2>&1 ||
 			{ echo "exact_prompts: $c: replay failed"; tail -3 "$d/replay.log"; rc=1; continue; }
 		cmpn=${EMU_LOGITS:-512}
 	elif [ $cosim = 1 ]; then

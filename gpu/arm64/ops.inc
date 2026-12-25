@@ -14,6 +14,7 @@
         .equ    WT_IQ3_S, 21
         .equ    WT_IQ4_XS, 23
         .equ    WT_MXFP4, 39
+        .equ    WT_NVFP4, 40
         .equ    WT_EXPERTS, 0x80
         .equ    WT_NONE, 0xffffffff
         .equ    WT_ANY, 0xfffffffe
@@ -67,6 +68,13 @@
         .equ    OP_ADDTO, 36
         .equ    OP_COPY, 37
         .equ    OP_HC_CAT, 38
+        .equ    OP_RES_MIX, 31
+        .equ    OP_RES_CTL, 41
+        .equ    OP_CONV_RES, 42
+        .equ    OP_HEADS, 43
+        .equ    OP_ATTN_REL, 44
+        .equ    OP_PLE_IN, 45
+        .equ    OP_PLE_GATE, 46
         .equ    OP_NORM_MIX, 39
         .equ    OP_LANE, 40
         .equ    OP_COUNT, 48
@@ -99,7 +107,9 @@
         .equ    OPA_WT2, 296
         .equ    OPA_ROWS, 300
         .equ    OPA_LANE, 304
+        .equ    OPA_STATE, 308
         .equ    OPA_SIZE, 320
+        .equ    HEAD_STATE, 32
         .equ    OPA_NACT, 8
         .equ    NO_ACT, 0xffffffff
         .equ    ATA_QNORM, (OPA_AUX + 0)
@@ -121,6 +131,8 @@
         .equ    ATA_KPOOL, (OPA_AUX + 108)
         .equ    ATA_WINDOW, (OPA_AUX + 112)
         .equ    ATA_SINK, (OPA_AUX + 120)
+        .equ    ATA_RING, (OPA_AUX + 116)
+        .equ    ATA_KVOF, (OPA_AUX + 116)
         .equ    NRA_W, (OPA_AUX + 0)
         .equ    NRA_EPS, (OPA_AUX + 8)
         .equ    NRA_FLAGS, (OPA_AUX + 12)
@@ -142,6 +154,14 @@
         .equ    ATF_PAIRS, 32
         .equ    ATF_VNORM, 64
         .equ    ATF_VISK, 128
+        .equ    ATF_QALONE, 256
+        .equ    PIA_W, (OPA_AUX + 0)
+        .equ    PIA_EPS, (OPA_AUX + 8)
+        .equ    PIA_C, (OPA_AUX + 12)
+        .equ    PIA_C2, (OPA_AUX + 16)
+        .equ    PIA_N, (OPA_AUX + 20)
+        .equ    PGA_COL, (OPA_AUX + 0)
+        .equ    PGA_LDX, (OPA_AUX + 4)
         .equ    CVA_STATE, (OPA_AUX + 0)
         .equ    CVA_NQK, (OPA_AUX + 8)
         .equ    CVA_NV, (OPA_AUX + 12)
@@ -186,10 +206,31 @@
         .equ    MOA_SCALE, (OPA_AUX + 44)
         .equ    MOA_DS, (OPA_AUX + 48)
         .equ    MOA_SUM, (OPA_AUX + 56)
+        .equ    MOA_ACT_SITU, 4
+        .equ    MOA_GS, (OPA_AUX + 64)
+        .equ    MOA_BETA, (OPA_AUX + 72)
+        .equ    MOA_BETA2, (OPA_AUX + 76)
+        .equ    MOF_TINY, 8
         .equ    MOF_SIGMOID, 2
         .equ    MOF_FUSED, 4
         .equ    GNA_FLAGS, (OPA_AUX + 16)
         .equ    GNA_LDZ, (OPA_AUX + 20)
+        .equ    RXA_N, (OPA_AUX + 0)
+        .equ    RXA_FIRST, (OPA_AUX + 4)
+        .equ    RXA_SLOTS, (OPA_AUX + 8)
+        .equ    RXA_EPS, (OPA_AUX + 12)
+        .equ    RCA_EPS, (OPA_AUX + 0)
+        .equ    CRA_STATE, (OPA_AUX + 0)
+        .equ    CRA_C, (OPA_AUX + 8)
+        .equ    CRA_HDIM, (OPA_AUX + 12)
+        .equ    HDA_W, (OPA_AUX + 0)
+        .equ    HDA_TAU, (OPA_AUX + 8)
+        .equ    HDA_CACHE, (OPA_AUX + 16)
+        .equ    HDA_NH, (OPA_AUX + 24)
+        .equ    HDA_HDIM, (OPA_AUX + 28)
+        .equ    HDA_RING, (OPA_AUX + 32)
+        .equ    HDA_MAX, (OPA_AUX + 36)
+        .equ    HDA_EPS, (OPA_AUX + 40)
         .equ    HCA_HC, (OPA_AUX + 0)
         .equ    HCA_EPS, (OPA_AUX + 4)
         .equ    HCA_FLAGS, (OPA_AUX + 8)
@@ -241,6 +282,7 @@
         .equ    PM_FTEST, 8
         .equ    PM_GMF, 0x10
         .equ    PM_GMX, 0x20
+        .equ    PM_GMQ, 0x40
         .equ    PM_WINDOW, 0x100
         .equ    PM_SINK, 0x200
         .equ    PM_MOEX, 0x400
@@ -402,7 +444,7 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
-        .byte   0
+        .byte   (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
         .byte   1 << 2
         .byte   (1 << 2) | (1 << 3)
         .byte   1 << 2
@@ -411,5 +453,12 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
+        .byte   0
+        .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
         .skip   OP_COUNT - (. - out_slots)      // (graph.asm's times: the numbers no op has yet)
 .endm

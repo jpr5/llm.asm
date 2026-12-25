@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """check-guide.py [--images images.json] [--guide FILE] -- does this release publish every image that
-docs/ATTESTED-GPU.md has its reader use?  The release workflow asks twice:
+docs/ATTESTED-GPU.md has its reader use, and every GPU container that gpu/README.md names?  The release
+workflow asks twice:
 
   in `plan`, before anything is built: do the settings make them?  From the environment:
       ROWS         DIST_ROWS: the ordinary images, for the replay on a CPU
@@ -66,6 +67,15 @@ def main():
         for kind, r in boxes:
             if r in table and (r not in env["ROWS"] or kind not in table[r]["forms"].split(",")):
                 bad.append("no image %s-%s, on which it replays: the row is not in DIST_ROWS, or has no form %s" % (kind, r, kind))
+        with open(os.path.join(REPO, "gpu", "README.md"), encoding="utf-8") as f:
+            named = sorted(set(re.findall(r"`gpu-(?:amd-v710-)?([a-z0-9._-]+)-vVERSION`", f.read())))
+        if not named:
+            raise SystemExit("check-guide.py: gpu/README.md names no GPU container: this check has to be changed with it")
+        lost = [r for r in named if r not in env["GPU_ROWS"]]
+        if lost:
+            print("check-guide.py: gpu/README.md names GPU containers of rows that are not in DIST_GPU_ROWS: " + " ".join(lost), file=sys.stderr)
+            if not bad:
+                return 1
     for b in bad:
         print("check-guide.py: docs/ATTESTED-GPU.md promises what this release doesn't publish: " + b, file=sys.stderr)
     if not bad:

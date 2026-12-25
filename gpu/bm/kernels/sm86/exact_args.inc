@@ -82,7 +82,9 @@ pack_forms_alloc:
     call moe_alloc                      ; a file with experts: their scratch
     test rax,rax
     jnz .oom
+%ifndef SASS_SM120                      ; (Blackwell: Q6_K experts, x_lists)
     jmp .fok
+%endif
 .fast:
     call x_lists
     test eax,eax
@@ -95,10 +97,13 @@ pack_forms_alloc:
 %endif
 .q8e:
     ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]; Gemma's
-    ; twice (its experts' branch has the second half: runtime/ops/graph.asm "Lanes")
+    ; and Inkling's twice (a branch has the second half: runtime/ops/graph.asm "Lanes")
 %ifdef OPS_DRAFT
     cmp dword [rel g_arch_buf],'gemm'
+    je .q8e2
+    cmp dword [rel g_arch_buf],'inkl'
     jne .q8e1
+.q8e2:
     add r12d,r12d
 .q8e1:
 %endif
@@ -714,11 +719,18 @@ p_x_dump:
 
 ; Every file's embedding row has this one, so on SM120 (Blackwell) it is where
 ; exact mode refuses an architecture that has not run in it on such a card:
-; all but qwen3 and qwen35 (TIE_EXACT=t takes them all)
+; all but qwen3 and qwen35 and the mixtures of experts on the cards of x_ran120
+; (exact_moe_args.inc; TIE_EXACT=t takes them all)
 p_x_k256:
     xor eax,eax
 %ifdef SASS_SM120
     test dword [rel ops_mode],PM_XTEST
+    jnz .k
+    push rdx
+    call x_ran_here
+    pop rdx
+    test eax,eax
+    mov eax,0
     jnz .k
     cmp dword [rel g_arch_buf],'qwen'
     jne .no
@@ -867,6 +879,7 @@ p_x_att_o:                              ; p_x_att, at most 80 chunks: an output 
     xor eax,eax
     ret
 
+%define X_D_END     4096
 p_x_att_d:                             ; one token, any group: a cache of whole tiles of 32
     call p_x_att                        ; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows
 x_d_fits:                              ; (eax: 0 refuses)
@@ -899,6 +912,18 @@ x_d_fits:                              ; (eax: 0 refuses)
     ja .no
     mov eax,1
     pop rdx
+%ifndef X_NO_KEEP
+    ; groups of 4: k_x_attn_c reads faster from X_D_END positions on (pack_regime)
+    mov dword [rel hl_from],-1
+    mov ecx,[rdi+ATA_NKV]
+    shl ecx,2
+    cmp [rdi+ATA_NH],ecx
+    jne .r
+    mov dword [rel hl_from],X_D_END
+    cmp dword [rsi+OC_START],X_D_END
+    jb .r
+    xor eax,eax
+%endif
 .r: ret
 .no:
     xor eax,eax

@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_fast_prompts.sh [mamba | nmoe] -- fast mode's logits for gpt-oss's shapes, from the op
+# test_fast_prompts.sh [mamba | nmoe | ink | long | long35] -- fast mode's logits for gpt-oss's shapes, from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones.
 # Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them,
 # and its top token has to be the CPU's or one the CPU scores less than 0.1 below
@@ -14,6 +14,14 @@
 # mamba: synth-nm-g4.gguf and synth-gh-g4.gguf (Nemotron 3 Nano 4B's and Granite
 # 4.0-H's shapes); nmoe: synth-nl-g4.gguf and synth-nl-g5.gguf (Nemotron 3.5
 # Lightning's and Nemotron 3 Nano 30B-A3B's): 3 tokens and a generated one; 20; 40.
+# ink: synth-ink-gf.gguf (Inkling 2 Mini's shape; every token takes every expert, so that a rounding
+# picks no other one): the same 3 and 1; 20; 40.
+# long: the dense families' (heads of 128 and 64, with and without biases, groups of 1 to 4): 1,030 tokens and a
+# generated one, whose attention shares the positions out (heads_args.inc p_hl; TIE_FAST=t takes it from 256 on).
+# long35: the same for Qwen3.5's gated heads of 256 (six query heads a KV head: Qwen3.8-27B's; build/asm-llm-qwen35).
+# long also without TIE_FAST, across the position from which on they are taken.
+# PACK=sm120: the Blackwell build's launches (SMS=82: on a GPU of so many SMs).
+# FAST=0: without the rows under test.
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -22,7 +30,10 @@ case $fam in
 gptoss) models="synth-gptoss synth-gptoss-q8" ;;
 mamba) models="synth-nm-g4 synth-gh-g4" ;;
 nmoe) models="synth-nl-g4 synth-nl-g5" ;;
-*) echo "usage: test_fast_prompts.sh [mamba | nmoe]" >&2; exit 2 ;;
+ink) models="synth-ink-gf" ;;
+long35) models="synth-q35-27b"; CPU_ENGINE=${CPU_ENGINE:-$top/build/asm-llm-qwen35} ;;
+long) models="synth-ll-g4 synth-q2-g4 synth-ll-h64 synth-q2-h64 synth-gr-h64 synth-gr-g4" ;;
+*) echo "usage: test_fast_prompts.sh [mamba | nmoe | ink | long | long35]" >&2; exit 2 ;;
 esac
 models=${MODELS:-$models}                # (MODELS="synth-..": those alone)
 out=$top/build/gpu/fprompts-$fam
@@ -32,18 +43,33 @@ mkdir -p "$out"
 for m in $models; do
 	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only $m.gguf
 done > "$out/gguf.log"
+# (long: files for 2,048 positions, not 512)
+case $fam in long*) for m in $models; do
+	python3 -c 'import struct, sys
+b = bytearray(open(sys.argv[1], "rb").read()); k = b".context_length" + struct.pack("<I", 4); i = b.index(k) + len(k)
+struct.pack_into("<I", b, i, 2048); open(sys.argv[1], "wb").write(b)' "$out/$m.gguf"
+done ;; esac
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
-TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+if [ "${PACK:-}" = sm120 ]; then              # the Blackwell build's launches, on the kernels' sm_86 form
+	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops120.log" 2>&1 || { tail -20 "$out/ops120.log"; exit 1; }
+	TRACE_DATA=1 TRACE_SMS=${SMS:-82} sh "$top/scripts/gpu/trace/link120.sh" ops "$out/tieops-trace" > /dev/null
+	export CODE="$top/build/gpu/ops/tieops"
+else
+	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+fi
 
 # one MODEL TOKENS DECODE_STEPS
 one() {
 	d=$out/$1-$2; rm -rf "$d"; mkdir "$d"
 	# enough of the head for the 256 logits compared: a Q6_K one (Granite's) does a row a CTA
-	h=64; case $1 in synth-gh*) h=256 ;; esac
-	s=$(seq 0 $(($2 - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }'); echo "$s" > "$d/ids"
-	(cd "$d" && TIE_FAST=t TIE_MAX_SEQ=1024 "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
+	h=64; case $1.$fam in synth-gh* | *.long*) h=256 ;; esac
+	v=1070; case $1 in synth-ink*) v=980 ;; esac        # (the ids within the file's vocabulary)
+	s=$(seq 0 $(($2 - 1)) | awk -v v=$v '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % v }'); echo "$s" > "$d/ids"
+	(cd "$d" && TIE_FAST=${FAST:-t} TIE_MAX_SEQ=${SEQ:-1024} "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
-		--head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
+		-v --head-ctas $h ${CODE:+--code "$CODE"} --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
+	case $fam in long*) false ;; esac || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
+	case $1.$fam.${FAST:-t} in synth-??-g4.long.t | *.long35.t) false ;; esac || grep -q k_h_attn_q "$d/replay.log" || { echo "$1: k_h_attn_q wasn't taken"; return 1; }
 	k=0
 	while [ $k -le "$3" ]; do
 		g=$d/gpu; [ $k -eq "$3" ] || g=$d/gpu.$((k + 1))
@@ -66,6 +92,11 @@ P
 }
 rc=0
 for m in $models; do
+	case $fam in long*)
+		[ $m = synth-gr-g4 ] || SEQ=2048 one $m 1030 1 || rc=1
+		# as it ships: the kernels change in the middle of an answer
+		[ $m != synth-gr-g4 ] || (FAST=0; one $m 510 3) || rc=1
+		continue ;; esac
 	one $m 3 1 || rc=1
 	[ $m = synth-gptoss-q8 ] || one $m 20 0 || rc=1
 	[ $m = synth-gptoss ] || one $m 40 0 || rc=1

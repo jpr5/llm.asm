@@ -14,6 +14,8 @@ has to go on to its SM120 driver code and kernels by itself.
             with their arguments, in fast and exact mode
   refused   exact mode for a file whose kind has not run in it on such a card, and what the sm120 pack cannot
             compute: exit 78 and the reason on the last line
+  mixtures  Qwen3.5's experts in fast mode, and gpt-oss's, Qwen3.5's, Nemotron's and Gemma 4's under test, on such a card (80 SMs, not a DGX Spark's 48):
+            every launch of a prompt and of a written token finds its kernel
 
 make test-gpu-blackwell builds what it needs. Models: small ones with random weights
 (tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
@@ -88,16 +90,34 @@ def main():
         q35 = save("q35.gguf", gen_fam_gguf.build_q35(rng(7)))
         moe = save("moe.gguf", gen_fam_gguf.build_moe(rng(7), True))
         not_ran, make = "this model has not been checked in it on this GPU", gen_fam_gguf.build
+        new = [(n, save(f, b)) for n, f, b in (("Nemotron 3.5 Lightning's kind", "nl.gguf", gen_fam_gguf.build_nemotron_moe(rng(7), True)),
+                                                                            ("Nemotron 3 Nano 4B's kind", "nm.gguf", gen_fam_gguf.build_nemotron(rng(7))),
+                                                                            ("Gemma 4 26B-A4B's kind", "gm.gguf", gen_fam_gguf.build_gemma_ud(rng(7))))]
         for name, path, mode, why in (("Llama", save("ll.gguf", make(rng(7), arch="llama", heads=4, kv_heads=1)), "--exact", not_ran),
                                       ("Qwen2", save("q2.gguf", make(rng(7), arch="qwen2", heads=4, kv_heads=2, bias=True)), "--exact", not_ran),
                                       ("Granite", save("gr.gguf", make(rng(7), arch="granite", heads=4, kv_heads=1)), "--exact", not_ran),
                                       ("Phi-4-mini", save("phi3.gguf", gen_fam_gguf.build_phi3(rng(7))), "--exact", not_ran),
                                       ("Qwen3-30B-A3B's kind", moe, "--fast", "no kernel for one of its operations"), ("Qwen3-30B-A3B's kind", moe, "--exact", "exact mode"),
-                                      ("Qwen3.5-35B-A3B's kind", save("moe35.gguf", gen_fam_gguf.build_moe(rng(7), False)), "--exact", "exact mode")):
+                                      ("Qwen3.5-35B-A3B's kind", save("moe35.gguf", gen_fam_gguf.build_moe(rng(7), False)), "--exact", "exact mode"),
+                                      ("Qwen3.6-35B-A3B's kind", save("moe36f.gguf", gen_fam_gguf.build_moe(rng(7), False, True, {"blk.1.ffn_down_exps.weight": 14})), "--fast", "no card has run this model"),
+                                      ("gpt-oss", save("oss.gguf", gen_fam_gguf.build_gptoss(rng(7))), "--fast", "gpt-oss has not run on this kind of GPU"),
+                                      ("gpt-oss", os.path.join(td, "oss.gguf"), "--exact", "exact mode"),
+                                      *((n, p, m, w) for n, p in new for m, w in (("--fast", "no card has run"), ("--exact", not_ran)))):
             r = subprocess.run([GPU, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, errors="replace", timeout=120)
             last = r.stderr.rstrip("\n").split("\n")[-1]
             check("%s, %s mode: does not start" % (name, mode[2:]), r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last))
+        with open(os.path.join(td, "ids"), "w") as f:
+            f.write(",".join(str(30 + i % 900) for i in range(600)))
+        save("moe35f.gguf", gen_fam_gguf.build_moe(rng(7), False, True))
+        for name, path, how, val in (("gpt-oss", "oss.gguf", "TIE_FAST", "t"), ("gpt-oss", "oss.gguf", "TIE_EXACT", "t"), ("Qwen3.5-35B-A3B's kind", "moe35.gguf", "TIE_EXACT", "t"),
+                                     ("Qwen3.5-35B-A3B's kind", "moe35f.gguf", "TIE_EXACT", "0"), ("Qwen3.6-35B-A3B's kind", "moe36f.gguf", "TIE_FAST", "t"),
+                                     *((n, p, h, "t") for n, p in new for h in ("TIE_FAST", "TIE_EXACT"))):
+            for chunk in (1, 7, 40, 512):
+                r = subprocess.run([v.OPS, path, "ids", "ids", "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
+                                   env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: val}))
+                check("%s, %s=%s, %d tokens at once: it reads and writes" % (name, how, val, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr and "ops_err" not in r.stderr,
+                      r.stderr[-300:] if r.returncode or "ops_err" in r.stderr else "")
         # (ctx: the engine's context for the file; exact mode's arguments hold it)
         for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "65536", (1, 9, 70, 513))):
             for mode, n in [(m, n) for m in ("fast", "exact") for n in lengths]:

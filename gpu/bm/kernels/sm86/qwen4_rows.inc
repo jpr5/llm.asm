@@ -41,6 +41,12 @@ ROW OP_QUANT, WT_BF16, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_x_k256, 0, k_x_cv_
 ; the QSA indexer: its BF16 matrices; up to top + kpool - 1 positions every
 ; cell is attended (the attention rows' dense regime), past them no row
 ROW OP_MATMUL, WT_BF16, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_bf16, 0, k_q4_mv_bf16, 48, 0x400, 128, 1, q4_bf16, 0, 9, 4096
+%ifndef SASS_SM120
+; ... with a context past them: the exact kernels' keys, scores and choice (exact_q4i.inc), and the attention over the
+; chosen blocks (heads_long256.inc), which no card has run
+TROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_idx, 0, k_x_iq, 88, 0x400, 32, 1, a_x4_idx, 0, 0, 0
+TROW OP_ATTENTION, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_q4_att, 0, k_q4_attn_l2, 252, 0x4800, 256, 1, a_q4_att, 0, 0, 0
+%endif
 ROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_qsa, 0, k_q4_fill, 16, 0x400, 256, 1, q4_qsa, 0, 9, 4096
 ; Qwen3.5's ops on Qwen4's rows
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_conv_ldx, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q4_conv, 0, 9, 4096
@@ -48,7 +54,9 @@ ROW OP_GATED_NORM, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_gnsig, 0, k
 ; Qwen4's Q6_K expert downs (256 experts): Qwen3.5's grouped row with the
 ; pack's 256-expert bucket kernel (the row's first launch, when the route
 ; is already split, is the row's own kernel)
+%ifndef SASS_SM120                      ; (moe120_rows.inc)
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F4, FMT_F32, FMT_F32, PC_ANY, p_mg6_grp256, 0, k_q4_bucket_slots, 40, 0x400, 128, 1, q_mg6_grp, 0, 9, 4096
+%endif
 ; Qwen4's IQ4_XS expert gates and ups (Unsloth's UD-IQ4_XS): Qwen3.5's launches
 ; with upstream's IQ4_XS kernels; one token takes the few-rows' kernel
 ROW OP_MOE_GLU, WT_IQ4_XS, LG, MANY, F4, FMT_F32, FMT_F32, PC_ANY, p_mg_grp, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg_grp, 0, 9, 4096

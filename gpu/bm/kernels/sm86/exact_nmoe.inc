@@ -18,8 +18,25 @@
 ;   [0x190] b f32 [E]  [0x198] f32 scale  [0x19c] u32 flags 1: normalized
 ;   shared: p f32 [E], at 0x400 the scores f32 [E]
 ; ----------------------------------------------------------------------------
+; XNMR name, ink: the kernel. ink (k_x_ink_route, Inkling 2): the weights are fl(fl(p_j / fl(S +
+; 1e-20)) scale), and with c0[0x1a0] f32 [E], a scale an expert's output has, or 0, that times it.
+; ink 2 (k_g_ink_route): fast mode's, the same with the sigmoid in binary32
+%macro XNMR_SIG 2
+    %if _ink == 2
+    S_FMUL_I            %1, %2, 0x3fb8aa3b, CTRL_ALU(6)        ; log2 e
+    S_MUFU              MUFU_EX2, %1, %1, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_FADD_I            %1, %1, 0x3f800000, CTRL_ALU(6)
+    S_MUFU              MUFU_RCP, %1, %1, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 1)
+    %else
+    XD_SIGMOID          %1, %2
+    %endif
+%endmacro
+%macro XNMR 2
+%assign _ink %2
 align 256
-k_x_nm_route:
+%1:
     X_ENTRY
     S_S2R               R2, SR_TID_X, CTRL_WR(0, 1)            ; the expert
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -41,7 +58,7 @@ k_x_nm_route:
     S_LDG_E             R112, R14, 0, CTRL_WR(0, 2), PRED_P0
     S_IMAD_I            R11, R2, 4, RZ, CTRL_WAIT(1, 1)
     S_LOP3_I            R25, R104, 0x80000000, LOP3_XOR, CTRL_ALU(6)           ; -l
-    XD_SIGMOID          R30, R25
+    XNMR_SIG            R30, R25
     S_FADD_R            R31, R30, R112, CTRL_ALU(6)
     S_STS               R11, 0, R30, CTRL_RD(2, 1)
     S_STS               R11, 0x400, R31, CTRL_RD(2, 2)
@@ -100,8 +117,12 @@ k_x_nm_route:
     %assign _q (_q + 1)
     %endrep
 .summed:
+    %if %2
+    S_FADD_I            R51, R51, 0x1e3ce508, CTRL_ALU(6)      ; 1e-20
+    %else
     S_MOV_I             R52, 0x38800000, CTRL_ALU(6)           ; 2^-14
     XMAX                R51, R51, R52, P1
+    %endif
     XDIV                R53, R105, R51, R80
     S_MOV_C0            R52, 0x19c, CTRL_ALU(1)
     S_MOV_C0            R54, 0x198, CTRL_ALU(1)                ; scale
@@ -114,6 +135,16 @@ k_x_nm_route:
     S_SEL_R             R53, R53, R105, P1, CTRL_ALU(6)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_FMUL_R            R53, R53, R54, CTRL_ALU(6)
+    %if %2
+    S_MOV_C0            R12, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x1a4, CTRL_ALU(6)
+    S_LOP3_R            R14, R12, R13, LOP3_OR, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R49, 4, R12, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R14, 0, CTRL_YLD(13)
+    S_LDG_E             R14, R12, 0, CTRL_WR(0, 2), PRED_P1
+    S_NOP               CTRL_WAIT(1, 6)
+    S_FMUL_R            R53, R53, R14, CTRL_ALU(6), PRED_P1
+    %endif
     S_IMAD_R            R10, R1, R24, R3, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R12, R10, 4, R8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R14, R22, 4, R12, CTRL_ALU(6)
@@ -121,6 +152,8 @@ k_x_nm_route:
     S_STG_E             R14, 0, R53, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+XNMR k_x_nm_route, 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_nm_act: h = fl(m m), m = u > 0 ? u : +0, for each route's up rows (no

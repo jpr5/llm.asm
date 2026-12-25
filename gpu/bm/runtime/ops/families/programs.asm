@@ -27,6 +27,7 @@ prog_table:
     dq prog_gemma4
     dq prog_gptoss
     dq prog_muse
+    dq prog_inkling
 prog_table_end:
 
 section .rodata
@@ -77,3 +78,6 @@ prog_gptoss:
 align 8
 prog_muse:
 %include "muse.asm"
+align 8
+prog_inkling:
+%include "inkling.asm"

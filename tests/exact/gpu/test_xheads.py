@@ -15,13 +15,14 @@ import xemu
 
 HD = 64
 K = None
+BIG = __name__ == "__main__"               # chunks of 2,048 rows (audit_exact.py goes without them: an hour)
 
 
 def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n')
+                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "heads_wide.inc"\n')
     return K
 
 
@@ -49,8 +50,82 @@ def attend(q, k, v, scale, win=0, sink=None):
     return (p / (p.sum() + (0 if sink is None else np.exp(float(sink) - s.max())))) @ v.astype(np.float64)
 
 
+def t_long(rng):
+    """k_h_attn_l: one token's norms or biases, RoPE, caches' new row and attention, shared out by positions:
+    groups of 1 to 8, CTAs without a position, a few rows past a tile; the new row and those past it NaN before;
+    twice, since the join's counts are 0 again after a launch"""
+    k, ok = kern(), True
+    for c, (hd, nkv, group, n, maxseq, S) in enumerate([
+            (128, 2, 4, 1000, 1024, 3), (64, 2, 4, 1000, 1024, 3), (128, 1, 8, 33, 64, 4), (64, 1, 8, 500, 512, 16), (128, 1, 1, 700, 704, 2),
+            (64, 3, 3, 257, 288, 1), (128, 2, 5, 96, 96, 2), (64, 1, 7, 1, 32, 2), (128, 1, 4, 2049, 2080, 16),
+            (128, 1, 7, 1200, 1216, 20), (64, 1, 4, 1030, 1056, 32), (128, 3, 2, 65, 96, 2)]):
+        nh, scale, flags, eps = nkv * group, np.float32(hd ** -0.5), c % 3, np.float32(1e-6)
+        x = rng.standard_normal((nh + 2 * nkv, hd)).astype(np.float32)
+        bias, norm = rng.standard_normal(x.shape).astype(np.float32), rng.uniform(0.5, 2, (2, hd)).astype(np.float32)
+        ang = rng.uniform(0, 6.28, (maxseq, hd // 2))
+        cos, sin = np.cos(ang).astype(np.float32), np.sin(ang).astype(np.float32)
+        y = x.astype(np.float64) + (bias if flags & 2 else 0)
+        if flags & 1:
+            z = y[:nh + nkv]
+            y[:nh + nkv] = z / np.sqrt((z * z).mean(-1, keepdims=True) + float(eps)) * np.repeat(norm, [nh, nkv], 0)
+        y[:nh + nkv] = turn(y[:nh + nkv], cos[n - 1].astype(np.float64), sin[n - 1].astype(np.float64))
+        kc = (rng.standard_normal((nkv, maxseq, hd)) * 2).astype(np.float16)
+        vc = rng.standard_normal((nkv, maxseq, hd)).astype(np.float16)
+        kc[:, n - 1:], vc[:, n - 1:] = np.nan, np.nan
+        k1, v1 = kc.copy(), vc.copy()
+        k1[:, n - 1], v1[:, n - 1] = y[nh:nh + nkv].astype(np.float16), y[nh + nkv:].astype(np.float16)
+        mem = xemu.Memory()
+        O, J, X, B = mem.zeros(nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), mem.put(x), mem.put(bias)
+        N, KC, VC = mem.put(norm), mem.put(kc), mem.put(vc)
+        p = (xemu.Params().q(0x160, O).q(0x168, X).q(0x170, KC).q(0x178, VC).q(0x180, state(mem, n - 1, 1))
+             .d(0x190, maxseq * hd * 2).f(0x194, float(scale)).d(0x198, group).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S)
+             .q(0x1b0, N if flags & 1 else 0).q(0x1b8, N + hd * 4 if flags & 1 else 0)
+             .q(0x1c0, B if flags & 2 else 0).q(0x1c8, B + nh * hd * 4 if flags & 2 else 0).q(0x1d0, B + (nh + nkv) * hd * 4 if flags & 2 else 0)
+             .q(0x1d8, mem.put(cos)).q(0x1e0, mem.put(sin)).f(0x1e8, float(eps)).d(0x1ec, flags)
+             .q(0x1f0, X + nh * hd * 4).q(0x1f8, X + (nh + nkv) * hd * 4))
+        want = np.concatenate([attend(y[h], k1[h // group, :n], v1[h // group, :n], scale) for h in range(nh)])
+        for i in range(2):
+            k.launch("k_h_attn_l" + ("" if hd == 128 else "_h64"), (nkv * S, 1, 1), 256, p.bytes(), mem, shmem=0x5900, regs=208)
+            got = np.frombuffer(mem.read(O, nh * hd * 4 + 256), np.float32)
+            tag = "attn_l hd=%d nkv=%d group=%d n=%d S=%d flags=%d" % (hd, nkv, group, n, S, flags)
+            ok &= close(tag, got[:nh * hd], want, 2e-3)
+            ok &= (got[nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()
+            for a, w in ((KC, k1), (VC, v1)):
+                g = np.frombuffer(mem.read(a, w.nbytes), np.float16).reshape(w.shape)
+                ok &= close(tag + " the new row", g[:, n - 1], w[:, n - 1], 2e-3)
+                rest = np.ones(maxseq, bool); rest[n - 1] = False
+                if g[:, rest].tobytes() != w[:, rest].tobytes():
+                    print("FAIL %s: another row of the caches written" % tag); ok = False
+    return ok
+
+
+def t_long256(rng):
+    """k_h_attn_l256_*: Qwen3.5's gated heads of 256: groups of 2 to 8, 6 and 8 as two CTAs' halves; the caches
+    [position][KV head][256]; the rows past the last NaN; twice"""
+    k, ok, hd = kern(), True, 256
+    for nkv, group, n, maxseq, S in [(4, 4, 1000, 1024, 3), (2, 8, 700, 704, 5), (4, 6, 257, 288, 2), (2, 4, 33, 64, 1), (4, 2, 96, 96, 4), (2, 8, 1200, 1216, 20),
+                                     (4, 4, 1, 32, 2), (2, 3, 1030, 1056, 32)]:
+        nh, scale, parts = nkv * group, np.float32(1 / 16), 2 if group > 4 else 1
+        x = rng.standard_normal((nh, 2, hd)).astype(np.float32) * 2          # [head][q | gate]
+        q = x[:, 0].copy()
+        kc, vc = ((rng.standard_normal((maxseq, nkv, hd)) * a).astype(np.float16) for a in (2, 1))
+        kc[n:], vc[n:] = np.nan, np.nan
+        mem = xemu.Memory()
+        O, J, st = mem.zeros(nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), np.zeros(16, np.uint32)
+        st[1], st[2] = n - 1, 1
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc)).q(0x180, mem.put(st)).q(0x188, mem.put(x))
+             .d(0x190, parts - 1).f(0x194, float(scale)).d(0x198, group // parts).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S))
+        want = np.array([attend(q[h], kc[:n, h // group], vc[:n, h // group], scale) / (1 + np.exp(-x[h, 1].astype(np.float64))) for h in range(nh)])
+        for i in range(2):
+            k.launch("k_h_attn_l256_%d" % nkv, (nkv * parts * S, 1, 1), 256, p.bytes(), mem, shmem=0x4800, regs=240)
+            got = np.frombuffer(mem.read(O, nh * hd * 4 + 256), np.float32)
+            ok &= close("attn_l256 nkv=%d group=%d n=%d S=%d" % (nkv, group, n, S), got[:nh * hd], want, 2e-5)
+            ok &= (got[nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()
+    return ok
+
+
 def turn(x, c, s):
-    a, b = x[..., :HD // 2].astype(np.float64), x[..., HD // 2:].astype(np.float64)
+    a, b = (z.astype(np.float64) for z in np.split(x, 2, -1))
     return np.concatenate([a * c - b * s, a * s + b * c], -1)
 
 
@@ -84,6 +159,97 @@ def t_attn(rng):
         tag = "attn nkv=%d group=%d B=%d start=%d%s" % (nkv, group, B, start, "" if win is None else " window=%d sinks=%d" % (win, sk))
         ok &= close(tag, mem.get(O, np.float32, B * nh * HD), want, 8e-3)
         if (mem.get(O + B * nh * HD * 4, np.uint8, nh * HD * 4) != 0xA5).any():
+            print("FAIL %s: a row past the chunk written" % tag)
+            ok = False
+    return ok
+
+
+def t_attnq(rng):
+    """k_h_attn_q, _q16: heads of 128, groups of 1 to 8, chunks that end inside a tile or a CTA, a cache whose rows past
+    the chunk's last are NaN; twice into the same place"""
+    k, ok, hd = kern(), True, 128
+    for name, rows, nkv, group, B, start, maxseq in [
+            (name, rows) + c for name, rows in (("k_h_attn_q", 32), ("k_h_attn_q16", 16)) for c in [
+                (2, 4, 40, 0, 64), (3, 1, 130, 0, 160), (1, 2, 33, 30, 70), (2, 7, 37, 95, 160), (1, 5, 32, 64, 96), (2, 3, 70, 47, 128),
+                (1, 8, 34, 126, 164), (2, 2, 100, 300, 416), (1, 4, 64, 1000, 1088)] + ([(1, 1, 2048, 512, 2560)] if rows == 32 and BIG else [])]:
+        nh, scale = nkv * group, np.float32(1 / 128 ** 0.5)
+        qkvd = (nh + 2 * nkv) * hd
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        kc, vc = (rng.standard_normal((nkv, maxseq, hd)).astype(np.float16) for _ in range(2))
+        kc[:, start + B:], vc[:, start + B:] = np.nan, np.nan
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * hd * 4, 0xA5)
+        shift, Q = int(group > 4), min(4, group + (group == 3))
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * hd).d(0x190, maxseq * hd * 2)
+             .f(0x194, float(scale)).d(0x198, group).d(0x19c, B).d(0x1a0, Q).d(0x1a4, 4 // Q).d(0x1a8, shift))
+        k.launch(name, (nkv << shift, -(-B // (rows * 4 // Q)), 1), 128, p.bytes(), mem, shmem=0xC000, regs=232)
+        want = np.array([[attend(x[b, h * hd:(h + 1) * hd], kc[h // group, :start + b + 1], vc[h // group, :start + b + 1], scale)
+                          for h in range(nh)] for b in range(B)])
+        tag = "attnq rows=%d nkv=%d group=%d B=%d start=%d" % (rows, nkv, group, B, start)
+        ok &= close(tag, mem.get(O, np.float32, B * nh * hd), want, 8e-3)
+        if (mem.get(O + B * nh * hd * 4, np.uint8, nh * hd * 4) != 0xA5).any():
+            print("FAIL %s: a row past the chunk written" % tag)
+            ok = False
+    return ok
+
+
+def t_attnqw(rng):
+    """k_h_attn_qw, _qw16: k_h_attn_q's with a window over a ring of rows, or without, and groups of up to 16"""
+    k, ok, hd = kern(), True, 128
+    for name, rows, nkv, group, B, start, ring, W in [
+            (name, rows) + c for name, rows in (("k_h_attn_qw", 32), ("k_h_attn_qw16", 16)) for c in [
+                (2, 16, 40, 0, 64, 0), (1, 16, 64, 100, 128, 48), (2, 16, 33, 1000, 256, 128), (1, 8, 40, 500, 128, 6), (1, 4, 96, 95, 256, 100),
+                (2, 2, 100, 333, 512, 256), (1, 1, 130, 700, 512, 300), (1, 16, 70, 64, 256, 0)] + ([(1, 1, 2048, 3000, 4096, 2048)] if rows == 32 and BIG else [])]:
+        nh, scale = nkv * group, np.float32(1 / 128 ** 0.5)
+        qkvd = (nh + 2 * nkv) * hd
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        n = start + B
+        ks, vs = (rng.standard_normal((nkv, n, hd)).astype(np.float16) for _ in range(2))
+        kc, vc = (np.full((nkv, ring, hd), np.nan, np.float16) for _ in range(2))
+        at = np.arange(max(0, n - ring), n)
+        kc[:, at % ring], vc[:, at % ring] = ks[:, at], vs[:, at]
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * hd * 4, 0xA5)
+        shift, Q = int(group > 4) + int(group > 8), min(4, group)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * hd).d(0x190, ring * hd * 2)
+             .f(0x194, float(scale)).d(0x198, group).d(0x19c, B).d(0x1a0, Q).d(0x1a4, 4 // Q).d(0x1a8, shift)
+             .d(0x1ac, W or 0x7fffffff).d(0x1b0, ring - 1))
+        k.launch(name, (nkv << shift, -(-B // (rows * 4 // Q)), 1), 128, p.bytes(), mem, shmem=0xC000, regs=232)
+        lo = lambda b: max(0, start + b + 1 - W) if W else 0
+        want = np.array([[attend(x[b, h * hd:(h + 1) * hd], ks[h // group, lo(b):start + b + 1], vs[h // group, lo(b):start + b + 1], scale)
+                          for h in range(nh)] for b in range(B)])
+        tag = "attnqw rows=%d nkv=%d group=%d B=%d start=%d ring=%d window=%d" % (rows, nkv, group, B, start, ring, W)
+        ok &= close(tag, mem.get(O, np.float32, B * nh * hd), want, 8e-3)
+        if (mem.get(O + B * nh * hd * 4, np.uint8, nh * hd * 4) != 0xA5).any():
+            print("FAIL %s: a row past the chunk written" % tag)
+            ok = False
+    return ok
+
+
+def t_attnq256(rng):
+    """k_h_attn_q256: Qwen3.5's gated heads of 256, the caches [position][KV head][256]; groups of 1 to 8, as t_attnq"""
+    k, ok, hd = kern(), True, 256
+    for nkv, group, B, start, maxseq in [(4, 4, 48, 0, 64), (2, 8, 40, 33, 96), (4, 6, 33, 95, 160), (1, 1, 70, 0, 96), (2, 2, 50, 47, 128),
+                                         (1, 4, 17, 1000, 1024), (1, 3, 16, 16, 32), (2, 7, 5, 0, 32)] + ([(1, 1, 2048, 256, 2304)] if BIG else []):
+        nh, scale = nkv * group, np.float32(1 / 16)
+        x = rng.standard_normal((B, nh, 2, hd)).astype(np.float32) * 1.5      # [token][head][q | gate]
+        q = x[:, :, 0].copy()
+        kc, vc = (rng.standard_normal((maxseq, nkv, hd)).astype(np.float16) for _ in range(2))
+        kc[start + B:], vc[start + B:] = np.nan, np.nan
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * hd * 4, 0xA5)
+        shift, Q = int(group > 4), min(4, group + (group == 3))
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc)).q(0x180, mem.put(x))
+             .d(0x188, nh * hd).d(0x190, nkv * hd * 2).f(0x194, float(scale)).d(0x198, group).d(0x19c, B)
+             .d(0x1a0, Q).d(0x1a4, 4 // Q).d(0x1a8, shift).d(0x1ac, start))
+        k.launch("k_h_attn_q256", (nkv << shift, -(-B // (64 // Q)), 1), 128, p.bytes(), mem, shmem=0xC000, regs=248)
+        want = np.array([[attend(q[b, h], kc[:start + b + 1, h // group], vc[:start + b + 1, h // group], scale) /
+                          (1 + np.exp(-x[b, h, 1].astype(np.float64))) for h in range(nh)] for b in range(B)])
+        tag = "attnq256 nkv=%d group=%d B=%d start=%d" % (nkv, group, B, start)
+        ok &= close(tag, mem.get(O, np.float32, B * nh * hd), want, 8e-3)
+        if (mem.get(O + B * nh * hd * 4, np.uint8, nh * hd * 4) != 0xA5).any():
             print("FAIL %s: a row past the chunk written" % tag)
             ok = False
     return ok
@@ -248,7 +414,42 @@ def t_quant(rng):
     return ok
 
 
-GROUPS = {"quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn}
+def t_list256(rng):
+    """k_q4_attn_l2: k_h_attn_l256_2 over the blocks of four cells of a list and the cells after them: one token by
+    several CTAs, a chunk's by one each; tokens with fewer whole blocks than are kept; the rows that no list has NaN"""
+    k, ok, hd, nkv = kern(), True, 256, 2
+    for group, start, B, maxseq, keep, S in [(8, 2051, 1, 2304, 512, 29), (8, 2300, 1, 4096, 512, 3), (8, 60, 5, 128, 16, 1), (4, 63, 2, 128, 4, 1), (8, 3, 1, 64, 4, 5),
+                                             (8, 700, 1, 1024, 128, 32), (8, 4000, 2, 4096, 512, 1)]:
+        nh, scale, parts, ld = nkv * group, np.float32(1 / 16), 2 if group > 4 else 1, keep + 4
+        x = rng.standard_normal((B, nh, 2, hd)).astype(np.float32) * 2       # [token][head][q | gate]
+        q = x[:, :, 0].copy()
+        kc, vc = ((rng.standard_normal((maxseq, nkv, hd)) * a).astype(np.float16) for a in (2, 1))
+        lists, cells, seen = np.full((B, ld), 1 << 20, np.uint32), [], np.zeros(maxseq, bool)
+        for b in range(B):
+            n = start + b + 1
+            w = sorted(rng.choice(n // 4, min(n // 4, keep), False)) + [n // 4]
+            lists[b, :len(w)] = w
+            cells.append([4 * j + i for j in w for i in range(4) if 4 * j + i < n])
+            seen[cells[-1]] = True
+        kf, vf = kc.copy(), vc.copy()
+        kf[~seen], vf[~seen] = np.nan, np.nan
+        mem = xemu.Memory()
+        O, J, st = mem.zeros(B * nh * hd * 4 + 256, 0xA5), mem.zeros(128 * (32 * 520 + 4)), np.zeros(16, np.uint32)
+        st[1], st[2] = start, B
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kf)).q(0x178, mem.put(vf)).q(0x180, mem.put(st)).q(0x188, mem.put(x))
+             .d(0x190, parts - 1).f(0x194, float(scale)).d(0x198, group // parts).q(0x1a0, J).d(0x1a8, S).d(0x1ac, (65536 + S - 1) // S)
+             .q(0x1b0, mem.put(lists)).d(0x1b8, ld).d(0x1bc, 4 * keep).d(0x1c0, nh * hd * 4))
+        want = np.array([[attend(q[b, h], kc[cells[b], h // group], vc[cells[b], h // group], scale) / (1 + np.exp(-x[b, h, 1].astype(np.float64)))
+                          for h in range(nh)] for b in range(B)])
+        for i in range(2 if S > 1 else 1):
+            k.launch("k_q4_attn_l2", (nkv * parts * S, B, 1), 256, p.bytes(), mem, shmem=0x4800, regs=252)
+            got = np.frombuffer(mem.read(O, B * nh * hd * 4 + 256), np.float32)
+            ok &= close("q4_attn group=%d start=%d B=%d keep=%d S=%d" % (group, start, B, keep, S), got[:B * nh * hd], want, 2e-5)
+            ok &= (got[B * nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()
+    return ok
+
+
+GROUPS = {"long": t_long, "list256": t_list256, "long256": t_long256, "quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn, "attnq": t_attnq, "attnq256": t_attnq256, "attnqw": t_attnqw}
 
 
 def main():

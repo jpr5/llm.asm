@@ -151,6 +151,7 @@ func TestImages(t *testing.T) {
 		{Server{Cloud: "google", Model: "m", Kind: NoOS}, "no such image for google"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.xlarge"}, "tie-m-g6"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6e.2xlarge"}, "tie-m-g6"},
+		{Server{Cloud: "aws", Model: "n", Kind: GPU, Size: "g6.xlarge"}, "start has m.  TIE's GPU container runs more models"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g5.xlarge"}, "no such image for aws"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "g6.12xlarge"}, "with one GPU"},
 		{Server{Cloud: "aws", Model: "m", Kind: GPU, Size: "p5.xlarge"}, "g5, g6 or g6e"},

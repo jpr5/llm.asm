@@ -27,6 +27,10 @@
 ;                           E, over the file's metadata, is not 0: picked
 ;                           before a program of the same arch listed after it)
 ;   u32 NAME = E            f32 NAME = E            (scalars, in order)
+;   visits count=E layer=E  (a loop runs over so many visits, V, each of the layer
+;                           that E over V gives: a layer may come more than once.
+;                           for's L, the weights and the expressions go by the
+;                           layer, the states by the visit)
 ;   check E                 (the file is refused unless E, over the scalars, is
 ;                           not 0: what the program's kernels and buffers take)
 ;   tensor NAME "gguf name" [optional] [types T...] shape k=E [m=E]
@@ -37,7 +41,7 @@
 ;                           it is read. Every tensor has one)
 ;                           (types: the GGUF types the program and its pack
 ;                           rows serve, f32 f16 bf16 q4_0 q5_0 q5_1 q8_0 q4_k q5_k q6_k iq4_nl
-;                           iq4_xs mxfp4, and in a weights gguf program q3_k iq3_s, which
+;                           iq4_xs mxfp4 nvfp4, and in a weights gguf program q3_k iq3_s, which
 ;                           its rows read as Q6_K (recode.inc);
 ;                           none: any; another type: the file is not served.
 ;                           T... test T...: those after test have only rows that no
@@ -48,6 +52,8 @@
 ;   state NAME E [when E] [zero]  (per layer, E bytes, which may differ by layer;
 ;                           zero: zeroed at reset)
 ;   rope NAME static|angles theta=E dims=E
+;   rope NAME logscale theta=E dims=E   (a value a position: 1, and past position
+;                           dims 1 + theta ln((pos + 1) / dims))
 ;   graph forward|head ... end
 ;      for L in E ... end       if E ... [else ...] end
 ;      OPNAME key=value ...     (embed norm matmul rope_kv attention swiglu
@@ -56,14 +62,20 @@
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add norm_mul softcap geglu
 ;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
-;                               addto hc_cat norm_mix lane;
+;                               addto hc_cat norm_mix lane res_mix res_ctl conv_res heads
+;                               attn_rel ple_in ple_gate;
 ;                               the keys below)
+;
+;   rope_kv's and attention's kvof=E, written before kcache: the caches are those of layer
+;   E - 1 (0: the layer's own). In the head graph after a chunk both stand at the chunk's last
+;   position.
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
 ;   own among them (0: all). An expression, so any layers may have one:
 ;   window=(L % 2) ? 0 : win
 ;
-; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
+; Expressions: integers, floats, scalar names, L (the layer), V (the visit: L
+; without a visits statement), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), DRAFT (1 while the
 ; buffers are made for a run that drafts tokens, and while its draft block is
@@ -74,7 +86,8 @@
 ; architecture's in quotes: count("tokenizer.ggml.tokens")), ends(key, key) (the
 ; largest sum of two such arrays' entries of one index; 2^63 when an entry of
 ; the second is 0 or the arrays are not of one length),
-; metamax(@key) / metasum(@key) (a per-layer key's largest value and its sum),
+; metamax(@key) / metasum(@key) (a per-layer key's largest value and its sum; of a key with one
+; value for all layers that value, for both),
 ; serves(OP) (1 when the pack has a row for OP in this run's mode on this GPU, whatever the
 ; shapes, else 0: a graph can take one op for several where a kernel for them all has run),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
@@ -205,6 +218,8 @@
  %define OPG_KK_%1_window       1
  %define OPG_KO_%1_sink         168
  %define OPG_KK_%1_sink         6
+ %define OPG_KO_%1_kvof         164
+ %define OPG_KK_%1_kvof         1
 %endmacro
 OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
@@ -290,6 +305,14 @@ OPG_DELTAKEYS delta
 %define OPG_KK_moe_glu_sum      1
 %define OPG_KO_moe_route_scale  92
 %define OPG_KK_moe_route_scale  2
+%define OPG_KO_moe_route_ds     96
+%define OPG_KK_moe_route_ds     6
+%define OPG_KO_moe_glu_gs       112
+%define OPG_KK_moe_glu_gs       6
+%define OPG_KO_moe_glu_beta     120
+%define OPG_KK_moe_glu_beta     2
+%define OPG_KO_moe_glu_beta2    124
+%define OPG_KK_moe_glu_beta2    2
 %define OPG_KO_moe_glu_used     48
 %define OPG_KK_moe_glu_used     1
 %define OPG_KO_moe_glu_nexp     56
@@ -367,6 +390,70 @@ OPG_HCKEYS hc_cat
 %define OPG_KK_ssm_norm_hdim    1
 %define OPG_KO_ssm_norm_ldx     64
 %define OPG_KK_ssm_norm_ldx     1
+%define OPG_KO_res_mix_n 48
+%define OPG_KK_res_mix_n 1
+%define OPG_KO_res_mix_first 52
+%define OPG_KK_res_mix_first 1
+%define OPG_KO_res_mix_slots 56
+%define OPG_KK_res_mix_slots 1
+%define OPG_KO_res_mix_eps 60
+%define OPG_KK_res_mix_eps 2
+%define OPG_KO_res_ctl_eps 48
+%define OPG_KK_res_ctl_eps 2
+%define OPG_KO_conv_res_state 48
+%define OPG_KK_conv_res_state 8
+%define OPG_KO_conv_res_c 56
+%define OPG_KK_conv_res_c 2
+%define OPG_KO_conv_res_hdim 60
+%define OPG_KK_conv_res_hdim 1
+%define OPG_KO_heads_scale 48
+%define OPG_KK_heads_scale 6
+%define OPG_KO_heads_tau 56
+%define OPG_KK_heads_tau 9
+%define OPG_KO_heads_cache 64
+%define OPG_KK_heads_cache 8
+%define OPG_KO_heads_nh 72
+%define OPG_KK_heads_nh 1
+%define OPG_KO_heads_hdim 76
+%define OPG_KK_heads_hdim 1
+%define OPG_KO_heads_ring 80
+%define OPG_KK_heads_ring 1
+%define OPG_KO_heads_max 84
+%define OPG_KK_heads_max 2
+%define OPG_KO_heads_eps 88
+%define OPG_KK_heads_eps 2
+%define OPG_KO_ple_in_weight 48
+%define OPG_KK_ple_in_weight 6
+%define OPG_KO_ple_in_eps 56
+%define OPG_KK_ple_in_eps 2
+%define OPG_KO_ple_in_c 60
+%define OPG_KK_ple_in_c 2
+%define OPG_KO_ple_in_c2 64
+%define OPG_KK_ple_in_c2 2
+%define OPG_KO_ple_in_n 68
+%define OPG_KK_ple_in_n 1
+%define OPG_KO_ple_gate_col 48
+%define OPG_KK_ple_gate_col 1
+%define OPG_KO_ple_gate_ldx 52
+%define OPG_KK_ple_gate_ldx 1
+%define OPG_KO_attn_rel_kcache 64
+%define OPG_KK_attn_rel_kcache 8
+%define OPG_KO_attn_rel_vcache 72
+%define OPG_KK_attn_rel_vcache 8
+%define OPG_KO_attn_rel_nh 96
+%define OPG_KK_attn_rel_nh 1
+%define OPG_KO_attn_rel_nkv 100
+%define OPG_KK_attn_rel_nkv 1
+%define OPG_KO_attn_rel_hdim 104
+%define OPG_KK_attn_rel_hdim 1
+%define OPG_KO_attn_rel_kvstride 108
+%define OPG_KK_attn_rel_kvstride 1
+%define OPG_KO_attn_rel_scale 112
+%define OPG_KK_attn_rel_scale 2
+%define OPG_KO_attn_rel_window 160
+%define OPG_KK_attn_rel_window 1
+%define OPG_KO_attn_rel_ring 164
+%define OPG_KK_attn_rel_ring 1
 %define OPG_KO_qsa_index_raw    48
 %define OPG_KK_qsa_index_raw    8
 %define OPG_KO_qsa_index_pool   56
@@ -402,13 +489,14 @@ OPG_HCKEYS hc_cat
 %define OPG_GT_iq4_nl   20
 %define OPG_GT_iq4_xs   23
 %define OPG_GT_mxfp4    31              ; (type 39, in the masks' bit 31: no file has a type 31)
+%define OPG_GT_nvfp4    5               ; (type 40, in bit 5: ggml took type 5 back)
 
 ; expression byte codes (the runtime's evaluator)
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14, COUNT 15 (+ string); ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
-; ENDS 0x26 (+ string, string); DRAFT 0x27; SERVES 0x28 (+ op id);
+; ENDS 0x26 (+ string, string); DRAFT 0x27; SERVES 0x28 (+ op id); VISIT 0x29;
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
 ; (float)(a / (b c)) in binary64, rounded once); METAMAX 0x24 METASUM 0x25 (+ string)
 
@@ -905,10 +993,16 @@ OPG_HCKEYS hc_cat
  %deftok OPG_W OPG_V
  %assign OPG_XO 0
  %ifidn OPG_W, L
-  %if !OPG_XL
+  %if OPG_XL != 1
    OPG_ERR 'L outside a layer loop'
   %endif
   OPG_EB 6
+  OPG_VPUSH 0
+ %elifidn OPG_W, V
+  %if !OPG_XL
+   OPG_ERR 'V outside a layer loop'
+  %endif
+  OPG_EB 0x29
   OPG_VPUSH 0
  %elifidn OPG_W, B
   OPG_EB 10
@@ -1343,6 +1437,8 @@ OPG_HCKEYS hc_cat
  %assign OPG_CHK -1
  %assign OPG_SHN 0
  %assign OPG_CTXL -1
+ %assign OPG_VISN -1
+ %assign OPG_VISL -1
  %assign OPG_TSN 0
  %assign OPG_ARC 0
  %assign OPG_TOKZ 0
@@ -1471,7 +1567,7 @@ OPG_HCKEYS hc_cat
   ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm). perm experts
   ; (3): a stack of experts, for which a pack may have layouts of its own
   ; (WT_EXPERTS; prog.asm place). perm pad to=E: rows of zeros up to a multiple
-  ; of E (4; plan_pad)
+  ; of E (4; plan_pad). perm floats (5): a BF16 matrix's rows as f32
  %assign OPG_TXK_%[OPG_TEC] 0
  %assign OPG_TXA_%[OPG_TEC] 0xffffffff
  %assign OPG_TXB_%[OPG_TEC] 0xffffffff
@@ -1494,12 +1590,17 @@ OPG_HCKEYS hc_cat
      %if OPG_R
       %assign OPG_TXK_%[OPG_TEC] 4
      %else
-      OPG_ERR 'perm pairs|partial|pad key=E...|experts'
+      OPG_ISKW OPG_K + 1, floats
+      %if OPG_R
+       %assign OPG_TXK_%[OPG_TEC] 5
+      %else
+       OPG_ERR 'perm pairs|partial|pad key=E...|experts|floats'
+      %endif
      %endif
     %endif
    %endif
   %endif
-  %if OPG_TXK_%[OPG_TEC] != 3
+  %if OPG_TXK_%[OPG_TEC] != 3 && OPG_TXK_%[OPG_TEC] != 5
    OPG_KVP OPG_K + 2
    %if OPG_TXK_%[OPG_TEC] == 4
     OPG_KVEXPR to, 0
@@ -1515,7 +1616,7 @@ OPG_HCKEYS hc_cat
    %assign OPG_TXC_%[OPG_TEC] OPG_EID
   %endif
   %assign OPG_TXN OPG_TXN + 1
-  %if OPG_TXK_%[OPG_TEC] == 3
+  %if OPG_TXK_%[OPG_TEC] == 3 || OPG_TXK_%[OPG_TEC] == 5
    %assign OPG_K OPG_K + 2
   %else
    %assign OPG_K OPG_TN + 1
@@ -1662,8 +1763,12 @@ OPG_HCKEYS hc_cat
  %if OPG_R
   %assign OPG_ROK_%[OPG_ROC] 2
  %endif
+ OPG_ISKW 2, logscale
+ %if OPG_R
+  %assign OPG_ROK_%[OPG_ROC] 3
+ %endif
  %if OPG_ROK_%[OPG_ROC] == 0
-  OPG_ERR 'rope NAME static|angles'
+  OPG_ERR 'rope NAME static|angles|logscale'
  %endif
  OPG_KVP 3
  OPG_KVEXPR theta, 0
@@ -1721,6 +1826,18 @@ OPG_HCKEYS hc_cat
   %assign OPG_CTXL OPG_EID
  %endif
  %assign OPG_CTX 1
+%endmacro
+
+%macro OPG_VISITS 0
+ OPG_OUTSIDE
+ %if OPG_VISN >= 0
+  OPG_ERR 'a second visits'
+ %endif
+ OPG_KVP 1
+ OPG_KVEXPR count, 0
+ %assign OPG_VISN OPG_EID
+ OPG_KVEXPR layer, 2
+ %assign OPG_VISL OPG_EID
 %endmacro
 
 ; ---- graphs: chunks OPG_G<g>_<n> (byte lists) of graph g (1 forward,
@@ -1991,7 +2108,7 @@ OPG_HCKEYS hc_cat
  ; of 3: then the requirement's expression; of 7: that (-1: none), the
  ; tensors' types under test (masks, as TM's; 0: none), the context's cache
  ; expression (-1: none), the check's (-1: none) and the tensors' shapes
- ; (weights per row, rows or -1)
+ ; (weights per row, rows or -1); of 9: then the visits' count and layer
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0
@@ -2002,7 +2119,7 @@ OPG_HCKEYS hc_cat
  %endif
  %if OPG_RXN || OPG_TXN || OPG_REQ >= 0 || OPG_SHN || OPG_CHK >= 0 || OPG_CTXL >= 0
   %if OPG_SHN || OPG_CHK >= 0 || OPG_CTXL >= 0
-   OPG_SEC EXT, 32
+   OPG_SEC EXT, 32 + 8 * (OPG_VISN >= 0)
    %if OPG_TSN
     OPG_SEC TT, 4 * OPG_TEC
    %endif
@@ -2080,8 +2197,12 @@ OPG_HCKEYS hc_cat
  %if OPG_OEXT
   OPG_PADTO OPG_OEXT
   %if OPG_SHN || OPG_CHK >= 0 || OPG_CTXL >= 0
-   dd 7, OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_OTT, OPG_CTXL & 0xffffffff, OPG_CHK & 0xffffffff, OPG_OSH
+   dd 7 + 2 * (OPG_VISN >= 0), OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_OTT, OPG_CTXL & 0xffffffff, OPG_CHK & 0xffffffff, OPG_OSH
    %assign OPG_EMT OPG_EMT + 32
+   %if OPG_VISN >= 0
+    dd OPG_VISN, OPG_VISL
+    %assign OPG_EMT OPG_EMT + 8
+   %endif
    %if OPG_TSN
     OPG_PADTO OPG_OTT
     OPG_ROWS OPG_TEC, OPG_TET
@@ -2156,6 +2277,7 @@ OPG_HCKEYS hc_cat
  %unmacro context 1+
  %unmacro requires 1+
  %unmacro check 1+
+ %unmacro visits 1+
  %unmacro u32 1+
  %unmacro f32 1+
  %unmacro tensor 1+
@@ -2206,6 +2328,13 @@ OPG_HCKEYS hc_cat
  %unmacro geglu 1+
  %unmacro add_bias 1+
  %unmacro sgate 1+
+ %unmacro res_mix 1+
+ %unmacro res_ctl 1+
+ %unmacro conv_res 1+
+ %unmacro heads 1+
+ %unmacro attn_rel 1+
+ %unmacro ple_in 1+
+ %unmacro ple_gate 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2280,6 +2409,10 @@ OPG_HCKEYS hc_cat
  %endif
  OPG_EXPR 1, OPG_TN + 1, 0
  %assign OPG_CHK OPG_EID
+%endmacro
+%macro visits 1+
+ OPG_STMT %1
+ OPG_VISITS
 %endmacro
 %macro u32 1+
  OPG_STMT %1
@@ -2452,6 +2585,34 @@ OPG_HCKEYS hc_cat
 %macro sgate 1+
  OPG_STMT %1
  OPG_OP sgate, 30
+%endmacro
+%macro res_mix 1+
+ OPG_STMT %1
+ OPG_OP res_mix, 31
+%endmacro
+%macro res_ctl 1+
+ OPG_STMT %1
+ OPG_OP res_ctl, 41
+%endmacro
+%macro conv_res 1+
+ OPG_STMT %1
+ OPG_OP conv_res, 42
+%endmacro
+%macro heads 1+
+ OPG_STMT %1
+ OPG_OP heads, 43
+%endmacro
+%macro attn_rel 1+
+ OPG_STMT %1
+ OPG_OP attn_rel, 44
+%endmacro
+%macro ple_in 1+
+ OPG_STMT %1
+ OPG_OP ple_in, 45
+%endmacro
+%macro ple_gate 1+
+ OPG_STMT %1
+ OPG_OP ple_gate, 46
 %endmacro
 %macro qsa_index 1+
  OPG_STMT %1

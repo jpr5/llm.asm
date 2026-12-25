@@ -23,22 +23,22 @@
 %ifndef XGS_ROWS
 %define XGS_ROWS 2
 %endif
-; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_tiles): MOE_SLOTS / 64
+; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_places): MOE_SLOTS / 64
 ; and an expert's one
-%ifdef SASS_SM120                      ; (sm120_absent.inc)
-%define XM_PLACES       0
-%else
 %define XM_PLACES       8192
-%endif
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
 ; x_experts() -> rax: the tensor record of the file's first layer with experts
 ; (its down matrices), 0: none
 x_experts:
+    xor eax,eax
+; ... the first whose down matrices are of type eax
+x_experts_of:
     push rbx
     push r12
     sub rsp,40
+    mov r12d,eax
     xor ebx,ebx
 .l: mov dword [rsp],'blk.'
     lea rdi,[rsp+4]
@@ -60,8 +60,12 @@ x_experts:
     sub rsi,rdi
     call t_find
     test rax,rax
-    jnz .r
-    inc ebx
+    jz .n
+    test r12d,r12d
+    jz .r
+    cmp [rax+TR_TYPE],r12d
+    je .r
+.n: inc ebx
     cmp ebx,99
     jbe .l
     xor eax,eax
@@ -73,11 +77,24 @@ x_exps:     db ".ffn_down_exps.weight"
 x_exps_n    equ $ - x_exps
 
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
-; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
+; too, for which the exact rows' form and scratch are made: MXFP4, NVFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
 ; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
 ; that form; or is Gemma's
 x_lists:
+%ifdef SASS_SM120
+    cmp dword [rel g_arch_buf+4],'35mo' ; (Blackwell: fast mode reads Q6_K down matrices with exact
+    je .d6                              ; mode's kernels, moe120_rows.inc)
+    cmp dword [rel g_arch_buf+4],'4exp'
+    jne .any
+.d6:
+    mov eax,WT_Q6_K
+    call x_experts_of
+    test rax,rax
+    jnz .y
+    ret
+.any:
+%endif
     xor eax,eax
     cmp dword [rel g_arch_buf],'gemm'   ; (Gemma: norm_mix and one token's Q8_0 products)
     je .y
@@ -88,6 +105,8 @@ x_lists:
     xor eax,eax
     cmp ecx,WT_MXFP4
     je .y
+    cmp ecx,WT_NVFP4
+    je .y
     cmp ecx,WT_Q4_0
     je .y
     cmp ecx,WT_Q5_0
@@ -96,7 +115,7 @@ x_lists:
     je .y
     cmp ecx,WT_Q8_0
     jne .r
-.y: inc eax
+.y: mov eax,1
     ret
 .odd:
     call x_mamba
@@ -562,7 +581,7 @@ a_x_argmax35:                           ; (k_argmax_p2, the second slot, writes 
 ; x_moe_ran() -> eax 1: exact mode of this file's architecture has given the CPU
 ; engine's logits, generated tokens' included, on this GPU (x_ran), or the harness
 ; asks for rows under test (TIE_EXACT=t). Else 0, and why in ops_why
-extern g_arch_buf, ops_why
+extern g_arch_buf, ops_why, s_untested
 x_moe_ran:
     mov eax,1
     test dword [rel ops_mode],PM_XTEST
@@ -580,11 +599,13 @@ x_ran_here:
     push rbx
     lea rbx,[rel x_ran]
 .in:
-%ifdef SASS_SM120                      ; (the tables' cards are none of Blackwell's, whatever their SMs)
-    jmp .no
-%endif
+%ifdef SASS_SM120                      ; (Blackwell's cards have a table of their own, for every question)
+    lea rbx,[rel x_ran120]
+    mov edx,2
+%else
     call kh_sm89
     mov edx,eax                         ; 1: Ada
+%endif
 .l: cmp dword [rbx],0
     je .no
     mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "gpt-oss",
@@ -639,15 +660,29 @@ x_newn:
 %ifdef SASS_SM120
 x_newe:
 ; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
-; its traces)
+; its traces), or a card that has run this file's mixture of experts with them (x_ran120): its
+; build has no older kernels for those
 x_new:
-    test dword [rel ops_mode],PM_XTEST
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
     push rax
-    xor eax,eax
+    mov eax,1
     cmp dword [rel ops_ctx+OC_SMS],48
-    sete al
-    test eax,eax
+    je .t
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call x_ran_here
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+.t: test eax,eax
     pop rax
 .r: ret
 %else
@@ -749,6 +784,11 @@ P_NEWE p_xmg_few
 P_NEWE p_x4_mg_gr
 P_NEWA p_h_att_b
 P_NEWA p_h_att_o
+P_NEWA p_x_att_b
+P_NEWA p_x_att_o
+P_NEWA p_x_att_d
+P_NEWA p_h_att_d
+P_NEWA p_x_norm_f
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs
@@ -814,7 +854,7 @@ align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
-x_newa_ran:     dd 1, 58,  -1
+x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q3:      dd 1, 58,  1, 142,  -1
 x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1
@@ -848,6 +888,10 @@ x_newn_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd 0
+%ifdef SASS_SM120
+x_ran120:                               ; Blackwell's cards, the same way (2)
+    dd 0
+%endif
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text
 
@@ -1126,13 +1170,11 @@ x_mg:
 
 ; x_mg_glu(rbx = OPA, eax = h's ldb) -> rax the launch or 0 (clobbers r15, rbp):
 ; h = silu(gate) up, quantized (k_x_swiglu on the B used rows of A4)
-%ifndef SASS_SM120
 x_mg_gelu:                              ; the same with gelu(gate)
     mov ebp,eax
     sub rsp,8
     QNEW k_x_geglu, 64, 0x400, 256, 0, 0
     jmp x_mg_glu.bank
-%endif
 x_mg_glu:
     mov ebp,eax
     sub rsp,8
@@ -1204,6 +1246,27 @@ x_mg_sum_c0:
     mov edx,[rbx+OPA_ROWS]
     QG r15, ecx, edx, 1
     ret
+
+%ifdef SASS_SM120
+; p_xmg6, _few, _grp: the same for Q6_K down matrices alone (fast mode, moe120_rows.inc), on a card that
+; has run such a file (x_new), or under test
+%macro P_XMG6 1
+    cmp dword [rdi+OPA_WT2],WT_Q6_K
+    jne x_untested.no
+    call x_new
+    jnz %1
+    jmp x_untested
+%endmacro
+x_untested:                             ; no card has run it: the reason, and no
+    lea rax,[rel s_untested]
+    mov [rel ops_why],rax
+.no:
+    xor eax,eax
+    ret
+p_xmg6:     P_XMG6 p_xmg
+p_xmg6_few: P_XMG6 p_xmg_few
+p_xmg6_grp: P_XMG6 p_xmg_grp
+%endif
 
 ; ---- moe_glu of a chunk: the lists by expert, then an expert's rows once for
 ; its tokens (k_x_gm_*): gate and up into A4, h, the down rows (Q5_K and

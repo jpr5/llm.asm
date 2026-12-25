@@ -37,7 +37,7 @@ extern enc_maybe_split, enc_init, enc_upload_code, enc_begin, enc_slot, enc_end,
 extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
-global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
+global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_short, ops_reset_acts, ops_reset
 global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
 ; Lanes (OPS_LANES: the sm86 pack's engines).  The calls between two OP_LANEs are in one
@@ -1169,11 +1169,14 @@ emit:
     test rax,rax
     jnz .bad
     ; the row's constant bank and grid
+    mov dword [rel ops_short],0
     lea rdi,[r15+256]
     mov rsi,r12
     lea rdx,[rel ops_ctx]
     mov rcx,r15
     mov r8,r14
+    mov eax,[r12+OPA_STATE]
+    add [rel ops_ctx+OC_STATE],rax
     call [rbx+PE_ARGS]
     mov rax,[rbx+PE_SHAPE]
     test rax,rax
@@ -1184,8 +1187,13 @@ emit:
     lea rcx,[rel ops_ctx]
     call rax
 .noted:
+    mov eax,[r12+OPA_STATE]
+    sub [rel ops_ctx+OC_STATE],rax
     mov dword [rel enc_row_cfg],0
     mov dword [rel enc_row_pf],0
+    mov eax,[rel ops_short]             ; a further launch the row couldn't have: the
+    test eax,eax                        ; graph would go on without it
+    jnz .short
     ; forms: what the row wrote to OUT (and a fused pair's second OUT)
     mov rdi,r12
     mov esi,[rbx+PE_OUT_FMT]
@@ -1203,6 +1211,12 @@ emit:
     call enc_maybe_split                ; the GPU may start on what is recorded
     xor eax,eax
     jmp .ret
+.short:
+    mov ecx,[rbx+PE_OP]
+    shl ecx,8
+    or eax,ecx
+    mov [rel ops_err],eax
+    jmp .fail
 .full:
     mov dword [rel ops_err],5
     jmp .fail
@@ -1474,7 +1488,7 @@ out_slots:
     db 1 << 2           ; ADD_BIAS
     db 1 << 2           ; NORM_MUL
     db 1 << 2           ; SGATE
-    db 0                ; -
+    db (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) ; RES_MIX: the states, a mix a query
     db 1 << 2           ; CONV_SSM
     db (1 << 2) | (1 << 3)  ; SSM_SCAN: out; A3 the steps and decays
     db 1 << 2           ; SSM_NORM
@@ -1483,6 +1497,13 @@ out_slots:
     db 1 << 2           ; COPY
     db 1 << 2           ; HC_CAT
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; NORM_MIX: out, the stream A3 (read too), A4, A5
+    db 0                ; LANE
+    db (1 << 2) | (1 << 3)  ; RES_CTL: out; A3 u
+    db 1 << 2           ; CONV_RES
+    db 1 << 2           ; HEADS
+    db 1 << 2           ; ATTN_REL
+    db 1 << 2           ; PLE_IN
+    db 1 << 2           ; PLE_GATE
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data
@@ -1519,3 +1540,4 @@ g_own_q8s:      resd 1
 g_own_q8x:      resd 1
 g_own_q8e:      resd 1
 ops_err:        resd 1
+ops_short:      resd 1                  ; the call being emitted lacks a launch: why (q_new)

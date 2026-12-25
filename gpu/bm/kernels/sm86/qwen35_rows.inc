@@ -138,7 +138,9 @@ GLU_TWO WT_IQ4_NL, k_iq4nl_mv, 96, k_gemm_iq4nl_imma_64x128
 ; the shared expert's gate | up on Q8_0 copies: one token (K 2048, the Q8_1
 ; row), a chunk of 16 or more (IMMA GEMMs), other rows (two GEMVs)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_sgu1, 0, q35_k_shared_gu_q8_dp4a, 48, 0x400, 128, 1, q_sgu1, 0, 9, 4096
+%ifndef SM86ONLY_q35_k_swiglu_quant_q8_xs_batch      ; (its second launch: Blackwell takes the next row)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_sgu_kq, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_sgu_kq, 0, 17, 8192
+%endif
 ROW OP_FFN_GLU, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_sgu_many, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_sgu_two, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_sgu_small, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_sgu_small, 0, 9, 4096
 ; mixture of experts (moe_args.inc): the router and top-k into the routes,
@@ -149,10 +151,12 @@ ROW OP_MOE_ROUTE, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mr, 0, q35_
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg1, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg_grp, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg_grp, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mg, 0, q35_k_moe_gate_up_swiglu_q4k, 64, 0x400, 128, 1, q_mg_small, 0, 9, 4096
+%ifndef SASS_SM120                      ; (Blackwell: exact mode's kernels, moe120_rows.inc)
 ; the experts' Q6_K down projections (Qwen3-30B-A3B): multi-arch's
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg6_1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg6_1, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_grp, 0, ma_k_bucket_slots, 40, 0x400, 128, 1, q_mg6_grp, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_small, 0, q35_k_moe_gate_up_swiglu_q4k, 64, 0x400, 128, 1, q_mg6_small, 0, 9, 4096
+%endif
 ROW OP_GATE_ADD, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_ga, 0, k_gate_add, 32, 0x400, 256, 1, q_ga, 0, 9, 4096
 ; Gated DeltaNet
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q_conv, 0, 9, 4096
@@ -162,17 +166,31 @@ ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_hk, 0, q3
 ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
 ; Qwen3 attention (qwen3moe, moe_args.inc): the multi-arch engine's kernels on
 ; q | k | v rows, the decode step's RoPE and attention in one launch
+%ifndef SASS_SM120
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_q3, OP_ATTENTION, k_h_attn_l, 208, 0x5900, 256, 1, a_hl, 0, 0, 0
+%endif
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_pair, OP_ATTENTION, ma_k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, q_q3_attn1, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, q_q3_rope, s_gy_b, 0, 0
+%ifndef SASS_SM120
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_q3_16, 0, k_h_attn_q16, 232, 0xC000, 128, 1, a_hw_attn16, 0, 26, 0
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_q3, 0, k_h_attn_q, 232, 0xC000, 128, 1, a_hw_attn, 0, 26, 0
+%endif
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_causal_gqa_batch_f16_outf32, 64, 0x4000, 256, 1, q_q3_attn, s_q3_attn, 0, 0
 ; gated attention (FP16 KV)
 ROW OP_ROPE_KV, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_qgate, 0, q35_k_qk_norm_rope_kv_half, 40, 0x400, 128, 1, q_rope, 0, 9, 4096
 %ifndef SASS_SM120
+; a group's heads together (heads_wide.inc)
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hw_256, 0, k_h_attn_q256, 248, 0xC000, 128, 1, a_hw_256, 0, 26, 0
 ; Ada, more than 32 tokens: four tiles of 16 tokens share the keys and values (flash4w.inc): the same bytes
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash4, 0, k_flash256_half_4w, 232, 0x6800, 128, 1, q_flash4, 0, 17, 12288
 %endif
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash, 0, q35_k_flash256_half, 224, 2048, 32, 1, q_flash, 0, 9, 12288
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_attn_pf, 0, q35_k_attn_gate_256_prefill_half, 128, 0x400, 128, 1, q_attn_pf, 0, 9, 12288
+%ifndef SASS_SM120
+; one token after a long prompt: several CTAs share the positions (heads_long256.inc)
+ROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_256_4, 0, k_h_attn_l256_4, 240, 0x4800, 256, 1, a_hl_256, 0, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_hl_256_2, 0, k_h_attn_l256_2, 240, 0x4800, 256, 1, a_hl_256, 0, 0, 0
+%endif
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_stripes, 0, q35_k_attn_gate_256_stripes, 56, 0x400, 128, 2, q_stripes, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd256, 0, q35_k_attn_gate_256_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd128, 0, q35_k_attn_gate_128_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096

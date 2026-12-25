@@ -634,7 +634,7 @@ cc_runlist:
     jz .next
     mov eax,[r12+4*M_DI_RUNLIST]
     cmp [r12+4*M_DI_TYPE],r14d
-    je .r
+    je .there
     add r12,M_DI_ENTRY
     inc r13d
     dec ebx
@@ -651,6 +651,74 @@ cc_runlist:
     pop r12
     pop rbx
     ret
+.there:
+    mov ecx,[r12+4*11]                  ; engine_info.h: where its registers are, and those of its channels
+    mov [cc_rl_pri],ecx
+    mov ecx,[r12+4*14]
+    mov [cc_rl_ch],ecx
+    jmp .r
+
+; cc_tell(edi = a channel's doorbell value, rsi = its runlist's two addresses): after work that didn't end,
+; what the card's registers say about it. Reads only
+cc_tell:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    movzx r12d,di
+    mov ebx,[rsi]
+    mov r13d,[rsi+4]
+    show k_cc_tell,r12d,4
+    show k_cc_tell_at,ebx,8
+    lea edi,[r13+4*r12]
+    call .look
+    mov [cc_look],eax                   ; gb202/dev_runlist.h NV_CHRAM_CHANNEL
+    show k_cc_tell_ch,[cc_look],8
+    lea r14,[cc_tell_rl]                ; the runlist's
+    mov r15d,ebx
+    call .list
+    mov edi,ebx                         ; and those of the unit that reads its queues
+    add edi,0x10
+    call .look
+    test eax,1 << 31
+    jz .r
+    and eax,0x3fffc00
+    mov r15d,eax
+    show k_cc_tell_pb,r15d,8
+    lea r14,[cc_tell_pbdma]
+    call .list
+.r: say k_nl
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.list:
+    movsx eax,word [r14]
+    test eax,eax
+    js .e
+    push rax
+    show k_cc_tell_reg,[rsp],3
+    pop rax
+    lea edi,[r15+rax]
+    call .look
+    mov [cc_look],eax
+    show k_cc_tell_is,[cc_look],8
+    add r14,2
+    jmp .list
+.e: ret
+.look:                                  ; edi -> eax; only where the window has registers
+    test edi,3
+    jnz .none
+    cmp edi,0x1000000
+    jb gpu_rd32
+.none:
+    mov eax,-1
+    ret
+cc_tell_rl: dw 0x000,0x004,0x010,0x014,0x080,0x084,0x088,0x08c,0x100,0x104,0x108,0x200,0x204,0x208,-1
+cc_tell_pbdma: dw 0x000,0x014,0x018,0x01c,0x044,0x050,0x054,0x058,0x05c,0x0c0,0x0c4,0x0d0,0x100,0x108,0x120,0x148,-1
 
 ; cc_group(esi = handle, ecx = engine) -> eax = 1: a channel group in the channels' address space
 cc_group:
@@ -760,6 +828,8 @@ cc_sec_open:
     cmp eax,0x7f                        ; the doorbell has seven bits for it
     ja .no
     mov [cc_rl_s],eax
+    mov rax,[cc_rl_pri]
+    mov [cc_tell_s],rax
 
     mov byte [m2_step],0x33
     mov esi,CC_H_SGROUP
@@ -1091,6 +1161,12 @@ cc_sec_run:
     mov eax,S_SEM
     mov edx,[cc_seq]
     call cc_spin
+    test eax,eax
+    jnz .r
+    mov edi,[cc_tok_s]
+    lea rsi,[cc_tell_s]
+    call cc_tell
+    xor eax,eax
 .r: pop rbx
     ret
 
@@ -1104,6 +1180,33 @@ cc_copy_open:
     push r12
     push r13
     mov byte [m2_step],0x40
+    ; units 0 and 1 are engine 4, 2 and 3 engine 5, as kernel_ce_gb202.c has it, and none is the graphics
+    ; engine's too in this mode: one that it shares doesn't encrypt
+    call m_clear
+    lea rdi,[m_tx+M_CTL_HDR]
+    mov ecx,64+4
+    mov eax,0xf
+    rep stosd
+    mov dword [rdi],(1 << 4) | (1 << 5)
+    mov byte [rdi+4],1
+    mov eax,4
+    lea rdi,[m_tx+M_CTL_HDR]
+    stosd
+    stosd
+    inc eax
+    stosd
+    stosd
+    mov edx,CC_CMD_CEMAP
+    mov ecx,CC_CEMAP_PARAMS
+    call m_ctl
+    test eax,eax
+    jz .no
+    call m_clear
+    mov edx,CC_CMD_CEDB
+    mov ecx,4
+    call m_ctl
+    test eax,eax
+    jz .no
     xor r12d,r12d
 .ask:
     call m_clear
@@ -1130,6 +1233,8 @@ cc_copy_open:
     cmp eax,0x7f
     ja .no
     mov [cc_rl_a],eax
+    mov rax,[cc_rl_pri]
+    mov [cc_tell_a],rax
 
     mov byte [m2_step],0x41             ; an empty queue
     lea rdi,[cc_page]
@@ -1496,6 +1601,9 @@ cc_copy_run:
     test eax,eax
     jnz .r
     say k_cc_copy_no
+    mov edi,[cc_tok_a]
+    lea rsi,[cc_tell_a]
+    call cc_tell
     xor eax,eax
 .r: ret
 %if USERD_GPGET != 0x88 || USERD_GPPUT != 0x8c
@@ -1837,6 +1945,12 @@ k_cc_compute_ok: db 'CC compute channel: its queue in the card',39,'s memory; th
 k_cc_compute_bad: db 'CC FAIL: a wrong answer from the compute channel.',10,0
 k_cc_copy_ok:   db 'CC copy channel: its queue in the card',39,'s memory; a page out, another in and out, the same bytes.',10,0
 k_cc_copy_none: db 'CC FAIL: no copy engine that encrypts.',10,0
+k_cc_tell:      db 'CC: channel ',0
+k_cc_tell_at:   db ', its runlist at ',0
+k_cc_tell_ch:   db ', state ',0
+k_cc_tell_pb:   db 10,' its queues are read at ',0
+k_cc_tell_reg:  db ' ',0
+k_cc_tell_is:   db ':',0
 k_cc_copy_no:   db 'CC FAIL: the copy engine did not do what it was sent.',10,0
 k_cc_copy_bad:  db 'CC FAIL: a page from the copy engine does not verify.',10,0
 k_cc_sec_ok:    db 'CC security engine: a page into the card',39,'s memory, and the same bytes back.',10,0
@@ -2038,14 +2152,19 @@ sim_cc_spdm:
 sim_cc_memory:
     push rbx
     lea rbx,[sim_body+M_CTL_HDR]
-    cmp dword [rbx+92],1                ; a fill: with zeros, in the slab
+    cmp dword [rbx+92],1                ; a fill: with zeros, 64 KB, in the slab
     jne .copy
     cmp dword [rbx+72],2
     jne .bad
     mov rax,[rbx+48]
     sub rax,[m2_fb]
+    mov ecx,[m2_sfb_off]
+    add ecx,P_CTX
+    cmp rax,rcx                         ; or the security engine's context
+    je .fill
     cmp rax,F_PT-0x10000
     ja .bad
+.fill:
     cmp qword [rbx+80],0x10000
     ja .bad
     lea rdi,[rbx]
@@ -2197,7 +2316,24 @@ sim_cc_keys:
     ret
 ; what a copy engine can: the third one encrypts
 %define SIM_CE (M_ENG_COPY0+2)
+sim_cc_cemap:
+    lea rsi,[sim_body+M_CTL_HDR]
+    cmp dword [rsi],4
+    jne sim_cc_no
+    cmp dword [rsi+3*4],5
+    jne sim_cc_no
+    cmp dword [rsi+64*4],0xf            ; not shared with the graphics engine
+    jne sim_cc_no
+    cmp dword [rsi+68*4],0x30
+    jne sim_cc_no
+    cmp byte [rsi+69*4],1
+    jne sim_cc_no
+    or byte [sim_cc_got],8
+sim_cc_fine:
+    ret
 sim_cc_caps:
+    test byte [sim_cc_got],8
+    jz sim_cc_no
     mov eax,[sim_body+M_CTL_HDR]
     cmp eax,SIM_CE
     ja sim_cc_no

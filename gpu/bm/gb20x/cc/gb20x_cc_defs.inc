@@ -56,7 +56,10 @@
 %define CC_H_SEC 0xc1000013
 
 ; the copy channel with keys
-%define CC_CMD_CE 0x20802a03            ; ctrl2080ce.h CE_GET_CAPS_V2: engine, two bytes of what it can
+%define CC_CMD_CE 0x20802a07            ; ctrl2080ce.h CE_GET_PHYSICAL_CAPS: engine, two bytes of what it can
+%define CC_CMD_CEMAP 0x20802a0d         ; CE_UPDATE_PCE_LCE_MAPPINGS_V2: which engines the hardware's units make
+%define CC_CEMAP_PARAMS 284             ; 64 units, 4 of the graphics engine's, a mask of engines, "use it", 0
+%define CC_CMD_CEDB 0x20802a06          ; CE_UPDATE_CLASS_DB: and then the firmware counts them again
 %define CC_CE_SECURE 4                  ; in the second of them
 %define CC_COPIES 10                    ; copy engines to ask, from M_ENG_COPY0 on
 %define CC_H_AGROUP 0xc1000014

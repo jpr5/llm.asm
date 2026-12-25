@@ -25,6 +25,11 @@ cc_nsig: resd 1
 cc_tail: resd 1                          ; the queue's end
 cc_seq: resd 1                          ; runs
 cc_tok_s: resd 1                        ; the doorbell's value
+cc_rl_pri: resd 1                       ; cc_runlist's: where the registers are of it,
+cc_rl_ch: resd 1                        ; and those of its channels
+cc_tell_s: resd 2                       ; the same for the security engine's, and the copy engine's
+cc_tell_a: resd 2
+cc_look: resd 1
 cc_rl_s: resd 1                         ; its runlist
 alignb 8
 cc_cpb: resd 256                        ; a pushbuffer for the copy channel
@@ -74,6 +79,6 @@ sim_ser_on: resb 1
 sim_ask: resb 22
 alignb 16
 sim_cc_buf: resb 65536+16
-sim_cc_got: resb 1                      ; 1 ready for clients, 2 the masks given, 4 the security engine's context
+sim_cc_got: resb 1                      ; 1 ready for clients, 2 the masks given, 4 the security engine's context, 8 which copy engines
 sim_cc_mb1: resd 1
 %endif

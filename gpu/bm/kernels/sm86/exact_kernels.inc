@@ -123,7 +123,7 @@ k_x_quant:
 ; XNORM_INV warps: k_x_norm's prologue and sum of squares: R22 = inv, pointers
 ; R2 y, R4 x, R6 g (+ lane), R24 n, R27 row, R31 = 1; warps 1: R0 the lane,
 ; R58 the warp (every warp of the CTA runs the same steps, so the same inv)
-%macro XNORM_INV 1
+%macro XNORM_PRO 1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R2, 0x160, CTRL_ALU(1)
@@ -147,6 +147,31 @@ k_x_quant:
     S_IMAD_R            R29, R27, R26, R0, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R2, R29, 4, R2, CTRL_ALU(6)            ; &y[row][lane]
     S_IMAD_WIDE_U32_I   R6, R0, 4, R6, CTRL_ALU(6)             ; &g[lane]
+%endmacro
+%macro XNORM_TREE 0
+    %assign _d 8
+    %rep 2
+    S_SHFL_BFLY         R10, R20, _d, CTRL_WR(0, 2)
+    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
+    %assign _d (_d * 2)
+    %endrep
+    S_SHFL_BFLY         R10, R20, 4, CTRL_WR(0, 2)
+    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
+    S_SHFL_BFLY         R10, R20, 1, CTRL_WR(0, 2)
+    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
+    S_SHFL_BFLY         R10, R20, 2, CTRL_WR(0, 2)
+    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)        ; ss
+    ; inv = fl(1 / fl(sqrt(fl(fl(ss / n) + eps))))
+    S_I2F_S32           R21, R24, CTRL_ALU(6)
+    XDIV                R22, R20, R21, R32
+    S_MOV_C0            R23, 0x17c, CTRL_ALU(6)
+    S_FADD_R            R22, R22, R23, CTRL_ALU(6)
+    XSQRT               R22, R22, R32
+    S_MOV_I             R23, XF_ONE, CTRL_ALU(6)
+    XDIV                R22, R23, R22, R32                     ; inv
+%endmacro
+%macro XNORM_INV 1
+    XNORM_PRO %1
     S_MOV_R             R8, R4, CTRL_ALU(1)
     S_MOV_R             R9, R5, CTRL_ALU(1)
     S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(1)               ; n / 32 iterations
@@ -192,26 +217,7 @@ k_x_quant:
     S_IADD3_I           R30, R30, -1, RZ, CTRL_ALU(6)
     S_BRA               %%ss_one, PRED_PT, CTRL_ALU(5)
 %%ss_done:
-    %assign _d 8
-    %rep 2
-    S_SHFL_BFLY         R10, R20, _d, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
-    %assign _d (_d * 2)
-    %endrep
-    S_SHFL_BFLY         R10, R20, 4, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
-    S_SHFL_BFLY         R10, R20, 1, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)
-    S_SHFL_BFLY         R10, R20, 2, CTRL_WR(0, 2)
-    S_FADD_R            R20, R20, R10, CTRL_WAIT(1, 6)        ; ss
-    ; inv = fl(1 / fl(sqrt(fl(fl(ss / n) + eps))))
-    S_I2F_S32           R21, R24, CTRL_ALU(6)
-    XDIV                R22, R20, R21, R32
-    S_MOV_C0            R23, 0x17c, CTRL_ALU(6)
-    S_FADD_R            R22, R22, R23, CTRL_ALU(6)
-    XSQRT               R22, R22, R32
-    S_MOV_I             R23, XF_ONE, CTRL_ALU(6)
-    XDIV                R22, R23, R22, R32                     ; inv
+    XNORM_TREE
 %endmacro
 
 %macro XNORM_ROW 0

@@ -737,7 +737,7 @@ XGSM k_x_gs_q4k, 2
 ; an expert has as many as its tokens fill, most of them one or two, and a grid of every
 ; expert's most would start and end hundreds of CTAs for nothing.
 ;   c0: [0x160] out: u32 [n]: expert | tile << 9 | the expert's tokens << 18, in the experts'
-;   order, all ones past the last  [0x168] u32 counts [E], at most 512 each  [0x170] E, at most
+;   order, all ones past the last  [0x168] u32 counts [E], at most 2,048 each  [0x170] E, at most
 ;   256  [0x174] n
 ;   grid = (1, 1, 1), block 32, regs 48. A lane has eight experts.
 ; ----------------------------------------------------------------------------
@@ -790,14 +790,14 @@ k_x_tiles:
     S_IADD3_R           R48, R48, R10, RZ, CTRL_ALU(6)
     %assign _d (_d * 2)
     %endrep
-    ; an expert's words
+    ; an expert's words, 32 at most
     %assign _e 0
     %rep 8
     S_IADD3_R           R9, R8, (40 + _e), RZ, CTRL_ALU(1)
     S_IMAD_I            R11, (16 + _e), (1 << 18), (24 + _e), CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R12, R9, 4, R4, CTRL_ALU(1)
     %assign _j 0
-    %rep 2
+    %rep 8
     %assign _i 0
     %rep 4
     S_ISETP_U32_I       CMP_GT, (P0 + _i), (32 + _e), (4 * _j + _i), CTRL_ALU(1)

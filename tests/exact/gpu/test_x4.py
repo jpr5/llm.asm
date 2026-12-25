@@ -48,7 +48,7 @@ EDGES = [0, -0.0, 1e-30, -44.36, -44.37, 44.4, 88, -88, 700, -709.5, -746, 1e30,
 
 def t_norm4(rng):
     k, L, ok = kern(), ref(), True
-    for n, B in ((512, 1), (288, 3)):
+    for n, B, name in ((512, 1, "k_x_norm4"), (288, 3, "k_x_norm4"), (2048, 2, "k_x_norm4f")):
         x, w = noise(rng, (4 * B, n)), (rng.random((4, n)) + 0.5).astype(F)
         x[0] = 0
         for inplace in (0, 1):
@@ -57,13 +57,13 @@ def t_norm4(rng):
             Y = X if inplace else mem.zeros(4 * x.size)
             p = (xemu.Params().q(0x160, Y).q(0x168, X).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, 1e-6).d(0x180, n)
                  .d(0x184, n).d(0x188, 0))
-            k.launch("k_x_norm4", (4 * B, 1, 1), 32, p.bytes(), mem)
+            k.launch(name, (4 * B, 1, 1), 32, p.bytes(), mem)
             want = np.zeros_like(x)
             for r in range(4 * B):
                 y = np.zeros(n, F)
                 L.ref_rmsnorm(P(y), P(c(x[r])), P(c(w[r % 4])), n, F(1e-6))
                 want[r] = y
-            ok &= xtest.report("norm4 n=%d B=%d%s" % (n, B, ", in place" if inplace else ""), mem.get(Y, F, x.size), want.reshape(-1))
+            ok &= xtest.report(name[4:] + " n=%d B=%d%s" % (n, B, ", in place" if inplace else ""), mem.get(Y, F, x.size), want.reshape(-1))
     return ok
 
 

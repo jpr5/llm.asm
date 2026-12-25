@@ -58,6 +58,8 @@ u32 nexp   = meta_or(@expert_count, 0)
 u32 nused  = meta_or(@expert_used_count, 0)
 u32 eff    = meta_or(@expert_feed_forward_length, 0)
 scratch max(max(dim, qmax), ff)
+; the rows that norm_mix's kernels take: up to 3,072 values, the 12B's, the 31B's
+u32 mixes  = dim % 32 == 0 && (dim <= 3072 || nexp == 0 && (dim == 3840 || dim == 5376))
 
 ; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
 u32 kvb    = 2 + 2 * EXACT
@@ -96,13 +98,15 @@ check nh > 0 && hds > 0 && hds % 2 == 0 && hds <= 512 && hdg > 0 && hdg % 2 == 0
 u32 vocab  = rows(emb)
 
 ; (after the tensors: the KV rows are each layer's own)
-context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 cache=2*rows(wk[L])*kvb*((rows(wq[L]) == nh * hds) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+5*dim+4*qmax)*2048+402653184
+context cap=min(meta_or(@context_length,2048),32768) per_pos=(hdg+hds)*4 cache=2*rows(wk[L])*kvb*((rows(wq[L]) == nh * hds) ? ring(win) : MAXSEQ) reserve=WTS+(7*ff+7*dim+4*qmax)*2048+402653184
 
 act x      dim rows
 act xn     dim rows
 act y      dim rows
 act yn     dim rows
 act ye     dim rows                             ; (not y: that norm waits for its reader)
+act xr     (nexp ? dim : 1) rows                ; norm_mix's: the router's rows, the experts'
+act xe     (nexp ? dim : 1) rows
 act qkv    3 * qmax rows
 act att    qmax rows
 act gu     2 * ff rows
@@ -139,11 +143,34 @@ graph forward
       attention in=qkv out=att kcache=kg vcache=vg nh=nh nkv=rows(wk[L])/hdg hdim=hdg kvstride=MAXSEQ*hdg*kvb scale=1.0 eps=eps flags=2+128*!has(wv[L]) k=nh*hdg
     end
     matmul w=wo[L] in=att out=y m=dim
-    norm_add in=y out=x weight=pa_norm[L] eps=eps k=dim m=dim
-    norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
+    ; (norm_mix: the norms and sums between two products in one launch, the same values)
+    if serves(norm_mix) && mixes
+      if nexp
+        norm_mix in=y a3=x wa=pa_norm[L] out=xn weight=ffn_norm[L] a4=xr wr=rscale[L] c=1.0/sqrt(dim) a5=xe we=x_norm[L] eps=eps k=dim m=dim
+      else
+        norm_mix in=y a3=x wa=pa_norm[L] out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
+      end
+    else
+      norm_add in=y out=x weight=pa_norm[L] eps=eps k=dim m=dim
+      norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
+    end
+    if serves(norm_mix) && mixes && nexp
+      lane m=1                                  ; (needs nothing of lane 2, nor it of this)
+    end
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
     geglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
     matmul w=wdown[L] in=gu out=y m=dim k=ff
+    if serves(norm_mix) && mixes
+      if nexp
+        lane m=2
+        moe_route in=xr out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
+        moe_glu in=xe in2=rt out=ye a4=ed w=wgue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp flags=4 act=2 ds=dscale[L] sum=1
+        lane m=0
+        norm_mix in=y in2=ye a3=x wa=p1_norm[L] wb=p2_norm[L] wf=pf_norm[L] scale=oscale[L] eps=eps k=dim m=dim
+      else
+        norm_mix in=y a3=x wa=pf_norm[L] scale=oscale[L] eps=eps k=dim m=dim
+      end
+    else
     if nexp
       norm in=y out=yn weight=p1_norm[L] eps=eps k=dim m=dim
       norm_mul in=x out=xn weight=rscale[L] eps=eps c=1.0/sqrt(dim) k=dim m=dim
@@ -154,6 +181,7 @@ graph forward
       norm_add in=yn out=x weight=pf_norm[L] eps=eps k=dim m=dim scale=oscale[L]
     else
       norm_add in=y out=x weight=pf_norm[L] eps=eps k=dim m=dim scale=oscale[L]
+    end
     end
   end
 end

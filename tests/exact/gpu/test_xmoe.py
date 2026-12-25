@@ -120,7 +120,7 @@ def tiles(cnt, spare=0):
 
 def t_tiles(K, L, rng):
     ok = True
-    for E, most in [(8, 512), (6, 64), (128, 200), (256, 40), (32, 512), (100, 1), (3, 65)]:
+    for E, most in [(8, 512), (8, 2048), (256, 2048), (6, 64), (128, 200), (256, 40), (32, 512), (100, 1), (3, 65)]:
         cnt = rng.integers(0, most + 1, E).astype(np.uint32)
         cnt[rng.integers(0, E, E // 3)] = 0
         n = len(tiles(cnt)) + 1 + int(rng.integers(0, 70))

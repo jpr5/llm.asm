@@ -185,6 +185,15 @@ p_x35_dot:
     setz al
 .r: ret
 
+p_x35_dotf:                             ; and of rows of 512 k values, where x_newn says so
+    call x_newn
+    jz .no
+    test dword [rdi+OPA_K],511
+    jz p_x35_dot
+.no:
+    xor eax,eax
+    ret
+
 a_x35_dot:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax

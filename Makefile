@@ -2306,8 +2306,9 @@ test-structured-perf: $(TARGET)
 #   make image-eval / image-server     one platform, PLATFORM (default: the host's),
 #                                      loaded into the local image store as IMAGE:TAG-eval|-server
 #   make image-eval-multi / image-server-multi IMAGE=registry/name:tag
-#                                      one multi-arch tag (PLATFORMS) pushed with buildx;
-#                                      OCI_OUT=file.tar writes an OCI layout archive instead
+#                                      one multi-arch tag (PLATFORMS), with buildx:
+#                                      PUSH=1 pushes it, OCI_OUT=file.tar writes an OCI
+#                                      layout archive; without either nothing is built
 #   make image-test                    worker + server tests inside a PLATFORM build
 # ATTEST=1: the server image's front end built with -tags attest
 # (attestation, docs/ATTESTATION.md); default 0, none in the image.
@@ -2321,6 +2322,7 @@ DOCKER_FLAGS ?=
 PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
+PUSH         ?=
 ATTEST       ?= 0
 # server-fetch: the image without its model, which downloads it on first start
 SERVER_TARGET ?= server
@@ -2331,7 +2333,7 @@ IMAGE_BUILD_ARGS = --build-arg FAST_Q8=$(FAST_Q8) --build-arg A64_EXACT=$(A64_EX
                 $(if $(wildcard $(WEIGHTS)),--build-context hf-weights=$(WEIGHTS)) $(DOCKER_FLAGS)
 IMAGE_ARGS    = --platform $(PLATFORM) $(IMAGE_BUILD_ARGS)
 MULTI_ARGS    = --platform $(PLATFORMS) $(IMAGE_BUILD_ARGS) \
-                $(if $(OCI_OUT),--output type=oci$(comma)dest=$(OCI_OUT),--push)
+                $(if $(OCI_OUT),--output type=oci$(comma)dest=$(OCI_OUT),$(if $(filter 1,$(PUSH)),--push))
 
 .PHONY: image-eval-multi image-server-multi image-multi-check
 
@@ -2342,6 +2344,7 @@ image-server:
 	$(DOCKER) build $(IMAGE_ARGS) --target $(SERVER_TARGET) -t $(IMAGE):$(TAG)-server .
 
 image-multi-check:
+	@test -n "$(OCI_OUT)" || test "$(PUSH)" = 1 || { echo "a multi-arch image goes to a registry (PUSH=1) or into a file (OCI_OUT=file.tar): say which"; exit 1; }
 	@test -n "$(OCI_OUT)" || case "$(IMAGE)" in */*:*) ;; *) \
 		echo "pushing a multi-arch image needs IMAGE=registry/name:tag (or OCI_OUT=file.tar)"; exit 1;; esac
 
@@ -2463,6 +2466,7 @@ clean:
 #   make test-baremetal-chat-a64 / -x86                 a small file of each family behind the image and the Go server
 #   make test-fmt-a64 / test-fmt-x86                    embeddings / rerank numbers and exp against the Go server (Go)
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
+#   make test-baremetal-wd-a64                          the watchdog: an engine that hangs, the restart, its limit
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
@@ -2476,7 +2480,7 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt tpm nitro
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt watchdog tpm nitro
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -3259,6 +3263,15 @@ test-baremetal-sec-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 
+# The watchdog (platform/watchdog.s): an engine that hangs, one that only takes long, the
+# limit on restarts in a row; EL1, and EL2 for the restart itself
+.PHONY: test-baremetal-wd-a64 test-baremetal-wd-x86 test-baremetal-wd-gpu
+test-baremetal-wd-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--machine virt,virtualization=on hang limit
+
 # Memory protection: writes to code and constants and execution of data, heap
 # and stack fault; a stack overflow stops at its guard page (EL1 and EL2)
 test-baremetal-wx-a64: $(BM_BUILD)/selftest/BOOTAA64.EFI
@@ -3442,7 +3455,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 test-baremetal-chat-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
+                    test-baremetal-sec-a64 test-baremetal-wd-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
                     test-baremetal-multi-a64 test-baremetal-verify-a64 test-baremetal-parts-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
@@ -3460,6 +3473,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-baremetal-boot-x86             QEMU boots checked against the serial console
 #   make test-baremetal-echo-x86             HTTP server and chat API with the echo engine
 #   make test-baremetal-tcp-x86              TCP against a peer that loses and repeats segments
+#   make test-baremetal-wd-x86               the watchdog: an engine that hangs, the restart, its limit
 #   make test-baremetal-sec-x86              malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-console-x86          the asm-llm engine's console bytes against build/asm-llm
 #   make test-baremetal-server-x86           its HTTP answers against the Go front end + build/asm-llm
@@ -3483,7 +3497,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt watchdog
 # what attests on an AWS instance with NitroTPM (nitro.asm); it does nothing anywhere else
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
@@ -3729,6 +3743,20 @@ test-baremetal-echo-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 
 test-baremetal-tcp-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/tcp_test.py $(BMX_TEST_ARGS)
+
+# As test-baremetal-wd-a64; and on the confidential VM image with swtpm: the restart
+# changes nothing of what is measured. wd-gpu: the no-OS GPU image without a GPU, with a
+# kernel that never ends (needs what scripts/gpu/bm.sh needs, and numpy)
+test-baremetal-wd-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --measured-efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+
+test-baremetal-wd-gpu:
+	sh scripts/gpu/hang.sh
+	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/wd-gpu
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
+		--gpu-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf
+	rm -rf $(BUILD)/wd-gpu $(BUILD)/gpu/bm/null
 
 test-baremetal-sec-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py $(BMX_TEST_ARGS) \
@@ -4074,6 +4102,8 @@ test-spark-steps-emu:
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py launches
+	$(PYTHON) -B gpu/arm64/tests/att_test.py
+	XEMU_SCHED=sm120 $(PYTHON) -B gpu/arm64/tests/att_test.py
 # Qwen3-4B's four recorded questions on a Spark (gpu/spark/ask.py): the job's
 # verdicts, the engine reading a file of that shape against the model
 test-spark-ask:
@@ -4084,10 +4114,15 @@ test-spark-pace:
 # Beside llama.cpp and vLLM (gpu/spark/versus.py), with stand-ins for all three
 test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
+# A prompt's matrix products one by one (gpu/spark/gemm.py): small ones, today's
+# kernels and the int8 ones on the SASS emulator, against sums in binary64
+test-spark-gemm:
+	$(PYTHON) -B gpu/spark/gemm_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py turned
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 243
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
@@ -4096,9 +4131,10 @@ test-gpu-fail:
 	sh scripts/gpu/test_fail.sh --image
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
-# Needs root and a 1 GiB hugepage.
+# Needs root and a 1 GiB hugepage. RECEIPT_PART="plain filters ...": these parts only.
+RECEIPT_PART ?=
 test-gpu-receipt:
-	sh scripts/gpu/test_receipt.sh
+	sh scripts/gpu/test_receipt.sh $(RECEIPT_PART)
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
@@ -4147,13 +4183,15 @@ test-gpu-v710:
 # cases (test_xmath, test_xrows, test_xattn, test_xmoe, test_x35) with every hazard
 # collected, each still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
-# pass alone (about a second). Then every exact row's register count against
+# pass alone; --part=attn, attn64, q35 or rest: a share of the cases. Then every exact row's register count against
 # its kernel, and test_x35's and test_xmoe's binary64 kernels on TIE's emulator, whose
 # instructions upstream's does not have.
 EXACT_GPU_AUDIT_OPTS ?=
-.PHONY: test-exact-gpu-audit
-test-exact-gpu-audit:
+.PHONY: test-exact-gpu-audit test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit: test-exact-gpu-audit-cases test-exact-gpu-audit-f64
+test-exact-gpu-audit-cases:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+test-exact-gpu-audit-f64:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
@@ -4172,6 +4210,7 @@ test-gpu-gated:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_kq128.py
 # Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
 # replace, bit for bit, and the static pass
 .PHONY: test-gpu-fast35
@@ -4476,5 +4515,12 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
+# on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
+# back there. -null: without a GPU, as CI does it
+.PHONY: test-metal-receipt test-metal-receipt-null
+test-metal-receipt test-metal-receipt-null:
+	@test -d "$(DIR)/cpu" || { echo "$@ DIR=...: made on Linux by scripts/metal/test_receipt.sh cpu DIR"; exit 1; }
+	sh scripts/metal/test_receipt.sh mac "$(DIR)" $(if $(findstring null,$@),null)
 metal-macos:
 	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)

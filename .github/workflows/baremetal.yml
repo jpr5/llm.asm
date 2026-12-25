@@ -37,7 +37,7 @@ jobs:
           - { suite: mocks,   accel: kvm, targets: test-hyperv-x86 test-hyperv-cvm-x86 test-hyperv-tdx-x86 test-clock-x86 }
           - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-chat-x86 test-sha256-x86 test-receipt-text-x86 test-vec-attack-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
-          - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
+          - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 test-baremetal-wd-x86 }
           - { suite: console, accel: kvm, targets: test-baremetal-console-x86 }
           - { suite: modes,   accel: kvm, targets: test-baremetal-modes-x86 }
           - { suite: modes,   accel: tcg, targets: test-baremetal-modes-x86 }
@@ -137,7 +137,7 @@ jobs:
           - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-fmt-a64 test-chat-a64 test-sha256-a64 test-receipt-text-a64 test-vec-attack-a64 }
           - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 }
           - { suite: tcp,     targets: test-baremetal-tcp-a64 }
-          - { suite: sec,     targets: test-baremetal-sec-a64 }
+          - { suite: sec,     targets: test-baremetal-sec-a64 test-baremetal-wd-a64 }
           - { suite: console, targets: test-baremetal-console-a64 }
           - { suite: server,  targets: test-baremetal-server-a64 }
           - { suite: models,  targets: test-baremetal-models-a64 }

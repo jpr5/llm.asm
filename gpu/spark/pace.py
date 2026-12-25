@@ -2,7 +2,7 @@
 """pace.py -- where the time goes when TIE's engine runs Qwen3-4B on a DGX
 Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
-    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --delta]
+    python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next]
 
 The file is one of ask.py's two (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
@@ -14,8 +14,9 @@ against fast mode in the same way, which is what exactness costs.  --own: each m
 is, and with all its memory for the CPU and the GPU both, none of it the GPU's own; then a
 clock on fast mode and the fastest of the others.  --tiles: fast mode as it is
 against the kernels and tiles that the x86-64 engine takes on Blackwell (HOW 59, as in job 10), in
-turn, then a clock on both.  --delta (Qwen3.5-4B): fast mode with a prompt's delta rule in parts of
-eight, four and two columns, then a clock on the first and the faster of the others.  Each run reads two of
+turn, then a clock on both.  --next: fast mode as it is against its kernels under test, in the same way:
+a prompt's attention, then its matrices too.
+Each run reads two of
 ask.py's questions twice and must write the recorded tokens, with the recorded
 probabilities; fast mode may write others, and it is said whether it did.  The first run
 that does not end well, or writes anything else, ends the job.
@@ -52,7 +53,8 @@ KERNELS = ((35, "the engine as it is"), (43, "the kernels under test"), (35, "th
 MODES = ((35, "exact mode"), (51, "fast mode"), (35, "exact mode, again"), (51, "fast mode, again"))
 OWN = ((51, "fast mode"), (19, "fast mode, its memory for both"), (35, "exact mode"), (3, "exact mode, its memory for both"))
 TILES = ((51, "fast mode"), (59, "fast mode with the x86-64 engine's kernels and tiles"), (51, "fast mode, again"), (59, "the x86-64 engine's, again"))
-DELTA = ((51, "fast mode"), (115, "the delta rule in parts of four columns"), (179, "in parts of two"), (51, "fast mode, again"))
+NEXT = ((51, "fast mode"), (115, "a prompt's attention with the kernels under test"), (243, "and its matrices in 8 bits"),
+        (51, "fast mode, again"), (115, "the attention, again"), (243, "and the matrices, again"))
 SMI = ("clocks.sm", "clocks.mem", "power.draw", "temperature.gpu", "clocks_throttle_reasons.active")
 RECORD = 160        # gpu/arm64/enc.s, PR_*
 LATE = []           # launches whose time was not there: the next one's holds both
@@ -144,6 +146,9 @@ def graphs(path):
                 f = struct.unpack_from("<4I", b, at + 48 + 0x18)
                 rows = rows if many else y * 64 if k.startswith("k_gemm_") or k.endswith("_t") else x * 64
                 g["launches"][-1] = g["launches"][-1][:4] + ((rows, width if many else f[3]),)
+            if k.startswith("k_kq") and "fixup" not in k:   # in 8 bits: the tiles of 128 rows are at 0x1a4 (a SwiGLU's: half gate, half up)
+                f = struct.unpack_from("<I", b, at + 48 + 0x44)[0]
+                g["launches"][-1] = g["launches"][-1][:4] + ((f * 128, width),)
             last = end
         g["gpu"] = (last - start) / 1000
         out.append(g)
@@ -174,7 +179,7 @@ def table(title, gs):
 
 
 def play(folder, path, a):
-    JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.delta else "MEASURED: every run in exact mode wrote the right tokens"
+    JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next else "MEASURED: every run in exact mode wrote the right tokens"
     model, questions = ask.model_of(path)
     questions = [q for name in NAMES for q in questions if q["name"] == name] * ask.ROUNDS
     need = 8 + 3 * model["bytes"] / (1 << 30)
@@ -193,7 +198,7 @@ def play(folder, path, a):
             f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
     clocks = Clocks()
     try:
-        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else TILES if a.tiles else DELTA if a.delta else HOW)
+        return runs(engine, path, prompts, profile, questions, clocks, KERNELS if a.kernels else MODES if a.fast else OWN if a.own else TILES if a.tiles else NEXT if a.next else HOW)
     finally:
         clocks.end()
         for p in (prompts, profile):
@@ -258,7 +263,7 @@ def options(ap):
     one.add_argument("--kernels", action="store_true", help="the engine as it is against the kernels under test")
     one.add_argument("--fast", action="store_true", help="exact mode against fast mode")
     one.add_argument("--tiles", action="store_true", help="fast mode against the x86-64 engine's kernels and tiles")
-    one.add_argument("--delta", action="store_true", help="Qwen3.5-4B: a prompt's delta rule in smaller parts")
+    one.add_argument("--next", action="store_true", help="fast mode against its kernels under test")
     one.add_argument("--own", action="store_true", help="both modes, and with none of the memory the GPU's own")
 
 

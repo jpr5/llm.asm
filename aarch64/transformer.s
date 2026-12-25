@@ -1563,6 +1563,13 @@ model_free:
 802:
 .endm
 
+        .macro  LAYER_RUN                       // counts a layer; x9, x10
+        ADDR    x9, g_layers_run
+        ldr     x10, [x9]
+        add     x10, x10, #1
+        str     x10, [x9]
+        .endm
+
         .type transformer_forward, %function
 transformer_forward:
         adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc), gpt-oss (2:
@@ -1666,6 +1673,7 @@ transformer_forward:
         str     xzr, [sp, #TF_LIN]
         ldr     x27, [x19, #CTX_LAYER_TAB]
 .Ltf_layer:
+        LAYER_RUN
         ldr     x9, [sp, #TF_L]
         ldr     x10, [x19, #CTX_N_LAYERS]
         cmp     x9, x10
@@ -3286,6 +3294,7 @@ transformer_forward_batch:
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_IN)
 .Ltb_layer:
+        LAYER_RUN
         ldr     x9, [x27, #LT_TYPE]
         cmp     x9, #LAYER_TYPE_LINEAR_ATTN
         b.eq    .Ltb_dn
@@ -3706,6 +3715,8 @@ ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
 tfb_nkv:  .skip  8                          // sequences with a KV cache
 tfb_arenas: .skip 16 * TFB_PF_MAX           // each slot's arena (base, size)
         .endif
+        .global g_layers_run
+g_layers_run: .skip 8                       // layers begun, for ever (a no-OS image's watchdog reads it)
         .global tfb_pf_max
 tfb_pf_max: .skip 8
         .ifdef  TFB_PROF

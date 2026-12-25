@@ -1,8 +1,9 @@
 name: Worker
 
 # The worker protocol suites (aarch64/tests/worker_test.py, every group) on
-# both engines, the exporter test, and receipts end to end (make test-receipt-*), on
-# every push to any branch and on pull requests. Synthetic models only: no model is
+# both engines, the exporter test, and receipts end to end (make test-receipt-*; the
+# Mac's engine without a GPU against the ARM64 engine's answers), on
+# pushes to main and on pull requests. Synthetic models only: no model is
 # downloaded.
 on:
   push:
@@ -64,9 +65,41 @@ jobs:
         run: make test-qwen4-ready-a64
       - name: make test-receipt-a64
         run: make test-receipt-a64
+      - name: The CPU engine's answers and receipts, for the Mac
+        env:
+          MODELS: synth-qwen3 synth-q35-g4
+        run: sh scripts/metal/test_receipt.sh cpu metal-receipts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metal-receipts
+          path: metal-receipts/
+          retention-days: 3
+          compression-level: 1
       # The Qwen3.5 fixtures without the x86 recordings: the worker test reads
       # only the models.
       - name: make test-q35-worker-a64
         run: |
           python3 aarch64/tests/gen_synth_model.py --arch qwen35 --out build/golden-q35/models
           make test-q35-worker-a64 GOLDEN_Q35_DEP=
+
+  # The Apple GPU's engine on GitHub's Macs, whose GPU can't run the kernels: its worker,
+  # loader and tokenizer with made-up tokens (scripts/metal/build.sh null). On a GPU, by
+  # hand: make test-metal-receipt
+  mac:
+    name: Mac worker without a GPU (PROMPT frames, receipts)
+    needs: arm64
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      MODELS: synth-qwen3 synth-q35-g4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: metal-receipts
+          path: metal-receipts
+      - run: make test-metal-receipt-null DIR=metal-receipts

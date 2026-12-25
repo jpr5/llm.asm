@@ -49,7 +49,7 @@
         .equ    PG_CODE,        3               //         read-only, executable
 
         .text
-        .global mmu_init, plat_stack_alloc, plat_stack_free, plat_in_stack_arena
+        .global mmu_init, plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec
 
 // ram_in(x0 = start, x1 = end) -> x0 = bytes of RAM in [start, end).
 // Clobbers x9-x16.
@@ -521,6 +521,78 @@ plat_in_stack_arena:
         ccmp    x0, x11, #2, hs                 // lo: inside
         cset    x0, lo
         ret
+
+// ----------------------------------------------------------------------------
+// mmu_fw_exec(): the firmware's runtime code (EfiRuntimeServicesCode in the
+// memory map) becomes executable on this core, for the one call the watchdog
+// makes before it restarts the machine (watchdog.s). Those pages stay writable
+// (they hold the drivers' data too), so WXN goes off here; the other cores
+// keep it, and do not run them.
+// ----------------------------------------------------------------------------
+        .type mmu_fw_exec, %function
+mmu_fw_exec:
+        LDG     w9, g_mmu_live
+        cbz     w9, 9f                          // the firmware's own tables
+        ADRL    x9, g_mmap_buf
+        LDG     x10, g_mmap_size
+        add     x10, x9, x10
+        LDG     x11, g_mmap_desc_size
+        cbz     x11, 9f
+        LDG     x17, g_pt_root
+1:      add     x12, x9, x11
+        cmp     x12, x10
+        b.hi    6f
+        ldr     w13, [x9]
+        cmp     w13, #5                         // EfiRuntimeServicesCode
+        b.ne    5f
+        ldr     x13, [x9, #8]                   // start
+        ldr     x14, [x9, #24]
+        add     x14, x13, x14, lsl #12          // end
+2:      cmp     x13, x14
+        b.hs    5f
+        mov     x1, x17                         // the entry that maps it
+        mov     x2, #39
+3:      lsr     x3, x13, x2
+        and     x3, x3, #511
+        add     x4, x1, x3, lsl #3
+        ldr     x5, [x4]
+        tbz     x5, #0, 4f                      // not mapped
+        cmp     x2, #12
+        b.eq    31f
+        tbz     x5, #1, 31f                     // a block
+        and     x1, x5, #OA_MASK                // next table
+        sub     x2, x2, #9
+        b       3b
+31:     bic     x5, x5, #(3 << 53)
+        str     x5, [x4]
+4:      mov     x3, #1                          // past that entry
+        lsl     x3, x3, x2
+        add     x13, x13, x3
+        sub     x3, x3, #1
+        bic     x13, x13, x3
+        b       2b
+5:      mov     x9, x12
+        b       1b
+6:      dsb     ish
+        LDG     w9, g_el2
+        cbnz    w9, 7f
+        mrs     x9, sctlr_el1
+        bic     x9, x9, #SCTLR_WXN
+        msr     sctlr_el1, x9
+        isb
+        tlbi    vmalle1
+        b       8f
+7:      mrs     x9, sctlr_el2
+        bic     x9, x9, #SCTLR_WXN
+        msr     sctlr_el2, x9
+        isb
+        tlbi    alle2
+8:      dsb     nsh
+        ic      iallu
+        dsb     nsh
+        isb
+9:      ret
+        .size mmu_fw_exec, . - mmu_fw_exec
 
         .section .rodata
 pa_bits:        .byte 32, 36, 40, 42, 44, 48

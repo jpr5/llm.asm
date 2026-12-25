@@ -4,7 +4,7 @@
 #   kernels  its sm86 kernels on the SASS emulator, every hazard collected: the
 #            exact ones against the contract's reference, byte for byte
 #            (tests/exact/gpu/test_xgemma.py), the fast ones against binary64
-#            (test_gemma_fast.py); and q5_conv.inc's load-time rows (test_q5conv.py)
+#            (test_gemma_fast.py, test_gemma_tile.py); and q5_conv.inc's load-time rows (test_q5conv.py)
 #   server   the GPU container's engine, tie-gpu of the nvidia-linux family
 #            linked against the tracing NVRM as on an A10G, behind the Go
 #            server: the prompts' ids and the no-OS image's chat are the CPU
@@ -25,7 +25,7 @@ mkdir -p "$out"
 case ${1:-kernels} in
 kernels)
 	python3 tests/exact/gpu/test_q5conv.py
-	exec python3 tests/exact/gpu/audit_exact.py --only test_xgemma,test_gemma_fast ;;
+	exec python3 tests/exact/gpu/audit_exact.py --only test_xgemma,test_gemma_fast,test_gemma_tile ;;
 server)
 	make -s build/asm-llm build/asm-llm-qwen35 build/server/server
 	sh scripts/gpu/vfio.sh nvidia-linux
@@ -44,6 +44,7 @@ fast)
 	make -s build/asm-llm
 	sh scripts/gpu/ops.sh > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops "$out/tieops-trace"
+	CARD=l4 TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops "$out/tieops-l4"    # (Ada's tiles)
 	seq -s , 300 71 442 > "$out/ids3"
 	seq -s , 300 71 868 > "$out/ids9"
 	seq -s , 300 29 793 > "$out/ids18"
@@ -53,11 +54,16 @@ fast)
 		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only "${f##*/}" > /dev/null
 		python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$f" "$@" || rc=1
 	}
+	ada() {
+		f=$out/synth-gm-$1.gguf; shift
+		python3 tests/exact/gpu/fast_prompts.py "$out/tieops-l4" build/asm-llm "$f" "$@" || rc=1
+	}
 	rc=0
 	case ${GEMMA:-g16} in
-	a4b)	fp a4b "$out/ids3+1" "$out/ids18:8+1"; fp a4q "$out/ids3+1" "$out/ids40+1" ;;
+	a4b)	fp a4b "$out/ids3+1" "$out/ids18:8+1"; fp a4q "$out/ids3+1" "$out/ids40+1"
+		ada a4q "$out/ids40+1" ;;
 	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1"
-		fp g8q "$out/ids3+1" ;;
+		fp g8q "$out/ids3+1"; ada g8a "$out/ids40+1"; ada g8b "$out/ids40+1" ;;
 	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
 	esac
 	exit $rc ;;

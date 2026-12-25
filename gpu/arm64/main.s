@@ -14,8 +14,9 @@
 // GPU's own (gpu/spark/nvrm.s), the rest where the driver says that the CPU's
 // accesses look into that cache.  3: all of it for both.  0: pages of 64 KiB, not in
 // that cache.  8 more: with the kernels under test (new120_rows.inc), in fast mode
-// with the x86-64 engine's kernels and tiles alone (fast.s).  64 or 128 more: a prompt's
-// delta rule in smaller parts (HOW_DELTA, under test).
+// with the x86-64 engine's kernels and tiles alone (fast.s).  64 more: fast mode with
+// the kernels under test, a prompt's attention (att.asm) and Qwen3.5's delta rule.  128 more: the same with
+// a prompt's matrices in 8 bits (fast.s, "In 8 bits").
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
@@ -44,10 +45,11 @@ g_p:            .skip   262144 * 4
         .balign 8
 g_scores:       .skip   8                       // its file, or 0
 g_pick:         .skip   8                       // how many ids can be written (0: all)
-        .globl  g_new, g_round, g_delta
+        .globl  g_new, g_round, g_next, g_int8
 g_new:          .skip   8                       // 1: with the kernels under test
 g_round:        .skip   8                       // 1: fast mode
-g_delta:        .skip   8                       // HOW_DELTA's two bits
+g_next:         .skip   8                       // 1: fast mode's kernels under test
+g_int8:         .skip   8                       // 1: and a prompt's matrices in 8 bits
 
         .section .rodata
         .balign 16
@@ -107,8 +109,10 @@ _start:
         stg     x9, g_new
         ubfx    x9, x0, #4, #1                  // HOW_ROUND
         stg     x9, g_round
-        ubfx    x9, x0, #6, #2                  // HOW_DELTA
-        stg     x9, g_delta
+        ubfx    x9, x0, #6, #1                  // HOW_NEXT
+        stg     x9, g_next
+        ubfx    x9, x0, #7, #1                  // HOW_INT8
+        stg     x9, g_int8
         tbz     w0, #2, 22f
         mov32   w9, LIGHT_BAR
         stg     w9, g_membar

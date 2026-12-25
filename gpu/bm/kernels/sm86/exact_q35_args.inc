@@ -185,6 +185,15 @@ p_x35_dot:
     setz al
 .r: ret
 
+p_x35_dotf:                             ; and of rows of 512 k values, where x_newn says so
+    call x_newn
+    jz .no
+    test dword [rdi+OPA_K],511
+    jz p_x35_dot
+.no:
+    xor eax,eax
+    ret
+
 a_x35_dot:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
@@ -210,7 +219,9 @@ a_x35_dot:
 
 %ifndef SASS_SM120
 p_x35_dot4:
-    xor eax,eax
+    call x35_new
+    mov eax,0
+    jz .r
     cmp dword [rdi+OPA_ROWS],4
     jb .r
     test dword [rdi+OPA_M],3
@@ -485,7 +496,9 @@ p_x35_att_b:                            ; at most 65,536 positions
 
 %ifndef SASS_SM120
 p_x35_att_q:                            ; groups of 2 to 8, a cache of whole groups of 4
-    mov eax,[rdi+ATA_KVSTRIDE]          ; positions, at most 32,768
+    call x35_new                        ; positions, at most 32,768
+    jz .no
+    mov eax,[rdi+ATA_KVSTRIDE]
     test eax,4 * 1024 - 1
     jnz .no
     cmp eax,32768 * 1024
@@ -686,7 +699,7 @@ x35_glu_bank:
     mov dword [rdi+0x194],0
     ret
 
-%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk (2: exact_gemms.inc's), log2 a CTA's rows (0: one token's)
+%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk (2: exact_gemms.inc's, 3: exact_gemmw.inc's), log2 a CTA's rows (0: one token's)
 %1:
     push rbx
     push r12
@@ -696,7 +709,9 @@ x35_glu_bank:
     mov rax,[rbx+OPA_W]
     xor r8d,r8d
     call .one
-%if %4 == 2
+%if %4 == 3
+    QNEW %2, %3, 0x15800, 256, 26, 0
+%elif %4 == 2
     QNEW %2, %3, 0x12000, 256, 26, 0
 %else
     QNEW %2, %3, 0x400, 128, 0, 0
@@ -718,14 +733,19 @@ x35_glu_bank:
 %if %4
     mov eax,[rbx+OPA_M]
     mov r8d,eax
+%if %4 == 3
+    add r8d,127
+    shr r8d,7
+%else
     shr r8d,6
+%endif
     add eax,eax
     mov [rdi+0x198],eax                 ; gate | up a row
     mov eax,[rbx+OPA_ROWS]
     mov [rdi+0x19c],eax
     XLDB
     mov [rdi+0x1a0],eax
-%if %4 == 2
+%if %4 >= 2
     add eax,32
     shr eax,6
 %else
@@ -748,6 +768,8 @@ X35_GLU a_x35_glu1r, k_x_gr_q4k, 96, 0, 4
 X35_GLU a_x35_glu1q8r, k_x_gr_q80, 88, 0, 4
 X35_GLU a_x35_glubs, k_x_gs_q4k, 240, 2, 0
 X35_GLU a_x35_glubq8s, k_x_gs_q80, 240, 2, 0
+X35_GLU a_x35_glubw, k_x_gw_q4k, 252, 3, 0
+X35_GLU a_x35_glubq8w, k_x_gw_q80, 252, 3, 0
 X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)

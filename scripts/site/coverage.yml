@@ -57,11 +57,12 @@ grids:
         cells: {cpu: released, nvidia: fast, v100: none, blackwell: none, v710: none, apple: released}
         notes: {cpu: from source, nvidia: "exact in the next release", apple: "needs PLE_PATH set"}
       - name: Qwen3.8-27B
-        cells: {cpu: next, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
+        notes: {nvidia: "exact on the L40S"}
       - name: Muse Glimmer 1.5 30B
         cells: {cpu: next, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: gpt-oss-20b
-        cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
+        cells: {cpu: released, nvidia: next, v100: none, blackwell: none, v710: none, apple: none}
       - name: Gemma 4
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Nemotron 3.5 Lightning 30B
@@ -130,6 +131,6 @@ grids:
       apple: Apple GPU
     rows:
       - name: Receipt anyone can replay
-        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: none}
+        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: next}
       - name: Signed by the attested server
         cells: {cpu: released, noos: next, nvidia: next, v710: none, apple: none}

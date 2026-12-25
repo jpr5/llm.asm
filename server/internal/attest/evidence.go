@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"slices"
 )
 
 // Schema of the evidence served at GET /v1/attestation.
@@ -55,6 +56,11 @@ var BareMetalEvents = []string{"config", "manifest", "model"}
 // GPUImageEvents are those of a no-OS GPU image on AWS (nitro.asm): the GPU's
 // firmware, which the image loads, too. The CPU's image there has BareMetalEvents.
 var GPUImageEvents = []string{"config", "manifest", "model", "firmware"}
+
+// KnownEvent: a measurement that some image or server of this release or an earlier one makes.
+func KnownEvent(name string) bool {
+	return slices.Contains(slices.Concat(RequiredEvents, OptionalEvents, GPUImageEvents), name)
+}
 
 // CheckEventsAre: exactly these events, in order.
 func CheckEventsAre(events []Event, names []string) error {

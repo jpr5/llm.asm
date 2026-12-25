@@ -344,11 +344,11 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		// measured by the firmware into a PCR that is zero at boot: no
 		// base to take on trust
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
-		r.add(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents) == nil, "events: %s", eventNames(ev.Events))
+		r.events(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents), ev.Events)
 	} else {
 		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
 		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
-		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.events(attest.CheckEventNames(ev.Events), ev.Events)
 	}
 	replayed, err := attest.Replay(base, ev.Events)
 	r.add(err == nil && bytes.Equal(replayed, value), "events replay to the quoted PCR %d value", ev.PCR)
@@ -399,6 +399,23 @@ func (e *Expect) signed() ([]byte, string) {
 		return attest.ReceiptBinding(e.Nonce, [sha256.Size]byte(e.Receipt)), "the hash of the nonce and the receipt"
 	}
 	return attest.QualifyingData(e.Nonce), "SHA-256(nonce)"
+}
+
+// events: the measurements are the ones that belong there (err nil). One that this tie has
+// never heard of may be a newer release's, and that isn't said like a forgery; it fails all the same.
+func (r *Result) events(err error, ev []attest.Event) {
+	var unknown []string
+	for _, e := range ev {
+		if !attest.KnownEvent(e.Name) {
+			unknown = append(unknown, strconv.Quote(e.Name))
+		}
+	}
+	if err != nil && len(unknown) > 0 {
+		r.add(false, "events: this version of tie doesn't know %s, so it can't check this evidence.  Update tie to the server's release or a newer one, and check again",
+			strings.Join(unknown, ", "))
+		return
+	}
+	r.add(err == nil, "events: %s", eventNames(ev))
 }
 
 func eventNames(ev []attest.Event) string {

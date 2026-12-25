@@ -23,7 +23,7 @@
 
 extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main, power_init
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
-extern clock_delay_us, g_tsc_hz, acpi_google
+extern clock_delay_us, g_tsc_hz, acpi_google, wd_fault
 extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top, g_cpus, g_arena_end
 extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_arena
 %ifdef BM_CVMPROBE
@@ -42,6 +42,7 @@ extern pg_open, pg_fault
 %endif
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
+global plat_reset, plat_reset_raw
 global cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
 
 ; ----------------------------------------------------------------------------
@@ -596,6 +597,7 @@ plat_free:
 plat_exit:
     and     rsp, -16
     mov     rbx, rdi
+    call    wd_fault                    ; not timed any more (or a fault in its restart)
     KPUTS   `\n[exit `
     mov     rdi, rbx
     call    kputu
@@ -608,21 +610,7 @@ plat_exit:
     je      .halt
     cmp     byte [rax], 'r'
     jne     .off
-%ifdef BM_CVM
-    cmp     qword [rel g_tdx], 0        ; a TDX guest: not through the firmware, whose
-    jne     .cf9                        ; own port I/O may count on its #VE handler
-%endif
-    call    mmu_fw_exec                 ; the firmware's code may run now
-    xor     edi, edi                    ; EfiResetCold
-    call    efi_reset
-%ifdef BM_CVM
-.cf9:
-%endif
-    mov     dx, 0xCF9
-    mov     al, 0x06
-    OUTB
-    lidt    [rel null_idt]
-    int3                                ; no IDT: triple fault, reset
+    jmp     plat_reset
 .off:
     test    rbx, rbx
     jz      .now
@@ -658,6 +646,24 @@ plat_exit:
     cli
     hlt
     jmp     .halt
+
+; plat_reset(): a cold restart. plat_reset_raw(): the same without the firmware
+; (watchdog.asm, when its code hangs or faults).
+plat_reset:
+    and     rsp, -16
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: not through the firmware, whose
+    jne     plat_reset_raw              ; own port I/O may count on its #VE handler
+%endif
+    call    mmu_fw_exec                 ; the firmware's code may run now
+    xor     edi, edi                    ; EfiResetCold
+    call    efi_reset
+plat_reset_raw:
+    mov     dx, 0xCF9
+    mov     al, 0x06
+    OUTB
+    lidt    [rel null_idt]
+    int3                                ; no IDT: triple fault, reset
 
 ; efi_reset(edi = EFI_RESET_TYPE): RuntimeServices->ResetSystem, if it returns
 efi_reset:

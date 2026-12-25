@@ -24,9 +24,27 @@ SFX = ""                                # the kernels' names at that width
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
                           '%include "exact_rope.inc"\n%include "exact_scale.inc"\n%include "exact_heads.inc"\n')
     return K
+
+
+def places(mem, bytes_, n, busy=()):
+    """n places of bytes_ for the kernels that keep their chunks' outputs, then a word a place (0: free)"""
+    m = np.full(bytes_ * n + 4 * n + 256, 0xA5, np.uint8)
+    w = m[bytes_ * n:bytes_ * n + 4 * n].view(np.uint32)
+    w[:] = 0
+    w[list(busy)] = 3
+    return mem.put(m), w.copy()
+
+
+def free(mem, at, words):
+    """every place that was taken is free again (a busy one's word may have been counted up)"""
+    got = mem.get(at, np.uint32, len(words))
+    good = bool(((got == 0) == (words == 0)).all())
+    if not good:
+        print("FAIL the places' words: %s, before %s" % (got, words))
+    return good
 
 
 def state(mem, start, B):
@@ -263,15 +281,16 @@ def t_attnw(rng):
 
 def t_attnb(rng, new=False):
     """the 8-token kernel (exact_attnb.inc): chunk edges inside a CTA, a CTA of fewer tokens, the
-    records past the shared ones (built with one chunk there); new: the one that reads the keys once
-    (exact_attnp.inc), over a cache of whole tiles, its chunks' memory full of something else"""
+    records past the shared ones (built with one chunk there); then the one that keeps its chunks'
+    outputs, with a place for each, with some taken, and for too few chunks; new: the one that reads the
+    keys once (exact_attnp.inc), over a cache of whole tiles, its chunks' memory full of something else"""
     L, ok = xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
     inc = '%include "exact_kernels.inc"\n%include "exact_attnb.inc"\n'
     if new:
         inc += '%include "exact_attnp.inc"\n'
     if HD != 128:
-        inc += '%%assign xb_nv %d\nXATTNB k_x_attn_b%s\n' % (HD // 32, SFX)
+        inc += '%%assign xb_nv %d\nXATTNB k_x_attn_b%s\nXATTNB k_x_attn_bk%s, 0, 1\n' % (HD // 32, SFX, SFX)
     for shc, nkv, B, start, maxseq, g in [(64, 1, 8, 0, 64, 4), (64, 2, 3, 28, 64, 4), (64, 1, 10, 57, 80, 4),
                                           (64, 1, 8, 508, 516, 4), (64, 1, 8, 1020, 1100, 4),
                                           (1, 1, 2, 1700, 1800, 4), (64, 1, 9, 27, 64, 8), (64, 2, 2, 511, 520, 8), (64, 2, 3, 30, 64, 16)]:
@@ -292,12 +311,20 @@ def t_attnb(rng, new=False):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4 * 4 // g)
              .f(0x194, float(scale)).d(0x198, 4).d(0x19c, B).d(0x1b4, g // 4 - 1))
+        kept, name, got = -(-(start + B) // 512) * 128 * HD, "attn_p" if new else "attn_b" + SFX, []
         if new:
-            chunks, name = (start + B + 511) // 512, "attn_p"
+            chunks = (start + B + 511) // 512
             p = p.q(0x1a0, mem.zeros(B * (nh // 4) * chunks * 2304, 0xA5)).d(0x1a8, B * (nh // 4) * 2304).d(0x1ac, nh // 4)
-        else:
-            name = "attn_b" + SFX
-        k.launch("k_x_" + name, (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+            k.launch("k_x_attn_p", (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+            got.append(mem.get(O, np.float32, B * nh * HD))
+        for kept_, sms, less in (("", 0, 0), ("k", 64, 0), ("k", 5, 0), ("k", 64, 16)) if not new else ():
+            busy = [0, 1, 4] if sms == 5 else []
+            at, words = places(mem, kept - less, sms, busy) if sms else (0, None)
+            p.q(0x1d0, at).d(0x1d8, kept - less).d(0x1dc, sms)
+            k.launch("k_x_attn_b" + kept_ + SFX, (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+            ok &= not sms or free(mem, at + (kept - less) * sms, words)
+            got.append(mem.get(O, np.float32, B * nh * HD))
+            mem.write(O, b"\xA5" * (B * nh * HD * 4))
         want = np.zeros((B, nh, HD), np.float32)
         for b in range(B):
             n = start + b + 1
@@ -307,8 +334,50 @@ def t_attnb(rng, new=False):
                 L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // g, :n])),
                                   xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
                 want[b, h] = o
-        ok &= xtest.report(name + " nkv=%d group=%d B=%d start=%d records %d" % (nkv, g, B, start, shc),
-                           mem.get(O, np.float32, B * nh * HD), want.ravel())
+        for how, o in zip(("", ", kept", ", kept in the free places", ", no room"), got):
+            ok &= xtest.report(name + " nkv=%d group=%d B=%d start=%d records %d%s" % (nkv, g, B, start, shc, how), o, want.ravel())
+    return ok
+
+
+def t_attno(rng):
+    """the kernel for any group (k_x_attn_o): 32 tokens of one query head a CTA, 4 a warp: warps whose tokens end
+    in two tiles and in two chunks, of 1 to 3 tokens, a second CTA; its chunks' outputs in memory with places
+    for all, with some taken, without memory and with too little (two passes)"""
+    L, ok = xtest.ref(), True
+    scale = np.float32(L.ref_att_scale(HD))
+    k = kern()
+    for g, nkv, B, start, maxseq in [(1, 1, 32, 0, 64), (1, 2, 7, 28, 64), (3, 1, 35, 57, 100), (1, 1, 9, 508, 520), (2, 1, 5, 509, 520),
+                                     (1, 1, 6, 1021, 1100), (7, 1, 2, 61, 64), (1, 1, 33, 0, 40), (5, 2, 1, 1700, 1800), (1, 1, 4, 30, 34), (1, 1, 3, 1534, 1537)]:
+        nh = g * nkv
+        qkvd = (nh + 2 * nkv) * HD
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
+        if start == 57:
+            kc[0, 40, 3], vc[0, 9, 5] = np.nan, -0.0         # a NaN score: e = +0
+            kc[0, 70, 3], kc[0, 95, 1] = np.nan, np.nan      # after some of the tokens
+        mem = xemu.Memory()
+        O = mem.zeros(B * nh * HD * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
+             .f(0x194, float(scale)).d(0x198, g).d(0x19c, B).d(0x1b4, -(-65536 // g)))
+        want = np.zeros((B, nh, HD), np.float32)
+        for b in range(B):
+            n = start + b + 1
+            for h in range(nh):
+                q, o = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD]), np.zeros(HD, np.float32)
+                L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // g, :n])),
+                                  xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
+                want[b, h] = o
+        kept = -(-(start + B) // 512) * 128 * HD
+        for sms, less in ((0, 0), (64, 0), (5, 0), (64, 16)):
+            busy = [0, 1, 4] if sms == 5 else []
+            at, words = places(mem, kept - less, sms, busy) if sms else (0, None)
+            p.q(0x1d0, at).d(0x1d8, kept - less).d(0x1dc, sms)
+            k.launch("k_x_attn_o" + SFX, (nh, (B + 31) // 32, 1), 256, p.bytes(), mem, shmem=0x18000)
+            ok &= not sms or free(mem, at + (kept - less) * sms, words)
+            ok &= xtest.report("attn_o%s nkv=%d group=%d B=%d start=%d places %d less %d" % (SFX, nkv, g, B, start, sms, less), mem.get(O, np.float32, B * nh * HD), want.ravel())
+            mem.write(O, b"\xA5" * (B * nh * HD * 4))
     return ok
 
 
@@ -334,7 +403,16 @@ def t_attnbw(rng):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, stride * 4 // g)
              .f(0x194, float(scale)).d(0x198, 4).d(0x19c, B).d(0x1b4, g // 4 - 1).d(0x1a0, win).q(0x1a8, 0 if sinks is None else mem.put(sinks)))
-        k.launch("k_x_attn_bw" + SFX, (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+        kept = -(-(start + B) // 512) * 128 * HD
+        got = []
+        for name, sms, less in (("", 0, 0), ("k", 64, 0), ("k", 5, 0), ("k", 64, 16)):
+            busy = [0, 1, 4] if sms == 5 else []
+            at, words = places(mem, kept - less, sms, busy) if sms else (0, None)
+            p.q(0x1d0, at).d(0x1d8, kept - less).d(0x1dc, sms)
+            k.launch("k_x_attn_bw" + name + SFX, (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+            ok &= not sms or free(mem, at + (kept - less) * sms, words)
+            got.append(mem.get(O, np.float32, B * nh * HD))
+            mem.write(O, b"\xA5" * (B * nh * HD * 4))
         want = np.zeros((B, nh, HD), np.float32)
         for b in range(B):
             n = start + b + 1
@@ -345,8 +423,8 @@ def t_attnbw(rng):
                                     xtest.ptr(np.ascontiguousarray(vc[h // g, lo:n])), lo, n - lo, HD, scale, 512, 0,
                                     None if sinks is None else xtest.ptr(sinks[h:h + 1].copy()), xtest.ptr(o))
                 want[b, h] = o
-        ok &= xtest.report("attn_bw" + SFX + " nkv=%d group=%d B=%d start=%d window=%d%s" % (nkv, g, B, start, win, "" if sinks is None else " sinks"),
-                           mem.get(O, np.float32, B * nh * HD), want.ravel())
+        for name, o in zip(("", ", kept", ", kept in the free places", ", no room"), got):
+            ok &= xtest.report("attn_bw" + SFX + " nkv=%d group=%d B=%d start=%d window=%d%s%s" % (nkv, g, B, start, win, "" if sinks is None else " sinks", name), o, want.ravel())
     return ok
 
 
@@ -378,6 +456,38 @@ def t_attnc(rng):
                               xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
             want[h] = o
         ok &= xtest.report("attn_c" + SFX + " nkv=%d group=%d start=%d" % (nkv, g, start), mem.get(O, np.float32, nh * HD), want.ravel())
+    return ok
+
+
+def t_attnd(rng):
+    """one token, groups of any size (k_x_attn_d, k_x_attn_ma): one or two CTAs a KV head, places left over; every
+    number of tiles ahead, whole ones and not"""
+    k, L, ok = kern(), xtest.ref(), True
+    scale = np.float32(L.ref_att_scale(HD))
+    for g, nkv, start, maxseq in [(1, 3, 40, 512), (1, 2, 1236, 2048), (2, 2, 99, 512), (3, 2, 511, 1024), (5, 2, 700, 1024), (6, 1, 40, 512), (7, 2, 513, 1024),
+                                  (8, 1, 1100, 1536), (4, 2, 40, 512),
+                                  (4, 1, 0, 512), (4, 1, 7, 512), (4, 1, 13, 512), (4, 1, 31, 512), (4, 1, 63, 512), (4, 2, 64, 512), (2, 1, 95, 512), (4, 1, 127, 512),
+                                  (1, 1, 255, 512), (4, 1, 480, 512), (4, 1, 500, 512), (4, 1, 607, 1024), (4, 1, 1023, 1024)]:
+        nh, CH, n, cpk = g * nkv, maxseq // 512, start + 1, 1 + (g > 4)
+        qkvd, nx = (nh + 2 * nkv) * HD, nkv * cpk
+        x = rng.standard_normal((1, qkvd)).astype(np.float32)
+        kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
+        mem = xemu.Memory()
+        O = mem.zeros(nh * HD * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, 1)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4 // cpk)
+             .f(0x194, float(scale)).d(0x198, g).q(0x1a0, mem.zeros(nx * CH * 16 * HD, 0xA5))
+             .q(0x1a8, mem.zeros(nx * CH * 32, 0xA5)).d(0x1b0, CH).d(0x1b4, cpk - 1))
+        k.launch("k_x_attn_d" + SFX, (nx, CH, 1), 256, p.bytes(), mem, shmem=0x2400)
+        k.launch("k_x_attn_ma" + SFX, (nx, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+        want = np.zeros((nh, HD), np.float32)
+        for h in range(nh):
+            q, o = np.ascontiguousarray(x[0, h * HD:(h + 1) * HD]), np.zeros(HD, np.float32)
+            L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // g, :n])),
+                              xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
+            want[h] = o
+        ok &= xtest.report("attn_d" + SFX + " nkv=%d group=%d start=%d" % (nkv, g, start), mem.get(O, np.float32, nh * HD), want.ravel())
     return ok
 
 
@@ -604,8 +714,8 @@ def at_width(hd, f):
     return run
 
 
-GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnp": lambda rng: t_attnb(rng, True), "attnc": t_attnc, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
-for _n in ("rope_v", "attn", "attnb", "attnc"):      # the same kernels at heads of 64 (exact_heads.inc)
+GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnp": lambda rng: t_attnb(rng, True), "attnc": t_attnc, "attno": t_attno, "attnd": t_attnd, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
+for _n in ("rope_v", "attn", "attnb", "attnc", "attno", "attnd"):      # the same kernels at heads of 64 (exact_heads.inc)
     GROUPS[_n + "_h64"] = at_width(64, GROUPS[_n])
 GROUPS["attnw_h64"] = at_width(64, t_attnw)
 GROUPS["attnbw_h64"] = at_width(64, t_attnbw)

@@ -20,7 +20,7 @@ import gguf_to_asmbin as g2a  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
        '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_q35.inc"\n'
-       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n')
+       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n')
 
 
 def quant_rows(L, X):
@@ -110,6 +110,30 @@ def lists(c, stride):
             tab[e, cnt[e]] = (b * c.used + j, b)
             cnt[e] += 1
     return cnt, tab
+
+
+def tiles(cnt, spare=0):
+    """The words k_x_tiles writes: each expert's tiles of 64 of its tokens, then all ones"""
+    w = [e | t << 9 | int(n) << 18 for e, n in enumerate(cnt) for t in range((int(n) + 63) // 64)]
+    return np.array(w + [0xFFFFFFFF] * spare, np.uint32)
+
+
+def t_tiles(K, L, rng):
+    ok = True
+    for E, most in [(8, 512), (8, 2048), (256, 2048), (6, 64), (128, 200), (256, 40), (32, 512), (100, 1), (3, 65)]:
+        cnt = rng.integers(0, most + 1, E).astype(np.uint32)
+        cnt[rng.integers(0, E, E // 3)] = 0
+        n = len(tiles(cnt)) + 1 + int(rng.integers(0, 70))
+        mem = xemu.Memory()
+        O = mem.zeros(4 * n + 64, 0xA5)
+        p = xemu.Params().q(0x160, O).q(0x168, mem.put(cnt)).d(0x170, E).d(0x174, n)
+        K.launch("k_x_tiles", (1, 1, 1), 32, p.bytes(), mem)
+        got = mem.get(O, np.uint32, n + 16)
+        want = tiles(cnt, n - len(tiles(cnt)))
+        good = (got[:n] == want).all() and (got[n:] == 0xA5A5A5A5).all()
+        print("%s tiles E=%d at most %d tokens, %d of %d" % ("PASS" if good else "FAIL", E, most, len(tiles(cnt)), n))
+        ok &= bool(good)
+    return ok
 
 
 def t_gemv(K, L, rng):
@@ -211,13 +235,19 @@ def t_gemm(K, L, rng):
             cnt, tab = lists(c, B)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * rs)
         K.launch("k_x_gm_q4kg" if typ == "q4" else "k_x_gm_q80", ((B + 31) // 32, M // 64, E), 128, p.bytes(), mem)
-        for gs in range(2):                             # 1: k_x_gs_*, exact_gemms.inc
+        for gs in range(3):                             # 1: k_x_gs_*, exact_gemms.inc; 2: k_x_gw_*, exact_gemmw.inc
             if gs:
                 Y = mem.put(y)
                 p.q(0x160, Y)
-                K.launch("k_x_gs_q4kg" if typ == "q4" else "k_x_gs_q80", ((B + 63) // 64, M // 64, E), 256, p.bytes(), mem, shmem=0x12000)
+                nt, ne = (B + 63) // 64, E
+                if E > 1 and gs == 2:
+                    words = tiles(cnt, 2)
+                    nt, ne = len(words), 1
+                    p.q(0x1b0, mem.put(words))
+                K.launch("k_x_g%s_%s" % ("sw"[gs - 1], "q4kg" if typ == "q4" else "q80"), (nt, (M + 64 * gs - 1) // (64 * gs), ne), 256, p.bytes(), mem,
+                         shmem=(0x12000, 0x15800)[gs - 1])
             got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
-            ok &= xtest.report("gemm%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % ("s" * gs, typ, M, Kd, B, E, used, xmode, add),
+            ok &= xtest.report("gemm%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (("", "s", "w")[gs], typ, M, Kd, B, E, used, xmode, add),
                                got[:, :M].ravel(), c.want(add).ravel())
             if not (got[:, M:] == 7.5).all():
                 print("FAIL gemm: wrote past a row")
@@ -383,7 +413,7 @@ def t_route(K, L, rng):
     return ok
 
 
-TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "gemm": t_gemm, "cv": t_cv, "sum": t_sum,
+TESTS = {"gemv": t_gemv, "pair": t_pair, "ip80": t_ip80, "bucket": t_bucket, "tiles": t_tiles, "gemm": t_gemm, "cv": t_cv, "sum": t_sum,
          "rdots": t_rdots, "gate": t_gate, "route": t_route}
 F64 = ("gate", "route")                                 # binary64 kernels
 

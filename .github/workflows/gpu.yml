@@ -95,9 +95,23 @@ jobs:
           done
 
   receipts:
-    name: Replay receipts of the GPU container and image (no GPU)
+    name: Replay receipts of the GPU container and image, ${{ matrix.what }} (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # (the parts of scripts/gpu/test_receipt.sh)
+        include:
+          - { what: "Phi-3, Granite, Llama and Qwen3.5", make: test-gpu-receipt RECEIPT_PART=plain }
+          - { what: Muse Glimmer and gpt-oss, make: test-gpu-receipt RECEIPT_PART=filters }
+          - { what: Qwen4 with its second file, make: test-gpu-receipt RECEIPT_PART=qwen4 }
+          - { what: a model larger than the memory, make: test-gpu-receipt RECEIPT_PART=pager }
+          - { what: a disk that changes, make: test-gpu-receipt RECEIPT_PART=disk }
+          # (six minutes of it are waiting)
+          - { what: a machine that switches itself off, make: test-gpu-receipt RECEIPT_PART=off }
+          # A request that the GPU cannot compute ends in an error
+          - { what: requests that fail, make: test-gpu-fail }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -114,55 +128,57 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk
-      - run: sudo env "PATH=$PATH" make test-gpu-receipt
-      - name: A request that the GPU cannot compute ends in an error
-        run: sudo env "PATH=$PATH" make test-gpu-fail
+      - run: sudo env "PATH=$PATH" make ${{ matrix.make }}
 
   programs:
-    name: Graph programs (NASM source, read back whole)
+    name: Graph programs (NASM source, read back whole), ${{ matrix.what }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # test-gpu-fmnmx-imm: no FMAX / FMIN of the sm86 images reads an immediate
+          # MOV's register under 5 cycles after it
+          - { what: accuracy and immediates, make: test-gpu-programs test-gpu-accuracy test-gpu-fmnmx-imm }
+          # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
+          - { what: the DGX Spark's client, make: test-spark-look test-spark-hello test-spark-steps test-arm64-engine }
+          # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder,
+          # Qwen4's IQ4_XS experts on the emulator against NumPy; and every context size
+          # has kernels for its graphs
+          - { what: IQ4 and every context size, make: test-gpu-iq4 test-gpu-iq4xs test-gpu-contexts }
+          # Fast mode's gated attention, for 1 to 8 query heads a KV head, and its own kernels
+          - { what: Qwen3.5's fast kernels, make: test-gpu-gated test-gpu-fast35 }
     steps:
       - uses: actions/checkout@v7
-      - name: Install nasm and numpy
+      - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm python3-numpy
-      - run: make test-gpu-programs
-      - run: make test-spark-look
-      # The DGX Spark's ARM64 client of NVIDIA's driver, against a model of it
-      - run: |
-          sudo apt-get install -y --no-install-recommends binutils binutils-aarch64-linux-gnu qemu-user
-          make test-spark-hello test-spark-steps test-arm64-engine
-      - run: make test-gpu-accuracy
-      # No FMAX / FMIN of the sm86 images reads an immediate MOV's register
-      # under 5 cycles after it (a second)
-      - run: make test-gpu-fmnmx-imm
-      # Products with IQ4_XS and IQ4_NL matrices against the CPU engines' decoder
-      - run: make test-gpu-iq4
-      # Qwen4's IQ4_XS experts on the emulator against NumPy
-      - run: make test-gpu-iq4xs
-      # Every context size has kernels for its graphs
-      - run: |
-          sudo apt-get install -y --no-install-recommends binutils make
-          make test-gpu-contexts
-      # Fast mode's gated attention, for 1 to 8 query heads a KV head
-      - run: make test-gpu-gated
-      - run: make test-gpu-fast35
+          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu qemu-user make python3-numpy
+      - run: make ${{ matrix.make }}
 
   # The exact kernels on upstream's SM86 emulator: the static pass over the
   # whole image, then the emulator tests' cases with every hazard collected
   audit:
-    name: sm86 exact kernels' hazard audit
+    name: sm86 exact kernels' hazard audit, ${{ matrix.what }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # (PARTS in tests/exact/gpu/audit_exact.py)
+        include:
+          - { what: attention, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn }
+          - { what: attention with heads of 64, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn64 }
+          - { what: Qwen3.5, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
+          - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7
       - name: Install nasm and numpy
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
-      - run: make test-exact-gpu-audit
+      - run: make ${{ matrix.make }}
 
   hostile:
     name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)
@@ -464,9 +480,13 @@ jobs:
           GEMMA: ${{ matrix.file }}
 
   gemma:
-    name: Gemma 4 on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine)
+    name: Gemma 4 on the GPU engine without a GPU (${{ matrix.what }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ what: "kernels' hazards and values", part: kernels }, { what: "the Go server's engine", part: server }]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -477,8 +497,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-gpu-gemma-server
-      - run: make test-gpu-gemma-kernels
+      - run: make test-gpu-gemma-${{ matrix.part }}
 
   prompts-muse:
     name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})
@@ -499,9 +518,13 @@ jobs:
           MUSE: ${{ matrix.file }}
 
   muse:
-    name: Muse Glimmer on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine, fast logits)
+    name: Muse Glimmer on the GPU engine without a GPU (${{ matrix.what }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ what: "kernels' hazards and values", part: kernels }, { what: "the Go server's engine", part: server }, { what: fast logits, part: fast }]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -512,9 +535,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
-      - run: make test-gpu-muse-server
-      - run: make test-gpu-muse-kernels
-      - run: make test-gpu-muse-fast
+      - run: make test-gpu-muse-${{ matrix.part }}
 
   fast-gemma:
     name: Gemma 4's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (the ${{ matrix.model }}'s shapes)
@@ -610,9 +631,25 @@ jobs:
       - run: make test-gpu-v710 V710_OPTS="--emulate --images"
 
   gfx11:
-    name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)
+    name: gfx11 backend, ${{ matrix.what }}
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # test-gfx-hazards: the waits RDNA3 and RDNA2 leave to software, LLVM 20's pass
+          # the judge. test-gfx11-kernels: each kernel's cases in both wave orders and
+          # with v_rcp / v_sqrt perturbed. amdvf-verify-isa: the V710 driver's own kernels
+          - { what: forms against llvm-mc and kernels on the wave32 emulator, make: test-gfx11-isa test-gfx-hazards test-gfx11-kernels amdvf-verify-isa }
+          # tieops and the blob with the gfx11 pack; the cases through the runner and the
+          # PM4 encoder, replayed
+          - { what: tieops and the runner, make: test-gfx11-programs }
+          # synth-g4-mix's one-token prompt on tieops over cosim.py against the CPU
+          # engine's logits (gen_gguf.py's files first)
+          - { what: exact prompts, make: test-gfx11-prompts }
+          # On the three AMD packs
+          - { what: a damaged model file in fast mode, make: test-gpu-finite FINITE_OPTS=--amd }
     steps:
       - uses: actions/checkout@v7
       # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
@@ -622,29 +659,7 @@ jobs:
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm llvm-20
-      - run: make test-gfx11-isa
-        timeout-minutes: 5
-      # the waits RDNA3 and RDNA2 leave to software, LLVM 20's pass the judge
-      - run: make test-gfx-hazards
-        timeout-minutes: 10
-      # each kernel's cases in both wave orders and with v_rcp / v_sqrt
-      # perturbed (about two minutes)
-      - run: make test-gfx11-kernels
-        timeout-minutes: 10
-      # tieops and the blob with the gfx11 pack; the cases through the runner
-      # and the PM4 encoder, replayed (about two minutes)
-      - run: make test-gfx11-programs
-        timeout-minutes: 10
-      # synth-g4-mix's one-token prompt on tieops over cosim.py against the
-      # CPU engine's logits (gen_gguf.py's files first)
-      - run: make test-gfx11-prompts
-        timeout-minutes: 10
-      # A damaged model file in fast mode, on the three AMD packs
-      - run: make test-gpu-finite FINITE_OPTS=--amd
-        timeout-minutes: 25
-      # the V710 driver's own kernels against llvm-mc (seconds)
-      - run: make amdvf-verify-isa
-        timeout-minutes: 5
+      - run: make ${{ matrix.make }}
 
   # The two other AMD packs as gfx11's: forms against llvm-mc, kernels and exact prompts on
   # the wave32 emulator

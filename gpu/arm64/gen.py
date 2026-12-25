@@ -51,7 +51,7 @@ FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q
         "qwen35": """k_q8_planar k_quant_q8_1_vec k_embed_q4k k_embed_q5k k_embed_q6k k_rmsnorm_256 k_norm_quant256 k_gemv_q8_planar
                      k_matvec_q6_k_q8_1 k_gemm_q4k_hmma_sm86 k_gemm_q5k_hmma_sm86 k_gemm_q6k_hmma_sm86 k_gemv_q4k_1w k_gemv_q5k_1w
                      k_gemv_q5k_b4 k_gemv_q5k_b2 k_gemv_q6k_1w k_gemv_q6k_b4 k_gemv_q6k_b2 k_swiglu_batch_f32 k_conv4_l2_fused
-                     k_delta_gates_precompute k_delta128_prefill k_delta128_prefill_c4 k_delta128_prefill_c2 k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
+                     k_delta_gates_precompute k_delta128_prefill k_delta_gates_log_precompute k_delta_chunk_prep k_delta_chunk_state k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
                      k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
                      k_attn_gate_256_half""".split()}
 # Qwen3.5's Q5_K prompt GEMM once more as KERNEL_t, with the grid's x and y in each other's place: x counts the tiles of
@@ -71,6 +71,20 @@ MINE = ((2, ANY, 1, 0x21, "k_rmsnorm_q8_1", 40, 0x400, 1024, "q_norm81", 0, ANY,
         (3, 14, 4, 1, "k_gemm_q6_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
         (13, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_glu_gemm", "p_glu_same", 5, 2),
         (9, 12, 0, 0, "k_x_cv_q4kg", 72, 0x400, 32, "a_x35_cv", 0, 5, 1))
+# Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
+# q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
+# k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
+TILES = """k_quant_q8_xs_batch k_swiglu_quant_q8_xs_batch k_kq4_imma_128 k_kq4_glu_128 k_kq4g_imma_128 k_kq5g_imma_128 k_kq6_imma_128
+           k_kq6_glu_128 k_kq6g_imma_128 k_kq_fixup_128 k_kq_fixup_128w k_kq_fixup_128e""".split()
+# The rows that take them (HOW_INT8, under test: ops_mode has PM_FTEST), ahead of all others: MINE's columns, then the op that a
+# row does as well, its family, and its mode.  What it writes: for two ops the first one's form, then the second's
+FTEST = 8
+INT8 = ((9, ANY, 1, 0x18, "k_quant_q8_xs_batch", 48, 0x400, 256, "i_quant", 0, ANY, 2, 0, 0),
+        *((3, wt, 0x10, 0x1800, "k_kq%d_glu_128" % n, regs, shared, 256, "i_glu", "pi_glu", 0, 2, 6, 1) for wt, n, regs, shared in ((12, 4, 232, 0xD000), (14, 6, 248, 0xD400))),
+        (13, 12, 0x10, 0x18, "k_kq4_glu_128", 232, 0xD000, 256, "i_glu35", "pi_glu35", 5, 2, 0, 2),
+        *((3, wt, 0x10, 1, "k_kq%s_imma_128" % n, regs, shared, 256, "i_gemm", "pi_gemm", layout, 2, 0, fam) for wt, n, regs, shared, layout, fam in (
+            (12, "4", 232, 0xD000, 0, 1), (14, "6", 248, 0xD400, 0, 1), (12, "4", 232, 0xD000, 5, 2), (14, "6", 248, 0xD400, 5, 2), (13, "5g", 248, 0xD000, 1, 2))),
+        (5, ANY, 1, 1, "k_att128f", 154, 0x4400, 256, "i_att", "p_head_128", ANY, 2, 0, 1))
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
 FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
 UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
@@ -160,7 +174,7 @@ def fast_kernels():
             at = os.path.join(d, "00-engine", "kernels", "sm86", folder)
             if pre:
                 subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "kv_group.py"), at], check=True, stdout=subprocess.DEVNULL)
-            subprocess.run(["make", "-s", "-C", at, "NASM=" + NASM, "SASS_DEFINES=-DSASS_SM120", "build/" + name], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["make", "-s", "-C", at, "NASM=" + NASM, "SASS_DEFINES=-DSASS_SM120 -DWY_MASK_TAIL", "build/" + name], check=True, stdout=subprocess.DEVNULL)
             x = Obj(os.path.join(at, "build", name))
             if any(s.startswith(".rela") for s in x.name):
                 raise SystemExit("gen.py: upstream's kernels have relocations")
@@ -175,6 +189,31 @@ def fast_kernels():
                         os.path.join(HERE, "f16p.asm")], check=True)
         with open(os.path.join(d, "k"), "rb") as f:
             out["k_f16p"] = f.read()
+        for n, what in (("128", "128"), ("256", "256"), ("128f", "1280")):       # a prompt's attention, under test (HOW_NEXT, HOW_INT8)
+            subprocess.run([NASM, "-f", "bin", "-DSASS_SM120", "-DATT_ONLY=" + what, *("-I" + os.path.join(ROOT, "00-engine/kernels/sm86", p) for p in ("dense/", "qwen35-moe/")),
+                            "-o", os.path.join(d, "k"), os.path.join(HERE, "att.asm")], check=True)
+            with open(os.path.join(d, "k"), "rb") as f:
+                out["k_att" + n] = f.read()
+    return out
+
+
+def tiles():
+    """TILES' bytes, by name"""
+    out, dense = {}, os.path.join(ROOT, "00-engine/kernels/sm86/dense/")
+    for names, more, tail in ((TILES, [], ""), (["k_kq4_imma_128"], ["-DRUB=(1 << 59)"], "r")):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "t.asm"), "w") as f:
+                f.write("section .rodata\nalign 256\n%macro S_PAD_256 0\nalign 256\n%endmacro\n" + "".join('%%include "%s"\n' % n for n in (
+                    "sass_sm86.inc", "q4k/sass_q4k_ext.inc", "q4k/kernels_kq_imma_sm86.inc", "kq128.inc")))
+            subprocess.run([NASM, "-f", "elf64", "-DSASS_SM120", "-DF32_ZERO=0", *more, "-I" + dense, "-I" + PACK + "/", "-o", os.path.join(d, "t.o"),
+                            os.path.join(d, "t.asm")], check=True, cwd=d)
+            x = Obj(os.path.join(d, "t.o"))
+        if any(s.startswith(".rela") for s in x.name):
+            raise SystemExit("gen.py: the int8 kernels have relocations")
+        for n in names:
+            sec, v = x.index(n)
+            end = min([a for (s, a), k in x.at.items() if s == sec and a > v and any(k_.startswith("k_") for k_ in k)] + [x.sec[sec][5]])
+            out[n + tail] = x.data(sec)[v:end]
     return out
 
 
@@ -193,6 +232,10 @@ def pack():
     kernels = {n: v - a for (s, v), names in x.at.items() if s == sec and a <= v < b for n in names if n.startswith("k_")}
     fast = fast_kernels()
     for n, b in fast.items():               # after exact mode's, which stay where they are
+        image += bytes(-len(image) % 256)
+        kernels[n] = len(image)
+        image += b
+    for n, b in tiles().items():
         image += bytes(-len(image) % 256)
         kernels[n] = len(image)
         image += b
@@ -220,16 +263,18 @@ def pack():
                         *f[:6], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many in MINE:
-        rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
-                    "        .quad   %s, 0, %s\n        .word   0, 0x%x, 0x%x, 2, 0, 0" % (
-                        op, wt, reads, writes, PM_FAST, kernel, regs, shared, block, args, pred, layout, many))
+    ahead = []
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE:
+        fuse, fam, mode = (*more, FTEST) if more else (0, 2, 1)
+        (ahead if more else rows).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+                    "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, 0, 0" % (
+                        op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam))
     hsec, h = x.index("pack_hold_ops")
     lay = x.index("pack_layouts")[1], x.index("pack_layouts_end")[1]
     o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",
          "// sm_120 (PE_*, ops.inc): kernel an offset in the image, then its functions in pack.s.",
          '        .include "kernels120.inc"', "        .section .rodata", "        .balign 8",
-         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *rows, "pack_table_end:",
+         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
         if struct.unpack_from("<I", table, r + 20)[0]:      # PL_AS, rows of another type (Q5_0, Q5_1): pack.s has no converter

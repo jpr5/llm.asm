@@ -383,7 +383,7 @@ func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
 }
 
 // receiptRefused: the engine does not know the flag that asks for the
-// prompt's ids (the Metal engine), which it reports as a bad field without
+// prompt's ids (the Metal engine up to v0.8.6), which it reports as a bad field without
 // saying which. An engine that names its reason (the GPU engine on logprobs, a
 // chat with an embedding model) refuses something else.
 func receiptRefused(rr *receiptRun, err error) bool {

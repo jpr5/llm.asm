@@ -21,7 +21,8 @@ GPU's L2 cache and in small pages, for the case that something is wrong with the
 --fast: each question once in exact mode, checked as always, and once in fast mode,
 which may round as it likes: how far its scores are from exact mode's after the prompt
 and after each written token, as long as both wrote the same.  The scores take some 100 MB
-in ~/tie-spark/build until the end.
+in ~/tie-spark/build until the end.  With --how 115 or 243: its kernels under test
+(gpu/spark/spark.inc, HOW_NEXT and HOW_INT8).
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  It takes 5 to 7 GiB of memory and does not start with less than 16 GiB
@@ -156,14 +157,14 @@ def apart(a, b):
             max(abs(p[i] - q[i] - off) for i in heapq.nlargest(10, range(len(p)), p.__getitem__)))
 
 
-def beside(engine, path, folder, questions):
+def beside(engine, path, folder, questions, fast):
     """Exact mode, then fast mode: each question once, and the scores of both"""
     prompts, files, got = os.path.join(folder, "prompts"), [os.path.join(folder, n) for n in ("scores-exact", "scores-fast")], []
     try:
         with open(prompts, "w") as f:
             for q in questions:
                 f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
-        for how, words, file in ((EXACT, "exact mode", files[0]), (FAST, "fast mode", files[1])):
+        for how, words, file in ((EXACT, "exact mode", files[0]), (fast, "fast mode" + ("" if fast == FAST else ", --how %d" % fast), files[1])):
             say("")
             say(words + ":")
             lines = []
@@ -267,7 +268,7 @@ def play(folder, path, a):
     if not engine:
         return 1
     if a.fast:
-        return beside(engine, path, folder, questions)
+        return beside(engine, path, folder, questions, FAST if a.how is None else a.how | 16)
     prompts = os.path.join(folder, "prompts")
     with open(prompts, "w") as f:
         for q in questions * ROUNDS:

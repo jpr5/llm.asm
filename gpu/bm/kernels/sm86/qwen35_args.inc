@@ -148,7 +148,7 @@ f35_new:
     ret
 section .data
 align 4
-f35_ran:        dd 1, 58,  0, 80,  -1   ; 1: Ada, SMs (A10G 80, L4 58, L40S 142; family.asm)
+f35_ran:        dd 1, 58,  0, 80,  1, 142,  -1   ; 1: Ada, SMs (A10G 80, L4 58, L40S 142; family.asm)
 section .text
 ; f35_tiles() -> eax 1: Qwen3.5 files take the kernels here that share a tile between more
 ; rows or tokens than upstream's (kq128.inc's, k_flash256_half_4w): on Ada, and on the

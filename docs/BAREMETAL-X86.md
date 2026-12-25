@@ -640,7 +640,8 @@ on D2as_v7.
 Azure confidential VM (AMD SEV-SNP or [Intel TDX](#intel-tdx-on-azure), with the
 paravisor): VMBus past the paravisor and host-visible memory (`cvm.asm`), and measured boot with
 `GET /v1/attestation` ([ATTESTATION.md](ATTESTATION.md#the-bare-metal-image)).
-The default images are built without it, byte for byte the same. Outside an
+The default images are built without it; they attest on AWS alone, with NitroTPM
+([ATTESTATION.md](ATTESTATION.md#on-awss-cpu-instances)). Outside an
 isolated guest its CVM paths stay dormant and it boots as the default image.
 What else it does differently:
 

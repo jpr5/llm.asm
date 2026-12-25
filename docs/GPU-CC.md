@@ -327,7 +327,7 @@ What each platform shows today:
 | `azure-tdx` | none we know of | the same | the same | no | the same |
 | `sev-snp` (AWS, Google) | none | the firmware's launch measurement | no | no | there is no register to put it in |
 | `google-vtpm`: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | PCRs 0-9 and 11-15, the boot log, the GPU's report | Google's virtual TPM has them (PCRs 4, 8, 9), signed by Google, not by AMD | no | the sealed disk |
-| `nitrotpm` (AWS Graviton) | none | PCRs, 4, 7 and 12 to pin | only as one signed file | no | |
+| `nitrotpm` (AWS Graviton, a Linux image) | none | PCRs, 4, 7 and 12 to pin | only as one signed file | no | |
 | our bare-metal image | none: it has no NVIDIA driver | the whole image in PCR 4 | yes, there is no Linux | does not apply | |
 
 **We build for the G4 first**, with the weaker claim, as for AWS Graviton: Google vouches for

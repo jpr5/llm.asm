@@ -1086,7 +1086,8 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
 4. `coldsnap upload --wait` (EBS direct APIs) makes the snapshot: no S3
    bucket, no `vmimport` role;
 5. `aws ec2 register-image` with the settings of `publish-aws.sh` (arm64,
-   UEFI, ENA, HVM, `--imds-support v2.0`, `/dev/xvda`, gp3, delete on
+   UEFI, ENA, HVM, `--imds-support v2.0`, `--tpm-support v2.0` (NitroTPM, for
+   [evidence](ATTESTATION.md#on-awss-cpu-instances)), `/dev/xvda`, gp3, delete on
    termination), the raw image's sha256 in the description; tags the
    snapshot and the AMI (`tie:version`, `tie:row`, `tie:sha256`);
 6. prints the AMI id on stdout, and on stderr a launch command and the two
@@ -1147,7 +1148,7 @@ T=$(aws ec2 import-snapshot --disk-container "Format=RAW,UserBucket={S3Bucket=BU
 aws ec2 describe-import-snapshot-tasks --import-task-ids $T \
   --query 'ImportSnapshotTasks[0].SnapshotTaskDetail.[Status,SnapshotId]' --output text   # until completed
 aws ec2 register-image --name tie-qwen3-0.6b-q8_0-$V-arm64 --architecture arm64 --boot-mode uefi \
-  --ena-support --virtualization-type hvm --imds-support v2.0 --root-device-name /dev/xvda \
+  --ena-support --virtualization-type hvm --imds-support v2.0 --tpm-support v2.0 --root-device-name /dev/xvda \
   --block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=snap-...,VolumeType=gp3,DeleteOnTermination=true}"
 aws s3 rm s3://BUCKET/$F
 ```
@@ -1220,7 +1221,9 @@ family:
    upload and the AMI step check them again (`gpu_gate` in `config.sh`) and
    refuse an image without them or with any of them changed;
 4. gzips, signs (keyless) and verifies it as the raw images, and attaches
-   it to the draft release (`raw-image.sh` with `GPU_FAMILY`);
+   it to the draft release (`raw-image.sh` with `GPU_FAMILY`), together with
+   `IMAGE.img.expect.json` and its signature: what the image has to
+   [prove on AWS](ATTESTATION.md#on-awss-gpu-instances);
 5. registers the AMI `PROJECT-ROW-vVERSION-amd64-FAMILY` in each region of
    `DIST_AMI_REGIONS` (`publish-aws.sh` with `GPU_FAMILY`, `VISIBILITY=public
    DEFER_PUBLIC=yes`: every check a public AMI needs, then the AMI,
@@ -1247,7 +1250,10 @@ files are public once the release is published, as every release asset is.
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 (default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
 `nvidia-ad10x`; one at a time, on-demand, terminated whatever happens) and
-waits for the row's `smoke.sh` answer. With `make_public` it then makes the
+waits for the row's `smoke.sh` answer.  Then the instance has to prove with
+NitroTPM that it runs this release's image, model and settings (`tie verify`
+with the release's `IMAGE.img.expect.json`); one that can't counts as failed.
+With `make_public` it then makes the
 GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
 and attaches their AMI lists, once every row and family answered on at
 least one instance type; a type without capacity counts as not booted (the

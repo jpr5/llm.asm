@@ -118,6 +118,9 @@ efi_entry:
 3:      mov     x0, x22
         ldr     x9, [x22, #F_CLOSE]
         blr     x9
+        ADRL    x0, g_cfg_buf                   // measured as read (cfg_parse changes it)
+        mov     x1, x23
+        bl      attest_efi_cfg
         ADRL    x0, g_cfg_buf
         mov     x1, x23
         bl      cfg_parse
@@ -205,12 +208,46 @@ efi_entry:
 41:     mov     x0, x25                         // no file: nor a later part of one
         bl      vf_absent
         tbnz    x0, #63, 38f
-33:     mov     x0, x25
+33:     cbz     x23, 331f                       // on AWS with a TPM (nitro.s): whole into memory
+        bl      attest_will                     // first, so what is measured is then what the
+        cbz     x0, 331f                        // engine gets, whatever the disk says next
+        mov     x9, #1
+        STG     x9, g_copy_first
+        b       321f
+331:    mov     x0, x25
         bl      engine_load
-        cbz     x0, 37f
+        STG     x0, g_payload_spent             // LOAD_DONE is 0
+        LDG     x9, g_copy_first
+        cbz     x9, 332f
+        cmp     x0, #0
+        b.gt    37f                             // LOAD_WHOLE: it is there already
+332:    cbz     x0, 37f
         tbz     x0, #63, 32f
         bl      vf_failed                       // a block did not match: that is the error
         cbnz    x0, 39f
+        LDG     x9, g_copy_first                // no room for the engine's image beside the
+        cbz     x9, 334f                        // copy: again without one, and without evidence
+        ldr     x9, [x26, #LOAD_WANT]
+        cbz     x9, 334f
+        ldr     x9, [x26, #LOAD_MEM]
+        cbnz    x9, 334f
+        LDG     x0, g_payload
+        LDG     x1, g_payload_len
+        bl      efi_pages_free
+        STG     xzr, g_payload
+        STG     xzr, g_payload_len
+        str     xzr, [x26, #LOAD_WANT]
+        str     xzr, [x25, #ENV_ERRMSG]
+        ADRL    x9, efi_file_read
+        str     x9, [x25, #ENV_READ]
+        bl      vf_again                        // the model check starts again, too
+333:    STG     xzr, g_copy_first
+        mov     x9, #1
+        STG     x9, g_att_fail
+        ADRL    x0, s_no_copy
+        bl      efi_puts
+        b       331b
+334:
         LDG     x9, g_part_n                    // of a model in parts, check the rest of it: parts
         cmp     x9, #1                          // in the wrong order are no model the engine knows,
         b.ls    42f                             // and the check says which part it is
@@ -228,15 +265,18 @@ efi_entry:
         bl      efi_puts
         b       35f
 32:     cbz     x23, 50f                        // no file: nothing to read
-        mov     x0, #0                          // AllocateAnyPages
+321:    mov     x0, #0                          // AllocateAnyPages
         mov     x1, #2                          // EfiLoaderData
         add     x2, x24, #0xFFF
         lsr     x2, x2, #12
         add     x3, x29, #104
         ldr     x9, [x20, #BS_ALLOC_PAGES]
         blr     x9
-        tbnz    x0, #63, .Lno_mem
-        mov     x0, #0
+        tbz     x0, #63, 322f
+        LDG     x9, g_copy_first
+        cbnz    x9, 333b
+        b       .Lno_mem
+322:    mov     x0, #0
         mov     x1, x24
         ldr     x2, [x29, #104]
         bl      efi_file_read
@@ -247,6 +287,11 @@ efi_entry:
 40:     ldr     x9, [x29, #104]
         STG     x9, g_payload
         STG     x24, g_payload_len
+        LDG     x9, g_copy_first
+        cbz     x9, 37f                         // the engine has asked for it whole
+        ADRL    x9, efi_copy_read
+        str     x9, [x25, #ENV_READ]
+        b       331b
 37:     ADRL    x0, s_nl
         bl      efi_puts
         cbz     x23, 35f
@@ -342,7 +387,31 @@ efi_entry:
         cbz     x0, 83f
         ADRL    x0, s_iort
         bl      efi_puts
-83:
+83:     movz    w0, #0x5054
+        movk    w0, #0x324D, lsl #16            // "TPM2"
+        bl      acpi_find
+        cbz     x0, 84f
+        mov     x22, x0
+        ADRL    x0, s_tpm2
+        bl      efi_puts
+        ldr     w0, [x22, #48]
+        bl      efi_puthex
+        ADRL    x0, s_tpm2_at
+        bl      efi_puts
+        ldr     x0, [x22, #40]
+        bl      efi_puthex
+        ADRL    x0, s_nl
+        bl      efi_puts
+84:     bl      attest_efi_files                // the manifest, the model, the event log
+        LDG     x0, g_payload                   // a file the engine made its own image of
+        cbz     x0, 85f                         // (GGUF): measured, and not needed again
+        LDG     x9, g_payload_spent
+        cbnz    x9, 85f
+        LDG     x1, g_payload_len
+        bl      efi_pages_free
+        STG     xzr, g_payload
+        STG     xzr, g_payload_len
+85:
         ADRL    x0, s_exit_bs
         bl      efi_puts
 
@@ -477,6 +546,31 @@ efi_file_read:
         LEAVE   16
         .size efi_file_read, . - efi_file_read
 
+// efi_copy_read(x0 = offset, x1 = length, x2 = destination) -> 0, or -1: the same from
+// the copy in memory (g_payload)
+        .type efi_copy_read, %function
+efi_copy_read:
+        LDG     x9, g_payload_len
+        cmp     x0, x9
+        b.hi    1f
+        sub     x9, x9, x0
+        cmp     x1, x9
+        b.hi    1f
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LDG     x9, g_payload
+        add     x9, x9, x0
+        mov     x0, x2
+        mov     x2, x1
+        mov     x1, x9
+        bl      k_memcpy
+        mov     x0, #0
+        ldp     x29, x30, [sp], #16
+        ret
+1:      mov     x0, #-1
+        ret
+        .size efi_copy_read, . - efi_copy_read
+
 // ----------------------------------------------------------------------------
 // For the model check (verify.s): memory given back before ExitBootServices,
 // and a small file read whole.
@@ -590,6 +684,9 @@ efi_load_alloc:
         ldr     x9, [x9, #BS_ALLOC_PAGES]
         blr     x9
         tbz     x0, #63, 1f
+        ADRL    x9, g_load
+        lsl     x10, x19, #12
+        str     x10, [x9, #LOAD_WANT]
         mov     x0, #0
         b       2f
 1:      ADRL    x9, g_load
@@ -823,6 +920,9 @@ s_addr:         .asciz ", address "
 s_mcfg:         .asciz "acpi: MCFG ecam "
 s_buses:        .asciz ", first/last bus "
 s_iort:         .asciz "acpi: IORT present\n"
+s_tpm2:         .asciz "acpi: TPM2 start method "
+s_tpm2_at:      .asciz ", control area "
+s_no_copy:      .asciz "\nattest: no room to measure the model in memory first: this start gives no evidence\n"
 s_fw_net:       .asciz "firmware network protocols present: SNP "
 s_fw_tcp:       .asciz ", TCP4 "
 s_yes:          .asciz "yes"
@@ -851,6 +951,8 @@ g_efi_root:     .quad 0
 g_rsdp:         .quad 0
 g_payload:      .quad 0
 g_payload_len:  .quad 0
+g_payload_spent: .quad 0                        // 0: the engine has its own image of it
+g_copy_first:   .quad 0                         // 1: read whole before the load step
 g_efi_model:    .quad 0                         // payload file, while it is open
 g_load:         .skip LOAD_SIZE                 // the load step's figures (bm.inc)
 g_epoch_base:   .quad 0

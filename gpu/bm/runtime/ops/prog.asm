@@ -154,12 +154,12 @@ extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs, log_f64
 
 global ops_entry, ops_probe, ops_gguf_arch
-global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
+global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, zero_dev
 global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
-global g_arch_buf, ops_why, s_untested, s_fast_off
+global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -468,7 +468,9 @@ ops_probe:
 ; 27B files); in exact mode also more than four, a number of value heads that is no
 ; power of two, or ssm_alpha not Q8_0. 3: such a file that has run on this GPU
 ; (q35_ran), so ours or no engine's. 2: F32 ssm_alpha alone, in fast mode. 0: none of
-; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know
+; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know.
+; A mixture of experts with F32 ssm_alpha is Qwen3.6-35B-A3B's kind: 0 on the GPUs that have
+; run it (q36_sms), in either mode
 q35_untried:
     push rbx
     push r12
@@ -508,12 +510,16 @@ q35_untried:
 .t: lea rdi,[rel s_k_nextn]
     call meta_value
     jc .nomtp
+    mov [rel g_q35_mtp],eax
     test eax,eax
     jnz .new
 .nomtp:
     lea ecx,[r12-1]
     test ecx,r12d
     jnz .new
+    call q36_ran
+    test eax,eax
+    jnz .r
     test dword [rel ops_mode],PM_EXACT
     jnz .exact
     cmp r13d,WT_F32
@@ -546,6 +552,26 @@ q35_untried:
     pop r12
     pop rbx
     ret
+
+; q36_ran(r13d = ssm_alpha's type) -> eax 1: a mixture of experts with F32 ssm_alpha, on a GPU
+; that has run Qwen3.6-35B-A3B
+q36_ran:
+    xor eax,eax
+    cmp r13d,WT_F32
+    jne .r
+    mov rcx,[rel g_arch]
+    cmp byte [rcx+6],'m'
+    jne .r
+    mov edx,[rel gpu_sm_count]
+    lea rcx,[rel q36_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp edx,[rcx]
+    je .y
+    add rcx,4
+    jmp .l
+.y: inc eax
+.r: ret
 
 ; q35_ran(r12d = query heads a KV head, r13d = ssm_alpha's type) -> eax 1: this shape has
 ; run on this GPU in the mode asked for: Qwen3.8-27B's (6 query heads a KV head, 3 value
@@ -3283,14 +3309,12 @@ rows_bytes:
 %endif
 
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
-; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 in fast mode on the sm86
+; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too
 rows_max:
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .set
     mov rcx,[rel g_arch]
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
@@ -6033,6 +6057,8 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
+align 4
+q36_sms:        dd 0                    ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
@@ -6125,6 +6151,7 @@ rope_host:      resd MAX_CHUNK * MAX_ROPE
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
+g_q35_mtp:      resd 1                  ; a Qwen3.5 file's MTP blocks (q35_untried)
 alignb 8
 g_mgname:       resb MG_NAME + 8        ; mark_groups' other names
 alignb 8

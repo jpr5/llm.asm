@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2 (December 24).  Google Cloud's container and AWS's `--gpu` are written and tested with stand-ins for the clouds' tools, not yet on the clouds.
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu g6.xlarge` with Qwen3-4B, in us-west-2 (December 24).  Google Cloud's container is written and tested with a stand-in for Google's tool, not yet on Google Cloud.
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -27,7 +27,7 @@ tie stop NAME                        # delete it
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  It never touches anything without that mark.
+**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -69,6 +69,8 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
 | aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
+
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  It needs an `aws` tool from May 2025 or later.
 
 ## Options
 

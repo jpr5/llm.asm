@@ -51,9 +51,26 @@ FAST = {"dense": """k_embed_q4_k k_embed_q6_k k_embed_batch_q4_k k_embed_batch_q
         "qwen35": """k_q8_planar k_quant_q8_1_vec k_embed_q4k k_embed_q5k k_embed_q6k k_rmsnorm_256 k_norm_quant256 k_gemv_q8_planar
                      k_matvec_q6_k_q8_1 k_gemm_q4k_hmma_sm86 k_gemm_q5k_hmma_sm86 k_gemm_q6k_hmma_sm86 k_gemv_q4k_1w k_gemv_q5k_1w
                      k_gemv_q5k_b4 k_gemv_q5k_b2 k_gemv_q6k_1w k_gemv_q6k_b4 k_gemv_q6k_b2 k_swiglu_batch_f32 k_conv4_l2_fused
-                     k_delta_gates_precompute k_delta128_prefill k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
+                     k_delta_gates_precompute k_delta128_prefill k_delta128_prefill_c4 k_delta128_prefill_c2 k_delta128_fast k_rmsnorm_swiglu_heads k_qk_norm_rope_kv_half
                      k_flash256_half k_attn_gate_256_prefill_half k_attn_gate_256_stripes k_attn_merge_stripes
                      k_attn_gate_256_half""".split()}
+# Qwen3.5's Q5_K prompt GEMM once more as KERNEL_t, with the grid's x and y in each other's place: x counts the tiles of
+# tokens then, so tiles that start one after the other read the same weights (fast.s, turn)
+TURNED = ("k_gemm_q5k_hmma_sm86",)
+# Rows of this engine alone, for Qwen3.5: on a DGX Spark Qwen3's kernels read a prompt's Q4_K matrices and all Q6_K ones
+# faster than its own.  They want the matrix in the dense pack's rows (LAY_Q4ROWS, prog_nv.inc: mine_rows), a prompt's as packed
+# f16 (f16p.asm), a written token's as the dense pack's int8 rows (FMT_Q8XS here: they lie where Qwen3.5's own int8 rows do, in
+# another order).  Op, matrix type, what it reads and writes; kernel, registers, shared memory, block; the writer and the
+# condition (fast.s); the matrix's layout, one row or many
+ANY = 0xFFFFFFFF
+MINE = ((2, ANY, 1, 0x21, "k_rmsnorm_q8_1", 40, 0x400, 1024, "q_norm81", 0, ANY, 1),
+        (9, ANY, 1, 0x20, "k_quant_q8_1_vec", 32, 0x400, 256, "a_quant_q81", 0, ANY, 1),
+        (3, 14, 0x20, 1, "k_matvec_q6_k_q8_1_4w", 48, 0x400, 128, "a_mv_kq", 0, 5, 1),
+        (9, ANY, 1, 4, "k_f16p", 48, 0x400, 256, "a_f16p", 0, ANY, 2),
+        (3, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
+        (3, 14, 4, 1, "k_gemm_q6_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
+        (13, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_glu_gemm", "p_glu_same", 5, 2),
+        (9, 12, 0, 0, "k_x_cv_q4kg", 72, 0x400, 32, "a_x35_cv", 0, 5, 1))
 NOT_FAST = ("q_rows_", "q_sgu_", "q4_") # those kernels' other writers: a file with experts, Qwen4
 FAST_ALSO = ("k_x_argmax_p1",)          # exact mode's, in fast rows too
 UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
@@ -121,6 +138,18 @@ class Obj:
         return out
 
 
+def turned(code):
+    """A kernel that takes the grid's x for y and y for x: its reads of them (S2R, SR_CTAID.X 0x25, .Y 0x26) swapped"""
+    b, seen = bytearray(code), set()
+    for i in range(0, len(b), 16):
+        if struct.unpack_from("<H", b, i)[0] & 0xFFF == 0x919 and b[i + 9] in (0x25, 0x26):
+            seen.add(b[i + 9])
+            b[i + 9] ^= 3
+    if seen != {0x25, 0x26}:
+        raise SystemExit("gen.py: a kernel to turn doesn't read both the grid's x and its y")
+    return bytes(b)
+
+
 def fast_kernels():
     """name (qwen35's with q35_) -> bytes: upstream's kernels as scripts/gpu/ops_sm120.sh builds them"""
     out = {}
@@ -139,6 +168,13 @@ def fast_kernels():
                 sec, v = x.index(n)
                 end = min([a for s, a in x.at if s == sec and a > v] + [x.sec[sec][5]])
                 out[pre + n] = x.data(sec)[v:end]
+    for n in TURNED:
+        out["q35_" + n.replace("_sm86", "_t")] = turned(out["q35_" + n])
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run([NASM, "-f", "bin", "-DSASS_SM120", "-I" + os.path.join(ROOT, "00-engine/kernels/sm86/dense/"), "-o", os.path.join(d, "k"),
+                        os.path.join(HERE, "f16p.asm")], check=True)
+        with open(os.path.join(d, "k"), "rb") as f:
+            out["k_f16p"] = f.read()
     return out
 
 
@@ -184,6 +220,10 @@ def pack():
                         *f[:6], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many in MINE:
+        rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
+                    "        .quad   %s, 0, %s\n        .word   0, 0x%x, 0x%x, 2, 0, 0" % (
+                        op, wt, reads, writes, PM_FAST, kernel, regs, shared, block, args, pred, layout, many))
     hsec, h = x.index("pack_hold_ops")
     lay = x.index("pack_layouts")[1], x.index("pack_layouts_end")[1]
     o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",

@@ -13,6 +13,8 @@ audit: they are the reference here) on the same rows:
   operand reuse    every mark is on an operand the very next instruction reads again
   stream-K         + k_kq_fixup_128: the same values to rounding, whatever order
                    the CTAs run in, down to ranges of one step
+  64 x 128         as the build makes it (scripts/gpu/kq_tail.py): upstream's bytes in
+                   longer ranges, right in ranges of one step
   SwiGLU           k_kq4_glu_128 / k_kq6_glu_128 = the 64 x 128 GEMM over gate|up,
                    then k_swiglu_quant_q8_xs_batch: the down GEMM's int8 rows,
                    scales and XS, bit for bit (MUFU exact here, as both read it)
@@ -21,13 +23,15 @@ audit: they are the reference here) on the same rows:
 Exit status 1 on any hazard or difference."""
 import os
 import sys
+import tempfile
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
+sys.path[:0] = [os.path.join(ROOT, "scripts", "gpu", "xemu"), os.path.join(ROOT, "scripts", "gpu")]
 os.environ.setdefault("XEMU_MEM_WINDOW", "20")      # upstream's kernels' window (audit_dense.py)
+import kq_tail  # noqa: E402
 import xemu  # noqa: E402
 
 D = os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense")
@@ -169,6 +173,39 @@ def gemm128(k, mem, wt, M, K, B, W, stride, Xq, XS, st, n, how):
     return mem.get(Y, np.float32, B * M)
 
 
+def ranges64(k, wt, M, K, B, n):
+    """the 64 x 128 kernel in n ranges, and its fixup"""
+    mem = xemu.Memory()
+    W, stride, Xq, XS, st, T = setup(mem, wt, M, K, B, np.random.default_rng(7))
+    Y, FX = mem.zeros(B * M * 4), mem.zeros(max(n, 1) * 128 * 64 * 4)
+    p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, 0).q(0x180, st).d(0x188, M).d(0x18c, K)
+         .d(0x190, stride).d(0x194, 0).q(0x198, XS).d(0x1a0, n).d(0x1a4, M // 64).q(0x1a8, FX))
+    k.launch(KERNELS[wt][0], (n, 1, 1) if n else (T // 128, M // 64, 1), 256, p.bytes(), mem, shmem=0x7C00, audit=False)
+    if n:
+        q = xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64).d(0x180, M // 64).d(0x184, n)
+        k.launch("k_kq_fixup", (n, 1, 1), 256, q.bytes(), mem, shmem=0x400, audit=False)
+    return mem.get(Y, np.float32, B * M)
+
+
+def tail(up):
+    """upstream's 64 x 128 kernels as the build makes them (scripts/gpu/kq_tail.py): the same bytes in longer ranges,
+    and right in ranges of one step, whatever shared memory held"""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "kq_tail.inc")
+        with open(path, "w") as f:
+            f.write(kq_tail.fixed(open(KQ).read()))
+        new = kernels('%%macro S_PAD_256 0\nalign 256\n%%endmacro\n%%include "%s"\n' % path)
+    ok = True
+    for wt in ("q4k", "q6k"):
+        for M, K, B, steps in ((64, 512, 128, 8), (64, 1280, 100, 20), (128, 256, 30, 8)):
+            whole = ranges64(new, wt, M, K, B, 0)
+            ok &= report("%s 64 x 128, M=%d K=%d B=%d, one step a range" % (wt, M, K, B), ranges64(new, wt, M, K, B, steps), whole, exact=False)
+            for n in (0, 3):
+                ok &= report("%s 64 x 128, M=%d K=%d B=%d, %d ranges: upstream's" % (wt, M, K, B, n),
+                             ranges64(new, wt, M, K, B, n), ranges64(up, wt, M, K, B, n))
+    return ok
+
+
 def report(name, got, want, exact=True):
     conv = lambda v: np.frombuffer(bytes(v), np.uint8) if isinstance(v, (bytes, bytearray)) else np.asarray(v)
     g, w = conv(got), conv(want)
@@ -290,6 +327,7 @@ def main():
     ok &= reuse()
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
     new = kernels('%include "kq128.inc"\n')
+    ok &= tail(ref)
     try:
         if "q80" in os.environ.get("KQ128_TYPES", "q80"):
             ok &= q80(new, np.random.default_rng(8))

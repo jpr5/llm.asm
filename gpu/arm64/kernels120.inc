@@ -139,14 +139,18 @@
         .equ    KO_q35_k_conv4_l2_fused, 0x11c400
         .equ    KO_q35_k_delta_gates_precompute, 0x11cf00
         .equ    KO_q35_k_delta128_prefill, 0x11d400
-        .equ    KO_q35_k_delta128_fast, 0x120600
-        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x121100
-        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x121600
-        .equ    KO_q35_k_flash256_half, 0x122400
-        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x125400
-        .equ    KO_q35_k_attn_gate_256_stripes, 0x127c00
-        .equ    KO_q35_k_attn_merge_stripes, 0x128700
-        .equ    KO_q35_k_attn_gate_256_half, 0x129200
+        .equ    KO_q35_k_delta128_prefill_c4, 0x120600
+        .equ    KO_q35_k_delta128_prefill_c2, 0x122300
+        .equ    KO_q35_k_delta128_fast, 0x123400
+        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x123f00
+        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x124400
+        .equ    KO_q35_k_flash256_half, 0x125200
+        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x128200
+        .equ    KO_q35_k_attn_gate_256_stripes, 0x12aa00
+        .equ    KO_q35_k_attn_merge_stripes, 0x12b500
+        .equ    KO_q35_k_attn_gate_256_half, 0x12c000
+        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x12d000
+        .equ    KO_k_f16p, 0x12f600
 // Their registers, shared memory and block
         .equ    KR_k_causal_gqa_batch_f16_outf16, 64
         .equ    KS_k_causal_gqa_batch_f16_outf16, 0x4000

@@ -62,8 +62,8 @@ enc_init:
         STRG    w19, g_mem_how
         cbz     x0, 9f
         STRG    x0, g_ctrl
-        IMM     x0, (MAX_SLOTS * DEV_SLOT)
-        bl      mem_new
+        IMM     x0, (MAX_SLOTS * DEV_SLOT)      // (the CPU goes on writing descriptors and constants)
+        bl      mem_both
         cbz     x0, 9f
         STRG    x0, g_pool
         mov     w0, #0
@@ -77,7 +77,7 @@ enc_code:
         mov     x19, x0
         mov     x20, x1
         mov     x0, x1
-        bl      mem_new
+        bl      mem_both
         cbz     x0, 9f
         STRG    x0, g_code
         mov     x1, x19
@@ -507,6 +507,7 @@ g_prof_run:     .skip   4
 g_prof_file:    .skip   4
 g_ctrl:         .skip   8
 g_pool:         .skip   8
+        .globl  g_code
 g_code:         .skip   8
 g_cur:          .skip   8
 g_seq:          .skip   8

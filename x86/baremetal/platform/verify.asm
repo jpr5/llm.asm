@@ -48,7 +48,7 @@ extern ob_s, ob_u, kputs, kputu, clock_ms
 extern parts_open, parts_extra, part_name, g_part_n, g_part_size
 
 section .text
-global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
+global vf_begin, vf_again, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
 global vf_absent, msg_reset, msg_cat, msg_dec, msg_model, g_vf_msg, g_vf_cname ; parts.asm
 
 ; ----------------------------------------------------------------------------
@@ -241,6 +241,17 @@ vf_failed:
     sete    al
     ret
 
+; vf_again(): every block: nothing hashed, CRC ~0. The file is about to be read, for
+; the first time or again (efi.asm)
+vf_again:
+    cmp     qword [rel g_vf_state], VF_ON
+    jne     .r
+    mov     rdi, [rel g_vf_st]
+    mov     rcx, [rel g_vf_nblk]
+    mov     eax, 0xFFFFFFFF
+    rep     stosq
+.r: ret
+
 ; ----------------------------------------------------------------------------
 ; vf_begin(rdi = payload bytes, rsi = plat_env) -> rax = 0, or -1 with
 ; ENV_ERRMSG set: the check file is damaged or belongs to another file.
@@ -379,11 +390,8 @@ vf_begin:
 .sized:
     lea     rax, [rbx + HDR]
     mov     [rel g_vf_tab], rax
-    mov     rdi, [rel g_vf_st]          ; every block: nothing hashed, CRC ~0
-    mov     rcx, [rel g_vf_nblk]
-    mov     eax, 0xFFFFFFFF
-    rep     stosq
     mov     qword [rel g_vf_state], VF_ON
+    call    vf_again
 .ok:
     xor     eax, eax
     jmp     .ret

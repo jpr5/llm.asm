@@ -122,7 +122,7 @@ func verifyTDXBoot(r *Result, ev *attest.Evidence, rtmrs [][]byte, exp Expect) {
 		return
 	}
 	r.add(bytes.Equal(ReplayRTMR(log, rtmrBoot), rtmrs[rtmrBoot]), "event log replays to the quoted RTMR1")
-	checkBooted(r, "RTMR1", "sha384", ran(log), exp)
+	checkBooted(r, ev, "RTMR1", "sha384", ran(log), exp)
 	if _, ok := exp.RTMRs[0]; !ok {
 		r.note("warn", "RTMR0 not pinned: it holds the firmware's settings and the ACPI tables, which the host writes (--rtmr 0=%x)", rtmrs[0])
 	}

@@ -345,6 +345,12 @@ x_ml_glu:
     QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
+    call x_many
+    test eax,eax
+    jz .gvm2
+    QNEW k_x_gr_mxs, 104, 0x400, 128, 0, 0
+    jmp .gvt
+.gvm2:
     QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
 .gvt:
     add rsp,8
@@ -470,7 +476,8 @@ x_ml_glu:
     mov [rdi+0x1a8],rax
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],eax
     mov eax,[rbx+OPA_ROWS]
     mov ecx,[rel xm_tile]
     lea eax,[rax+rcx-1]
@@ -500,6 +507,21 @@ p_ml_few:
 .rows:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
+.r: ret
+
+p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gives each less of its memory:
+    push rdi                            ; three pieces of a row on the way (an L40S: 3 to 4 us of 29 to 53)
+    call x_many
+    pop rdi
+    test eax,eax
+    jnz p_ml_few
+    ret
+x_many:                                 ; -> eax 1: k_x_gr_mxs
+    xor eax,eax
+    test dword [rel ops_mode],XGV_MXS
+    jz .r
+    cmp dword [rel ops_ctx+OC_SMS],XGV_MANY
+    setae al
 .r: ret
 
 x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)

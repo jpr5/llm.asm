@@ -33,12 +33,15 @@ Where memory is, is the client's business: `mem_new`, `mem_put`, `mem_stage`,
 reads.  A card with its own memory would need those functions once more, with a
 staging buffer and the copy engine; they are not written.
 
-It asks for memory in pages of 2 MiB that the GPU's L2 cache holds.  HOW says
-otherwise (`HOW_*` in `gpu/spark/spark.inc`): 0 is pages of 64 KiB, not in that
-cache.  8 more, so 11, takes the kernels under test: for Qwen3 a prompt attention that
+It asks for memory in pages of 2 MiB that the GPU's L2 cache holds, and what the
+CPU leaves alone once the GPU works is the GPU's own.  HOW says
+otherwise (`HOW_*` in `gpu/spark/spark.inc`; without it, 35): 3 is memory for both
+only, 0 pages of 64 KiB, not in that cache.  8 more, so 43, takes the kernels under test: for Qwen3 a prompt attention that
 reads the keys once (`new120_rows.inc`).  No Blackwell card has run it.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
-16 more, so 19, is fast mode, under test: no Spark has run it.  Its kernels are
-upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  They
+16 more, so 51, is fast mode, under test.  Its kernels are
+upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  For a Spark
+it takes smaller tiles of a prompt's matrices, and Qwen3's kernels for Qwen3.5's Q6_K
+matrices and for its Q4_K ones in a prompt, which are in memory twice then; 59 leaves that out, and then every launch is the x86-64 engine's.  They
 may round, so the answers can differ from exact mode's, and the program says so when it
 starts.  It takes Q4_K_M files; a matrix type that `fast.s` has no kernel for ends
 the program.

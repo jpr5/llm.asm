@@ -32,7 +32,7 @@ All but `/healthz` and `/readyz` need the token, or a client certificate where o
 <!-- checked: server-routes -->
 | route | kinds | what stands in the way | tests |
 |---|---|---|---|
-| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue | `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `FuzzChatBody` |
+| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue, where clients take turns | `TestOneClientCantKeepOthersOut` `TestQueueNobodyStarves` `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `FuzzChatBody` |
 | `/v1/decide` | 1 2 4 | the same | `TestDecideValidation` `FuzzDecideBody` |
 | `/v1/systemone` | 1 2 4 | the same | `TestKevValidation` `FuzzSystemOneBody` |
 | `/v1/embeddings` | 1 2 4 | the same; the frame is packed once | `TestFramesPackedOnce` `TestEmbeddingsValidation` `FuzzEmbeddingsBody` |
@@ -56,6 +56,7 @@ Environment variables; most have a flag too.
 | `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
 | `TIE_DRAFT` | 3 | a switch that is neither yes nor no stops the start; a yes reaches the engine as `1` | `TestSwitchesAreClear` `gpu/vfio/draft_test.py` |
 | `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
+| `TRUSTED_PROXIES` | 1 3 6 | without it `X-Forwarded-For` isn't looked at; what is no address or range stops the start | `TestClientOf` |
 | `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |
 | `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
 | `MODEL_PATH` `PLE_PATH` `DRAFT_MODEL_PATH` `KEV_HEAD` `BUILD_MANIFEST` `MODEL_NAME` | 9 | the files are the operator's; what's in them is under [File formats](#file-formats) | `TestCheckModels` `TestCheckPLE` `TestKevHeadFile` `TestBuildManifest` |
@@ -118,7 +119,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
 | `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
 | `cvm` `cvmprobe` `tdx` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` |
-| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
+| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
 | `verify` `parts` | 4 9 | `MODEL.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
@@ -200,13 +201,14 @@ The program `tie` is built with digests out of the registry, so it takes them on
 | `release.yml: public` `release.yml: boot` `release.yml: prune` `gpu-amis.yml: boot` `gpu-amis.yml: public` | 3 | make, publish and delete AMIs, with a role for this repository's tags | `make test-dist` |
 | `release.yml: azure` `release.yml: boot-azure` `release.yml: prune-azure` `release.yml: gcp` `release.yml: boot-gcp` `release.yml: prune-gcp` `release.yml: room` | 3 | the same on Azure and Google Cloud | `make test-dist` |
 | `release.yml: site` | 3 | writes one file to `gh-pages` | `make test-dist` |
+| `gpu-amis.yml: plan` | 3 | reads the files of a release that is still a draft, which takes the right to write them | `make test-dist` |
 | `signing.yml: new` | 6 | signs a test image, with this workflow's name | none: it is a test itself, of the signing tools |
 
 ## What no test attacks yet
 
 - **The token on a confidential VM.**  It comes in the user data, so the cloud's host knows it, and can put its own there.  With that it can use the server.  It can't pass off another image or answer as this one ([ATTESTATION.md](ATTESTATION.md)).
 - **The GPU engines** while they serve: what one request leaves in a card's memory for the next one.  The state that carries over is set to zero before each request, by reading the code.  In exact mode the recorded answers, asked one after another, would show a mistake (`tests/exact/answers.py`), but only on a card, by hand.
-- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.  It reads a model file and a file of token ids; ids that the model doesn't have are refused (`make test-arm64-engine`).
+- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.  It reads a model file and a file of token ids; ids that the model doesn't have are refused (`make test-arm64-engine`).  Its weights are in memory that only the GPU can touch once it has started: an access by the CPU ends the program (`own_given` in `gpu/spark/nvrm.s`).
 - **One client with the token** that takes every place in the queue.  There's no limit per client.
 - **A web page against a server without a token** on your own machine: a page you visit can make your browser send requests to `127.0.0.1`.  It can't read the answers, unless its name is made to point there (DNS rebinding).  The server keeps nothing of others' requests that it could read.
 - **What builds the images besides that**: BuildKit and its SBOM scanner, which `docker/setup-buildx-action` takes by a tag, and Debian's and Homebrew's packages, which their signatures vouch for.

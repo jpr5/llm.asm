@@ -590,7 +590,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
 	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
 	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
-	check "publish-aws: no TPM for the CPU image" sh -c "! grep -q 'register-image.*--tpm-support' '$STUB/calls'"
+	check "publish-aws: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
 	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
 	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"
@@ -1015,6 +1015,7 @@ CFG
 		sh "$R/scripts/gpu/firmware.sh" install "$GI@@1M" >/dev/null
 		(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
 		echo '{"stub":"img.json"}' > "$GI.json"
+		echo '{"stub":"expect"}' > "$GI.expect.json"
 	}
 	reset; gpuimg
 	runs sh "$R/scripts/gpu/firmware.sh" check "$GI@@1M"
@@ -1027,10 +1028,15 @@ CFG
 	check "raw-image GPU: .gz beside the GPU image" grep -q "  tie-$GR-v0.5.0-amd64-nvidia-ga10x.img.gz\$" "$GI.gz.sha256"
 	runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU sign" calls_have "sign-blob --yes --bundle $GI.gz.sigstore.json $GI.gz"
+	check "raw-image GPU sign: what it has to prove too" [ -s "$GI.expect.json.sigstore.json" ]
 	rm -f "$STUB/gh.release"; : > "$STUB/calls"
 	runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
 	check "raw-image GPU upload" rc_is 0
 	check "raw-image GPU upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $GI.gz $GI.gz.sha256 $GI.sha256"
+	check "raw-image GPU upload: what it has to prove, signed" calls_have " $GI.expect.json $GI.gz.sigstore.json $GI.sigstore.json $GI.expect.json.sigstore.json"
+	mv "$GI.expect.json" "$T/ge.json"; : > "$STUB/calls"; runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU upload: not without what it has to prove" sh -c "[ $_rc -ne 0 ] && ! grep -q 'release upload' '$STUB/calls'"
+	mv "$T/ge.json" "$GI.expect.json"; : > "$STUB/calls"
 	runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
 	check "publish-aws GPU: registered" rc_is 0
 	check "publish-aws GPU: AMI named ROW-vVERSION-amd64-FAMILY" calls_have "--name tie-$GR-v0.5.0-amd64-nvidia-ga10x "

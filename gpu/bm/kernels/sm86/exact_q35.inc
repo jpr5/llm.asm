@@ -234,6 +234,47 @@ k_x_dot_q8g:
     S_BRA               .lp, PRED_P0, CTRL_ALU(5)
     XDOTG_OUT
 
+; k_x_dot_q8f: k_x_dot_q8g's bytes for rows of 512 k values: sixteen blocks' loads at once
+align 256
+k_x_dot_q8f:
+    XDOTG_IN
+    S_IMAD_WIDE_U32_I   R8, R0, 1, R4, CTRL_ALU(1)             ; row + lane
+    S_SHF_R_U32_I       R10, R10, 9, CTRL_ALU(6)               ; 16 blocks a turn
+.lp:
+    %assign _j 0
+    %rep 16
+    S_LDG_E_U16         (32 + _j), R4, (34 * _j), CTRL_WR(0, 1)        ; d
+    S_LDG_E_S8          (48 + _j), R8, (2 + 34 * _j), CTRL_WR(1, 1)    ; q
+    S_LDG_E             (64 + _j), R6, (128 * _j), CTRL_WR(2, 1)       ; x
+    %assign _j (_j + 1)
+    %endrep
+    S_IADD3_I           R10, R10, -1, RZ, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(7, 1)
+    S_IMAD_WIDE_U32_I   R4, R15, (34 * 16), R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R15, (34 * 16), R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R15, 2048, R6, CTRL_ALU(1)
+    %assign _j 0
+    %rep 16
+    S_F16_TO_F32_H0     (32 + _j), (32 + _j), CTRL_ALU(1)
+    S_I2F_S32           (48 + _j), (48 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 16
+    S_FMUL_R            (48 + _j), (48 + _j), (32 + _j), CTRL_ALU(1)   ; w
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 16
+    S_FFMA_R            R14, (48 + _j), (64 + _j), R14, CTRL_ALU(4)
+    %assign _j (_j + 1)
+    %endrep
+    S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
+    S_BRA               .lp, PRED_P0, CTRL_ALU(5)
+    XDOTG_OUT
+
 align 256
 k_x_dot_f32g:
     XDOTG_IN

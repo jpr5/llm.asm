@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -24,24 +25,125 @@ type admitKey struct{}
 // is none.
 func (s *Server) admit(next, busy http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case s.pending <- struct{}{}:
-		default:
+		p := s.pending.take(r.Context(), s.clientOf(r))
+		if p == nil {
 			busy(w, r)
 			return
 		}
-		var once sync.Once
-		done := func() { once.Do(func() { <-s.pending }) }
-		defer done()
-		next(w, r.WithContext(context.WithValue(r.Context(), admitKey{}, done)))
+		defer p.free()
+		next(w, r.WithContext(context.WithValue(r.Context(), admitKey{}, p)))
 	}
 }
 
 // admitted hands the request's place back; called once its body is parsed.
 func admitted(r *http.Request) {
-	if done, ok := r.Context().Value(admitKey{}).(func()); ok {
-		done()
+	if p, ok := r.Context().Value(admitKey{}).(*place); ok {
+		p.free()
 	}
+}
+
+// places are those that admit gives out. When none is left, a client that holds fewer
+// than another gets one of that one's (client.go): the newest whose body is still on its
+// way. Its request is answered 429, and the place changes hands once it has let go.
+type places struct {
+	mu   sync.Mutex
+	max  int
+	held []*place // oldest first
+}
+
+type place struct {
+	p       *places
+	who     string
+	gone    chan struct{} // closed when the request has let go of it
+	freed   bool
+	lost    bool   // to another client
+	reading func() // stops the reading of the body; nil when it isn't being read
+}
+
+// handover is how long a request waits for a place that was taken for it.
+const handover = 2 * time.Second
+
+func newPlaces(n int) *places { return &places{max: n} }
+
+func (ps *places) len() int {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return len(ps.held)
+}
+
+// take -> a place, or nil.
+func (ps *places) take(ctx context.Context, who string) *place {
+	n := &place{p: ps, who: who, gone: make(chan struct{})}
+	ps.mu.Lock()
+	if len(ps.held) < ps.max {
+		ps.held = append(ps.held, n)
+		ps.mu.Unlock()
+		return n
+	}
+	holds := map[string]int{}
+	for _, p := range ps.held {
+		holds[p.who]++
+	}
+	at, most := -1, holds[who]+1
+	for i, p := range ps.held {
+		if p.reading != nil && holds[p.who] >= most && holds[p.who] > holds[who]+1 {
+			at, most = i, holds[p.who]
+		}
+	}
+	if at < 0 {
+		ps.mu.Unlock()
+		return nil
+	}
+	old := ps.held[at]
+	ps.held = append(append(ps.held[:at:at], ps.held[at+1:]...), n)
+	old.lost = true
+	old.reading()
+	old.reading = nil
+	ps.mu.Unlock()
+	t := time.NewTimer(handover)
+	defer t.Stop()
+	select {
+	case <-old.gone:
+		return n
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	n.free()
+	return nil
+}
+
+func (p *place) free() {
+	p.p.mu.Lock()
+	defer p.p.mu.Unlock()
+	if p.freed {
+		return
+	}
+	p.freed, p.reading = true, nil
+	if i := slices.Index(p.p.held, p); i >= 0 {
+		p.p.held = slices.Delete(p.p.held, i, i+1)
+	}
+	close(p.gone)
+}
+
+// read marks that the body is being read, which stop ends; read(nil): no longer.
+func (p *place) read(stop func()) {
+	if p == nil {
+		return
+	}
+	p.p.mu.Lock()
+	defer p.p.mu.Unlock()
+	if !p.freed && !p.lost {
+		p.reading = stop
+	}
+}
+
+func (p *place) isLost() bool {
+	if p == nil {
+		return false
+	}
+	p.p.mu.Lock()
+	defer p.p.mu.Unlock()
+	return p.lost
 }
 
 func (s *Server) busyAPI(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +324,9 @@ var (
 	bodyRate  = 64 << 10
 )
 
+// errOthersWait: this client has more in work than others who wait.
+var errOthersWait = &apiError{http.StatusTooManyRequests, "invalid_request_error", "rate_limited", "", "other clients are waiting, and this one has more requests in work than they have; retry later"}
+
 var errBodyTooSlow = &apiError{http.StatusRequestTimeout, "invalid_request_error", "body_too_slow", "", "the request body came too slowly"}
 
 // readBody reads the whole body, at most MaxBodyBytes (an *http.MaxBytesError
@@ -236,9 +341,15 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error
 	}
 	b := make([]byte, 0, n)
 	start, rc := time.Now(), http.NewResponseController(w)
+	p, _ := r.Context().Value(admitKey{}).(*place)
+	p.read(func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
+	defer p.read(nil)
 	for {
 		// The server clears the deadline itself once it has seen the body's end.
 		_ = rc.SetReadDeadline(start.Add(min(readTimeout, bodyGrace+time.Duration(len(b))*time.Second/time.Duration(bodyRate))))
+		if p.isLost() { // (asked after the deadline is set: the one that ends the reading stays)
+			return nil, errOverShare
+		}
 		if len(b) == cap(b) {
 			b = append(b, 0)[:len(b)]
 		}
@@ -247,9 +358,15 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error
 		if errors.Is(err, io.EOF) {
 			break
 		}
+		if err != nil && p.isLost() {
+			return nil, errOverShare
+		}
 		if err != nil {
 			return nil, err
 		}
+	}
+	if p.read(nil); p.isLost() { // just now: its connection can't be read any more
+		return nil, errOverShare
 	}
 	if err := checkShape(b, bodyLimits(limit)); err != nil {
 		return nil, err

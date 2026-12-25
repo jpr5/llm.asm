@@ -20,6 +20,10 @@
 #   IMDS_SUPPORT      v2.0 (default): instances of the AMI get IMDSv2 only
 #                     (the image asks for its token with an IMDSv2 session);
 #                     none: leave it to the launch
+#   TPM_SUPPORT       v2.0 (default): the AMI's instances have a NitroTPM, with
+#                     which the image proves what it runs (docs/ATTESTATION.md).
+#                     Such an AMI starts only on instance types that have one;
+#                     none: an AMI without
 #   DEFER_PUBLIC=yes  with VISIBILITY=public: every check for a public AMI
 #                     except the quota, then the AMI and its copies, but no
 #                     launch permission and no IMG.aws.txt yet. public-amis.sh
@@ -73,6 +77,8 @@ row "$1"
 [ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
 : "${AWS_REGION:=us-west-2}"
+: "${TPM_SUPPORT:=v2.0}"
+case $TPM_SUPPORT in v2.0 | none) ;; *) die "TPM_SUPPORT is v2.0 or none" ;; esac
 : "${PUBLISH_REGIONS:=$AWS_REGION}"
 : "${PREFIX:=dist}"
 : "${SNAPSHOT_ID:=}"
@@ -273,8 +279,8 @@ else
 	fi
 	set --
 	[ "$IMDS_SUPPORT" = none ] || set -- --imds-support "$IMDS_SUPPORT"
-	# the GPU image attests with NitroTPM (docs/ATTESTATION.md); an AMI can't get one later
-	[ -z "${GPU_FAMILY:-}" ] || set -- "$@" --tpm-support v2.0
+	# the images attest with NitroTPM (docs/ATTESTATION.md); an AMI can't get one later
+	[ "$TPM_SUPPORT" = none ] || set -- "$@" --tpm-support "$TPM_SUPPORT"
 	cap AMI aws ec2 register-image --name "$AMI_NAME" --description "$DESC" \
 		--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
 		--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \

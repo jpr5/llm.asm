@@ -16,6 +16,7 @@ EROW OP_MATMUL, WT_Q4_K, LQ4, ONE, F35, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv, 0, k
 EROW OP_MATMUL, WT_Q8_0, LQ8, ONE, F35, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x_mv, 0, 0, 0
 EROW OP_MATMUL, WT_Q4_K, LQ4, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm, 0, k_x_mm_q4k, 216, 0x400, 128, 1, a_x_mm, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LQ8, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x_mm, 0, 0, 0
+EROW OP_MATMUL, WT_Q8_0, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dotf, 0, k_x_dot_q8f, 88, 0x400, 32, 1, a_x35_dot, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot, 0, k_x_dot_q8g, 32, 0x400, 32, 1, a_x35_dot, 0, 0, 0
 XROW OP_MATMUL, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot, 0, k_x_dot_f32g, 32, 0x400, 32, 1, a_x35_dot, 0, 0, 0
 %ifndef SASS_SM120

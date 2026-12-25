@@ -35,7 +35,7 @@ func TestNoShellCharacters(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{Container, NoOS, GPU} {
-		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Size: "g6.xlarge"}
+		s := &Server{Name: "tie-a", Region: "westus", Zone: "z-a", Account: "a", User: "me@x", Allow: "1.2.3.4/32", Image: "x/Y", Kind: kind, ImageID: "ami-1", Disk: "/dev/xvda", DiskGB: 3, Size: "g6.xlarge"}
 		for _, c := range Clouds {
 			cmds, err := c.Create(s, "/home/a b/cloud-init.yaml")
 			if err != nil {

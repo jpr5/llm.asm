@@ -391,7 +391,7 @@ hl_regime:
     setae al
 .r: ret
 
-; p_hl(rdi = the RoPE's or the attention's OPA, rsi = OC) -> eax 1: this position, shape and GPU, and the memory
+; p_hl(rdi = the RoPE's OPA, rsi = OC) -> eax 1: this position, shape and GPU, and the memory
 p_hl:
     xor eax,eax
     cmp dword [rsi+OC_START],HL_MIN
@@ -451,21 +451,59 @@ p_hl:
     xor eax,eax
     ret
 
-%macro P_HL 2                           ; %1: %2 (a prompt chunk's predicate) and p_hl
+%macro P_HL 2                           ; %1: %2 (one token's fused rows before these) and p_hl
 %1: call %2
     test eax,eax
     jnz p_hl
     ret
 %endmacro
-P_HL p_hl_rope, p_rope_plain
-P_HL p_hl_rope_bias, p_rope_bias
-P_HL p_hl_rope_64, p_h_rope
-P_HL p_hl_rope_64b, p_h_rope_b
-P_HL p_hl_att_64, p_h_att
-P_HL p_hl_att, p_rope_plain             ; (heads of 128, none of the other kinds)
+P_HL p_hl_pair, p_attn_pair
+P_HL p_hl_pair_b, p_attn_pair_bias
+P_HL p_hl_pair_64, p_h_pair
+P_HL p_hl_pair_64b, p_h_pair_b
+
+; the RoPE's launch (%2), then the attention's (r8 = its OPA)
+%macro A_HL 2
+%1: push r8
+    push rdx
+    sub rsp,8
+    call %2
+    add rsp,8
+    pop rdx
+    pop r8
+    jmp hl_attn
+%endmacro
+A_HL a_hl_rope, a_rope_b
+A_HL a_hl_rope_b, a_rope_b_bias
+A_HL a_hl_rope_64, a_x_rope
+A_HL a_hl_rope_64b, a_x_rope_v
+hl_attn:
+    push rbx
+    push r12
+    sub rsp,8
+    mov rbx,r8
+    mov r12,rdx
+    cmp dword [rbx+ATA_HDIM],64
+    je .h64
+    QNEW k_h_attn_l, 200, 0x4800, 256, 0, 0
+    jmp .n
+.h64:
+    QNEW k_h_attn_l_h64, 200, 0x4800, 256, 0, 0
+.n: test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rsi,rbx
+    mov rdx,r12
+    call a_hl_attn
+.r: add rsp,8
+    pop r12
+    pop rbx
+    ret
 
 a_hl_attn:
     call a_x_attn
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
     mov rax,[rel hl_join]
     mov [rdi+0x1a0],rax
     push rdx

@@ -52,7 +52,8 @@ one() {
 	s=$(seq 0 $(($2 - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }'); echo "$s" > "$d/ids"
 	(cd "$d" && TIE_FAST=t TIE_MAX_SEQ=${SEQ:-1024} "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
-		--head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
+		-v --head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
+	[ $fam != long ] || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
 	k=0
 	while [ $k -le "$3" ]; do
 		g=$d/gpu; [ $k -eq "$3" ] || g=$d/gpu.$((k + 1))

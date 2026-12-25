@@ -297,7 +297,7 @@ On that L40S both models' logits after each of 2,000 tokens, and after chunks of
 tokens of the same text, were the same bytes with the newer kernels as with the older ones, and the
 five recorded answers came out.
 
-*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G and an L4
+*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G
 (`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there and on
 an L40S on December 24, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07),
 and exact mode gave the five recorded answers on all three.  `lbench`, 128 tokens written,
@@ -314,8 +314,9 @@ beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same machine, tokens/s:
 | | exact | 1,671 | 2,156 | 66.8 |
 | | exact, share of fast | 57% | 58% | 85% |
 
-On the L40S fast mode reads a prompt of 512 tokens more slowly than llama.cpp, so the model
-doesn't start with this engine there yet.
+The model doesn't start with this engine on the other two cards yet.  On the L40S fast mode reads a
+prompt of 512 tokens more slowly than llama.cpp, and on the L4 a long one when the context is
+found automatically (below).
 
 Fast mode's distance from exact mode, KL after the same text of 2,000 tokens: a token at a time the
 median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007.

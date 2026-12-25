@@ -9,7 +9,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build` |
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
-| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G and the L4, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
+| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | container with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |

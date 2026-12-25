@@ -12,9 +12,10 @@ import numpy as np
 import xtest
 import xemu
 from test_x35 import c, noise
+from test_xmoe import quant_rows
 
 K = None
-MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba exact_scanp"
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_mamba exact_scanp exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss"
 F, P = np.float32, xtest.ptr
 
 
@@ -36,17 +37,18 @@ def ref():
 
 def t_conv(rng):
     k, L, ok = kern(), ref(), True
-    for C, ldx, B in ((288, 320, 1), (512, 512, 2), (96, 200, 5), (4352, 4416, 1)):
+    for C, ldx, B, own in ((288, 320, 1, 0), (512, 512, 2, 0), (96, 200, 5, 0), (4352, 4416, 1, 0), (288, 320, 1, 1), (4352, 4416, 1, 1)):
         x, st = noise(rng, (B, ldx), -3, 4), noise(rng, (3, C), -3, 4)
         w, bias = noise(rng, (C, 4), -3, 3), noise(rng, C, -3, 2)
         x[0, 32:40] = [0, -0.0, 100, -100, 1e-20, -1e-20, 60, -60]
         mem = xemu.Memory()
         S, Y = mem.put(st), mem.zeros(4 * B * C + 64, 0xA5)
         p = (xemu.Params().q(0x160, mem.put(x) + 32 * 4 if ldx > C else mem.put(x)).q(0x168, mem.put(w)).q(0x170, S)
-             .q(0x178, Y).q(0x180, mem.put(bias)).d(0x188, C).d(0x18c, ldx).d(0x190, B))
+             .q(0x178, Y).q(0x180, mem.put(bias)).d(0x188, C).d(0x18c, ldx).d(0x190, B).d(0x194, own))
         col = 32 if ldx > C else 0
         k.launch("k_x_conv_ssm", ((C + 255) // 256, B, 1), 256, p.bytes(), mem)
-        k.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        if not own:                                         # (one token's convolution can write the state too)
+            k.launch("k_x_cstate_ssm", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
         s, wt, out = c(st), c(w.T), []
         for b in range(B):
             y = c(x[b, col:col + C])
@@ -54,7 +56,7 @@ def t_conv(rng):
             y = y + bias
             L.ref_silu_mul(P(y), P(np.ones(C, F)), C)
             out.append(y)
-        tag = "C=%d ldx=%d B=%d" % (C, ldx, B)
+        tag = "C=%d ldx=%d B=%d%s" % (C, ldx, B, ", in one launch" if own else "")
         ok &= xtest.report("conv " + tag, mem.get(Y, F, B * C), np.concatenate(out))
         ok &= xtest.report("conv state " + tag, mem.get(S, F, 3 * C), s.reshape(-1))
         ok &= bool((mem.get(Y + 4 * B * C, np.uint8, 64) == 0xA5).all())
@@ -153,6 +155,31 @@ def t_norm(rng):
                 want.append(o)
         ok &= xtest.report("gated norm M=%d G=%d B=%d" % (M, G, B), mem.get(O, F, B * M), np.concatenate(want))
         ok &= bool((mem.get(O + 4 * B * M, np.uint8, 64) == 0xA5).all())
+        # the same groups straight into FMT_Q8E; a row out of the short divisions' range too
+        for tag, scale in (("", 1), (", tiny", 1e-25), (", a group of zeros", 0)):
+            v = [c(z[b, :M]) for b in range(B)]
+            for b in range(B):
+                L.ref_silu_mul(P(v[b]), P(c(y[b])), M)
+            v = np.stack(v)
+            v[0, :n] *= F(scale)
+            want = []
+            for b in range(B):
+                for g in range(G):
+                    o = np.zeros(n, F)
+                    L.ref_rmsnorm(P(o), P(c(v[b, g * n:g * n + n])), P(c(w[g * n:g * n + n])), n, F(eps))
+                    want.append(o)
+            q, s, x = quant_rows(L, np.concatenate(want).reshape(B, M))
+            ldb = (B + 31) // 32 * 32
+            Q, S, X = mem.zeros(B * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
+            I = mem.put(v)
+            p = (xemu.Params().q(0x160, I).q(0x168, I).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
+                 .d(0x188, 0).d(0x18c, G).q(0x190, Q).q(0x198, S).q(0x1a0, X).d(0x1a8, ldb).d(0x1ac, 16).f(0x1b0, 1 / F(n)).d(0x1b4, G.bit_length() - 1))
+            k.launch("k_x_norm_gqf", (B * G, 1, 1), 512, p.bytes(), mem, shmem=0x3400)
+            tag = "gated norm to Q8E M=%d G=%d B=%d%s" % (M, G, B, tag)
+            ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, B * M).astype(F), q.ravel().astype(F))
+            ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :B].T.ravel(), s.ravel())
+            ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * M // 32).reshape(-1, ldb)[:, :B].T.ravel(), x.ravel())
+            ok &= bool((mem.get(I, F, B * M).reshape(B, M) == v).all())
     return ok
 
 

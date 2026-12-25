@@ -273,8 +273,9 @@ k_x_norm:
 ;   grid (rows), block 32 W, regs 72; c0[0x160 .. 0x188] as k_x_norm's;
 ;   c0[0x190] codes  [0x198] xs  [0x1a0] xsum  [0x1a8] u32 ldb  [0x1ac] u32 W
 ; ----------------------------------------------------------------------------
-; (the steps are a macro: k_x_norm_qf, exact_gptoss.inc, falls back to them)
-%macro XNORM_Q 0
+; (the steps are a macro: k_x_norm_qf, exact_gptoss.inc, falls back to them; 1: k_x_norm_gqf's
+; groups, whose weights, xs and xsum are the token's at group g, and no y)
+%macro XNORM_Q 0-1 0
     XNORM_INV 1
     S_MOV_R             R48, R22, CTRL_ALU(1)                  ; inv
     S_MOV_C0            R50, 0x190, CTRL_ALU(1)
@@ -290,7 +291,19 @@ k_x_norm:
     S_MOV_R             R30, R58, CTRL_ALU(1)                  ; this warp's first
     S_ISETP_U32_I       CMP_EQ, P3, R0, 0, CTRL_ALU(3)         ; lane 0 writes xs, xsum
     S_IMAD_I            R57, R58, 32, R57, CTRL_ALU(1)         ; + 32 w
+    %if %1
+    S_MOV_C0            R10, 0x18c, CTRL_ALU(1)                ; G, a power of two
+    S_MOV_C0            R11, 0x1b4, CTRL_ALU(6)                ; its logarithm
+    S_IADD3_I           R10, R10, -1, RZ, CTRL_ALU(1)
+    S_SHF_R_U32_R       R11, R27, R11, CTRL_ALU(5)             ; b
+    S_LOP3_R            R10, R27, R10, LOP3_AND, CTRL_ALU(6)   ; g
+    S_IMAD_R            R62, R10, R61, R58, CTRL_ALU(1)        ; the block of the token's row
+    S_IMAD_R            R10, R10, R24, RZ, CTRL_ALU(5)
+    S_IMAD_R            R62, R62, R56, R11, CTRL_ALU(1)        ; .. ldb + b
+    S_IMAD_WIDE_U32_I   R6, R10, 4, R6, CTRL_ALU(1)
+    %else
     S_IMAD_R            R62, R58, R56, R27, CTRL_ALU(1)        ; w ldb + row
+    %endif
     S_IMAD_I            R60, R58, 128, RZ, CTRL_ALU(4)         ; 128 w
     S_IMAD_WIDE_U32_R   R50, R57, R31, R50, CTRL_ALU(1)        ; &code[row][32 w + lane]
     S_IMAD_WIDE_U32_I   R52, R62, 4, R52, CTRL_ALU(1)          ; &xs[w][row]
@@ -311,8 +324,10 @@ k_x_norm:
     S_IMAD_WIDE_U32_R   R6, R60, R31, R6, CTRL_ALU(6)
     S_FMUL_R            R10, R10, R48, CTRL_ALU(6)
     S_FMUL_R            R10, R10, R11, CTRL_ALU(6)
+    %if %1 == 0
     S_STG_E             R2, 0, R10, CTRL_RD(2, 2)
     S_IMAD_WIDE_U32_R   R2, R60, R31, R2, CTRL_WAIT(4, 6)
+    %endif
     XQ_BLOCK
     S_STG_E_U8          R50, 0, R20, CTRL_RD(3, 1)
     S_STG_E             R52, 0, R13, CTRL_RD(3, 1), PRED_P3

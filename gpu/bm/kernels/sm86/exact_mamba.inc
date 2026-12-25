@@ -14,7 +14,7 @@
 ;   grid = (ceil(C / 256), B), block 256, regs 80
 ;   c0[0x160] X (row 0's first channel)  [0x168] W [C][4]  [0x170] state [3][C]
 ;   (oldest first)  [0x178] Y rows [B][C]  [0x180] bias [C]  [0x188] u32 C
-;   [0x18c] u32 X row stride (floats)
+;   [0x18c] u32 X row stride (floats)  [0x194] u32 1: B is 1, and the state is written too
 ; ----------------------------------------------------------------------------
 align 256
 k_x_conv_ssm:
@@ -56,6 +56,18 @@ k_x_conv_ssm:
     %assign _n (_n + 1)
     %endrep
     S_NOP               CTRL_WAIT(1, 6)
+    ; one token ([0x194] 1): the state after it too, by the lanes that have read it
+    S_MOV_C0            R18, 0x194, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R18, 0, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R14, 4, R8, CTRL_ALU(1)
+    S_IADD3_R           R18, R10, R14, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R16, R18, 4, R8, CTRL_ALU(1)
+    S_IADD3_R           R18, R10, R18, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R18, R18, 4, R8, CTRL_YLD(13)
+    S_STG_E             R12, 0, R37, CTRL_RD(1, 1), PRED_P0
+    S_STG_E             R16, 0, R38, CTRL_RD(1, 1), PRED_P0
+    S_STG_E             R18, 0, R39, CTRL_RD(1, 2), PRED_P0
+    S_NOP               CTRL_WAIT(2, 1)
     S_FMUL_R            R36, R36, R20, XC
     S_FMUL_R            R37, R37, R21, XC
     S_FMUL_R            R38, R38, R22, XC

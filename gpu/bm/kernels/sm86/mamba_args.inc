@@ -97,6 +97,12 @@ a_ssm_conv:
     shr eax,8
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
+    cmp dword [rbx+OPA_ROWS],1          ; (it writes the state itself)
+    sete al
+    movzx eax,al
+    mov [rdi+0x194],eax
+    test eax,eax
+    jnz .r
     QNEW k_x_cstate_ssm, 40, 0x400, 256, 0, 0
     test rax,rax
     jz .r
@@ -303,9 +309,80 @@ p_ssm_norm:
     pop rdx
     ret
 
+; ... into FMT_Q8E for the product after it (k_x_norm_gqf): one token, or exact mode's prompts,
+; whose products read that form; groups of at most 96 32-blocks, a power of two of them
+p_ssm_normq:
+    call p_few_q
+    test eax,eax
+    jz .r
+    cmp dword [rdi+SNA_HDIM],96 * 32
+    jbe p_ssm_norm
+    xor eax,eax
+.r: ret
+; p_few_q(rdi = OPA) -> eax: p_nh, and the call's rows are read as FMT_Q8E
+p_few_q:
+    call p_nh
+    test eax,eax
+    jz .r
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .r
+    cmp dword [rdi+OPA_ROWS],1
+    sete al
+    movzx eax,al
+.r: ret
+a_ssm_normq:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    call a_ssm_mul
+    QNEW k_x_norm_gqf, 80, 0x3400, 512, 0, 0
+    test rax,rax
+    jz .r
+    mov r13,rax
+    lea rdi,[rax+256]
+    mov rax,[r12+OC_Q8E]
+    mov [rdi+0x190],rax
+    mov rax,[r12+OC_Q8E_XS]
+    mov [rdi+0x198],rax
+    mov rax,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x1a0],rax
+    mov eax,[rbx+OPA_ROWS]
+    XLDB
+    mov [rdi+0x1a8],eax
+    mov dword [rdi+0x1ac],16            ; warps
+    cvtsi2ss xmm1,dword [rbx+SNA_HDIM]
+    mov eax,1
+    cvtsi2ss xmm0,eax
+    divss xmm0,xmm1
+    movss [rdi+0x1b0],xmm0              ; fl(1 / n)
+    mov eax,[rbx+OPA_M]
+    xor edx,edx
+    div dword [rbx+SNA_HDIM]
+    bsr eax,eax
+    mov [rdi+0x1b4],eax
+    mov rcx,r13
+    call a_ssm_grp
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
 a_ssm_norm:
     push rbx
     mov rbx,rsi
+    call a_ssm_mul
+    QNEW k_x_norm_grp, 72, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    call a_ssm_grp
+.r: pop rbx
+    ret
+; a_ssm_mul(rbx = OPA, rdi = k_x_ssm_mul's bank, rcx = its QMD)
+a_ssm_mul:
     mov rax,[rbx+OPA_OUT_VA]
     mov [rdi+0x160],rax
     mov rax,[rbx+OPA_IN_VA]
@@ -322,11 +399,9 @@ a_ssm_norm:
     shr eax,8
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
-    QNEW k_x_norm_grp, 72, 0x400, 32, 0, 0
-    test rax,rax
-    jz .r
-    mov rcx,rax
-    lea rdi,[rax+256]
+    ret
+; a_ssm_grp(rbx = OPA, rdi = the norm's bank, rcx = its QMD): the groups of the rows in OUT
+a_ssm_grp:
     mov rax,[rbx+OPA_OUT_VA]
     mov [rdi+0x160],rax
     mov [rdi+0x168],rax
@@ -346,7 +421,42 @@ a_ssm_norm:
     mov [rdi+0x18c],eax                 ; G
     imul eax,[rbx+OPA_ROWS]
     QG rcx, eax, 1, 1
-.r: pop rbx
+    ret
+
+; ReLU^2 into FMT_Q8E: the experts' k_x_nm_act on rows without routes
+p_relu2q:
+    test dword [rdi+OPA_K],31
+    jz p_few_q
+    xor eax,eax
+    ret
+a_relu2q:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x170],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+OPA_ROWS]
+    XLDB
+    mov [rdi+0x194],eax
+    mov dword [rdi+0x1b0],1
+    mov r10d,8                          ; blocks a CTA: one a warp for a few tokens
+    mov eax,64
+    cmp dword [rsi+OPA_ROWS],XM_GEMM_ROWS
+    cmovae r10d,eax
+    mov [rdi+0x1b4],r10d
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x180],eax
+    shr eax,5
+    lea eax,[rax+r10-1]
+    push rdx
+    xor edx,edx
+    div r10d
+    pop rdx
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,1,r8w
     ret
 
 a_relu2:

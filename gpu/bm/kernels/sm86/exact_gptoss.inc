@@ -251,8 +251,10 @@ k_x_go_act:
     S_NOP               CTRL_WAIT(1, 1)
 %endmacro
 
-; XNORM_QF name, warps: XNF_P blocks a warp
-%macro XNORM_QF 2
+; XNORM_QF name, warps: XNF_P blocks a warp. groups 1 (k_x_norm_gqf): a row is group g of a
+; token's G, x rows [B G][n]; the weights are [G][n], codes, xs and xsum those of rows of G n
+; values, and no y is written. [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
+%macro XNORM_QF 2-3 0
 align 256
 %1:
     X_ENTRY
@@ -286,13 +288,29 @@ align 256
     S_IMAD_R            R26, R15, R22, R25, CTRL_ALU(1)        ; row ldx + column
     S_IMAD_R            R27, R15, R23, R25, CTRL_ALU(1)
     S_IMAD_R            R28, R15, R14, R25, CTRL_ALU(1)        ; row n + column
+    %if %3
+    S_MOV_C0            R18, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R19, 0x1b4, CTRL_ALU(6)
+    S_IADD3_I           R18, R18, -1, RZ, CTRL_ALU(1)
+    S_SHF_R_U32_R       R19, R15, R19, CTRL_ALU(5)             ; b
+    S_LOP3_R            R18, R15, R18, LOP3_AND, CTRL_ALU(6)   ; g
+    S_IMAD_R            R29, R18, R16, R1, CTRL_ALU(1)         ; the block of the token's row
+    S_IMAD_R            R25, R18, R14, R25, CTRL_ALU(5)        ; the weight's column
+    S_IMAD_R            R29, R29, R17, R19, CTRL_ALU(4)        ; .. ldb + b
+    %else
     S_IMAD_R            R29, R1, R17, R15, CTRL_ALU(4)         ; w ldb + row
+    %endif
     S_IMAD_WIDE_U32_I   R4, R26, 4, R4, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R2, R27, 4, R2, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R6, R25, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R28, 1, R8, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R10, R29, 4, R10, CTRL_ALU(2)          ; xs, xsum [w][row]; 
+    %if %3
+    S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_ALU(1)
+    S_IMAD_I            R25, R1, 32, R0, CTRL_YLD(13)
+    %else
     S_IMAD_WIDE_U32_I   R12, R29, 4, R12, CTRL_YLD(13)
+    %endif
     %assign _k 0
     %rep XNF_P
     S_LDG_E             XNF(0, _k), R4, (128 * %2 * _k), CTRL_WR(0, 1), (P1 + _k)
@@ -449,7 +467,9 @@ align 256
     XNF_EACH            S_FMUL_R XNF(6, _blk), XNF(0, _blk), XNF(4, _blk), CTRL_ALU(1)
     XNF_EACH            S_FADD_I XNF(6, _blk), XNF(6, _blk), XF_MAGIC, CTRL_ALU(1)
     XNF_EACH            S_MOV_R XNF(1, _blk), XNF(6, _blk), CTRL_ALU(1)
+    %if %3 == 0
     XNF_EACH            S_STG_E R2, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    %endif
     XNF_EACH            S_STG_E_U8 R8, (32 * %2 * _blk), XNF(6, _blk), CTRL_RD(2, 1), (P1 + _blk)
     ; xsum = fl(float(sum of the codes) xs)
     %assign _d 16
@@ -479,11 +499,14 @@ align 256
     S_EXIT              PRED_PT, CTRL_ALU(5)
 .slow:
     S_NOP               CTRL_WAIT(63, 6)
-    XNORM_Q
+    XNORM_Q             %3
     S_END_KERNEL
 %endmacro
 XNORM_QF k_x_norm_qf, 16
 XNORM_QF k_x_norm_qf17, 17               ; a row of up to 102 blocks (Nemotron 3 Nano 4B: 98)
+%ifndef SASS_SM120                      ; (sm120_absent.inc)
+XNORM_QF k_x_norm_gqf, 16, 1            ; the state-space norm's groups (mamba_args.inc)
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots: the router's logits l_be = fl(dot_f32(x_b, W_e) + bias_e):

@@ -206,6 +206,19 @@ cache and attention in one launch), `k_qk_norm_rope_kv_batch_f16`, then
 `k_causal_gqa_batch_f16_outf32` / `_hmma_batch_f16_outf32` (more than 32
 rows). `programs.asm` lists `qwen35moe` and `qwen3moe` for NVIDIA.
 
+Under test (`TIE_FAST=t`), on Ada, a prompt's Q8_0 matmuls take `k_k80_imma_128`, whose tiles have
+128 rows by 128 tokens (`kq128.inc`).  A launch is whole tiles where their rounds leave few SMs idle.
+Else its tiles are split between CTAs along K, and `k_kq_fixup_128w` adds up the parts (`kg80_ctas` in
+`kq128_args.inc`).  The shared expert's gate and up go the same way when they aren't adjacent in the file
+(`q_sgu80`).  F32 rows of 2,048 values, those of the router, `ssm_alpha` and `ssm_beta`, take `k_dot_f32_4` (`fast35.inc`):
+four rows by eight tokens a CTA, with the bytes of `k_gemv_f32_4w`.
+
+The experts' prompt GEMMs are upstream's, with one change that `scripts/gpu/moe_ahead.py` makes at the
+build: each workgroup has the rows of a later one come into the L2 cache, as
+[Nemotron's](#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h) do.  Qwen3-30B-A3B's kernels get it
+too.  The answers are the same bytes, and no load leaves the matrix: `make test-gpu-iq4xs` checks both
+(`test_moe_ahead.py`).  `q_mg_ahead` in `moe_args.inc` says how much later.  It's off until a card has been measured.
+
 Upstream's `prepare_imma_weights` planar Q8_0 copies (`LAY_Q8PLANAR`) are
 made in place: the pack's `pack_derive` says so (`ecx` 1), the runtime
 relayouts each matrix into a scratch (the largest activation buffer if it
@@ -666,6 +679,10 @@ results: one launch squares the experts' rows and the shared expert's (`moe_glu 
 `k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch
 (`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
 share, in as many waves as leave a warp 8 at most.
+
+*Q8_0 rows of a prompt in fast mode.* Under test on Ada: `k_k80_imma_128`, tiles of 128 rows by 128
+tokens, split between the SMs where whole ones would leave many idle (`p_nh80` in `kq128_args.inc`).
+In the 4B these are the Q5_0 matrices, whose rows the pack stores as Q8_0.
 
 *Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B and Nemotron 3.5
 Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in

@@ -1,0 +1,3 @@
+# Qwen3.8-27B, LM Studio's Q4_K_M file, downloaded by the GPU container on first start (fetch row).  The file that ran on the A10G, L4 and L40S (docs/GPU-OPS.md).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+lmstudio-community/Qwen3.8-27B-GGUF	5a7da681f60570ab5b439a587e912d2e5eddb582	Qwen3.8-27B-Q4_K_M.gguf	e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520	16810714336

@@ -17,6 +17,7 @@ The blocks that go between a release's headline and its "Since X:" list
 - `ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0`
 - `ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0`
 - `ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-vVERSION`, `gpu-qwen3.5-4b-q4_k_m-vVERSION` (NVIDIA GPUs, linux/amd64)
+- `ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-vVERSION`, `gpu-gemma-4-26b-a4b-it-ud-q4_k_m-vVERSION`, `gpu-qwen3.8-27b-q4_k_m-vVERSION`, `gpu-qwen4-35b-a3b-ud-iq4_xs-vVERSION`, `gpu-nemotron-3.5-lightning-30b-a3b-q4_0-vVERSION` (NVIDIA A10G, L4, L40S; each downloads its model at the first start: `-v tie-models:/models`)
 - `ghcr.io/jpr5/tie:gpu-amd-v710-qwen3-4b-q4_k_m-vVERSION` (AMD Radeon PRO V710 on Azure, linux/amd64)
 - `ghcr.io/jpr5/tie:import-vVERSION` (makes an AMI of a bare-metal image in your own AWS account)
 

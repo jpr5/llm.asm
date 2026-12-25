@@ -29,7 +29,12 @@
 # On a host without an IOMMU the GPU can read and write all of the host's
 # memory; the worker drives it there only with TIE_GPU_FULL_HOST_ACCESS=1 in
 # the container's environment: for a VM dedicated to TIE only (gpu/README.md).
-#   WEIGHTS=FILE        the model, a GGUF (required)
+#   WEIGHTS=FILE        the model, a GGUF (required, but for an image that downloads it)
+#   MODEL_URL=URL MODEL_SHA256=HEX MODEL_SIZE=BYTES MODEL_FILE=NAME
+#                       instead of WEIGHTS: an image without the model, which the server
+#                       downloads into /models on first start, a volume, and checks
+#                       (server/fetch.go), as the Dockerfile's server-fetch does for CPUs.
+#                       PLE_URL, PLE_SHA256, PLE_SIZE, PLE_FILE: the PLE table too
 #   PLE_WEIGHTS=FILE    a Qwen4 model's PLE table, its second GGUF: /model/ple.gguf
 #   MODEL_NAME=NAME     the model id the API serves (default: the file's name)
 #   LICENSES_DIR=DIR    licence texts and notice for /licenses (optional)
@@ -49,8 +54,19 @@ die() { echo "container.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: container.sh FAMILY TAG (WEIGHTS=model.gguf)"
 fam=$1 tag=$2
 case $fam in nvidia-*|amd-v710|null) ;; *) die "FAMILY is a GPU family (nvidia-linux, nvidia-ga10x, nvidia-ad10x, amd-v710)" ;; esac
-: "${WEIGHTS:?WEIGHTS=the model file (GGUF)}" "${HTTP_PORT:=8080}"
-[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
+: "${HTTP_PORT:=8080}" "${MODEL_URL:=}" "${PLE_URL:=}"
+if [ -n "$MODEL_URL" ]; then
+	[ -z "${WEIGHTS:-}${PLE_WEIGHTS:-}" ] || die "WEIGHTS puts the model into the image, MODEL_URL leaves it out: one of the two"
+	WEIGHTS=${MODEL_FILE:?MODEL_FILE=the name the model file gets in /models}
+	for v in "$MODEL_URL" "${MODEL_SHA256:?the sha256 of the model file}" "${MODEL_SIZE:?its size in bytes}" "$MODEL_FILE" \
+		${PLE_URL:+"$PLE_URL" "${PLE_SHA256:?the sha256 of the PLE table}" "${PLE_SIZE:?its size in bytes}" "${PLE_FILE:?its name in /models}"}; do
+		case $v in *[!A-Za-z0-9:/._%+-]*) die "'$v' is no address, name, size or sha256 for an image" ;; esac
+	done
+	case $MODEL_FILE:${PLE_FILE:-} in */*) die "MODEL_FILE and PLE_FILE are names, without a folder" ;; esac
+else
+	: "${WEIGHTS:?WEIGHTS=the model file (GGUF)}"
+	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
+fi
 case $WEIGHTS in *.gguf|*.GGUF) ;; *) die "the GPU engine reads GGUF files only" ;; esac
 name=${MODEL_NAME:-$(basename "$WEIGHTS" .gguf)}
 prog=${GPU_PROGRAM:-}
@@ -66,7 +82,7 @@ ctx=$top/build/gpu/container/$fam
 rm -rf "$ctx"
 mkdir -p "$ctx/model" "$ctx/licenses"
 cp "$prog" "$ctx/tie-gpu"
-ln "$WEIGHTS" "$ctx/model/model.gguf" 2>/dev/null || cp "$WEIGHTS" "$ctx/model/model.gguf"
+[ -n "$MODEL_URL" ] || ln "$WEIGHTS" "$ctx/model/model.gguf" 2>/dev/null || cp "$WEIGHTS" "$ctx/model/model.gguf"
 plecopy= pleenv=
 if [ -n "${PLE_WEIGHTS:-}" ]; then
 	[ -f "$PLE_WEIGHTS" ] || die "PLE_WEIGHTS=$PLE_WEIGHTS is not a file"
@@ -111,18 +127,10 @@ fi
 # the workflow run that builds it (gpu-container.yml): a tag it pushed is its own
 runlabel=
 [ -z "${RUN_URL:-}" ] || runlabel="LABEL io.github.jpr5.tie.build.run=\"$RUN_URL\""
-cat > "$ctx/Dockerfile" <<EOF
-# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-# the front end: the Dockerfile's frontend stage (ATTEST=0), the same source
-FROM --platform=\$BUILDPLATFORM $goimage AS frontend
-ARG TARGETOS
-ARG TARGETARCH
-ENV GOTOOLCHAIN=local CGO_ENABLED=0
-WORKDIR /src/server
-COPY server/ /src/server/
-RUN GOOS="\$TARGETOS" GOARCH="\$TARGETARCH" go build -trimpath -tags "" -ldflags="-s -w" -o /out/server .
-
-# the model's check file, as the Dockerfile's modelcheck stage writes it
+# the model: a layer with its check file, or where it is downloaded to and what from
+if [ -z "$MODEL_URL" ]; then
+	modelsha=$(sha "$WEIGHTS")
+	stages="# the model's check file, as the Dockerfile's modelcheck stage writes it
 FROM --platform=\$BUILDPLATFORM $goimage AS modelcheck
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src/server
@@ -135,22 +143,57 @@ RUN go build -trimpath -o /tie-crc ./cmd/tie-crc && /tie-crc write /out/model.gg
 # always the same date, as in the Dockerfile's weights stage: the same model, the same layer
 FROM --platform=\$BUILDPLATFORM $goimage AS model
 RUN --mount=type=bind,source=model,target=/in install -D -m 0555 /in/model.gguf /image/model/model.gguf \\
- && touch -d @946684800 /image/model/model.gguf /image/model
+ && touch -d @946684800 /image/model/model.gguf /image/model"
+	modelcopy="COPY --from=model /image/ /
+$plecopy"
+	modelcrc="COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc"
+	modelenv="MODEL_PATH=/model/model.gguf$pleenv"
+	volume=
+else
+	modelsha=$MODEL_SHA256
+	debian=$(sed -n 's/^ARG DEBIAN_IMAGE=//p' "$top/Dockerfile")
+	[ -n "$debian" ] || die "no DEBIAN_IMAGE in $top/Dockerfile"
+	stages="# what a download over HTTPS needs, as in the Dockerfile's fetchdir stage
+FROM --platform=\$BUILDPLATFORM $debian AS fetchdir
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \\
+ && mkdir -p /models /fetch-licenses \\
+ && cp /usr/share/common-licenses/MPL-2.0 /fetch-licenses/MPL-2.0.TXT \\
+ && cp /usr/share/doc/ca-certificates/copyright /fetch-licenses/CA-CERTIFICATES.TXT"
+	modelcopy="COPY --from=fetchdir /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=fetchdir /fetch-licenses/ /licenses/
+COPY --from=fetchdir --chown=65532:65532 /models /models"
+	modelcrc=
+	modelenv="MODEL_PATH=/models/$MODEL_FILE MODEL_URL=$MODEL_URL MODEL_SHA256=$MODEL_SHA256 MODEL_SIZE=$MODEL_SIZE"
+	[ -z "$PLE_URL" ] || modelenv="$modelenv PLE_PATH=/models/$PLE_FILE PLE_URL=$PLE_URL PLE_SHA256=$PLE_SHA256 PLE_SIZE=$PLE_SIZE"
+	volume="VOLUME /models"
+fi
+cat > "$ctx/Dockerfile" <<EOF
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# the front end: the Dockerfile's frontend stage (ATTEST=0), the same source
+FROM --platform=\$BUILDPLATFORM $goimage AS frontend
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+WORKDIR /src/server
+COPY server/ /src/server/
+RUN GOOS="\$TARGETOS" GOARCH="\$TARGETARCH" go build -trimpath -tags "" -ldflags="-s -w" -o /out/server .
+
+$stages
 
 FROM scratch
 COPY --from=frontend /out/server /server
 COPY tie-gpu /tie-gpu
-COPY --from=model /image/ /
-$plecopy
+$modelcopy
 $fwcopy
-COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc
+$modelcrc
 COPY licenses/ /licenses/
 $who
-ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast MODEL_PATH=/model/model.gguf \\
-    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv$pleenv
+ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast $modelenv \\
+    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv
+$volume
 EXPOSE $HTTP_PORT
 LABEL io.github.jpr5.tie.form="$form" io.github.jpr5.tie.gpu-family="$fam" \\
-      io.github.jpr5.tie.program-sha256="$(sha "$prog")" io.github.jpr5.tie.model-sha256="$(sha "$WEIGHTS")"
+      io.github.jpr5.tie.program-sha256="$(sha "$prog")" io.github.jpr5.tie.model-sha256="$modelsha"
 $runlabel
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
 ENTRYPOINT ["/server"]
@@ -169,7 +212,7 @@ DOCKER_BUILDKIT=1 docker build -q --platform linux/amd64 "$@" -t "$tag" "$ctx" >
 if [ -n "${OCI_OUT:-}" ]; then docker save -o "$OCI_OUT" "$tag"; fi
 echo "container: $tag ($fam, $name, image $(docker image inspect -f '{{.Id}}' "$tag"))"
 if [ "$fam" = nvidia-linux ]; then
-	echo "run it (gpu/README.md, \"The GPU container\"): docker run -d --name tie --gpus all -p $HTTP_PORT:$HTTP_PORT -e API_KEY $tag"
+	echo "run it (gpu/README.md, \"The GPU container\"): docker run -d --name tie --gpus all -p $HTTP_PORT:$HTTP_PORT -e API_KEY ${volume:+-v tie-models:/models }$tag"
 	exit 0
 fi
 if [ "$fam" = amd-v710 ]; then

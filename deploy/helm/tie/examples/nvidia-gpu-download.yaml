@@ -1,0 +1,31 @@
+# One NVIDIA GPU a pod (A10G, L4 or L40S), with a GPU container that downloads its
+# model at the first start into a volume of the pod's own (gpu/README.md, "Images
+# that download their model").  Not run on a cluster yet.
+#   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/nvidia-gpu-download.yaml \
+#     --set model=gpt-oss-20b-mxfp4,image.tag=gpu-gpt-oss-20b-mxfp4-vVERSION
+# VERSION is a release later than v0.8.6.  Another model: its row and its tag, for
+# example model=gemma-4-26b-a4b-it-ud-q4_k_m.
+# docs/kubernetes.md, "NVIDIA GPUs".
+model: gpt-oss-20b-mxfp4
+persistence:
+  enabled: true
+  size: 40Gi           # room for the largest, Qwen4 with its table: 32.1 GB
+  storageClass: ""     # e.g. gp3 on EKS
+resources:
+  requests:
+    cpu: "2"
+    memory: 12Gi
+  limits:
+    memory: 14Gi
+    nvidia.com/gpu: 1
+# the download, where networkPolicy.enabled is true
+networkPolicy:
+  allowHttpsEgress: true
+# where NVIDIA's container runtime is not the nodes' default one:
+# runtimeClassName: nvidia
+nodeSelector:
+  kubernetes.io/arch: amd64
+tolerations:
+  - key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule

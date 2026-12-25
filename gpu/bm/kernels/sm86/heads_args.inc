@@ -366,3 +366,124 @@ a_h_attn_c:
     pop r12
     pop rbx
     ret
+
+; one token's attention after HL_MIN positions or more (heads_long.inc's k_h_attn_l*)
+%ifndef HL_BYTES                        ; (heads_long.inc)
+%define HL_CTAS     16
+%define HL_HEADS    128
+%define HL_BYTES    (HL_HEADS * (HL_CTAS * (128 * 4 + 8) + 4))
+%endif
+%ifndef HL_MIN
+%define HL_MIN      1024
+%endif
+extern zero_dev
+section .data
+align 8
+hl_join:        dq 0                    ; the join's memory (HL_BYTES); hl_asked: asked for before
+hl_asked:       dd 0
+section .text
+; hl_regime(edi = position) -> eax 1: from here on (pack_regime)
+hl_regime:
+    xor eax,eax
+    test dword [rel ops_mode],PM_FTEST
+    jz .r
+    cmp edi,HL_MIN
+    setae al
+.r: ret
+
+; p_hl(rdi = the RoPE's or the attention's OPA, rsi = OC) -> eax 1: this position, shape and GPU, and the memory
+p_hl:
+    xor eax,eax
+    cmp dword [rsi+OC_START],HL_MIN
+    jb .r
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    cmp dword [rdi+ATA_NH],HL_HEADS
+    ja .r
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    mov r8d,edx
+    pop rdx
+    test r8d,r8d
+    jnz .no
+    dec eax
+    cmp eax,8
+    jae .no
+    test eax,eax
+    jnz .mem
+    lea eax,[rcx+rcx]                   ; a head alone in its group: two CTAs a head, or as before
+    cmp [rel ops_ctx+OC_SMS],eax
+    jb .no
+.mem:
+    cmp qword [rel hl_join],0
+    jne .yes
+    cmp dword [rel hl_asked],0
+    jne .no
+    mov dword [rel hl_asked],1
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    sub rsp,8
+    mov edi,HL_BYTES
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .a
+    mov [rel hl_join],rax
+    mov rdi,rax
+    mov edx,HL_BYTES
+    call zero_dev                       ; the arrivals: 0 between launches
+.a: add rsp,8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    cmp qword [rel hl_join],0
+    je .no
+.yes:
+    mov eax,1
+.r: ret
+.no:
+    xor eax,eax
+    ret
+
+%macro P_HL 2                           ; %1: %2 (a prompt chunk's predicate) and p_hl
+%1: call %2
+    test eax,eax
+    jnz p_hl
+    ret
+%endmacro
+P_HL p_hl_rope, p_rope_plain
+P_HL p_hl_rope_bias, p_rope_bias
+P_HL p_hl_rope_64, p_h_rope
+P_HL p_hl_rope_64b, p_h_rope_b
+P_HL p_hl_att_64, p_h_att
+P_HL p_hl_att, p_rope_plain             ; (heads of 128, none of the other kinds)
+
+a_hl_attn:
+    call a_x_attn
+    mov rax,[rel hl_join]
+    mov [rdi+0x1a0],rax
+    push rdx
+    mov eax,[rel ops_ctx+OC_SMS]        ; S: a CTA an SM, HL_CTAS at most
+    xor edx,edx
+    div dword [rsi+ATA_NKV]
+    cmp eax,HL_CTAS
+    jbe .s
+    mov eax,HL_CTAS
+.s: cmp eax,1
+    adc eax,0
+    mov [rdi+0x1a8],eax
+    mov r8d,eax
+    add eax,65535
+    xor edx,edx
+    div r8d
+    mov [rdi+0x1ac],eax
+    pop rdx
+    imul r8d,[rsi+ATA_NKV]
+    GRID r8d,1,1
+    ret

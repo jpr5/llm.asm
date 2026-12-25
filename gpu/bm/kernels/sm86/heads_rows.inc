@@ -6,6 +6,14 @@
 ; rows: some of those have no predicate of their own. Kernels: heads_fast.inc,
 ; exact_heads.inc; argument writers and predicates: heads_args.inc
 ; ============================================================================
+; ---- fast: one token after HL_MIN positions or more (heads_long.inc; pack_regime): the RoPE and the KV
+; store as a prompt's chunk has them, then the attention that shares the positions out
+TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_rope, 0, k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, a_rope_b, 0, 0, 0
+TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_rope_bias, 0, k_qk_norm_rope_kv_batch_bias_f16, 48, 0x400, 32, 1, a_rope_b_bias, 0, 0, 0
+TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_rope_64, 0, k_h_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0
+TROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_rope_64b, 0, k_h_rope_b, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
+TROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_att, 0, k_h_attn_l, 200, 0x4800, 256, 1, a_hl_attn, 0, 26, 0
+TROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_hl_att_64, 0, k_h_attn_l_h64, 200, 0x4800, 256, 1, a_hl_attn, 0, 26, 0
 ; ---- fast: one token's RoPE, KV store and attention, without and with biases
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_pair, OP_ATTENTION, k_h_attn_1, 72, 0x1400, 512, 1, a_attn_fused, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_pair_b, OP_ATTENTION, k_h_attn_1b, 72, 0x1400, 512, 1, a_attn_fused_bias, 0, 0, 0

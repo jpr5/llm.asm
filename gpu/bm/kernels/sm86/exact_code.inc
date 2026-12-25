@@ -39,6 +39,7 @@ pack_code_start:
 %include "exact_q5r.inc"               ; ... and Q5_0 rows for it
 %endif
 %include "heads_fast.inc"
+%include "heads_long.inc"
 %include "exact_mamba.inc"             ; Mamba-2 (mamba_rows.inc)
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"

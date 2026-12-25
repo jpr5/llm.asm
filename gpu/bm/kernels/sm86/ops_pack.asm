@@ -1495,12 +1495,16 @@ q_kq:
 ; Host-side contracts of the pack's kernels
 ; ---------------------------------------------------------------------------
 ; pack_regime(edi = position) -> eax: decode choices that change with the
-; position (none here)
+; position: the dense families' attention of many positions (heads_args.inc)
 pack_regime:
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
     je q4_regime
+%ifdef SASS_SM120
     xor eax,eax
     ret
+%else
+    jmp hl_regime
+%endif
 
 ; pack_state(rdi = state block, esi = token, edx = start, ecx = B, r8d =
 ; family): the block in the layout the dense kernels read: +0 token, +4

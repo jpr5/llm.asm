@@ -159,8 +159,6 @@ _start:
         mov     x9, #1
         stg     x9, g_moe
         stg     x9, g_q4
-        ldg     x9, g_round
-        cbnz    x9, no_fast
 28:     ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
@@ -551,14 +549,10 @@ no_ids: la      x0, s_ids
 no_scores:
         la      x0, s_scores
         bl      die
-no_fast:
-        la      x0, s_fast
-        bl      die
 
         .section .rodata
 s_types:        .ascii  "tokenizer.ggml.token_type"
 s_types_end:
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
-s_fast:         .asciz  "Qwen4 has no fast mode here yet"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

@@ -761,7 +761,19 @@ alt_rows:
         cmp     w9, #FAM_QWEN35                 // made planes in place
         b.ne    8f
         ldr     w9, [x19, #TR_TYPE]
-        cmp     w9, #WT_Q8_0
+        cmp     w9, #WT_BF16                    // (Qwen4's: rows of their own, as exact mode's)
+        b.ne    14f
+        mov     x0, x19
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]
+        cbz     w9, 8f
+        ldr     x9, [x19, #TR_NE0]
+        tst     x9, #255
+        b.ne    8f
+        mov     w10, #1
+        str     w10, [x1, #NT_ONLY2]
+        b       7f
+14:     cmp     w9, #WT_Q8_0
         b.ne    8f
         ldr     x9, [x19, #TR_NE0]
         cmp     x9, #8192
@@ -1027,6 +1039,11 @@ mine_rows:
         ldr     x9, [x19, #TR_NE1]
         tst     x9, #63
         b.ne    6f
+        ldp     x9, x10, [x19]                  // ("hc_ffn_up.weight", of Qwen4's streams, is no such up)
+        add     x9, x9, x10
+        ldurb   w9, [x9, #-14]
+        cmp     w9, #'_'
+        b.eq    42f
         mov     x0, x19                         // the gate and up are one call: both Q4_K, or neither here
         LADR    x1, n_gate
         mov     x2, #15
@@ -1043,7 +1060,7 @@ mine_rows:
         mov     x5, #9
         bl      pair_q4k
         cbz     x0, 6f
-        ldr     w0, [x19, #TR_TYPE]
+42:     ldr     w0, [x19, #TR_TYPE]
         bl      layout_of
         ldr     w10, [x0, #PL_DST_BYTES]
         ldr     w11, [x0, #PL_ROW_ALIGN]
@@ -1196,7 +1213,18 @@ derive:
         cbnz    x10, 12f
         mov     x21, x9
         b       11f
-12:     ldr     x9, [x1, #NT_VA]                // fast mode: in place, by way of a scratch for the largest
+12:     ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_BF16
+        b.ne    14f
+        ldr     x9, [x19, #TR_NE1]
+        mul     x9, x22, x9
+        ALLOC   x9
+        add     x26, x0, #1
+        mov     x0, x19
+        bl      nt_of
+        str     x26, [x1, #NT_VA2]
+        b       11f
+14:     ldr     x9, [x1, #NT_VA]                // fast mode: in place, by way of a scratch for the largest
         add     x9, x9, #1
         str     x9, [x1, #NT_VA2]
         ldr     x9, [x19, #TR_NE1]

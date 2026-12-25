@@ -9,8 +9,8 @@ the four recorded questions of Qwen3-4B and of Qwen3.5-4B, twice, every token an
 its probability as recorded.
 
 It reads mixtures of experts, too: gpt-oss (experts in MXFP4 or Q8_0, the rest in Q8_0) and
-Qwen3.5's and Qwen3.6's (experts in Q4_K, Q5_K and Q6_K) in both modes, and Qwen4 (its experts' gates and
-ups in Q4_K or IQ4_XS) in exact mode.  No Blackwell GPU has run them yet: so far there are the
+Qwen3.5's and Qwen3.6's (experts in Q4_K, Q5_K and Q6_K), and Qwen4 (its experts' gates and
+ups in Q4_K or IQ4_XS), all in both modes.  No Blackwell GPU has run them yet: so far there are the
 tests below, on small files of their kinds.
 
 Qwen4 is two files.  The second one, its n-gram table, is the program's last argument

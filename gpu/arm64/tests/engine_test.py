@@ -760,12 +760,14 @@ def fast(a, work):
                                                ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5", "qwen35", (), 32, 2), ("Qwen3.5", "qwen35", (), 41, 2),
                                                ("gpt-oss", "gptoss", (), 9, 3), ("gpt-oss", "gptoss", (), 40, 2), ("gpt-oss-e", "gptoss-e", (), 21, 3),
                                                ("gpt-oss-q8", "gptoss-q8", (), 9, 3), ("Qwen3.6", "qwen35moe", (), 9, 3),
-                                               ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3)):
+                                               ("Qwen3.6", "qwen35moe", (), 41, 2), ("Qwen3.6-Q4_K_M", "qwen35moe-q4", (), 33, 3),
+                                               ("Qwen4", "qwen4", (), 9, 3), ("Qwen4", "qwen4", (), 41, 2)):
         if a.only and name != a.only:
             continue
         file = os.path.join(work, "model.gguf")
         tape.model(family, file, types)
-        cpu_engine = a.cpu + ("-qwen35" if family.startswith("qwen35") and not NATIVE else "")
+        table = ["--ple", file + ".ple"] if family == "qwen4" else []
+        cpu_engine = a.cpu + ("-qwen35" if family.startswith(("qwen35", "qwen4")) and not NATIVE else "")
         ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
         gpu = Gpu(image, emulator())
         rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=("-", a.how))
@@ -780,7 +782,7 @@ def fast(a, work):
             f, u = os.path.join(work, "cpu.f32"), {}
             for mode in ("--exact", "--fast"):
                 subprocess.run([cpu_engine, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", mode,
-                                "--dump-logits", f], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                "--dump-logits", f, *table], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 u[mode] = np.fromfile(f, np.float32)
             y = u["--exact"]
             x = np.frombuffer(scores, np.float32).reshape(steps, -1)[k][:len(y)]

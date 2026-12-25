@@ -79,6 +79,7 @@ MOE = ((14, 0, 1, 1, "k_x_rdots", 136, 0x400, 128, "a_xmr", "p_xmr", 1, 3),
        (3, 0, 1, 1, "k_x_dot_f32g", 32, 0x400, 32, "a_x35_dot", "p_x35_dot", 1, 3),
        (3, 12, 1, 1, "k_x_dot_q4kg", 48, 0x400, 32, "a_x35_dot", "p_x35_dot", 1, 3),
        (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", 0, ANY, 3),
+       (9, 30, 0, 0, "k_x_cv_bf16", 72, 0x400, 256, "a_x35_cv", "p_x_k256", 3, 1),
        (9, 8, 0, 0, "k_x_ip_q80", 24, 0x2400, 256, "a_x35_ip", "p_x35_ip", 3, 1),
        (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_x_k256", 3, 3),
        (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_x35_mv", 3, 1),
@@ -256,7 +257,7 @@ def pack():
     dsec, t = x.index("pack_table")
     end = x.index("pack_table_end")[1]
     table, rel = x.data(dsec), x.relocs(".data")
-    rows, used, numbers = [], set(), {}
+    first, rows, used, numbers = [], [], set(), {}
     for r in range(t, end, ROW):
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
@@ -265,6 +266,9 @@ def pack():
             pred = pred[:-2]
         if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
             mode = PM_EXACT | PM_XTEST                          # card of its has read such a file; here in exact mode
+        four = args not in OTHERS and ((args or "").startswith(("a_x4_", "q4_")) or (pred or "").startswith("p_x4_"))
+        if mode & PM_EXACT and four:        # Qwen4's streams, table and experts: fast mode takes exact mode's kernels
+            mode |= PM_FAST
         exact, mine = mode & PM_EXACT, kernel in fast or kernel in FAST_ALSO
         if exact and mode & PM_FAST and not kernel in FAST_ALSO and fam in FAMILIES:
             pass                            # a row of both modes
@@ -276,7 +280,7 @@ def pack():
             continue
         if kernel not in kernels:
             raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)
-        rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
+        (first if four else rows).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
                     "        .quad   %s, %s, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, %d" % (
                         *f[:4], mode, f[5], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
@@ -293,7 +297,7 @@ def pack():
     o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",
          "// sm_120 (PE_*, ops.inc): kernel an offset in the image, then its functions in pack.s.",
          '        .include "kernels120.inc"', "        .section .rodata", "        .balign 8",
-         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *rows, "pack_table_end:",
+         "        .globl  pack_table, pack_table_end, pack_layouts, pack_layouts_end, pack_hold_ops", "pack_table:", *ahead, *first, *rows, "pack_table_end:",
          "// weight layouts (PL_*)", "pack_layouts:"]
     for r in range(lay[0], lay[1], 32):
         if struct.unpack_from("<I", table, r + 20)[0]:      # PL_AS, rows of another type (Q5_0, Q5_1): pack.s has no converter

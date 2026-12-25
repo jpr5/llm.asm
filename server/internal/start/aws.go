@@ -168,11 +168,16 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	return w.quota(ctx, r, s, "L-DB2E81BA", "G", "Running On-Demand G and VT instances", 4)
 }
 
+// diskMBs is how fast a GPU image's disk reads, in MB/s: gpt-oss-20b on a g5.xlarge served 103 s after
+// the launch, and 129 s with gp3's ordinary 125 MB/s. More than 300 brought nothing (December 24, 2026).
+const diskMBs = 300
+
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	if s.Kind == GPU {
 		p := map[string]float64{"g5.xlarge": 1.006, "g6.xlarge": 0.8048, "g6e.xlarge": 1.861}[s.Size]
 		if p > 0 && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
-			return p + 0.005 + float64(s.DiskGB)*0.08/730, "AWS's list price of December 2026, with the disk and the address"
+			disk := (float64(s.DiskGB)*0.08 + (diskMBs-125)*0.04) / 730 // gp3: 125 MB/s are free, each one more is $0.04 a month
+			return p + 0.005 + disk, fmt.Sprintf("AWS's list price of December 2026, with the address and the disk at %d MB/s", diskMBs)
 		}
 		return 0, ""
 	}
@@ -201,7 +206,7 @@ func (w aws) Create(s *Server, init string) ([][]string, error) {
 		// A disk made from an image fetches each block from S3 when it is first read, at a
 		// few MB a second. At this rate AWS fetches all of it by itself, for a price (Once).
 		vm = append(vm, "--image-id", s.ImageID, "--block-device-mappings",
-			"DeviceName="+s.Disk+",Ebs={VolumeInitializationRate=300,VolumeType=gp3,DeleteOnTermination=true}")
+			fmt.Sprintf("DeviceName=%s,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=%d,DeleteOnTermination=true}", s.Disk, diskMBs))
 		if s.Zone != "" {
 			vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
 		}

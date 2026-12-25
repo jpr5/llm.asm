@@ -1,7 +1,7 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE|- [TABLE]]]]]
 //
 // PROMPTS: a text file, a line for each: how many tokens to write, then the
 // prompt's ids.  Every prompt is a new conversation; what is written is the token
@@ -20,6 +20,9 @@
 // PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
 // gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
 // nothing.
+// A mixture of experts that this chip has no row for in gpu/chips.tsv starts only when it's
+// asked for: TIE_EXACT=t in the environment, for fast mode TIE_FAST=t.
+// TABLE: Qwen4's second file, its n-gram table.  The CPU reads a token's 16 rows of it where they are.
 //
 // It says, for the log too ('#'): the memory it took, each prompt's time, the
 // tokens and their time, and each one's log-probability as docs/EXACT.md defines
@@ -56,6 +59,12 @@ g_int8:         .skip   8                       // 1: and a prompt's matrices in
 program:        .incbin "qwen3.opb"
         .balign 16
 program35:      .incbin "qwen35.opb"
+        .balign 16
+program_oss:    .incbin "gptoss.opb"
+        .balign 16
+program35moe:   .incbin "qwen35moe.opb"
+        .balign 16
+program4:       .incbin "qwen4.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -67,12 +76,20 @@ _start:
         cmp     x9, #5
         b.lo    usage
         add     x28, sp, #16                    // x28: the arguments
-        ldr     x0, [x28]
+        cmp     x9, #10
+        b.lo    1f
+        ldr     x0, [x28, #64]                  // (the reader maps it beside the model)
+        stg     x0, g_plepath
+1:      ldr     x0, [x28]
         bl      gguf_load
         la      x9, g_m                         // free memory: what every program here leaves, three times the
-        ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes)
-        lsr     x9, x9, #10
-        add     x9, x9, x9, lsl #1
+        ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes), and
+        lsr     x9, x9, #10                     // twice one of more than 8 GiB (a mixture: its experts aren't
+        lsl     x10, x9, #1                     // there a second time)
+        add     x9, x10, x9
+        mov     x11, #(16 << 20)
+        cmp     x10, x11
+        csel    x9, x10, x9, hi
         ldg     x10, g_need_kib
         add     x10, x10, x9
         stg     x10, g_need_kib
@@ -124,12 +141,34 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
-21:     ldg     x9, g_round
+21:     cmp     x9, #7                          // "gpt-oss"
+        b.ne    26f
+        la      x24, program_oss
+        mov     w0, #2
+        mov     x9, #1
+        stg     x9, g_oss
+        stg     x9, g_moe
+26:     cmp     x9, #9                          // "qwen35moe"
+        b.ne    27f
+        la      x24, program35moe
+        mov     w0, #3
+        mov     x9, #1
+        stg     x9, g_moe
+27:     cmp     x9, #8                          // "qwen4exp"
+        b.ne    28f
+        la      x24, program4
+        mov     w0, #4
+        mov     x9, #1
+        stg     x9, g_moe
+        stg     x9, g_q4
+28:     mov     w26, w0
+        ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
         b       25f
 24:     bl      proven
-25:
+25:     mov     w0, w26
+        bl      allowed
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -153,8 +192,11 @@ _start:
         ldr     x9, [sp]
         cmp     x9, #9
         b.lo    31f
-        mov     x0, #-100
         ldr     x1, [x28, #56]
+        ldrh    w9, [x1]
+        cmp     w9, #'-'
+        b.eq    31f
+        mov     x0, #-100
         mov     x2, #0x241
         mov     x3, #0644
         os      SYS_openat
@@ -172,7 +214,11 @@ _start:
         mov     x0, x24
         bl      nv_setup
         la      x9, program35
+        la      x10, program35moe
         cmp     x24, x9
+        ccmp    x24, x10, #4, ne
+        la      x9, program4
+        ccmp    x24, x9, #4, ne
         b.ne    33f
         bl      pickable
 33:
@@ -213,6 +259,10 @@ _start:
 36:     ldr     x9, [sp]
         cmp     x9, #9
         b.lo    32f
+        ldr     x9, [x28, #56]
+        ldrh    w9, [x9]
+        cmp     w9, #'-'
+        b.eq    32f
         mov     w0, #FLOOR
         bl      nv_floor
 32:
@@ -298,7 +348,7 @@ _start:
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE]]]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW|- [PROFILE|- [TABLE]]]]]\n"
         mov     w0, #1
         b       quit
 
@@ -344,6 +394,43 @@ proven:
         leave
 6:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
         leave
+
+// allowed(w0 = the family's bit): a mixture of experts that no chip of this kind has run right
+// starts only with TIE_EXACT=t, in fast mode with TIE_FAST=t; else the program ends here
+allowed:
+        enter
+        ldg     x9, g_moe
+        cbz     x9, 9f
+        la      x10, chips
+        la      x11, chips_end
+        ldg     x12, g_chip
+1:      cmp     x10, x11
+        b.hs    3f
+        ldr     x9, [x10]
+        cmp     x9, x12
+        b.eq    2f
+        add     x10, x10, #32
+        b       1b
+2:      ldr     w9, [x10, #8]
+        lsr     w9, w9, w0
+        tbnz    w9, #0, 9f
+3:      la      x20, s_ask
+        mov     x21, #(s_ask_fast - s_ask)
+        ldg     x9, g_round
+        cbz     x9, 4f
+        la      x20, s_ask_fast
+        mov     x21, #(s_ask_end - s_ask_fast)
+4:      ldr     x9, [x28, #-16]                 // the environment, after the arguments and a zero
+        add     x22, x28, x9, lsl #3
+5:      ldr     x0, [x22], #8
+        cbz     x0, 6f
+        mov     x1, x20                         // (with their final zeros)
+        mov     x2, x21
+        bl      memeq
+        cbz     x0, 5b
+9:      leave
+6:      la      x0, s_locked
+        bl      die
 
 // pickable(): a Qwen3.5 file's ids from the first trailing UNUSED entry on are
 // never written, so its log-probabilities leave them out (docs/EXACT.md)
@@ -507,6 +594,10 @@ no_scores:
         .section .rodata
 s_types:        .ascii  "tokenizer.ggml.token_type"
 s_types_end:
+s_ask:          .asciz  "TIE_EXACT=t"
+s_ask_fast:     .asciz  "TIE_FAST=t"
+s_ask_end:
+s_locked:       .asciz  "no GPU of this kind has run this model yet, so it starts only with TIE_EXACT=t, or in fast mode with TIE_FAST=t"
 s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

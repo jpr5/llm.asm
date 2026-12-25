@@ -122,7 +122,8 @@ k_x_quant:
 ; ----------------------------------------------------------------------------
 ; XNORM_INV warps: k_x_norm's prologue and sum of squares: R22 = inv, pointers
 ; R2 y, R4 x, R6 g (+ lane), R24 n, R27 row, R31 = 1; warps 1: R0 the lane,
-; R58 the warp (every warp of the CTA runs the same steps, so the same inv)
+; R58 the warp (every warp of the CTA runs the same steps, so the same inv); a second
+; argument 1: shorter rounds of loads for the row's last blocks
 %macro XNORM_PRO 1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -170,12 +171,37 @@ k_x_quant:
     S_MOV_I             R23, XF_ONE, CTRL_ALU(6)
     XDIV                R22, R23, R22, R32                     ; inv
 %endmacro
-%macro XNORM_INV 1
+%macro XNORM_INV 1-2 0
     XNORM_PRO %1
     S_MOV_R             R8, R4, CTRL_ALU(1)
     S_MOV_R             R9, R5, CTRL_ALU(1)
     S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(1)               ; n / 32 iterations
     S_MOV_I             R31, 1, CTRL_ALU(6)
+%if %2
+    ; the same with sixteen, eight, four, two and one
+    %assign _z 16
+    %rep 5
+%%sz %+ _z:
+    S_ISETP_U32_I       CMP_GE, P1, R30, _z, CTRL_YLD(13)
+    S_BRA               %%sx %+ _z, PRED_NP1, CTRL_ALU(5)
+    %assign _j 0
+    %rep _z
+    S_LDG_E             (32 + _j), R8, (128 * _j), CTRL_WR(0, 1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R31, (128 * _z), R8, CTRL_WAIT(1, 6)
+    %assign _j 0
+    %rep _z
+    S_FFMA_R            R20, (32 + _j), (32 + _j), R20, CTRL_ALU(4)
+    %assign _j (_j + 1)
+    %endrep
+    S_IADD3_I           R30, R30, -_z, RZ, CTRL_ALU(6)
+    S_BRA               %%sz %+ _z, PRED_PT, CTRL_ALU(5)
+%%sx %+ _z:
+    %assign _z (_z / 2)
+    %endrep
+%else
     ; sum of squares: sixteen loads in flight, then four, then one
 %%ss16:
     S_ISETP_U32_I       CMP_GE, P1, R30, 16, CTRL_YLD(13)
@@ -216,6 +242,7 @@ k_x_quant:
     S_FFMA_R            R20, R10, R10, R20, CTRL_ALU(6)
     S_IADD3_I           R30, R30, -1, RZ, CTRL_ALU(6)
     S_BRA               %%ss_one, PRED_PT, CTRL_ALU(5)
+%endif
 %%ss_done:
     XNORM_TREE
 %endmacro
@@ -255,8 +282,9 @@ k_x_norm:
 ;   grid (rows), block 32 W, regs 72; c0[0x160 .. 0x188] as k_x_norm's;
 ;   c0[0x190] codes  [0x198] xs  [0x1a0] xsum  [0x1a8] u32 ldb  [0x1ac] u32 W
 ; ----------------------------------------------------------------------------
-; (the steps are a macro: k_x_norm_qf, exact_gptoss.inc, falls back to them)
-%macro XNORM_Q 0
+; (the steps are a macro: k_x_norm_qf, exact_gptoss.inc, falls back to them; 1: k_x_norm_gqf's
+; groups, whose weights, xs and xsum are the token's at group g)
+%macro XNORM_Q 0-1 0
     XNORM_INV 1
     S_MOV_R             R48, R22, CTRL_ALU(1)                  ; inv
     S_MOV_C0            R50, 0x190, CTRL_ALU(1)
@@ -272,7 +300,19 @@ k_x_norm:
     S_MOV_R             R30, R58, CTRL_ALU(1)                  ; this warp's first
     S_ISETP_U32_I       CMP_EQ, P3, R0, 0, CTRL_ALU(3)         ; lane 0 writes xs, xsum
     S_IMAD_I            R57, R58, 32, R57, CTRL_ALU(1)         ; + 32 w
+    %if %1
+    S_MOV_C0            R10, 0x18c, CTRL_ALU(1)                ; G, a power of two
+    S_MOV_C0            R11, 0x1b4, CTRL_ALU(6)                ; its logarithm
+    S_IADD3_I           R10, R10, -1, RZ, CTRL_ALU(1)
+    S_SHF_R_U32_R       R11, R27, R11, CTRL_ALU(5)             ; b
+    S_LOP3_R            R10, R27, R10, LOP3_AND, CTRL_ALU(6)   ; g
+    S_IMAD_R            R62, R10, R61, R58, CTRL_ALU(1)        ; the block of the token's row
+    S_IMAD_R            R10, R10, R24, RZ, CTRL_ALU(5)
+    S_IMAD_R            R62, R62, R56, R11, CTRL_ALU(1)        ; .. ldb + b
+    S_IMAD_WIDE_U32_I   R6, R10, 4, R6, CTRL_ALU(1)
+    %else
     S_IMAD_R            R62, R58, R56, R27, CTRL_ALU(1)        ; w ldb + row
+    %endif
     S_IMAD_I            R60, R58, 128, RZ, CTRL_ALU(4)         ; 128 w
     S_IMAD_WIDE_U32_R   R50, R57, R31, R50, CTRL_ALU(1)        ; &code[row][32 w + lane]
     S_IMAD_WIDE_U32_I   R52, R62, 4, R52, CTRL_ALU(1)          ; &xs[w][row]

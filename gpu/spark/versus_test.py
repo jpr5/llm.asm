@@ -156,6 +156,16 @@ def third(d, program, image):
     t.check("Qwen3.5-4B: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
     rc, out, _ = ask_test.second(d, program, image, versus, ["--vllm-image", "x"], None, 1)
     t.check("Qwen3.5-4B with vLLM: refused, its checkpoint is another model's", rc == -1 and "another model's" in out and "nothing was started" in out, out)
+    keep, versus.ROUNDS = versus.ROUNDS, 2
+    long = next(q["want"] for q in ask.recorded("gpt-oss-20b-mxfp4")[1] if q["name"] == "long")
+    ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
+    rc, out, _ = ask_test.oss(d, program, image, versus, (), None, 2)
+    t.check("gpt-oss: measured, too", rc == 0 and "the recorded question got the recorded answer" in out and out.count("left out") == 2, out)
+    long = next(q["want"] for q in ask.recorded("qwen4-35b-a3b-ud-iq4_xs")[1] if q["name"] == "long")
+    ask_test.TOKENS = (long + [0] * (len(versus.SIZES) * versus.ROUNDS * (versus.WRITE + 1))) * 2
+    rc, out, _ = ask_test.four(d, program, image, versus, (), None, 2)
+    ask_test.TOKENS, versus.ROUNDS = None, keep
+    t.check("Qwen4: measured with what its context holds", rc == 0 and "read 1,792" in out and "the recorded question got the recorded answer" in out, out)
     return [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
 
 
@@ -233,6 +243,13 @@ def main():
                                ["--vllm-memory", "0.25"], 0)
     t.check("one that fails: said, and the next goes on", rc == 1 and "ended badly: status 3" in out and "but not all of them" in out and "no such option" in log and
             "awq, 4 bits weights" in out, out)
+    with open(bad, "w") as f:
+        f.write('#!/bin/sh\ncase "$*" in *" -ot per_layer_token_embd=CPU"*) exec %s "$@" ;; esac\nexit 3\n' % bench)
+    ask.recorded = lambda which=None: (dict(model, file="Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", ple={}), questions)
+    rc, out, log, left = t.job("", [], versus, ["model.gguf", "--llama-bench", bad], 0)
+    ask.recorded = lambda which=None: (model, questions)
+    t.check("Qwen4: where llama.cpp fails, once more with the table in the CPU's part", rc == 0 and "ended badly: status 3" in out and
+            "\nllama.cpp b9000 " in out and "read 1,792" in out, out)
     versus.LIMITS["llama.cpp"], t0 = 1, time.time()
     with open(bad, "w") as f:
         f.write("#!/bin/sh\nsleep 60\n")

@@ -21,7 +21,7 @@ esac
 
 SA=$(get storage)
 if [ -z "$SA" ]; then
-	SA="llmasm$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 14)"
+	SA="llmasm$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 14)"
 	put storage "$SA"
 fi
 if ! az storage account show -g "$RG" -n "$SA" -o none 2>/dev/null; then

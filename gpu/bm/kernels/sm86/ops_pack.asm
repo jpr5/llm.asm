@@ -115,6 +115,7 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "muse_rows.inc"
 %include "nemotron_rows.inc"
 %else
+%include "moe120_rows.inc"
 %include "new120_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
@@ -200,7 +201,10 @@ pack_layouts:
     dq cv_q5k
     dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
     dq cv_q8
-%ifndef SASS_SM120
+%ifdef SASS_SM120
+    dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): an odd number of blocks is refused
+    dq cv_mxfp4
+%else
     dd WT_Q4_0, 64, 36, 36, 16, 0       ; codes, then K/32 fp16 (nmoe_args.inc): two blocks at once,
     dq cv_q40                           ; so a row of an odd number of them is refused
     dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): the same
@@ -1613,6 +1617,11 @@ pack_derive:
 %include "nmoe_args.inc"
 %include "gptoss_args.inc"
 %include "muse_args.inc"
+%else                                   ; gpt-oss (moe120_rows.inc)
+%include "heads_args.inc"
+%include "moe_lists_args.inc"
+%include "gptoss_args.inc"
+%include "moe120_args.inc"
 %endif
 %include "kq128_args.inc"
 %ifdef SASS_SM120

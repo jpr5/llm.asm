@@ -25,7 +25,7 @@ extern netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac
 extern gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, gvnic_retry, gvnic_json
 
 %ifdef BM_CVM
-extern g_tdx, g_cvm_iso
+extern g_tdx, g_sev, g_cvm_iso
 %endif
 
 section .text
@@ -53,9 +53,10 @@ nic_init:
     jz      .up
     jmp     .none
 .open:
-%ifndef BM_TDXSIM                       ; (QEMU has no gVNIC: virtio-net there)
-    cmp     qword [rel g_tdx], 0        ; a TDX guest: gVNIC is the one driver whose
-    je      .l                          ; buffers are shared with the host
+%ifndef BM_SIM                          ; (QEMU has no gVNIC: virtio-net there)
+    mov     rax, [rel g_tdx]            ; a TDX or SEV guest: gVNIC is the one driver whose
+    or      rax, [rel g_sev]            ; buffers are shared with the host
+    jz      .l
     lea     rbx, [rel nic_drivers + 3 * NICD_SIZE]
 %endif
 %endif

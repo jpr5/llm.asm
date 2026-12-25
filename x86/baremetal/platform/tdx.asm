@@ -88,7 +88,7 @@
 extern tdx_sim
 %endif
 extern plat_alloc, k_memset, k_memcpy, kputs, kputx, kputu, acpi_find, pt_set, isr_common
-extern g_cvm_tdx
+extern g_cvm_tdx, g_sev
 extern g_pml4, g_pml5, g_map_top, g_nx, g_mmu_fw, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 extern g_cpus, g_ncpus, g_cpus_up, g_tramp_page, g_gdt_ptr, g_idt_ptr, ap_entry64.mine, ap_entry64.lost, plat_clock_ns
 
@@ -97,7 +97,7 @@ global tdx_detect, tdx_init, tdx_share, tdx_dma_alloc, tdx_fw_mem, tdx_extend, t
 global tdx_quote_start, tdx_quote_poll, tdx_log_copy, tdx_mmio_rd32, tdx_mmio_wr32, tdx_mmio_wr16
 global tdx_map_mmio
 global io_out8, io_out16, io_out32, io_in8, io_in16, io_in32, isr20
-%ifdef BM_TDXSIM
+%ifdef BM_SIM
 global identity_pde, mmio_rd32_at, mmio_wr32_at, mmio_wr16_at
 %endif
 global g_tdx, g_dma_low, g_tdx_quote, g_tdx_quote_len, g_tdx_log, g_tdx_log_len, g_tdx_log_events
@@ -568,15 +568,19 @@ tdx_fw_mem:
 
 ; ----------------------------------------------------------------------------
 ; tdx_dma_alloc(rdi = bytes) -> rax = zeroed memory a device may use, or 0:
-; tdx_share in a TD, plat_alloc elsewhere. The device is given the address
+; tdx_share in a TD or an AMD SEV guest, plat_alloc elsewhere. The device is given the address
 ; & g_dma_low.
 ; tdx_share(rdi = bytes) -> rax = page-aligned zeroed memory the host can read
 ; and write, or 0. Cut from 2 MiB blocks: each leaves the identity map first,
 ; so no private mapping of it remains, then becomes shared, then appears at
-; SHARED_VA. Never given back.
+; SHARED_VA. Never given back. In an AMD SEV guest (sev.asm) the host is not
+; asked: memory is shared as soon as it is mapped without the encryption bit,
+; once the encrypted lines are out of the caches.
 ; ----------------------------------------------------------------------------
 tdx_dma_alloc:
     cmp     qword [rel g_tdx], 0
+    jne     tdx_share
+    cmp     qword [rel g_sev], 0
     je      plat_alloc
 tdx_share:
     push    rbx
@@ -610,16 +614,32 @@ tdx_share:
     call    identity_pde
     test    rax, rax
     jz      .fail
+    cmp     qword [rel g_sev], 0
+    je      .gone
+    mfence
+    lea     rcx, [rdi + BLOCK]
+.line:
+    clflush [rdi]
+    add     rdi, 64
+    cmp     rdi, rcx
+    jb      .line
+    mfence
+.gone:
     mov     qword [rax], 0
     add     r14, BLOCK
     cmp     r14, r13
     jb      .unmap
     call    flush
+    cmp     qword [rel g_sev], 0
+    jne     .asked
     mov     rdi, rbx
     mov     rsi, r13
     call    map_gpa
     test    rax, rax
     jnz     .refused
+.asked:
+    mov     rax, SHARED_VA - 1
+    mov     [rel g_dma_low], rax
     xor     r14d, r14d
 .map:
     lea     rdi, [rbx + r14]

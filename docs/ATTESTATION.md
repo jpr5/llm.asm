@@ -1358,8 +1358,8 @@ them with the quote:
   model and the GPU firmware given. Five answers were the ones recorded from the CPU engine, and each receipt got
   evidence that passed. Refused: another boot file, another model, no `--attest-platform`, no token, and from the saved
   files a changed answer, another request, and evidence for a nonce alone. A changed image was not started on AWS.
-- The same checks with larger models, December 24, 2026: gpt-oss-20b on a g6.xlarge and a g5.xlarge, and Muse Glimmer 1.5 30B on
-  a g5.xlarge, where the model is larger than the machine's memory.  All of it passed.  gpt-oss-20b's receipts
+- The same checks with larger models, December 24, 2026: gpt-oss-20b and Muse Glimmer 1.5 30B, each on
+  a g5.xlarge and a g6.xlarge.  Muse Glimmer is larger than the memory that's free there.  All of it passed.  gpt-oss-20b's receipts
   replayed on the CPU engine, and the CPU engine's on the image.
 - The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
   December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of

@@ -254,8 +254,8 @@ server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one
 (how to make it faster: "A large model on AWS", below).
-On December 24, 2026 the no-OS images of gpt-oss-20b (A10G, L4) and Muse Glimmer
-(A10G) ran on AWS in exact mode, with [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances):
+On December 24, 2026 the no-OS images of gpt-oss-20b and Muse Glimmer
+ran on AWS's A10G and L4 in exact mode, with [NitroTPM evidence](../docs/ATTESTATION.md#on-awss-gpu-instances):
 the CPU engine's five answers each, with evidence for every receipt.  gpt-oss-20b ran in
 fast mode too, on the L4.
 Qwen4-35B-A3B's no-OS image has not booted on a card yet; the model ran in the container on
@@ -286,14 +286,15 @@ December 23, both files mounted.
 - Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,
   in both modes.  Any other GPU refuses it, and so do these with a file whose
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
-  `scripts/tie build` also makes a no-OS image of it, which ran on the A10G
+  `scripts/tie build` also makes a no-OS image of it, which ran on the A10G and the L4
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
 - The no-OS image takes a model file larger than the machine's memory, where it starts from
   an NVMe disk, as on AWS.  It reads the file once and hashes it, and keeps what fits above
   4 GB of memory.  The rest is read again when the GPU gets it, and each piece of 2 MiB has to
   have the SHA-256 of the first reading, or the image stops
   (`x86/baremetal/platform/pager.asm`).  Elsewhere the file has to fit in memory.
-  Muse Glimmer's 15.7 GB ran that way on a g5.xlarge, which has 16 GB: 1.9 GB of it was read twice.
+  Muse Glimmer's 15.7 GB ran that way on a g5.xlarge and a g6.xlarge, which have 16 GB: 1.9 and
+  1.3 GB of it was read twice.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B runs in exact mode on the A10G, the L4 and the L40S alone.  Nemotron 3 Nano 30B-A3B,

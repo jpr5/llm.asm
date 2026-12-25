@@ -566,6 +566,8 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
+    cmp dword [rel pack_name],'sm12'    ; (no Blackwell card has, however many SMs it has)
+    je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
 .l: cmp dword [rcx],0
@@ -586,6 +588,8 @@ q35_ran:
     cmp r12d,6
     jne .no
     cmp r13d,WT_F32
+    je .no
+    cmp dword [rel pack_name],'sm12'    ; (nor a Blackwell card)
     je .no
     mov eax,[rel gpu_sm_count]
     cmp eax,142

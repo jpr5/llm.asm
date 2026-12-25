@@ -1331,8 +1331,7 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| Qwen3.6-35B-A3B | does not start: its Q6_K experts' kernels are SM86 code | under test: `TIE_EXACT=t` |
-| gpt-oss-20b, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1352,7 +1351,8 @@ tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 <a id="mixtures-on-blackwell"></a>
 **Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
 Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for gpt-oss-20b, which starts with `TIE_FAST=t`
-alone.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
+alone.  So does Qwen3.6-35B-A3B's fast mode: upstream's kernels for Q6_K experts are SM86 code, so
+the layers that have such experts run them on exact mode's kernels.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
 no Blackwell card has run them.  The engine for a DGX Spark reads the same models with them in both
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
 

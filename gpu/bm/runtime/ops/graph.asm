@@ -1208,6 +1208,9 @@ emit:
     xor eax,eax
     jmp .ret
 .short:
+    mov ecx,[rbx+PE_OP]
+    shl ecx,8
+    or eax,ecx
     mov [rel ops_err],eax
     jmp .fail
 .full:

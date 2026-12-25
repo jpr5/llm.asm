@@ -96,6 +96,7 @@ def main():
                                       ("Phi-4-mini", save("phi3.gguf", gen_fam_gguf.build_phi3(rng(7))), "--exact", not_ran),
                                       ("Qwen3-30B-A3B's kind", moe, "--fast", "no kernel for one of its operations"), ("Qwen3-30B-A3B's kind", moe, "--exact", "exact mode"),
                                       ("Qwen3.5-35B-A3B's kind", save("moe35.gguf", gen_fam_gguf.build_moe(rng(7), False)), "--exact", "exact mode"),
+                                      ("Qwen3.6-35B-A3B's kind", save("moe36f.gguf", gen_fam_gguf.build_moe(rng(7), False, True, {"blk.1.ffn_down_exps.weight": 14})), "--fast", "no card has run this model"),
                                       ("gpt-oss", save("oss.gguf", gen_fam_gguf.build_gptoss(rng(7))), "--fast", "gpt-oss has not run on this kind of GPU"),
                                       ("gpt-oss", os.path.join(td, "oss.gguf"), "--exact", "exact mode")):
             r = subprocess.run([GPU, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
@@ -106,7 +107,7 @@ def main():
             f.write(",".join(str(30 + i % 900) for i in range(600)))
         save("moe35f.gguf", gen_fam_gguf.build_moe(rng(7), False, True))
         for name, path, how, val in (("gpt-oss", "oss.gguf", "TIE_FAST", "t"), ("gpt-oss", "oss.gguf", "TIE_EXACT", "t"), ("Qwen3.5-35B-A3B's kind", "moe35.gguf", "TIE_EXACT", "t"),
-                                     ("Qwen3.5-35B-A3B's kind", "moe35f.gguf", "TIE_EXACT", "0")):
+                                     ("Qwen3.5-35B-A3B's kind", "moe35f.gguf", "TIE_EXACT", "0"), ("Qwen3.6-35B-A3B's kind", "moe36f.gguf", "TIE_FAST", "t")):
             for chunk in (1, 7, 40, 512):
                 r = subprocess.run([v.OPS, path, "ids", "ids", "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
                                    env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: val}))

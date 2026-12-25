@@ -151,9 +151,9 @@ func (s *Session) open(msg []byte) ([]byte, error) {
 	case 2:
 		return fixed(askAlgs, theAlgs)
 	case 3:
-		const most = 1024
+		const most = 0x1000
 		want := le.AppendUint16(unhex("11820000"), uint16(s.sent))
-		n := most // as libspdm asks: 1024, then no more than is left
+		n := most // as NVIDIA's driver asks: 4096, then no more than is left
 		if s.sent > 0 {
 			n = min(most, len(s.Chain)-s.sent)
 		}

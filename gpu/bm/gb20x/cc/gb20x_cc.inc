@@ -628,14 +628,6 @@ cc_sec_open:
     jne .no
     mov byte [m2_step],0x30
     call m_clear
-    mov byte [m_tx+M_CTL_HDR],1
-    mov edx,CC_CMD_READY
-    mov ecx,1
-    call m_ctl
-    test eax,eax
-    jz .no
-    mov byte [m2_step],0x31
-    call m_clear
     mov dword [m_tx+M_CTL_HDR],CC_ENG_SEC
     mov edx,CC_CMD_MASKS
     mov ecx,CC_MASKS_PARAMS
@@ -646,6 +638,14 @@ cc_sec_open:
     lea rdi,[cc_mask]
     mov ecx,3
     rep movsd
+    mov byte [m2_step],0x31             ; the masks first, as NVIDIA's driver
+    call m_clear
+    mov byte [m_tx+M_CTL_HDR],1
+    mov edx,CC_CMD_READY
+    mov ecx,1
+    call m_ctl
+    test eax,eax
+    jz .no
     mov byte [m2_step],0x32
     mov edi,CC_RM_SEC
     call cc_runlist
@@ -1795,6 +1795,8 @@ sim_cc_up:
     jne .bad
     cmp dword [rsi+72],CC_FRAME
     jne .bad
+    cmp dword [rsi],CC_SETTINGS
+    jne .bad
     mov rax,[buf_dev+8*D12]
     cmp [rsi+64],rax
     jne .bad
@@ -1955,6 +1957,8 @@ sim_cc_memory:
 sim_cc_ready:
     cmp byte [sim_body+M_CTL_HDR],1
     jne sim_cc_no
+    test byte [sim_cc_got],2
+    jz sim_cc_no
     or byte [sim_cc_got],1
     ret
 sim_cc_masks:

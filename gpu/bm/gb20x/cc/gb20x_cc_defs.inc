@@ -20,6 +20,7 @@
 %define CC_MB_ANSWER 0xFAFAFAFA
 %define CC_MB_KEYS 0x59D35DED
 %define CC_FRAME 0x1200
+%define CC_SETTINGS 0x40                ; gsp_proxy_reg.h NVLINK_ENCRYPTION: NVIDIA's driver always asks for it on this chip
 %define CC_CMD_MEMORY 0x20800afa        ; ctrl2080internal.h MEMMGR_MEMORY_TRANSFER_WITH_GSP
 %define CC_MEM_PARAMS 96
 %define CC_CMD_READY 0x20800ae7         ; CONF_COMPUTE_SET_GPU_STATE: take clients' work

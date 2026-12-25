@@ -31,7 +31,10 @@ func made(t *testing.T) ([]Record, func([][]byte) (*ecdsa.PublicKey, error)) {
 	chain[0] = byte(len(chain))
 	card := &gpucctest.Session{Key: key, Chain: chain}
 	trust := func([][]byte) (*ecdsa.PublicKey, error) { return &key.PublicKey, nil }
-	p := make([]byte, 88)
+	p := make([]byte, 88+256)
+	for at, v := range map[int]uint64{0: 0x40, 128: 503808, 136: 0xb300, 144: 0xa00, 192: 0x300000, 216: 0x8400000, 248: 0x100000, 280: 0x20000} {
+		le.PutUint64(p[at:], v)
+	}
 	le.PutUint32(p[56:], 1)
 	le.PutUint64(p[64:], 0x12345000)
 	le.PutUint32(p[72:], 0x1200)
@@ -148,6 +151,7 @@ func TestRecording(t *testing.T) {
 		"another request":            {at(ToGPU, 1), 20, "request 1 differs"},
 		"another offer":              {at(ToGPU, 4), 12 + 140, "request 4 differs"},
 		"the session buffer":         {at(Start, 0), 72, "session buffer"},
+		"another second stage":       {at(Start, 0), 128, "second stage's size"},
 		"another secret":             {at(Secret, 0), 0, "a key that we don't make"},
 		"an IV that isn't the count": {at(Encrypted, 2), 32, "has the IV"},
 		"another sequence number":    {at(Decrypted, 1), 48, "extra data"},

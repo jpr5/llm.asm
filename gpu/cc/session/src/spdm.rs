@@ -21,7 +21,7 @@ const HASH: usize = 48;
 const SIGNATURE: usize = 96;
 const POINT: usize = 96;
 const MOST_CHAIN: usize = 0x1000;
-const CHUNK: usize = 1024;
+const CHUNK: usize = 0x1000; // for one GET_CERTIFICATE, as NVIDIA's driver asks
 
 /// NVIDIA's certificate that vouches for every GB202, checked up to NVIDIA's root by the tests
 /// (server/internal/attest/verify): no other chip has one from it.

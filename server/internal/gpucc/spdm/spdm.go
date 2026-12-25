@@ -67,7 +67,7 @@ const HeartbeatSeconds = 4
 
 const (
 	maxChain = 0x1000 // of certificates
-	chunk    = 1024   // of it, for one GET_CERTIFICATE
+	chunk    = 0x1000 // of it, for one GET_CERTIFICATE, as NVIDIA's driver asks
 )
 
 // Kind of a frame (NVIDIA's header).

@@ -344,6 +344,20 @@ func start(rs []Record, w io.Writer) error {
 	if le.Uint32(p[56:]) != 1 || le.Uint32(p[72:]) != spdm.FrameSize || le.Uint64(p[64:]) == 0 {
 		return errors.New("the session buffer is not where we have it in the start parameters")
 	}
+	if len(p) < 88+256 {
+		return errors.New("no layout behind the start parameters")
+	}
+	// what our driver starts the card with (scripts/gpu/bmb_gb20x.py)
+	for _, x := range []struct {
+		name string
+		at   int
+		want uint64
+	}{{"settings", 0, 0x40}, {"second stage's size", 88 + 40, 503808}, {"its code", 88 + 48, 0xb300}, {"its data", 88 + 56, 0xa00},
+		{"heap in front", 88 + 104, 0x300000}, {"firmware's heap", 88 + 128, 0x8400000}, {"FRTS", 88 + 160, 0x100000}, {"VGA workspace", 88 + 192, 0x20000}} {
+		if got := le.Uint64(p[x.at:]); got != x.want {
+			return fmt.Errorf("start: %s: the driver has 0x%x, we have 0x%x", x.name, got, x.want)
+		}
+	}
 	return nil
 }
 

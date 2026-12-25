@@ -200,7 +200,7 @@ func TestSession(t *testing.T) {
 // Whatever the host in between does to a frame, in either direction and in
 // every message, the session ends, no secret comes out, and nothing more is sent.
 func TestTampered(t *testing.T) {
-	const messages = 11 // 7 to open it, with a chain in two parts; a report, a heartbeat, 2 for new keys
+	const messages = 10 // 6 to open it, the chain in one part; a report, a heartbeat, 2 for new keys
 	run := func(at int, change func(f, before []byte) []byte, toCard bool) (*gpucctest.Session, *Session, int, error) {
 		c, n := card(t), 0
 		var before, last []byte

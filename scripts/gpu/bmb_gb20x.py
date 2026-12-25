@@ -55,6 +55,7 @@ CC = {
         ("    call queue_push\n", "    call cc_push\n"),
         ("    mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset\n",
          "    mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset\n    mov dword [rdi+56],GSP_DMA_COHERENT ; gspSpdmParams.target\n"
+         "    mov dword [rdi],CC_SETTINGS         ; initParams.regkeys\n"
          "    mov rax,[buf_dev+8*D12]\n    mov [rdi+64],rax                    ; gspSpdmParams.payloadBufferOffset\n"
          "    mov dword [rdi+72],CC_FRAME         ; gspSpdmParams.payloadBufferSize\n"),
     ),
@@ -66,7 +67,11 @@ CC = {
          "    test eax,eax\n    jz .fail\n    mov byte [m2_ok],1\n    jmp .out\n    mov byte [m2_step],0x13\n"),
         ("\nm2_sfb_reg:\n", "\nm2_sfb_reg:                              ; in this mode the fault buffers are the firmware's\n    ret\n"),
     ),
-    "bmb_version.inc": (("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),),
+    "bmb_version.inc": (
+        ("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),
+        ("%define RMBOOT_BYTES 290816\n", "%define RMBOOT_BYTES 503808            ; the second stage for this mode\n"),
+        ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
+    ),
     "bmb_gpu.inc": (("    cmp esi,[m2_tok_e]\n    je .hit\n", "    cmp esi,[m2_tok_e]\n    je .hit\n    cmp esi,[cc_tok_s]\n    je .hit\n    cmp esi,[cc_tok_a]\n    je .hit\n"),),
     "bmb_sim_data.inc": (("sim_di:\n    dd 3,0\n", "sim_di:\n    dd 5,0\n    sim_di_entry CC_RM_SEC,5,'SEC2'\n    sim_di_entry SIM_CE,6,'CE2'\n"),),
     "bmb_sim.inc": (
@@ -87,7 +92,15 @@ CC = {
         ("    mov eax,esi\n    and eax,0xffff0000\n", "    mov eax,esi\n    and eax,0xffff0000\n    cmp eax,(1 << 30) | (5 << 16)\n    je sim_cc_db\n    cmp eax,(1 << 30) | (6 << 16)\n    je sim_cc_cdb\n    cmp eax,(1 << 30) | (SIM_RL_GR << 16)\n    je sim_cc_gdb\n"),
     ),
 }
-CC_BLOBS = (('FMC = "GspRmFmcGfwProdSigned_GB202"\n', 'FMC = "GspRmCcFmcGfwProdSigned_GB202"\n'),
+# In this mode NVIDIA's driver takes both stages from other arrays (kernel_gsp_gb100.c,
+# kgspGetGspRmBootUcodeStorage_GB100), and a real card was seen to start with these.
+CC_BLOBS = (('BOOT = "GspRmBoot_GB202"\n', 'BOOT = "ConcatenatedFMC_GB202"\nDESC = "ConcatenatedFMCDesc_GB202"\n'),
+            ('sources = {FMC: bindata(tree, FMC), BOOT: bindata(tree, BOOT)}', 'sources = {a: bindata(tree, a) for a in (FMC, BOOT, DESC)}'),
+            ('"UCODE_IMAGE_PROD"), 290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"',
+             '"UCODE_IMAGE_PROD"), 503808, "7db6adc7015aba4938d87c60f403d433b31546e4b56a546465e6be5154a11e6a"'),
+            ('(BOOT, "UCODE_DESC_PROD"), 92, "6f4ecedadb0a7da00feb59a6d8bff7cc428cdfe32ba9b455c067a9393f4c0c91"',
+             '(DESC, "UCODE_DESC_PROD"), 92, "bbdabd5a7c8336526e073cd3405958c87e6402eb6ba02fcb23619a955430b90f"'),
+            ('FMC = "GspRmFmcGfwProdSigned_GB202"\n', 'FMC = "GspRmCcFmcGfwProdSigned_GB202"\n'),
             ('b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_gb20x\\x00.shstrtab\\x00"', 'b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_cc_gb20x\\x00.shstrtab\\x00"'),
             ('shstr.index(b".fwsignature_gb20x")', 'shstr.index(b".fwsignature_cc_gb20x")'),
             # the first stage of 610.43.02 for this mode, from the source release that gpu/firmware.pins names

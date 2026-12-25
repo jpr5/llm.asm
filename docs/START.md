@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu g6.xlarge` with Qwen3-4B, in us-west-2 (December 24).  Google Cloud's container is written and tested with a stand-in for Google's tool, not yet on Google Cloud.
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu` with Qwen3-4B on g5.xlarge, g6.xlarge and g6e.xlarge, in us-west-2 (December 24).  Google Cloud's container is written and tested with a stand-in for Google's tool, not yet on Google Cloud.
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -69,6 +69,8 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
 | aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
+| aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.01 an hour | us-west-2 |
+| aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.87 an hour | us-west-2 |
 
 With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  It needs an `aws` tool from May 2025 or later.
 
@@ -82,6 +84,7 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 | `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
+| `--wait` | aws: when your account's limit is used up, or AWS has no such machine free, ask again every 15 seconds until there is room.  Ctrl-C stops it and deletes what was made.  The machine costs money as soon as it starts, also if you have gone away by then |
 | `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |

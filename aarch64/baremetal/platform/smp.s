@@ -234,7 +234,8 @@ secondary_entry:
         isb
         ldr     x9, [x12, #0]
         msr     sctlr_el2, x9
-2:      isb
+2:      EVENT_STREAM x9
+        isb
         msr     tpidr_el1, x0
         msr     spsel, #1
         ldr     x9, [x0, #CPU_KSTACK]
@@ -256,11 +257,13 @@ plat_cpu_park:
         add     x11, x19, #CPU_STATE
         mov     w9, #CPU_PARKED
         stlr    w9, [x11]
+        mov     x21, x10
 3:      wfe
-        ldar    w9, [x10]
+        ldar    w9, [x21]
         cmp     w9, w20
-        b.eq    3b
-        b       .Lsec_run
+        b.ne    .Lsec_run
+        bl      wd_look                         // a core that waits watches the engine
+        b       3b
         .size secondary_entry, . - secondary_entry
 
 // ---- events: a global sequence number, WFE to sleep, SEV to wake ----------
@@ -271,13 +274,17 @@ plat_event_seq:
 
 // plat_event_wait(w0 = sequence read earlier): returns once it has moved
 plat_event_wait:
-        ADRL    x9, g_event_seq
-1:      ldar    w10, [x9]
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+1:      ADRL    x9, g_event_seq
+        ldar    w10, [x9]
         cmp     w10, w0
         b.ne    2f
         wfe
+        bl      wd_look                         // a core that waits watches the engine (keeps x0)
         b       1b
-2:      ret
+2:      ldp     x29, x30, [sp], #16
+        ret
 
 plat_event_wake:
         ADRL    x9, g_event_seq

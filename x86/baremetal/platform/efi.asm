@@ -49,12 +49,16 @@ extern _image_base, _rela, _erela
 extern cfg_parse, cfg_defaults, g_cfg, g_rsdp
 extern cpu_discover, plat_ncpus, env_fill, engine_load
 extern boot_mark, g_boot_t0, g_boot_load_tsc, kernel_main
-extern g_tsc_stall_hz, g_tramp_page
+extern g_tsc_stall_hz, g_tramp_page, wd_efi
 
 section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
-global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
+global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load, g_efi_volume, g_efi_model, g_tmp2
+%ifdef BM_PAGER
+extern pg_load                          ; pager.asm: a model larger than the memory for it
+extern ple_load                         ; ple.asm: a second file
+%endif
 global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
 extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
 extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
@@ -138,6 +142,7 @@ efi_entry:
     js      .no_volume
     mov     rax, [rel g_tmp]
     mov     rcx, [rax + 24]             ; DeviceHandle
+    mov     [rel g_efi_volume], rcx
     lea     rdx, [rel guid_sfs]
     lea     r8, [rel g_tmp]
     call    [r12 + BS_HANDLE_PROT]
@@ -201,6 +206,16 @@ efi_entry:
 
     ; ---- payload file: the engine's load step reads what it needs through
     ; efi_file_read; an engine that does not gets the whole file in memory ----
+%ifdef BM_PAGER
+    call    env_fill                    ; a Qwen4 model's table comes first: it has to stay
+    mov     r13, rax                    ; in memory (ple.asm)
+    xor     r15d, r15d
+    xor     r14d, r14d
+    mov     rdi, r13
+    call    ple_load
+    test    rax, rax
+    js      .vf_fail
+%endif
     lea     rax, [rel g_cfg]
     mov     r13, [rax + CFG_MODEL]
     lea     rdi, [rel s_loading]
@@ -328,6 +343,9 @@ efi_entry:
 .load_whole:
     test    r15, r15                    ; no file: nothing to read
     jz      .payload_done
+%ifdef PG_TEST_FRAMES
+    jmp     .in_pieces                  ; a test
+%endif
     lea     rdi, [r14 + 0xFFF]          ; above 4 GiB where there is room
     shr     rdi, 12                     ; (efi_alloc_high), else anywhere
     call    efi_alloc_high
@@ -342,11 +360,23 @@ efi_entry:
     call    [r12 + BS_ALLOC_PAGES]
     test    rax, rax
     jns     .whole_mem
+%ifdef BM_PAGER
+.in_pieces:
+    mov     rdi, r14
+    call    pg_load
+    test    rax, rax
+    jz      .load_ok
+    call    vf_failed
+    test    rax, rax
+    jnz     .vf_fail_end
+    jmp     .no_model
+%else
 %ifdef BM_NITRO_CPU
     cmp     qword [rel g_copy_first], 0
     jne     .no_copy
 %endif
     jmp     .no_mem
+%endif
 .whole_mem:
     xor     edi, edi
     mov     rsi, r14
@@ -461,6 +491,7 @@ efi_entry:
     or      rax, rdx
     mov     [rel g_epoch_tsc], rax
 .no_time:
+    call    wd_efi                      ; did the watchdog end the last start?
     ; ---- what the ACPI tables say, while the firmware console still works ----
     call    efi_acpi_report
 %ifdef BM_CVMPROBE
@@ -1273,6 +1304,7 @@ s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image
 section .bss
 alignb 16
 g_efi_image:    resq 1
+g_efi_volume:   resq 1                  ; the handle of the volume the image was started from
 g_efi_systab:   resq 1
 g_efi_root:     resq 1
 g_efi_model:    resq 1                  ; payload file, while it is open

@@ -28,12 +28,15 @@
 %ifdef BM_NITRO_CPU
 %define NDIG            3
 %else
-%define NDIG            4               ; the GPU's firmware too
+%define NDIG            4               ; the GPU's firmware too; a Qwen4 model's table fifth
 %endif
 
 extern efi_puts, efi_putu, efi_slurp, g_payload, g_payload_len, g_tsc_stall_hz
 extern acpi_find, kputs, g_ob, ob_s
 extern cb_u32, cb_start, cb_pw, cb_send
+%ifndef BM_NITRO_CPU
+extern g_pg_on, g_pg_sha, g_ple_mem, g_ple_len
+%endif
 extern tpm_nv_read, tpm_nv_define, tpm_nv_undefine, tpm_nv_write, tpm_say
 
 ; EXTEND i, event: digest i into PCR 15
@@ -144,11 +147,22 @@ attest_efi_files:
     lea     rdx, [rel g_dig + 32]
     lea     rcx, [rel g_att_build_absent]
     call    digest
+%ifndef BM_NITRO_CPU
+    cmp     qword [rel g_pg_on], 0      ; a model that is not all in memory: its hash is of the
+    je      .model                      ; bytes that pager.asm lets through, and no others
+    lea     rsi, [rel g_pg_sha]
+    lea     rdi, [rel g_dig + 64]
+    mov     ecx, 32
+    rep     movsb
+    jmp     .fw
+%endif
+.model:
     mov     rdi, [rel g_payload]
     mov     rsi, [rel g_payload_len]
     lea     rdx, [rel g_dig + 64]
     lea     rcx, [rel g_att_model_absent]
     call    digest
+.fw:
 %ifndef BM_NITRO_CPU
     mov     rdi, [rel g_fw]
     mov     rsi, [rel g_fw_len]
@@ -161,13 +175,26 @@ attest_efi_files:
     EXTEND  2, ev_model
 %ifndef BM_NITRO_CPU
     EXTEND  3, ev_firmware
+    mov     qword [rel g_ndig], NDIG
+    mov     rdi, [rel g_ple_mem]
+    test    rdi, rdi
+    jz      .files
+    mov     rsi, [rel g_ple_len]
+    lea     rdx, [rel g_dig + 128]
+    call    sha_of
+    EXTEND  4, ev_ple
+    inc     qword [rel g_ndig]
+.files:
+%else
+    mov     qword [rel g_ndig], NDIG
 %endif
     call    log_copy
     lea     rsi, [rel g_dig]            ; (the log's own digests are of the digests)
     lea     rdi, [rel g_att_dig]
-    mov     ecx, NDIG * 32
+    mov     ecx, (NDIG + 1) * 32
     rep     movsb
-    mov     qword [rel g_att_ndig], NDIG
+    mov     rax, [rel g_ndig]
+    mov     [rel g_att_ndig], rax
 %ifdef BM_NITRO_CPU
     EPUTS   "attest: PCR 15: config, manifest and model, in "
 %else
@@ -367,7 +394,9 @@ g_req_len       equ $ - g_req
 
 section .bss
 alignb 16
-g_dig:          resb NDIG * 32          ; SHA-256 of config, manifest, model (, firmware)
+g_dig:          resb (NDIG + 1) * 32    ; SHA-256 of config, manifest, model, firmware, PLE table
+g_ndig:         resq 1
+alignb 16
 g_sum:          resb 32
 g_have_cfg:     resq 1
 %ifndef BM_NITRO_CPU

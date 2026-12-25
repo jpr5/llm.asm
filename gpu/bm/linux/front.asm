@@ -15,7 +15,7 @@ default rel
 %define TEXT_MAX        (4 << 20)
 
 extern fe_base, fe_q35
-global _start, plat_alloc
+global _start, plat_alloc, plat_unix_time
 
 section .text
 _start:
@@ -109,6 +109,7 @@ _start:
     lea rdx,[rel ids]
     mov ecx,ROOM
     mov r8d,[rel head+4]
+    xor r9d,r9d
     call [rbx+FE_CHAT]
     mov [rel count],eax
     xor edx,edx
@@ -150,6 +151,20 @@ get:
     stc
 .r: pop r12
     pop rbx
+    ret
+
+plat_unix_time:                         ; -> rax = seconds since 1970
+    push rdi
+    push rsi
+    sub rsp,16
+    xor edi,edi                         ; CLOCK_REALTIME
+    mov rsi,rsp
+    mov eax,228                         ; clock_gettime
+    syscall
+    mov rax,[rsp]
+    add rsp,16
+    pop rsi
+    pop rdi
     ret
 
 plat_alloc:                             ; (rdi = bytes) -> zeroed memory

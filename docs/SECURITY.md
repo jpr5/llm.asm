@@ -184,6 +184,13 @@ Container (`server/`):
 - Slow work for one client: evidence is made one at a time and four more
   requests may wait; the first receipt, which reads the whole model file, is waited
   for by four requests that hold no admission place. More get 503.
+- Clients take turns: when the queue or the places for bodies are full, a
+  client that has fewer requests in work than another gets one of that
+  one's, which is answered 429. A client is a client certificate or an address, and
+  behind a load balancer what `TRUSTED_PROXIES` makes of its `X-Forwarded-For`
+  ([server/README.md](../server/README.md#clients-take-turns)). It doesn't hold
+  against somebody with many addresses, and a request that runs isn't stopped:
+  the others wait until one of them ends. Test: `TestOneClientCantKeepOthersOut`.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's
   nesting, number of objects, values and array elements are checked

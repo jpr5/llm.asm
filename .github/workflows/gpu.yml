@@ -97,7 +97,7 @@ jobs:
   receipts:
     name: Replay receipts of the GPU container and image (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -304,6 +304,18 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q3moe
+
+  expert-tiles:
+    name: a prompt's chunk takes tiles in every family with experts, as an A10G, an L4 and an L40S
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-gpu-expert-tiles
 
   prompts-q35moe:
     name: Qwen3.5-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's

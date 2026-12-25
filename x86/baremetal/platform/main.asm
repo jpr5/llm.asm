@@ -29,6 +29,9 @@ extern selftest_run
 %endif
 extern g_cfg, g_payload, g_payload_len, g_load, g_mmu_fw, g_x2apic, g_tsc_hz, g_nx, k_streq
 
+%ifdef BM_PAGER
+extern g_ple_mem, g_ple_len
+%endif
 section .text
 global plat_main, env_fill, cfg_num, g_engine_info, g_unprot, g_allow_unprot
 
@@ -177,6 +180,12 @@ plat_main:
     mov     [r13 + ENV_PAYLOAD], rax
     mov     rax, [rel g_payload_len]
     mov     [r13 + ENV_PAYLOAD_LEN], rax
+%ifdef BM_PAGER
+    mov     rax, [rel g_ple_mem]
+    mov     [r13 + ENV_PLE], rax
+    mov     rax, [rel g_ple_len]
+    mov     [r13 + ENV_PLE_LEN], rax
+%endif
     xor     eax, eax                    ; the load step is over
     mov     [r13 + ENV_READ], rax
     mov     [r13 + ENV_ALLOC], rax

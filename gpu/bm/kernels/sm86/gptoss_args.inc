@@ -238,8 +238,8 @@ go_split:
 section .data
 align 8
 go_split_va:    dq 0
-; the GPUs that have run k_h_attn_1bw as it is now: 1 Ada, SMs (an A10G)
-go_new_ran:     dd 0, 80,  -1
+; the GPUs that have run k_h_attn_1bw as it is now: 1 Ada, SMs (an A10G, an L4)
+go_new_ran:     dd 0, 80,  1, 58,  -1
 section .text
 
 ; a norm that quantizes too, of 128 k + 64 values alone: other models' norms keep theirs

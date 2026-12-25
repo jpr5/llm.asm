@@ -250,6 +250,19 @@ func said(err error, texts ...string) bool {
 	return false
 }
 
+// Full says why AWS has no room for a machine just now, where the same command can work
+// later; empty: it failed for another reason. A limit that is too small for the machine
+// at all is found before (aws.quota).
+func Full(err error) string {
+	switch {
+	case said(err, "VcpuLimitExceeded", "InstanceLimitExceeded"):
+		return "the machines that run in your account already use up its limit"
+	case said(err, "InsufficientInstanceCapacity"):
+		return "AWS has no such machine free"
+	}
+	return ""
+}
+
 // Explain says what to do about a tool that is too old for a command.
 func Explain(err error) error {
 	if said(err, "VolumeInitializationRate") && said(err, "Unknown parameter", "Unknown options", "Parameter validation failed") {

@@ -2463,6 +2463,7 @@ clean:
 #   make test-baremetal-chat-a64 / -x86                 a small file of each family behind the image and the Go server
 #   make test-fmt-a64 / test-fmt-x86                    embeddings / rerank numbers and exp against the Go server (Go)
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
+#   make test-baremetal-wd-a64                          the watchdog: an engine that hangs, the restart, its limit
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
@@ -2476,7 +2477,7 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt tpm nitro
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt watchdog tpm nitro
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -3259,6 +3260,15 @@ test-baremetal-sec-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 
+# The watchdog (platform/watchdog.s): an engine that hangs, one that only takes long, the
+# limit on restarts in a row; EL1, and EL2 for the restart itself
+.PHONY: test-baremetal-wd-a64 test-baremetal-wd-x86 test-baremetal-wd-gpu
+test-baremetal-wd-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --qemu "$(BM_QEMU)" --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--machine virt,virtualization=on hang limit
+
 # Memory protection: writes to code and constants and execution of data, heap
 # and stack fault; a stack overflow stops at its guard page (EL1 and EL2)
 test-baremetal-wx-a64: $(BM_BUILD)/selftest/BOOTAA64.EFI
@@ -3442,7 +3452,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 test-baremetal-chat-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
+                    test-baremetal-sec-a64 test-baremetal-wd-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
                     test-baremetal-multi-a64 test-baremetal-verify-a64 test-baremetal-parts-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
@@ -3460,6 +3470,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-baremetal-boot-x86             QEMU boots checked against the serial console
 #   make test-baremetal-echo-x86             HTTP server and chat API with the echo engine
 #   make test-baremetal-tcp-x86              TCP against a peer that loses and repeats segments
+#   make test-baremetal-wd-x86               the watchdog: an engine that hangs, the restart, its limit
 #   make test-baremetal-sec-x86              malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-console-x86          the asm-llm engine's console bytes against build/asm-llm
 #   make test-baremetal-server-x86           its HTTP answers against the Go front end + build/asm-llm
@@ -3482,7 +3493,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt watchdog
 # what attests on an AWS instance with NitroTPM (nitro.asm); it does nothing anywhere else
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
@@ -3593,13 +3604,14 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
-# instance with NitroTPM (nitro.asm) and measures the GPU's firmware too. nitro-echo is
-# the same with the test engine.
-BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro
+# instance with NitroTPM (nitro.asm) and measures the GPU's firmware too, and takes a model
+# larger than the memory (pager.asm) and a second file (ple.asm). nitro-echo is the same with
+# the test engine.
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_NITRO $< -o $@
+	$(BMX_NASM) -DBM_NITRO $(BM_GPU_FLAGS) $< -o $@
 $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_NITRO $< -o $@
@@ -3707,6 +3719,20 @@ test-baremetal-echo-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 
 test-baremetal-tcp-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/tcp_test.py $(BMX_TEST_ARGS)
+
+# As test-baremetal-wd-a64; and on the confidential VM image with swtpm: the restart
+# changes nothing of what is measured. wd-gpu: the no-OS GPU image without a GPU, with a
+# kernel that never ends (needs what scripts/gpu/bm.sh needs, and numpy)
+test-baremetal-wd-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/cvm-echo/BOOTX64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --measured-efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+
+test-baremetal-wd-gpu:
+	sh scripts/gpu/hang.sh
+	$(PYTHON) tests/exact/gpu/gen_fam_gguf.py --out $(BUILD)/wd-gpu
+	$(PYTHON) $(BM_DIR)/tests/wd_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --mem 4G \
+		--gpu-efi $(BUILD)/gpu/bm/null/BOOTX64.EFI --model $(BUILD)/wd-gpu/synth-phi3-g4.gguf
+	rm -rf $(BUILD)/wd-gpu $(BUILD)/gpu/bm/null
 
 test-baremetal-sec-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py $(BMX_TEST_ARGS) \
@@ -4360,6 +4386,12 @@ test-exact-gpu-prompts-gptoss: $(TARGET)
 test-gpu-prompts-gptoss: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh
 
+# A chunk of 512 tokens takes tiles and no GEMV a token, for each family with experts as each card: the
+# launches are written down and counted, none runs (CARDS="l4": that one alone)
+.PHONY: test-gpu-expert-tiles
+test-gpu-expert-tiles:
+	sh scripts/gpu/test_expert_tiles.sh $(CARDS)
+
 # Fast mode of the dense families: Qwen3, Llama, Mistral, Qwen2, Phi and Granite (FAMILIES="qwen3 phi3": those alone;
 # CARD=l4 or l40s: as that card)
 .PHONY: test-gpu-prompts-dense
@@ -4451,5 +4483,12 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
+# on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
+# back there. -null: without a GPU, as CI does it
+.PHONY: test-metal-receipt test-metal-receipt-null
+test-metal-receipt test-metal-receipt-null:
+	@test -d "$(DIR)/cpu" || { echo "$@ DIR=...: made on Linux by scripts/metal/test_receipt.sh cpu DIR"; exit 1; }
+	sh scripts/metal/test_receipt.sh mac "$(DIR)" $(if $(findstring null,$@),null)
 metal-macos:
 	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)

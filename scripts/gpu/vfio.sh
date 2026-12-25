@@ -85,14 +85,14 @@ if [ "$dir" = amd ]; then
 	exit 0
 fi
 
-# 1. the family adapter again, with the VFIO configuration accessors
+# 1. the family adapter again, with the VFIO configuration accessors (BM_FAMFLAGS: test builds, as in bm.sh)
 famflags=
 if [ "$dir" != null ]; then
 	version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware.pins")
 	gsp=$top/build/gpu/firmware/$version/gsp_ga10x.bin
 	famflags="-DGSP_BYTES=$(wc -c < "$gsp" | tr -d ' ') -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 fi
-nasm -f elf64 $famflags -I"$top/gpu/vfio/" -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
+nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/vfio/" -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
 # 2. the linux-vfio platform and the worker front
 objs=

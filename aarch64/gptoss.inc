@@ -168,7 +168,11 @@ go_setup:
         mul     x9, x23, x10
         lsl     x9, x9, #2
         str     x9, [x24, #(GOB_PY * 8)]
+        .ifdef A64_PORTABLE
+        mov     x9, #0                          // (no rows in groups in this build)
+        .else
         mov     x9, #3 * Q40_IT
+        .endif
         mul     x9, x9, x10
         str     x9, [x24, #(GOB_IT * 8)]
         lsl     x9, x10, #2

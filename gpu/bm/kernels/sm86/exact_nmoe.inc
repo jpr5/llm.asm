@@ -19,8 +19,22 @@
 ;   shared: p f32 [E], at 0x400 the scores f32 [E]
 ; ----------------------------------------------------------------------------
 ; XNMR name, ink: the kernel. ink (k_x_ink_route, Inkling 2): the weights are fl(fl(p_j / fl(S +
-; 1e-20)) scale), and with c0[0x1a0] f32 [E], a scale an expert's output has, or 0, that times it
+; 1e-20)) scale), and with c0[0x1a0] f32 [E], a scale an expert's output has, or 0, that times it.
+; ink 2 (k_g_ink_route): fast mode's, the same with the sigmoid in binary32
+%macro XNMR_SIG 2
+    %if _ink == 2
+    S_FMUL_I            %1, %2, 0x3fb8aa3b, CTRL_ALU(6)        ; log2 e
+    S_MUFU              MUFU_EX2, %1, %1, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_FADD_I            %1, %1, 0x3f800000, CTRL_ALU(6)
+    S_MUFU              MUFU_RCP, %1, %1, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 1)
+    %else
+    XD_SIGMOID          %1, %2
+    %endif
+%endmacro
 %macro XNMR 2
+%assign _ink %2
 align 256
 %1:
     X_ENTRY
@@ -44,7 +58,7 @@ align 256
     S_LDG_E             R112, R14, 0, CTRL_WR(0, 2), PRED_P0
     S_IMAD_I            R11, R2, 4, RZ, CTRL_WAIT(1, 1)
     S_LOP3_I            R25, R104, 0x80000000, LOP3_XOR, CTRL_ALU(6)           ; -l
-    XD_SIGMOID          R30, R25
+    XNMR_SIG            R30, R25
     S_FADD_R            R31, R30, R112, CTRL_ALU(6)
     S_STS               R11, 0, R30, CTRL_RD(2, 1)
     S_STS               R11, 0x400, R31, CTRL_RD(2, 2)

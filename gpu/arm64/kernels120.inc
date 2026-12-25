@@ -447,6 +447,9 @@
         .equ    KR_k_x_gd_q40, 254
         .equ    KS_k_x_gd_q40, 0x12000
         .equ    KB_k_x_gd_q40, 256
+        .equ    KR_k_x_ge_nv, 88
+        .equ    KS_k_x_ge_nv, 0x400
+        .equ    KB_k_x_ge_nv, 128
         .equ    KR_k_x_ge_q40, 88
         .equ    KS_k_x_ge_q40, 0x400
         .equ    KB_k_x_ge_q40, 128
@@ -483,9 +486,6 @@
         .equ    KR_k_x_gr_mxs, 104
         .equ    KS_k_x_gr_mxs, 0x400
         .equ    KB_k_x_gr_mxs, 128
-        .equ    KR_k_x_gr_nv, 88
-        .equ    KS_k_x_gr_nv, 0x400
-        .equ    KB_k_x_gr_nv, 128
         .equ    KR_k_x_gr_q4k, 96
         .equ    KS_k_x_gr_q4k, 0x400
         .equ    KB_k_x_gr_q4k, 128

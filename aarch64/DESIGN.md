@@ -3552,7 +3552,7 @@ requests unless SEED is set (as in the REPL).
 before anything else is sent for it): the prompt as the model reads it, u32
 token ids, at most 2000 a frame, as many frames as it takes. The server hashes
 them for a replay receipt ([docs/RECEIPTS.md](../docs/RECEIPTS.md)). The GPU
-engines do not know the flag and answer ERROR 5.
+engines do the same; an engine that does not know the flag answers ERROR 5.
 
 **TOKEN** (one per generated token, written as soon as it is sampled):
 u32 token id, u32 n, n raw token bytes (a token can hold part of a UTF-8

@@ -415,6 +415,8 @@ x_ml_glu:
     mov dword [rel xm_tile],64          ; tokens a tile
     cmp r8d,WT_Q4_0
     je .q40
+    test dword [rel ops_mode],PM_NEW
+    jnz .words
     cmp r8d,WT_Q4_K
     je .q4
     call x_new
@@ -431,6 +433,31 @@ x_ml_glu:
     jz .q4o
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
+.words:                                 ; tiles of 128 rows, a CTA a tile that there is: under test
+    mov dword [rel xm_rtile],128
+    push r13
+    push rbp
+    push r8
+    xor r13d,r13d
+    mov ebp,[rbx+MOA_NEXP]
+    call x_tiles
+    pop r8
+    pop rbp
+    pop r13
+    test rax,rax
+    jz .kindr
+    cmp r8d,WT_Q4_K
+    je .q4w
+    cmp r8d,WT_MXFP4
+    je .mxw
+    QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+.mxw:
+    QNEW k_x_gw_mx, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+.q4w:
+    QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
+    jmp .kindr
 .q4o:
     mov dword [rel xm_tile],32
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
@@ -448,6 +475,8 @@ x_ml_glu:
 .mxo:
     QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
+    mov dword [rel xm_rtile],64
+.kindr:
     pop r8
     pop r9
     pop rsi
@@ -480,9 +509,21 @@ x_ml_glu:
     lea eax,[rax+rcx-1]
     xor edx,edx
     div ecx
-    mov ecx,eax                         ; tiles
-    shr esi,6
+    push rax                            ; tiles
+    mov ecx,[rel xm_rtile]
+    lea eax,[rsi+rcx-1]
+    xor edx,edx
+    div ecx
+    mov esi,eax                         ; ... of rows
+    pop rcx
     mov r8d,[rbx+MOA_NEXP]
+    cmp dword [rel xm_rtile],128
+    jne .grid
+    mov rax,[rel xm_tiles]
+    mov [rdi+0x1b0],rax
+    mov ecx,[rel xm_ntiles]
+    mov r8d,1
+.grid:
     QG r15, ecx, esi, r8d
     mov rax,r15
     ret
@@ -494,9 +535,14 @@ p_ml_few:
     test eax,eax
     jz .r
     xor eax,eax
-    mov ecx,[rdi+OPA_WT]                ; (one kernel for up and down)
+    mov ecx,[rdi+OPA_WT]                ; (down's kernel: .gv)
     cmp ecx,[rdi+OPA_WT2]
+    je .rows
+    cmp ecx,WT_Q4_K
     jne .r
+    cmp dword [rdi+OPA_WT2],WT_Q8_0
+    jne .r
+.rows:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
 .r: ret

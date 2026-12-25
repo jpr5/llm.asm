@@ -465,6 +465,15 @@ engine_slots:
         ret
         .size engine_slots, . - engine_slots
 
+// engine_beats() -> x0 = a number that moves while a step is under way: the
+// layers run (another core asks, watchdog.s; x0 and x16 only)
+        .global engine_beats
+        .type engine_beats, %function
+engine_beats:
+        LDG     x0, g_layers_run
+        ret
+        .size engine_beats, . - engine_beats
+
 // ----------------------------------------------------------------------------
 // build_generate(x0 = gen_req, x1 = slot) -> x0 = 0 and the GENERATE frame in g_tx
 // (g_tx_len); GEN_TOO_LONG; or GEN_BAD_REQUEST, GR_ERRMSG says why. The segments are

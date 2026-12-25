@@ -28,6 +28,8 @@
 ; button (its FADT marks the buttons control-method devices). Without power=,
 ; a machine whose fixed buttons cannot be watched tries that channel; a
 ; restart request ends in a reset.
+; The GPU image also stops by itself, TIE_OFF_AFTER=MINUTES of the user data after its
+; start (g_power_after, metadata.asm).
 ; ============================================================================
 
 %include "bm.inc"
@@ -48,6 +50,7 @@
 %define WHY_HV_OFF      5
 %define WHY_HV_RESET    6
 %define WHY_CONSOLE     7
+%define WHY_TIME        8
 
 extern plat_clock_ns, plat_exit, con_getc, k_atou, k_atox, kputs, kputu, kputx
 extern ob_s, ob_u, acpi_find, g_cfg, hv_detect, hv_ic_init, hv_ic_poll
@@ -55,6 +58,9 @@ extern ob_s, ob_u, acpi_find, g_cfg, hv_detect, hv_ic_init, hv_ic_poll
 section .text
 global power_init, power_poll, power_request, power_expired, power_late, power_off
 global power_json, g_power_at, g_power_cut, g_power_console
+%ifdef BM_PAGER
+global g_power_after
+%endif
 
 ; power_init(): find the stop signal source and arm it
 power_init:
@@ -230,6 +236,15 @@ power_poll:
     cmp     rcx, POLL_NS
     jb      .no
     mov     [rel g_power_last], rax
+%ifdef BM_PAGER
+    mov     rcx, [rel g_power_after]
+    test    rcx, rcx
+    jz      .hv
+    mov     edi, WHY_TIME
+    cmp     rax, rcx
+    jae     .hit
+.hv:
+%endif
     cmp     qword [rel g_power_kind], KIND_HV
     jne     .pm1
     call    hv_ic_poll                  ; 1: shutdown, 2: restart
@@ -446,6 +461,7 @@ s_w_button:     db "power button", 0
 s_w_sleep:      db "sleep button", 0
 s_w_http:       db "HTTP", 0
 s_w_console:    db "console", 0
+s_w_time:       db "TIE_OFF_AFTER", 0
 s_a_none:       db "none", 0
 s_a_off:        db "poweroff", 0
 s_a_reset:      db "reset", 0
@@ -463,7 +479,7 @@ s_j_end:        db `"}`, 0
 
 section .data
 align 8
-why_names:      dq s_w_none, s_w_button, s_w_sleep, s_w_http, s_w_http, s_w_hv_off, s_w_hv_reset, s_w_console
+why_names:      dq s_w_none, s_w_button, s_w_sleep, s_w_http, s_w_http, s_w_hv_off, s_w_hv_reset, s_w_console, s_w_time
 
 section .bss
 alignb 8
@@ -478,3 +494,6 @@ g_power_grace:  resq 1                  ; stop_ms in ns
 g_power_at:     resq 1                  ; when the stop was requested (0: not)
 g_power_cut:    resq 1                  ; 1: the stop cut a generation short
 g_power_console: resq 1                 ; 1: Ctrl-D on the console is a stop request (server mode)
+%ifdef BM_PAGER
+g_power_after:  resq 1                  ; TIE_OFF_AFTER, ns after the start (0: never)
+%endif

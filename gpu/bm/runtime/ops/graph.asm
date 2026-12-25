@@ -618,6 +618,7 @@ ensure_fmt:
     call emit
     jmp .ret
 .via_conv:
+    mov rdi,rsp
     call conv_row                       ; rax = OP_QUANT row writing r13d
     test rax,rax
     jz .err
@@ -635,6 +636,7 @@ ensure_fmt:
     call has_fmt
     test eax,eax
     jnz .ok
+    mov rdi,rsp
     call conv_row
     test rax,rax
     jz .err
@@ -646,24 +648,6 @@ ensure_fmt:
     test rax,rax
     jnz .ret
 .conv:
-    mov rdi,rsp                         ; the conversion's call
-    xor eax,eax
-    mov ecx,OPA_SIZE
-    rep stosb
-    mov dword [rsp+OPA_OP],OP_QUANT
-    mov dword [rsp+OPA_WT],WT_NONE
-    mov [rsp+OPA_IN],r12d
-    mov [rsp+OPA_OUT],r12d
-    mov dword [rsp+OPA_IN2],NO_ACT
-    mov dword [rsp+OPA_A3],NO_ACT
-    mov dword [rsp+OPA_A3+4],NO_ACT
-    mov dword [rsp+OPA_A3+8],NO_ACT
-    mov dword [rsp+OPA_A3+12],NO_ACT
-    mov dword [rsp+OPA_A3+16],NO_ACT
-    mov [rsp+OPA_M],r15d
-    mov [rsp+OPA_K],r15d
-    mov eax,[rel ops_ctx+OC_B]
-    mov [rsp+OPA_ROWS],eax
     mov rdi,r14
     mov rsi,rsp
     xor edx,edx
@@ -687,10 +671,30 @@ ensure_fmt:
     pop rbx
     ret
 
-; conv_row(r13d = form wanted) -> rax = the first OP_QUANT row writing it
-; for this graph's B and family
+; conv_row(rdi = room for a call, r12d = handle, r13d = form wanted, r15d = row length)
+; -> rax = the first OP_QUANT row writing it for this graph's B and family whose
+; condition holds, the conversion's call in rdi's room
 conv_row:
     push rbx
+    push r14
+    mov r14,rdi
+    xor eax,eax
+    mov ecx,OPA_SIZE
+    rep stosb
+    mov dword [r14+OPA_OP],OP_QUANT
+    mov dword [r14+OPA_WT],WT_NONE
+    mov [r14+OPA_IN],r12d
+    mov [r14+OPA_OUT],r12d
+    mov dword [r14+OPA_IN2],NO_ACT
+    mov dword [r14+OPA_A3],NO_ACT
+    mov dword [r14+OPA_A3+4],NO_ACT
+    mov dword [r14+OPA_A3+8],NO_ACT
+    mov dword [r14+OPA_A3+12],NO_ACT
+    mov dword [r14+OPA_A3+16],NO_ACT
+    mov [r14+OPA_M],r15d
+    mov [r14+OPA_K],r15d
+    mov eax,[rel ops_ctx+OC_B]
+    mov [r14+OPA_ROWS],eax
     lea rbx,[rel pack_table]
 .l: lea rcx,[rel pack_table_end]
     cmp rbx,rcx
@@ -705,13 +709,24 @@ conv_row:
     call bclass_fam_ok
     test eax,eax
     jz .n
-    mov rax,rbx
+    mov rax,[rbx+PE_PRED]
+    test rax,rax
+    jz .r
+    mov rdi,r14
+    lea rsi,[rel ops_ctx]
+    xor edx,edx
+    call rax
+    test eax,eax
+    jz .n
+.r: mov rax,rbx
+    pop r14
     pop rbx
     ret
 .n: add rbx,PE_SIZE
     jmp .l
 .none:
     xor eax,eax
+    pop r14
     pop rbx
     ret
 

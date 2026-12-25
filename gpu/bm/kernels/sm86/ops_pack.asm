@@ -72,6 +72,7 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
 extern pack_absent, ops_err
+%define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
 %endif
 ; a launch slot's size (the encoder's SLOT_BYTES): a row of several
 ; launches writes the n-th at its first slot + n * QSLOT

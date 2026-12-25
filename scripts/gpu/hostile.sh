@@ -12,15 +12,15 @@ cd "$(dirname "$0")/../.."
 what=$1 s=${2:-0} seed=${3:-1} keep=${4:-build/fuzz-files}
 py=${PYTHON:-python3} d=build/hostile-gpu
 [ -f build/gguf/synth-y1-yarn.gguf ] || $py aarch64/tests/gen_gguf.py --out build/gguf
-hostile() { # OPTION ENGINE TABLE: the files on standard input, the largest first
+hostile() { # OPTION ENGINE TABLE [OPTION]: the files on standard input, the largest first
 	xargs ls -S | xargs -P "${JOBS:-$(nproc)}" -I{} "$py" scripts/gpu/test_hostile_files.py "$1" "$2" \
-		--guard build/guard_run --seconds "$s" --seed "$seed" --keep "$keep" {} "$3"
+		--guard build/guard_run --seconds "$s" --seed "$seed" --keep "$keep" {} "$3" $4
 }
 null() {
 	sh scripts/gpu/null_linux.sh
 	$py aarch64/tests/gen_qwen4_gguf.py --out $d/qwen4
 	printf '%s\n' $d/synth-*.gguf $d/qwen4/synth-q3-udq4km.gguf build/gguf/synth-g4-mix.gguf build/gguf/synth-y1-yarn.gguf |
-		hostile --gpu build/gpu/vfio/null-linux/tie-gpu $d/qwen4/synth-ple-iq4nl.gguf
+		hostile --gpu build/gpu/vfio/null-linux/tie-gpu $d/qwen4/synth-ple-iq4nl.gguf ""
 }
 trace() { # the families that the null one has no kernels for: the runtime records what a card would run
 	sh scripts/gpu/ops.sh > /dev/null
@@ -28,7 +28,9 @@ trace() { # the families that the null one has no kernels for: the runtime recor
 	mkdir -p $d/golden
 	$py tests/exact/models_test.py --lib-dir $d/golden/lib --save $d/golden --only qwen4-ud > /dev/null
 	printf '%s\n' $d/synth-gptoss*.gguf $d/synth-gm-*.gguf $d/synth-mu-*.gguf $d/synth-nm-*.gguf $d/synth-gh-*.gguf $d/synth-nl-*.gguf $d/synth-q3moe-g4.gguf $d/synth-q35moe-g4.gguf $d/golden/qwen4-ud.gguf |
-		hostile --trace $d/tieops-trace $d/golden/qwen4-ud.gguf.ple
+		hostile --trace $d/tieops-trace $d/golden/qwen4-ud.gguf.ple ""
+	$py tests/exact/gpu/test_draft.py --save $d/qwen4-draft.gguf # (one with the layer that drafts)
+	echo $d/qwen4-draft.gguf | hostile --trace $d/tieops-trace $d/qwen4-draft.gguf.ple --drafts
 }
 case $what in
 files | null | trace)

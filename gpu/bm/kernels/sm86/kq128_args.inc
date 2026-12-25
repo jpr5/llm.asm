@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/kq128_args.inc - predicates and argument writers of the
-; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89),
+; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles),
 ; the dense IMMA GEMMs' conditions (p_kqd) with M a multiple of 128.
 ;
 ; The gate|up product with its SwiGLU (p_kh_glu, q_kh_glu) writes the down
@@ -474,7 +474,7 @@ p_kg_whole:
     xor eax,eax
     test dword [rdi+OPA_M],127
     jnz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jz .r
     mov edx,[rdi+OPA_WT]
@@ -527,6 +527,8 @@ kg_split:
     mov ebx,[rel ops_ctx+OC_SMS]
     test ebx,ebx
     jz .no
+    cmp dword [rdi+OPA_K],KQ_FEW        ; (kq_ctas)
+    jbe .no
     mov r8d,[rdi+OPA_ROWS]
     add r8d,127
     shr r8d,7
@@ -561,15 +563,33 @@ kg_split:
     pop rdx
     ret
 
-; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split)
+; p_kg: a Q4_K or Q6_K product on tiles of 128 rows that stream-K splits (kg_split). Another
+; split rounds the sums in another order, so without the rows under test only the kind of file
+; takes it whose logits were compared with it: the 27B's (5,120 values in a row) on Ada, on
+; another GPU only Qwen3.8's, which has an MTP block (Qwen3.5-27B and 3.6-27B don't)
+extern g_q35_mtp
 p_kg:
+    xor eax,eax
+    call f35_new
+    jz .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .any
+    call kh_sm89
+    or eax,[rel g_q35_mtp]
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_K],5120
+    je .any
+    cmp dword [rdi+OPA_M],5120
+    jne .r
+.any:
     call p_kq
     test eax,eax
     jz .r
     xor eax,eax
     test dword [rdi+OPA_M],127
     jnz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jnz kg_split
 .r: ret
@@ -665,7 +685,7 @@ p_kg_glu:
     call p_glu_kq
     test eax,eax
     jz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jz .r
     mov edx,WT_Q4_K                     ; the 64 x 128 GEMM over both: whole tiles
@@ -727,8 +747,6 @@ q_kg_glu:
     mov [r12+OC_Q8X_SC],r14
     mov [r12+OC_Q8X_SS],r15
     lea r14,[rel q_kg_whole]
-    test dword [rel ops_mode],PM_FTEST
-    jz .whole
     mov rdi,rbx
     call p_kg
     test eax,eax

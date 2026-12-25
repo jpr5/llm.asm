@@ -48,6 +48,7 @@ CPU engine:
                       key and 2 value heads) in 0, gated attention (8 heads of 256 on 1 KV head) in 1;
                       16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
                       expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
+  synth-q3moe-f4.gguf, synth-q35moe-f4.gguf  the two in shapes that fast mode takes too: rows of 1024, 8 of 128 or 256 experts
   synth-nm-g4.gguf    nemotron_h (the types of NVIDIA's Nemotron 3 Nano 4B Q4_K_M): dim 192 (3136's kind: a multiple of
                       128 and 64 more), blocks M F A M F; a mixer has 16 heads of 80, state 128, 8 groups (ssm_in's
                       4,624 rows no multiple of 64); attention 10 heads of 128 on 2 KV heads (5 each); FFN 512; the
@@ -300,8 +301,9 @@ def build_q35(rng, big=False, ud=False):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
-def build_moe(rng, q3m):
-    """aarch64/tests/gen_moe_gguf.py's files in the shapes the op runtime's rows take."""
+def build_moe(rng, q3m, fast=False):
+    """aarch64/tests/gen_moe_gguf.py's files in the shapes the op runtime's rows take; fast: fast mode's too, which has
+    them for the real files' counts of experts alone, 8 of 128 or 256, and rows of 1024."""
     import gen_moe_gguf as gm
     tpl = open(os.path.join(g.HERE, "qwen3_chat_template.jinja" if q3m else "qwen36_chat_template.jinja"), "rb").read()
     types = {"ffn_gate_exps.weight": g.T_Q4_K, "ffn_up_exps.weight": g.T_Q4_K, "token_embd.weight": g.T_Q4_K}
@@ -309,11 +311,13 @@ def build_moe(rng, q3m):
         types.update({"attn_q.weight": g.T_Q4_K, "attn_k.weight": g.T_Q4_K, "attn_v.weight": g.T_Q4_K,
                       "attn_output.weight": g.T_Q4_K, "ffn_down_exps.weight": g.T_Q4_K,
                       "blk.0.ffn_down_exps.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K})
-        return gm.build(rng, tpl, q3m=True, dim=512, layers=2, heads=8, kv_heads=1, head_dim=128, E=8, used=3,
+        return gm.build(rng, tpl, q3m=True, dim=1024 if fast else 512, layers=2, heads=8, kv_heads=1, head_dim=128, E=128 if fast else 8, used=8 if fast else 3,
                         F=256, head=g.T_Q6_K, mtypes=types)
     del types["token_embd.weight"]                      # (Q8_0)
     types.update({"ffn_down_exps.weight": g.T_Q5_K, "blk.1.ffn_down_exps.weight": g.T_Q6_K})
-    return gm.build(rng, tpl, dim=512, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2, E=16, used=4,
+    if fast:
+        types["blk.1.ffn_down_exps.weight"] = g.T_Q5_K
+    return gm.build(rng, tpl, dim=1024 if fast else 512, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2, E=256 if fast else 16, used=8 if fast else 4,
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
 
 
@@ -427,6 +431,7 @@ def main():
                        ("synth-q35-ud.gguf", lambda r: build_q35(r, True, True)),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
+                       ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),

@@ -142,17 +142,18 @@
         .equ    KO_q35_k_conv4_l2_fused, 0x120500
         .equ    KO_q35_k_delta_gates_precompute, 0x121000
         .equ    KO_q35_k_delta128_prefill, 0x121500
-        .equ    KO_q35_k_delta128_fast, 0x124700
-        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x125200
-        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x125700
-        .equ    KO_q35_k_flash256_half, 0x126500
-        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x129500
-        .equ    KO_q35_k_attn_gate_256_stripes, 0x12bd00
-        .equ    KO_q35_k_attn_merge_stripes, 0x12c800
-        .equ    KO_q35_k_attn_gate_256_half, 0x12d300
-        .equ    KO_q35_k_gemm_q4k_hmma_t, 0x12e300
-        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x130400
-        .equ    KO_q35_k_gemm_q6k_hmma_t, 0x132a00
+        .equ    KO_q35_k_delta128_prefill_c4, 0x124700
+        .equ    KO_q35_k_delta128_prefill_c2, 0x126400
+        .equ    KO_q35_k_delta128_fast, 0x127500
+        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x128000
+        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x128500
+        .equ    KO_q35_k_flash256_half, 0x129300
+        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x12c300
+        .equ    KO_q35_k_attn_gate_256_stripes, 0x12eb00
+        .equ    KO_q35_k_attn_merge_stripes, 0x12f600
+        .equ    KO_q35_k_attn_gate_256_half, 0x130100
+        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x131100
+        .equ    KO_k_f16p, 0x133700
 // Their registers, shared memory and block
         .equ    KR_k_causal_gqa_batch_f16_outf16, 64
         .equ    KS_k_causal_gqa_batch_f16_outf16, 0x4000
@@ -238,6 +239,12 @@
         .equ    KR_k_x_attn_m, 72
         .equ    KS_k_x_attn_m, 0x1000
         .equ    KB_k_x_attn_m, 128
+        .equ    KR_k_x_attn_ma, 72
+        .equ    KS_k_x_attn_ma, 0x1000
+        .equ    KB_k_x_attn_ma, 128
+        .equ    KR_k_x_attn_ma_h64, 72
+        .equ    KS_k_x_attn_ma_h64, 0x1000
+        .equ    KB_k_x_attn_ma_h64, 128
         .equ    KR_k_x_attn_p, 248
         .equ    KS_k_x_attn_p, 0x18000
         .equ    KB_k_x_attn_p, 256

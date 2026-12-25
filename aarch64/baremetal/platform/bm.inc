@@ -37,6 +37,25 @@
         ret
 .endm
 
+// the generic timer's event stream, on this core: WFE ends at least every
+// 2^16 ticks (65 us at 1 GHz), so that a core that waits can look at the
+// watchdog. An isb has to follow.
+.macro  EVENT_STREAM tmp
+        mrs     \tmp, cntkctl_el1
+        bic     \tmp, \tmp, #0xF8               // EVNTI, EVNTDIR
+        orr     \tmp, \tmp, #(15 << 4)
+        orr     \tmp, \tmp, #(1 << 2)           // EVNTEN
+        msr     cntkctl_el1, \tmp
+        mrs     \tmp, CurrentEL
+        tbz     \tmp, #3, 9999f
+        mrs     \tmp, cnthctl_el2
+        bic     \tmp, \tmp, #0xF8
+        orr     \tmp, \tmp, #(15 << 4)
+        orr     \tmp, \tmp, #(1 << 2)
+        msr     cnthctl_el2, \tmp
+9999:
+.endm
+
 // print a literal on the console (after ExitBootServices)
 .macro  KPUTS text
         .pushsection .rodata
@@ -120,11 +139,12 @@
 .equ    CFG_MODEL_CRC,  224             // what a replay receipt says of the image (receipt.s)
 .equ    CFG_VERSION,    232
 .equ    CFG_COMMIT,     240
+.equ    CFG_WATCHDOG,   248             // watchdog=N: seconds without a step (watchdog.s)
 .ifdef BM_SELFTEST
-.equ    CFG_SELFTEST,   248             // test image only: selftest.s
-.equ    CFG_COUNT,      32
+.equ    CFG_SELFTEST,   256             // test image only: selftest.s
+.equ    CFG_COUNT,      33
 .else
-.equ    CFG_COUNT,      31
+.equ    CFG_COUNT,      32
 .endif
 .equ    CFG_BUF_SIZE,   4096
 
@@ -152,7 +172,8 @@
 .equ    LOAD_FAILED,    32              // 1: engine_load returned an error; 2: the model check failed
 .equ    LOAD_FAILED_CHECK, 2
 .equ    LOAD_PEAK,      40              // the most LOAD_MEM was during the load step
-.equ    LOAD_SIZE,      48
+.equ    LOAD_WANT,      48              // the last allocation there was no room for, or 0
+.equ    LOAD_SIZE,      56
 .equ    PARTS_MAX,      99              // files a model may be stored in (parts.s)
 
 // --- UART kinds (g_uart_type) ---

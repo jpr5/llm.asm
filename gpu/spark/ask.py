@@ -250,7 +250,7 @@ def judge(questions, lines, rounds=ROUNDS):
 
 
 def options(ap):
-    ap.add_argument("--how", type=int, choices=range(64), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--how", type=int, choices=range(256), help="how the engine asks for memory (gpu/spark/spark.inc)")
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 

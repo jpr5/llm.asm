@@ -159,7 +159,7 @@ global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
-global g_arch_buf, ops_why, s_untested, s_fast_off
+global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -510,6 +510,7 @@ q35_untried:
 .t: lea rdi,[rel s_k_nextn]
     call meta_value
     jc .nomtp
+    mov [rel g_q35_mtp],eax
     test eax,eax
     jnz .new
 .nomtp:
@@ -6198,6 +6199,7 @@ rope_host:      resd MAX_CHUNK * MAX_ROPE
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
+g_q35_mtp:      resd 1                  ; a Qwen3.5 file's MTP blocks (q35_untried)
 alignb 8
 g_mgname:       resb MG_NAME + 8        ; mark_groups' other names
 alignb 8

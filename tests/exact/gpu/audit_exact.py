@@ -30,7 +30,7 @@ from sm86_macros import ctrl_fields  # noqa: E402
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
-       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_q5r.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n'
        '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n%include "exact_attn35q.inc"\n%include "exact_dot4.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_nmoe.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
@@ -56,6 +56,13 @@ def extend(cta):
         else:
             setattr(cta, "x" + n, getattr(xemu.Cta, "x" + n))
     cta.regs_of = regs_of
+    s2r = cta.xS_S2R
+
+    def xS_S2R(self, w, a, g):
+        if a[2] == 0x03:                 # SR_VIRTID: SM 0
+            return self.setr(w, a[1], np.zeros(emu.WARP, np.uint32), g)
+        return s2r(self, w, a, g)
+    cta.xS_S2R = xS_S2R
 
 
 extend(emu.Cta)

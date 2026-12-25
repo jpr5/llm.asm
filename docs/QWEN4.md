@@ -177,7 +177,7 @@ On an L4 (AWS g6.xlarge, driver 595, December 24, 2026), Unsloth's UD-IQ4_XS and
 - In exact mode with drafts, the five recorded requests gave the recorded answers, and three answers of 192 tokens the CPU engine's tokens.
 - It took about 110 MiB more of the card's memory.
 
-An A10G (AWS g5.xlarge) and an L40S (g6e.xlarge) passed the same checks on the same day.  On the L4 the logits were also the same bytes after a prompt of 1,500 tokens, in both modes.
+An A10G (AWS g5.xlarge) and an L40S (g6e.xlarge) passed the same checks on the same day.  On the A10G and the L4 the logits were also the same bytes after a prompt of 1,500 tokens, in both modes.
 
 `tieops`, 192 tokens after a short prompt, the middle of three runs, tokens/s:
 

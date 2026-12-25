@@ -4383,6 +4383,11 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q4
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
+# (past the positions where its indexer keeps every cell: the kernels each, then whole prompts and generated tokens)
+.PHONY: test-exact-gpu-prompts-q4idx
+test-exact-gpu-prompts-q4idx: $(Q35_TARGET)
+	$(PYTHON) tests/exact/gpu/test_x4i.py
+	sh scripts/gpu/test_exact_prompts.sh q4idx
 # Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
 # CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)

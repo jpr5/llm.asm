@@ -5127,6 +5127,25 @@ rope_angles:
     inc ebx
     cmp ebx,r13d
     jb .xp
+    ; Qwen4's indexer: after them the first position's of the block that the rows find begun
+    mov rax,'qwen4exp'
+    cmp [rel g_arch_buf],rax
+    jne .all
+    mov rcx,[rel g_rope_dims]
+    cmp rcx,128
+    ja .all
+    mov eax,r13d
+    inc r13d
+    imul rax,rcx
+    shr rcx,1
+    lea rdi,[rel rope_host]
+    lea rdi,[rdi+rax*4]
+    lea rsi,[rdi+rcx*4]
+    lea rdx,[rel rope_freq]
+    mov r8d,r12d
+    and r8d,-4
+    call compute_rope_cs
+.all:
     mov eax,r13d
     imul rax,[rel g_rope_dims]
     lea rdx,[rax*4]
@@ -6456,6 +6475,7 @@ align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
+global g_angles_va
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
 global g_xcount

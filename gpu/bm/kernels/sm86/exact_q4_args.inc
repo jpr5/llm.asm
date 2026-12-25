@@ -730,6 +730,176 @@ a_x4_mg:
     mov r9,[rel xm_list]
     jmp x4_gu
 
+%ifndef SASS_SM120
+; ---- the indexer (exact_q4i.inc): four heads of 128, blocks of four cells
+extern g_angles_va
+p_x4_idx:
+    xor eax,eax
+    cmp dword [rdi+QSA_KPOOL],4
+    jne .r
+    cmp dword [rdi+QSA_NH],4
+    jne .r
+    cmp dword [rdi+QSA_HD],128
+    jne .r
+    cmp dword [rdi+QSA_ROT],64
+    jne .r
+    mov ecx,[rdi+QSA_TOP]
+    test ecx,3
+    jnz .r
+    test dword [rel g_max_seq],3
+    jnz .r
+    add ecx,3
+    mov [rel q4_qsa_end],ecx
+    inc eax
+.r: ret
+
+; q4_sparse(rsi' = context in rdx, ecx = rows) -> eax 1: a token of these has more whole blocks than are kept
+q4_sparse:
+    xor eax,eax
+    add ecx,[rdx+OC_START]
+    cmp ecx,[rel q4_qsa_end]
+    seta al
+    ret
+
+; the queries and the keys; the blocks' keys; past the dense positions the scores and the choice
+a_x4_idx:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov r14,rcx
+    mov ecx,[rbx+OPA_ROWS]
+    call q4_sparse
+    mov r13d,eax
+    mov rcx,r14
+    mov r14,[r12+OC_STATE]
+    add r14,Q35_DENSE_STATE
+    mov rax,[rbx+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rbx+QSA_RAW]
+    mov [rdi+0x178],rax
+    mov rax,[rel g_angles_va]
+    mov [rdi+0x180],rax
+    mov [rdi+0x188],r14
+    mov dword [rdi+0x190],4
+    mov eax,[rbx+QSA_EPS]
+    mov [rdi+0x194],eax
+    lea eax,[r13*4+1]                   ; (x 0: the key)
+    mov r8d,[rbx+OPA_ROWS]
+    GRID eax,r8w,1
+    QNEW k_x_ipool, 88, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+QSA_RAW]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+QSA_POOL]
+    mov [rdi+0x168],rcx
+    mov rcx,[rbx+OPA_W1]
+    mov [rdi+0x170],rcx
+    mov rcx,[rel g_angles_va]
+    mov [rdi+0x178],rcx
+    mov [rdi+0x180],r14
+    mov ecx,[rbx+OPA_ROWS]
+    mov [rdi+0x188],ecx
+    mov edx,[rbx+QSA_EPS]
+    mov [rdi+0x18c],edx
+    shr ecx,2
+    inc ecx
+    QG rax, ecx, 1, 1
+    test r13d,r13d
+    jz .r
+    QNEW k_x_iscore, 208, 0x8000, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+OPA_IN_VA]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+QSA_POOL]
+    mov [rdi+0x168],rcx
+    mov rcx,[rbx+OPA_A3_VA]
+    mov [rdi+0x170],rcx
+    mov [rdi+0x178],r14
+    mov edx,[rbx+OPA_ROWS]
+    mov [rdi+0x180],edx
+    mov ecx,[rel g_max_seq]
+    shr ecx,2
+    mov [rdi+0x184],ecx
+    add ecx,63
+    shr ecx,6
+    add edx,7
+    shr edx,3
+    QG rax, ecx, edx, 1
+    QNEW k_x_isel, 72, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    mov rcx,[rbx+OPA_A3_VA]
+    mov [rdi+0x160],rcx
+    mov rcx,[rbx+OPA_OUT_VA]
+    mov [rdi+0x168],rcx
+    mov [rdi+0x170],r14
+    mov ecx,[rel g_max_seq]
+    shr ecx,2
+    mov [rdi+0x178],ecx
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+0x17c],ecx
+    mov ecx,[rbx+QSA_TOP]
+    shr ecx,2
+    mov [rdi+0x180],ecx
+    mov ecx,[rbx+OPA_ROWS]
+    QG rax, ecx, 1, 1
+.r: add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; the attention over the chosen blocks: groups of eight, past the dense positions
+p_x4_att:
+    cmp dword [rdi+OPA_A3+4],NO_ACT     ; A4: the lists
+    je .no
+    cmp dword [rdi+ATA_KPOOL],4
+    jne .no
+    mov ecx,[rdi+OPA_ROWS]
+    mov rdx,rsi
+    call q4_sparse
+    test eax,eax
+    jz .no
+    mov eax,[rdi+ATA_KVSTRIDE]
+    test eax,4 * 1024 - 1
+    jnz .no
+    cmp eax,32768 * 1024
+    ja .no
+    mov eax,[rdi+ATA_NKV]
+    shl eax,3
+    cmp eax,[rdi+ATA_NH]
+    je p_x35_att_any
+.no:
+    xor eax,eax
+    ret
+
+a_x4_att:
+    call a_x35_attn_q
+    mov rax,[rsi+OPA_A3_VA+8]
+    mov [rdi+0x1b8],rax
+    mov eax,[rel q4_qsa_end]
+    sub eax,3
+    mov [rdi+0x1c4],eax                 ; the cells kept at most
+    shr eax,2
+    add eax,4
+    mov [rdi+0x1c0],eax                 ; the lists' row (families/qwen4.asm isl)
+    ret
+%endif
+
 section .bss
 alignb 16
 x4_opa:         resb OPA_SIZE

@@ -68,7 +68,7 @@ scratch max(hdim, max(vd, qd))
 ; activations and states
 u32 kvb     = 2 + 2 * EXACT
 
-context cap=65536 per_pos=nfull*2*kvb*kvd+DRAFT*8*kvd reserve=WTS+1073741824
+context cap=65536 per_pos=nfull*2*kvb*kvd+(MAXSEQ > dense ? nfull*(ikd+ikd/4)*kvb : 0)+DRAFT*8*kvd reserve=WTS+1073741824
 
 tensor  emb       "token_embd.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
 tensor  head      "output.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=rows(emb)

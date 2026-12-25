@@ -1574,6 +1574,11 @@ pack_ctx_max:
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     and eax,-32
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_XTEST  ; past them: exact_q4i.inc, which no card has run
+    jz .r
+    mov eax,32768
+%endif
     ret
 .any:
     xor eax,eax

@@ -169,13 +169,13 @@ def t_attn(rng):
 GROUPS = {"key": t_key, "score": t_score, "choice": t_choice, "attn": t_attn}
 
 
-def main():
+def main(groups=()):
     rng, ok = np.random.default_rng(41), True
-    for g in sys.argv[1:] or GROUPS:
+    for g in groups or GROUPS:
         ok &= GROUPS[g](rng)
     print("test_x4i: " + ("all PASS" if ok else "FAILED"))
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

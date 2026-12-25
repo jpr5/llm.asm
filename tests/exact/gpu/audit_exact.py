@@ -7,7 +7,7 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
     cycles to a guard or select) against its first reader on every path from
     its producer (fall-through and branch targets), over the whole image
-  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35 and test_x4's cases, plus k_x_copy, (--only: test_xgemma,
+  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_x4 and test_x4i's cases, plus k_x_copy, (--only: test_xgemma,
     test_gemma_fast and test_xmuse's too), run on
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
@@ -40,7 +40,7 @@ MADE = []
 # test_xattn takes longer than all the others together: its heads of 64 (the groups named *_h64) are a share
 # of their own. A module of the whole run that is in none, or in two, stops every run
 PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35"],
-         "rest": ["test_xrows", "test_xheads", "test_xmoe", "test_xk64", "test_xgptoss", "test_xmath", "test_xmamba", "test_xnmoe", "test_xink", "test_x4"]}
+         "rest": ["test_xrows", "test_xheads", "test_xmoe", "test_xk64", "test_xgptoss", "test_xmath", "test_xmamba", "test_xnmoe", "test_xink", "test_x4", "test_x4i"]}
 
 
 def extend(cta):
@@ -246,12 +246,13 @@ def main():
     import test_xink
     import test_x35
     import test_x4
+    import test_x4i
     import test_xheads
     import test_xgemma
     import test_gemma_fast
     import test_gemma_tile
     import test_xmuse
-    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_x4, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
+    mods = (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_xink, test_x35, test_x4, test_x4i, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
     own = (test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse)
     if sorted(sum(PARTS.values(), [])) != sorted(m.__name__ for m in mods if m not in own):
         sys.exit("audit_exact.py: PARTS are not the modules of the whole run, each once")

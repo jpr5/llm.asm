@@ -42,6 +42,8 @@
 # Unsloth's UD-IQ4_XS of Qwen4-35B-A3B: IQ4_XS and Q4_K experts, Q5_K, Q6_K and BF16
 # matrices): a few tokens and a decode step; a chunk of 16 (the GEMMs by expert), one of
 # 4 and a decode step. The emulator takes long over this file; CASES="1 5:4 20" for more.
+# q4idx: such a file whose indexer keeps 16 cells, past them: a chunk that crosses 19 positions, generated tokens that
+# cross them, chunks of 8.  Needs cc too.
 # gptoss: synth-gptoss.gguf (gpt-oss's shapes: MXFP4 experts, rows of 320 and
 # 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
 # prompts and a chunk past the window with two generated tokens; and
@@ -83,6 +85,9 @@ q35moe)
 q4)
 	out=$out-q4; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/qwen4-ud.gguf; cases=${CASES:-3+1 20:16+1}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
+q4idx)
+	out=$out-q4idx; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/q4idx.gguf; cases=${CASES:-20 17+4 24:8+2}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
 gptoss)
 	out=$out-gptoss; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-gptoss.gguf $out/synth-gptoss-e.gguf $out/synth-gptoss-q8.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
@@ -123,6 +128,18 @@ if [ "${1:-}" = groups ]; then
 elif [ "${1:-}" = q4 ]; then
 	mkdir -p "$out/lib"
 	python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only qwen4-ud > "$out/gguf.log"
+elif [ "${1:-}" = q4idx ]; then
+	python3 - "$top" "$out" <<'P'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "tests/exact"))
+import models_test as M
+blob, table = M.qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=16, ih=4), table=M.IQ4NL, ffn_gate_exps=M.IQ4XS,
+                      ffn_up_exps=M.IQ4XS, ffn_down_exps=M.Q4K, attn_qkv_gate=M.Q5K, hc_attn_up=M.Q6K, hc_ffn_up=M.Q6K, ple_key=M.BF16T, ple_value=M.BF16T,
+                      token_embd=M.Q5K, output=M.Q6K)
+for name, b in (("q4idx.gguf", blob), ("q4idx.gguf.ple", table)):
+    with open(os.path.join(sys.argv[2], name), "wb") as f:
+        f.write(b)
+P
 elif [ -n "${1:-}" ]; then
 	for m in $model; do python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only "${m##*/}"; done > "$out/gguf.log"
 elif [ ! -f "$model" ]; then

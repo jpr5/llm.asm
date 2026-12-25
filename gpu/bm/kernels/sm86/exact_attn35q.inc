@@ -293,7 +293,7 @@ k_x_attn35_q:
     S_MOV_C0            240, 0x1b8, CTRL_ALU(1)
     S_MOV_C0            241, 0x1bc, CTRL_ALU(4)
     S_IMAD_I            243, R3, 4, R1, CTRL_ALU(1)            ; the token: four a CTA
-    S_MOV_C0            244, 0x1c0, CTRL_ALU(5)
+    S_MOV_C0            244, 0x1c0, CTRL_ALU(6)
     S_IMAD_R            243, 243, 244, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   240, 243, 4, 240, CTRL_ALU(1)
 %endif

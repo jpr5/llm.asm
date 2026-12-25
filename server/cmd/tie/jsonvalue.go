@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 type object struct {
@@ -236,9 +238,9 @@ func dumpNumber(n json.Number) string {
 	case math.IsInf(f, -1):
 		return "-Infinity"
 	case e != 0 && (e < 1e-4 || e >= 1e16):
-		return strconv.FormatFloat(f, 'e', -1, 64)
+		return decimal.Format(f, 'e', 64)
 	}
-	s := strconv.FormatFloat(f, 'f', -1, 64)
+	s := decimal.Format(f, 'f', 64)
 	if !strings.Contains(s, ".") {
 		s += ".0"
 	}

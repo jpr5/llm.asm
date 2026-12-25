@@ -261,7 +261,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 
 | no-OS image | A10G (g5.xlarge) | L4 (g6.xlarge) | L40S (g6e.xlarge) |
 |---|---|---|---|
-| gpt-oss-20b | exact | exact, fast | not run |
+| gpt-oss-20b | exact | exact, fast | exact |
 | Muse Glimmer 1.5 30B | exact, fast | exact | exact |
 | Gemma 4 26B-A4B | exact | exact, fast | not run |
 | Qwen4-35B-A3B, with its table | not run | exact, fast | not run |
@@ -362,7 +362,7 @@ The model engines prefill it in chunks of up to 512 tokens themselves.
 
 **A large model on AWS.**  A new disk fetches its blocks from the AMI's snapshot when they are
 first read, once at only about 6 MB a second.  Ask EC2 to fetch them ahead, and for a faster disk.  Most of a start is the first reading, which
-goes through the machine's firmware; it took 126 to 182 MB a second, so a disk of more than 300 MB/s
+goes through the machine's firmware; it took 126 to 184 MB a second, so a disk of more than 300 MB/s
 doesn't help it:
 
 ```bash

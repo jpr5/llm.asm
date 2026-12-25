@@ -301,7 +301,7 @@ def build_q35(rng, big=False, ud=False):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
-def build_moe(rng, q3m, fast=False):
+def build_moe(rng, q3m, fast=False, other=(), **more):
     """aarch64/tests/gen_moe_gguf.py's files in the shapes the op runtime's rows take; fast: fast mode's too, which has
     them for the real files' counts of experts alone, 8 of 128 or 256, and rows of 1024."""
     import gen_moe_gguf as gm
@@ -317,8 +317,9 @@ def build_moe(rng, q3m, fast=False):
     types.update({"ffn_down_exps.weight": g.T_Q5_K, "blk.1.ffn_down_exps.weight": g.T_Q6_K})
     if fast:
         types["blk.1.ffn_down_exps.weight"] = g.T_Q5_K
+    types.update(other)
     return gm.build(rng, tpl, dim=1024 if fast else 512, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2, E=256 if fast else 16, used=8 if fast else 4,
-                    F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
+                    F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types, **more)
 
 
 def build_nemotron(rng):

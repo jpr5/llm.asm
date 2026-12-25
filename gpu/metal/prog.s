@@ -1821,6 +1821,15 @@ xrope_tables:
         bl      rope_yarn
         str     w0, [sp, #64]
 3:
+.ifdef NVOPS
+        LADR    x0, g_xinv
+        mov     x1, x20
+        LDRG    x2, g_xrope
+        bl      oss_yarn                        // gpt-oss's own (gpu/arm64/moe.s)
+        cbz     w0, 31f
+        str     w0, [sp, #64]
+31:
+.endif
         lsr     x20, x20, #1                    // half
         LADR    x0, g_m
         ldr     x21, [x0, #M_CTX]

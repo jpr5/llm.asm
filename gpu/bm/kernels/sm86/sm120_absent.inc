@@ -44,11 +44,25 @@
 %define SM86ONLY_ma_k_moe_scatter_add
 ; the pack's own of the kinds that newx_rows.inc has (exact_gemvr.inc, exact_gemms.inc) which
 ; new120_rows.inc doesn't: their launchers (exact_moe_args.inc) are here
-%define k_x_gr_q4kg pack_absent
-%define k_x_cvg_iq4xs pack_absent
-%define k_x_gs_q4kg pack_absent
 %define k_x_tiles pack_absent
 %define k_gm_tiles pack_absent
 %define k_x_gw_q80 pack_absent
 %define k_x_gw_q4k pack_absent
 %define k_x_gw_q4kg pack_absent
+; the lists of experts (moe_lists_args.inc) name these too: other models' kernels, and older ones
+; that an sm120 build never had
+%define k_x_gw_mx pack_absent
+%define k_x_gt_mx pack_absent
+%define k_x_gt_q80 pack_absent
+%define k_x_gt_q40 pack_absent
+%define k_x_gv_mx pack_absent
+%define k_x_gv_q80 pack_absent
+%define k_x_nm_act pack_absent
+%define k_x_nm_act2 pack_absent
+%define k_x_nm_tiles pack_absent
+%define k_x_gd_q40 pack_absent
+%define k_x_ge_q40 pack_absent
+%define k_x_moe_sum_r pack_absent
+%define k_x_ink_act pack_absent
+%define k_x_ge_nv pack_absent
+%define k_x_gs_nv pack_absent

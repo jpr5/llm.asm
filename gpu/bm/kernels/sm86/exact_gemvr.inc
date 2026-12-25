@@ -880,6 +880,7 @@ XGVR k_x_ge_q40, 7, 2, 1
 XGVR k_x_ge_q4k, 2, 2, 1
 XGVR k_x_ge_q6k, 4, 2, 1
 XGVR k_x_gr_q80s, 0, 3
+%endif
 XGVR k_x_gr_q4kg, 3, 2
 XGVR k_x_gr_iq4xs, 5, 2
 
@@ -994,4 +995,3 @@ k_x_cvg_iq4xs:
     %endrep
     S_BRA               .lp, PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
-%endif

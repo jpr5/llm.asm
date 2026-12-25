@@ -316,7 +316,7 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/q4ksel.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
 $(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
@@ -747,7 +747,7 @@ $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 $(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -2524,7 +2524,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2864,20 +2864,24 @@ test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGE
 #   make test-nemotron-x86         the x86 engine
 #   make test-nemotron-cross       x86-64 host: the x86 engine and the ARM exact and run-time
 #                                  builds (exact mode), byte for byte
+# Under qemu the ARM exact build also runs as on a CPU without i8mm (Neoverse N1), and the
+# x86 engine also with its AVX2 kernels: the same bytes.
 .PHONY: test-nemotron-a64 test-nemotron-x86 test-nemotron-cross
+NEMOTRON_N1 = $(if $(strip $(A64_RUN)),--native "n1=$(A64_RUN_N1) $(A64_EXACT_TARGET)",)
 test-nemotron-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(NEMOTRON_TEST_ARGS)
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(NEMOTRON_N1) $(NEMOTRON_TEST_ARGS)
 
 test-nemotron-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
-		--bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
+		--bin "avx2=$(TARGET) --kernel avx2" --bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
 
 test-nemotron-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-cross --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
+		--native "avx2=$(TARGET) --kernel avx2" $(NEMOTRON_N1) \
 		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
 
 # Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
@@ -4194,6 +4198,17 @@ test-exact-gpu-audit-f64:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
+# The mixtures' kernels (gpt-oss, Qwen3.5 and 3.6, Qwen4) as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
+# hazard under Blackwell's distances ends it (needs nasm, python3 with numpy, cc)
+.PHONY: test-exact-gpu-moe120
+test-exact-gpu-moe120:
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgptoss.py gemms gemv act sum rdots norm bias
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xk64.py embed gemv
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x4.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_x35.py dot
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xheads.py
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)

@@ -132,6 +132,9 @@ wsel:
         cbz     x9, 9f
         LDRG    x10, g_mine                     // (mine_rows': an embedding reads the file's)
         cbz     x10, 1f
+        ldr     w10, [x12, #NT_ONLY2]
+        cmp     w10, #2                         // (a matrix that has become other rows in place)
+        b.eq    2f
         LADR    x10, g_opa
         ldr     w10, [x10, #OPA_OP]
         cmp     w10, #OP_EMBED
@@ -259,12 +262,17 @@ do_op:
 20:     ldr     w9, [x20, #OPA_OP]
         cmp     w9, #OP_LAST_ROW                // reads the prompt's rows, also from a head
         b.eq    201f
-        cmp     w9, #OP_NORM                    // and so does a head's norm of a chunk's last row
+        cmp     w9, #OP_HC_PRE                  // and so does a head's norm of a chunk's last row,
+        b.ne    202f                            // Qwen4's streams' too
+        ldr     w10, [x20, #HCA_FLAGS]
+        tbz     w10, #0, 21f
+        b       203f
+202:    cmp     w9, #OP_NORM
         b.ne    21f
         ldr     w10, [x20, #NRA_FLAGS]
         tst     w10, #NRF_LAST
         b.eq    21f
-        LDRG    x10, g_chunk
+203:    LDRG    x10, g_chunk
         cbz     x10, 21f
 201:    ldr     w0, [x20, #OPA_IN]
         LADR    x1, g_acth
@@ -486,11 +494,30 @@ place:
         ldr     w10, [x10, w20, uxtw #2]
         ldr     w0, [x19, #TR_TYPE]
         cbz     w10, 1f
-        cmp     w0, #31
-        b.hi    9f
-        lsr     w10, w10, w0
+        cmp     w0, #WT_MXFP4                   // (in the masks' bit 31)
+        mov     w11, #31
+        csel    w11, w11, w0, eq
+        ccmp    w0, #31, #0, ne
+        b.hs    9f
+        lsr     w10, w10, w11
         tbz     w10, #0, 9f
-1:      bl      layout_of
+1:      cmp     w0, #WT_IQ4_NL                  // Qwen4's table: it stays in its file's mapping
+        b.eq    6f
+        LDRG    x11, g_prog
+        ldr     w11, [x11, #PH_LAY]
+        cmp     w11, #LAY_GGUF
+        b.ne    11f
+        LADR    x9, gguf_blocks                 // types that no row converts: read as the file has them
+12:     ldrh    w10, [x9]
+        cbz     w10, 11f
+        cmp     w10, w0
+        b.eq    13f
+        add     x9, x9, #6
+        b       12b
+13:     ldrh    w10, [x9, #4]
+        ldrh    w9, [x9, #2]
+        b       7f
+11:     bl      layout_of
         cbz     x0, 9f
         ldp     w9, w10, [x0, #PL_BLK_ELEMS]
         LDRG    x11, g_prog
@@ -517,6 +544,20 @@ place:
         str     x10, [x21, #NT_VA]              // an offset, until there is memory
         add     x10, x10, x9
         SETG    x10, g_wbytes
+        b       8f
+6:      ldr     x13, [x19, #TR_NE0]             // blocks of 32 values, 18 bytes
+        tst     x13, #31
+        b.ne    9f
+        lsr     x14, x13, #5
+        mov     x9, #18
+        mul     x14, x14, x9
+        mov     w9, #LAY_HOST
+        stp     w14, w9, [x21, #NT_STRIDE]
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_FILE]
+        ldr     x10, [x19, #TR_OFF]
+        add     x9, x9, x10
+        str     x9, [x21, #NT_VA]
         b       8f
 7:      ldr     x13, [x19, #TR_NE0]             // the file's data as it is, whole
         udiv    x14, x13, x9
@@ -720,14 +761,31 @@ alt_rows:
         cmp     w9, #FAM_QWEN35                 // made planes in place
         b.ne    8f
         ldr     w9, [x19, #TR_TYPE]
-        cmp     w9, #WT_Q8_0
+        cmp     w9, #WT_BF16                    // (Qwen4's: rows of their own, as exact mode's)
+        b.ne    14f
+        mov     x0, x19
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]
+        cbz     w9, 8f
+        ldr     x9, [x19, #TR_NE0]
+        tst     x9, #255
+        b.ne    8f
+        mov     w10, #1
+        str     w10, [x1, #NT_ONLY2]
+        b       7f
+14:     cmp     w9, #WT_Q8_0
         b.ne    8f
         ldr     x9, [x19, #TR_NE0]
         cmp     x9, #8192
         b.hi    8f
         tst     x9, #255
         b.ne    8f
-        ldp     x9, x10, [x19]
+        LDRG    x9, g_moe                       // with experts: exact mode's rows (gen.py, MOE), but for alpha and beta
+        cbz     x9, 11f
+        ldr     x9, [x19, #TR_NE1]
+        cmp     x9, #64
+        b.hi    12f
+11:     ldp     x9, x10, [x19]
         cmp     x10, #10
         b.lo    8f
         ldr     w9, [x9]
@@ -742,6 +800,19 @@ alt_rows:
         mov     w0, w9
         mov     w1, #LAY_Q8PLANAR
         UNFRAME
+12:     mov     x0, x19
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]
+        cbz     w9, 8f
+        ldp     x10, x11, [x19]
+        add     x10, x10, x11
+        ldur    w10, [x10, #-12]
+        ldr     w11, =0x7078655f                // ("_exps.weight")
+        cmp     w10, w11
+        b.eq    8f
+        mov     w10, #2
+        str     w10, [x1, #NT_ONLY2]
+        b       7f
 1:      GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    2f
@@ -755,12 +826,30 @@ alt_rows:
         ldr     x9, [x19, #TR_NE0]
         tst     x9, #255
         b.ne    8f
-        mov     w10, #1
+        LDRG    x10, g_moe                      // a file with experts: theirs are read as the file has them, and
+        cbz     x10, 3f                         // Q8_0 matrices become the same rows in place
+        ldp     x10, x11, [x19]
+        add     x10, x10, x11
+        ldur    w10, [x10, #-12]                // ("_exps.weight"; no name of the family's is shorter)
+        ldr     w11, =0x7078655f
+        cmp     w10, w11
+        b.eq    8f
+        ldr     w10, [x19, #TR_TYPE]
+        cmp     w10, #WT_Q8_0
+        b.ne    3f
+        cmp     x9, #8192
+        b.hi    8f
+        mov     w10, #2
+        str     w10, [x1, #NT_ONLY2]
+        b       7f
+3:      mov     w10, #1
         str     w10, [x1, #NT_ONLY2]
         ldr     w10, [x19, #TR_TYPE]
         cmp     w10, #WT_Q6_K
         b.eq    7f
         cmp     w10, #WT_Q5_K
+        b.eq    7f
+        cmp     w10, #WT_BF16
         b.eq    7f
         cmp     w10, #WT_Q4_K
         b.ne    8f
@@ -863,9 +952,11 @@ load:
         ldr     w22, [x1, #NT_STRIDE]
         cbz     w22, 5f
         ldr     x9, [x1, #NT_VA]
+        ldr     w10, [x1, #NT_LAY]
+        cmp     w10, #LAY_HOST
+        b.eq    5f
         add     x9, x9, x28
         str     x9, [x1, #NT_VA]
-        ldr     w10, [x1, #NT_LAY]
         cmp     w10, #LAY_GGUF
         b.eq    5f
         mov     x23, x9                         // to
@@ -936,12 +1027,23 @@ mine_rows:
         mov     x21, x1
         ldr     w9, [x21, #NT_STRIDE]           // (one that the program names)
         cbz     w9, 6f
+        ldp     x9, x10, [x19]                  // (experts stay as the file has them)
+        add     x9, x9, x10
+        ldur    w9, [x9, #-12]
+        ldr     w10, =0x7078655f
+        cmp     w9, w10
+        b.eq    6f
         ldr     x9, [x19, #TR_NE0]
         tst     x9, #255
         b.ne    6f
         ldr     x9, [x19, #TR_NE1]
         tst     x9, #63
         b.ne    6f
+        ldp     x9, x10, [x19]                  // ("hc_ffn_up.weight", of Qwen4's streams, is no such up)
+        add     x9, x9, x10
+        ldurb   w9, [x9, #-14]
+        cmp     w9, #'_'
+        b.eq    42f
         mov     x0, x19                         // the gate and up are one call: both Q4_K, or neither here
         LADR    x1, n_gate
         mov     x2, #15
@@ -958,7 +1060,7 @@ mine_rows:
         mov     x5, #9
         bl      pair_q4k
         cbz     x0, 6f
-        ldr     w0, [x19, #TR_TYPE]
+42:     ldr     w0, [x19, #TR_TYPE]
         bl      layout_of
         ldr     w10, [x0, #PL_DST_BYTES]
         ldr     w11, [x0, #PL_ROW_ALIGN]
@@ -1097,7 +1199,13 @@ derive:
         add     x9, x21, #1                     // an offset, and 1
         str     x9, [x1, #NT_VA2]
         stp     w24, w22, [x1, #NT_LAY2]
-        ldr     x9, [x19, #TR_NE1]
+        ldr     w9, [x1, #NT_ONLY2]
+        cmp     w9, #2                          // (in place: no room of its own)
+        b.ne    13f
+        mov     w9, #1
+        SETG    x9, g_place
+        b       11f
+13:     ldr     x9, [x19, #TR_NE1]
         madd    x9, x22, x9, x21
         add     x9, x9, #255
         and     x9, x9, #~255
@@ -1105,7 +1213,18 @@ derive:
         cbnz    x10, 12f
         mov     x21, x9
         b       11f
-12:     ldr     x9, [x1, #NT_VA]                // fast mode: in place, by way of a scratch for the largest
+12:     ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_BF16
+        b.ne    14f
+        ldr     x9, [x19, #TR_NE1]
+        mul     x9, x22, x9
+        ALLOC   x9
+        add     x26, x0, #1
+        mov     x0, x19
+        bl      nt_of
+        str     x26, [x1, #NT_VA2]
+        b       11f
+14:     ldr     x9, [x1, #NT_VA]                // fast mode: in place, by way of a scratch for the largest
         add     x9, x9, #1
         str     x9, [x1, #NT_VA2]
         ldr     x9, [x19, #TR_NE1]
@@ -1117,6 +1236,8 @@ derive:
         b       1b
 2:      LDRG    x9, g_mine
         orr     x9, x9, x21
+        LDRG    x10, g_place
+        orr     x9, x9, x10
         cbz     x9, 8f
         LDRG    x25, g_bigva
         LDRG    x9, g_round
@@ -1128,7 +1249,9 @@ derive:
         ALLOC   x21
         mov     x25, x0
         b       21f
-20:     ALLOC   x21
+20:     mov     x23, #0
+        cbz     x21, 21f
+        ALLOC   x21
         mov     x23, x0
 21:     mov     w9, #1
         SETG    w9, ops_ctx + OC_B
@@ -1147,7 +1270,11 @@ derive:
         cbz     x9, 4f
         add     x9, x9, x23
         sub     x24, x9, #1
-        str     x24, [x22, #NT_VA2]
+        ldr     w9, [x22, #NT_ONLY2]
+        cmp     w9, #2
+        b.ne    32f
+        ldr     x24, [x22, #NT_VA]
+32:     str     x24, [x22, #NT_VA2]
         LDRG    x9, g_mine                      // (mine_rows has made the Q6_K ones)
         cbz     x9, 31f
         ldr     w9, [x19, #TR_TYPE]
@@ -1351,6 +1478,8 @@ buffers:
         bl      eval
         mov     x28, x0
 71:     LADR    x20, ops_ctx
+        LDRG    x9, g_oss                       // (gpt-oss's fast mode reads exact mode's form, too)
+        cbnz    x9, 73f
         LDRG    x9, g_round
         cbz     x9, 73f
         lsl     x21, x28, #9                    // fast mode's: int8 rows, their scales, a chunk's f16 rows
@@ -1373,7 +1502,7 @@ buffers:
         ALLOC   x21
         SETG    x0, g_wy
 75:     LDRG    x9, g_int8
-        cbz     x9, 72f
+        cbz     x9, 77f
         mov     x22, #0                         // twice: int8 rows, a scale and what a GEMM reads beside them
 74:     lsl     x21, x28, #9
         ALLOC   x21
@@ -1397,7 +1526,8 @@ buffers:
         ALLOC   x21
         str     x0, [x20, #OC_FX]
         bl      glu8_ok
-        b       72f
+77:     LDRG    x9, g_moe                       // (with experts: exact mode's form as well)
+        cbz     x9, 72f
 73:     lsl     x21, x28, #9
         SETG    x21, g_q8e_n
         ALLOC   x21
@@ -1423,7 +1553,17 @@ buffers:
         mul     x21, x9, x10
         ALLOC   x21
         str     x0, [x20, #OC_XATT]
-72:
+72:     LDRG    x9, g_moe                       // the experts' scratch (moe.s)
+        cbz     x9, 76f
+        bl      moe_bytes
+        mov     x21, x0
+        ALLOC   x21
+        bl      moe_room
+        LDRG    x9, g_q4                        // a chunk's rows of the n-gram table
+        cbz     x9, 76f
+        ALLOC2  #(CHUNK * 32 * 128 * 4)
+        bl      ple_room
+76:
         ALLOC2  #STATE_BYTES
         str     x0, [x20, #OC_STATE]
         add     x0, x0, #S_IDS
@@ -1476,12 +1616,14 @@ nv_setup:
 2:      add     x22, x22, #1
         b       1b
 3:      mov     w9, #1                          // (what else the programs serve is not exact here yet:
-        ldr     w11, [x19, #PH_FID]             // "qwen3" and "qwen35" alone)
+        LDRG    x10, g_moe                      // "qwen3", "qwen35", "gpt-oss" and "qwen35moe" alone)
+        cbnz    x10, 31f
+        ldr     w11, [x19, #PH_FID]
         ldr     x10, [x20, #(M_ARCH + 8)]
         add     w11, w11, #4
         cmp     x10, x11
         b.ne    90f
-        SETG    w9, g_exact_arch
+31:     SETG    w9, g_exact_arch
         LADR    x0, s_nextn                     // the blocks that guess ahead, after the layers: not run
         bl      gguf_meta_at
         ldr     x9, [x20, #M_NL]
@@ -1496,6 +1638,17 @@ nv_setup:
         cmp     x0, x27
         csel    x0, x0, x27, lo
         str     x0, [x20, #M_CTX]
+        LDRG    x9, g_q4                        // Qwen4: as long as every position is attended, whole tiles of 32
+        cbz     x9, 32f
+        LADR    x0, s_top
+        bl      gguf_meta_at
+        add     w0, w0, #3
+        and     w0, w0, #~31
+        ldr     x9, [x20, #M_CTX]
+        cmp     x9, x0
+        csel    x9, x9, x0, ls
+        str     x9, [x20, #M_CTX]
+32:
 
         mov     x21, #0                         // the program's tensors in the file
 4:      ldr     w9, [x19, #PH_NTE]
@@ -1737,6 +1890,10 @@ nv_prefill:
         mov     w1, w22
         mov     w2, w21
         bl      set_state
+        ldr     x0, [x24, #OC_IDS]
+        mov     w1, w22
+        mov     w2, w21
+        bl      ple_stage                       // (Qwen4's rows of the n-gram table)
         mov     x9, #1
         SETG    x9, g_chunk
         mov     w0, #0
@@ -1784,6 +1941,11 @@ nv_step:
         mov     w1, w22
         mov     w2, #1
         bl      set_state
+        LADR    x0, g_token
+        str     w19, [x0]
+        mov     w1, w22
+        mov     w2, #1
+        bl      ple_stage
         LADR    x0, g_dec
         bl      run_graph
         add     x22, x22, #1
@@ -1868,6 +2030,10 @@ n_up0:  .ascii  "ffn_up.weight"
 n_gate0: .ascii "gate.weight"
 n_down: .ascii  "ffn_down.weight"
 s_nextn: .asciz "nextn_predict_layers"
+s_top:  .asciz  "attention.indexer.top_k"
+        .balign 2
+gguf_blocks:                                    // type, values and bytes of a block
+        .hword  WT_IQ4_XS, 256, 136, WT_BF16, 1, 2, 1, 1, 2, 0  // (1: f16)
 s_full: .asciz  "the context is full"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
 
@@ -1889,6 +2055,10 @@ g_mode: .skip   8
 g_big:  .skip   8                               // the largest activation's bytes, and where it is
 g_bigva: .skip  8
 g_pos:  .skip   8
+        .globl  g_q4
+g_q4:   .skip   8                               // 1: the file is a Qwen4
+g_token: .skip  8
+g_place: .skip  8                               // 1: derive makes some rows where they are
 g_mine: .skip   8                               // 1: mine_rows made some
         .globl  g_q8c, g_glu8, g_wy
 g_wy:   .skip   8                               // delta_wy's memory, or 0

@@ -147,6 +147,9 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "model_crc", 0
     db      "engine_version", 0
     db      "engine_commit", 0
+    db      "ple", 0
+    db      "ple_sha256", 0
+    db      "ple_crc", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif

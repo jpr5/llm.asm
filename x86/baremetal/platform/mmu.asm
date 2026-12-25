@@ -63,7 +63,7 @@ s_st_nopt:      db "no_page_tables", 0
 %endif
 
 section .text
-global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top, g_nx
+global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top, g_nx, g_mmu_live
 global plat_stack_alloc, plat_stack_free, plat_in_stack_arena, pt_set, mmu_fw_exec
 global g_arena, g_arena_end
 %ifdef BM_CVM

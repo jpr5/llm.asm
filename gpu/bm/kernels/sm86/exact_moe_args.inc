@@ -566,9 +566,9 @@ P_NEW p_x35_mm
 P_NEW p_x35_glu1
 P_NEW p_x35_glub
 %ifndef SASS_SM120
-P_NEWE p_xwv
+P_NEWE p_xwv_few
 P_NEWE p_xgm
-P_NEWE p_xmg
+P_NEWE p_xmg_few
 P_NEWE p_x4_mg_gr
 P_NEW p_gr_few
 P_NEW p_gr
@@ -720,6 +720,19 @@ p_xmg:
     je .r
     cmp qword [rel xm_q8],0
     setne al
+.r: ret
+
+p_xwv_few:                              ; p_xwv, p_xmg, but no prompt's chunk (p_xgm, p_xmg_grp)
+    call p_xwv
+    jmp p_xmg_few.few
+p_xmg_few:
+    call p_xmg
+.few:
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    setb al
 .r: ret
 
 x_mgr:                                  ; the same with exact_gemvr.inc's kernels (gate and up: the row's)

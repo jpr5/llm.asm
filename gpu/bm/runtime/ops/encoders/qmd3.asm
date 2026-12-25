@@ -80,7 +80,9 @@ default rel
 %define DYN_SLOT0       8192
 %endif
 %define PF_DECODE       8192            ; default program prefetch per launch
-%define PF_BATCH        16384
+%define PF_BATCH        16384           ; (the most: ops_qmd_x)
+%define CODE_ROOM       (PF_BATCH + 4096) ; behind each code image: a GPU stops with Xid 31 where it fetches
+                                        ; ahead and nothing is mapped
 %define CFG_DEFAULT     9               ; 32 KiB shared / 96 KiB L1
 %define CFG_BATCH       17              ; 64 KiB shared in batched graphs
 %define ALLOC_SYS       (1 | 2 | 8)     ; GPU_ALLOC_SYSMEM | CPU | LOW_VA
@@ -167,7 +169,7 @@ enc_init:
     ret
 
 ; enc_upload_code() -> rax 0 | -1: the pack's code images to device memory
-; (a QMD prefetch may read past a kernel's end: each copy has PF_BATCH slack)
+; (a QMD prefetch may read past a kernel's end: each copy has CODE_ROOM behind it)
 enc_upload_code:
     push rbx
     push r12
@@ -208,7 +210,7 @@ enc_upload_code:
     mov r12,rdi
     mov r13,rsi
     sub r13,rdi                         ; bytes
-    lea rdi,[r13+PF_BATCH]
+    lea rdi,[r13+CODE_ROOM]
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -369,6 +371,10 @@ ops_qmd_x:
     jne .pf
     mov ebp,PF_BATCH
 .pf:
+    cmp ebp,PF_BATCH                    ; never past the room behind the image
+    jbe .pf_ok
+    mov ebp,PF_BATCH
+.pf_ok:
     mov rdi,rsi
     call enc_kernel_va
     test rax,rax

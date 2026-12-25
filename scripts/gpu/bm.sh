@@ -79,6 +79,7 @@ cp -R "$top/00-engine" "$src/00-engine"
 cp -R "$top/gpu/upstream/shared" "$src/shared"
 cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
 bm=$src/00-engine/baremetal
+python3 "$top/scripts/gpu/code_room.py" "$src/00-engine"
 
 # 1. the model engine blobs, each linked at a fixed base with its relocations
 #    kept and packed by upstream's m3_blob.py:

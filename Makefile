@@ -3593,13 +3593,14 @@ $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_CVM_RULES,$(t))))
 .PHONY: baremetal-x86-cvm
 baremetal-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 # The GPU images' platform (scripts/gpu/bm.sh): BM_NITRO, which attests on an AWS
-# instance with NitroTPM (nitro.asm) and measures the GPU's firmware too. nitro-echo is
-# the same with the test engine.
-BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro
+# instance with NitroTPM (nitro.asm) and measures the GPU's firmware too, and takes a model
+# larger than the memory (pager.asm) and a second file (ple.asm). nitro-echo is the same with
+# the test engine.
+BMX_GPU_SRC := $(BMX_PLAT_SRC) tpm evidence nitro nvme pager ple
 BMX_GPU_OBJS := $(foreach o,$(BMX_GPU_SRC),$(BMX_BUILD)/platform-gpu/$(o).o)
 $(BMX_BUILD)/platform-gpu/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
-	$(BMX_NASM) -DBM_NITRO $< -o $@
+	$(BMX_NASM) -DBM_NITRO $(BM_GPU_FLAGS) $< -o $@
 $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_NITRO $< -o $@
@@ -4351,6 +4352,12 @@ test-exact-gpu-prompts-gptoss: $(TARGET)
 .PHONY: test-gpu-prompts-gptoss
 test-gpu-prompts-gptoss: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh
+
+# A chunk of 512 tokens takes tiles and no GEMV a token, for each family with experts as each card: the
+# launches are written down and counted, none runs (CARDS="l4": that one alone)
+.PHONY: test-gpu-expert-tiles
+test-gpu-expert-tiles:
+	sh scripts/gpu/test_expert_tiles.sh $(CARDS)
 
 # Fast mode of the dense families: Qwen3, Llama, Mistral, Qwen2, Phi and Granite (FAMILIES="qwen3 phi3": those alone;
 # CARD=l4 or l40s: as that card)

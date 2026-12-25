@@ -5,7 +5,7 @@
 ;
 ; The gate|up product with its SwiGLU (p_kh_glu, q_kh_glu) writes the down
 ; GEMM's FMT_Q8S rows into the gate|up activation's own buffer (2 ff f32 a
-; row, MAX_CHUNK rows: int8 [T][ff] at 0, scales at 512 ff, XS at 576 ff),
+; row, C = OC_MAX_CHUNK rows: int8 [T][ff] at 0, scales at C ff, XS at 9/8 C ff),
 ; not into the shared FMT_Q8 scratch, which holds its input; the runtime
 ; sees the pair as writing f32 (the activation's only reader is the down
 ; GEMM: p_kh_dn takes it, by its handle, and reads those rows). The pair
@@ -522,7 +522,7 @@ q_kh_whole:
     ret
 
 ; q_kh_dn: q_kh on the fused pair's rows in the input activation (OPA_IN_VA:
-; int8 at 0, scales at 512 K, XS at 576 K); the activation is f32 again after
+; int8 at 0, scales at C K, XS at 9/8 C K); the activation is f32 again after
 q_kh_dn:
     push rdi
     push rsi
@@ -533,12 +533,12 @@ q_kh_dn:
     pop rdi
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+QA(0x10)],rax
-    mov ecx,[rsi+OPA_K]
-    imul rcx,rcx,512
-    add rcx,rax
-    mov [rdi+QA(0x18)],rcx
-    mov ecx,[rsi+OPA_K]
-    imul rcx,rcx,576
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    mov r9d,[rsi+OPA_K]
+    imul rcx,r9
+    add rax,rcx
+    mov [rdi+QA(0x18)],rax
+    shr rcx,3
     add rax,rcx
     mov [rdi+QA(0x38)],rax
     mov dword [rel kh_glu_act],NO_ACT
@@ -551,10 +551,11 @@ q_kh_glu:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+QA(0x00)],rax              ; int8 rows
     mov r9d,[r8+OPA_M]                  ; ff
-    imul r10,r9,512
-    add r10,rax
-    mov [rdi+QA(0x18)],r10              ; scales
-    imul r10,r9,576
+    mov r10d,[rel ops_ctx+OC_MAX_CHUNK]
+    imul r10,r9
+    add rax,r10
+    mov [rdi+QA(0x18)],rax              ; scales
+    shr r10,3
     add r10,rax
     mov [rdi+QA(0x58)],r10              ; XS
     A64 0x08, [rsi+OPA_W]
@@ -814,7 +815,7 @@ p_kg_glu:
 
 ; q_kg_glu(rdi = cbuf, rsi = the FFN_GLU, rdx = context, rcx = QMD, r8 = the down
 ; MATMUL): the pair's tiles (q_kh_glu's), whose rows go to the scratch (A3: 2 ff f32
-; a row, MAX_CHUNK rows: int8 [T][ff], scales at 512 ff, XS at 576 ff), not into
+; a row, C = OC_MAX_CHUNK rows: int8 [T][ff], scales at C ff, XS at 9/8 C ff), not into
 ; FMT_Q8XS's storage, which holds the pair's input; then the down GEMM on those
 q_kg_glu:
     push rbx
@@ -827,11 +828,12 @@ q_kg_glu:
     mov r8,[rsi+OPA_A3_VA]
     mov [rdi+QA(0x00)],r8               ; int8 rows
     mov r9d,[rsi+OPA_M]                 ; ff
-    imul r14,r9,512
-    add r14,r8
+    mov r15d,[r12+OC_MAX_CHUNK]
+    imul r15,r9
+    lea r14,[r15+r8]
     mov [rdi+QA(0x18)],r14              ; scales
-    imul r15,r9,576
-    add r15,r8
+    shr r15,3
+    add r15,r14
     mov [rdi+QA(0x58)],r15              ; XS
     mov r13,r8
     A64 0x08, [rsi+OPA_W]

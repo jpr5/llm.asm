@@ -3310,15 +3310,29 @@ rows_bytes:
 
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
-; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
-; of what a chunk reads, and more tokens read them only once too
+; pack, and for Gemma 4's file with experts, BIG_CHUNK: 512 tokens go to nearly all of a layer's
+; 256 (128) experts, whose weights are most of what a chunk reads, and more tokens read them
+; only once too
 rows_max:
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
     mov rcx,[rel g_arch]
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
+    je .big
+    ; Gemma 4 with experts, under test: TIE_FAST=t, TIE_EXACT=t
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jz .set
+    cmp dword [rcx],'gemm'
     jne .set
+    lea rdi,[rel s_k_expert_count]
+    call meta_value
+    mov ecx,0
+    cmovc eax,ecx
+    test eax,eax
+    mov eax,MAX_CHUNK
+    jz .set
+.big:
     mov eax,BIG_CHUNK
 .set:
 %endif
@@ -6065,6 +6079,7 @@ s_k_nextn:      db "@nextn_predict_layers", 0
 s_k_nh:         db "@attention.head_count", 0
 s_k_nkv:        db "@attention.head_count_kv", 0
 s_k_hv:         db "@ssm.time_step_rank", 0
+s_k_expert_count: db "@expert_count", 0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha

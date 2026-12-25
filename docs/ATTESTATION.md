@@ -1135,7 +1135,8 @@ too. On Azure:
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
-  `TIE_ALLOW_UNPROTECTED_TCP`). The token decides who may call the API, not
+  `TIE_ALLOW_UNPROTECTED_TCP`, `TIE_WATCHDOG`), so a changed value doesn't show in
+  `tie verify`. The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
   user data could read it anyway, as it can read the plain HTTP the image
   serves. The launch measurement is the paravisor's and checked
@@ -1184,7 +1185,7 @@ this answer to this request.
 - **Nothing is hidden from AWS.**  The instance's memory and the GPU's are not encrypted against it.
 - **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat and the token, and use the server with it.  Changing an answer shows, with a
   receipt.
-- The user data and its token are not measured, as [above](#the-bare-metal-image).  A `token=` in `LLM.CFG` is, so somebody who has your evidence
+- The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others), as [above](#the-bare-metal-image): `tie verify` doesn't show them.  A `token=` in `LLM.CFG` is, so somebody who has your evidence
   could try out a weak one.  Give the token in the user data.
 
 It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` takes it only with `--attest-platform nitrotpm`.
@@ -1232,7 +1233,7 @@ answer to this request.
 - **No chip maker signs.**  Neither Intel, AMD nor Arm has a part in it.  If AWS lies, or somebody has AWS's hypervisor in his hands, the evidence is worth nothing.
 - **Nothing is hidden from AWS.**  The instance's memory is not encrypted against it.  Where that matters, use a confidential VM: there AMD or Intel signs.
 - **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.
-- The user data and its token are not measured.
+- The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others): `tie verify` doesn't show them.
 
 `tie verify` takes it only with `--attest-platform nitrotpm`, and says whose word it is.
 

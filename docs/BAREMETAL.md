@@ -104,7 +104,7 @@ exists even if the platform's own console does not come up.
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)) |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
-| `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)) |
+| `watchdog` | 120 | seconds without a step of the engine after which the machine restarts, 1 to 86400; `0`: never ([Watchdog](#watchdog)); `TIE_WATCHDOG` in the user data wins over it |
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
@@ -307,7 +307,7 @@ instance.
 
 ### Settings from the user data
 
-Besides `TIE_TOKEN`, three lines in the user data change a protection at
+Besides `TIE_TOKEN`, four lines in the user data change a protection at
 launch, without a new image. Each is read like `TIE_TOKEN` (a line that
 starts with the name, the last one counting, trailing blanks and CR
 ignored) and wins over its `LLM.CFG` key; without the line the key
@@ -318,6 +318,11 @@ decides, and without either the protection is on:
 | `TIE_ALLOW_UNPROTECTED_MEMORY=1` | `allow_unprotected_memory=1` | refuse to serve | serve although memory protection could not be set up ([Memory protection](#memory-protection)); any other value in the user data refuses |
 | `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
+| `TIE_WATCHDOG=N` | `watchdog=N` | 120 | the machine restarts after N seconds without a step of the engine, 1 to 86400; `0` never; another value is ignored with a console note ([Watchdog](#watchdog)) |
+
+The user data isn't measured, so a line changed there doesn't show in `tie verify`.
+A key of `LLM.CFG` does on the images that measure that file
+([ATTESTATION.md](ATTESTATION.md)).
 
 The NVIDIA GPU image takes two more. `TIE_EXACT=1`: exact mode
 ([gpu/README.md](../gpu/README.md)). The CPU images take their mode from
@@ -736,10 +741,18 @@ it had served for an hour.
 
 **Attestation.**  The restarted image is measured as at any start, with the same
 result: the variable isn't among those that firmware measures, and its content
-decides nothing but the count.
+decides nothing but the count.  `TIE_WATCHDOG=` in the user data isn't measured
+either, so `tie verify` doesn't show what it was set to.  Whoever changes it can
+only make the machine restart or stand still, which the cloud can do anyway.
 
-The restart itself, and the variable, have run under QEMU only, not yet on a
-cloud's machines.
+**Tested.**  Under QEMU on both platforms, with an engine made to hang
+(`make test-baremetal-wd-a64`, `test-baremetal-wd-x86`), and the GPU image
+without a GPU (`test-baremetal-wd-gpu`).  On AWS on Dec 24, 2026, on a c7g.large
+(Graviton3) and a c7i.large (Intel), with a CPU image built to hang on a request
+and `TIE_WATCHDOG=20`: it restarted and served again, three times in a row, and
+stayed down after the fourth hang.  A restart by the owner started the count anew.
+`tie verify` passed before and after, with the same PCRs.  Azure, Google Cloud,
+confidential VMs and machines with a GPU haven't restarted this way yet.
 
 ## Engine interface
 

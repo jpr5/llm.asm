@@ -23,7 +23,8 @@
 //      without a token unless LLM.CFG says metadata=off.
 // The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 // serve without memory protection (md_allow, main.s); TIE_TCP_PEER_CONNS=N
-// and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.s).
+// and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.s),
+// TIE_WATCHDOG=N the watchdog (watchdog.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
 // machine (tcp.s only accepts connections): active open, the request in one
@@ -1207,7 +1208,8 @@ md_line:
 // md_tcp(x0 = user data, x1 = length): TIE_TCP_PEER_CONNS= sets g_md_tcp_cap
 // (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off
 // (1 if "1", else 2); the last such line of each counts, none leaves 0
-// (tcp.s, tcp_cap_note).
+// (tcp.s, tcp_cap_note). TIE_WATCHDOG= sets g_md_wd (its seconds, or -1) and
+// g_md_wd_set (watchdog.s, wd_start).
 md_tcp:
         stp     x29, x30, [sp, #-32]!
         mov     x29, sp
@@ -1225,7 +1227,7 @@ md_tcp:
         ADRL    x2, s_tcp_off
         mov     x3, #26
         bl      md_line
-        cbz     x0, 9f
+        cbz     x0, 3f
         mov     x9, #2
         cmp     x1, #1
         b.ne    2f
@@ -1234,6 +1236,16 @@ md_tcp:
         b.ne    2f
         mov     x9, #1
 2:      STG     x9, g_md_tcp_off
+3:      mov     x0, x19
+        mov     x1, x20
+        ADRL    x2, s_wd
+        mov     x3, #13
+        bl      md_line
+        cbz     x0, 9f
+        bl      wd_parse
+        STG     x0, g_md_wd
+        mov     x9, #1
+        STG     x9, g_md_wd_set
 9:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -1337,6 +1349,7 @@ s_w_arp:        .asciz "no ARP answer from the next hop"
 s_key:          .ascii "TIE_TOKEN="
 s_allow:        .ascii "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      .ascii "TIE_TCP_PEER_CONNS="
+s_wd:           .ascii "TIE_WATCHDOG="
 s_tcp_off:      .ascii "TIE_ALLOW_UNPROTECTED_TCP="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
@@ -1360,7 +1373,9 @@ why_text:       .quad s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
         .bss
         .balign 8
 g_md_cloud:     .quad 0
-        .global g_md_tcp_cap, g_md_tcp_off
+        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set
+g_md_wd:        .quad 0                         // TIE_WATCHDOG (md_tcp)
+g_md_wd_set:    .quad 0
 g_md_tcp_cap:   .quad 0                         // TIE_TCP_PEER_CONNS (md_tcp)
 g_md_tcp_off:   .quad 0                         // TIE_ALLOW_UNPROTECTED_TCP (md_tcp)
 g_md_ip:        .quad 0                         // raw, as net.s keeps addresses

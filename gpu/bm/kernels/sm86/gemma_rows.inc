@@ -53,12 +53,6 @@ GM_MIX GROW, MANY, (FMT_Q8|FMT_Q8S), a_gm_mixs, 26, s
 GM_MIX GROW, MANY, FMT_Q8, a_gm_mixb, 26
 GM_MIX GXROW, ONE, FMT_Q8E, a_gm_mix, 0
 GM_MIX GXROW, ANY, FMT_Q8E, a_gm_mix, 26
-; the Q4_K and Q6_K tiles below with weights that leave L2 first (kq128.inc KH_EF), a fused pair's down matrix too; no card has run them
-TROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq4s_gelu_128, 232, 0xD000, 256, 1, q_kh_glu, 0, 0, 0
-TROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq4s_imma_128, 232, 0xD000, 256, 1, q_kh, 0, 0, 0
-TROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dng, 0, k_kq4s_imma_128, 232, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
-TROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gemm, 0, k_kq6rs_imma_128, 248, 0xD000, 256, 1, q_kh, 0, 0, 0
-TROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dng, 0, k_kq6rs_imma_128, 248, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
 ; Ada: a chunk's gate|up with its gate in one launch, as kq128_rows.inc's for SwiGLU; its p_kh_dn takes the rows
 GROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq4_gelu_128, 232, 0xD000, 256, 1, q_kh_glu, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_gelu, OP_GEGLU, k_kq6_gelu_128, 248, 0xD400, 256, 1, q_kh_glu, 0, 0, 0

@@ -655,8 +655,6 @@ class Cta:
             if "_64" in name:
                 return 2
             return 1
-        if n == "S_UMOV_IMM":                   # (a uniform register: a load's cache hint)
-            return [], [], None, None
         if n in ("S_S2R", "S_MOV_C0", "S_MOV_I"):
             return [(a[1], 1)], [], None, None
         if n == "S_MOV_R":
@@ -891,9 +889,6 @@ class Cta:
     def _p(self, w, ps):
         v = w.p[ps & 7]
         return ~v if ps & 8 else v
-
-    def xS_UMOV_IMM(self, w, a, g):
-        pass
 
     def xS_SEL_R(self, w, a, g):
         self.setr(w, a[1], np.where(self._p(w, a[4]), self.R(w, a[2]), self.R(w, a[3])), g)

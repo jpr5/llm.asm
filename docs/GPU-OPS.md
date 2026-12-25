@@ -3833,25 +3833,25 @@ after a sentence and a half.  The 31B gives all five.
 | L4 | fast | 3,310 | 3,960 | 63.7 |
 | | exact | 2,560 | 2,240 | 59.6 |
 | | llama.cpp v1.2.0 | 3,065 | 3,124 | 61.8 |
-| A10G | fast | 4,950 | 5,560 | 111.4 |
-| | exact | 3,830 | 3,250 | 101.9 |
+| A10G | fast | 4,955 | 5,590 | 111.4 |
+| | exact | 3,830 | 3,250 | 101.3 |
 | | llama.cpp v1.2.0 | 4,197 | 4,125 | 103.6 |
-| L40S | fast | 11,050 | 14,040 | 160.4 |
-| | exact | 8,770 | 8,000 | 145.4 |
+| L40S | fast | 10,970 | 14,290 | 160.8 |
+| | exact | 8,820 | 8,230 | 145.7 |
 | | llama.cpp v1.2.0 | 10,772 | 10,458 | 149.3 |
 
 The 12B:
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L4 | fast | 1,840 | 1,930 | 32.0 |
-| | exact | 1,140 | 960 | 29.2 |
-| | llama.cpp v1.2.0 | 1,875 | 1,843 | 32.1 |
-| A10G | fast | 2,897 | 2,781 | 60.2 |
-| | exact | 1,747 | 1,392 | 54.3 |
+| L4 | fast | 1,910 | 2,020 | 32.2 |
+| | exact | 1,280 | 1,080 | 29.8 |
+| | llama.cpp v1.2.0 | 1,940 | 1,890 | 32.4 |
+| A10G | fast | 2,896 | 2,806 | 60.0 |
+| | exact | 1,879 | 1,506 | 54.3 |
 | | llama.cpp v1.2.0 | 2,789 | 2,686 | 59.2 |
-| L40S | fast | 7,380 | 7,490 | 85.9 |
-| | exact | 4,270 | 3,670 | 78.5 |
+| L40S | fast | 7,460 | 7,680 | 85.9 |
+| | exact | 4,720 | 4,030 | 78.8 |
 | | llama.cpp v1.2.0 | 6,992 | 6,831 | 85.0 |
 
 On the L4, prompts of 512 tokens of the 12B are still 2% behind llama.cpp.  The card draws its 72 W there, so its clock falls with
@@ -3861,8 +3861,8 @@ The 31B:
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L40S | fast | 2,810 | 2,850 | 37.3 |
-| | exact | 1,710 | 1,430 | 32.7 |
+| L40S | fast | 2,930 | 2,950 | 37.3 |
+| | exact | 1,830 | 1,560 | 32.7 |
 | | llama.cpp v1.2.0 | 2,765 | 2,600 | 35.8 |
 
 **Where exact mode's time goes.**  A prompt of 512 tokens, milliseconds in each kind of kernel (`TIE_PROF`, which slows
@@ -3885,6 +3885,8 @@ both modes a little), exact / fast.  Exact mode took the matrices in tiles of 64
 - Exact attention keeps K and V in 32 bits and adds each score up in the contract's order.
 - What is left to gain without another contract: the tiles of 128 rows, which the 12B and the 31B take now, and the GELU in the tile.  Read with those tiles, 512
   tokens of the 12B were 7 to 8% faster on the three cards, and of the 31B 3% on the L40S.
+- A longer prompt gives attention more of it: at 2,048 tokens 28% for the 31B on the L40S and 27% for the 12B on the A10G.
+- Loads that tell the L2 cache to give up the weights' lines first (`L2::evict_first`) changed nothing in fast mode for the 12B on the L4.
 
 TIE's are `lbench` runs at a context of 4,096 tokens, llama.cpp's `llama-bench` with flash attention, its faster setting, on the
 same machine and file, one after the other.  Each is the median of the runs after the first: of a few rounds of ours their mean, of

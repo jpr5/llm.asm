@@ -20,7 +20,6 @@ audit: they are the reference here) on the same rows:
                    scales and XS, bit for bit (MUFU exact here, as both read it)
 
   Q5_K             k_kq5g_imma_128 on the GGUF's blocks: the sums computed here
-  KH_EF            k_kq4s_*, k_kq6rs_*: the same bytes
   Q6_K, one scale  k_kq6r_imma_128 (kq6r.inc): the sums of the weights that it makes, and how far those are off
 
   test_kq128.py      (needs nasm, python3 with numpy)
@@ -277,8 +276,6 @@ def static():
     # every FMNMX result 6 cycles from its reader)
     emu.INT_OPS = tuple(emu.INT_OPS) + ("S_FMAX", "S_FMIN")
     code, syms = xemu.assemble('%include "kq128.inc"\n')
-    regs_of = emu.Cta.regs_of
-    emu.Cta.regs_of = lambda s, i: ([], [], None, None) if i.name == "S_UMOV_IMM" else regs_of(s, i)
     k = emu.Kernels(code, syms, emu.MACRO_FILES + [KQ, K128], collect=True)
     bad = sorted(set(audit_exact.static(k) + audit_exact.static_ctrl(k)))
     for _, line in bad:
@@ -355,18 +352,6 @@ def q80(new, rng):
     return ok
 
 
-def q4s(new):
-    """k_kq4s_imma_128 and k_kq6rs_imma_128 (KH_EF): the bytes of those without it"""
-    ok = True
-    KERNELS.update({"q4s": (None, "k_kq4s_imma_128", None, 0xD000), "q6rs": (None, "k_kq6rs_imma_128", None, 0xD000), "q6r": (None, "k_kq6r_imma_128", None, 0xD000)})
-    for wt, one, two in (("q4k", "q4s", "q4k"), ("q6k", "q6rs", "q6r")):
-        for M, K, B, n in ((256, 512, 100, 0), (256, 512, 300, 5)):
-            mem = xemu.Memory()
-            a = setup(mem, wt, M, K, B, np.random.default_rng(3))[:5]
-            ok &= report("%s M=%d K=%d B=%d, %s" % (one, M, K, B, "%d ranges" % n if n else "whole tiles"), gemm128(new, mem, one, M, K, B, *a, n, "fwd"), gemm128(new, mem, two, M, K, B, *a, n, "fwd"))
-    return ok
-
-
 def q6r(new):
     """k_kq6r_imma_128: Q6_K rows with each 32's two scales made one, a weight at most half a quarter of the larger one off"""
     ok = True
@@ -433,9 +418,7 @@ def main():
             ok &= q80(new, np.random.default_rng(8))
         if not SM120 and "q6r" in os.environ.get("KQ128_TYPES", "q6r"):
             ok &= q6r(new)
-        if not SM120 and "q4s" in os.environ.get("KQ128_TYPES", "q4s"):
-            ok &= q4s(new)
-        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q5kg q6k q6kg").replace("q80", "").replace("q6r", "").replace("q4s", "").split():
+        for wt in os.environ.get("KQ128_TYPES", "q80 q4k q4kg q5kg q6k q6kg").replace("q80", "").replace("q6r", "").split():
             if wt == "q5kg":
                 for M, K, B, n in ((256, 512, 100, 0), (128, 2560, 200, 0), (256, 512, 300, 5), (128, 512, 128, 3), (128, 512, 128, 8)):
                     ok &= report("q5kg M=%d K=%d B=%d, %s" % (M, K, B, "%d ranges" % n if n else "whole tiles"), *q5(new, M, K, B, n), exact=False)

@@ -16,7 +16,7 @@ if [ -z "$RUN" ]; then
 	put run "$RUN"
 	GS="gs://$BUCKET/$PREFIX/$RUN"
 fi
-[ -n "$(get token)" ] || put token "$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 24)"
+[ -n "$(get token)" ] || put token "$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 24)"
 put token-from "${TOKEN_FROM:-}"
 
 ensure_bucket

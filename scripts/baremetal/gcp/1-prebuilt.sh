@@ -41,7 +41,7 @@ if [ -n "$IMG" ]; then
 	put model-name "${MODEL_NAME:-}"
 	if [ -n "${EXPECTED:-}" ]; then cp "$EXPECTED" "$OUT/expected.txt"; fi
 else
-	TOKEN=$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 24)
+	TOKEN=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 24)
 	put token "$TOKEN"
 	put token-from "${TOKEN_FROM:-}"
 	if [ "$ENGINE" = echo ]; then

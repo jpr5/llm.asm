@@ -35,7 +35,7 @@ if [ -n "$IMG" ]; then
 	[ -f "$IMG" ] || { echo "no such image: $IMG" >&2; exit 1; }
 	put token "${TOKEN:-}"
 else
-	TOKEN=$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 24)
+	TOKEN=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 24)
 	put token "$TOKEN"
 	# LLM.CFG of the image: server mode, every bring-up step on the console
 	cat > "$OUT/llm.cfg" <<CFG

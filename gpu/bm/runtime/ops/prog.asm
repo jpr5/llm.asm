@@ -566,6 +566,8 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
+    cmp dword [rel pack_name],'sm12'    ; (no Blackwell card has, however many SMs it has)
+    je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
 .l: cmp dword [rcx],0
@@ -586,6 +588,8 @@ q35_ran:
     cmp r12d,6
     jne .no
     cmp r13d,WT_F32
+    je .no
+    cmp dword [rel pack_name],'sm12'    ; (nor a Blackwell card)
     je .no
     mov eax,[rel gpu_sm_count]
     cmp eax,142
@@ -1897,7 +1901,14 @@ eval:
     test rax,rax
     jz .absent
     cmp edx,9
-    jne .absent
+    je .mar
+    sub edx,4                           ; one value for every layer
+    cmp edx,1
+    ja .absent
+    mov esi,[rax]
+    PUSHV rsi
+    jmp .l
+.mar:
     mov ecx,[rax]
     sub ecx,4
     cmp ecx,1
@@ -5452,8 +5463,21 @@ do_op:
     mov [r12+r15],edi
     jmp .fn
 .state:
-    imul ecx,edi,MAX_LAYERS
-    add ecx,[rel g_V]
+    mov eax,[r12+OPA_OP]                ; (ATA_KVOF: another layer's caches)
+    xor ecx,ecx
+    cmp eax,OP_ROPE_KV
+    je .kvof
+    cmp eax,OP_ATTENTION
+    jne .st
+.kvof:
+    mov ecx,[r12+ATA_KVOF]
+.st:
+    dec ecx
+    cmovs ecx,[rel g_V]
+    cmp ecx,MAX_LAYERS
+    jae .bad
+    imul eax,edi,MAX_LAYERS
+    add ecx,eax
     lea rdx,[rel g_st_off]
     mov rax,[rdx+rcx*8]
     cmp rax,-1
@@ -5532,6 +5556,18 @@ do_op:
     mov eax,[r12+OPA_M]
     mov [rel vocab],rax
 .rec2:
+    cmp dword [rel g_head_mode],0       ; a head's attention stands at the last row's position
+    je .rec3
+    mov eax,[r12+OPA_OP]
+    cmp eax,OP_ROPE_KV
+    je .hp
+    cmp eax,OP_ATTENTION
+    jne .rec3
+.hp:
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    je .rec3                            ; (its block has no second one, and a draft's head its own place)
+    mov dword [r12+OPA_STATE],HEAD_STATE
+.rec3:
     mov rdi,r12
     call ops_record
     jmp .ret
@@ -5869,6 +5905,16 @@ set_state:
     mov ecx,r13d
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
+    mov r8d,[rel ops_ctx+OC_FAM]
+    cmp r8d,FAM_QWEN35
+    je .one
+    mov rdi,[rel ops_ctx+OC_STATE]      ; and the same for the last row alone (HEAD_STATE)
+    add rdi,HEAD_STATE
+    mov esi,ebx
+    lea edx,[r12+r13-1]
+    mov ecx,1
+    call pack_state
+.one:
     mov edi,r12d
     mov esi,r13d
     call rope_angles

@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"strconv"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 const maxEmbedInputs = 2048 // as OpenAI's route
@@ -300,7 +302,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 				if j > 0 {
 					b = append(b, ',')
 				}
-				b = strconv.AppendFloat(b, float64(x), 'g', -1, 32)
+				b = decimal.Append(b, float64(x), 'g', 32)
 			}
 			b = append(b, ']')
 		}

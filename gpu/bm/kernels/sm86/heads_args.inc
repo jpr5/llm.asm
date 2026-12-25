@@ -265,6 +265,209 @@ a_h_attn:
     mov [rcx+13*4],ax
     ret
 
+; k_h_attn_q (heads_wide.inc): a chunk of more than 32 rows, heads of 128, groups of 1 to 8
+p_hw_att:
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],128
+    jne .r
+    cmp dword [rdi+OPA_ROWS],33
+    jb .r
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
+    jnz .r
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    mov ecx,edx
+    pop rdx
+    test ecx,ecx                        ; (no whole groups)
+    jnz .no
+    cmp eax,8
+    ja .no
+    mov eax,1
+.r: ret
+.no:
+    xor eax,eax
+    ret
+p_hw_q8:                                ; ... whose output rows are whole blocks of 256
+    test dword [rdi+OPA_K],255
+    jz p_hw_att
+    xor eax,eax
+    ret
+p_hw_q8_16:
+    call p_hw_q8
+    jmp p_hw_16
+p_hw_q3:                                ; Qwen3-30B-A3B
+    call p_q3_plain
+    test eax,eax
+    jnz p_hw_att
+    ret
+; k_h_attn_q16: where the GPU has as many SMs as k_h_attn_q has CTAs, or more (an L40S: 142 for 128), so that
+; an SM has two to run at once
+p_hw_q3_16:
+    call p_hw_q3
+    jmp p_hw_16
+p_hw_att_16:
+    call p_hw_att
+p_hw_16:
+    test eax,eax
+    jz .r
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div dword [rdi+ATA_NKV]
+    pop rdx
+    mov ecx,7                           ; log2 of a CTA's rows: 128 / Q
+    cmp eax,2
+    jb .q
+    mov ecx,6
+    je .q
+    mov ecx,5
+.q: mov r8d,[rdi+ATA_NKV]
+    cmp eax,5
+    jb .g
+    add r8d,r8d
+    cmp eax,9
+    jb .g
+    add r8d,r8d
+.g: mov eax,1
+    shl eax,cl
+    add eax,[rdi+OPA_ROWS]
+    dec eax
+    shr eax,cl
+    imul r8d,eax
+    xor eax,eax
+    cmp [rel ops_ctx+OC_SMS],r8d
+    setae al
+.r: ret
+p_hw_256:                               ; k_h_attn_q256: more than 16 rows, the gated heads of 256
+    call p_gated                        ; (whole groups)
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],256
+    jne .r
+    cmp dword [rdi+OPA_ROWS],17
+    jb .r
+    mov ecx,[rdi+ATA_NKV]
+    shl ecx,3
+    cmp ecx,[rdi+ATA_NH]
+    setae al
+.r: ret
+a_hw_256:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+ATA_KCACHE]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+ATA_VCACHE]
+    mov [rdi+0x178],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x180],rax
+    mov eax,[rsi+ATA_NH]
+    shl eax,8
+    mov [rdi+0x188],eax
+    mov eax,[rsi+ATA_NKV]
+    shl eax,9
+    mov [rdi+0x190],eax
+    mov dword [rdi+0x194],__float32__(0.0625)
+    mov eax,[rdx+OC_START]
+    mov [rdi+0x1ac],eax
+    push rdx
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div dword [rsi+ATA_NKV]
+    pop rdx
+    mov [rdi+0x198],eax
+    mov word [rcx+14*4],1
+    mov r9d,16
+    jmp hw_share
+a_hw_attn16:
+    mov r9d,16
+    jmp a_hw_attn.a
+a_hw_attn:
+    mov r9d,32
+.a: push r9
+    call a_x_attn
+    pop r9
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+hw_share:                               ; r9d rows a warp: the CTAs' heads and rows, the grid
+    mov r8d,[rdi+0x198]
+    xor eax,eax
+    cmp r8d,5
+    cmc
+    adc eax,0                           ; a group of 5 to 8: two CTAs' heads, of 9 to 16: four
+    cmp r8d,9
+    cmc
+    adc eax,0
+    mov [rdi+0x1a8],eax
+    cmp r8d,3
+    jb .q
+    mov r8d,4                           ; heads a CTA: 1, 2, 4
+.q: mov [rdi+0x1a0],r8d
+    push rcx
+    mov ecx,eax
+    mov eax,[rsi+ATA_NKV]
+    shl eax,cl
+    pop rcx
+    mov [rcx+12*4],eax                  ; (GRID's words)
+    push rdx
+    push rax
+    mov eax,4
+    xor edx,edx
+    div r8d
+    mov [rdi+0x1a4],eax                 ; blocks of 32 or 16 rows a CTA
+    imul eax,r9d
+    mov r8d,eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    lea eax,[rax+r8-1]
+    xor edx,edx
+    div r8d
+    mov [rcx+13*4],ax
+    pop rax
+    pop rdx
+    ret
+
+; the same, then its rows in the prompt GEMMs' int8 form (whole blocks of 256: p_hw_q8)
+a_hw_attn16_q:
+    call a_hw_attn16
+    jmp hw_quant
+a_hw_attn_q:
+    call a_hw_attn
+hw_quant:
+    push rbx
+    push r12
+    mov rbx,rsi
+    mov r12,rdx
+    QNEW k_quant_q8_batch, 32, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea r8,[rax+256+0x160]
+    mov rcx,[r12+OC_Q8B]
+    mov [r8],rcx
+    mov rcx,[r12+OC_Q8B_SC]
+    mov [r8+8],rcx
+    mov rcx,[rbx+OPA_OUT_VA]
+    mov [r8+0x10],rcx
+    mov rcx,[r12+OC_STATE]
+    mov [r8+0x18],rcx
+    mov ecx,[rbx+OPA_K]
+    mov [r8+0x20],ecx
+    mov rcx,rax
+    push rcx
+    mov edi,[rbx+OPA_ROWS]
+    call pack_bpad
+    pop rcx
+    QG rcx, eax, 1, 1
+.r: pop r12
+    pop rbx
+    ret
+
 ; the windowed kernels: a_x_attn's bank, the window and the sinks
 a_x_attn_w:
     mov eax,[rsi+ATA_WINDOW]

@@ -479,6 +479,29 @@ with Llama-3.2-1B on the L40S after 2,048.
 `make test-gpu-prompts-long` and `test-gpu-prompts-long35` hold the logits after 1,030 tokens close to the CPU
 engine's, the first one across a change of kernels too; `test_xheads.py long long256` has the kernels alone.
 
+### A chunk's attention after a long prompt on sm86 (fast mode, under test)
+
+Each row of a chunk reads the keys and values of all positions before it. With 8,000 tokens
+of Qwen3-4B that took 54% of the prompt's time on an A10G, 35% on an L4 and 26% on an L40S
+(`k_causal_gqa_hmma_batch_f16`, `k_atk_*`), and an A10G spends it waiting for memory: a workgroup
+has 16 rows of one or two heads, so a chunk of 512 reads the cache again and again. Qwen3.5's
+`k_flash256_half_4w` also computes each score four times.
+
+`heads_wide.inc` has kernels whose workgroups take four heads of a group together:
+- `k_h_attn_q`, heads of 128: 32 rows of each. With one or two heads in a group, 128 or 64 rows.
+- `k_h_attn_q16`: 16 rows, for a GPU with as many SMs as the first one has workgroups.
+- `k_h_attn_q256`, Qwen3.5's gated heads of 256: 16 rows, tiles of 16 keys.
+- `k_h_attn_qw`, `k_h_attn_qw16`: the first two with a sliding window over a ring of rows and groups
+  of up to 16, for Muse Glimmer. `k_g_attn_128` shares the cache among as many rows, but each score is
+  computed twice.
+
+`k_h_attn_q` and `_q16` write f32 rows. Where the next product reads int8 rows, `k_quant_q8_batch`
+follows in a second launch.
+
+The next tile of keys and values is on its way while the warps compute. No card has run them:
+`TIE_FAST=t` takes them, on the emulator so far (`test_xheads.py attnq attnq256 attnqw`, chunks of up to 2,048 rows;
+`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` run whole small models with them).
+
 ### gpt-oss on sm86
 
 `gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:
@@ -1364,8 +1387,8 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
-| Qwen3.6-35B-A3B | does not start: its Q6_K experts' kernels are SM86 code | under test: `TIE_EXACT=t` |
-| gpt-oss-20b, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | [below](#mixtures-on-blackwell) | under test: `TIE_EXACT=t` |
+| Nemotron 3.5 Lightning, Nemotron 3 Nano 4B, Gemma 4 26B-A4B | under test: `TIE_FAST=t` | under test: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1385,9 +1408,19 @@ tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 <a id="mixtures-on-blackwell"></a>
 **Mixtures of experts.** The pack has exact kernels for gpt-oss-20b, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and
 Qwen4-35B-A3B (`moe120_rows.inc`), and fast ones for gpt-oss-20b, which starts with `TIE_FAST=t`
-alone.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
+alone.  So does Qwen3.6-35B-A3B's fast mode: upstream's kernels for Q6_K experts are SM86 code, so
+the layers that have such experts run them on exact mode's kernels.  They pass on the emulator under Blackwell's distances (`make test-exact-gpu-moe120`), and
 no Blackwell card has run them.  The engine for a DGX Spark reads the same models with them in both
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
+
+**Nemotron and Gemma 4.** Three files have kernels here in both modes: Nemotron 3.5 Lightning's Q4_0 file, Nemotron 3
+Nano 4B's Q4_K_M (`nemo120_rows.inc`) and Gemma 4 26B-A4B's UD-Q4_K_M from Unsloth (`gemma120_rows.inc`).  No Blackwell
+card has run them, so they start with `TIE_EXACT=t` or `TIE_FAST=t` alone.  Lightning's Q8_0 file and Nemotron 3 Nano
+30B-A3B don't start: their experts are Q8_0 rows.  The engine for a DGX Spark reads the same three files.  The kernels pass on the emulator under Blackwell's distances, and
+`PACK=sm120 sh scripts/gpu/test_exact_prompts.sh nmoe` (or `mamba`; `GEMMA=a4q` with `gemma`) compares this build's
+launches with the CPU engine there on small files.  Gemma's are for the types of Unsloth's UD-Q4_K_M file; a small file
+with Q5_0 and Q6_K experts is refused at the start.  Nemotron's fast mode takes a prompt's rows as packed FP16 from a kernel of its own
+(`gpu/arm64/f16p.asm`), because upstream's has no Blackwell form.
 
 **Exact mode** starts for the architectures that have run in it on such a card,
 `qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses
@@ -3617,6 +3650,14 @@ cards", below).  What differs from Qwen3:
   `k_x_moe_sum_r`, `gemma_moe.inc`).  Both outputs are normed, added, and normed
   again.
 
+- E2B and E4B, which no card has run yet, have per-layer inputs: `ple_in` makes 256 values a layer and token
+  of the embedding's projection and a row of their table, and at a layer's end `ple_gate`
+  lets some of them through to the stream.
+- The last layers of E2B and E4B, 20 of 35 and 18 of 42, have a `q` alone (flag 256) and read the caches of the last sliding and the
+  last global layer before them (`kvof`).  Nothing reads what they compute for a prompt's
+  earlier tokens.  So they are in the `head` graph, which runs once a prompt, for its last token.  There a layer's
+  attention stands at the prompt's last position (`HEAD_STATE`).
+
 Its rows are in `kernels/sm86/gemma_rows.inc`, before the dense ones, with their
 writers in `gemma_args.inc`.  The matrix products, norms and quantizers are the
 dense family's: the widths of the 12B and the 31B are multiples of 256.  In the
@@ -3632,6 +3673,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_norm_add`, `_b`, `k_x_softcap` | `gemma_kernels.inc` | both modes |
 | `k_x_embed_q4f`, `k_x_geglu`, `k_x_rope_g256`, `_g512` | `gemma_kernels.inc` | exact mode, KV in 32 bits |
 | `k_g_rope_256`, `_512` | `gemma_kernels.inc` | fast mode, KV in FP16 |
+| `k_x_gm_pin`, `k_x_gm_pgate` | `gemma_kernels.inc` | both modes, E2B's and E4B's per-layer inputs and their gate |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
 | `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
@@ -3816,9 +3858,10 @@ same machine and file, one after the other.  Each is the median of the runs afte
 llama.cpp's the best round but for the 12B on the L4, whose rounds are averaged on both sides, because that card slows down as it warms up.  On all three cards 26B-A4B
 took at most 21,236 MiB.
 
-Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
-KV layers).  The V100's pack and the Blackwell build have
-none of these kernels, so Gemma 4 does not start there either.
+E2B and E4B are refused at the start, because no card has run them.  `TIE_FAST=t` and `TIE_EXACT=t` start them for a test.  On the
+emulator small files with their layers give the CPU engine's bytes in exact mode, and files with the
+real models' shapes set up and record in both modes, at 4,096 and 32,768 tokens.  The V100's pack has none of these kernels, so Gemma 4 does not start there either; on Blackwell
+26B-A4B is under test ([above](#mixtures-on-blackwell)), and the others don't start.
 
 Memory: a tieops without a GPU was given files with the models' shapes and
 an assumed Q4_K_M mix of types.  It asked for this much:
@@ -3924,7 +3967,7 @@ and the program's reserve: Meta's 4-bit file and its cache take 16.7 GB at 4,096
 tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24 GB.
 
 The container and the no-OS image take it.  The no-OS image ran on an A10G (g5.xlarge) and an L4
-(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have the kernels.
+(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have all its kernels.
 
 On an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver
 595.112.07, December 24, 2026), with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256

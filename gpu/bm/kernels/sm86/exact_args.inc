@@ -82,7 +82,9 @@ pack_forms_alloc:
     call moe_alloc                      ; a file with experts: their scratch
     test rax,rax
     jnz .oom
+%ifndef SASS_SM120                      ; (Blackwell: Q6_K experts, x_lists)
     jmp .fok
+%endif
 .fast:
     call x_lists
     test eax,eax

@@ -505,3 +505,126 @@ XGROPE k_x_rope_g256, 256, 0
 XGROPE k_x_rope_g512, 512, 0
 XGROPE k_g_rope_256, 256, 1
 XGROPE k_g_rope_512, 512, 1
+
+; ----------------------------------------------------------------------------
+; k_x_gm_pin: OP_PLE_IN, Gemma 4's per-layer inputs (E2B, E4B): of each row b and layer l the 256
+; values p (the projection's) through an RMSNorm of their own, times fl(w c), plus fl(row c2)
+; (the token's row of the table): docs/EXACT.md "Per-layer inputs". Both modes. A warp a (row,
+; layer), a lane 8 values: x_l, x_l+32, ..
+;   grid = (K / 256, B), block 32, regs 112
+;   c0[0x160] p rows  [0x168] the table's rows  [0x170] out  [0x178] w  [0x180] u32 K, the
+;   stride of all three  [0x184] f32 eps  [0x188] f32 c  [0x18c] f32 c2
+; ----------------------------------------------------------------------------
+%assign _nv 8
+%xdefine _hd 256
+align 256
+k_x_gm_pin:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_MOV_C0            R24, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R23, 0x184, CTRL_ALU(1)                ; eps
+    S_MOV_C0            R25, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R26, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x174, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(7, 6)
+    S_IMAD_R            R28, R2, R24, R0, CTRL_ALU(6)
+    S_IMAD_I            R28, R1, 256, R28, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R28, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R0, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R28, 4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R10, R28, 4, R10, CTRL_ALU(6)
+    %assign _j 0
+    %rep 8
+    S_LDG_E             (32 + _j), R4, (128 * _j), CTRL_WR(0, 1)
+    S_LDG_E             (48 + _j), R6, (128 * _j), CTRL_WR(0, 1)
+    S_LDG_E             (96 + _j), R8, (128 * _j), CTRL_WR(0, (1 + _j / 7))
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(1, 6)
+    XG_INV              R32, R20, R21, R23
+    %assign _j 0
+    %rep 8
+    S_FMUL_R            (32 + _j), (32 + _j), R20, CTRL_ALU(1)
+    S_FMUL_R            (48 + _j), (48 + _j), R25, CTRL_ALU(1)
+    S_FMUL_R            (96 + _j), (96 + _j), R26, CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 8
+    S_FMUL_R            (32 + _j), (32 + _j), (48 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 8
+    S_FADD_R            (32 + _j), (32 + _j), (96 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _j 0
+    %rep 8
+    S_STG_E             R10, (128 * _j), (32 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
+; k_x_gm_pgate: OP_PLE_GATE: y = gelu(gate) * a layer's per-layer inputs, k_x_geglu's steps, f32.
+; Both modes
+;   grid = (ceil(M / 256), B), block 256, regs 56
+;   c0[0x160] gate rows, M apart  [0x168] the inputs' rows, from their first column
+;   [0x170] out, M apart  [0x178] u32 M  [0x17c] u32 the inputs' row stride (floats)
+; ----------------------------------------------------------------------------
+align 256
+k_x_gm_pgate:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_MOV_C0            R24, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R25, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x174, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(7, 6)
+    S_IMAD_I            R3, R1, 256, R0, CTRL_ALU(6)           ; i
+    S_ISETP_U32_R       CMP_GE, P0, R3, R24, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IMAD_R            R27, R2, R24, R3, CTRL_ALU(1)
+    S_IMAD_R            R28, R2, R25, R3, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R27, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R28, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R27, 4, R8, CTRL_ALU(6)
+    S_LDG_E             R11, R4, 0, CTRL_WR(0, 1)              ; x
+    S_LDG_E             R12, R6, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 6)
+    S_FMUL_R            R17, R11, R11, CTRL_ALU(6)
+    S_FMUL_I            R17, R17, 0x3d922279, CTRL_ALU(6)      ; k2
+    S_FADD_I            R17, R17, 0x3fcc422a, CTRL_ALU(6)      ; k1
+    S_FMUL_R            R17, R17, R11, CTRL_ALU(6)             ; u = fl(t x)
+    S_LOP3_I            R13, R17, 0x80000000, LOP3_OR, CTRL_ALU(6)   ; -|u|
+    XEXP                R13, R13, R32                          ; e
+    S_MOV_I             R14, XF_ONE, CTRL_ALU(6)
+    S_ISETP_S32_I       CMP_LT, P1, R17, 0, CTRL_YLD(13)       ; sign bit of u
+    S_SEL_R             R15, R13, R14, P1, CTRL_ALU(6)         ; num
+    S_FMUL_R            R15, R15, R11, CTRL_ALU(1)             ; fl(num x)
+    S_FADD_R            R16, R13, R14, CTRL_ALU(6)             ; fl(e + 1)
+    XDIV                R15, R15, R16, R32
+    S_FMUL_R            R10, R15, R12, CTRL_ALU(6)             ; y
+    S_STG_E             R8, 0, R10, CTRL_ALU(1)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL

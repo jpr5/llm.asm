@@ -67,6 +67,16 @@ kh_sm89:
     sete al
     ret
 
+; p_kh_gemm: Gemma's dense products, split between CTAs or not (a fused pair's rows: p_kh_dn)
+p_kh_gemm:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'gemm'
+    jne .r
+    mov ecx,[rdi+OPA_IN]
+    cmp ecx,[rel kh_glu_act]
+    jne p_kh
+.r: ret
+
 ; p_kh: the dense IMMA GEMMs' conditions, M a multiple of 128, on Ada
 p_kh:
     call p_kqd
@@ -97,16 +107,6 @@ p_kh_whole:
     test r11,r11
     jnz kh_is_whole
     xor eax,eax
-.r: ret
-
-; p_kh_gemm: Gemma's dense products, split between CTAs or not (a fused pair's rows: p_kh_dn)
-p_kh_gemm:
-    xor eax,eax
-    cmp dword [rel g_arch_buf],'gemm'
-    jne .r
-    mov ecx,[rdi+OPA_IN]
-    cmp ecx,[rel kh_glu_act]
-    jne p_kh
 .r: ret
 
 ; kh_is_whole(rdi = OPA, r11 = the 64 x 128 kernel's table entry) -> eax 1: q_kq,

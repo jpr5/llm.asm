@@ -403,12 +403,17 @@
 %define GHL_PB              80          ; exp_probs_b f32 [E], the experts' up rows (E x F, Q8_0,
 %define GHL_EUP             88          ; expert-major) and down rows (E x dim rows of F)
 %define GHL_EDN             96
-%define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm)
+%define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm), 2 (both) Q4_0 rows in groups (matmul_q40.inc)
 %define GHL_SZ              112
 %define NME_MAX_E           512         ; limits of nemoe.inc (aarch64/gguf.s refuses the same)
 %define NME_MAX_K           16
 %define NME_MAX_F           2048
 %define NME_MAX_DIM         8192
+%define NME_MAX_P           (NME_MAX_K * PREFILL_BATCH_MAX) ; a chunk's (token, expert) pairs
+; an activation slot of the Q4_0 rows in groups (matmul_q40.inc, q40_slot)
+%define Q40S_XS             0           ; f32 per block of 32: its scale
+%define Q40S_SUM            1024        ; i32 per block: -8 * the sum of its codes
+%define Q40S_X              2048        ; the codes
 %define LAYER_TYPE_MAMBA2   2           ; GHL_TYPE of a Mamba-2 layer (aarch64/constants.inc's number)
 
 %define GMP_NQ 1                        ; gm_phase steps (gemma.inc)

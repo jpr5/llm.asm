@@ -4,7 +4,7 @@ Spark's GPU, and what the way the GPU sees the computer's memory changes.
 
     python3 gpu/spark/pace.py /path/to/Qwen3-4B-Q4_K_M.gguf [--kernels | --fast | --own | --tiles | --next]
 
-The file is one of ask.py's two (it names the links, sizes and SHA-256s); nothing
+The file is one of ask.py's six (it names the links, sizes and SHA-256s); nothing
 is downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
@@ -23,8 +23,9 @@ that does not end well, or writes anything else, ends the job.
 
 No root, nothing installed, no setting changed, no network.  It asks nvidia-smi
 ten times a second for the GPU's clocks, power and temperature.  About 5 GiB of
-memory, and it does not start with less than 15 GiB free, nor while another
-program computes on the GPU.  It is over within 6 minutes (usually 2).  The log
+memory with the small files, and it does not start with less than 15 GiB free (with
+gpt-oss-20b 31, with the 35Bs 50), nor while another program computes on the GPU.  It is over
+within 6 minutes (usually 2), with a mixture, whose file is read anew for each run, within 20.  The log
 goes to ~/tie-spark/logs.
 
 Exit status: 0 measured, and every token was right, 1 not, 2 this can't run here.
@@ -179,16 +180,24 @@ def table(title, gs):
 
 
 def play(folder, path, a):
+    global LIMIT, WHOLE
     JOB[4][0] = "MEASURED: fast mode alone, so no answer here was compared with a recorded one" if a.tiles or a.next else "MEASURED: every run in exact mode wrote the right tokens"
     model, questions = ask.model_of(path)
     questions = [q for name in NAMES for q in questions if q["name"] == name] * ask.ROUNDS
-    need = 8 + 3 * model["bytes"] / (1 << 30)
+    need = ask.needed(model)
     free = ask.available()
-    say("memory", "%.0f GiB available; this takes about 5 and wants %.0f free" % (free, need))
+    say("memory", "%.0f GiB available; this wants %.0f free" % (free, need))
     if free < need:
         return 3
     if not ask.right_file(path, model):
         return 6
+    if ask.mixture(model):
+        if a.kernels or a.tiles or a.next:
+            say("the kernels", "those under test and the tiles are for the two 4B files")
+            return 8
+        LIMIT, WHOLE = 150, 1200
+    if not ask.read_questions(path, questions):
+        return 8
     engine = ask.build(folder)
     if not engine:
         return 1
@@ -209,7 +218,7 @@ def play(folder, path, a):
 def runs(engine, path, prompts, profile, questions, clocks, ways):
     def go(how, *more):
         lines, t0 = [], time.time()
-        status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *more], LIMIT, lines)
+        status = job.attempt([engine, path, prompts, str(ask.CONTEXT), str(LIMIT - 5), "-", "-", str(how), *ask.rest(path, *more)], LIMIT, lines)
         got = right(questions, lines, how) if status == 0 else None
         if status == 0 and not got:
             say("  OTHER TOKENS or probabilities than the recorded ones")
@@ -268,10 +277,10 @@ def options(ap):
 
 
 JOB = ("TIE on a DGX Spark: where the time goes", "pace",
-       "Measures TIE's engine with Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU, run by run and launch by launch.", play,
+       "Measures TIE's engine with one of ask.py's files on a DGX Spark's GPU, run by run and launch by launch.", play,
        {0: "MEASURED: every run in exact mode wrote the right tokens", 2: "OTHER TOKENS than the recorded ones", 3: "NOT RUN: too little free memory",
-        4: "NOT MEASURED: the profile is not whole", 6: "NOT RUN: another file"},
-       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)",
+        4: "NOT MEASURED: the profile is not whole", 6: "NOT RUN: another file", 8: "NOT RUN: not with this file"},
+       ask.FILES,
        options)
 
 if __name__ == "__main__":

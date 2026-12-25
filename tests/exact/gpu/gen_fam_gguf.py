@@ -301,7 +301,7 @@ def build_q35(rng, big=False, ud=False):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
-def build_moe(rng, q3m, fast=False):
+def build_moe(rng, q3m, fast=False, other=(), **more):
     """aarch64/tests/gen_moe_gguf.py's files in the shapes the op runtime's rows take; fast: fast mode's too, which has
     them for the real files' counts of experts alone, 8 of 128 or 256, and rows of 1024."""
     import gen_moe_gguf as gm
@@ -317,8 +317,9 @@ def build_moe(rng, q3m, fast=False):
     types.update({"ffn_down_exps.weight": g.T_Q5_K, "blk.1.ffn_down_exps.weight": g.T_Q6_K})
     if fast:
         types["blk.1.ffn_down_exps.weight"] = g.T_Q5_K
+    types.update(other)
     return gm.build(rng, tpl, dim=1024 if fast else 512, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2, E=256 if fast else 16, used=8 if fast else 4,
-                    F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
+                    F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types, **more)
 
 
 def build_nemotron(rng):
@@ -406,6 +407,19 @@ def build_muse(rng, heads, kvh, types):
     return mt.build(rng, mt.vocabulary(rng), dim=256, hidden=512, layers=4, heads=heads, kvh=kvh, hd=128, window=6, cap=0.5, types=dict(q4, **types))
 
 
+def build_inkling(rng, z=False, every=False):
+    """aarch64/tests/inkling_test.py's files with heads of 128, 24 on 8 KV heads: 6 stored layers in groups of 2, layers 2
+    and 3 run three times; the last one's experts Q8_0. z: scale bytes of every exponent, blocks of zeros, four layers, 8 heads on 2.
+    every: every expert is used, so that no rounding picks another one (fast mode's logits)"""
+    import inkling_test as it
+    kw = dict(dim=256, hd=128, block=2, experts=8, used=3, ffn=128, window=6, extent=12, floor=8, vocab=it.vocabulary(rng))
+    if every:
+        return it.build(rng, heads=24, kvh=8, layers=4, core=(2, 4), passes=3, q8_from=3, **dict(kw, used=8))
+    if z:
+        return it.build(rng, heads=8, kvh=2, layers=4, core=(2, 4), passes=2, q8_from=4, edge=True, **kw)
+    return it.build(rng, heads=24, kvh=8, layers=6, core=(2, 4), passes=3, q8_from=5, **kw)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -450,10 +464,11 @@ def main():
                        ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True)),
                        ("synth-mu-g16.gguf", lambda r: build_muse(r, 16, 1, {})),
                        ("synth-mu-mix.gguf", lambda r: build_muse(r, 4, 2, dict(v=g.T_Q6_K, down=g.T_Q6_K, lm=g.T_Q6_K, emb=g.T_Q8_0))),
+                       ("synth-ink-g3.gguf", build_inkling), ("synth-ink-gz.gguf", lambda r: build_inkling(r, True)), ("synth-ink-gf.gguf", lambda r: build_inkling(r, every=True)),
                        ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

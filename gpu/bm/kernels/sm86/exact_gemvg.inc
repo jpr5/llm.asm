@@ -22,8 +22,9 @@
 ; ============================================================================
 
 ; XGVG_PROLOGUE lanes, rows: log2 of the lanes that share a row (3), and of the rows they
-; take, the first of them here (0); exact_gemvr.inc: 5, 2
-%macro XGVG_PROLOGUE 0-2 3, 0
+; take, the first of them here (0); exact_gemvr.inc: 5, 2; 1 as a third: the rows a warp
+; takes are c0[0x1bc]
+%macro XGVG_PROLOGUE 0-3 3, 0, 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R20, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -49,10 +50,16 @@
     S_MOV_I             R50, 0, CTRL_ALU(1)
     S_MOV_I             R51, 0, CTRL_ALU(6)
     S_SHF_R_U32_I       R2, R0, %1, CTRL_WAIT(15, 6)           ; row in the CTA
+    %if %3
+    S_MOV_C0            R3, 0x1bc, CTRL_ALU(1)
+    S_IMAD_I            R2, R1, (128 >> %1), R2, CTRL_ALU(6)   ; the warp in the launch
+    S_IMAD_R            R1, R2, R3, RZ, CTRL_ALU(6)
+    %else
     %if %2
     S_IMAD_I            R2, R2, (1 << %2), RZ, CTRL_ALU(6)
     %endif
     S_IMAD_I            R1, R1, ((128 >> %1) << %2), R2, CTRL_ALU(6) ; row
+    %endif
     S_LOP3_I            R3, R0, ((1 << %1) - 1), LOP3_AND, CTRL_ALU(6) ; t
     S_IADD3_I           R35, R24, -1, RZ, CTRL_ALU(6)          ; M - 1
     S_ISETP_U32_R       CMP_LT, P0, R1, R24, CTRL_YLD(13)      ; a row of the matrix

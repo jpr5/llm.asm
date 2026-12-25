@@ -19,6 +19,17 @@
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
 %define XM_LOGITS       (MOE_MAX_E * 4)         ; a token's
+; groups of 64 rows that a CTA of k_x_gd_q40 takes in turn
+%ifndef XGS_ROWS
+%define XGS_ROWS 2
+%endif
+; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_places): MOE_SLOTS / 64
+; and an expert's one
+%ifdef SASS_SM120                      ; (sm120_absent.inc)
+%define XM_PLACES       0
+%else
+%define XM_PLACES       8192
+%endif
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
@@ -62,7 +73,7 @@ x_exps:     db ".ffn_down_exps.weight"
 x_exps_n    equ $ - x_exps
 
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
-; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
+; too, for which the exact rows' form and scratch are made: MXFP4, NVFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
 ; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
 ; that form; or is Gemma's
@@ -76,6 +87,8 @@ x_lists:
     mov ecx,[rax+TR_TYPE]
     xor eax,eax
     cmp ecx,WT_MXFP4
+    je .y
+    cmp ecx,WT_NVFP4
     je .y
     cmp ecx,WT_Q4_0
     je .y
@@ -130,7 +143,7 @@ x_moe_alloc:
     jz .ok
     mov edi,[rel ops_ctx+OC_MAX_CHUNK]
     imul edi,edi,XM_LISTS + XM_WORDS + XM_LOGITS
-    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_WORDS_E + XM_CV
+    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_WORDS_E + XM_PLACES + XM_CV
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -153,6 +166,8 @@ x_moe_alloc:
     mov [rel xm_logits],rax
     imul ecx,ecx,XM_LOGITS
     add rax,rcx
+    mov [rel xm_places],rax
+    add rax,XM_PLACES
     mov [rel xm_cv],rax
 .ok:
     xor eax,eax
@@ -197,6 +212,53 @@ a_xwv:
     shr eax,4
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,1,r8w
+    ret
+
+; a_xwv for a kernel whose warps take c0[0x1bc] rows (exact_gemvr.inc): as many as spread M rows
+; over the warps that all SMs hold at once, 20 each, in as many waves as leave a warp 8 at most
+%ifndef XGE_WARPS
+%define XGE_WARPS       20
+%endif
+%ifndef XGE_ROWS
+%define XGE_ROWS        8
+%endif
+a_xwv_even:
+    call a_xwv
+    push rdx
+    mov r10d,[rsi+OPA_M]
+    mov r9d,r10d
+    call xge_rows
+    mov [rdi+0x1bc],eax
+    lea r8d,[rax*4]
+    lea eax,[r9+r8-1]
+    xor edx,edx
+    div r8d
+    pop rdx
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,1,r8w
+    ret
+; xge_rows(r10d = rows of a launch) -> eax: those of a warp, r10d: the CTAs of all the waves.
+; Clobbers rdx, r8, r11
+xge_rows:
+    mov r11d,[rel ops_ctx+OC_SMS]
+    test r11d,r11d
+    jnz .sms
+    mov r11d,80
+.sms:
+    imul r11d,r11d,XGE_WARPS
+    imul r8d,r11d,XGE_ROWS              ; rows of a full wave
+    dec r10d
+    mov eax,r10d
+    xor edx,edx
+    div r8d
+    inc eax
+    imul r11d,eax                       ; warps in all the waves
+    mov eax,r10d
+    xor edx,edx
+    div r11d
+    inc eax
+    mov r10d,r11d
+    shr r10d,2
     ret
 
 ; ---- a chunk's GEMMs on the file's rows (k_x_gm_q4kg), one matrix, no list
@@ -247,7 +309,7 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
 ; modes of PM_NEW; a_xgn: a_xgm for either
 x_gm_q80:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -260,7 +322,7 @@ x_gm_q80:
     ret
 x_gm_q4kg:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -277,7 +339,7 @@ x_gm_q4kg:
 ; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
 x_gm_words:
     mov eax,1
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz x_tiles
     ret
 x_gm_lists:
@@ -289,7 +351,7 @@ x_gm_lists:
     imul rax,rcx
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .n
     mov eax,r13d
     shl rax,2
@@ -355,7 +417,7 @@ x_tiles:
 .r: add rsp,8
     ret
 a_xgn:
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz a_xgw
     call x_newe
     jnz a_xgs
@@ -520,8 +582,13 @@ x_ran_here:
     push rbx
     lea rbx,[rel x_ran]
 .in:
+%ifdef SASS_SM120                      ; (Blackwell's cards have a table of their own, for every question)
+    lea rbx,[rel x_ran120]
+    mov edx,2
+%else
     call kh_sm89
     mov edx,eax                         ; 1: Ada
+%endif
 .l: cmp dword [rbx],0
     je .no
     mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "gpt-oss",
@@ -575,18 +642,30 @@ x_newn:
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
-    test dword [rel ops_mode],PM_NEW
-    ret
 ; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
-; its traces)
+; its traces), or a card that has run this file's mixture of experts with them (x_ran120): its
+; build has no older kernels for those
 x_new:
-    test dword [rel ops_mode],PM_XTEST
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
     push rax
-    xor eax,eax
+    mov eax,1
     cmp dword [rel ops_ctx+OC_SMS],48
-    sete al
-    test eax,eax
+    je .t
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call x_ran_here
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+.t: test eax,eax
     pop rax
 .r: ret
 %else
@@ -792,6 +871,10 @@ x_newn_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd 0
+%ifdef SASS_SM120
+x_ran120:                               ; Blackwell's cards, the same way (2)
+    dd 0
+%endif
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text
 
@@ -1422,6 +1505,8 @@ xm_xsum:        resq 1
 xm_cnt:         resq 1
 xm_tile:        resq 1                  ; the lists' GEMM: tokens a tile, rows a tile
 xm_rtile:       resq 1
+xm_placed:      resq 1                  ; .. 1: its CTAs are k_x_nm_tiles' places
+xm_places:      resq 1
 xm_list:        resq 1
 xm_tiles:       resq 1                  ; their tiles' words, how many, and the experts they're of
 xm_ntiles:      resq 1

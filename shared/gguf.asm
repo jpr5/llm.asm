@@ -1016,6 +1016,7 @@ MR_READ MR_NUM
 %define ET_Q4K          2
 %define ET_Q6K          3               ; Q6_K rows as in the file (HDR_FLAG_Q4_PL layers)
 %define ET_Q5           6               ; Q5_0 rows, bits rearranged (gg_q5p_row; nemotron_h_moe experts)
+%define ET_Q40          7               ; Q4_0 rows in groups of 16 (gg_q40g_row; nemotron_h_moe experts, both stacks Q4_0)
 
 ; tensor records (gg_tens): layer * TN_PER_LAYER + kind, then the embedding, the final norm
 %define TN_OFF          0               ; offset in the data section
@@ -8155,6 +8156,10 @@ gg_rows:
     mov     rsi, rax
     mov     rdi, [rsp]
     mov     edx, r12d
+%if GH_ON
+    cmp     r13d, ET_Q40
+    je      .q40
+%endif
     mov     ecx, [rbx + TN_TYPE]
     mov     r8d, r13d
     call    gg_row
@@ -8174,6 +8179,20 @@ gg_rows:
     add     r14, r15
     dec     ebp
     jmp     .lp
+%if GH_ON
+.q40:                                   ; [rsp] = its group (a stack has whole ones)
+    mov     ecx, ebp
+    neg     ecx
+    and     ecx, 15
+    call    gg_q40g_row
+    lea     eax, [rbp - 1]
+    test    al, 15
+    jnz     .next
+    mov     rax, [rsp + 8]
+    shl     rax, 4
+    add     [rsp], rax
+    jmp     .next
+%endif
 .done:
     add     rsp, 40
     pop     r15
@@ -8337,6 +8356,42 @@ gg_q5p_row:
 .done:
     vzeroupper
     pop     rbx
+    ret
+%endif
+
+%if GH_ON
+; gg_q40g_row(rsi = file row, rdi = its group, edx = K, ecx = its place there,
+; 0 .. 15): a Q4_0 row into its lane of a group of 16 (matmul_q40.inc), the
+; codes' bytes and d as they are. Leaf; clobbers rax, rcx, rdx, rsi, rdi,
+; r8-r11.
+gg_q40g_row:
+    shr     edx, 5                      ; blocks
+    mov     r8d, ecx
+.u:
+    mov     r9d, 4                      ; four blocks, or those left
+    cmp     edx, r9d
+    cmovb   r9d, edx
+    mov     r10d, r9d
+    shl     r10d, 8
+    add     r10, rdi                    ; their scales
+    mov     r11d, r9d
+.b:
+    movzx   eax, word [rsi]
+    mov     [r10 + r8*2], ax
+%assign gg_z 0
+%rep 4
+    mov     eax, [rsi + 2 + 4*gg_z]
+    mov     [rdi + r8*4 + 64*gg_z], eax
+%assign gg_z gg_z + 1
+%endrep
+    add     rsi, 18
+    add     rdi, 256
+    add     r10, 32
+    dec     r11d
+    jnz     .b
+    mov     rdi, r10
+    sub     edx, r9d
+    jnz     .u
     ret
 %endif
 
@@ -9865,8 +9920,9 @@ gg_find:
 %if GH_ON
 ; gg_nme_et(edi = record) -> ecx = the engine type of an expert stack, al = its
 ; GHL_EWT byte: Q5_0 rows (ET_Q5, 1: the file's Q5_0, read natively as
-; llama.cpp reads it, nemoe.inc, or its Q4_0 with the codes as Q5_0's), any
-; other type Q8_0 rows (ET_Q8, 0).
+; llama.cpp reads it, nemoe.inc, or its Q4_0 with the codes as Q5_0's), Q4_0
+; rows in groups of 16 (ET_Q40, 2) where the layer's up and down experts are
+; both Q4_0, any other type Q8_0 rows (ET_Q8, 0). r12d = the layer's first record.
 ; Keeps edi.
 gg_nme_et:
     imul    eax, edi, TN_SIZE
@@ -9878,6 +9934,16 @@ gg_nme_et:
     mov     ecx, ET_Q8
     mov     eax, 0
     jne     .ret
+    imul    eax, r12d, TN_SIZE          ; (this one is Q4_0: both of them?)
+    lea     rcx, [rel gg_tens]
+    add     rcx, rax
+    cmp     qword [rcx + K_UP_EXPS * TN_SIZE + TN_TYPE], GT_Q4_0
+    jne     .q5
+    cmp     qword [rcx + K_DOWN_EXPS * TN_SIZE + TN_TYPE], GT_Q4_0
+    jne     .q5
+    mov     ecx, ET_Q40
+    mov     eax, 2
+    ret
 .q5:
     mov     ecx, ET_Q5
     mov     eax, 1
@@ -9887,7 +9953,8 @@ gg_nme_et:
 ; gg_nme_ext: a nemotron_h_moe file's experts, past the Qwen3 image (gg_walk_ext;
 ; both passes): for each engine layer with an FFN block, from 64-byte boundaries,
 ; the router f32 [E][dim], exp_probs_b f32 [E], the experts' up rows [dim, F, E]
-; and down rows [F, dim, E]: Q5_0, Q4_0 stacks as Q5_0 rows (ET_Q5), others Q8_0
+; and down rows [F, dim, E]: Q4_0 stacks as Q4_0 rows in groups (ET_Q40), Q5_0 ones
+; (and a Q4_0 one beside another type) as Q5_0 rows (ET_Q5), others Q8_0
 ; rows (never Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT ..
 ; GHL_EDN), their types in GHL_EWT
 %assign mr_lay LAY_GH

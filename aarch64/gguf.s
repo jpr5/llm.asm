@@ -751,7 +751,26 @@ MR_FOUR    .req    x21
         str     x9, [sp, #PL_FMT]
 .endm
 .macro  MR_RULE_XQ5
+        .ifndef A64_PORTABLE
+        ADDR    x9, gg_tens                     // both stacks Q4_0: Q4_0 rows in groups of 16
+        mov     x10, #TN_SIZE                   // (q40.inc)
+        madd    x9, x23, x10, x9
+        mov     x10, #K_UP_EXPS * TN_SIZE + TN_TYPE
+        ldr     x10, [x9, x10]
+        mov     x11, #K_DOWN_EXPS * TN_SIZE + TN_TYPE
+        ldr     x11, [x9, x11]
+        cmp     x10, #GG_TYPE_Q4_0
+        ccmp    x11, #GG_TYPE_Q4_0, #0, eq
+        b.ne    1107f
+        mov     x9, #MF_GG_Q40G
+        str     x9, [sp, #PL_RUNS + 16]
+        mov     x9, #9                          // 9: these rows, never repacked
+        str     x9, [sp, #PL_FMT]
+        b       1108f
+1107:
+        .endif
         MR_RULE_XQ8
+1108:
 .endm
 .macro  MR_RULE_XQ4
         GM_QT   mr_n
@@ -6358,6 +6377,14 @@ gg_add_mat:
         mov     x21, #1
         b       1f
 15:
+        cmp     x12, #9                         // 9: Q4_0 rows in groups of 16 (Nemotron 3.5
+        b.ne    16f                             // Lightning's experts): K/2 + K/16 bytes, type 8
+        mov     x20, #8
+        lsr     x9, x1, #1
+        add     x9, x9, x1, lsr #4
+        mov     x21, #1
+        b       1f
+16:
         cmp     x12, #5                         // 5: Q8_0 rows, never repacked (the experts)
         b.ne    12f
         mov     x12, #0
@@ -7197,6 +7224,86 @@ gg_q40_rows:
 3:
         ret
         .size gg_q40_rows, . - gg_q40_rows
+
+// gg_q40g_rows(x0 src, x1 dst, x2 rows, a multiple of 16, x3 K): GGUF Q4_0 rows
+// to the engine's groups of 16 (q40.inc): every block's codes xor 0x88, eight
+// bytes of two rows a vector (without i8mm, g_q40_mm 0: four bytes of four
+// rows), its d as it is. Leaf; clobbers x0-x2, x9-x17, v0-v2.
+        .type gg_q40g_rows, %function
+gg_q40g_rows:
+        lsr     x9, x3, #5                      // blocks per row
+        add     x10, x9, x9, lsl #3
+        lsl     x10, x10, #1                    // bytes of a file row
+        movi    v2.16b, #0x88
+        cbz     x2, 4f
+        ADDR    x11, g_q40_mm
+        ldr     x11, [x11]
+        cbz     x11, 5f
+1:
+        mov     x11, #0                         // row in the group
+2:
+        add     x12, x1, x11, lsl #3            // its 8 bytes of the first vectors
+        add     x13, x1, #256                   // its d
+        add     x13, x13, x11, lsl #1
+        mov     x14, x0
+        mov     x15, x9
+3:
+        ldrh    w16, [x14]
+        ldur    q0, [x14, #2]
+        add     x14, x14, #18
+        eor     v0.16b, v0.16b, v2.16b
+        str     d0, [x12]
+        mov     v1.d[0], v0.d[1]
+        str     d1, [x12, #128]
+        strh    w16, [x13]
+        add     x12, x12, #288
+        add     x13, x13, #288
+        subs    x15, x15, #1
+        b.ne    3b
+        add     x0, x0, x10
+        add     x11, x11, #1
+        cmp     x11, #16
+        b.lo    2b
+        add     x1, x1, x10, lsl #4
+        subs    x2, x2, #16
+        b.hi    1b
+4:
+        ret
+5:
+        mov     x11, #0
+6:
+        add     x12, x1, x11, lsl #2            // its 4 bytes of the first vectors
+        add     x13, x1, #256
+        add     x13, x13, x11, lsl #1
+        mov     x14, x0
+        mov     x15, x9
+7:
+        ldrh    w16, [x14]
+        strh    w16, [x13]
+        ldur    x16, [x14, #2]
+        ldur    x17, [x14, #10]
+        add     x14, x14, #18
+        eor     x16, x16, #0x8888888888888888
+        eor     x17, x17, #0x8888888888888888
+        str     w16, [x12]
+        lsr     x16, x16, #32
+        str     w16, [x12, #64]
+        str     w17, [x12, #128]
+        lsr     x17, x17, #32
+        str     w17, [x12, #192]
+        add     x12, x12, #288
+        add     x13, x13, #288
+        subs    x15, x15, #1
+        b.ne    7b
+        add     x0, x0, x10
+        add     x11, x11, #1
+        cmp     x11, #16
+        b.lo    6b
+        add     x1, x1, x10, lsl #4
+        subs    x2, x2, #16
+        b.hi    5b
+        ret
+        .size gg_q40g_rows, . - gg_q40g_rows
 
 // gg_d_q4_0: a Q4_0 block -> 32 float32 weights d * (c - 8) (one product each;
 // gg_item's rows as floats). Leaf.
@@ -8969,7 +9076,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
         .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
-        .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s, gg_nv_rows
+        .quad   gg_c_iq4xs, gg_q40_rows, gg_c_iq3s, gg_nv_rows, gg_q40g_rows
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -9057,6 +9164,8 @@ gg_specials:
 
         .bss
         .balign 8
+        .global g_q40_mm
+g_q40_mm:       .skip   8                       // 1: i8mm (main.s): the layout of Q4_0 rows in groups (q40.inc)
 g_gg_q6:        .skip   8                       // 1: Q6_K matrices keep their rows (main.s mode_settle)
 g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
 g_tplf2:        .skip   8                       // HDR_FLAG2_* of the chat template

@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_fast_prompts.sh [mamba | nmoe | long | long35] -- fast mode's logits for gpt-oss's shapes, from the op
+# test_fast_prompts.sh [mamba | nmoe | ink | long | long35] -- fast mode's logits for gpt-oss's shapes, from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones.
 # Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them,
 # and its top token has to be the CPU's or one the CPU scores less than 0.1 below
@@ -14,6 +14,8 @@
 # mamba: synth-nm-g4.gguf and synth-gh-g4.gguf (Nemotron 3 Nano 4B's and Granite
 # 4.0-H's shapes); nmoe: synth-nl-g4.gguf and synth-nl-g5.gguf (Nemotron 3.5
 # Lightning's and Nemotron 3 Nano 30B-A3B's): 3 tokens and a generated one; 20; 40.
+# ink: synth-ink-gf.gguf (Inkling 2 Mini's shape; every token takes every expert, so that a rounding
+# picks no other one): the same 3 and 1; 20; 40.
 # long: the dense families' (heads of 128 and 64, with and without biases, groups of 1 to 4): 1,030 tokens and a
 # generated one, whose attention shares the positions out (heads_args.inc p_hl; TIE_FAST=t takes it from 256 on).
 # long35: the same for Qwen3.5's gated heads of 256 (six query heads a KV head: Qwen3.8-27B's; build/asm-llm-qwen35).
@@ -27,9 +29,10 @@ case $fam in
 gptoss) models="synth-gptoss synth-gptoss-q8" ;;
 mamba) models="synth-nm-g4 synth-gh-g4" ;;
 nmoe) models="synth-nl-g4 synth-nl-g5" ;;
+ink) models="synth-ink-gf" ;;
 long35) models="synth-q35-27b"; CPU_ENGINE=${CPU_ENGINE:-$top/build/asm-llm-qwen35} ;;
 long) models="synth-ll-g4 synth-q2-g4 synth-ll-h64 synth-q2-h64 synth-gr-h64 synth-gr-g4" ;;
-*) echo "usage: test_fast_prompts.sh [mamba | nmoe | long | long35]" >&2; exit 2 ;;
+*) echo "usage: test_fast_prompts.sh [mamba | nmoe | ink | long | long35]" >&2; exit 2 ;;
 esac
 models=${MODELS:-$models}                # (MODELS="synth-..": those alone)
 out=$top/build/gpu/fprompts-$fam
@@ -53,7 +56,8 @@ one() {
 	d=$out/$1-$2; rm -rf "$d"; mkdir "$d"
 	# enough of the head for the 256 logits compared: a Q6_K one (Granite's) does a row a CTA
 	h=64; case $1.$fam in synth-gh* | *.long*) h=256 ;; esac
-	s=$(seq 0 $(($2 - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }'); echo "$s" > "$d/ids"
+	v=1070; case $1 in synth-ink*) v=980 ;; esac        # (the ids within the file's vocabulary)
+	s=$(seq 0 $(($2 - 1)) | awk -v v=$v '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % v }'); echo "$s" > "$d/ids"
 	(cd "$d" && TIE_FAST=${FAST:-t} TIE_MAX_SEQ=${SEQ:-1024} "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
 	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
 		-v --head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }

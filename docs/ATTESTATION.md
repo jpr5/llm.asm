@@ -1362,10 +1362,9 @@ them with the quote:
   evidence that passed. Refused: another boot file, another model, no `--attest-platform`, no token, and from the saved
   files a changed answer, another request, and evidence for a nonce alone. A changed image was not started on AWS.
 - The same checks with larger models, December 24, 2026: gpt-oss-20b, Muse Glimmer 1.5 30B and Gemma 4 26B-A4B,
-  each on a g5.xlarge and a g6.xlarge, and Muse Glimmer on a g6e.xlarge.  Muse Glimmer and Gemma are larger than the memory that's
-  free in the first two.  All of it passed.  The images' receipts replayed on the CPU engine, and the CPU engine's on the images.
-- Qwen4-35B-A3B on a g6.xlarge, the same day: a fifth event, `ple`, is its second file.  The evidence for five receipts passed from
-  the saved files, and a changed answer was refused.
+  each on a g5.xlarge, a g6.xlarge and a g6e.xlarge, Qwen3.8-27B on a g6e.xlarge, and Qwen4-35B-A3B on a g6.xlarge.  Muse Glimmer, Gemma and Qwen4 are
+  larger than the memory that's free in the first two.  All of it passed.  The images' receipts replayed on the CPU engine, and the CPU engine's on the images.
+  Qwen4's evidence has a fifth event, `ple`, for its second file; a `tie verify` that doesn't know it says so and passes nothing.
 - The no-OS CPU image on a c7i.xlarge (Intel), a c7a.xlarge (AMD) and a c7g.xlarge (Graviton3) with NitroTPM, us-west-2,
   December 24, 2026 (`TestCloudNitroTPMCPU`, recordings `testdata/nitrotpm-cpu*`): Qwen3-4B Q4_K_M in exact mode, a GGUF of
   2.5 GB in 8 GB of memory, serving 56, 50 and 58 seconds after the instance was asked for.  `tie verify` on a Mac passed with

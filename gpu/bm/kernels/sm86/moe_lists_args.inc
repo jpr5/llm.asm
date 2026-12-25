@@ -4,7 +4,7 @@
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
 ; tokens. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q4_0, Q8_0, Q4_K in the
+;   weights    a matrix's type picks its GEMM (.kind: MXFP4, NVFP4, Q4_0, Q8_0, Q4_K in the
 ;              file's blocks); gate and up alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
@@ -26,6 +26,8 @@ ml_stride:
     imul eax,eax,144
     ret
 .mx:
+    cmp r8d,WT_NVFP4
+    je .nv
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
@@ -35,6 +37,12 @@ ml_stride:
     lea eax,[rax+rcx+15]
     and eax,-16
     pop rcx
+    ret
+.nv:                                    ; nibbles, K / 16 scale bytes (K of 64)
+    shr eax,6
+    imul eax,eax,36
+    add eax,15
+    and eax,-16
     ret
 .q40:                                   ; nibbles, K / 32 fp16
     push rcx
@@ -72,6 +80,10 @@ p_ml_glu:
     cmp qword [rdi+MOA_BD],0            ; and no biases
     jne .no
 .sum_ok:
+    cmp dword [rdi+MOA_ACT],MOA_ACT_SITU ; gate and up in one, without biases
+    je .situ
+    cmp qword [rdi+MOA_GS],0
+    jne .no
     cmp dword [rdi+MOA_ACT],MOA_ACT_GELU
     ja .no
     cmp eax,ecx                         ; each takes a gate, and gpt-oss's its biases
@@ -83,13 +95,33 @@ p_ml_glu:
     cmp qword [rdi+MOA_BU],0
     je .no
     jmp .types
+.situ:
+    test dword [rdi+MOA_FLAGS],MOF_FUSED
+    jz .no
+    cmp qword [rdi+OPA_W1],0
+    jne .no
+    cmp qword [rdi+MOA_BD],0
+    je .types
+    jmp .no
 .relu2:                                 ; up alone, without a bias on it
     cmp eax,ecx
     jne .no
     cmp qword [rdi+MOA_BU],0
     jne .no
-    cmp dword [rdi+MOA_SUM],0           ; ascending ids alone, no scales
+    test dword [rdi+MOA_SUM],~2         ; ascending ids alone, no scales; 2: OUT, the shared
+    jnz .no                             ; expert's rows, goes through the activation too, and the sum
+    cmp dword [rdi+MOA_SUM],0           ; comes later (OP_ADDTO)
+    je .own
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    jae .no
+    mov edx,[rdi+OPA_LDY]
+    test edx,edx
+    jz .no
+    test edx,31
+    jnz .no
+    cmp qword [rdi+OPA_W1],0
     jne .no
+.own:
     cmp qword [rdi+MOA_DS],0
     jne .no
 .types:
@@ -151,6 +183,8 @@ p_ml_glu:
     je .tr
     cmp eax,WT_Q4_0
     je .tr
+    cmp eax,WT_NVFP4
+    je .tr
     cmp eax,WT_Q8_0
 .tr: ret
 .no:
@@ -170,6 +204,27 @@ x_ml_glu:
     xor r14d,r14d
     call x_mg_lists
     call .slot
+    cmp dword [rbx+OPA_WT],WT_Q4_0
+    je .tiles
+    cmp dword [rbx+OPA_WT2],WT_Q4_0
+    jne .up
+.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40
+    QNEW k_x_nm_tiles, 80, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    call ml_places
+    mov [rdi+0x184],eax
+    mov [rdi+0x188],ecx
+    mov rax,[rel xm_cnt]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_places]
+    mov [rdi+0x168],rax
+    mov eax,[rbx+MOA_NEXP]
+    mov [rdi+0x180],eax
+    QG r15, 1, 1, 1
+.up:
     ; gate and up: A4[n][0 .. M), [M .. 2M); one launch of 2M rows when fused
     mov rax,[rbx+OPA_W]
     xor ecx,ecx
@@ -192,6 +247,8 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
+    cmp dword [rbx+MOA_ACT],MOA_ACT_SITU
+    je .situ
     cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
     je .gelu
     ja .relu2
@@ -206,7 +263,15 @@ x_ml_glu:
     jz .r
     jmp .down
 .relu2:
+    cmp dword [rbx+MOA_SUM],0
+    jne .both
     QNEW k_x_nm_act, 64, 0x400, 256, 0, 0
+    jmp .bank
+.both:
+    QNEW k_x_nm_act2, 64, 0x400, 256, 0, 0
+    jmp .bank
+.situ:
+    QNEW k_x_ink_act, 64, 0x400, 256, 0, 0
     jmp .bank
 .oai:
     QNEW k_x_go_act, 64, 0x400, 256, 0, 0
@@ -234,9 +299,61 @@ x_ml_glu:
     mov [rdi+0x1a8],rax
     mov edx,[rbx+MOA_USED]
     mov [rdi+0x1b0],edx
+    cmp dword [rbx+MOA_ACT],MOA_ACT_SITU
+    jne .actg
+    mov rax,[rbx+MOA_GS]
+    mov [rdi+0x1a0],rax
+    mov eax,__float32__(1.0)
+    movd xmm0,eax
+    movaps xmm1,xmm0
+    mov eax,[rbx+MOA_BETA]
+    mov [rdi+0x1a8],eax
+    divss xmm0,[rbx+MOA_BETA]
+    movd [rdi+0x1ac],xmm0
+    mov eax,[rbx+MOA_BETA2]
+    mov [rdi+0x1b8],eax
+    divss xmm1,[rbx+MOA_BETA2]
+    movd [rdi+0x1bc],xmm1
+.actg:
     mov ecx,[rbx+OPA_M]
     add ecx,255
     shr ecx,8
+    cmp dword [rbx+MOA_ACT],MOA_ACT_RELU2
+    jne .ag
+    mov dword [rdi+0x1b8],0
+    mov dword [rdi+0x1b4],8             ; k_x_nm_act: a few tokens' in 256 values a CTA
+    cmp dword [rbx+MOA_SUM],0
+    jne .second
+    test r14d,r14d
+    jnz .ag
+    mov dword [rdi+0x1b4],64            ; .. a chunk's in 2048
+    add ecx,7
+    shr ecx,3
+    jmp .ag
+.second:                                ; the shared expert's row beside them, into FMT_Q8E
+    mov [rdi+0x1bc],ecx
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rdi+0x1c0],rax
+    mov rax,[r12+OC_Q8E]
+    mov [rdi+0x1c8],rax
+    mov rax,[r12+OC_Q8E_XS]
+    mov [rdi+0x1d0],rax
+    mov rax,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x1d8],rax
+    mov eax,[rbx+OPA_ROWS]
+    XLDB
+    mov [rdi+0x1e4],eax
+    mov eax,[rbx+OPA_LDY]
+    mov [rdi+0x1e0],eax
+    add eax,255
+    shr eax,8
+    lea eax,[rax+rcx-1]
+    push rdx
+    xor edx,edx
+    div ecx
+    pop rdx
+    add edx,eax
+.ag:
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
 .down:                                  ; A4[n][0 .. K)
@@ -262,6 +379,9 @@ x_ml_glu:
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
     ; the sum: in ascending expert id, or by rank
 .sum:
+    mov rax,r15
+    cmp dword [rbx+MOA_SUM],2           ; (OP_ADDTO's: a_addsum)
+    je .r
     cmp dword [rbx+MOA_SUM],0
     jne .rank
     cmp qword [rbx+MOA_BD],0
@@ -335,14 +455,24 @@ x_ml_glu:
 ; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
+    cmp dword [rbx+OPA_WT2],WT_NVFP4
+    je .gvnv
     cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
+    cmp dword [rbx+OPA_WT2],WT_Q4_0
+    je .gv4
     call x_new
     jz .gvo
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
     jmp .gvt
 .gvo:
     QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
+    jmp .gvt
+.gv4:
+    QNEW k_x_ge_q40, 88, 0x400, 128, 0, 0
+    jmp .gvt
+.gvnv:
+    QNEW k_x_gr_nv, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
     call x_many
@@ -372,10 +502,37 @@ x_ml_glu:
 .gvr:
     pop rax
     ret
-; .gvgrid(ecx = rows, r15 = the launch)
+; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's warps take as many as
+; a_xwv_even gives them, over all routes
 .gvgrid:
+    cmp dword [rbx+OPA_WT2],WT_Q4_0
+    jne .gv16
+    mov r9d,ecx
+    mov r10d,ecx
+    imul r10d,[rbx+MOA_USED]
+    imul r10d,[rbx+OPA_ROWS]
+    call xge_rows                       ; -> eax, r10d the CTAs that hold them all
+    push rbx
+    mov r11d,[rbx+MOA_USED]
+    imul r11d,[rbx+OPA_ROWS]
+    mov ebx,eax
+.gvs:                                   ; each route's rows are rounded up to whole CTAs: when that
+    mov [r15+256+0x1bc],ebx             ; makes more than there is room for, a row more a warp
+    lea r8d,[rbx*4]
+    lea eax,[r9+r8-1]
+    xor edx,edx
+    div r8d
+    mov ecx,eax
+    imul eax,r11d
+    inc ebx
+    cmp eax,r10d
+    ja .gvs
+    pop rbx
+    jmp .gvg
+.gv16:
     add ecx,15
     shr ecx,4
+.gvg:
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
@@ -413,9 +570,12 @@ x_ml_glu:
     push r9
     push r8
     mov dword [rel xm_tile],64          ; tokens a tile
+    mov dword [rel xm_placed],0
     cmp r8d,WT_Q4_0
     je .q40
-    test dword [rel ops_mode],PM_NEW
+    cmp r8d,WT_NVFP4
+    je .nv
+    test dword [rel ops_mode],PM_TILES
     jnz .words
 %ifndef SASS_SM120
     cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)
@@ -435,6 +595,10 @@ x_ml_glu:
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
+.nv:
+    mov dword [rel xm_rtile],32
+    QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
+    jmp .kindr
 .q4:
     test dword [rel ops_mode],PM_FTEST
     jnz .q4s
@@ -487,8 +651,8 @@ x_ml_glu:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
-    mov dword [rel xm_tile],32
-    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
+    mov dword [rel xm_placed],1         ; (a CTA a tile of k_x_nm_tiles')
+    QNEW k_x_gd_q40, 254, 0x12000, 256, 26, 0
     jmp .kind
 .old:
     mov dword [rel xm_tile],32
@@ -541,6 +705,24 @@ x_ml_glu:
     mov esi,eax                         ; ... of rows
     pop rcx
     mov r8d,[rbx+MOA_NEXP]
+    cmp dword [rel xm_placed],0
+    je .rt
+    mov rax,[rel xm_places]
+    mov [rdi+0x1c8],rax
+    mov dword [rdi+0x1d0],XGS_ROWS      ; groups of 64 rows a CTA
+    add esi,XGS_ROWS-1
+    mov eax,esi
+    xor edx,edx
+    mov ecx,XGS_ROWS
+    div ecx
+    mov esi,eax
+    call ml_places
+    mov r8d,eax
+    mov ecx,XGS_ROWS
+    call ml_ahead
+    mov ecx,1
+    jmp .grid
+.rt:
     cmp dword [rel xm_rtile],128
     jne .grid
     mov rax,[rel xm_tiles]
@@ -551,6 +733,56 @@ x_ml_glu:
     QG r15, ecx, esi, r8d
     mov rax,r15
     ret
+
+; ml_places(rbx = OPA) -> eax places for the tiles of 64 tokens that the lists can fill, ecx those
+; of one list: (B used + 63 E) / 64 at most, and no more than all lists could have
+ml_places:
+    push rdx
+    mov ecx,[rbx+OPA_ROWS]
+    mov eax,ecx
+    imul eax,[rbx+MOA_USED]
+    imul edx,[rbx+MOA_NEXP],63
+    add eax,edx
+    shr eax,6
+    add ecx,63
+    shr ecx,6
+    mov edx,[rbx+MOA_NEXP]
+    imul edx,ecx
+    cmp eax,edx
+    cmova eax,edx
+    pop rdx
+    ret
+
+; ml_ahead(rdi = a GEMM's bank, esi = the CTAs that share a tile's rows: its grid's fast dimension, r8d =
+; the tiles' places, the slow one, ecx = groups of 64 rows a CTA): moe_ahead.inc's words: the CTA
+; whose rows each has come into the L2 cache is as many later as the GPU runs at once. An L40S and
+; an L4 have run it (142 and 58 SMs), and no other GPU takes it; an A10G's cache of 6 MB doesn't
+; hold them. Keeps rdi, rsi, r8
+%ifndef AH_WAVE
+%define AH_WAVE 4                       ; quarters of the SMs
+%endif
+ml_ahead:
+    mov [rdi+0x1e4],ecx
+    mov dword [rdi+0x1dc],0
+    push r8
+    call kh_sm89
+    pop r8
+    imul eax,[rel ops_ctx+OC_SMS]
+    cmp eax,142
+    je .on
+    cmp eax,58
+    jne .r
+.on:
+    imul eax,eax,AH_WAVE
+    shr eax,2
+    jz .r
+    xor edx,edx
+    div esi
+    mov [rdi+0x1d4],edx
+    mov [rdi+0x1d8],eax
+    mov [rdi+0x1dc],r8d
+    mov [rdi+0x1e0],esi
+.r: ret
 
 ; ---- a few tokens (one while generating): a GEMV for each (token,
 ; route) in the lists' place, gate and up in one launch; then as above

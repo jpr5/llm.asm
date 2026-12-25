@@ -1,8 +1,9 @@
-family 7  tokenizer 2  weights gguf  flags 31  short "sample"  3200 bytes
+family 7  tokenizer 2  weights gguf  flags 31  short "sample"  3280 bytes
 arch llama gpt-neox qwen3
 context cap=max(meta_or(@context_length, 4096), 512) per_pos=(s0 * 4) reserve=(WTS + (s4 << 20))
 scratch -
 check ((((s1 > 0) && ((s0 % s1) == 0)) && (rows(t0) >= ends("@a.first", "b.second"))) || (count("@list") == 3))
+visits count=(s6 + 2) layer=((V < 3) ? V : (V - 2))
 strings 0:"@embedding_length" 1:"@attention.head_count" 2:"token_embd.weight" 3:"tokenizer.ggml.tokens" 4:"blk.%d.attn_norm.weight" 5:"blk.%d.attn_q.weight" 6:"blk.%d.attn_k.weight" 7:"output.weight" 8:"@a.first" 9:"b.second" 10:"@list" 11:"@attention.layer_norm_rms_epsilon" 12:"@rope.freq_base" 13:"@context_length" 14:"sample" 15:"llama" 16:"gpt-neox" 17:"qwen3"
 u32 s0 = meta(@embedding_length)
 u32 s1 = meta_or(@attention.head_count, (s0 >> 7))
@@ -30,6 +31,7 @@ state st1 (s0 * 4) when (((L + 1) % 4) != 0) zero
 state st2 s0 zero
 rope r0 static theta=s3 dims=s4
 rope r1 angles theta=10000.0 dims=(s4 / 2)
+rope r2 logscale theta=0.5 dims=s4
 graph forward
   embed w=t0 out=a0 k=s0
   for L in s6

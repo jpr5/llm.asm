@@ -13,7 +13,7 @@ MR_NOTE builds: the x86-64 build a file is not for does not know its keys or tok
 MR_NOTE order: where one fault contradicts two tensors, or a file has two faults, x86-64 may name another one than
 MR_NOTE ARM64: it checks the fused tensors of phi3 first, and the biases of qwen2, the experts of nemotron_h_moe
 MR_NOTE and the own tensors of qwen4exp after the layers
-MR_NOTE kernels: Mamba-2 channels come 32 at a time on x86-64. Q5_0 and Q4_0 experts are Q5_0 rows there, Q8_0 on ARM64
+MR_NOTE kernels: Mamba-2 channels come 32 at a time on x86-64. Q5_0 experts are Q5_0 rows there, Q8_0 on ARM64, and Q4_0 ones stay Q4_0 on both
 
 MR_NOTE ---- tensor types: name, GGUF number, weights per block, bytes per block, 1: a matrix may have it ----
 MR_TYPE F32,    0,  32,  128, 1
@@ -586,8 +586,9 @@ MR_VEC ATTN_NORM, DIM, 1
 MR_PROG nm_ffn
 MR_ROWS GU, DIM, QK, UP, HIDDEN
 MR_ROWS DOWN, HIDDEN, QK, DOWN, DIM
-MR_NOTE nemotron_h_moe. Rule XQ5: as XQ8, but an engine with a Q5_0 kernel (x86-64) reads Q5_0 rows as
-MR_NOTE they are and Q4_0 rows as Q5_0 ones (q = c + 8), the same numbers. On purpose: x86-64 checks them after the layers, so in a file with two faults it may
+MR_NOTE nemotron_h_moe. Rule XQ5: as XQ8, but two Q4_0 stacks stay Q4_0, in groups of 16 rows (not in the
+MR_NOTE ARMv8.0 build), and an engine with a Q5_0 kernel (x86-64) reads Q5_0 rows as they are, and a Q4_0 stack
+MR_NOTE beside another type as Q5_0 rows (q = c + 8), the same numbers. On purpose: x86-64 checks them after the layers, so in a file with two faults it may
 MR_NOTE name the other one
 MR_PROG nme_exps
 MR_F32M ROUTER, DIM, E, LT_ROUTER_SLOT

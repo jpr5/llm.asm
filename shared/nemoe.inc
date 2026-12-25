@@ -11,7 +11,8 @@
 ;                       the chunk's tokens) before the dense FFN overwrites it
 ;   nme_tail(rdi = layer, rsi = x, rdx = out)  one token. In: out = the shared
 ;                       expert's s = down (relu(up)^2); out: the FFN block's output
-;   nme_chunk(rdi = layer, rsi = n)  a prompt chunk (transformer_forward_batch):
+;   nme_chunk(rdi = layer, rsi = n)  a prompt chunk (transformer_forward_batch;
+;                       Q4_0 rows in groups: nme_chunk_g):
 ;                       nme_xs rows in, BXB rows (s in, the output out); the
 ;                       routes of the tokens in one pool job (nme_j_route), then
 ;                       expert by expert in ascending id
@@ -28,8 +29,9 @@
 ;      2^-14; w_j = w_j / S (expert_weights_norm), then w_j * expert_weights_scale
 ;   4. per expert: h = relu(up_e . x)^2, y_e = down_e . h (each row one dot on
 ;      one thread). Experts stay Q5_0 where the file has Q5_0, as llama.cpp
-;      keeps them (the bits rearranged at load: matmul.asm, ET_Q5), Q8_0 rows
-;      otherwise (GHL_EWT). One token: x quantized once, the selected experts'
+;      keeps them (the bits rearranged at load: matmul.asm, ET_Q5), Q4_0 where
+;      up and down are both Q4_0 (groups of 16 rows: matmul_q40.inc, ET_Q40;
+;      nme_tail_g, nme_chunk_g), Q8_0 rows otherwise (GHL_EWT). One token: x quantized once, the selected experts'
 ;      up rows in one pool job by (expert, block of NME_RB rows) as
 ;      llama.cpp's mul_mat_id (nme_j_up: matmul_q8_0_range, or
 ;      matmul_q5_0_range_px on Q5_0 rows: the bytes of their Q8_0 rows), each
@@ -57,6 +59,8 @@ extern quantize_x_q8_0_to
 extern q8_quant_amx
 extern g_q8f_on
 extern g_q8amx
+extern q40_slot
+extern q40_rows
 
 %define NR_LOGIT        0               ; a route's scratch (nme_logit .. nme_w)
 %define NR_PROB         (NME_MAX_E * 4)
@@ -499,6 +503,11 @@ nme_tail:
     xor     eax, eax
     mov     rcx, [rbx + CTX_DIM]
     rep     stosd
+    cmp     byte [r12 + GHL_EWT], 2
+    jne     .rows
+    call    nme_tail_g                  ; Q4_0 rows in groups: nme_yk
+    jmp     .hq_sum
+.rows:
 %if Q4_ON
     xor     edi, edi                    ; Q8_0 rows
     call    matmul_set_wq4
@@ -554,6 +563,7 @@ nme_tail:
     lea     rdi, [rel nme_j_dn]
     mov     rsi, rax
     call    tp_run
+.hq_sum:
     ; 5. the fma chain in ascending expert id
     xor     r15d, r15d
 .e:
@@ -658,7 +668,410 @@ nme_j_bb:
     pop     r12
     ret
 
+; ----------------------------------------------------------------------------
+; The layers whose experts are Q4_0 rows in groups (GHL_EWT 2: matmul_q40.inc,
+; q40_rows), the same operations in the same order as below and above:
+;   nme_tail_g(r12 = layer entry, rbx = g_ctx, r13 = x)  one token's experts
+;                       into nme_yk, the slots in rank order
+;   nme_chunk_g(rdi = layer, rsi = n)  nme_chunk for them, in five pool jobs
+;                       with every expert in each: the routes and each token's
+;                       x quantized; the pairs' up rows; each pair's h =
+;                       relu(up)^2 quantized; their down rows; each token's fma
+;                       chain. A pair is a token and one of its experts; pairs
+;                       stand by expert (ascending), then token.
+; ----------------------------------------------------------------------------
+%define NMG_XS          (Q40S_X + NME_MAX_DIM + 64) ; bytes of a token's slot
+%define NMG_HS          (Q40S_X + NME_MAX_F + 64)   ; of a pair's
+%define NMG_RB_SHIFT    5               ; 32 rows an item
+%define NMG_EX          12              ; an entry of nmg_ex
+
+nme_tail_g:
+    push    r13
+    push    r14
+    push    r15
+    mov     [rel nme_up_lt], r12
+    mov     rdi, r13
+    mov     rsi, [rbx + CTX_DIM]
+    lea     rdx, [rel nmg_x]
+    call    q40_slot
+    ; a pair per choice, by rank: its item, its expert
+    xor     ecx, ecx
+    lea     r8, [rel nmg_iu]
+    lea     r9, [rel nmg_id]
+    lea     r10, [rel nmg_x]
+    lea     r11, [rel nme_hk]
+    lea     r13, [rel nmg_hs]
+    lea     r14, [rel nme_yk]
+    lea     r15, [rel nme_sel]
+    lea     rdx, [rel nmg_ex]
+.p:
+    mov     [r8], r10
+    mov     [r8 + 8], r11
+    mov     [r9], r13
+    mov     [r9 + 8], r14
+    mov     eax, [r15 + rcx*4]
+    mov     [rdx], eax                  ; nmg_ex: expert, first pair, pairs
+    mov     [rdx + 4], ecx
+    mov     dword [rdx + 8], 1
+    add     r8, 16
+    add     r9, 16
+    add     rdx, NMG_EX
+    mov     rax, [rel g_nme_f]
+    lea     r11, [r11 + rax*4]
+    add     r13, NMG_HS
+    mov     rax, [rbx + CTX_DIM]
+    lea     r14, [r14 + rax*4]
+    inc     ecx
+    cmp     rcx, [rel g_nme_k]
+    jb      .p
+    mov     [rel nmg_ne], rcx
+    mov     [rel nmg_np], rcx
+    call    nmg_up
+    xor     edi, edi
+    mov     rsi, [rel nmg_np]
+    call    nmg_j_h
+    call    nmg_down
+    pop     r15
+    pop     r14
+    pop     r13
+    ret
+
+; nmg_up, nmg_down: the pool job of the pairs' up (down) rows, an item NMG_RB
+; rows of one expert, the experts side by side, so every thread's range has
+; rows of each
+nmg_up:
+    sub     rsp, 8
+    mov     rax, [rel g_nme_f]
+    lea     rdi, [rel nmg_j_up]
+    jmp     nmg_run
+nmg_down:
+    sub     rsp, 8
+    mov     rax, [rbx + CTX_DIM]
+    lea     rdi, [rel nmg_j_dn]
+nmg_run:
+    shr     rax, NMG_RB_SHIFT
+    imul    rax, [rel nmg_ne]
+    mov     rsi, rax
+    call    tp_run
+    add     rsp, 8
+    ret
+
+; NMG_ROWS stack, rows of an expert, K, items: the body of nmg_j_up, nmg_j_dn
+%macro NMG_ROWS 4
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r15, [rel nme_up_lt]
+%%lp:
+    cmp     r12, r13
+    jae     %%done
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rel nmg_ne]          ; rax = block of rows, rdx = the expert's entry
+    mov     r8, rax
+    shl     r8, NMG_RB_SHIFT
+    lea     r9, [r8 + (1 << NMG_RB_SHIFT)]
+    imul    rdx, rdx, NMG_EX
+    lea     rax, [rel nmg_ex]
+    add     rdx, rax
+    mov     ecx, [rdx]                  ; expert
+    mov     esi, [rdx + 4]
+    mov     edx, [rdx + 8]              ; its pairs
+    shl     rsi, 4
+    lea     rax, [rel %4]
+    add     rsi, rax
+    mov     rdi, %3                     ; its rows: 9 K / 16 bytes each
+    lea     rdi, [rdi + rdi*8]
+    shr     rdi, 4
+    imul    rdi, %2
+    imul    rdi, rcx
+    add     rdi, [r15 + %1]
+    mov     rcx, %3
+    call    q40_rows
+    inc     r12
+    jmp     %%lp
+%%done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endmacro
+nmg_j_up:
+    NMG_ROWS GHL_EUP, [rel g_nme_f], [rbx + CTX_DIM], nmg_iu
+nmg_j_dn:
+    NMG_ROWS GHL_EDN, [rbx + CTX_DIM], [rel g_nme_f], nmg_id
+
+; nmg_j_h(rdi = p0, rsi = p1): pool job, pairs [p0, p1): h = relu(up)^2 into
+; the pair's slot
+nmg_j_h:
+    push    r12
+    push    r13
+    push    r14
+    mov     r12, rdi
+    mov     r13, rsi
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     r14, r12
+    shl     r14, 4
+    lea     rax, [rel nmg_iu]
+    mov     rdi, [rax + r14 + 8]
+    mov     rsi, [rel g_nme_f]
+    call    relu2_f32
+    lea     rax, [rel nmg_iu]
+    mov     rdi, [rax + r14 + 8]
+    mov     rsi, [rel g_nme_f]
+    lea     rax, [rel nmg_id]
+    mov     rdx, [rax + r14]
+    call    q40_slot
+    inc     r12
+    jmp     .lp
+.done:
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+
+; nmg_j_x(rdi = t0, rsi = t1): pool job, tokens [t0, t1): the route
+; (nme_j_route), the FFN-normed x into the token's slot
+nmg_j_x:
+    push    r12
+    push    r13
+    sub     rsp, 8
+    mov     r12, rdi
+    mov     r13, rsi
+    call    nme_j_route
+.lp:
+    cmp     r12, r13
+    jae     .done
+    lea     rax, [rel g_ctx]
+    mov     rsi, [rax + CTX_DIM]
+    mov     rdi, r12
+    imul    rdi, rsi
+    lea     rax, [rel nme_xs]
+    lea     rdi, [rax + rdi*4]
+    imul    rdx, r12, NMG_XS
+    lea     rax, [rel nmg_x]
+    add     rdx, rax
+    call    q40_slot
+    inc     r12
+    jmp     .lp
+.done:
+    add     rsp, 8
+    pop     r13
+    pop     r12
+    ret
+
+; nmg_j_sum(rdi = t0, rsi = t1): pool job, tokens [t0, t1): the fma chain over
+; the token's experts in ascending id, the shared expert last, into its BXB row
+nmg_j_sum:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi
+    mov     r13, rsi
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     r14, r12
+    imul    r14, [rbx + CTX_DIM]
+    shl     r14, 2
+    lea     r15, [rel nme_accb]
+    add     r15, r14
+    add     r14, [rbx + CTX_BB_XB]
+    mov     rdi, r15
+    mov     rcx, [rbx + CTX_DIM]
+    xor     eax, eax
+    rep     stosd
+    mov     r9, r12
+    shl     r9, 6                       ; its pairs, ascending by expert
+    xor     r8d, r8d
+.e:
+    cmp     r8, [rel g_nme_k]
+    jae     .shared
+    lea     rax, [rel nmg_tp]
+    add     rax, r9
+    mov     ecx, [rax + r8*4]           ; pair
+    lea     rax, [rel nmg_pw]
+    lea     r11, [rax + rcx*4]
+    shl     rcx, 4
+    lea     rax, [rel nmg_id]
+    mov     rdx, [rax + rcx + 8]
+    NME_FMA r15, rdx, [r11]
+    inc     r8
+    jmp     .e
+.shared:
+    NME_FMA r15, r14, [rel nme_one]
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rcx, [rbx + CTX_DIM]
+    shl     rcx, 2
+    rep     movsb
+    inc     r12
+    jmp     .lp
+.done:
+    vzeroupper
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+nme_chunk_g:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel g_ctx]
+    mov     r13, rsi                    ; tokens
+    mov     [rel nme_up_lt], r12
+    lea     rdi, [rel nmg_j_x]
+    mov     rsi, r13
+    call    tp_run
+    ; the pairs, by expert: count, first pair of each, then fill in
+    lea     rdi, [rel nmg_cnt]
+    mov     rcx, [rel g_nme_e]
+    xor     eax, eax
+    rep     stosd
+    lea     r8, [rel nmg_cnt]
+    lea     r9, [rel nme_tsel]
+    mov     r10, r13
+.c:
+    xor     ecx, ecx
+.c1:
+    mov     eax, [r9 + rcx*4]
+    inc     dword [r8 + rax*4]
+    inc     ecx
+    cmp     rcx, [rel g_nme_k]
+    jb      .c1
+    add     r9, NME_MAX_K * 4
+    dec     r10
+    jnz     .c
+    lea     r9, [rel nmg_ex]
+    xor     ecx, ecx                    ; expert
+    xor     edx, edx                    ; pairs so far
+    xor     r10d, r10d                  ; experts with a token
+.f:
+    mov     eax, [r8 + rcx*4]
+    mov     [r8 + rcx*4], edx           ; its next pair
+    test    eax, eax
+    jz      .f1
+    mov     [r9], ecx
+    mov     [r9 + 4], edx
+    mov     [r9 + 8], eax
+    add     r9, NMG_EX
+    inc     r10d
+    add     edx, eax
+.f1:
+    inc     ecx
+    cmp     rcx, [rel g_nme_e]
+    jb      .f
+    mov     [rel nmg_ne], r10
+    mov     [rel nmg_np], rdx
+    xor     r14d, r14d                  ; token
+.t:
+    imul    r15, r14, NMG_XS
+    lea     rax, [rel nmg_x]
+    add     r15, rax
+    mov     rbp, r14
+    shl     rbp, 6                      ; its rows of nme_tsel, nme_tw, nmg_tp
+    xor     r12d, r12d
+.t1:
+    lea     rax, [rel nme_tsel]
+    add     rax, rbp
+    mov     eax, [rax + r12*4]          ; expert
+    lea     r8, [rel nmg_cnt]
+    mov     ecx, [r8 + rax*4]           ; pair
+    inc     dword [r8 + rax*4]
+    lea     rax, [rel nme_tw]
+    add     rax, rbp
+    mov     eax, [rax + r12*4]
+    lea     r8, [rel nmg_pw]
+    mov     [r8 + rcx*4], eax
+    mov     r9, rcx
+    shl     r9, 4
+    lea     r8, [rel nmg_iu]
+    add     r8, r9
+    mov     [r8], r15
+    mov     rdx, rcx
+    imul    rdx, [rel g_nme_f]
+    lea     rax, [rel nmg_h]
+    lea     rdx, [rax + rdx*4]
+    mov     [r8 + 8], rdx
+    lea     r8, [rel nmg_id]
+    add     r8, r9
+    imul    rdx, rcx, NMG_HS
+    lea     rax, [rel nmg_hs]
+    add     rdx, rax
+    mov     [r8], rdx
+    mov     rdx, rcx
+    imul    rdx, [rbx + CTX_DIM]
+    lea     rax, [rel nmg_y]
+    lea     rdx, [rax + rdx*4]
+    mov     [r8 + 8], rdx
+    ; nmg_tp: the token's pairs, ascending (insertion; pairs ascend with the expert)
+    lea     r8, [rel nmg_tp]
+    add     r8, rbp
+    mov     rsi, r12
+.in:
+    test    rsi, rsi
+    jz      .put
+    mov     eax, [r8 + rsi*4 - 4]
+    cmp     eax, ecx
+    jb      .put
+    mov     [r8 + rsi*4], eax
+    dec     rsi
+    jmp     .in
+.put:
+    mov     [r8 + rsi*4], ecx
+    inc     r12
+    cmp     r12, [rel g_nme_k]
+    jb      .t1
+    inc     r14
+    cmp     r14, r13
+    jb      .t
+    call    nmg_up
+    lea     rdi, [rel nmg_j_h]
+    mov     rsi, [rel nmg_np]
+    call    tp_run
+    call    nmg_down
+    lea     rdi, [rel nmg_j_sum]
+    mov     rsi, r13
+    call    tp_run
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
 nme_chunk:
+    push    r12
+    imul    r12, rdi, GHL_SZ
+    add     r12, [rel g_gh_lt]
+    cmp     byte [r12 + GHL_EWT], 2
+    jne     .rows
+    call    nme_chunk_g
+    pop     r12
+    ret
+.rows:
+    pop     r12
     push    rbx
     push    rbp
     push    r12
@@ -867,3 +1280,18 @@ nme_tok:        resd PREFILL_BATCH_MAX ; an expert's tokens, their weights
 nme_tww:        resd PREFILL_BATCH_MAX
 alignb 64
 nme_rsb:        resb NR_SZ * PREFILL_BATCH_MAX ; nme_j_route: each token's scratch
+; Q4_0 rows in groups (nme_chunk_g, nme_tail_g)
+nmg_ne:         resq 1                  ; experts with a token (nmg_ex), pairs
+nmg_np:         resq 1
+nmg_ex:         resd 3 * NME_MAX_E      ; each: expert, first pair, pairs
+nmg_cnt:        resd NME_MAX_E
+nmg_tp:         resd NME_MAX_K * PREFILL_BATCH_MAX ; each token's pairs, ascending
+nmg_pw:         resd NME_MAX_P          ; each pair's weight
+alignb 64
+nmg_iu:         resq 2 * NME_MAX_P      ; each pair's items: the up rows' {x, up},
+nmg_id:         resq 2 * NME_MAX_P      ; the down rows' {h, y}
+alignb 64
+nmg_x:          resb NMG_XS * PREFILL_BATCH_MAX ; the tokens' slots,
+nmg_hs:         resb NMG_HS * NME_MAX_P ; the pairs' (h)
+nmg_h:          resd NME_MAX_F * NME_MAX_P ; the pairs' up rows, then h; their y
+nmg_y:          resd NME_MAX_DIM * NME_MAX_P

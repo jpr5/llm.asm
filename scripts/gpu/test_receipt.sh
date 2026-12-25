@@ -13,6 +13,7 @@
 #               (x86/baremetal/platform/pager.asm): the receipts again, in one
 #               file and in parts, and gpu/vfio/pager_test.py, where the disk changes
 #               between the two readings
+#   off         TIE_OFF_AFTER in the user data (gpu/vfio/off_test.py)
 # Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
 # dosfstools, gdisk, root and one free 1 GiB hugepage (reserved here if none is).
 set -eu
@@ -64,4 +65,6 @@ make -s -B baremetal-gpu-objs BM_GPU_FLAGS="-DPG_TEST_FRAMES=4 -DPG_TEST_WAIT=40
 sh scripts/gpu/vfio.sh null
 python3 gpu/vfio/pager_test.py --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
 make -s -B baremetal-gpu-objs           # (nothing of the test left in the objects)
+sh scripts/gpu/vfio.sh null
+python3 gpu/vfio/off_test.py --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
 exit $rc

@@ -268,6 +268,7 @@ extern tp_run
 section .text
 
 global g_ctx
+global g_layers_run
 global g_q6_able
 section .rodata
 g_q6_able:      dd Q6_ON                ; 1: this build reads Q6_K rows natively (exact mode, main.asm)
@@ -3177,6 +3178,7 @@ transformer_forward:
 %endif
 
 .layer_lp:
+    inc     qword [rel g_layers_run]
     mov     rax, [rsp + 16]
     cmp     rax, [rbx + CTX_N_LAYERS]
     jae     .layers_done
@@ -4877,6 +4879,7 @@ transformer_forward_batch:
     ; 2. Layers
     mov     qword [rsp + 16], 0
 .layer_lp:
+    inc     qword [rel g_layers_run]
     mov     rax, [rsp + 16]
     cmp     rax, [rbx + CTX_N_LAYERS]
     jae     .layers_done
@@ -10789,6 +10792,7 @@ gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
 %endif
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 alignb 8
+g_layers_run: resq 1                    ; layers begun, for ever (a no-OS image's watchdog reads it)
 g_kv_f16: resq 1                        ; 1: the KV cache in 16-bit floats (--kv f16)
 g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head

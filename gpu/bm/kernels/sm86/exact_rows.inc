@@ -25,12 +25,23 @@ EROW OP_MATMUL, WT_Q8_0, LQ8, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm,
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0
 ; a chunk's rows with groups of 4: 8 tokens a CTA (exact_attnb.inc; 100 KB
 ; carveout: one CTA a SM)
+%ifndef X_NO_KEEP
+XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_bk, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
+%endif
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_b, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
+; ... with any other group: 32 tokens of one query head a CTA; under test
+%ifndef X_NO_KEEP
+XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_o, 0, k_x_attn_o, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
+%endif
 ; a chunk's rows with a group of 4 or more: K through a shared tile (100 KB
 ; carveout: two CTAs a SM)
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
 ; one token, groups of 4: a CTA a chunk of 512 positions, then the merge
 EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_c, 0, k_x_attn_c, 248, 0x2400, 128, 1, a_x_attn_c, 0, 0, 0
+; ... with any other group; under test
+%ifndef X_NO_KEEP
+XROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_ca, 0, k_x_attn_ca, 248, 0x2400, 128, 1, a_x_attn_ca, 0, 0, 0
+%endif
 EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
 ; groups of 16, as four CTAs of 4 on a KV head; under test, no card has run them
 XROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att16, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0
@@ -71,6 +82,9 @@ EROW OP_MATMUL, WT_Q6_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_g
 EROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm6, 0, k_x_cvf_q5kg, 136, 0x400, 128, 1, q_xgm6, 0, 0, 0
 EROW OP_MATMUL, WT_Q5_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_gv_q5kg, 136, 0x400, 128, 1, a_xwv, 0, 0, 0
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope35, 0, 0, 0
+%ifndef X_NO_KEEP
+XROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_bk, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
+%endif
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_b, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_c, 0, k_x_attn_c, 248, 0x2400, 128, 1, a_x_attn_c, 0, 0, 0
 EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn35, 0, 26, 0

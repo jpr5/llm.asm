@@ -17,7 +17,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n')
+                          '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n')
     return K
 
 
@@ -216,7 +216,8 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
          .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
     if kern2:
-        k.launch(kern2, ((B + 63) // 64, M // 64, 1), 256, p.bytes(), mem, shmem=0x12000)
+        wide = kern2.startswith("k_x_gw")
+        k.launch(kern2, ((B + 63) // 64, (M + 127) // 128 if wide else M // 64, 1), 256, p.bytes(), mem, shmem=0x15800 if wide else 0x12000)
     else:
         k.launch(kname, ((B + 31) // 32, M // 64, 1), 128, p.bytes(), mem)
     got = mem.get(Y, np.float32, B * ldy).reshape(B, ldy)
@@ -246,6 +247,10 @@ def t_gemms(rng):
     for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 64, 20, 1, 0), (1024, 128, 66, 0, 64), (1280, 64, 33, 0, 0), (2560, 64, 9, 0, 0)]:
         got, want = gemm_case(rng, "q4k", K_, M, B, add, pad, "k_x_gs_q4k")
         ok &= xtest.report("gemms q4k K=%d M=%d B=%d%s" % (K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
+    # ... and in tiles of 128 rows: one and a half of them, both
+    for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 192, 40, 1, 0), (1024, 128, 66, 0, 64), (1280, 64, 33, 0, 0), (2560, 128, 9, 0, 0)]:
+        got, want = gemm_case(rng, "q4k", K_, M, B, add, pad, "k_x_gw_q4k")
+        ok &= xtest.report("gemmw q4k K=%d M=%d B=%d%s" % (K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     return ok
 
 

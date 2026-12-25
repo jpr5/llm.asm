@@ -47,6 +47,12 @@
         .global g_ob, g_resp, g_content, g_content_len, g_utf, g_utf_len
         .global g_http_method, g_http_path
 
+        .macro  WD_BEAT                         // a turn of the loop (watchdog.s); x9, x16
+        LDG     x9, g_wd_beat
+        add     x9, x9, #1
+        STG     x9, g_wd_beat
+        .endm
+
         .type http_serve, %function
 http_serve:
         ENTER
@@ -91,8 +97,10 @@ http_serve:
         bl      boot_mark
         mov     w0, #0
         bl      boot_print
+        bl      wd_start                        // from here on the engine is timed (watchdog.s)
         // ---- the loop: the card, new requests, jobs, one engine step ----
-2:      bl      net_poll
+2:      WD_BEAT
+        bl      net_poll
         bl      power_poll
         cbnz    x0, .Lhs_stop
         ADRL    x23, g_tcbs
@@ -162,7 +170,8 @@ http_serve:
         add     x24, x24, #1
         cmp     x24, #TCP_MAX_CONN
         b.lo    5b
-60:     bl      net_poll                        // running requests: on for stop_ms,
+60:     WD_BEAT
+        bl      net_poll                        // running requests: on for stop_ms,
         bl      api_tick                        // then cut ("length"); answers out
         LDG     x9, g_power_cut
         cbnz    x9, 61f
@@ -179,7 +188,8 @@ http_serve:
         bl      api_abort_all
 62:     bl      plat_clock_ns
         mov     x25, x0
-7:      bl      net_poll
+7:      WD_BEAT
+        bl      net_poll
         ADRL    x23, g_tcbs
         mov     x24, #0
         mov     w26, #0

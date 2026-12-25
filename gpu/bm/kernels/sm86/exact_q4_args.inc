@@ -515,6 +515,9 @@ x4_gu:
     ; the products
     cmp qword [rsp+16],0
     jne .one
+    call x_gm_words
+    test rax,rax
+    jz .r
     call x_gm_q80
     jmp .made
 .one:
@@ -562,12 +565,14 @@ x4_gu:
     mov [rdi+0x1b0],rcx
     mov dword [rdi+0x1bc],1             ; the input row is the token's
     mov ecx,1                           ; (a list of its own: one token)
+    mov edx,[rbx+OPA_M]
     cmp qword [rsp+16],0
     jne .t
-    call x_gm_tiles
-.t: mov edx,[rbx+OPA_M]
-    shr edx,6
+    call x_gm_lists
+    jmp .g
+.t: shr edx,6
     QG r15, ecx, edx, ebp
+.g:
     add r13d,ebp
     jmp .pass
 .done:

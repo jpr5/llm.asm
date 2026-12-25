@@ -415,6 +415,15 @@ x_ml_glu:
     mov dword [rel xm_tile],64          ; tokens a tile
     cmp r8d,WT_Q4_0
     je .q40
+    test dword [rel ops_mode],PM_NEW
+    jnz .words
+%ifndef SASS_SM120
+    cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)
+    je .t64
+    test dword [rel ops_mode],PM_FTEST
+    jnz .words
+.t64:
+%endif
     cmp r8d,WT_Q4_K
     je .q4
     call x_new
@@ -434,6 +443,45 @@ x_ml_glu:
 .q4s:
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
+.words:                                 ; tiles of 128 rows, a CTA a tile that there is: under test
+    mov dword [rel xm_rtile],128
+    push r13
+    push rbp
+    push r8
+    xor r13d,r13d
+    mov ebp,[rbx+MOA_NEXP]
+    call x_tiles
+    pop r8
+    pop rbp
+    pop r13
+    test rax,rax
+    jz .kindr
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_FTEST
+    jnz .fast
+%endif
+    cmp r8d,WT_Q4_K
+    je .q4w
+    cmp r8d,WT_MXFP4
+    je .mxw
+    QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+.mxw:
+    QNEW k_x_gw_mx, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+.q4w:
+    QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
+    jmp .kindr
+%ifndef SASS_SM120
+.fast:
+    cmp r8d,WT_Q4_K
+    je .q4f
+    QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+.q4f:
+    QNEW k_gm_tile_q4kg, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+%endif
 .q4o:
     mov dword [rel xm_tile],32
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
@@ -451,6 +499,8 @@ x_ml_glu:
 .mxo:
     QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
 .kind:
+    mov dword [rel xm_rtile],64
+.kindr:
     pop r8
     pop r9
     pop rsi
@@ -483,9 +533,21 @@ x_ml_glu:
     lea eax,[rax+rcx-1]
     xor edx,edx
     div ecx
-    mov ecx,eax                         ; tiles
-    shr esi,6
+    push rax                            ; tiles
+    mov ecx,[rel xm_rtile]
+    lea eax,[rsi+rcx-1]
+    xor edx,edx
+    div ecx
+    mov esi,eax                         ; ... of rows
+    pop rcx
     mov r8d,[rbx+MOA_NEXP]
+    cmp dword [rel xm_rtile],128
+    jne .grid
+    mov rax,[rel xm_tiles]
+    mov [rdi+0x1b0],rax
+    mov ecx,[rel xm_ntiles]
+    mov r8d,1
+.grid:
     QG r15, ecx, esi, r8d
     mov rax,r15
     ret

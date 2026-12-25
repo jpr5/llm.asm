@@ -238,6 +238,12 @@
         .equ    KR_k_x_attn_m, 72
         .equ    KS_k_x_attn_m, 0x1000
         .equ    KB_k_x_attn_m, 128
+        .equ    KR_k_x_attn_ma, 72
+        .equ    KS_k_x_attn_ma, 0x1000
+        .equ    KB_k_x_attn_ma, 128
+        .equ    KR_k_x_attn_ma_h64, 72
+        .equ    KS_k_x_attn_ma_h64, 0x1000
+        .equ    KB_k_x_attn_ma_h64, 128
         .equ    KR_k_x_attn_p, 248
         .equ    KS_k_x_attn_p, 0x18000
         .equ    KB_k_x_attn_p, 256

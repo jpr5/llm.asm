@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
 	_ "embed"
@@ -27,6 +28,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"time"
 
 	"llm-asm/server/internal/attest"
@@ -341,15 +343,58 @@ func verifyGPU(r *Result, ev *attest.Evidence, exp Expect) {
 	if ev.GPU == nil {
 		return
 	}
-	nonce := exp.Nonce
 	if exp.AnyNonce {
-		nonce, _ = hex.DecodeString(ev.Nonce)
+		exp.Nonce, _ = hex.DecodeString(ev.Nonce)
 	}
+	signed, _ := exp.signed()
 	value, err := attest.Replay(make([]byte, 32), ev.Events)
 	if !r.add(err == nil, "events replay, for the GPU report's nonce") {
 		return
 	}
-	checkGPU(r, ev.GPU, attest.GPUNonce(nonce, value), "this nonce and these measurements", exp)
+	what := "this nonce and these measurements"
+	if len(exp.Receipt) > 0 {
+		what = "this nonce and receipt, and these measurements"
+	}
+	checkGPU(r, ev.GPU, attest.GPUNonceOver(signed, value), what, exp)
+	if ev.Kind == attest.KindBareMetal || len(ev.GPU.Session) > 0 {
+		r.add(checkGPUSession(ev, exp), "the GPU that signed the report has the other end of this start's session: "+
+			"it signed the key exchange that is measured in the VM's PCR %d", ev.PCR)
+		if path, _, err := gpuSigner(ev.GPU.Chain, exp.nvidiaRoots, exp.Now); err == nil {
+			r.note("info", "this GPU's own certificate, the same at every start: SHA-256 %x", sha256.Sum256(path[1].Raw))
+		}
+	}
+}
+
+// The end of what a GPU signs when a session is opened (SPDM 1.1): KEY_EXCHANGE, and
+// KEY_EXCHANGE_RSP as far as its signature. Each has 40 bytes (32 of them random), a P-384 point
+// and the opaque data that NVIDIA's driver and this GPU send.
+const (
+	spdmKeyExchange    = 0xe4
+	spdmKeyExchangeRsp = 0x64
+	spdmAsked          = 40 + 96 + 26
+	spdmAnswered       = 40 + 96 + 18
+)
+
+// checkGPUSession: the messages are measured, they open a session, and the key that
+// signed the report signed them.
+func checkGPUSession(ev *attest.Evidence, exp Expect) bool {
+	s := ev.GPU.Session
+	end := len(s) - spdmSignatureSize
+	h := sha256.Sum256(s)
+	if !slices.ContainsFunc(ev.Events, func(e attest.Event) bool {
+		return e.Name == attest.GPUSessionEvent && e.SHA256 == hex.EncodeToString(h[:])
+	}) {
+		return false
+	}
+	if end < 4+spdmAsked+spdmAnswered || !bytes.Equal(s[:4], []byte{0x10, 0x84, 0, 0}) { // GET_VERSION
+		return false
+	}
+	asked, answered := s[end-spdmAnswered-spdmAsked:], s[end-spdmAnswered:]
+	if asked[0] != spdmVersion || asked[1] != spdmKeyExchange || answered[0] != spdmVersion || answered[1] != spdmKeyExchangeRsp {
+		return false
+	}
+	path, _, err := gpuSigner(ev.GPU.Chain, exp.nvidiaRoots, exp.Now)
+	return err == nil && checkGPUSignature(path[0], &gpuReport{signed: s[:end], sig: s[end:]}) == nil
 }
 
 // VerifyGPU checks a GPU report on its own, against the nonce the GPU was

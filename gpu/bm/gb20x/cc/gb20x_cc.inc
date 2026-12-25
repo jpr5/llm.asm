@@ -106,6 +106,8 @@ cc_exchange:
     mov rcx,rdx
     rep movsb
     mfence
+    cmp byte [cc_calls],0
+    jne .call
     mov edi,NV_GSP_MAILBOX0
     mov esi,CC_MB_REQUEST
     call gpu_wr32
@@ -114,6 +116,7 @@ cc_exchange:
     poll_until cc_chk_answer,10000
     test eax,eax
     jz .no
+.answered:
     lfence
     mov rsi,[buf_host+8*D12]
     mov ecx,[rsi+4]                     ; read once: what is copied is what was measured
@@ -135,6 +138,19 @@ cc_exchange:
     pop rbp
     pop rbx
     ret
+.call:                                  ; the firmware serves calls: it passes the frame on
+    call m_clear
+    mov byte [m_tx+M_CTL_HDR+4],CC_SPDM_CTRL
+    mov edx,CC_CMD_SPDM
+    mov ecx,CC_SPDM_PARAMS
+    mov byte [cc_hush],1
+    call m_ctl
+    mov byte [cc_hush],0
+    test eax,eax
+    jz .no
+    cmp dword [rx_wire+48+M_CTL_HDR+CC_SPDM_STATUS],0
+    jne .no
+    jmp .answered
 
 ; cc_session() -> eax = 1 with the keys made and the first two messages queued
 cc_session:
@@ -1968,6 +1984,24 @@ sim_cc_push:                            ; as queue_push
 
 %define CC_OWN_BYTES 0x20000            ; of the card's memory, in the Go program: from m2_sfb_off on
 ; the command CC_CMD_MEMORY: one page, to or from the table window
+; a frame of the session by the firmware's command
+sim_cc_spdm:
+    cmp byte [sim_body+M_CTL_HDR],0
+    jne .bad
+    cmp dword [sim_body+M_CTL_HDR+4],CC_SPDM_CTRL
+    jne .bad
+    mov rsi,[buf_host+8*D12]
+    mov ecx,CC_FRAME
+    mov rdi,rsi
+    mov al,'S'
+    call sim_go
+    test eax,eax
+    jz .bad
+    mov dword [sim_body+M_CTL_HDR+CC_SPDM_STATUS],0
+    ret
+.bad:
+    mov dword [sim_body+M_CTL_HDR+CC_SPDM_STATUS],0x1f
+    ret
 sim_cc_memory:
     push rbx
     lea rbx,[sim_body+M_CTL_HDR]

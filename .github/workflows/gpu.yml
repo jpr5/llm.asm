@@ -605,7 +605,7 @@ jobs:
           make test-gpu-gb20x
       # The same on a card in confidential mode: the session, sealed messages, the card's memory by its firmware
       - run: |
-          sudo apt-get install -y --no-install-recommends gcc libc6-dev xz-utils
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev libssl-dev xz-utils
           make test-gpu-gb20x-cc
 
   v710:

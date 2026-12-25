@@ -30,6 +30,8 @@ struct cc_way {
 size_t cc_size(void);
 ptrdiff_t cc_open(void *s, const struct cc_way *way, uint64_t now);
 ptrdiff_t cc_report(void *s, const uint8_t nonce[32], uint8_t *out, size_t most);
+ptrdiff_t cc_said(const void *s, uint8_t *out, size_t most);
+ptrdiff_t cc_certificates(const void *s, uint8_t *out, size_t most);
 ptrdiff_t cc_heartbeat(void *s);
 ptrdiff_t cc_rekey(void *s);
 

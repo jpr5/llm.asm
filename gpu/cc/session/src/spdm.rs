@@ -120,6 +120,12 @@ pub struct Cc {
     response: Direction,
     frame: [u8; FRAME],
     pub(crate) keys: CardKeys,
+    /// What the GPU signed when the session was opened, and the signature behind it.
+    said: [u8; 1024],
+    said_len: usize,
+    /// Its two certificates, one behind the other.
+    certs: [u8; MOST_CHAIN],
+    certs_len: usize,
 }
 
 /// What both sides have said, for the hash that is signed.
@@ -363,6 +369,7 @@ impl Cc {
         th.add(signed)?;
         signs.verify_signature(&Fixed, &th.b[..th.n], signature).map_err(|_| Error::Signature)?;
         th.add(signature)?;
+        let said = th.n;
         let mut theirs = [4; 1 + POINT];
         theirs[1..].copy_from_slice(&signed[40..40 + POINT]);
         let mut handshake = [0; HASH];
@@ -394,6 +401,10 @@ impl Cc {
             return Err(Error::Answer);
         }
         th.add(r)?;
+        self.said[..said].copy_from_slice(&th.b[..said]);
+        self.said_len = said;
+        self.certs[..have - 4 - HASH].copy_from_slice(&chain[4 + HASH..]);
+        self.certs_len = have - 4 - HASH;
 
         let th2 = th.hash();
         let (mut derived, mut master, mut export) = ([0; HASH], [0; HASH], [0; HASH]);
@@ -482,6 +493,7 @@ unsafe fn open(s: *mut Cc, way: &Way, now: u64, anchor: &[u8]) -> isize {
     if r.is_err() {
         s.open = false;
         s.keys = CardKeys::none();
+        (s.said_len, s.certs_len) = (0, 0);
     }
     code(r.map(|_| 0))
 }
@@ -504,6 +516,35 @@ pub unsafe extern "C" fn cc_report(s: &mut Cc, nonce: &[u8; 32], out: *mut u8, m
         to[ask.len()..].copy_from_slice(r);
         Ok(n)
     }))
+}
+
+fn give(from: &[u8], out: &mut [u8]) -> Result<usize> {
+    if from.is_empty() {
+        return Err(Error::Call);
+    }
+    out.get_mut(..from.len()).ok_or(Error::Call)?.copy_from_slice(from);
+    Ok(from.len())
+}
+
+/// What the GPU signed when the session was opened: all messages up to its half of the key
+/// exchange, then the signature's 96 bytes. Our random number and our half of the exchange are
+/// in it, so it is this session's and no other's. Nothing in it is secret. Returns the length.
+///
+/// # Safety
+/// `out` has `most` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cc_said(s: &Cc, out: *mut u8, most: usize) -> isize {
+    code(give(&s.said[..s.said_len], core::slice::from_raw_parts_mut(out, most)))
+}
+
+/// The two certificates that the GPU gave (DER), the chip's and then the one that signs, one
+/// behind the other. Returns the length.
+///
+/// # Safety
+/// `out` has `most` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn cc_certificates(s: &Cc, out: *mut u8, most: usize) -> isize {
+    code(give(&s.certs[..s.certs_len], core::slice::from_raw_parts_mut(out, most)))
 }
 
 /// Tells the GPU that we are still here: at the latest every 4 seconds.

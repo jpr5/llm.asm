@@ -71,7 +71,10 @@ global gpu_family_gb20x
 %ifdef BM_CC                            ; a card in confidential mode: what of its own memory the
 %define HAL_SEND        48              ; engine wants there, and back
 %define HAL_BACK        56
-%define HAL_ENTRIES     8
+%define HAL_REPORT      64              ; the card's signed report
+%define HAL_ENTRIES     9
+extern attest_gpu                       ; x86/baremetal/platform/google.asm
+global gpu_report
 global cc_send, cc_back
 %else
 %define HAL_ENTRIES     6
@@ -257,6 +260,9 @@ gb20x_boot:
     call kputu
     lea rdi,[k_mib]
     call kputs
+%ifdef BM_CC
+    call attest_gpu                     ; what this session is, into the TPM
+%endif
     xor eax,eax
 .r: add rsp,8
     pop r15
@@ -699,6 +705,8 @@ cc_send:
     jmp [g_hal+HAL_SEND]
 cc_back:
     jmp [g_hal+HAL_BACK]
+gpu_report:                             ; (32 bytes, room, its bytes) -> bytes, or less than 0
+    jmp [g_hal+HAL_REPORT]
 %endif
 
 ; (rdi = descriptor, rsi = program, rdx = its bytes, rcx = constant bank 0,

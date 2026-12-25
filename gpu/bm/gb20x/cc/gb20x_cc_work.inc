@@ -899,6 +899,13 @@ w_wait:
     pop rbx
     ret
 
+; w_report(rdi = 32 bytes, rsi = room, rdx = its bytes) -> rax = bytes of the card's signed report over them,
+; or less than 0. Between two launches: nothing else is under way
+w_report:
+    mov byte [cc_calls],1               ; (the firmware's mailbox was for the start)
+    CC_CALL CC_REPORT
+    ret
+
 ; cc_spin(eax = where in the arena, edx = value) -> eax = 1 when that 32-bit word has the value: m2_wait
 ; looks once in a millisecond, and a token has several of these
 cc_spin:

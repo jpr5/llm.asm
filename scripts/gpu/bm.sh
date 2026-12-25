@@ -23,7 +23,7 @@
 # dosfstools, gdisk.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
-pins=$top/gpu/firmware.pins
+pins=$top/gpu/firmware${GB20X_CC:+-cc}.pins
 version=$(awk '$1 == "version" { print $2 }' "$pins")
 fw=$top/build/gpu/firmware/$version
 sha() {
@@ -260,11 +260,12 @@ case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0
 #    main and metadata are built again with ENGINE_LATE: a server asks the
 #    cloud for the user data first, so TIE_EXACT there reaches engine_init.
 cvm= cvmsrc=	# with a card in confidential mode: a confidential VM (the test's: sev_sim.asm)
-[ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || cvm=-cc cvmsrc="cvm hv_tdcall tdx sev"
+[ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || cvm=-cc cvmsrc="google tis cvm hv_tdcall tdx sev"
 [ -z "$cvm" ] || [ -z "${GB20X_SIM:-}" ] || cvm=-ccsim cvmsrc="$cvmsrc sev_sim"
 make -s -C "$top" baremetal-gpu$cvm-objs > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
 plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile") $cvmsrc"
+[ -z "$cvm" ] || plat=$(echo " $plat " | sed 's/ nitro / /')	# (google in its place)
 objs=
 for o in $plat; do
 	case $o in

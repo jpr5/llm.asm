@@ -1,0 +1,9 @@
+# As firmware.pins, for the image for a GPU in confidential mode (GB20X_CC=1). A GPU's
+# report can be held against NVIDIA's reference values only where NVIDIA publishes them for the
+# driver's version: for 610.57.04 it does, for 610.43.02, which the other images have, it doesn't
+# (docs/GPU-CC.md). NVIDIA's sources say that nothing our driver uses differs between the two.
+version 610.57.04
+run https://download.nvidia.com/XFree86/Linux-x86_64/610.57.04/NVIDIA-Linux-x86_64-610.57.04.run 463025450 b2e935c66b83bb00c0c857bc8e0ee0fd52de9286b40c9cc1eec29a7ce7eb116d
+file firmware/gsp_ga10x.bin 84310168 c0156954f3e048d56011524e0c2ae2881bb6db8173b53f9b2f4eb94197f02999
+file LICENSE 22653 c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad
+source https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/610.57.04 27423633 619d7b5ce1f79c3211afdbf87d02b2174d268b10d005c5b8f994be22299be681

@@ -64,7 +64,7 @@ lib() { # OUT.o [another function to keep]
 	cargo build --release --offline --target $target
 	roots=
 	globals=
-	for s in cc_size cc_open cc_report cc_heartbeat cc_rekey cc_queue_seal cc_queue_pages cc_queue_open cc_memory_keys cc_copy_keys cc_security_keys \
+	for s in cc_size cc_open cc_report cc_said cc_certificates cc_heartbeat cc_rekey cc_queue_seal cc_queue_pages cc_queue_open cc_memory_keys cc_copy_keys cc_security_keys \
 		cc_channel_size cc_channel cc_channel_seal cc_channel_open cc_channel_sign ${2:-}; do
 		roots="$roots -u $s"
 		globals="$globals --keep-global-symbol=$s"

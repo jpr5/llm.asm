@@ -24,6 +24,8 @@ type Session struct {
 	Chain []byte            // the certificates as SPDM has them
 	// Tamper may change an answer before it is framed or sealed.
 	Tamper func(msg []byte) []byte
+	// Opaque is NVIDIA's own data in a report.
+	Opaque []byte
 
 	Export  []byte // the secret, once there is a session
 	Beats   int
@@ -245,7 +247,7 @@ func (s *Session) answer(msg []byte) ([]byte, error) {
 		rsp := append(unhex("11600000"), 64, byte(len(rec)), byte(len(rec)>>8), 0)
 		random := make([]byte, 32)
 		rand.Read(random)
-		rsp = append(append(append(rsp, rec...), random...), 0, 0) // no opaque data
+		rsp = append(le.AppendUint16(append(append(rsp, rec...), random...), uint16(len(s.Opaque))), s.Opaque...)
 		return append(rsp, s.sign(append(bytes.Clone(msg), rsp...))...), nil
 	}
 	return nil, fmt.Errorf("a request in the session: %x", msg)

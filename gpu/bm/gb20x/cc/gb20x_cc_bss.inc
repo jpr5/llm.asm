@@ -7,6 +7,7 @@
 cc_reg: resd 1
 cc_bad: resb 1
 cc_on: resb 1
+cc_calls: resb 1                        ; the session's frames go by the firmware's command
 cc_hush: resb 1                         ; nothing on the console
 alignb 16
 cc_tag: resb 16

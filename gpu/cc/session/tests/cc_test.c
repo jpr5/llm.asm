@@ -76,6 +76,9 @@ int main(int argc, char **argv)
 	static const uint8_t nonce[32] = {1, 2, 3}, mask[12] = {4, 5, 6};
 	if (cc_report(s, nonce, b, sizeof(b)) < 0 || cc_report(s, nonce, b, 100) != CC_CALL) must(CC_CALL);
 	tell(0x100, b, must(cc_report(s, nonce, b, sizeof(b))));
+	if (cc_said(s, b, 100) != CC_CALL) must(CC_CALL);
+	tell(0x101, b, must(cc_said(s, b, sizeof(b))));
+	tell(0x102, b, must(cc_certificates(s, b, sizeof(b))));
 	must(cc_heartbeat(s));
 	must(cc_rekey(s));
 	must(cc_heartbeat(s));

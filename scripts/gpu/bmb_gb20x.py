@@ -91,6 +91,10 @@ CC = {
     ),
     "gb20x_eh.inc": (("    cmp byte [rax+30],0\n    jne .next\n", "    cmp byte [rax+30],0                 ; protected, as in m2_fb_pick\n    je .next\n"),),
     "bmb_version.inc": (
+        ("%define FW_NAME '610.43.02'\n", "%define FW_NAME '610.57.04'\n"),    # the release that has reference values (gpu/firmware-cc.pins)
+        ('"610.43.02",0', '"610.57.04",0'),
+        ("%define GSP_ELF_BYTES 84277400\n", "%define GSP_ELF_BYTES 84310168\n"),
+        ("%define FWIMAGE_BYTES 84226048 ", "%define FWIMAGE_BYTES 84258816 "),
         ("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),
         ("%define RMBOOT_BYTES 290816\n", "%define RMBOOT_BYTES 503808            ; the second stage for this mode\n"),
         ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
@@ -108,8 +112,8 @@ CC = {
         ("    mov dword [sim_mb0],MAILBOX0_UNLOADED\n", "    mov dword [sim_cc_mb1],CC_MB_GONE\n", 2),
         ("    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n", "    cmp edi,NV_GSP_MAILBOX0\n    je .ccmb\n    cmp edi,NV_GSP_MAILBOX1\n    je .ccmb1\n    cmp edi,NV_GSP_FALCON_OS\n    je .falcon_os\n"),
         (".falcon_os:\n", ".ccmb:\n    call sim_cc_mb0\n    jmp .out\n.ccmb1:\n    mov dword [sim_mb0],MAILBOX0_UNLOADED\n    jmp .out\n.falcon_os:\n"),
-        ("    cmp eax,M_CMD_DI\n    je .di\n", "    cmp eax,M_CMD_DI\n    je .di\n    cmp eax,CC_CMD_MEMORY\n    je .ccmem\n"),
-        (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
+        ("    cmp eax,M_CMD_DI\n    je .di\n", "    cmp eax,M_CMD_DI\n    je .di\n    cmp eax,CC_CMD_MEMORY\n    je .ccmem\n    cmp eax,CC_CMD_SPDM\n    je .ccspdm\n"),
+        (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.ccspdm:\n    call sim_cc_spdm\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
         ("    call queue_pop\n", "    call sim_cc_pop\n", 2),
         ("    call queue_push\n", "    call sim_cc_push\n"),
         ("%define SIM_MAXCH 4\n", "%define SIM_MAXCH 8\n"),
@@ -125,16 +129,18 @@ CC = {
 CC_BLOBS = (('BOOT = "GspRmBoot_GB202"\n', 'BOOT = "ConcatenatedFMC_GB202"\nDESC = "ConcatenatedFMCDesc_GB202"\n'),
             ('sources = {FMC: bindata(tree, FMC), BOOT: bindata(tree, BOOT)}', 'sources = {a: bindata(tree, a) for a in (FMC, BOOT, DESC)}'),
             ('"UCODE_IMAGE_PROD"), 290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"',
-             '"UCODE_IMAGE_PROD"), 503808, "7db6adc7015aba4938d87c60f403d433b31546e4b56a546465e6be5154a11e6a"'),
+             '"UCODE_IMAGE_PROD"), 503808, "a5d9f6656e525d6f247ac43ef72a2a238ca211a96a65c0acf20fc923f9a2b6cf"'),
             ('(BOOT, "UCODE_DESC_PROD"), 92, "6f4ecedadb0a7da00feb59a6d8bff7cc428cdfe32ba9b455c067a9393f4c0c91"',
              '(DESC, "UCODE_DESC_PROD"), 92, "bbdabd5a7c8336526e073cd3405958c87e6402eb6ba02fcb23619a955430b90f"'),
             ('FMC = "GspRmFmcGfwProdSigned_GB202"\n', 'FMC = "GspRmCcFmcGfwProdSigned_GB202"\n'),
             ('b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_gb20x\\x00.shstrtab\\x00"', 'b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_cc_gb20x\\x00.shstrtab\\x00"'),
             ('shstr.index(b".fwsignature_gb20x")', 'shstr.index(b".fwsignature_cc_gb20x")'),
-            # the first stage of 610.43.02 for this mode, from the source release that gpu/firmware.pins names
-            ('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "cffcf8c7d91c856afecc9b2a3b2cb88b6f40364e26bd6af3aab57e81a0355224"'),
-            ('"80f2ccdfef58a6f574eb919e89d3258bafb559c50b104f61b075e1c2d791ca0b"', '"46ef126721604fb55003e6f9a44278aaffe0dc61f95bf410712ff1af5a62bf23"'),
-            ('"9d66bb3cc07227fe429d034bd1fea71fadaeef7d61dc87ec645a351fb740efd8"', '"080a559690f0c2c0b65a92e7a3bc59cc82c704ab6ac152fd1f5b986707bf22e5"'))
+            # the first stage of 610.57.04 for this mode, from the source release that gpu/firmware-cc.pins names
+            ('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "c005bcbb351c4565e8f86132901f57a790921f323dadbfc989b428f731a94bfb"'),
+            ('"80f2ccdfef58a6f574eb919e89d3258bafb559c50b104f61b075e1c2d791ca0b"', '"54513d05bb07447066220ea915524f10bb3edddf940dc0a6ff844c4812aedb6b"'),
+            ('"9d66bb3cc07227fe429d034bd1fea71fadaeef7d61dc87ec645a351fb740efd8"', '"d3d0eb1b5afa38e1988aa2f050644c3d9a711e9d536aa1fc370d9db9424659ed"'),
+            ('84277400, "00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce"', '84310168, "c0156954f3e048d56011524e0c2ae2881bb6db8173b53f9b2f4eb94197f02999"'),
+            ('b"610.43.02\\x00"', 'b"610.57.04\\x00"'))
 
 
 def edit(path, pairs):

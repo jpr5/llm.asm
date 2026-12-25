@@ -289,6 +289,7 @@ Every other check then passes. Two options tell the machines apart:
 |---|---|---|
 | `azure-sev-snp`, `azure-tdx` | `az vm show --query vmId` | `vmUniqueId` in the runtime data, which REPORT_DATA covers |
 | `tdx` (Google Cloud) | PROJECTNUMBER/ZONE/INSTANCEID, from `gcloud projects describe` and `gcloud compute instances describe` | [MR_OWNER](#what-the-check-covers), signed by Intel |
+| `google-vtpm` (the no-OS image) | the same PROJECTNUMBER/ZONE/INSTANCEID | the extension of Google's certificate for the TPM's key |
 | `nitrotpm` | the instance's id | the document's `module_id` up to `-tpm`, signed by AWS |
 
 - **`--machine-secret FILE`**, for the container with TLS, on every platform. AMD's report on AWS and Google Cloud (`sev-snp`) names no
@@ -550,6 +551,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | **built and run** (g5.xlarge, g6.xlarge and g6e.xlarge, us-west-2; [below](#on-awss-gpu-instances)) |
 | AWS | none: the no-OS CPU image on Intel, AMD and Graviton, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS CPU image | **built and run** (c7i, c7a and c7g.xlarge, us-west-2; [below](#on-awss-cpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
+| Google | the same machine with the no-OS GPU image | no: Google's virtual TPM | `google-vtpm`, with the GPU's session too | being built ([below](#the-no-os-image-with-a-gpu-in-confidential-mode)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -1300,6 +1302,38 @@ them with the quote:
 - **Verifying.** As above, without `--fetch-certs` (the quote has its certificates
   in it), or with it for [Intel's word on the platform](#what-the-check-covers).
 - **Who answered**: the same as on Azure. Ask for evidence [for a receipt](#evidence-for-a-receipt).
+
+### The no-OS image with a GPU in confidential mode
+
+**Being built, and not run on a card yet** ([GPU-CC.md](GPU-CC.md#the-evidence-of-this-image)).  For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
+and the GPU's firmware run there: no operating system, and none of NVIDIA's code on the CPU (`x86/baremetal/platform/google.asm`).
+
+**Google vouches** that the VM started this image, with this model, these settings and this GPU firmware.  **NVIDIA vouches** that the GPU is genuine.  The evidence also shows that this GPU has the other end
+of this start's encrypted session.  With a receipt, that the image gave this answer to this request.  No CPU vendor signs, so
+it doesn't protect against Google: [what a hostile host could swap](GPU-CC.md#the-evidence-of-this-image).
+
+| in the evidence | what it is | the check |
+|---|---|---|
+| the TPM's key | Google's certificate for it names the project and the VM in clear text | it leads to Google's root; `--machine-id PROJECTNUMBER/ZONE/INSTANCEID` compares the VM |
+| PCR 0 | Google's firmware | the boot log replays to it and says that the VM's memory is encrypted |
+| PCR 4 | the programs that the firmware started, by Authenticode SHA-256 | the boot log replays to it, and everything that ran is the `BOOTX64.EFI` given |
+| PCR 15 | `LLM.CFG`, the build manifest, the model, `GSP.DAT` and the GPU's session, in this order, from zero | the events served replay to it; the files are compared with yours |
+| `gpu.session` | what the GPU signed when this start opened its session | its SHA-256 is the last event, and the key that signed the report signed it |
+| `gpu.report` | the GPU's report, for SHA-256("TIE GPU nonce v1", 0, N, PCR 15) | [as every report of a GPU's](#nvidia-gpu-reports) |
+| the quote's nonce | N: SHA-256(nonce), or B [for a receipt](#evidence-for-a-receipt) | compared |
+
+```bash
+tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform google-vtpm --fetch-certs \
+    --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--machine-id PROJECTNUMBER/ZONE/INSTANCEID]
+```
+
+- **`--fetch-certs` is needed**: the image doesn't fetch the certificates between its key and Google's root, so `tie` gets them from Google.  It also gets NVIDIA's reference values for the GPU's report.
+- **The image has no TLS.**  Who answered your question shows only with a receipt, and nothing is secret on the way.
+- A request for evidence holds up the others while the GPU and the TPM sign.
+- Anywhere but on Google Cloud, and without a virtual TPM, the image measures nothing, and `/v1/attestation` is a 404.
+
+**Tested** with `make test-gpu-gb20x-cc`, under QEMU: a simulated GPU, the TCG's reference TPM, and test certificates in place of Google's and NVIDIA's.  Evidence for a nonce and for a receipt passes.  `TestGoogleImage`
+mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
 
 ## Tested
 

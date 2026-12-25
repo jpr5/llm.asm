@@ -73,7 +73,7 @@ if [ -z "$efi" ]; then
 fi
 [ -f "$efi" ] || die "no $efi"
 sh "$top/scripts/gpu/firmware.sh" fetch
-version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware.pins")
+version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware${GB20X_CC:+-cc}.pins")
 gsp=$top/build/gpu/firmware/$version/gsp_ga10x.bin
 
 cfg=$tmp/LLM.CFG

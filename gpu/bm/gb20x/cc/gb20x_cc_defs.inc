@@ -13,6 +13,7 @@
 %define CC_COPY_SEAL 80                 ; (bytes, count, tag)
 %define CC_COPY_UNSEAL 88               ; (bytes, count, tag)
 %define CC_LOW 96                       ; (bytes) -> memory of ours below 4 GB, zeros
+%define CC_REPORT 104                   ; (nonce, room, its bytes) -> bytes of the card's report
 
 ; gb20x_cc_work.inc
 %define CC_STAGE_BYTES 0x800000         ; shared, the arena's end: half for bytes in, half for bytes out
@@ -33,6 +34,10 @@
 %define CC_SETTINGS 0x40                ; gsp_proxy_reg.h NVLINK_ENCRYPTION: NVIDIA's driver always asks for it on this chip
 %define CC_CMD_MEMORY 0x20800afa        ; ctrl2080internal.h MEMMGR_MEMORY_TRANSFER_WITH_GSP
 %define CC_MEM_PARAMS 96
+%define CC_CMD_SPDM 0x20800ad9          ; ctrl2080spdm.h INTERNAL_SPDM_PARTITION: a frame of the session, once the
+%define CC_SPDM_PARAMS 192              ; firmware serves calls: an index; at +4 the command; at +164 its answer,
+%define CC_SPDM_STATUS 168              ; with a status
+%define CC_SPDM_CTRL 3                  ; RM_GSP_SPDM_CMD_ID_CC_CTRL
 %define CC_SLAB 0x30000                 ; the slab up to here is the channels'
 %define CC_CMD_READY 0x20800ae7         ; CONF_COMPUTE_SET_GPU_STATE: take clients' work
 %define CC_CMD_MASKS 0x20800ae1         ; CONF_COMPUTE_DERIVE_SWL_KEYS: the security engine's keys, and its IV masks

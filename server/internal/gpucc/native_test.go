@@ -110,6 +110,13 @@ func needNative(t *testing.T) {
 	}
 }
 
+// signed: the last 96 bytes are the key's signature over the others.
+func signed(key *ecdsa.PublicKey, b []byte) bool {
+	end := len(b) - 96
+	h := sha512.Sum384(b[:end])
+	return ecdsa.Verify(key, h[:], new(big.Int).SetBytes(b[end:end+48]), new(big.Int).SetBytes(b[end+48:]))
+}
+
 func TestNative(t *testing.T) {
 	needNative(t)
 	for _, driver := range []string{"595", "610"} {
@@ -137,10 +144,16 @@ func TestNative(t *testing.T) {
 			told[what]++
 			switch what {
 			case 0x100: // a report
-				end := len(b) - 96
-				h := sha512.Sum384(b[:end])
-				if b[4] != 1 || b[6] != 3 || !ecdsa.Verify(&n.card.Key.PublicKey, h[:], new(big.Int).SetBytes(b[end:end+48]), new(big.Int).SetBytes(b[end+48:])) {
+				if b[4] != 1 || b[6] != 3 || !signed(&n.card.Key.PublicKey, b) {
 					t.Error("the report")
+				}
+			case 0x101: // what the GPU signed for this session
+				if !bytes.Equal(b[:4], []byte{0x10, 0x84, 0, 0}) || !signed(&n.card.Key.PublicKey, b) {
+					t.Error("the session's signature")
+				}
+			case 0x102:
+				if !bytes.Equal(b, n.card.Chain[52:]) {
+					t.Error("the certificates")
 				}
 			case 0x110: // a message to the firmware, which answers with it, changed
 				m, err := f.Read(b)
@@ -192,7 +205,7 @@ func TestNative(t *testing.T) {
 		if status != 0 || n.card.Beats != 2 || n.card.Rekeyed != 1 {
 			t.Errorf("driver %s: status %d, %d heartbeats, %d changes of keys", driver, status, n.card.Beats, n.card.Rekeyed)
 		}
-		if fmt.Sprint(told) != "map[256:1 272:5 273:5 288:6 304:9 305:9 320:2 321:2]" {
+		if fmt.Sprint(told) != "map[256:1 257:1 258:1 272:5 273:5 288:6 304:9 305:9 320:2 321:2]" {
 			t.Errorf("driver %s: %v", driver, told)
 		}
 	}

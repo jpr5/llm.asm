@@ -2527,7 +2527,7 @@ def main(argv):
                         "certificate and the revocation list; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
                         "NVIDIA's reference values and revocation answers")
     v.add_argument("--machine-id", metavar="ID", help="the machine it has to be, as the cloud names it: Azure's vmId, an AWS instance's id (nitrotpm), "
-                   "on Google Cloud (tdx) PROJECTNUMBER/ZONE/INSTANCEID")
+                   "on Google Cloud (tdx, google-vtpm) PROJECTNUMBER/ZONE/INSTANCEID")
     v.add_argument("--machine-secret", metavar="FILE", help="the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or tie start's server.json")
     v.add_argument("--nvidia-collateral", metavar="FILE",
                    help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "

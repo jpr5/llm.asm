@@ -9,5 +9,7 @@ cd "$(dirname "$0")/../.."
 [ -f build/gguf/synth-g4-mix.gguf ] || python3 aarch64/tests/gen_gguf.py --out build/gguf > /dev/null
 rc=0
 (cd server && go test -count=1 -tags ccimage -timeout 45m -v -run '^TestImage$' ./internal/gpucc) || rc=$?
+# and its evidence, with a TPM of the reference's under QEMU (needs OpenSSL's headers)
+(cd server && CGO_ENABLED=1 go test -count=1 -tags 'ccimage tpmsim' -timeout 45m -v -run '^TestGPUCCImage$' ./internal/attest/verify) || rc=$?
 rm -rf build/gpu/bm/nvidia-gb20x	# a test's image: not one for a card
 exit $rc

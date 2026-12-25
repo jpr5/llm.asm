@@ -1185,7 +1185,7 @@ def gpu_volta(report):
 def gpu_only(report):
     """The cards that a model is kept to, or "" (kernels/sm86/muse_args.inc, mu_ran)."""
     if report["architecture"] == "muse-glimmer":
-        return "Muse Glimmer starts on an L4 alone, the one card that has run it: any other GPU refuses it"
+        return "Muse Glimmer starts on an A10G, an L4 or an L40S, the cards that have run it: any other GPU refuses it"
     return ""
 
 

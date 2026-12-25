@@ -395,6 +395,8 @@ eval:
         b.eq    .Lcount
         cmp     w0, #0x26
         b.eq    .Lends
+        cmp     w0, #0x27
+        b.eq    .Ldraft
         cmp     w0, #0x1d
         b.eq    .Lnot
         cmp     w0, #0x1e
@@ -624,6 +626,9 @@ eval:
         b       .Lpush
 .Lchunk:                                        // CHUNK: 1 in a prompt's graphs
         LDRG    x0, g_chunk
+        b       .Lpush
+.Ldraft:                                        // DRAFT: this engine drafts nothing
+        mov     x0, #0
         b       .Lpush
 .Lnot:
         sub     x21, x21, #1

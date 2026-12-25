@@ -2,6 +2,8 @@
 
 The CPU engines. NVIDIA and AMD GPUs against llama.cpp: [GPU-OPS.md](GPU-OPS.md). Apple GPUs: [METAL.md](METAL.md#speed).
 
+**Fast mode is the one to compare with llama.cpp.**  llama.cpp rounds in whatever way suits each chip, and so does TIE's fast mode.  Exact mode gives the same bytes on every chip, which costs speed, and its price is measured against fast mode.  Tables that show all three name the mode of each column.
+
 Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says otherwise ([Q4 weights](#graviton-qwen3-with-q4-weights)). Median of 3 interleaved rounds. How the numbers were taken: [Method](#method). What limits them: [Where llama.cpp wins or ties, and other caveats](#where-llamacpp-wins-or-ties-and-other-caveats).
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.

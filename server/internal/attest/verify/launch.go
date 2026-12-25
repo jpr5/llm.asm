@@ -41,6 +41,16 @@ var SeenOnGoogle = []SeenMeasurement{
 		"us-central1-a, c3-standard-4", "December 22, 2026"},
 }
 
+// SeenOnAWS is the same list for AWS's guest firmware on SEV-SNP, with its own
+// table in the docs (TestSeenOnAWSDocs). The value covers the firmware and the
+// number of vCPUs. An unknown one stays a warning, so Seen leaves this list out.
+// AWS publishes the firmware (github.com/aws/uefi), and the docs say how to
+// calculate the value from it. Add one only from a machine of our own.
+var SeenOnAWS = []SeenMeasurement{
+	{"sev-snp", "7a89cceaaba0bbdddc4f775acca3ef15d1f9bf8abccdc6115cfad7fb8eae113df3ee0bb50efa34db9c53ae065b1dc766",
+		"us-east-2, c6a.large and m6a.large (2 vCPUs)", "December 8 to 24, 2026"},
+}
+
 // SeenDrivers is the same list for PCR 2 of Azure's vTPM: the drivers that the
 // firmware loaded before it booted the image (TestSeenDriversDocs). Azure's own
 // firmware loads the same ones whatever the disk has. Add one only from a machine
@@ -101,7 +111,8 @@ func Seen(platform string, boot bool) []string {
 // checkLaunch holds a platform's launch measurement to the pinned ones. With
 // none pinned, on Azure it has to be one TIE has seen, and on Google Cloud too
 // when the check relies on the boot chain (boot). Otherwise, where the report
-// itself covers the measurements, a warning says it is not pinned.
+// itself covers the measurements, a warning says it is not pinned, unless it is
+// one TIE has seen on AWS.
 func checkLaunch(r *Result, platform, value string, pinned []string, boot bool) {
 	name, option := "launch measurement", "--snp-measurement"
 	if platform == attest.PlatformTDX || platform == attest.PlatformAzureTDX {
@@ -123,6 +134,12 @@ func checkLaunch(r *Result, platform, value string, pinned []string, boot bool) 
 		return
 	}
 	if platform != attest.PlatformAzureSNP && platform != attest.PlatformAzureTDX {
+		for _, s := range SeenOnAWS {
+			if s.Platform == platform && s.Value == value {
+				r.add(true, "%s %s is not pinned, but it equals the value TIE saw on AWS (%s, %s)", name, value, s.Where, s.When)
+				return
+			}
+		}
 		r.note("warn", "%s %s not pinned (the cloud's guest firmware; pin with %s)", name, value, option)
 		return
 	}

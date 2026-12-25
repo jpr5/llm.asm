@@ -108,6 +108,7 @@ default rel
                                         ; +30 u16 1: split already
 %define GRA_TAIL        32              ; u64 host address of the last QMD
 %define GRA_ARMED       40              ; u32 1: run by fam_turn (enc_run)
+%define GRA_LANES       44              ; u32 1: two lanes, submitted by ln_submit (qmd3_lanes.inc)
 
 %define MAX_IMAGES      8
 
@@ -278,6 +279,9 @@ enc_begin:
     mov [rdi+GRA_DYN],edx
     mov dword [rdi+GRA_N],0
     mov dword [rdi+GRA_WFI],0
+%ifdef OPS_DRAFT
+    mov dword [rdi+GRA_LANES],0
+%endif
     mov eax,DYN_SLOT0
     test edx,edx
     jnz .s
@@ -380,6 +384,15 @@ ops_qmd_x:
     or eax,ecx
     mov [rbx+20*4],eax
 .cfg_done:
+%ifdef OPS_DRAFT
+    mov rcx,rbx                         ; the slot's op (qmd3_lanes.inc)
+    lea rdx,[rel g_host]
+    sub rcx,rdx
+    shr rcx,SLOT_SHIFT
+    lea rdx,[rel g_slot_op]
+    mov eax,[rel enc_row_op]
+    mov [rdx+rcx],al
+%endif
     ; constant bank 0 at its device address; a dynamic graph's banks change
     ; between runs: INVALIDATE (bit 18 of its size word)
     lea r10,[rbx+256]
@@ -557,7 +570,14 @@ stream:
 ; for its tail (and so for every segment before it)
 enc_run:
     cmp qword [rel g_stamps],0
+%ifdef OPS_DRAFT
+    je .plain
+    cmp dword [rdi+GRA_LANES],0         ; (no launch of a lane has a launch before it that
+    je .prof                            ; its time could count from)
+.plain:
+%else
     jne .prof
+%endif
 %ifdef SASS_SM120
     cmp qword [rel g_fam_turn],0        ; a persistent graph, once it has run
     je .own                             ; (GRA_INVALL), as one turn of a fixed
@@ -685,6 +705,10 @@ prof_collect:
 ; cache for a dynamic graph or the first run of a persistent one, else
 ; global data), the scheduler's QMD cache, the root. Does not wait.
 enc_submit:
+%ifdef OPS_DRAFT
+    cmp dword [rdi+GRA_LANES],0
+    jne ln_submit
+%endif
     push rbx
     push r12
     mov rbx,rdi
@@ -962,6 +986,10 @@ enc_flush:
     call fam_wait
     pop rbx
     ret
+
+%ifdef OPS_DRAFT
+%include "encoders/qmd3_lanes.inc"
+%endif
 
 enc_cur_graph:
     mov rax,[rel g_cur]

@@ -904,6 +904,26 @@ class Qwen4(Qwen35):
         super().start()
         self.toks, self.phist = [], [np.zeros((3, self.hc * self.dim), F) for _ in range(self.ng)]
 
+    def draft_block(self):
+        """The layer after the last (nextn_predict_layers): it guesses the token after the next (docs/QWEN4.md
+        "Drafting"). A guess is never given out, so this is no part of the contract; the GPU's block takes the
+        contract's steps all the same, and tests/exact/gpu/test_draft.py compares the two."""
+        b = "blk.%d." % self.layers
+        self.eh, self.en, self.hn = self.mat(b + "nextn.eh_proj.weight"), self.vec(b + "nextn.enorm.weight"), self.vec(b + "nextn.hnorm.weight").reshape(self.hc, -1)
+        self.dmix = self.mixer(b + "nextn.hc_head_", "down.weight")
+        self.L.append(self.make_layer(self.layers))
+
+    def draft(self, res, t, pos, st):
+        """Logits for the token at pos + 2, from the streams after position pos and the token t of pos + 1. st: the
+        block's own state (a list), which has the positions before."""
+        e, h = rmsnorm(self.emb.row(t), self.en, self.eps), [rmsnorm(s, w, self.eps) for s, w in zip(res, self.hn)]
+        self.state.append(st)
+        try:
+            res = self.layer(self.layers, np.stack([self.eh(np.concatenate([e, s])) for s in h]), pos, True)
+        finally:
+            self.state.pop()
+        return self.head(self.mix(res, self.dmix, False)[0])
+
     def embed(self, t):
         self.toks.append(t)
         return np.stack([self.emb.row(t)] * self.hc)

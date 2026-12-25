@@ -276,14 +276,21 @@ resolve:
 2:      ret
 
 // node_cls(w0 = node) -> w0: its classes (a reference: its target's). Leaf.
+// At most 65 references are followed: a definition that only refers to itself
+// has no first byte (the cycle check in jg_compile comes after this one, and
+// refuses it).
 node_cls:
+        mov     w11, #0
 1:      add     x9, x19, x0
         ldrb    w10, [x9, #N_KIND]
         cmp     w10, #K_REF
         b.ne    2f
         ldr     w0, [x9, #R_TGT]
-        cbnz    w0, 1b
-        mov     w0, #C_ALL                      // still being compiled
+        cbz     w0, 3f                          // still being compiled
+        add     w11, w11, #1
+        cmp     w11, #65
+        b.ls    1b
+3:      mov     w0, #C_ALL
         ret
 2:      ldrb    w0, [x9, #N_CLS]
         ret

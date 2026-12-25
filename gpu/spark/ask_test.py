@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ask.ROOT, "gpu", "arm64", "tests"))
 import engine_test as e     # noqa: E402
 
 VOCAB = 151936
+TOKENS = None       # what the model writes in second(), when a job asks other questions
 
 
 def second(d, program, image, job=ask, args=(), names=None, runs=1):
@@ -36,7 +37,8 @@ def second(d, program, image, job=ask, args=(), names=None, runs=1):
         f.write(head)
         f.truncate(len(head) + data)
     last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
-    left = [x for q in asked * ask.ROUNDS for x in q["want"]] * runs
+    left = [x for q in asked * (1 if "--fast" in args and job is ask else ask.ROUNDS) for x in q["want"]] * runs
+    left = TOKENS or left
 
     def work(m, l):
         if l["at"] == last:                             # (this family's block: the token four bytes on)
@@ -93,13 +95,17 @@ def main():
     rc, out, log, left = job([m])
     print(out)
     big = lambda m: {k for k, n in m.how.items() if n > 1 << 30}
-    t.check("its memory: pages of 2 MiB, in the GPU's L2 cache", big(m) == {(True, True)} and "GiB taken, in the GPU's L2 cache" in out, (m.how, out))
+    t.check("its memory: pages of 2 MiB, the GPU's own", big(m) == {(True, "own")} and "GiB taken, in the GPU's L2 cache, most of it the GPU's own" in out, (m.how, out))
+    t.check("which the CPU let go of before the GPU got it", len(m.given) > 5 and m.given == m.own, (len(m.own), len(m.given)))
     t.check("but not what the two sides wait for", m.how.get((False, False), 0) >= 0x40000, m.how)
     t.check("every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and "Paris" in out and
             "tokens/s" in out and "GiB taken" in out and not left, out)
     t.check("no path in the summary", d not in out + log and "[" not in out, out)
     rc, out, log, left = job([gpu(tokens)], real)
     t.check("the right tokens by other probabilities: said", rc == 1 and "THE RIGHT TOKENS, but other" in out and out.count("other probabilities than") == 8, out)
+    m = gpu(tokens)
+    rc, out, log, left = job([m], more=["--how", "3"])
+    t.check("--how 3: the same answers with all of it for both", rc == 0 and not m.wrong and big(m) == {(True, True)} and not m.own and "own" not in out, (m.how, out))
     for what, kw, more, want in (("--how 0", {}, ["--how", "0"], (False, False)), ("a GPU whose cache the CPU doesn't look into", {"coherent": 0}, [], (True, False))):
         m = gpu(tokens, **kw)
         rc, out, log, left = job([m], more=more)
@@ -119,11 +125,40 @@ def main():
     t.check("too little memory: nothing is started", rc == 1 and "too little free memory" in out and len(left) == 1, out)
     rc, out, log, left = job([gpu(tokens)], busy=1)
     t.check("another program on the GPU: nothing is started", rc == 2 and "Stop it first" in out and len(left) == 1, out)
+    # --fast: exact mode and fast mode, each question once, the scores compared
+    once, names = [x for q in questions for x in q["want"]], e.kernel_names()
+    m = [gpu(once), gpu(once)]
+    rc, out, log, left = job(list(m), more=["--fast"])
+    print(out)
+    kinds = [{names[l["at"]] for l in x.list} for x in m]
+    t.check("--fast: exact mode, then fast mode, the same scores", rc == 0 and not left and out.count("KL 0.0e+00, the same first choice; every token exact mode's") == 4 and
+            "k_x_attn_b" in kinds[0] and "k_x_attn_b" not in kinds[1] and "k_gemm_q4_k_hmma_64x128" in kinds[1] and "k_gemm_q4_k_hmma_64x128" not in kinds[0], (kinds, out))
+    t.check("and its files are gone", not [f for f in os.listdir(os.path.dirname(file)) if f.startswith("scores")])
+    p1, turns = next(a for a, n in names.items() if n == "k_x_argmax_p1"), []
+
+    def bump(m, l):                                     # from the second question on the 6th score is 10, not 0
+        if l["at"] == p1:
+            turns.append(1)
+            if len(turns) > len(questions[0]["want"]):
+                m.wr(struct.unpack_from("<Q", l["const"], 0x160)[0] + 20, struct.pack("<f", 10))
+        if l["at"] == last:
+            m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", late.pop(0)))
+    late = list(once)
+    late[len(questions[0]["want"]) + 2] += 1
+    rc, out, log, left = job([gpu(once), e.Gpu(image, bump)], more=["--fast"])
+    want = math.log(1 + (math.exp(10) - 1) / VOCAB) - 10 / VOCAB
+    t.check("other scores and another token: how far, and from where", rc == 1 and "FAST MODE IS FURTHER" in out and "turns: after the prompt KL %.1e, ANOTHER first choice; "
+            "another token from the 3. on" % want in out and "over 3 tokens" in out and out.count("the same first choice") == 1, out)
+    rc, out, log, left = job([gpu([77] + once[1:]), gpu(once)], more=["--fast"])
+    t.check("a wrong token in exact mode ends it", rc == 1 and "OTHER TOKENS" in out and len(left) == 1, out)
     ask.recorded, ask.build, ask.checksum = keep
     ask.available = free
     os.remove(file)
     rc, out, _ = second(d, program, image)
     t.check("Qwen3.5-4B: every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out, out)
+    rc, out, m = second(d, program, image, args=["--fast"], runs=2)
+    t.check("Qwen3.5-4B, --fast: the same", rc == 0 and out.count("the same first choice; every token exact mode's") == 4 and
+            any(names[l["at"]] == "q35_k_flash256_half" for l in m[1].list), out)
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

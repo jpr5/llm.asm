@@ -73,9 +73,13 @@
         ldp     x29, x30, [sp], #96
         ret
 .endm
-.macro  ALLOC   bytes                           // zeroed memory for both, or the end
-        mov     x0, \bytes
+.macro  ALLOC   bytes                           // zeroed memory, or the end.  The GPU's own, if it is large (nvrm.s):
+        mov     x0, \bytes                      // nothing here writes it once a graph has run, or ever reads it
         bl      mem_need
+.endm
+.macro  ALLOC2  bytes                           // the same for both: what the CPU reads or writes between two graphs
+        mov     x0, \bytes
+        bl      mem_need2
 .endm
 
         .text
@@ -83,6 +87,12 @@
 mem_need:
         stp     x29, x30, [sp, #-16]!
         bl      mem_new
+        cbz     x0, 1f
+        ldp     x29, x30, [sp], #16
+        ret
+mem_need2:
+        stp     x29, x30, [sp, #-16]!
+        bl      mem_both
         cbz     x0, 1f
         ldp     x29, x30, [sp], #16
         ret
@@ -698,9 +708,38 @@ only2:  mov     x15, x30
 alt_rows:
         FRAME
         mov     x19, x0
-        GETW    w9, ops_ctx + OC_FAM
+        LDRG    x9, g_round
+        cbz     x9, 1f
+        GETW    w9, ops_ctx + OC_FAM            // fast mode reads the file's own; Qwen3.5: a layer's Q8_0 rows
+        cmp     w9, #FAM_QWEN35                 // made planes in place
+        b.ne    8f
+        ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q8_0
+        b.ne    8f
+        ldr     x9, [x19, #TR_NE0]
+        cmp     x9, #8192
+        b.hi    8f
+        tst     x9, #255
+        b.ne    8f
+        ldp     x9, x10, [x19]
+        cmp     x10, #10
+        b.lo    8f
+        ldr     w9, [x9]
+        ldr     w10, =0x2e6b6c62                // "blk."
+        cmp     w9, w10
+        b.ne    8f
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]
+        cbz     w9, 8f
+        mov     w10, #1
+        str     w10, [x1, #NT_ONLY2]
+        mov     w0, w9
+        mov     w1, #LAY_Q8PLANAR
+        UNFRAME
+1:      GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    2f
+        mov     x0, x19
         bl      nt_of
         ldr     w9, [x1, #NT_STRIDE]
         cbz     w9, 8f
@@ -882,16 +921,37 @@ derive:
         str     x9, [x1, #NT_VA2]
         stp     w24, w22, [x1, #NT_LAY2]
         ldr     x9, [x19, #TR_NE1]
-        madd    x21, x22, x9, x21
-        add     x21, x21, #255
-        and     x21, x21, #~255
+        madd    x9, x22, x9, x21
+        add     x9, x9, #255
+        and     x9, x9, #~255
+        LDRG    x10, g_round
+        cbnz    x10, 12f
+        mov     x21, x9
+        b       11f
+12:     ldr     x9, [x1, #NT_VA]                // fast mode: in place, by way of a scratch for the largest
+        add     x9, x9, #1
+        str     x9, [x1, #NT_VA2]
+        ldr     x9, [x19, #TR_NE1]
+        mul     x9, x22, x9
+        cmp     x21, x9
+        csel    x21, x21, x9, hs
 11:     add     x19, x19, #48
         sub     x20, x20, #1
         b       1b
 2:      cbz     x21, 8f
+        LDRG    x25, g_bigva
+        LDRG    x9, g_round
+        cbz     x9, 20f
+        mov     x23, #0
+        LDRG    x9, g_big
+        cmp     x21, x9
+        b.ls    21f
         ALLOC   x21
+        mov     x25, x0
+        b       21f
+20:     ALLOC   x21
         mov     x23, x0
-        mov     w9, #1
+21:     mov     w9, #1
         SETG    w9, ops_ctx + OC_B
         LADR    x0, g_prep
         mov     w1, #GK_DECODE
@@ -920,6 +980,7 @@ derive:
         str     w9, [x0, #OPA_WLAY]
         str     w10, [x0, #OPA_LDY]
         str     x24, [x0, #OPA_W]
+        str     x25, [x0, #OPA_W2]
         ldr     x9, [x22, #NT_VA]
         str     x9, [x0, #OPA_W1]
         ldr     w9, [x22, #NT_STRIDE]
@@ -978,11 +1039,16 @@ buffers:
         cmp     x0, x28
         csel    x28, x0, x28, hi
         lsl     x24, x0, #2
-        ALLOC   x24
+        ALLOC2  x24                             // (one of them is the scores, which nv_logits' caller reads)
         mov     x25, x0
-        cbz     w23, 4f                         // kind 0: one buffer for both
+        cbz     w23, 31f                        // kind 0: one buffer for both
         lsl     x24, x24, #9                    // CHUNK rows
         ALLOC   x24
+31:     LDRG    x9, g_big                       // the largest: derive's scratch
+        cmp     x24, x9
+        b.ls    4f
+        SETG    x24, g_big
+        SETG    x0, g_bigva
         b       4f
 3:      ldr     w9, [x22, #8]                   // a view: columns of another
         add     x9, x20, x9, lsl #4
@@ -1044,8 +1110,12 @@ buffers:
         str     x23, [x9, x21, lsl #3]
         mul     x24, x23, x25
         cbz     x24, 65f
-        ALLOC   x24
-        LADR    x9, g_stva
+        ldr     w9, [x22, #8]
+        cbz     w9, 641f
+        ALLOC2  x24                             // nv_reset sets it to zeros
+        b       642f
+641:    ALLOC   x24
+642:    LADR    x9, g_stva
         str     x0, [x9, x21, lsl #3]
 65:     LADR    x9, g_stbytes
         str     x24, [x9, x21, lsl #3]
@@ -1072,7 +1142,7 @@ buffers:
         fmov    s0, w23
         LADR    x0, g_xinv
         bl      init_rope_freqs
-        ALLOC   #(CHUNK * 1024)
+        ALLOC2  #(CHUNK * 1024)                 // (set_state)
         SETG    x0, g_angles
         SETG    x0, ops_ctx + OC_ROPE
         LADR    x9, g_rocs
@@ -1096,7 +1166,24 @@ buffers:
         bl      eval
         mov     x28, x0
 71:     LADR    x20, ops_ctx
-        lsl     x21, x28, #9
+        LDRG    x9, g_round
+        cbz     x9, 73f
+        lsl     x21, x28, #9                    // fast mode's: int8 rows, their scales, a chunk's f16 rows
+        ALLOC   x21
+        str     x0, [x20, #OC_Q81]
+        str     x0, [x20, #OC_Q8X]              // (Qwen3.5's names for the first two)
+        lsl     x21, x28, #6
+        ALLOC   x21
+        str     x0, [x20, #OC_Q81_DS]
+        str     x0, [x20, #OC_Q8X_SC]
+        ldr     w9, [x20, #OC_FAM]
+        cmp     w9, #FAM_QWEN35
+        b.eq    72f
+        lsl     x21, x28, #10
+        ALLOC   x21
+        str     x0, [x20, #OC_F16P]
+        b       72f
+73:     lsl     x21, x28, #9
         SETG    x21, g_q8e_n
         ALLOC   x21
         str     x0, [x20, #OC_Q8E]
@@ -1105,11 +1192,28 @@ buffers:
         str     x0, [x20, #OC_Q8E_XS]
         ALLOC   x21
         str     x0, [x20, #OC_Q8E_XSUM]
-        ALLOC   #STATE_BYTES
+        LDRG    x9, g_new                       // k_x_attn_p's chunks (new120_rows.inc): a row of the largest K
+        cbz     x9, 72f                         // values, and an eighth more, a token and chunk
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_CTX]
+        str     w9, [x20, #OC_SEQ]
+        add     x9, x9, #511
+        lsr     x9, x9, #9
+        mul     x9, x9, x28
+        ldr     x10, =XATT_MOST
+        cmp     x9, x10
+        csel    x9, x9, x10, ls
+        str     w9, [x20, #OC_XATT_N]
+        mov     x10, #XATT_SLOT
+        mul     x21, x9, x10
+        ALLOC   x21
+        str     x0, [x20, #OC_XATT]
+72:
+        ALLOC2  #STATE_BYTES
         str     x0, [x20, #OC_STATE]
         add     x0, x0, #S_IDS
         str     x0, [x20, #OC_IDS]
-        ALLOC   #4096
+        ALLOC2  #4096
         str     x0, [x20, #OC_SCRATCH]
         UNFRAME
 9:      LADR    x0, s_limits
@@ -1127,7 +1231,10 @@ nv_setup:
         mov     x9, #PM_EXACT
         mov     x10, #(PM_EXACT | PM_XTEST)
         csel    x9, x9, x10, eq
-        SETG    x9, ops_mode
+        LDRG    x10, g_round
+        cbz     x10, 11f
+        mov     x9, #PM_FAST
+11:     SETG    x9, ops_mode
         ldr     w9, [x19, #PH_FID]
         SETG    w9, ops_ctx + OC_FAM
         mov     w9, #CHUNK
@@ -1224,10 +1331,12 @@ nv_setup:
         ldr     w9, [x19, #PH_LAY]              // (the file's blocks: its rows made at load are all alike)
         cmp     w9, #LAY_GGUF
         b.eq    82f
+        LDRG    x9, g_round
+        cbnz    x9, 82f
         bl      groups
 82:     bl      load
-        bl      derive
         bl      buffers
+        bl      derive
         bl      record_step                     // what writes a token, recorded once
         UNFRAME
 90:     bl      gguf_arch_text
@@ -1382,14 +1491,20 @@ nv_prefill:
         FRAME
         mov     x19, x0
         mov     w20, w1
+        mov     w25, w1
         LADR    x24, ops_ctx
 1:      mov     w21, #CHUNK
         cmp     w20, w21
         csel    w21, w20, w21, lo
         cmp     w21, #1                         // a last token alone: as the pack says
         b.ne    11f
+        LDRG    x9, g_round                     // fast mode: a prompt of one token is a step like any other
+        cmp     x9, #0
+        ccmp    w25, #1, #0, ne
+        b.eq    12f
         bl      pack_tail_batch
         cbnz    w0, 11f
+12:
         ldr     w0, [x19]
         bl      nv_step
         UNFRAME
@@ -1446,6 +1561,7 @@ nv_step:
         mov     w0, #1
         bl      room
         mov     x22, x0
+        bl      far_step
         mov     w0, w19
         mov     w1, w22
         mov     w2, #1
@@ -1456,6 +1572,27 @@ nv_step:
         SETG    x22, g_pos
         bl      out_token
         UNFRAME
+
+// far_step(x22 = the position): fast mode's Qwen3.5 reads the context in eight parts from position 1,024
+// on (the x86-64 pack's q35_regime): the step is recorded again when that changes
+far_step:
+        FRAME
+        LDRG    x9, g_round
+        cbz     x9, 9f
+        GETW    w9, ops_ctx + OC_FAM
+        cmp     w9, #FAM_QWEN35
+        b.ne    9f
+        cmp     x22, #1024
+        cset    x19, hs
+        LDRG    x9, g_far
+        cmp     x9, x19
+        b.eq    9f
+        SETG    x19, g_far
+        lsl     w9, w19, #10
+        SETG    w9, ops_ctx + OC_START
+        bl      enc_reset
+        bl      record_step
+9:      UNFRAME
 
         .globl  nv_floor
 nv_floor:
@@ -1485,6 +1622,8 @@ nv_floor:
         str     w9, [x0, #OPA_ROWS]
         str     w9, [x0, #OPA_OUT]
         str     wzr, [x0, #OPA_IN]
+        LDRG    x9, g_round                     // (fast mode's rows have the plain copy)
+        str     w9, [x0, #OPA_AUX]
         bl      ops_record
         cbnz    w0, no_row
         subs    w19, w19, #1
@@ -1526,7 +1665,10 @@ g_angdims: .skip 8
 g_wbytes: .skip 8
 g_nviews: .skip 8
 g_mode: .skip   8
+g_big:  .skip   8                               // the largest activation's bytes, and where it is
+g_bigva: .skip  8
 g_pos:  .skip   8
+g_far:  .skip   8                               // 1: the recorded step is one far into the context
 g_bad:  .skip   8
 g_logits: .skip 8
 g_nlogits: .skip 8

@@ -1,5 +1,6 @@
 #!/bin/sh
-# fetch-raw.sh ROW -- the raw image of a row (RAW_ARCH, default arm64) from
+# fetch-raw.sh ROW -- the raw image of a row (RAW_ARCH, default arm64; with
+# ATTEST=1 the one for confidential VMs) from
 # the GitHub release vVERSION (a draft too, with a token that may see it),
 # unpacked to where raw-image.sh builds it: build/dist/ROW/raw/, with its
 # .sha256 and .sigstore.json beside it, so that publish-*.sh check and use it
@@ -10,9 +11,9 @@
 row "$1"
 has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
-raw_arch
+gpu_family; raw_arch
 need_tool gh
-F="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+F="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img"
 D="$WORK/raw"
 [ -n "$DRY_RUN" ] || mkdir -p "$D"
 [ -n "$DRY_RUN" ] || rm -f "$D/$F.sigstore.json"   # not one of an earlier run

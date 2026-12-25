@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu` with Qwen3-4B on g5.xlarge, g6.xlarge and g6e.xlarge, in us-west-2 (December 24).  Google Cloud's container is written and tested with a stand-in for Google's tool, not yet on Google Cloud.
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: on Azure the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B (December 23, 2026), and on AWS the container with Qwen3-0.6B, in us-east-2, and `--gpu` with Qwen3-4B on g5.xlarge, g6.xlarge and g6e.xlarge, in us-west-2 (December 24).  On Google Cloud the container with Qwen3-0.6B, in us-central1-a (December 24).
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
@@ -72,7 +72,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.02 an hour | us-west-2 |
 | aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.88 an hour | us-west-2 |
 
-With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk then reads 300 MB/s and not 125, for about $0.01 an hour: gpt-oss-20b answered 103 s after the launch and not 129 s, on a g5.xlarge.  It needs an `aws` tool from May 2025 or later.
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk reads 300 MB/s, as fast as AWS fetches the image, for about $0.01 an hour, which is in the price above.  It needs an `aws` tool from May 2025 or later.
 
 ## Options
 

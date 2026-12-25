@@ -3548,7 +3548,7 @@ rows_fit:
 ; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode,
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
-; Qwen3.5's mixtures too, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
 %ifdef OPS_DRAFT
@@ -3563,7 +3563,8 @@ rows_max:
     mov rcx,[rel g_arch]
     mov rdx,'qwen35mo'
     cmp [rcx],rdx
-    jne .q4
+    jne .q3
+.fit:
     cmp dword [rel g_rows_fit],0        ; (a second start: g_chunk_max is the first's)
     jne .set
     mov rcx,[rel g_chunk_max]
@@ -3576,6 +3577,13 @@ rows_max:
     jbe .set
     lea eax,[rcx+63]
     and eax,-64
+    jmp .set
+.q3:                                    ; (Qwen3-30B-A3B in fast mode)
+    mov rdx,'qwen3moe'
+    cmp [rcx],rdx
+    jne .q4
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .fit
     jmp .set
 .q4:
     mov rdx,'qwen4exp'

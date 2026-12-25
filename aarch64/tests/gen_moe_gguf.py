@@ -62,7 +62,7 @@ def router_rows(rng, E, dim, layer):
 def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, rot=32, hk=2, hv=4,
           E=16, used=4, F=256, Fs=256, interval=4, mtypes=None, ab=T_Q8_0, head=T_Q8_0, drop_key=None,
           extra_key=None, drop_tensor=None, reshape=None, vocab=None, nxt=False, legacy=False, shg=T_F32,
-          q3m=False, mtp=0, by_name=False):
+          q3m=False, mtp=0, by_name=False, ctx=512):
     """mtypes: tensor-name suffix (or whole name) -> type, as gen_gguf.build35.
     nxt: a qwen3next file (Qwen3-Next): keys under qwen3next., the Qwen3 vocabulary, ssm_ba (per key
     head: the beta rows of its value heads, then their alpha rows) in place of ssm_beta / ssm_alpha;
@@ -83,7 +83,7 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
     sp = {"eos": 151645, "pad": 151643, "bos": 151643} if qv else {"eos": 248046, "pad": 248055, "bos": 248044}
     keys = [("general.architecture", STR, P[:-1].encode()), ("general.type", STR, b"model"),
             ("general.name", STR, b"synthetic moe"), (P + "block_count", U32, layers + mtp),
-            (P + "context_length", U32, 512), (P + "embedding_length", U32, dim),
+            (P + "context_length", U32, ctx), (P + "embedding_length", U32, dim),
             (P + "attention.head_count", U32, heads), (P + "attention.head_count_kv", U32, kv_heads),
             (P + "rope.freq_base", F32, 10000000.0), (P + "attention.layer_norm_rms_epsilon", F32, 1e-6),
             (P + "expert_count", U32, E), (P + "expert_used_count", U32, used),

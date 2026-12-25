@@ -180,7 +180,7 @@ The rows are in `qwen35_rows.inc`, their writers in `moe_args.inc`:
 | `moe_route` | 16 or more | `k_gemm_f32_hmma_sm86` (the logits), `k_moe_router_topk_256` |
 | `moe_route` | other | `k_gemv_f32_4w`, `k_moe_router_topk_256` |
 | `moe_glu` | 1 | `k_moe_gate_up_dp4a` on the Q8_1 row, `k_moe_down_q5k_accum` / `_q4k_accum` (Q6_K down: `ma_k_moe_down_q6k`, `ma_k_moe_scatter_add`) |
-| `moe_glu` | 16 or more | the bucketing `k_moe_bucket_p1_cnt`, `_p2_scan`, `_p3_scatter`; `k_moe_grouped_q4k_hmma` (gate \| up, SwiGLU); `k_moe_grouped_q5k_hmma` / `_q4k_down_hmma` with the route's weight; `k_moe_scatter_add` (writes, or adds when `add=1`). Q6_K down (Qwen3-30B-A3B's layers): `ma_k_bucket_slots`, `ma_k_grouped_q4k` (gate, then up with silu(gate) in place), `ma_k_grouped_q6k` (down, weighted, into A4 by slot), `ma_k_moe_scatter_add` |
+| `moe_glu` | 16 or more | the bucketing `k_moe_bucket_p1_cnt`, `_p2_scan`, `_p3_scatter`; `k_moe_grouped_q4k_hmma` (gate \| up, SwiGLU); `k_moe_grouped_q5k_hmma` / `_q4k_down_hmma` with the route's weight; `k_moe_scatter_add` (writes, or adds when `add=1`). Q6_K down (some of Qwen3-30B-A3B's, Qwen3.5's, 3.6's and Qwen4's layers): the same bucketing and gate \| up, then `ma_k_grouped_q6k` on those rows, by expert, with the route's weight, and `ma_k_moe_scatter_add` (`q_mg6_lists`) |
 | `moe_glu` | other | `k_moe_gate_up_swiglu_q4k`, the down accumulators per row (Q6_K: `ma_k_moe_down_q6k`, `ma_k_moe_scatter_add`) |
 | `gate_add` | any | `k_gate_add` (the pack's: one block per row, the gate's dot, `sigmoid`, `OUT += gs * A0 + A3`) |
 
@@ -328,6 +328,23 @@ On that L40S both models' logits after each of 2,000 tokens, and after chunks of
 tokens of the same text, were the same bytes with the newer kernels as with the older ones, and the
 five recorded answers came out.
 
+*Qwen3-30B-A3B* takes prompts in chunks of up to 2,048 tokens in fast mode, if their buffers fit beside the model and
+the context (`rows_max`, `rows_fit`), else in shorter ones; exact mode's have 512. Beside llama.cpp v1.2.0
+(`-ngl 99 -fa 1`) on the same machines, Qwen's Q4_K_M file, December 25, 2026, tokens/s:
+
+| card | mode | prompt of 512 | of 1,920 | of 4,000 | writing |
+|---|---|---|---|---|---|
+| A10G | fast | 4,903 | 6,057 | 5,452 | 172.9 |
+| | llama.cpp | 4,156 ± 392 | 4,411 | 4,208 | 163.1 |
+| L4 | fast | 3,251 | 4,062 | 3,819 | 101.8 |
+| | llama.cpp | 2,997 ± 194 | 3,020 | 2,909 | 103.1 |
+| | exact | 1,950 | 1,411 | | 84.8 |
+| L40S | fast | 10,981 | 13,938 | 12,721 | 248.8 |
+| | llama.cpp | 10,779 ± 554 | 10,229 | 9,961 | 239.3 |
+| | exact | 7,201 | 5,054 | | 174.1 |
+
+On the L4 fast mode writes 1% more slowly than llama.cpp. The five recorded answers came out in exact mode on all three.
+
 *Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G, an L4 and an L40S
 (`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there on
 December 25, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07), and exact mode gave the five
@@ -372,9 +389,9 @@ A larger context than these costs reading speed, because the chunks get shorter.
 fast mode reads a prompt of 1,920 tokens at 4,418 tokens/s on the A10G and at 2,793 on the L4,
 where llama.cpp is faster than that.
 
-An expert's tokens are listed 512 to a piece (`k_q4_bucket_slots`), and each piece is a launch of
-the grouped GEMMs (`mg6_proj` in `moe_args.inc`), because the experts with Q6_K down matrices
-have kernels that know lists of 512.  `make test-gpu-prompts-q35moe` gives a few experts 600 tokens
+`ma_k_grouped_q6k`, the GEMM for the experts with Q6_K down matrices, knows lists of 512 tokens an expert.
+`scripts/gpu/moe_ahead.py` gives it a second form at the build, which takes the lists of any length that
+`k_moe_bucket_p3_scatter` makes, and the rows as gate and up leave them, by expert.  `make test-gpu-prompts-q35moe` gives a few experts 600 tokens
 each.
 
 *Qwen3.5-35B-A3B* takes the same chunks.  In the same sessions, tokens/s:

@@ -1507,7 +1507,9 @@ them with the quote:
   receipt passed.  Refused: another instance's id, and what the Qwen3.5-4B image has to prove.  With no vCPUs of G
   machines left, AWS refused the machine, and nothing stayed.  After `aws ec2 reboot-instances` the server stopped
   answering and came back, and `tie verify` passed again, with a new question and answer.  It passed too after the
-  machine was off and on, and found its new address by itself.  Not tested with it: g5 and g6e.
+  machine was off and on, and found its new address by itself.
+- The same on g5.xlarge (A10G) and g6e.xlarge (L40S), us-west-2, December 24, 2026, with the images of the same
+  model: the machine check, a question and the evidence for its answer passed.  Not tested on these two: a restart.
 - Signed receipts on AWS, c6a.large (AMD EPYC Milan, `AmdSevSnp=enabled`),
   us-east-2, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the image built
   on the VM as above, in exact mode over https, checked from a Mac through

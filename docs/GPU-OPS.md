@@ -281,7 +281,8 @@ code again on an L4: 24 tokens after both prompts, and the five conversations.
 
 `tieops MODEL lbench 512 128 3`, tok/s, the median of three with `TIE_PROF`
 recording; fast mode's from the table above, the L40S's all from its own run
-without `TIE_PROF`:
+of December 24, 2026 without `TIE_PROF`, with the newer kernels for experts (`x_newe_q3`,
+`x_newe_q35`):
 
 | GPU | model | exact pp512 | fast pp512 | exact tg128 | fast tg128 |
 |---|---|---|---|---|---|
@@ -289,8 +290,39 @@ without `TIE_PROF`:
 | A10G | Qwen3.5-35B-A3B | 1,807 | 4,580 | 75.8 | 135.9 |
 | L4 | Qwen3-30B-A3B | 1,582 | 3,050 | 80.0 | 101.2 |
 | L4 | Qwen3.5-35B-A3B | 1,311 | 2,958 | 56.5 | 78.7 |
-| L40S | Qwen3-30B-A3B | 5,137 | 8,176 | 152.4 | 239.6 |
-| L40S | Qwen3.5-35B-A3B | 3,892 | 7,528 | 114.2 | 192.1 |
+| L40S | Qwen3-30B-A3B | 6,991 | 8,454 | 161.3 | 238.4 |
+| L40S | Qwen3.5-35B-A3B | 5,237 | 7,656 | 143.0 | 191.8 |
+
+On that L40S both models' logits after each of 2,000 tokens, and after chunks of 3 to 1,999
+tokens of the same text, were the same bytes with the newer kernels as with the older ones, and the
+five recorded answers came out.
+
+*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G and an L4
+(`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there and on
+an L40S on December 24, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07),
+and exact mode gave the five recorded answers on all three.  `lbench`, 128 tokens written,
+beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same machine, tokens/s:
+
+| card | mode | prompt of 512 | prompt of 1,920 | writing |
+|---|---|---|---|---|
+| A10G | fast | 4,626 | 6,280 | 134.8 |
+| | llama.cpp | 3,040 ± 270 | 4,123 | 127.5 |
+| | exact | 2,032 | 2,570 | 96.3 |
+| | exact, share of fast | 44% | 41% | 71% |
+| L4 | fast | 2,926 | 3,732 | 78.5 |
+| | llama.cpp | 2,348 ± 195 | 3,021 | 76.9 |
+| | exact | 1,671 | 2,156 | 66.8 |
+| | exact, share of fast | 57% | 58% | 85% |
+
+On the L40S fast mode reads a prompt of 512 tokens more slowly than llama.cpp, so the model
+doesn't start with this engine there yet.
+
+Fast mode's distance from exact mode, KL after the same text of 2,000 tokens: a token at a time the
+median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007.
+
+A prompt goes in chunks of up to 2,048 tokens if their buffers fit beside the model and the
+context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.
+With `CTX_LEN=auto` the A10G gave exact mode a context of 8,192 tokens, and the L4 one of 4,096.
 
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
@@ -716,8 +748,8 @@ recorded texts.  Speed there, with `lbench` (512 or 1,920 tokens; 128 written), 
 | | exact | 1,170 | 1,571 | 58.5 |
 | | exact, share of fast | 50% | 61% | 85% |
 | L40S | fast | 6,535 | 8,930 | 158.6 |
-| | exact | 3,585 | 3,302 | 96.7 |
-| | exact, share of fast | 55% | 37% | 61% |
+| | exact | 3,654 | 4,947 | 120.8 |
+| | exact, share of fast | 56% | 55% | 76% |
 
 Fast mode beside llama.cpp v1.2.0 (`-ngl 99 -ot per_layer_token_embd=CPU`) on the same card
 and files, tokens/s:
@@ -734,10 +766,9 @@ is 0.186.  A few places make most of the means.
 
 All three cards take the experts' newer kernels with this model (`x_newe_q4` in
 `exact_moe_args.inc`: `k_x_gr_iq4xs`, `k_x_cvg_iq4xs`, `k_x_gr_q4kg`, `k_x_gs_q4kg`), which
-gave the CPU engine's bytes there after the same calls, and the recorded texts.
-`k_x_norm4f`, `k_x_dot_q8f` and the larger chunks gave them on the A10G and the L4 (2,607
-calls, two of them of 1,024 and 1,016 tokens).  The L40S hasn't run those two kernels and
-takes the older ones (`x_newn_ran`); its exact numbers are from before the larger chunks.
+gave the CPU engine's bytes there after the same calls, and the recorded texts.  So did
+`k_x_norm4f`, `k_x_dot_q8f` (`x_newn_ran`) and the larger chunks (2,607 calls, two of them of
+1,024 and 1,016 tokens).
 
 TIE's are from the second run on: the first prompt after a start is slower (512 tokens in
 0.89 s and 0.59 s on an L4).  Exact mode took at most 20,110 MiB on the card.  The machine
@@ -2931,7 +2962,8 @@ gpt-oss-20b, Qwen3-4B and Qwen3.5-4B, so exact mode takes them there: their rows
 (`newx_rows.inc`) stand ahead of the older ones, with predicates (`p_.._n`) that ask for a
 GPU of `x_new_ran` (`exact_moe_args.inc`).  Other GPUs keep the older kernels.  `_q4kg`
 and `_iq4xs` have lists of their own: an L4 takes them for every model (`x_newe_ran`), an
-A10G and an L40S for Qwen4, the one they have run with them (`x_newe_q4`).  Nemotron 3 Nano
+A10G and an L40S for Qwen4 (`x_newe_q4`) and for Qwen3.5-35B-A3B and Qwen3.6-35B-A3B
+(`x_newe_q35`), and an L40S for Qwen3-30B-A3B (`x_newe_q3`): those they have run with them.  Nemotron 3 Nano
 4B's rows are its own (`q5r_rows.inc`), and `k_x_gr_q50` is its alone.
 
 ### Exact prompt matrices through shared memory
@@ -2966,7 +2998,7 @@ recorded answers there.
 
 The A10G, the L4 and the L40S take them, as the GEMVs above.  `_q4kg` and the experts' choice of
 these kernels (`x_gm_q80`, `x_gm_q4kg`) ran on an A10G, an L4 and an L40S with Qwen4, and go by lists of their own
-(`x_newe`: `x_newe_ran`, `x_newe_q4`).
+(`x_newe`: `x_newe_ran`, `x_newe_q4`, `x_newe_q3`, `x_newe_q35`).
 
 ### Exact attention for long prompts
 

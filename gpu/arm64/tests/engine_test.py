@@ -110,6 +110,8 @@ class Gpu(model.Model):
                     raise Wrong("the kernels on the GPU are not the pack's")
             if (f(1920, 9) << 32 | f(1888, 32)) << 8 != code or not f(1077, 9):
                 raise Wrong("launch %d: what is fetched ahead is not the code" % len(self.list))
+            if code + (f(1077, 9) << 8) > self.base + self.gpu_maps[self.base][0]:      # nothing is mapped there
+                return self.fault(31)
             const = bytes(self.rd(f(1344, 51) << 6, f(1395, 13) << 4))
             l = {"at": code - self.base, "q": q, "const": const, "grid": (f(1248, 32), f(1280, 16), f(1312, 16)),
                  "block": (f(1088, 16), f(1104, 16), f(1120, 8)), "shared": f(1152, 11) << 7}

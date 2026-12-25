@@ -75,8 +75,8 @@ def launches(syms):
             q = struct.unpack_from("<64I", b, p + 16)
             pa = q[48] | ((q[49] & 0x1ffff) << 32)
             base, size = next(a for a in reversed(allocs) if a[0] <= pa < a[0] + a[1])
-            # the image the allocation holds: its bytes and 16 KiB, in whole pages
-            st, = (s for s, e in IMAGES.items() if (addr[e] - addr[s] + 16384 + 4095) & -4096 == size)
+            # the image the allocation holds: its bytes and 20 KiB (qmd3.asm, CODE_ROOM), in whole pages
+            st, = (s for s, e in IMAGES.items() if (addr[e] - addr[s] + 20480 + 4095) & -4096 == size)
             out.append((names.get(addr[st] + pa - base, "?"), struct.unpack_from("<32Q", b, p + 272 + 0x160), q[12:15], allocs))
             p += 16 + 1024
             continue

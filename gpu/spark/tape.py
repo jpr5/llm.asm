@@ -98,6 +98,12 @@ class Coarse:
 def model(name, path, other=()):
     """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3).  gptoss: MXFP4 experts in
     layers with a window and without; -e: an odd scale here and there, groups of four, 32 experts; -q8: Q8_0 experts"""
+    if name.startswith("qwen35moe"):            # alpha and beta in f32; -f4: in Q8_0, and the real files' 256 experts, eight a token
+        big = name.endswith("-f4")
+        blob = fam.build_moe(np.random.default_rng(7), False, big, **{} if big else {"ab": g.T_F32})
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
     if name.startswith("gptoss"):
         blob = fam.build_gptoss(np.random.default_rng(7), name == "gptoss-e", name == "gptoss-q8")
         with open(path, "wb") as f:

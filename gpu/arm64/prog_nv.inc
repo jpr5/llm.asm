@@ -132,6 +132,9 @@ wsel:
         cbz     x9, 9f
         LDRG    x10, g_mine                     // (mine_rows': an embedding reads the file's)
         cbz     x10, 1f
+        ldr     w10, [x12, #NT_ONLY2]
+        cmp     w10, #2                         // (a matrix that has become other rows in place)
+        b.eq    2f
         LADR    x10, g_opa
         ldr     w10, [x10, #OPA_OP]
         cmp     w10, #OP_EMBED
@@ -730,7 +733,12 @@ alt_rows:
         b.hi    8f
         tst     x9, #255
         b.ne    8f
-        ldp     x9, x10, [x19]
+        LDRG    x9, g_moe                       // with experts: exact mode's rows (gen.py, MOE), but for alpha and beta
+        cbz     x9, 11f
+        ldr     x9, [x19, #TR_NE1]
+        cmp     x9, #64
+        b.hi    12f
+11:     ldp     x9, x10, [x19]
         cmp     x10, #10
         b.lo    8f
         ldr     w9, [x9]
@@ -745,6 +753,19 @@ alt_rows:
         mov     w0, w9
         mov     w1, #LAY_Q8PLANAR
         UNFRAME
+12:     mov     x0, x19
+        bl      nt_of
+        ldr     w9, [x1, #NT_STRIDE]
+        cbz     w9, 8f
+        ldp     x10, x11, [x19]
+        add     x10, x10, x11
+        ldur    w10, [x10, #-12]
+        ldr     w11, =0x7078655f                // ("_exps.weight")
+        cmp     w10, w11
+        b.eq    8f
+        mov     w10, #2
+        str     w10, [x1, #NT_ONLY2]
+        b       7f
 1:      GETW    w9, ops_ctx + OC_FAM
         cmp     w9, #FAM_QWEN35
         b.ne    2f
@@ -758,7 +779,23 @@ alt_rows:
         ldr     x9, [x19, #TR_NE0]
         tst     x9, #255
         b.ne    8f
-        mov     w10, #1
+        LDRG    x10, g_moe                      // a file with experts: theirs are read as the file has them, and
+        cbz     x10, 3f                         // Q8_0 matrices become the same rows in place
+        ldp     x10, x11, [x19]
+        add     x10, x10, x11
+        ldur    w10, [x10, #-12]                // ("_exps.weight"; no name of the family's is shorter)
+        ldr     w11, =0x7078655f
+        cmp     w10, w11
+        b.eq    8f
+        ldr     w10, [x19, #TR_TYPE]
+        cmp     w10, #WT_Q8_0
+        b.ne    3f
+        cmp     x9, #8192
+        b.hi    8f
+        mov     w10, #2
+        str     w10, [x1, #NT_ONLY2]
+        b       7f
+3:      mov     w10, #1
         str     w10, [x1, #NT_ONLY2]
         ldr     w10, [x19, #TR_TYPE]
         cmp     w10, #WT_Q6_K
@@ -939,6 +976,12 @@ mine_rows:
         mov     x21, x1
         ldr     w9, [x21, #NT_STRIDE]           // (one that the program names)
         cbz     w9, 6f
+        ldp     x9, x10, [x19]                  // (experts stay as the file has them)
+        add     x9, x9, x10
+        ldur    w9, [x9, #-12]
+        ldr     w10, =0x7078655f
+        cmp     w9, w10
+        b.eq    6f
         ldr     x9, [x19, #TR_NE0]
         tst     x9, #255
         b.ne    6f
@@ -1100,7 +1143,13 @@ derive:
         add     x9, x21, #1                     // an offset, and 1
         str     x9, [x1, #NT_VA2]
         stp     w24, w22, [x1, #NT_LAY2]
-        ldr     x9, [x19, #TR_NE1]
+        ldr     w9, [x1, #NT_ONLY2]
+        cmp     w9, #2                          // (in place: no room of its own)
+        b.ne    13f
+        mov     w9, #1
+        SETG    x9, g_place
+        b       11f
+13:     ldr     x9, [x19, #TR_NE1]
         madd    x9, x22, x9, x21
         add     x9, x9, #255
         and     x9, x9, #~255
@@ -1120,6 +1169,8 @@ derive:
         b       1b
 2:      LDRG    x9, g_mine
         orr     x9, x9, x21
+        LDRG    x10, g_place
+        orr     x9, x9, x10
         cbz     x9, 8f
         LDRG    x25, g_bigva
         LDRG    x9, g_round
@@ -1131,7 +1182,9 @@ derive:
         ALLOC   x21
         mov     x25, x0
         b       21f
-20:     ALLOC   x21
+20:     mov     x23, #0
+        cbz     x21, 21f
+        ALLOC   x21
         mov     x23, x0
 21:     mov     w9, #1
         SETG    w9, ops_ctx + OC_B
@@ -1150,7 +1203,11 @@ derive:
         cbz     x9, 4f
         add     x9, x9, x23
         sub     x24, x9, #1
-        str     x24, [x22, #NT_VA2]
+        ldr     w9, [x22, #NT_ONLY2]
+        cmp     w9, #2
+        b.ne    32f
+        ldr     x24, [x22, #NT_VA]
+32:     str     x24, [x22, #NT_VA2]
         LDRG    x9, g_mine                      // (mine_rows has made the Q6_K ones)
         cbz     x9, 31f
         ldr     w9, [x19, #TR_TYPE]
@@ -1378,7 +1435,7 @@ buffers:
         ALLOC   x21
         SETG    x0, g_wy
 75:     LDRG    x9, g_int8
-        cbz     x9, 72f
+        cbz     x9, 77f
         mov     x22, #0                         // twice: int8 rows, a scale and what a GEMM reads beside them
 74:     lsl     x21, x28, #9
         ALLOC   x21
@@ -1402,7 +1459,8 @@ buffers:
         ALLOC   x21
         str     x0, [x20, #OC_FX]
         bl      glu8_ok
-        b       72f
+77:     LDRG    x9, g_moe                       // (with experts: exact mode's form as well)
+        cbz     x9, 72f
 73:     lsl     x21, x28, #9
         SETG    x21, g_q8e_n
         ALLOC   x21
@@ -1428,7 +1486,7 @@ buffers:
         mul     x21, x9, x10
         ALLOC   x21
         str     x0, [x20, #OC_XATT]
-72:     LDRG    x9, g_oss                       // the experts' scratch (moe.s)
+72:     LDRG    x9, g_moe                       // the experts' scratch (moe.s)
         cbz     x9, 76f
         bl      moe_bytes
         mov     x21, x0
@@ -1487,7 +1545,7 @@ nv_setup:
 2:      add     x22, x22, #1
         b       1b
 3:      mov     w9, #1                          // (what else the programs serve is not exact here yet:
-        LDRG    x10, g_oss                      // "qwen3", "qwen35" and "gpt-oss" alone)
+        LDRG    x10, g_moe                      // "qwen3", "qwen35", "gpt-oss" and "qwen35moe" alone)
         cbnz    x10, 31f
         ldr     w11, [x19, #PH_FID]
         ldr     x10, [x20, #(M_ARCH + 8)]
@@ -1902,6 +1960,7 @@ g_mode: .skip   8
 g_big:  .skip   8                               // the largest activation's bytes, and where it is
 g_bigva: .skip  8
 g_pos:  .skip   8
+g_place: .skip  8                               // 1: derive makes some rows where they are
 g_mine: .skip   8                               // 1: mine_rows made some
         .globl  g_q8c, g_glu8, g_wy
 g_wy:   .skip   8                               // delta_wy's memory, or 0

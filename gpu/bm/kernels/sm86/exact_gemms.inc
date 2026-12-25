@@ -725,9 +725,7 @@ align 256
 %endmacro
 
 XGSM k_x_gs_mx, 1
-%ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGSM k_x_gs_q4kg, 3
-%endif
 XGSM k_x_gs_q80, 0
 XGSM k_x_gs_q4k, 2
 

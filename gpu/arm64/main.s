@@ -58,6 +58,8 @@ program:        .incbin "qwen3.opb"
 program35:      .incbin "qwen35.opb"
         .balign 16
 program_oss:    .incbin "gptoss.opb"
+        .balign 16
+program35moe:   .incbin "qwen35moe.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -72,9 +74,13 @@ _start:
         ldr     x0, [x28]
         bl      gguf_load
         la      x9, g_m                         // free memory: what every program here leaves, three times the
-        ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes)
-        lsr     x9, x9, #10
-        add     x9, x9, x9, lsl #1
+        ldr     x9, [x9, #M_FBYTES]             // file (its rows, exact mode's rows, what a context takes), and
+        lsr     x9, x9, #10                     // twice one of more than 8 GiB (a mixture: its experts aren't
+        lsl     x10, x9, #1                     // there a second time)
+        add     x9, x10, x9
+        mov     x11, #(16 << 20)
+        cmp     x10, x11
+        csel    x9, x10, x9, hi
         ldg     x10, g_need_kib
         add     x10, x10, x9
         stg     x10, g_need_kib
@@ -132,7 +138,14 @@ _start:
         mov     w0, #2
         mov     x9, #1
         stg     x9, g_oss
-26:     ldg     x9, g_round
+        stg     x9, g_moe
+26:     cmp     x9, #9                          // "qwen35moe"
+        b.ne    27f
+        la      x24, program35moe
+        mov     w0, #3
+        mov     x9, #1
+        stg     x9, g_moe
+27:     ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
         b       25f
@@ -180,7 +193,9 @@ _start:
         mov     x0, x24
         bl      nv_setup
         la      x9, program35
+        la      x10, program35moe
         cmp     x24, x9
+        ccmp    x24, x10, #4, ne
         b.ne    33f
         bl      pickable
 33:

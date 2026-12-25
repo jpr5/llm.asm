@@ -237,7 +237,7 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
 ; modes of PM_NEW; a_xgn: a_xgm for either
 x_gm_q80:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -250,7 +250,7 @@ x_gm_q80:
     ret
 x_gm_q4kg:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -267,7 +267,7 @@ x_gm_q4kg:
 ; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
 x_gm_words:
     mov eax,1
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz x_tiles
     ret
 x_gm_lists:
@@ -277,7 +277,7 @@ x_gm_lists:
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .n
     mov eax,r13d
     shl rax,2
@@ -338,7 +338,7 @@ x_tiles:
 .r: add rsp,8
     ret
 a_xgn:
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz a_xgw
     call x_newe
     jnz a_xgs
@@ -535,8 +535,6 @@ x_ran_here:
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
-    test dword [rel ops_mode],PM_NEW
-    ret
 ; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
 ; its traces)
 x_new:

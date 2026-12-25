@@ -65,6 +65,11 @@ def oss(d, program, image, job=ask, args=(), names=None, runs=1, sha=None):
     which, file = "gpt-oss-20b-mxfp4", os.path.join(d, "gpt-oss.gguf")
     model, questions = ask.recorded(which)
     e.tape.model("gptoss", file)
+    key = b"gpt-oss.context_length" + struct.pack("<I", 4)
+    with open(file, "r+b") as f:                        # (versus.py asks for more than the small file's 4096)
+        b = f.read()
+        f.seek(b.index(key + struct.pack("<I", 4096)) + len(key))
+        f.write(struct.pack("<I", 8192))
     real, size, vocab = ask.words.prompts, os.path.getsize(file), len(ask.words.Words(file).id)
     ask.words.prompts = lambda path, n: {k: v[:1500] for k, v in real(path, n).items()}
     made = ask.words.prompts(file, ask.QUESTIONS)

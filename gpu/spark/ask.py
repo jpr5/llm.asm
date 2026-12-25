@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""ask.py -- Qwen3-4B, Qwen3.5-4B or gpt-oss-20b on a DGX Spark's GPU: four questions,
-each answer checked token by token against the recorded one.
+"""ask.py -- four questions to a model on a DGX Spark's GPU, each answer checked token by
+token against the recorded one: Qwen3-4B, Qwen3.5-4B, or a mixture of experts, gpt-oss-20b,
+Qwen3.6-35B-A3B or Qwen3.5-35B-A3B.
 
     python3 gpu/spark/ask.py /path/to/Qwen3-4B-Q4_K_M.gguf
     python3 gpu/spark/ask.py /path/to/Qwen3.5-4B-Q4_K_M.gguf [--how 0]
@@ -13,6 +14,10 @@ It downloads nothing: the file is yours, from huggingface.co, one of
   2,740,937,888 bytes
   ggml-org/gpt-oss-20b-GGUF, commit 41e8a94d15d62070b36cf4553a0250717ecf46b8,
   12,109,566,624 bytes
+  unsloth/Qwen3.6-35B-A3B-GGUF, commit a483e9e6cbd595906af30beda3187c2663a1118c,
+  Qwen3.6-35B-A3B-UD-Q4_K_M.gguf, 22,134,528,992 bytes
+  unsloth/Qwen3.5-35B-A3B-GGUF, commit bc014a17be43adabd7066b7a86075ff935c6a4e2,
+  Qwen3.5-35B-A3B-Q4_K_M.gguf, 22,016,023,168 bytes
 Its SHA-256 is checked before the GPU is opened, and any other file is refused.
 
 It builds TIE's engine (gpu/arm64) with the system's as and ld in
@@ -29,7 +34,7 @@ in ~/tie-spark/build until the end.  With --how 115 or 243: its kernels under te
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  With a file of 2.5 GB it takes 5 to 7 GiB of memory and does not start with less
-than 16 GiB free, with gpt-oss-20b not with less than 42; nor does it while another program computes on the GPU.  It is over within 10
+than 16 GiB free, with gpt-oss-20b not with less than 31, with the 35Bs 50; nor does it while another program computes on the GPU.  It is over within 10
 minutes (usually 2).  The first failure ends it, and nothing is tried again.  The
 log goes to ~/tie-spark/logs.  The summary has no name, path, address or serial
 number in it.
@@ -53,7 +58,8 @@ from look import note, say
 
 ROOT = os.path.dirname(os.path.dirname(job.HERE))
 ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
-MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046, "gpt-oss-20b-mxfp4": 200002}      # and the token that ends a turn
+MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046, "gpt-oss-20b-mxfp4": 200002, "qwen3.6-35b-a3b-ud-q4_k_m": 248046,
+          "qwen3.5-35b-a3b-q4_k_m": 248046}             # and the token that ends a turn
 QUESTIONS = "capital", "turns", "code", "long"
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
@@ -70,7 +76,8 @@ def recorded(which="qwen3-4b-q4_k_m"):
     with open(os.path.join(ANSWERS, which + ".json")) as f:
         rec = json.load(f)
     with open(os.path.join(job.HERE, "ask.json")) as f:
-        ids = json.load(f).get(which) or dict.fromkeys(QUESTIONS)
+        known = json.load(f)                            # (all of Qwen3.5's and Qwen3.6's read the same ids)
+    ids = known.get("qwen3.5-4b-q4_k_m" if which.startswith(("qwen3.5-", "qwen3.6-")) else which) or dict.fromkeys(QUESTIONS)
     out = []
     for name, i in ids.items():
         a = rec["answers"][name]
@@ -278,9 +285,20 @@ def options(ap):
     ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
+def needed(model):
+    """GiB of free memory that the engine wants (main.s): 8 stay free, and three times the file, or twice a large one"""
+    gib = model["bytes"] / (1 << 30)
+    return 8 + (2 if gib > 8 else 3) * gib
+
+
+def mixture(model):
+    """Is it a mixture of experts?  The kernels under test and the other tiles are for the 4B files"""
+    return model["file"].startswith("gpt-oss") or "-A3B-" in model["file"]
+
+
 def play(folder, path, a):
     model, questions = model_of(path)
-    need = 8 + 3 * model["bytes"] / (1 << 30)           # (as main.s: 8 GiB stay free, three times the file)
+    need = needed(model)
     free = available()
     say("memory", "%.0f GiB available; this wants %.0f free" % (free, need))
     if free < need:
@@ -304,13 +322,15 @@ def play(folder, path, a):
     return judge(questions, lines) if status == 0 else status
 
 
+FILES = ("unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes), Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888), "
+         "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (22,134,528,992) or Qwen3.5-35B-A3B-Q4_K_M.gguf (22,016,023,168), or ggml-org's "
+         "gpt-oss-20b-MXFP4.gguf (12,109,566,624)")
 JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
-       "Runs Qwen3-4B, Qwen3.5-4B or gpt-oss-20b on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
+       "Runs one of five models on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
         3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file",
         7: "FAST MODE IS FURTHER from exact mode than on the other cards", 8: "NOT RUN: the questions could not be made from the file"},
-       "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes), or ggml-org's "
-       "gpt-oss-20b-MXFP4.gguf (12,109,566,624 bytes)",
+       FILES,
        options)
 
 if __name__ == "__main__":

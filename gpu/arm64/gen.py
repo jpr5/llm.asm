@@ -33,13 +33,12 @@ OPS = os.path.join(ROOT, "gpu", "bm", "runtime", "ops")
 PACK = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86")
 NASM = os.environ.get("NASM", "nasm")
 FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Qwen3 and Qwen3.5 ones
-# family 2's rows that a file without experts never takes (its matrices are read from the rows made at load, its heads
-# are 256 wide): pack.s has no writers for them
-EXPERTS = {"a_xgm", "q_xgm6", "a_xwv", "a_xmr", "x_mg", "x_mg_grp", "a_x35_ip", "a_x35_glu1q8", "a_x35_glubq8", "a_x35_ga",
-           "a_x_rope35", "a_x_attn35"}
+# family 2's rows that no file takes here (all matrices but the experts' are read from the rows made at load, its heads
+# are 256 wide; the experts have newer rows, moe120_rows.inc): pack.s has no writers for them
+OTHERS = {"a_xgm", "q_xgm6", "a_xwv", "x_mg", "a_x35_glu1q8", "a_x35_glubq8", "a_x_rope35", "a_x_attn35"}
 QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
-PROGRAMS = ["qwen3", "qwen35", "gptoss"]
-CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss"]        # the bits of chips.s
+PROGRAMS = ["qwen3", "qwen35", "gptoss", "qwen35moe"]
+CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss", "qwen35moe"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
 # fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
 # one is left out: a file that needs it is refused
@@ -71,6 +70,22 @@ MINE = ((2, ANY, 1, 0x21, "k_rmsnorm_q8_1", 40, 0x400, 1024, "q_norm81", 0, ANY,
         (3, 14, 4, 1, "k_gemm_q6_k_hmma_sm86", 128, 0x4000, 128, "q_gemm", 0, 5, 2),
         (13, 12, 4, 1, "k_gemm_q4_k_hmma_sm86", 128, 0x4000, 128, "q_glu_gemm", "p_glu_same", 5, 2),
         (9, 12, 0, 0, "k_x_cv_q4kg", 72, 0x400, 32, "a_x35_cv", 0, 5, 1))
+# And fast mode for Qwen3.5's and Qwen3.6's mixtures of experts: its experts, its Q8_0 matrices and its router on exact
+# mode's kernels, whose products are of 8-bit numbers already; the rest is Qwen3.5's fast mode.  MINE's columns
+MOE = ((14, 0, 1, 1, "k_x_rdots", 136, 0x400, 128, "a_xmr", "p_xmr", 1, 3),
+       (15, 12, 0x40, 1, "k_x_gr_q4kg", 96, 0x400, 128, "x_mgr", "p_xmg_few", 1, 3),
+       (15, 12, 0x40, 1, "k_x_bucket", 48, 0x400, 128, "x_mg_grp", "p_xmg_grp", 1, 2),
+       (15, 12, 0x40, 1, "k_x_gr_q4kg", 96, 0x400, 128, "x_mgr", "p_xmg", 1, 3),
+       (16, 0, 1, 1, "k_x_gate_add", 104, 0x400, 256, "a_x35_ga", "p_x35_ga", 1, 3),
+       (3, 0, 1, 1, "k_x_dot_f32g", 32, 0x400, 32, "a_x35_dot", "p_x35_dot", 1, 3),
+       (3, 12, 1, 1, "k_x_dot_q4kg", 48, 0x400, 32, "a_x35_dot", "p_x35_dot", 1, 3),
+       (9, ANY, 1, 0x40, "k_x_quant", 56, 0x400, 256, "a_x_quant", 0, ANY, 3),
+       (9, 8, 0, 0, "k_x_ip_q80", 24, 0x2400, 256, "a_x35_ip", "p_x35_ip", 3, 1),
+       (1, 8, 0, 1, "k_x_embed_q80", 72, 0x400, 256, "a_x_embed", "p_x_k256", 3, 3),
+       (3, 8, 0x40, 1, "k_x_gr_q80", 88, 0x400, 128, "a_xwv", "p_x35_mv", 3, 1),
+       (3, 8, 0x40, 1, "k_x_gs_q80", 240, 0x12000, 256, "a_xgs", "p_x35_mm", 3, 2),
+       (13, 8, 0x40, 0x40, "k_x_gr_q80", 88, 0x400, 128, "a_x35_glu1q8r", "p_x35_glu1", 3, 1),
+       (13, 8, 0x40, 0x40, "k_x_gs_q80", 240, 0x12000, 256, "a_x35_glubq8s", "p_x35_glub", 3, 2))
 # Prompt GEMMs on int8 tensor cores (gpu/bm/kernels/sm86/kq128.inc) and what makes their int8 rows (upstream's
 # q4k/kernels_kq_imma_sm86.inc): in the image, no row takes them.  No Blackwell GPU has run them: gpu/spark/gemm.py is to.
 # k_kq4_imma_128r: once more with the operand reuse marks that SM86 has
@@ -249,6 +264,8 @@ def pack():
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
         if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
             pred = pred[:-2]
+        if kernel == "k_x_dot_f32g" and mode == PM_XTEST:       # f32 alpha and beta: the x86-64 pack's under test alone, as no
+            mode = PM_EXACT | PM_XTEST                          # card of its has read such a file; here in exact mode
         exact, mine = mode & PM_EXACT, kernel in fast or kernel in FAST_ALSO
         if exact and mode & PM_FAST and not kernel in FAST_ALSO and fam in FAMILIES:
             pass                            # a row of both modes
@@ -256,21 +273,22 @@ def pack():
             pass
         elif mode & PM_FAST and not exact and (pred or "").endswith(("_o", "p_oss")):        # gpt-oss's (moe120_rows.inc)
             pass
-        elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
+        elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in OTHERS or (pred or "").startswith("p_x4_") or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:
             raise SystemExit("gen.py: %s is not one of the exact image's kernels" % kernel)
         rows.append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, %d\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, %d\n"
                     "        .quad   %s, %s, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, %d" % (
-                        *f[:6], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
+                        *f[:4], mode, f[5], kernel, *f[7:11], args, shape or 0, pred or 0, *f[14:20]))
         used |= {n for n in (args, shape, pred) if n}
         numbers.setdefault(kernel, f[7:10])
     ahead = []
-    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE:
+    for op, wt, reads, writes, kernel, regs, shared, block, args, pred, layout, many, *more in INT8 + MINE + MOE:
         fuse, fam, mode = (*more, FTEST) if more else (0, 2, 1)
+        split = 26 if kernel.startswith("k_x_gs_") else 0
         (ahead if more else rows).append("        .word   %d, 0x%x, 0x%x, 0x%x, 0x%x, 0\n        .quad   KO_%s\n        .word   %d, 0x%x, %d, 1\n"
-                    "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, 0, 0" % (
-                        op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam))
+                    "        .quad   %s, 0, %s\n        .word   %d, 0x%x, 0x%x, %d, %d, 0" % (
+                        op, wt, reads, writes, mode, kernel, regs, shared, block, args, pred, fuse, layout, many, fam, split))
     hsec, h = x.index("pack_hold_ops")
     lay = x.index("pack_layouts")[1], x.index("pack_layouts_end")[1]
     o = ["// rows120.s -- written by gen.py; do not edit.  The pack's exact-mode rows for",

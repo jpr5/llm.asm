@@ -314,36 +314,62 @@ On that L40S both models' logits after each of 2,000 tokens, and after chunks of
 tokens of the same text, were the same bytes with the newer kernels as with the older ones, and the
 five recorded answers came out.
 
-*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G
-(`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there and on
-an L40S on December 24, 2026 (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver 595.112.07),
-and exact mode gave the five recorded answers on all three.  `lbench`, 128 tokens written,
-beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same machine, tokens/s:
+*Qwen3.6-35B-A3B* is a `qwen35moe` file with F32 `ssm_alpha`.  It starts on an A10G and an L4
+(`q36_sms` in `prog.asm`), in fast and exact mode.  Unsloth's UD-Q4_K_M file ran there on
+December 25, 2026 (AWS g5.xlarge and g6.xlarge, driver 595.112.07), and exact mode gave the five
+recorded answers, as it did on an L40S the day before.  `lbench` at the context that
+`CTX_LEN=auto` finds, 128 tokens written, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the
+same machine, tokens/s:
 
-| card | mode | prompt of 512 | prompt of 1,920 | writing |
-|---|---|---|---|---|
-| A10G | fast | 4,626 | 6,280 | 134.8 |
-| | llama.cpp | 3,040 ± 270 | 4,123 | 127.5 |
-| | exact | 2,032 | 2,570 | 96.3 |
-| | exact, share of fast | 44% | 41% | 71% |
-| L4 | fast | 2,926 | 3,732 | 78.5 |
-| | llama.cpp | 2,348 ± 195 | 3,021 | 76.9 |
-| | exact | 1,671 | 2,156 | 66.8 |
-| | exact, share of fast | 57% | 58% | 85% |
+| card | mode | prompt of 512 | of 1,920 | of 4,000 | writing |
+|---|---|---|---|---|---|
+| A10G | fast | 4,619 | 6,234 | 5,913 | 134.8 |
+| | llama.cpp | 3,046 ± 261 | 4,118 | 4,192 | 127.9 |
+| | exact | 2,391 | 2,616 | | 95.5 |
+| | exact, share of fast | 52% | 42% | | 71% |
+| L4 | fast | 2,935 | 3,760 | 3,663 | 78.5 |
+| | llama.cpp | 2,549 ± 168 | 3,034 | 3,047 | 76.9 |
+| | exact | 1,671 | 2,160 | | 66.8 |
+| | exact, share of fast | 57% | 57% | | 85% |
 
-The model doesn't start with this engine on the other two cards yet.  On the L40S fast mode reads a
-prompt of 512 tokens more slowly than llama.cpp, and on the L4 a long one when the context is
-found automatically (below).
+The model doesn't start with this engine on other cards yet: on the L40S fast mode reads a
+prompt of 512 tokens more slowly than llama.cpp.
 
 Fast mode's distance from exact mode, KL after the same text of 2,000 tokens: a token at a time the
-median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007.
+median is 0.008 and the mean 0.061, in chunks of 16 the mean is 0.029, in chunks of 512 0.007, and
+after one chunk of 1,999 0.003.
 
 A prompt goes in chunks of up to 2,048 tokens if their buffers fit beside the model and the
-context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.
-`CTX_LEN=auto` gives the context the room first: on the A10G 16,384 tokens in fast mode and 8,192
-in exact mode, with chunks of 512, and on the L4 4,096 in exact mode, with chunks of 1,024.  The
-table's prompts of 1,920 went in one chunk, at a context of 2,304.  In chunks of 512 fast mode read
-them at 4,400 tokens/s on the A10G and at 2,766 on the L4.
+context, else in shorter ones; the engine prints which.  The file takes most of a 24 GB card.  A
+context that `CTX_LEN=auto` finds gives up at most an eighth of itself for larger chunks
+(`rows_fit` in `prog.asm`), one that you ask for gives up nothing:
+
+| card | mode | context | chunks of up to |
+|---|---|---|---|
+| A10G | fast | 15,360 | 2,048 |
+| A10G | exact | 8,192 | 1,024 |
+| L4 | fast | 8,192 | 2,048 |
+| L4 | exact | 3,584 | 2,048 |
+
+A larger context than these costs reading speed, because the chunks get shorter.  In chunks of 512
+fast mode reads a prompt of 1,920 tokens at 4,418 tokens/s on the A10G and at 2,793 on the L4,
+where llama.cpp is faster than that.
+
+An expert's tokens are listed 512 to a piece (`k_q4_bucket_slots`), and each piece is a launch of
+the grouped GEMMs (`mg6_proj` in `moe_args.inc`), because the experts with Q6_K down matrices
+have kernels that know lists of 512.  `make test-gpu-prompts-q35moe` gives a few experts 600 tokens
+each.
+
+*Qwen3.5-35B-A3B* takes the same chunks.  In the same sessions, tokens/s:
+
+| card | mode | context found | prompt of 512 | of 1,920 | of 4,000 | writing |
+|---|---|---|---|---|---|---|
+| A10G | fast | 16,384 | 4,917 | 6,706 | 6,336 | 136.4 |
+| | llama.cpp | | 3,006 ± 242 | 4,071 | 4,132 | 128.5 |
+| | exact | 7,168 | 2,426 | 3,020 | | 96.2 |
+| L4 | fast | 16,384 | 3,075 | 3,954 | 3,828 | 79.0 |
+| | llama.cpp | | 2,532 ± 163 | 3,012 | 3,030 | 77.2 |
+| | exact | 8,192 | 1,695 | 1,926 | | 66.9 |
 
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
@@ -1132,7 +1158,7 @@ bytes for both families, the sample and 900 random programs, with NASM
    regime change records it again.
 5. fill `llm_ops`.
 
-`prefill(ids, n)`: chunks of at most 512 rows (2,048 for Qwen4 on sm86, and for Gemma 4 26B-A4B on the A10G and the L4). A chunk is recorded at each
+`prefill(ids, n)`: chunks of at most 512 rows (2,048 for Qwen4 on sm86, for Gemma 4 26B-A4B on the A10G and the L4, and for Qwen3.5's mixtures if they fit). A chunk is recorded at each
 run (its kernels and grids depend on B and the start position) into the
 encoder's dynamic graph: forward(B), plus head for the last chunk. The
 state block is written first, so the encoder may submit the chunk's first

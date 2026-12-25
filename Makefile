@@ -4475,6 +4475,11 @@ test-exact-gpu-prompts-nmoe: $(TARGET)
 .PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
 test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
+# Fast mode of Qwen3.5-35B-A3B's shapes: a prompt of 600 equal tokens in one chunk, so that a few experts get all
+# of them, more than one of their lists holds
+.PHONY: test-gpu-prompts-q35moe
+test-gpu-prompts-q35moe: $(Q35_TARGET)
+	sh scripts/gpu/test_fast_lists.sh
 # The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
 # without a switch for tests, only those that a card has run start
 .PHONY: test-gpu-mamba-server

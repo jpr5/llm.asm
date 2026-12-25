@@ -551,7 +551,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | **built and run** (g5.xlarge, g6.xlarge and g6e.xlarge, us-west-2; [below](#on-awss-gpu-instances)) |
 | AWS | none: the no-OS CPU image on Intel, AMD and Graviton, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS CPU image | **built and run** (c7i, c7a and c7g.xlarge, us-west-2; [below](#on-awss-cpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
-| Google | the same machine with the no-OS GPU image | no: Google's virtual TPM | `google-vtpm`, with the GPU's session too | being built ([below](#the-no-os-image-with-a-gpu-in-confidential-mode)) |
+| Google | the same machine with the no-OS GPU image | no: Google's virtual TPM | `google-vtpm`, with the GPU's session too | on a card, not released ([below](#the-no-os-image-with-a-gpu-in-confidential-mode)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -1315,7 +1315,7 @@ them with the quote:
 
 ### The no-OS image with a GPU in confidential mode
 
-**Being built, and not run on a card yet** ([GPU-CC.md](GPU-CC.md#the-evidence-of-this-image)).  For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
+**Run on a card on December 25, 2026, and not released.**  [One check fails there](GPU-CC.md#the-one-check-that-fails), for a good reason: the GPU's report doesn't give the security version that NVIDIA asks for.  For Google's g4-standard-48, a Confidential VM with an RTX PRO 6000.  Only our own code
 and the GPU's firmware run there: no operating system, and none of NVIDIA's code on the CPU (`x86/baremetal/platform/google.asm`).
 
 **Google vouches** that the VM started this image, with this model, these settings and this GPU firmware.  **NVIDIA vouches** that the GPU is genuine.  The evidence also shows that this GPU has the other end
@@ -1344,7 +1344,7 @@ tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform google-v
 - Anywhere but on Google Cloud, and without a virtual TPM, the image measures nothing, and `/v1/attestation` is a 404.
 
 **Tested** with `make test-gpu-gb20x-cc`, under QEMU: a simulated GPU, the TCG's reference TPM, and test certificates in place of Google's and NVIDIA's.  Evidence for a nonce and for a receipt passes.  `TestGoogleImage`
-mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
+mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.  `TestGPUSessionOfACard` checks the GPU's half of the evidence from a real card, and nine changes to it.
 
 ## Tested
 

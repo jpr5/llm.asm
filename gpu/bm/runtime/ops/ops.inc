@@ -155,7 +155,7 @@
                                 ;  then, with W0, for each of its M rows q (at most 4) A2, A3, A4, A5 [b][K] =
                                 ;  sum_s w_s A1[b][RXA_FIRST + s], w the softmax over RXA_N states of A1 . q / sqrt(K)
 %define OP_RES_CTL      41      ; A2 = A0 - f A0 + g A1, u = W0 [M][2 K] [n(A0) | n(A1)], f = tanh(W1 u), g = tanh(W2 u)
-                                ;  (W1, W2 [K][M]; n: rmsnorm without weights)
+                                ;  (W1, W2 [K][M]; n: rmsnorm without weights); A3 [M] a row, u
 %define OP_CONV_RES     42      ; A2 (+)= (A0 + causal conv4 of its rows (W0 the taps [M][4]) + with A1 four more taps a
                                 ;  head and row, the newest row's first) c; the layer's last three rows before (CRA_*)
 %define OP_HEADS        43      ; A2, or a cache's rows, = each head's values of A0 times HDA_W's, cut to a length of HDA_MAX

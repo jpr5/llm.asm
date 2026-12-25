@@ -1495,7 +1495,7 @@ out_slots:
     db 1 << 2           ; HC_CAT
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; NORM_MIX: out, the stream A3 (read too), A4, A5
     db 0                ; LANE
-    db 1 << 2           ; RES_CTL
+    db (1 << 2) | (1 << 3)  ; RES_CTL: out; A3 u
     db 1 << 2           ; CONV_RES
     db 1 << 2           ; HEADS
     db 1 << 2           ; ATTN_REL

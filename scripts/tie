@@ -1121,8 +1121,9 @@ def gpu_check(report, disk=True, fams=()):
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(GPU_ENGINES)), arch))
     if arch in GPU_RAN and report.get("dim") not in GPU_RAN[arch]:
+        *some, last = GPU_RAN[arch].values()
         raise Refused("of %s, GPUs have run %s only, and the engine does not start with this one: the CPU images run it"
-                      % (arch, " and ".join(GPU_RAN[arch].values())))
+                      % (arch, " and ".join(filter(None, (", ".join(some), last)))))
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]

@@ -213,7 +213,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy gcc libc6-dev libssl-dev
       - run: make test-gpu-cc
 
   prompts:

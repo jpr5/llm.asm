@@ -704,6 +704,59 @@ that we take for the clocks going up came back after each rest, and every answer
 engine's in 0.55 ms. We did not read the clocks, and the test with locked clocks was not run, as there was no
 hang left to explain.
 
+## Without NVIDIA's driver
+
+**Being built.  No card has seen any of it.**  The aim is a GPU in confidential mode under our no-OS image: no Linux, and none of
+NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.  So far there is the part that needs no card, in Go: the session with
+the GPU, the keys that come out of it, and the encrypted messages to its firmware.
+
+| part | where | held against |
+|---|---|---|
+| the session: SPDM 1.1 with secured messages | `server/internal/gpucc/spdm` | DMTF's libspdm 3.5.0 in the GPU's place, and in the driver's place against our model of the GPU |
+| the certificates, up to NVIDIA's root, before anything else is sent | `verify.SessionKey` | the chain and the report of a real RTX PRO 6000 |
+| the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
+| the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
+
+`make test-gpu-cc` runs them.  Every message of a session is also changed, cut, repeated and left out, in both directions, and each time the
+session ends.
+
+**The steps**, as NVIDIA's open driver does them for this chip:
+
+1. The driver starts the GPU's firmware and gives it the address of one shared buffer, 4,608 bytes.  Two mailbox registers say whose turn it is.
+2. Version, capabilities, algorithms: one set of each (ECDHE and ECDSA on P-384, SHA-384, AES-256-GCM).  Anything else ends it.
+3. The GPU gives its two certificates.  We check them here.  NVIDIA's driver leaves NVIDIA's root to the verifier.
+4. A signed key exchange, then a proof from each side that it saw the same messages.
+5. The session exports a secret.  From its first 32 bytes both sides make every other key, each by a name.  A copy channel's keys come from
+   a seed that moves on with each such channel, so both sides have to open channels in the same order.
+6. The driver says that it has its keys, and the firmware goes on.  From here on each message to it is encrypted, in whole pages, and numbered.
+7. A heartbeat inside the session, every 4 seconds at the latest.
+
+**Does the GPU ask who is there?**  Not on Blackwell, by the source.  On Hopper (H100) it does: the driver answers with a certificate and a
+private key of NVIDIA's that stand in its source.  We don't use that key, so an H100 is out by this way.  What switches the question off is one line
+of generated code, `spdmMutualAuthSupported` in `src/nvidia/generated/g_spdm_nvoc.c`: `GH100` gets the function that returns true, every other chip the
+one that returns false.
+
+| driver | lines |
+|---|---|
+| 595.112.07 | 361 to 370 |
+| 610.43.02 and 610.57.04 | 363 to 372 |
+| 620.85.02 | 308 to 317 |
+
+A later firmware could ask all the same.  The GPU's capabilities say today that it could, and we only take the ones it has today.  If its
+answer to the key exchange asks for a certificate, our side stops and says so.
+
+**What changes with the driver's version.**  Between 595.112.07 and 610 the session and the keys are the same line for line.  The pages of the message queue
+are not: 610 puts two headers in front, and the tag behind the check sum.  Both forms are here.  620.85.02 changes the heartbeat, which we haven't followed.
+
+**Where it comes from.**  Read, not copied: NVIDIA's open kernel modules (MIT), `src/nvidia/src/kernel/gpu/spdm/spdm.c` and `arch/hopper/spdm_gh100.c`,
+`conf_compute/conf_compute.c`, `ccsl.c`, `arch/hopper/conf_compute_keystore_gh100.c` and `arch/blackwell/conf_compute_keystore_gb100.c`,
+`gsp/message_queue_cpu.c` and `gsp/arch/hopper/kernel_gsp_gh100.c`; DMTF's libspdm (BSD, 3 clauses), whose copy in NVIDIA's tree the driver runs.
+The formats are DMTF's standards DSP0274 and DSP0277.  The two certificates between NVIDIA's root and this chip are from a real card's report.
+Tests fetch libspdm by its sha256; nothing of it is here or in what we ship.
+
+**What is still missing:** the start of the firmware in this mode, page tables and channels through the encrypted queue, and the same session for the no-OS image, with
+proven code for the cryptography in place of Go's.
+
 ## Before this is more than a proof
 
 1. What the image needs before it is published ([above](#the-image-for-it)): licences, a place for the signing key, new kernels.

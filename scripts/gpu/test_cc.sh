@@ -7,6 +7,12 @@ cd "$(dirname "$0")/../.."
 sh scripts/gpu/cc.sh				# the worker of the server's; builds over the next one
 sh scripts/gpu/ops_sm120.sh
 TRACE_DATA=1 sh scripts/gpu/trace/link120.sh ops build/gpu/ops_sm120/trace
+# DMTF's libspdm, the other side in the tests of the session without NVIDIA's driver
+if [ -z "${LIBSPDM_PEER:-}" ]; then
+	LIBSPDM_PEER=$PWD/build/gpu/cc/libspdm-peer
+	[ -x "$LIBSPDM_PEER" ] || sh server/internal/gpucc/spdm/testdata/libspdm/build.sh "$LIBSPDM_PEER"
+fi
+export LIBSPDM_PEER
 log=$PWD/build/gpu/cc-test.log
 rc=0
 (cd server && go test -count=1 -v ./internal/gpucc/...) > "$log" 2>&1 || rc=$?

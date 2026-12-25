@@ -298,7 +298,7 @@ def t_tile(K, rng):
             w = tiles(cnt, 2)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(w)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * c.dev.shape[1])
             nt = len(w)
-        K.launch("k_g_ink_tile", (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0xc000)
+        K.launch("k_g_ink_tile", (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0x18000)
         got = mem.get(Y, F, n * ldy).reshape(n, ldy)
         want = (c.y0 + c.want if add else c.want).astype(np.float64)
         err = np.abs(got[:, :M] - want).max() / np.sqrt((want * want).mean())

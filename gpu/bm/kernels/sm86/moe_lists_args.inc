@@ -665,7 +665,7 @@ x_ml_glu:
     QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
     jmp .kindr
 .nvf:
-    QNEW k_g_ink_tile, 252, 0xc000, 256, 26, 0
+    QNEW k_g_ink_tile, 252, 0x18000, 256, 26, 0
     jmp .kindr
 .q4f:
     QNEW k_gm_tile_q4kg, 252, 0xf000, 256, 26, 0

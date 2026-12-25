@@ -37,10 +37,9 @@ SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
 MADE = []
-# Shares of about the same length. A module of the whole run that is in none, or in two, stops every run
-PARTS = {"attn": ["test_xattn", "test_xmath", "test_xk64", "test_xmamba", "test_xnmoe"],
-         "rows": ["test_xrows", "test_xheads", "test_xgptoss"],
-         "q35": ["test_x35", "test_x4", "test_xmoe"]}
+# test_xattn and test_x35 take as long as all the others together. A module of the whole run that is in none, or in two, stops every run
+PARTS = {"attn": ["test_xattn"], "q35": ["test_x35"], "rows": ["test_xrows", "test_xheads", "test_xgptoss"],
+         "rest": ["test_xmath", "test_xk64", "test_xmamba", "test_xnmoe", "test_x4", "test_xmoe"]}
 
 
 def extend(cta):

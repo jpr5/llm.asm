@@ -31,6 +31,7 @@
 ;     [0x1b8] XS [ff/64][T] {sx, sx, ss, ss}; [0x188] ff; one tile a CTA
 ;     ([0x1a0] 0), grid (T / 128, ff / 64); tokens >= B are zeros.
 ;   k_kq4_gelu_128 / k_kq6_gelu_128   the same with gelu(gate) up (Gemma 4)
+;   k_kq4s_imma_128 / k_kq4s_gelu_128 / k_kq6rs_imma_128   the same without the s, with KH_EF (KH_LDGW)
 ;   k_k80_imma_128 / k_k80_gelu_128   the pack's Q8_0 rows, K a multiple of 64, on FMT_Q8's
 ;     rows ([0x178] their scales, gelu's [0x1c0]; no XS): regs 232, shmem 0xD000 as Q4_K's
 ;   k_kq4g_imma_128 / k_kq4g_glu_128 / k_kq6g_imma_128 (whole tiles only)   on the GGUF's own blocks
@@ -85,6 +86,33 @@
     dq (0x0000000000011600 | ((%2) & 255) | (%4))
 %endmacro
 %endif
+
+%ifnmacro S_LDG_E_128_S                 ; (exact_ext.inc's)
+; S_LDG_E_128_S Rd, Ra64, imm, ctrl [, pred]: S_LDG_E_128 with the access descriptor in UR4:UR5, which
+; S_STREAMING makes L2::evict_first's (PTX ISA 7.4, sm_80 and later; CUDA's annotated_ptr calls it
+; streaming): the line is the first that L2 gives up again
+%macro S_LDG_E_128_S 4-5 PRED_PT
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (4 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1d00 | (%4))
+%endmacro
+%macro S_UMOV_IMM 3                     ; URd, imm32, ctrl
+    dq (0x7882 | (((%1) & 63) << 16) | (((%2) & 0xffffffff) << 32))
+    dq (%3)
+%endmacro
+%macro S_STREAMING 0
+    S_UMOV_IMM          4, 0, CTRL_ALU(1)
+    S_UMOV_IMM          5, 0x12f00000, CTRL_ALU(6)
+%endmacro
+%endif
+; a load of weights: with KH_EF (fast mode's variants for Gemma 4) their lines leave L2 before the
+; activations', which the next launches read and write again
+%macro KH_LDGW 4-5 PRED_PT
+%if KH_EF
+    S_LDG_E_128_S       %1, %2, %3, %4, %5
+%else
+    S_LDG_E_128         %1, %2, %3, %4, %5
+%endif
+%endmacro
 
 %define KH_TM           128
 %define KH_STG          0x8000
@@ -238,7 +266,7 @@
 ; KH4_PREFETCH and KH4_STORE are a range's first step, before the loop.
 ; ---------------------------------------------------------------------------
 %macro KH4_PREFETCH 0
-    S_LDG_E_128         R136, R152, 0, CTRL_WR(0, 1)
+    KH_LDGW             R136, R152, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R140, R154, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R144, R156, 0, CTRL_WR(0, 1)
 %if KH_LG
@@ -594,7 +622,7 @@
 ; the threads in %3 (P4 / P5: the step exists), then the pointers a step on
 ; (KH4_ADVANCE, once the addresses are read)
 %macro KH4_PREFETCH_SET 4
-    S_LDG_E_128         (%1 + 0), R152, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    KH_LDGW             (%1 + 0), R152, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 4), R154, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 8), R156, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
 %if KH_LG == 2
@@ -2046,6 +2074,9 @@
     S_MOV_C0            R5, 0x190, CTRL_ALU(1)              ; W row stride
     S_MOV_C0            R7, 0x1a0, CTRL_ALU(1)              ; n_ctas
     S_MOV_I             KH_ONE, 1, CTRL_ALU(1)
+%if KH_EF
+    S_STREAMING
+%endif
 %if %1 != 6
     S_MOV_I             R132, 0x4b400000, CTRL_ALU(1)       ; IMMA C: the magic quad
     S_MOV_I             R133, 0x4b400000, CTRL_ALU(1)
@@ -2343,7 +2374,7 @@ global k_kq4_imma_128, k_kq6_imma_128, k_kq4_glu_128, k_kq6_glu_128, k_kq_fixup_
 global k_kq4g_imma_128, k_kq4g_glu_128, k_kq6g_imma_128, k_kq_fixup_128w, k_kq_fixup_128e
 global k_kq5g_imma_128
 %ifndef SASS_SM120                          ; (Gemma 4's: no Blackwell engine takes them)
-global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_imma_128
+global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_imma_128, k_kq6rs_imma_128, k_kq4s_imma_128, k_kq4s_gelu_128
 %endif
 %define KH_K            R172
 %define KH_KEND         R173
@@ -2351,6 +2382,7 @@ global k_kq4_gelu_128, k_kq6_gelu_128, k_k80_imma_128, k_k80_gelu_128, k_kq6r_im
 %define KH_XSTEP        R175
 %define KH_LG           0
 %define KH_GELU         0
+%define KH_EF           0
 align 256
 k_kq4_imma_128:
     KH_GEMM 4, 0
@@ -2363,10 +2395,20 @@ align 256
 k_k80_imma_128:
     KH_GEMM 8, 0
 %include "kq6r.inc"
+%define KH_EF           1
+align 256
+k_kq4s_imma_128:
+    KH_GEMM 4, 0
+%define KH_EF           0
 %define KH_GELU         1
 align 256
 k_kq4_gelu_128:
     KH_GEMM 4, 1
+%define KH_EF           1
+align 256
+k_kq4s_gelu_128:
+    KH_GEMM 4, 1
+%define KH_EF           0
 %define KH8_SC          0x1c0
 align 256
 k_k80_gelu_128:

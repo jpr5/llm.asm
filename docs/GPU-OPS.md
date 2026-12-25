@@ -3776,6 +3776,27 @@ The 31B:
 | | exact | 1,710 | 1,430 | 32.7 |
 | | llama.cpp v1.2.0 | 2,765 | 2,600 | 35.8 |
 
+**Where exact mode's time goes.**  A prompt of 512 tokens, milliseconds in each kind of kernel (`TIE_PROF`, which slows
+both modes a little), exact / fast.  Exact mode took the matrices in tiles of 64 rows in these runs:
+
+| | 12B, L4 | 12B, A10G | 12B, L40S | 31B, L40S |
+|---|---|---|---|---|
+| Q4_K matrices | 289 / 193 | 201 / 129 | 81 / 49 | 210 / 133 |
+| Q6_K matrices, and `attn_v` beside them, as Q8_0 rows | 64 / 45 | 44 / 22 | 18 / 10 | 48 / 26 |
+| GELU | 20 / 0 | 12 / 0 | 5 / 0 | 9 / 0 |
+| attention and RoPE | 36 / 16 | 24 / 16 | 11 / 6 | 25 / 12 |
+| norms and the rest | 16 / 15 | 12 / 11 | 5 / 6 | 10 / 10 |
+| together | 425 / 269 | 293 / 178 | 120 / 71 | 302 / 182 |
+
+- Six tenths of the difference is in the Q4_K matrices.  For 64 rows by 64 tokens and 256 weights a row, a warp of exact mode
+  issues 5,940 instructions in tiles of 64 rows and 5,690 in tiles of 128, fast mode 4,270 (counted on the emulator).
+  1,024 of them are the block minimums, a multiply-add for each output and block of 32, which the contract adds up in chains of their
+  own.  Fast mode has the tensor cores do them in TF32, whose 10 bits of mantissa exact mode can't take.
+- Fast mode has the GELU in the tile that makes gate and up.  Exact mode writes both to memory and reads them again.
+- Exact attention keeps K and V in 32 bits and adds each score up in the contract's order.
+- What is left to gain without another contract: the tiles of 128 rows, which the 12B and the 31B take now, and the GELU in the tile.  Read with those tiles, 512
+  tokens of the 12B were 7 to 8% faster on the three cards, and of the 31B 3% on the L40S.
+
 TIE's are `lbench` runs at a context of 4,096 tokens, llama.cpp's `llama-bench` with flash attention, its faster setting, on the
 same machine and file, one after the other.  Each is the median of the runs after the first: of a few rounds of ours their mean, of
 llama.cpp's the best round but for the 12B on the L4, whose rounds are averaged on both sides, because that card slows down as it warms up.  On all three cards 26B-A4B

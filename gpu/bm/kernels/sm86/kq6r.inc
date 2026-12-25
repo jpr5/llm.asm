@@ -51,9 +51,9 @@
 
 ; the step at the addresses into set %1 on scoreboard %2 for the threads in %3 (%4: not)
 %macro KH9_PREFETCH_SET 4
-    S_LDG_E_128         (%1 + 0), 184, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
-    S_LDG_E_128         KH9_A1(%1), 184, 32, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
-    S_LDG_E_128         KH9_QH(%1), 186, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    KH_LDGW             (%1 + 0), 184, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    KH_LDGW             KH9_A1(%1), 184, 32, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    KH_LDGW             KH9_QH(%1), 186, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 4), R154, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E_128         (%1 + 8), R156, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
     S_LDG_E             KH9_SW(%1), 234, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
@@ -301,3 +301,8 @@
 align 256
 k_kq6r_imma_128:
     KH_GEMM 9, 0
+%define KH_EF           1
+align 256
+k_kq6rs_imma_128:
+    KH_GEMM 9, 0
+%define KH_EF           0

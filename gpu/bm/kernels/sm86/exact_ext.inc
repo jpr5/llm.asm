@@ -91,6 +91,24 @@
 %endmacro
 %endif
 
+%ifnmacro S_LDG_E_128_S
+; S_LDG_E_128_S Rd, Ra64, imm, ctrl [, pred]: S_LDG_E_128 with the access descriptor in UR4:UR5, which
+; S_STREAMING makes L2::evict_first's (PTX ISA 7.4, sm_80 and later; CUDA's annotated_ptr calls it
+; streaming): the line is the first that L2 gives up again
+%macro S_LDG_E_128_S 4-5 PRED_PT
+    dq (0x0981 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (4 << 32) | (((%3) & 0xffffff) << 40))
+    dq (0x000000000c1e1d00 | (%4))
+%endmacro
+%macro S_UMOV_IMM 3                     ; URd, imm32, ctrl
+    dq (0x7882 | (((%1) & 63) << 16) | (((%2) & 0xffffffff) << 32))
+    dq (%3)
+%endmacro
+%macro S_STREAMING 0
+    S_UMOV_IMM          4, 0, CTRL_ALU(1)
+    S_UMOV_IMM          5, 0x12f00000, CTRL_ALU(6)
+%endmacro
+%endif
+
 %ifnmacro S_SHF_L_U32_R
 ; S_SHF_L_U32_R Rd, Ra_lo, Rb_shift, Rc_hi, ctrl [, pred]  (SHF.L.U32 Rd, Ra, Rb, Rc:
 ; Rd = Ra << Rb, the shift 0..31)

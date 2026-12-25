@@ -74,7 +74,7 @@ extern attest_efi_cfg, attest_efi_files
 extern attest_will, g_att_fail, vf_again
 %endif
 %ifdef BM_CVM
-extern tdx_detect, cvm_detect
+extern tdx_detect, cvm_detect, sev_detect
 %ifdef BM_TDXSIM
 extern tdx_sim_efi, tdx_sim_acpi
 %endif
@@ -121,6 +121,9 @@ efi_entry:
 %ifdef BM_CVM
     call    cvm_detect                  ; before anything that differs in a
     call    tdx_detect                  ; confidential VM
+    call    sev_detect
+    test    rax, rax
+    js      .sev_es
 %endif
 
     lea     rdi, [rel s_banner]
@@ -542,6 +545,11 @@ efi_entry:
     call    boot_mark
     jmp     kernel_main                 ; boot services are gone
 
+%ifdef BM_CVM
+.sev_es:
+    lea     rdi, [rel s_err_sev]
+    jmp     .fail
+%endif
 .no_volume:
     lea     rdi, [rel s_err_volume]
     jmp     .fail
@@ -1297,6 +1305,7 @@ s_no_copy:      db `\nattest: no room to measure the model in memory first: this
 %endif
 s_err_map:      db "error: ExitBootServices failed", 10, 0
 %ifdef BM_CVM
+s_err_sev:      db "error: AMD SEV-ES or SEV-SNP without a paravisor: this image runs with plain SEV only", 10, 0
 s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image takes the token only as TIE_TOKEN in the user data", 10, 0
 %endif
 

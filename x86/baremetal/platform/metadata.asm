@@ -83,7 +83,7 @@
 extern net_rand
 extern g_allow_unprot, tcp_cap_parse
 %ifdef BM_CVM
-extern g_tdx, g_cvm_iso
+extern g_tdx, g_sev, g_cvm_iso
 global md_allow                         ; tests/nic_attack.c
 %endif
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
@@ -1632,6 +1632,7 @@ md_allow:
     jne     .set
 %ifdef BM_CVM
     mov     rax, [rel g_tdx]
+    or      rax, [rel g_sev]
     or      rax, [rel g_cvm_iso]
     jnz     .next
 %endif

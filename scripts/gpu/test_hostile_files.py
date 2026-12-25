@@ -69,6 +69,10 @@ def cases(g):
     yield "dimensions whose product is 0 in 64 bits", [["tdims", big[0], [big[1][0], 1 << 32, 1 << 32]]], True
     yield "a tensor past the end", [["toff", big[0], 1 << 40]], True
     yield "a tensor whose end is past 2^64", [["toff", big[0], (1 << 64) - 32]], True
+    end = len(g.b) - g.data
+    for t in sorted({x[2] for x in g.tn}):              # each type's size has to be known where the file's end is checked
+        n, d, _, _ = next(x for x in g.tn if x[2] == t)
+        yield "a tensor of type %d with its last bytes past the end" % t, [["toff", n, (end - fuzz.size(d, t)) // 32 * 32 + 32]], True
     yield "a tensor cut off", [["cut", 4096]], True
     yield "half a file", [["cut", len(g.b) // 2]], True
     yield "an end inside the header", [["cut", len(g.b) - g.data // 2]], True

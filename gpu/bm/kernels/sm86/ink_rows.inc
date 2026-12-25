@@ -20,5 +20,7 @@ TROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_a
 MROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_attq, 0, k_x_attn_iq, 252, 0x16400, 256, 1, a_ink_attq, 0, 26, 0
 MROW OP_ATTN_REL, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_att, 0, k_x_attn_i, 136, 0x8000, 128, 1, a_ink_attn, 0, 0, 0
 MROW OP_MATMUL, WT_F32, LP, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_dots, 0, k_x_nm_rdots, 136, 0x400, 128, 1, a_ink_dots, 0, 0, 0
+; fast mode's one token on exact mode's GEMV for the Q8_0 matrices, as Gemma 4's
+TROW OP_MATMUL, WT_Q8_0, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ink_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
 MROWF OP_MOE_GLU, WT_NVFP4, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few, 0, k_x_gr_nv, 88, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX
 MROWF OP_MOE_GLU, WT_NVFP4, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_glu, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0, PM_MOEX

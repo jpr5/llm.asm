@@ -123,6 +123,14 @@ a_ink_dots:
     GRID r8d,ax,1
     ret
 
+p_ink_gr:                               ; (this row is before every family's)
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'inkl'
+    jne .r
+    test dword [rdi+OPA_K],63
+    setz al
+.r: ret
+
 ; ---- res_mix: the row's state and the mixes, one launch
 p_ink_mix:                              ; with W0, or for the state alone
     xor eax,eax

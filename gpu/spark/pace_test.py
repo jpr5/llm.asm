@@ -134,6 +134,17 @@ def main():
     rc, out, machines = ask_test.four(d, program, image, pace, ["--fast"], pace.NAMES, 6)
     new = [any(names[l["at"]] == "k_quant_q8_1_vec" for l in m.list) for m in machines]
     t.check("Qwen4, --fast: the same", rc == 0 and new == [False, True] * 3 and "MEASURED: every run" in out and "k_x_ple_gate" in out, (new, out))
+    lightning = "nemotron-3.5-lightning-30b-a3b-q4_0"
+    rc, out, machines = ask_test.fifth(d, program, image, lightning, pace, ["--ahead"], pace.NAMES, 6)
+    new = [({any(l["const"][0x1d4:0x1e4]) for l in m.list if names[l["at"]] == "k_x_gd_q40"}, any(names[l["at"]] == "k_g_attn_128" for l in m.list)) for m in machines]
+    ways = [({False}, False), ({True}, False), ({False}, True), ({True}, True)]
+    t.check("Lightning, --ahead: both modes, the experts' rows as they are and fetched ahead", rc == 0 and new[:5] == ways + ways[:1] and new[5] in ways[1:] and
+            "MEASURED: every run" in out, (new, out))
+    for which in ask_test.REAL:
+        rc, out, machines = ask_test.fifth(d, program, image, which, pace, ["--fast"], pace.NAMES, 6)
+        t.check("%s, --fast: measured" % which, rc == 0 and "MEASURED: every run" in out, out)
+    rc, out, machines = ask_test.fifth(d, program, image, "gemma-4-26b-a4b-it-ud-q4_k_m", pace, ["--ahead"], pace.NAMES, 1)
+    t.check("Gemma, --ahead: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
     rc, out, machines = ask_test.oss(d, program, image, pace, ["--next"], pace.NAMES, 1)
     t.check("gpt-oss, --next: not with this file", rc == -1 and "NOT RUN: not with this file" in out and not machines[0].list, out)
 

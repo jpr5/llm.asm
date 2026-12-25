@@ -51,7 +51,7 @@ extern k_gemm_kq4_imma_64x128, k_gemm_kq6_imma_64x128, k_q8_sums_batch
 extern k_swiglu_quant_q8_batch, pack_prefill_gemm_tab, pack_prefill_gemm_n
 extern k_swiglu_batch_outf16, k_copy_last_x
 extern sass_kernels_start, sass_kernels_end
-extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx
+extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx, ops_short
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
@@ -71,7 +71,7 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; ---------------------------------------------------------------------------
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
-extern pack_absent, ops_err
+extern pack_absent
 %define X_NO_KEEP                       ; (k_x_attn_bk*: no card of that kind has run them)
 %endif
 ; a launch slot's size (the encoder's SLOT_BYTES): a row of several
@@ -1202,7 +1202,8 @@ kq_entry:
 
 ; q_new(rsi = kernel, edx = regs, ecx = shared, r8d = block, r9d = carveout,
 ; r10d = prefetch) -> rax = a further launch of the row (QMD; its constant
-; bank at +256, zeroed); 0 when out of slots
+; bank at +256, zeroed); 0 when out of slots, or of a kernel this build hasn't
+; got: ops_short says why, and the call fails (graph.asm emit)
 q_new:
 %ifdef SASS_SM120
     push rax
@@ -1228,7 +1229,7 @@ q_new:
     jmp .have
 .absent:
     pop rax
-    mov dword [rel ops_err],12          ; no SM120 kernel: the graph fails
+    mov dword [rel ops_short],12        ; no SM120 kernel: the graph fails
     xor eax,eax
     ret
 .have:
@@ -1249,7 +1250,7 @@ q_new:
     mov edi,1
     call enc_slot
     test rax,rax
-    jz .r
+    jz .full
     mov [rsp],rax
     lea rdi,[rax+256]
     xor eax,eax
@@ -1264,6 +1265,9 @@ q_new:
     mov r10d,ebp
     call ops_qmd_x
     mov rax,[rsp]
+    jmp .r
+.full:
+    mov dword [rel ops_short],5
 .r: add rsp,8
     pop rbp
     pop r15

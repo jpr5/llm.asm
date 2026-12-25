@@ -108,7 +108,8 @@ def main():
             for chunk in (1, 7, 40, 512):
                 r = subprocess.run([v.OPS, path, "ids", "ids", "3"], cwd=td, capture_output=True, text=True, errors="replace", timeout=300,
                                    env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_CHUNK=str(chunk), **{how: "t"}))
-                check("%s under test, %s=t, %d tokens at once: it reads and writes" % (name, how, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr, r.stderr[-300:] if r.returncode else "")
+                check("%s under test, %s=t, %d tokens at once: it reads and writes" % (name, how, chunk), r.returncode == 0 and "GEN_TOKENS" in r.stdout + r.stderr and "ops_err" not in r.stderr,
+                      r.stderr[-300:] if r.returncode or "ops_err" in r.stderr else "")
         # (ctx: the engine's context for the file; exact mode's arguments hold it)
         for name, path, ctx, lengths in (("Qwen3", qwen3, "1024", (1, 9, 70, 500)), ("Qwen3.5", q35, "65536", (1, 9, 70, 513))):
             for mode, n in [(m, n) for m in ("fast", "exact") for n in lengths]:

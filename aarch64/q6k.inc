@@ -768,6 +768,6 @@ mm_q6_copy:     .quad   1
 
         .bss
         .balign 16
-q6_rowtmp:      .skip   16384                   // q6_emb_row: one Q6_K row (K up to 19968)
+q6_rowtmp:      .skip   Q8_MAX_K / 256 * 210 + 16    // q6_emb_row: one Q6_K row, the widest that the loaders take
         .text
 

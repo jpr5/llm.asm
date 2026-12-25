@@ -795,7 +795,7 @@ type_size:
 whole_types:                                    // ggml types: the values and the bytes of a block
         .word   0, 1, 4,  1, 1, 2,  2, 32, 18,  3, 32, 20,  6, 32, 22,  7, 32, 24,  8, 32, 34
         .word   10, 256, 84,  11, 256, 110,  12, 256, 144,  13, 256, 176,  14, 256, 210
-        .word   20, 32, 18,  21, 256, 110,  23, 256, 136,  30, 1, 2,  39, 32, 17,  -1, 0, 0
+        .word   20, 32, 18,  21, 256, 110,  23, 256, 136,  30, 1, 2,  39, 32, 17,  40, 64, 36,  -1, 0, 0
 
         .section __TEXT,__cstring
 k_arch:   .asciz "general.architecture"

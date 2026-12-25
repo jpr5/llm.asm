@@ -25,7 +25,11 @@
 %endif
 ; the tiles of the lists that it takes (k_x_nm_tiles, moe_lists_args.inc ml_tiles): MOE_SLOTS / 64
 ; and an expert's one
+%ifdef SASS_SM120                      ; (sm120_absent.inc)
+%define XM_PLACES       0
+%else
 %define XM_PLACES       8192
+%endif
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
@@ -303,7 +307,7 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
 ; modes of PM_NEW; a_xgn: a_xgm for either
 x_gm_q80:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -316,7 +320,7 @@ x_gm_q80:
     ret
 x_gm_q4kg:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -333,7 +337,7 @@ x_gm_q4kg:
 ; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
 x_gm_words:
     mov eax,1
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz x_tiles
     ret
 x_gm_lists:
@@ -345,7 +349,7 @@ x_gm_lists:
     imul rax,rcx
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz .n
     mov eax,r13d
     shl rax,2
@@ -411,7 +415,7 @@ x_tiles:
 .r: add rsp,8
     ret
 a_xgn:
-    test dword [rel ops_mode],PM_NEW
+    test dword [rel ops_mode],PM_TILES
     jnz a_xgw
     call x_newe
     jnz a_xgs
@@ -576,6 +580,9 @@ x_ran_here:
     push rbx
     lea rbx,[rel x_ran]
 .in:
+%ifdef SASS_SM120                      ; (the tables' cards are none of Blackwell's, whatever their SMs)
+    jmp .no
+%endif
     call kh_sm89
     mov edx,eax                         ; 1: Ada
 .l: cmp dword [rbx],0
@@ -631,8 +638,6 @@ x_newn:
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
-    test dword [rel ops_mode],PM_NEW
-    ret
 ; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
 ; its traces)
 x_new:

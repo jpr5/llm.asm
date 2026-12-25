@@ -60,6 +60,9 @@ pack_code_start:
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %else                                   ; new120_rows.inc
 %include "exact_gemvr.inc"
+%include "exact_heads.inc"              ; gpt-oss (moe120_rows.inc)
+%include "heads_fast.inc"
+%include "exact_gptoss.inc"
 %include "exact_gemms.inc"
 %endif
 %include "moe_kernels.inc"

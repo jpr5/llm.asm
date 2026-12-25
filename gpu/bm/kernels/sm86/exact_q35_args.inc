@@ -51,7 +51,17 @@ x35_derive:
     shr ecx,8
     imul ecx,ecx,176
     mov eax,LAY_Q4ROWS
-.n: push rax
+.n:
+%ifdef SASS_SM120                       ; a Blackwell GPU has the memory for all but the experts
+    mov edx,[rbx+TR_NLEN]
+    add rdx,[rbx+TR_NAME]
+    cmp dword [rdx-12],'_exp'           ; ("_exps.weight"; no name of the family's is shorter)
+    je .no
+    mov edx,ecx
+    imul rdx,[rbx+TR_NE1]
+    ret
+%endif
+    push rax
     push rcx
     lea rdi,[rel moe_name]              ; experts: the rows on the file's blocks
     mov esi,moe_name_n

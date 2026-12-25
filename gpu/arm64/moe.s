@@ -1,0 +1,1350 @@
+// ============================================================================
+// moe.s -- the kernel pack's functions for mixtures of experts (rows120.s takes
+// them from the x86-64 pack's moe120_rows.inc and exact_rows.inc).  gpt-oss's: experts
+// whose rows are MXFP4 or Q8_0, heads of 64 with a window and sinks, rows of 128 k + 64
+// values, a router with a bias; and YaRN for its RoPE tables.  Qwen3.5's and Qwen3.6's:
+// experts on the file's Q4_K, Q5_K and Q6_K blocks.  The x86-64 forms, line for
+// line: gpu/bm/kernels/sm86/moe120_args.inc, moe_lists_args.inc, heads_args.inc,
+// gptoss_args.inc, exact_moe_args.inc, runtime/ops/prog.asm (rope_yarn.go).
+// Writers and conditions: as pack.s says.
+// ============================================================================
+        .include "engine.inc"
+        .include "kernels120.inc"
+        .include "pack.inc"
+
+        .equ    MOE_E, 256                      // experts at most; routes a token
+        .equ    MOE_K, 32
+        .equ    XM_MAXF, 2048                   // values of an expert's inner row, for that many routes
+        .equ    MOE_SLOTS, MAX_CHUNK * MOE_K
+        .equ    XM_CODES, MOE_SLOTS * XM_MAXF
+        .equ    XM_SCALES, MOE_SLOTS * (XM_MAXF / 32) * 4
+        .equ    XM_LISTS, MOE_E * MAX_CHUNK * 8 + (MAX_CHUNK * MOE_K / 64 + MOE_E) * 4  // (and k_x_tiles' words)
+        .equ    XM_LOGITS, MAX_CHUNK * MOE_E * 4
+        .equ    FEW, 16                         // a chunk from here on reads its experts by lists of tokens
+        .equ    SPLIT_BYTES, 0x84200            // where the CTAs of one KV head join their sums: k_h_attn_1bw's, zero between
+        .equ    SPLIT_CTAS, 16                  // launches; so many a KV head at most, for so many query heads, from a
+        .equ    SPLIT_HEADS, 128                // window of so many positions on
+        .equ    SPLIT_MIN, 256
+        .equ    XM_CV, 64 << 20                 // Q8_0 rows of as many experts' Q5_K or Q6_K matrices at a time as fit
+        .equ    XM_BYTES, XM_CODES + 2 * XM_SCALES + MOE_E * 4 + XM_LISTS + XM_LOGITS
+
+.macro  GETSMS  reg                             // the GPU's SMs
+        LDRG    \reg, g_sms
+.endm
+.macro  XM      reg, sym                        // one of the scratch's parts
+        LDRG    \reg, \sym
+.endm
+
+        .text
+// moe_bytes() -> x0, moe_room(x0 = as many of the GPU's memory): the experts' scratch
+        .globl  moe_bytes, moe_room
+moe_bytes:
+        LDRG    x9, g_oss
+        ldr     x0, =(XM_BYTES + XM_CV)
+        ldr     x10, =(XM_BYTES + SPLIT_BYTES)
+        cmp     x9, #0
+        csel    x0, x0, x10, eq
+        ret
+moe_room:
+        STRG    x0, xm_q8                       // h's codes, scales and sums; the lists' counts, the lists;
+        mov     x9, #XM_CODES
+        add     x0, x0, x9
+        STRG    x0, xm_xs
+        mov     x9, #XM_SCALES
+        add     x0, x0, x9
+        STRG    x0, xm_xsum
+        add     x0, x0, x9
+        STRG    x0, xm_cnt
+        add     x0, x0, #(MOE_E * 4)
+        STRG    x0, xm_list
+        ldr     x9, =XM_LISTS
+        add     x0, x0, x9
+        STRG    x0, xm_logits                   // the router's scores
+        mov     x9, #XM_LOGITS
+        add     x0, x0, x9
+        STRG    x0, xm_split                    // gpt-oss's
+        STRG    x0, xm_cv                       // or the others'
+        ret
+
+// ------------------------------------------------------------------ writers --
+        .globl  a_h_embed
+a_h_embed:                                      // a CTA more for the values past the last 256
+        mov     x15, x30
+        bl      a_x_embed
+        ldr     w9, [x3, #GRID_X]
+        add     w9, w9, #1
+        str     w9, [x3, #GRID_X]
+        ret     x15
+
+        .globl  a_go_norm_qf
+a_go_norm_qf:
+        mov     x14, x30
+        bl      a_x_norm_q
+        ldr     w9, [x1, #OPA_K]
+        ucvtf   s1, w9
+        fmov    s0, #1.0
+        fdiv    s0, s0, s1
+        str     s0, [x0, #0x1b0]                // 1 / n
+        ret     x14
+
+        .globl  a_add_bias
+a_add_bias:
+        CQ      0x160, OPA_OUT_VA
+        CQ      0x168, OPA_IN_VA
+        CQ      0x170, OPA_W
+        ldr     w9, [x1, #OPA_ADD]
+        and     w9, w9, #1
+        str     w9, [x0, #0x17c]
+        CD      0x178, OPA_K
+        add     w9, w9, #255
+        lsr     w9, w9, #8
+        ldr     w10, [x1, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w9, w10, w11
+        ret
+
+// attention with a window (0: none) and a sink a head
+        .globl  a_x_attn_w, a_x_attn_bw, a_h_attn_cw
+a_x_attn_w:
+        CD      0x1a0, ATA_WINDOW
+        CQ      0x1a8, ATA_SINK
+        b       a_x_attn
+a_x_attn_bw:                                    // 8 tokens a CTA
+        CD      0x1a0, ATA_WINDOW
+        CQ      0x1a8, ATA_SINK
+        b       a_x_attn_b
+a_h_attn_cw:                                    // one token, as a_x_attn_c with rows of 64 floats
+        ENTER
+        CD      0x1b8, ATA_WINDOW
+        CQ      0x1c0, ATA_SINK
+        bl      a_x_attn
+        mov     x19, x0
+        ldr     w11, [x1, #ATA_KVSTRIDE]
+        IMM     w9, (512 * 256 - 1)
+        add     w11, w11, w9
+        lsr     w11, w11, #17
+        str     w11, [x0, #0x1b0]               // chunks of the cache
+        bl      att_groups
+        mov     w20, w9
+        mov     w10, #128
+        strh    w10, [x3, #BLOCK_X]
+        mov     w10, #1
+        GRID    w9, w11, w10
+        mul     w9, w11, w20
+        lsl     x9, x9, #10                     // a chunk's four outputs
+        ldr     x10, [x2, #OC_Q8E]
+        str     x10, [x0, #0x1a0]
+        add     x10, x10, x9
+        str     x10, [x0, #0x1a8]
+        QNEW    k_x_attn_mw_h64
+        cbz     x0, 9f
+        mov     x3, x0
+        mov     x9, #0
+1:      add     x10, x19, x9                    // the same bank
+        ldr     x11, [x10, #0x160]
+        add     x10, x0, x9
+        str     x11, [x10, #(CBUF + 0x160)]
+        add     x9, x9, #8
+        cmp     x9, #0x68
+        b.lo    1b
+        mov     w9, #1
+        GRID    w20, w9, w9
+9:      LEAVE
+
+// fast mode's: a chunk, 32 tokens a CTA; one token's q, k, RoPE, KV store and attention, and its output as FMT_Q8E too
+        .globl  a_h_attn_w, a_attn_fused_bw
+window: ldr     w9, [x4, #ATA_WINDOW]           // (x4 = the attention's call) -> w9, 0x7fffffff: none
+        cmp     w9, #0
+        mov     w10, #0x7fffffff
+        csel    w9, w10, w9, eq
+        ret
+a_h_attn_w:
+        mov     x14, x30
+        bl      a_x_attn
+        CD      0x19c, OPA_ROWS
+        add     w9, w9, #31
+        lsr     w9, w9, #5
+        strh    w9, [x3, #GRID_Y]
+        mov     x4, x1
+        bl      window
+        str     w9, [x0, #0x1a0]
+        CQ      0x1a8, ATA_SINK
+        ret     x14
+a_attn_fused_bw:
+        ENTER
+        mov     x19, x4
+        bl      a_attn_fused
+        CQ      0x1d8, ATA_BIAS
+        CQ      0x1e0, ATA_BIAS + 8
+        CQ      0x1e8, ATA_BIAS + 16
+        mov     x4, x19
+        bl      window
+        str     w9, [x0, #0x1f0]
+        ldr     x10, [x19, #ATA_SINK]
+        str     x10, [x0, #0x1f8]
+        ldr     w20, [x19, #ATA_NH]
+        ldr     w21, [x19, #ATA_NKV]
+        XM      x11, xm_split                   // a KV head's positions shared out, from SPLIT_MIN on
+        mov     w12, #SPLIT_MIN
+        cmp     w20, #SPLIT_HEADS
+        ccmp    w20, w21, #4, ls                // not for more heads, nor a head alone in its group
+        b.ne    1f
+        mov     x11, #0
+1:      cmp     w20, #SPLIT_HEADS
+        csel    x11, x11, xzr, ls
+        cmp     x11, #0
+        ccmp    w9, #0, #4, ne
+        mov     w10, #-1
+        csel    w12, w12, w10, ne
+        cmp     w9, #SPLIT_MIN                  // a window under that: never, and no CTAs for it
+        csel    w12, w12, w10, hs
+        str     x11, [x0, #0x200]
+        str     w12, [x0, #0x208]
+        GETSMS  w9                              // the CTAs a KV head has then: a CTA an SM, 16 at most
+        udiv    w9, w9, w21
+        mov     w10, #SPLIT_CTAS
+        cmp     w9, w10
+        csel    w9, w9, w10, ls
+        cmp     w9, #0
+        csinc   w9, w9, wzr, ne
+        str     w9, [x0, #0x20c]
+        mov     w10, #65535
+        add     w10, w10, w9
+        udiv    w10, w10, w9
+        str     w10, [x0, #0x210]
+        mul     w9, w9, w21
+        str     w9, [x0, #0x214]
+        OQ      0x220, OC_Q8E
+        OQ      0x228, OC_Q8E_XS
+        OQ      0x230, OC_Q8E_XSUM
+        str     w20, [x0, #0x218]
+        ldr     w9, [x0, #0x214]
+        cmn     w12, #1
+        csel    w9, w20, w9, eq
+        cmp     w9, w20
+        csel    w9, w9, w20, hi
+        mov     w10, #1
+        GRID    w9, w10, w10
+        LEAVE
+
+// the router: its scores with the bias, then the best and their weights
+        .globl  a_xmr, a_go_route, a_go_route2
+a_go_route2:                                    // four experts a CTA, a token in y
+        ENTER
+        mov     w20, #2
+        mov     w21, #0
+        b       route
+a_xmr:                                          // eight, four tokens, no bias (MOA_BIAS is 0)
+a_go_route:
+        ENTER
+        mov     w20, #3
+        mov     w21, #2
+route:  mov     x19, x1
+        CQ      0x188, MOA_BIAS
+        XM      x9, xm_logits
+        str     x9, [x0, #0x160]
+        CQ      0x168, OPA_W
+        CQ      0x170, OPA_IN_VA
+        CD      0x178, OPA_M
+        CD      0x17c, OPA_K
+        str     w9, [x0, #0x184]
+        CD      0x180, OPA_ROWS
+        mov     w10, #1                         // rows a CTA, rounded up
+        lsl     w10, w10, w21
+        add     w9, w9, w10
+        sub     w9, w9, #1
+        lsr     w9, w9, w21
+        ldr     w10, [x1, #OPA_M]
+        lsr     w10, w10, w20
+        mov     w11, #1
+        GRID    w10, w9, w11
+        QNEW    k_x_route
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        CQ      0x160, OPA_OUT_VA
+        XM      x9, xm_logits
+        str     x9, [x0, #0x168]
+        CD      0x178, OPA_M
+        ldr     w9, [x1, #MOA_USED]
+        str     w9, [x0, #0x180]
+        lsl     w9, w9, #1
+        str     w9, [x0, #0x188]
+        ldr     w9, [x1, #OPA_ROWS]
+        mov     w10, #1
+        GRID    w9, w10, w10
+9:      LEAVE
+
+// row_bytes(w9 = K, w10 = type) -> w9: a matrix's row on the GPU (pack_layouts).  Uses w11
+row_bytes:
+        cmp     w10, #WT_Q4_K                   // the file's blocks of 256
+        mov     w11, #144
+        b.eq    2f
+        cmp     w10, #WT_Q5_K
+        mov     w11, #176
+        b.eq    2f
+        cmp     w10, #WT_Q6_K
+        mov     w11, #210
+        b.eq    2f
+        cmp     w10, #WT_IQ4_XS
+        mov     w11, #136
+        b.eq    2f
+        lsr     w11, w9, #4                     // Q8_0: K codes, K / 32 f16
+        cmp     w10, #WT_MXFP4
+        b.ne    1f
+        lsr     w11, w9, #5                     // MXFP4: K / 2, K / 32 scale bytes
+        lsr     w9, w9, #1
+1:      add     w9, w9, w11
+        add     w9, w9, #15
+        and     w9, w9, #~15
+        ret
+2:      lsr     w9, w9, #8
+        mul     w9, w9, w11
+        ret
+
+// moe_glu.  x19 the call, x20 the context, w21 a slot's floats in the scratch A4 (gate | up),
+// w22 the row stride of h's scales, w23 = 1: a few tokens, each route a product of its own
+.macro  GLU_ENTER
+        ENTER
+        mov     x19, x1
+        mov     x20, x2
+        ldr     w21, [x1, #OPA_M]
+        lsl     w21, w21, #1
+        ldr     w22, [x1, #OPA_ROWS]
+        ldr     w9, [x1, #MOA_USED]
+        mul     w22, w22, w9
+        LDB     w22
+.endm
+        .globl  x_ml_few, x_ml_glu, x_mgr, x_mg_grp
+x_mgr:
+x_ml_few:
+        GLU_ENTER
+        mov     w23, #1
+        bl      gv_bank                         // gate and up in one launch
+        ldr     x9, [x19, #OPA_W]
+        str     x9, [x0, #0x168]
+        ldr     x9, [x20, #OC_Q8E]
+        str     x9, [x0, #0x170]
+        ldr     x9, [x20, #OC_Q8E_XS]
+        str     x9, [x0, #0x178]
+        ldr     x9, [x20, #OC_Q8E_XSUM]
+        str     x9, [x0, #0x180]
+        str     w21, [x0, #0x188]               // gate's rows and up's
+        str     w21, [x0, #0x19c]               // slots apart
+        ldr     w9, [x19, #OPA_K]
+        str     w9, [x0, #0x18c]
+        ldr     w10, [x19, #OPA_WT]
+        bl      row_bytes
+        str     w9, [x0, #0x190]
+        ldr     x10, [x19, #OPA_W1]             // up's, from row M on
+        str     x10, [x0, #0x1c0]
+        ldr     w10, [x19, #OPA_M]
+        str     w10, [x0, #0x1b8]
+        mul     w9, w9, w10
+        str     w9, [x0, #0x1ac]                // an expert's bytes
+        ldr     w9, [x19, #OPA_ROWS]
+        LDB     w9
+        str     w9, [x0, #0x198]
+        str     wzr, [x0, #0x1b0]               // the input row is the token's
+        mov     w9, w21
+        bl      gv_grid
+        b       glu_act
+
+x_mg_grp:
+x_ml_glu:
+        GLU_ENTER
+        mov     w23, #0
+        ldr     w9, [x1, #MOA_NEXP]             // every expert
+        STRG    wzr, xm_first
+        STRG    w9, xm_count
+        XM      x9, xm_cnt                      // each expert's list of tokens
+        str     x9, [x0, #0x160]
+        XM      x9, xm_list
+        str     x9, [x0, #0x168]
+        CQ      0x170, OPA_IN2_VA
+        CD      0x178, OPA_ROWS
+        CD      0x17c, MOA_USED
+        CD      0x180, MOA_NEXP
+        add     w9, w9, #3
+        lsr     w9, w9, #2
+        mov     w10, #MAX_CHUNK
+        str     w10, [x0, #0x184]
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ldr     x24, [x19, #OPA_W]
+        mov     w25, #0
+        bl      gu_lists
+        cbz     x0, 9f
+        ldr     x24, [x19, #OPA_W1]
+        ldr     w25, [x19, #OPA_M]
+        bl      gu_lists
+        cbz     x0, 9f
+glu_act:                                        // h, as FMT_Q8E's rows in the experts' scratch
+        ldr     w9, [x19, #MOA_ACT]
+        cbz     w9, 4f                          // (silu)
+        QNEW    k_x_go_act
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        CQ      0x160, (OPA_A3_VA + 8)
+        bl      h_rows
+        str     x9, [x0, #0x168]
+        str     x10, [x0, #0x170]
+        str     x11, [x0, #0x178]
+        str     w22, [x0, #0x194]
+        CQ      0x198, OPA_IN2_VA
+        CQ      0x1a0, MOA_BG
+        CQ      0x1a8, MOA_BU
+        ldr     w10, [x1, #MOA_USED]
+        str     w10, [x0, #0x1b0]
+        CD      0x180, OPA_M
+        add     w9, w9, #255
+        lsr     w9, w9, #8
+        ldr     w11, [x1, #OPA_ROWS]
+        GRID    w9, w10, w11
+        b       41f
+4:      QNEW    k_x_swiglu, 0, 64               // (as the x86-64 pack has it here)
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        CQ      0x160, (OPA_A3_VA + 8)
+        bl      h_rows
+        str     x9, [x0, #0x168]
+        str     x10, [x0, #0x170]
+        str     x11, [x0, #0x178]
+        str     w22, [x0, #0x194]
+        CD      0x180, OPA_M
+        str     w9, [x0, #0x190]                // up so many floats after gate
+        lsl     w10, w9, #1
+        str     w10, [x0, #0x184]
+        lsr     w9, w9, #5
+        add     w9, w9, #7
+        lsr     w9, w9, #3
+        ldr     w10, [x1, #OPA_ROWS]
+        ldr     w11, [x1, #MOA_USED]
+        mul     w10, w10, w11
+        mov     w11, #1
+        GRID    w9, w10, w11
+41:     cbnz    w23, 5f
+        mov     w25, #0
+        ldr     w28, [x19, #OPA_WT2]
+        cmp     w28, #WT_Q5_K
+        ccmp    w28, #WT_Q6_K, #4, ne
+        b.eq    45f
+        ldr     x24, [x19, #OPA_W2]             // down, by the lists
+        bl      down_lists
+        cbz     x0, 9f
+        b       7f
+45:     ldr     w9, [x19, #OPA_M]               // of Q5_K or Q6_K: so many experts' Q8_0 rows at a time as fit
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        ldr     w10, [x19, #OPA_K]
+        umull   x9, w9, w10
+        mov     x10, #XM_CV
+        udiv    x9, x10, x9
+        ldr     w10, [x19, #MOA_NEXP]
+        cmp     w9, w10
+        csel    w9, w9, w10, lo
+        STRG    w9, xm_pass
+46:     ldr     w9, [x19, #MOA_NEXP]
+        LDRG    w10, xm_first
+        subs    w9, w9, w10
+        b.ls    7f
+        LDRG    w10, xm_pass
+        cmp     w9, w10
+        csel    w9, w9, w10, ls
+        STRG    w9, xm_count
+        ldr     w28, [x19, #OPA_WT2]
+        cmp     w28, #WT_Q5_K
+        b.ne    47f
+        QNEW    k_x_cvf_q5kg
+        b       48f
+47:     QNEW    k_x_cvf_q6kg
+48:     cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        XM      x24, xm_cv
+        str     x24, [x0, #0x160]
+        ldr     w9, [x19, #OPA_M]
+        str     w9, [x0, #0x170]
+        mov     w10, w28
+        bl      row_bytes
+        str     w9, [x0, #0x174]
+        ldr     w12, [x19, #OPA_K]
+        LDRG    w10, xm_first
+        mul     w10, w10, w12
+        umull   x9, w9, w10
+        ldr     x10, [x19, #OPA_W2]
+        add     x9, x9, x10
+        str     x9, [x0, #0x168]
+        ldr     w9, [x19, #OPA_M]
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        str     w9, [x0, #0x178]
+        LDRG    w9, xm_count
+        mul     w9, w9, w12
+        str     w9, [x0, #0x17c]
+        add     w9, w9, #15
+        lsr     w9, w9, #4
+        mov     w10, #1
+        GRID    w9, w10, w10
+        mov     w28, #WT_Q8_0
+        bl      down_lists
+        cbz     x0, 9f
+        LDRG    w9, xm_first
+        LDRG    w10, xm_count
+        add     w9, w9, w10
+        STRG    w9, xm_first
+        b       46b
+5:      ldr     w9, [x19, #OPA_WT2]             // or a product a route
+        cmp     w9, #WT_MXFP4
+        b.eq    51f
+        cmp     w9, #WT_Q4_K
+        b.eq    53f
+        cmp     w9, #WT_Q5_K
+        b.eq    54f
+        cmp     w9, #WT_Q6_K
+        b.eq    55f
+        QNEW    k_x_gr_q80
+        b       52f
+51:     QNEW    k_x_gr_mx
+        b       52f
+53:     QNEW    k_x_gr_q4kg
+        b       52f
+54:     QNEW    k_x_gv_q5kg
+        b       52f
+55:     QNEW    k_x_gv_q6kg
+52:     cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        bl      gv_bank
+        ldr     x9, [x19, #OPA_W2]
+        str     x9, [x0, #0x168]
+        bl      h_rows
+        str     x9, [x0, #0x170]
+        str     x10, [x0, #0x178]
+        ldr     w12, [x19, #OPA_K]
+        str     w12, [x0, #0x188]               // rows, slots as far apart
+        str     w12, [x0, #0x19c]
+        ldr     w9, [x19, #OPA_M]
+        str     w9, [x0, #0x18c]
+        ldr     w10, [x19, #OPA_WT2]
+        cmp     w10, #WT_MXFP4
+        ccmp    w10, #WT_Q8_0, #4, ne
+        b.eq    56f
+        str     x11, [x0, #0x180]               // (the products on the file's blocks read the sums)
+56:     bl      row_bytes
+        str     w9, [x0, #0x190]
+        mul     w9, w9, w12
+        str     w9, [x0, #0x1ac]
+        str     w22, [x0, #0x198]
+        mov     w9, #1
+        str     w9, [x0, #0x1b0]                // the input row is the slot's
+        str     xzr, [x0, #0x1b8]
+        mov     w9, w12
+        bl      gv_grid
+7:      ldr     x9, [x19, #MOA_BD]              // the sum, by ascending expert, with down's biases
+        cbz     x9, 71f
+        QNEW    k_x_moe_sumb
+        b       72f
+71:     QNEW    k_x_moe_sum
+72:     cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        CQ      0x190, MOA_BD
+        CQ      0x160, OPA_OUT_VA
+        CQ      0x168, (OPA_A3_VA + 8)
+        CQ      0x170, OPA_IN2_VA
+        CD      0x17c, MOA_USED
+        ldr     w9, [x1, #OPA_ADD]
+        and     w9, w9, #1
+        str     w9, [x0, #0x180]
+        CD      0x178, OPA_K
+        str     w9, [x0, #0x184]
+        str     w9, [x0, #0x188]
+        add     w9, w9, #255
+        lsr     w9, w9, #8
+        ldr     w10, [x1, #OPA_ROWS]
+        mov     w11, #1
+        GRID    w9, w10, w11
+9:      LEAVE
+
+// h_rows() -> x9 the codes, x10 the scales, x11 the sums of the experts' inner rows
+h_rows:
+        XM      x9, xm_q8
+        XM      x10, xm_xs
+        XM      x11, xm_xsum
+        ret
+// gv_bank(x0 = a bank): what both products of a few tokens share
+gv_bank:
+        ldr     x9, [x19, #(OPA_A3_VA + 8)]
+        str     x9, [x0, #0x160]
+        str     wzr, [x0, #0x194]
+        ldr     x9, [x19, #OPA_IN2_VA]
+        str     x9, [x0, #0x1a0]
+        ldr     w9, [x19, #MOA_USED]
+        str     w9, [x0, #0x1a8]
+        mov     w9, #1
+        str     w9, [x0, #0x1b4]
+        ret
+// gv_grid(w9 = rows, x3 = the launch): sixteen a CTA, a route in y, a token in z
+gv_grid:
+        add     w9, w9, #15
+        lsr     w9, w9, #4
+        ldr     w10, [x19, #MOA_USED]
+        ldr     w11, [x19, #OPA_ROWS]
+        GRID    w9, w10, w11
+        ret
+// gu_lists(x24 = gate or up, w25 = its place in a slot) -> x0 = its bank, or 0
+gu_lists:
+        stp     x29, x30, [sp, #-16]!
+        ldr     w28, [x19, #OPA_WT]
+        cmp     w28, #WT_IQ4_XS
+        b.eq    gu_iq4
+gu_q8:  ldr     w26, [x19, #OPA_M]
+        ldr     w27, [x19, #OPA_K]
+        bl      gm_lists
+        cbz     x0, 9f
+        ldr     x9, [x20, #OC_Q8E]
+        str     x9, [x0, #0x170]
+        ldr     x9, [x20, #OC_Q8E_XS]
+        str     x9, [x0, #0x178]
+        ldr     x9, [x20, #OC_Q8E_XSUM]
+        str     x9, [x0, #0x180]
+        str     w21, [x0, #0x198]
+        ldr     w9, [x19, #OPA_ROWS]
+        LDB     w9
+        str     w9, [x0, #0x1a0]
+        mov     w9, #1
+        str     w9, [x0, #0x1bc]                // the input row is the token's
+9:      ldp     x29, x30, [sp], #16
+        ret
+// IQ4_XS: so many experts' Q8_0 rows at a time as fit, then their products
+gu_iq4: str     x24, [sp, #-16]!
+        STRG    wzr, xm_first
+        ldr     w9, [x19, #OPA_K]
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        ldr     w10, [x19, #OPA_M]
+        mul     w9, w9, w10
+        mov     w10, #XM_CV
+        udiv    w9, w10, w9
+        STRG    w9, xm_pass
+1:      ldr     w9, [x19, #MOA_NEXP]
+        LDRG    w10, xm_first
+        subs    w9, w9, w10
+        b.ls    8f
+        LDRG    w10, xm_pass
+        cmp     w9, w10
+        csel    w9, w9, w10, ls
+        STRG    w9, xm_count
+        QNEW    k_x_cvg_iq4xs
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        XM      x9, xm_cv
+        str     x9, [x0, #0x160]
+        ldr     w9, [x19, #OPA_K]
+        str     w9, [x0, #0x170]
+        mov     w10, #WT_IQ4_XS
+        bl      row_bytes
+        str     w9, [x0, #0x174]
+        ldr     w12, [x19, #OPA_M]
+        mul     w9, w9, w12
+        str     w9, [x0, #0x180]                // an expert's bytes
+        LDRG    w10, xm_first
+        ldr     x11, [sp]
+        umaddl  x9, w9, w10, x11
+        str     x9, [x0, #0x168]
+        ldr     w9, [x19, #OPA_K]
+        mov     w10, #WT_Q8_0
+        bl      row_bytes
+        str     w9, [x0, #0x178]
+        LDRG    w9, xm_count
+        mul     w9, w9, w12
+        str     w9, [x0, #0x17c]
+        add     w9, w9, #15
+        lsr     w9, w9, #4
+        mov     w10, #1
+        GRID    w9, w10, w10
+        XM      x24, xm_cv
+        mov     w28, #WT_Q8_0
+        str     xzr, [sp, #8]
+        stp     x29, x30, [sp, #-16]!
+        bl      gu_q8_call
+        ldp     x29, x30, [sp], #16
+        cbz     x0, 9f
+        LDRG    w9, xm_first
+        LDRG    w10, xm_count
+        add     w9, w9, w10
+        STRG    w9, xm_first
+        b       1b
+8:      STRG    wzr, xm_first                   // (every expert again, for what follows)
+        ldr     w9, [x19, #MOA_NEXP]
+        STRG    w9, xm_count
+        mov     x0, #1
+9:      add     sp, sp, #16
+        ldp     x29, x30, [sp], #16
+        ret
+gu_q8_call:
+        stp     x29, x30, [sp, #-16]!
+        b       gu_q8
+
+// down_lists(x24 = the matrix, w28 = its rows' type) -> x0 = 0: no room
+down_lists:
+        stp     x29, x30, [sp, #-16]!
+        ldr     w26, [x19, #OPA_K]
+        ldr     w27, [x19, #OPA_M]
+        bl      gm_lists
+        cbz     x0, 9f
+        bl      h_rows
+        str     x9, [x0, #0x170]
+        str     x10, [x0, #0x178]
+        str     x11, [x0, #0x180]
+        str     w26, [x0, #0x198]               // slots K apart
+        str     w22, [x0, #0x1a0]
+        str     wzr, [x0, #0x1bc]               // the input row is the slot's
+9:      ldp     x29, x30, [sp], #16
+        ret
+// gm_lists(x24 = a matrix, w25 = its output's first float in a slot, w26 = an expert's rows, w27 = their
+// length, w28 = their type) -> x0 = its launch's bank, or 0: an expert's rows once for all of its tokens
+gm_lists:
+        stp     x29, x30, [sp, #-16]!
+        cmp     w28, #WT_MXFP4
+        b.eq    1f
+        cmp     w28, #WT_Q4_K
+        b.eq    3f
+        QNEW    k_x_gs_q80, 26
+        b       2f
+3:      QNEW    k_x_gs_q4kg, 26
+        b       2f
+1:      QNEW    k_x_gs_mx, 26
+2:      cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        str     x24, [x0, #0x168]
+        ldr     x9, [x19, #(OPA_A3_VA + 8)]
+        add     x9, x9, w25, uxtw #2
+        str     x9, [x0, #0x160]
+        str     w26, [x0, #0x188]
+        str     w27, [x0, #0x18c]
+        mov     w9, w27
+        mov     w10, w28
+        bl      row_bytes
+        str     w9, [x0, #0x190]
+        mul     w9, w9, w26
+        str     w9, [x0, #0x1c0]                // an expert's bytes
+        str     wzr, [x0, #0x194]
+        LDRG    w10, xm_first                   // their lists, from the first one's on
+        XM      x9, xm_list
+        add     x9, x9, x10, lsl #12
+        str     x9, [x0, #0x1a8]
+        XM      x9, xm_cnt
+        add     x9, x9, x10, lsl #2
+        str     x9, [x0, #0x1b0]
+        .if     MAX_CHUNK * 8 - 4096
+        .error  "a list is 4096 bytes"
+        .endif
+        mov     w9, #MAX_CHUNK
+        str     w9, [x0, #0x1b8]
+        ldr     w9, [x19, #OPA_ROWS]            // tiles of 64 tokens by 64 rows
+        add     w9, w9, #63
+        lsr     w9, w9, #6
+        add     w10, w26, #63
+        lsr     w10, w10, #6
+        LDRG    w11, xm_count
+        GRID    w9, w10, w11
+9:      ldp     x29, x30, [sp], #16
+        ret
+
+// a file with experts: a Q8_0 matrix as exact mode's rows, the same bytes in another order, in place
+        .globl  a_x35_ip, a_x35_ga
+a_x35_ip:
+        CQ      0x160, OPA_W
+        CD      0x168, OPA_K
+        CD      0x16c, OPA_WSTRIDE
+        ldr     w9, [x1, #OPA_M]
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ret
+a_x35_ga:                                       // the shared expert's gate over its output, and the routed sum
+        CQ      0x160, OPA_W
+        CQ      0x168, OPA_IN2_VA
+        CQ      0x170, OPA_IN_VA
+        CQ      0x178, OPA_A3_VA
+        CQ      0x180, OPA_OUT_VA
+        CD      0x188, OPA_K
+        ldr     w9, [x1, #OPA_ROWS]
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ret
+
+// --------------------------------------------------------------- conditions --
+yes:    mov     w0, #1
+        ret
+no:     mov     w0, #0
+        ret
+        .globl  p_oss
+p_oss:                                          // the file is a gpt-oss
+        LDRG    x0, g_oss
+        ret
+.macro  FOR_OSS                                 // or this row isn't for it
+        LDRG    x9, g_oss
+        cbz     x9, no
+.endm
+
+        .globl  p_h_k64_o, p_go_norm_qf_o, p_gr_few_o, p_h_gs_o, p_h_rope_b_o
+p_h_k64_o:
+        FOR_OSS
+p_h_k64:                                        // rows of 128 k + 64 values
+        ldr     w9, [x0, #OPA_M1]
+        cbnz    w9, no
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #128
+        b.lo    no
+        and     w9, w9, #127
+        cmp     w9, #64
+        cset    w0, eq
+        ret
+p_go_norm_qf_o:                                 // of at most 96 blocks of 32
+        FOR_OSS
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #3072
+        b.hi    no
+        mov     x15, x30
+        mov     x14, x0
+        bl      p_h_k64
+        mov     x30, x15
+        cbz     w0, no
+        mov     x0, x14
+        b       p_x_norm_q
+p_gr_few_o:                                     // fewer than eight tokens
+        FOR_OSS
+        ldr     w9, [x0, #OPA_M1]
+        cbnz    w9, no
+        ldr     w10, [x0, #OPA_K]
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #1
+        b.hi    1f
+        tst     w10, #31
+        cset    w0, eq
+        ret
+1:      cmp     w9, #8
+        b.hs    no
+        b       2f
+p_h_gs_o:                                       // rows of 64 k values, 64 k of them
+        FOR_OSS
+        ldr     w9, [x0, #OPA_M1]
+        cbnz    w9, no
+        ldr     w9, [x0, #OPA_M]
+        tst     w9, #63
+        b.ne    no
+        ldr     w10, [x0, #OPA_K]
+2:      cmp     w10, #128
+        b.lo    no
+        tst     w10, #63
+        cset    w0, eq
+        ret
+
+// h_group(x0 = call) -> w11 = query heads a KV head, 1 to 8, for heads of 64 with every rotary dim, or 0
+h_group:
+        mov     w11, #0
+        ldr     w9, [x0, #ATA_HDIM]
+        cmp     w9, #64
+        b.ne    9f
+        ldr     w9, [x0, #ATA_ROT]
+        cbz     w9, 1f
+        cmp     w9, #64
+        b.ne    9f
+1:      ldr     w9, [x0, #ATA_NKV]
+        cbz     w9, 9f
+        ldr     w10, [x0, #ATA_NH]
+        udiv    w12, w10, w9
+        msub    w9, w12, w9, w10
+        cbnz    w9, 9f
+        cmp     w12, #8
+        csel    w11, w12, wzr, ls
+9:      ret
+p_h_rope_b_o:                                   // biases on q, k and v, nothing else
+        FOR_OSS
+        mov     x15, x30
+        bl      h_group
+        mov     x30, x15
+        cbz     w11, no
+        ldr     w9, [x0, #ATA_FLAGS]
+        mov     w10, #(ATF_NOT_PLAIN | ATF_QKNORM)
+        and     w9, w9, w10
+        cmp     w9, #ATF_BIAS
+        cset    w0, eq
+        ret
+
+        .globl  p_go_pair_o
+p_go_pair_o:                                    // one token: the attention reads what this RoPE wrote
+        cbz     x2, no
+        ldr     w9, [x0, #OPA_OUT]
+        ldr     w10, [x2, #OPA_IN]
+        cmp     w9, w10
+        b.ne    no
+        b       p_h_rope_b_o
+
+        .globl  p_h_att_2_o, p_h_att_4_o, p_h_att_o_o, p_h_att_bw_o, p_h_att_t_o, p_h_att_cw_o
+.macro  H_ATT                                   // -> w11, or not
+        FOR_OSS
+        mov     x15, x30
+        bl      h_group
+        mov     x30, x15
+        cbz     w11, no
+        ldr     w9, [x0, #ATA_FLAGS]
+        mov     w10, #ATF_NOT_PLAIN
+        tst     w9, w10
+        b.ne    no
+.endm
+p_h_att_o_o:
+        H_ATT
+        b       yes
+p_h_att_2_o:                                    // two query heads a KV head at most; four
+        H_ATT
+        cmp     w11, #2
+        cset    w0, ls
+        ret
+p_h_att_4_o:
+        H_ATT
+        cmp     w11, #4
+        cset    w0, ls
+        ret
+p_h_att_t_o:                                    // four query heads or more a KV head
+        H_ATT
+        cmp     w11, #4
+        cset    w0, hs
+        ret
+p_h_att_bw_o:                                   // four or eight, at most 96 chunks of 512 positions
+        H_ATT
+        cmp     w11, #4
+        ccmp    w11, #8, #4, ne
+        b.ne    no
+        ldr     w9, [x0, #ATA_KVSTRIDE]
+        IMM     w10, (96 * 512 * 64 * 4)
+        cmp     w9, w10
+        cset    w0, ls
+        ret
+p_h_att_cw_o:                                   // the same, a cache of whole tiles of 32 positions and at most 128
+        H_ATT                                   // chunks, whose outputs fit FMT_Q8E's rows
+        cmp     w11, #4
+        ccmp    w11, #8, #4, ne
+        b.ne    no
+        ldr     w9, [x0, #ATA_KVSTRIDE]
+        tst     w9, #(32 * 64 * 4 - 1)
+        b.ne    no
+        IMM     w11, (512 * 64 * 4 - 1)
+        add     w9, w9, w11
+        lsr     w9, w9, #17
+        cmp     w9, #128
+        b.hi    no
+        ldr     w10, [x0, #ATA_NH]
+        mul     w9, w9, w10
+        mov     w11, #((4 * 64 * 4 + 32) / 4)
+        mul     w9, w9, w11
+        LDRG    w11, g_q8e_n
+        cmp     w9, w11
+        cset    w0, ls
+        ret
+
+        .globl  p_go_route_o, p_go_route2_o, p_ml_few_o, p_ml_glu_o
+p_go_route2_o:                                  // a few tokens, rows of at most 96 steps of 32
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #16
+        b.hi    no
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #3072
+        b.hi    no
+p_go_route_o:
+        FOR_OSS
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #MOE_E
+        b.hi    no
+        tst     w9, #7
+        b.ne    no
+        ldr     w10, [x0, #MOA_USED]
+        cbz     w10, no
+        cmp     w10, #MOE_K
+        b.hi    no
+        cmp     w10, w9
+        b.hi    no
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #31
+        cset    w0, eq
+        ret
+p_ml_few_o:                                     // down's rows of the same type, and a few tokens
+        ldr     w9, [x0, #OPA_WT]
+        ldr     w10, [x0, #OPA_WT2]
+        cmp     w9, w10
+        b.ne    no
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #FEW
+        b.hs    no
+p_ml_glu_o:
+        FOR_OSS
+        ldr     w9, [x0, #MOA_ACT]              // its activation, its biases, the sum by ascending expert
+        cmp     w9, #MOA_ACT_OAI
+        b.ne    no
+        ldr     w9, [x0, #MOA_SUM]
+        ldr     x10, [x0, #MOA_DS]
+        orr     x9, x10, x9
+        cbnz    x9, no
+        ldr     x9, [x0, #MOA_BG]
+        cbz     x9, no
+        ldr     x9, [x0, #MOA_BU]
+        cbz     x9, no
+        ldr     x9, [x0, #MOA_BD]
+        cbz     x9, no
+        ldr     w9, [x0, #OPA_WT]               // gate and up of one type, two matrices
+        ldr     w10, [x0, #OPA_WT1]
+        cmp     w9, w10
+        b.ne    no
+        ldr     x10, [x0, #OPA_W1]
+        cbz     x10, no
+        cmp     w9, #WT_MXFP4
+        ccmp    w9, #WT_Q8_0, #4, ne
+        b.ne    no
+        ldr     w9, [x0, #OPA_WT2]
+        cmp     w9, #WT_MXFP4
+        ccmp    w9, #WT_Q8_0, #4, ne
+        b.ne    no
+        ldr     w9, [x0, #OPA_M]
+        ldr     w10, [x0, #OPA_K]
+        cmp     w9, #128
+        b.lo    no
+        cmp     w10, #128
+        b.lo    no
+        orr     w10, w9, w10
+        tst     w10, #63
+        b.ne    no
+        ldr     w10, [x0, #MOA_USED]
+        cbz     w10, no
+        cmp     w10, #MOE_K
+        b.hi    no
+        ldr     w11, [x0, #MOA_NEXP]
+        cbz     w11, no
+        cmp     w11, #MOE_E
+        b.hi    no
+        ldr     w11, [x0, #(OPA_A3 + 4)]        // the scratch A4
+        cmn     w11, #1
+        b.eq    no
+        ldr     w11, [x0, #OPA_ROWS]            // h's rows fit theirs
+        mul     w10, w10, w11
+        LDB     w10
+        umull   x9, w9, w10
+        mov     x10, #XM_CODES
+        cmp     x9, x10
+        cset    w0, ls
+        ret
+
+        .globl  p_xmr, p_xmg, p_xmg_few, p_xmg_grp, p_x35_ip, p_x35_ga
+p_xmr:                                          // at most 256 experts, eight at a time, 32 routes, rows of 256 k values
+        ldr     w9, [x0, #OPA_M]
+        cmp     w9, #MOE_E
+        b.hi    no
+        tst     w9, #7
+        b.ne    no
+        ldr     w10, [x0, #MOA_USED]
+        cbz     w10, no
+        cmp     w10, #MOE_K
+        b.hi    no
+        cmp     w10, w9
+        b.hi    no
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #255
+        cset    w0, eq
+        ret
+p_xmg_few:
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #FEW
+        b.hs    no
+p_xmg:                                          // gate and up in Q4_K or IQ4_XS, down in Q4_K, Q5_K or Q6_K
+        ldr     w9, [x0, #OPA_WT]
+        ldr     w10, [x0, #OPA_WT1]
+        cmp     w9, w10
+        b.ne    no
+        cmp     w9, #WT_Q4_K
+        ccmp    w9, #WT_IQ4_XS, #4, ne
+        b.ne    no
+        ldr     w9, [x0, #OPA_WT2]
+        cmp     w9, #WT_Q4_K
+        b.lo    no
+        cmp     w9, #WT_Q6_K
+        b.hi    no
+        .if     (WT_Q5_K - WT_Q4_K - 1) | (WT_Q6_K - WT_Q4_K - 2)
+        .error  "Q4_K, Q5_K and Q6_K one after another"
+        .endif
+        ldr     w9, [x0, #OPA_M]
+        ldr     w10, [x0, #OPA_K]
+        orr     w11, w9, w10
+        tst     w11, #255
+        b.ne    no
+        cmp     w9, #XM_MAXF
+        b.hi    no
+        cmp     w10, w9, lsl #1                 // gate | up fit in a slot of A4
+        b.lo    no
+        ldr     w10, [x0, #MOA_USED]
+        cbz     w10, no
+        cmp     w10, #MOE_K
+        b.hi    no
+        ldr     w11, [x0, #(OPA_A3 + 4)]
+        cmn     w11, #1
+        cset    w0, ne
+        ret
+p_xmg_grp:                                      // a chunk; Q5_K and Q6_K from as many routes on as there are experts
+        ldr     w9, [x0, #OPA_ROWS]
+        cmp     w9, #FEW
+        b.lo    no
+        ldr     w10, [x0, #MOA_NEXP]
+        cbz     w10, no
+        cmp     w10, #MOE_E
+        b.hi    no
+        ldr     w11, [x0, #OPA_WT2]
+        cmp     w11, #WT_Q4_K
+        b.eq    p_xmg
+        ldr     w11, [x0, #MOA_USED]
+        mul     w9, w9, w11
+        cmp     w9, w10
+        b.lo    no
+        ldr     w9, [x0, #OPA_M]                // an expert's Q8_0 rows fit
+        add     w9, w9, w9, lsr #4
+        ldr     w10, [x0, #OPA_K]
+        umull   x9, w9, w10
+        mov     x10, #XM_CV
+        cmp     x9, x10
+        b.hi    no
+        b       p_xmg
+        .globl  p_x4_mg_grp, p_x4_mg_gr
+p_x4_mg_grp:                                    // IQ4_XS gates: from as many routes on as there are experts
+        ldr     w9, [x0, #OPA_ROWS]
+        ldr     w10, [x0, #MOA_USED]
+        mul     w9, w9, w10
+        ldr     w10, [x0, #MOA_NEXP]
+        cmp     w9, w10
+        b.lo    no
+        b       p_xmg_grp
+p_x4_mg_gr:                                     // or else
+        mov     x15, x30
+        mov     x14, x0
+        bl      p_x4_mg_grp
+        mov     x30, x15
+        cbnz    w0, no
+        mov     x0, x14
+        b       p_xmg
+p_x35_ip:                                       // the matrix is its own source
+        ldr     x9, [x0, #OPA_W]
+        ldr     x10, [x0, #OPA_W1]
+        cmp     x9, x10
+        b.ne    no
+        ldr     w9, [x0, #OPA_K]
+        cmp     w9, #8192
+        b.hi    no
+        tst     w9, #255
+        cset    w0, eq
+        ret
+p_x35_ga:
+        ldr     w9, [x0, #OPA_A3]
+        cmn     w9, #1
+        b.eq    no
+        ldr     w9, [x0, #OPA_K]
+        tst     w9, #255
+        cset    w0, eq
+        ret
+
+// ------------------------------------------------------------------ weights --
+// cv_mxfp4(x0 = the GPU's row, x1 = the file's, x2 = columns, 64 k): the file's blocks of 32 {scale byte, 16
+// bytes: weight j low, 16 + j high} into 32 bytes for 64 weights {for l = 0 .. 3: weights 8 l .. 8 l + 7 of
+// the first block, of the second}, the scale bytes after them; each nibble with bits 2 and 3 changing
+// places, -0 as 0 (exact_gptoss.inc)
+        .globl  cv_mxfp4
+cv_mxfp4:
+        add     x3, x0, x2, lsr #1              // the scale bytes
+        lsr     x2, x2, #6
+        LADR    x9, mx_code
+        ldr     q16, [x9]
+        movi    v17.16b, #15
+1:      cbz     x2, 9f
+        ldrb    w9, [x1]
+        ldrb    w10, [x1, #17]
+        strb    w9, [x3], #1
+        strb    w10, [x3], #1
+        ldur    q0, [x1, #1]
+        ldur    q1, [x1, #18]
+        add     x1, x1, #34
+  .irp r, 0, 1                                  // -> weight i in bits 4 i .. 4 i + 3
+        and     v2.16b, v\r\().16b, v17.16b     // 0 .. 15, a byte each
+        ushr    v3.16b, v\r\().16b, #4          // 16 .. 31
+        tbl     v2.16b, {v16.16b}, v2.16b
+        tbl     v3.16b, {v16.16b}, v3.16b
+        uzp1    v4.16b, v2.16b, v3.16b
+        uzp2    v5.16b, v2.16b, v3.16b
+        shl     v5.16b, v5.16b, #4
+        orr     v\r\().16b, v4.16b, v5.16b
+  .endr
+        zip1    v2.4s, v0.4s, v1.4s
+        zip2    v3.4s, v0.4s, v1.4s
+        stp     q2, q3, [x0], #32
+        sub     x2, x2, #1
+        b       1b
+9:      ret
+
+// --------------------------------------------------------------------- YaRN --
+// oss_yarn(x0 = binary64 inverse frequencies, x1 = dims, w2 = theta) -> w0 = what cos and sin are multiplied
+// by (f32 bits), or 0.  A gpt-oss file's, as the CPU engines' go_setup, operation for operation
+// (docs/EXACT.md "gpt-oss"):
+//   corr(b) = hd ln(n / (b 2 pi)) / (2 ln theta), lo = max(floor(corr(fast)), 0), hi = min(ceil(corr(slow)), hd - 1),
+//   t_i = (i - lo) / max(hi - lo, 0.001) held to 0 .. 1, inv_i *= (1 / f) (1 - (1 - t_i)) + (1 - t_i);
+//   the factor (float)(0.1 ln f + 1)
+        .globl  oss_yarn
+oss_yarn:
+        ENTER   48
+        stp     d8, d9, [sp]
+        stp     d10, d11, [sp, #16]
+        str     d12, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     w21, w2
+        LDRG    x9, g_oss
+        cbz     x9, 8f
+        LADR    x0, k_type
+        bl      gguf_archkey
+        bl      gguf_kv
+        cbz     x0, 8f                          // no scaling
+        ldr     x9, [x0]                        // a string: length, bytes
+        cmp     x9, #4
+        b.ne    9f
+        ldr     w9, [x0, #8]
+        IMM     w10, 0x656e6f6e                 // "none"
+        cmp     w9, w10
+        b.eq    8f
+        IMM     w10, 0x6e726179                 // "yarn"
+        cmp     w9, w10
+        b.ne    9f
+        LADR    x0, k_factor
+        bl      gguf_meta_at
+        mov     w9, #0x3F800000                 // 1 or more, finite
+        cmp     w0, w9
+        b.lo    9f
+        mov     w9, #0x7F800000
+        cmp     w0, w9
+        b.hs    9f
+        fmov    s0, w0
+        fcvt    d11, s0                         // f
+        LADR    x0, k_context
+        bl      gguf_meta_at
+        mov     w22, w0
+        cbz     w22, 9f
+        fmov    s0, w21
+        fcvt    d0, s0
+        bl      log_f64
+        fadd    d8, d0, d0                      // 2 ln theta
+        LADR    x0, k_fast
+        mov     w1, #0x42000000                 // 32 and 1 where the file has none
+        bl      corr
+        frintm  d9, d0
+        movi    d0, #0
+        fmax    d9, d9, d0                      // lo
+        LADR    x0, k_slow
+        mov     w1, #0x3F800000
+        bl      corr
+        frintp  d10, d0
+        sub     x9, x20, #1
+        scvtf   d0, x9
+        fmin    d10, d10, d0
+        fsub    d10, d10, d9
+        LADR    x9, y_numbers
+        ldr     d0, [x9]
+        fmax    d10, d10, d0                    // hi - lo
+        fmov    d3, #1.0
+        movi    d4, #0
+        fdiv    d5, d3, d11                     // 1 / f
+        mov     x12, #0
+1:      scvtf   d0, x12
+        fsub    d0, d0, d9
+        fdiv    d0, d0, d10
+        fmax    d0, d0, d4
+        fmin    d0, d0, d3                      // t
+        fsub    d1, d3, d0
+        fsub    d2, d3, d1
+        fmul    d2, d2, d5
+        fadd    d2, d2, d1
+        ldr     d0, [x19, x12, lsl #3]
+        fmul    d0, d0, d2
+        str     d0, [x19, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, x20, lsr #1
+        b.lo    1b
+        fmov    d0, d11
+        bl      log_f64
+        LADR    x9, y_numbers
+        ldr     d1, [x9, #8]
+        fmul    d0, d0, d1
+        fmov    d1, #1.0
+        fadd    d0, d0, d1
+        fcvt    s0, d0
+        fmov    w0, s0
+        b       7f
+8:      mov     w0, #0
+7:      ldp     d8, d9, [sp]
+        ldp     d10, d11, [sp, #16]
+        ldr     d12, [sp, #32]
+        LEAVE
+9:      LADR    x0, s_yarn
+        bl      die
+// corr(x0 = a beta's key, w1 = its default) -> d0; w20 the dims, w22 the original context, d8 = 2 ln theta
+corr:
+        stp     x29, x30, [sp, #-32]!
+        str     w1, [sp, #16]
+        bl      gguf_meta_at
+        ldr     w1, [sp, #16]
+        cmp     w0, #0
+        csel    w0, w1, w0, eq
+        fmov    s0, w0
+        fcvt    d0, s0
+        LADR    x9, y_numbers
+        ldr     d1, [x9, #16]
+        fmul    d0, d0, d1
+        ucvtf   d1, w22
+        fdiv    d0, d1, d0
+        bl      log_f64
+        scvtf   d1, x20
+        fmul    d0, d0, d1
+        fdiv    d0, d0, d8
+        ldp     x29, x30, [sp], #32
+        ret
+        .ltorg
+
+        .section .rodata
+        .balign 16
+mx_code:        .byte   0, 1, 2, 3, 8, 9, 10, 11, 0, 5, 6, 7, 12, 13, 14, 15    // (bits 2 and 3 change places; -0 is 0)
+y_numbers:      .double 0.001, 0.1, 6.283185307179586
+k_type:         .asciz  "rope.scaling.type"
+k_factor:       .asciz  "rope.scaling.factor"
+k_context:      .asciz  "rope.scaling.original_context_length"
+k_fast:         .asciz  "rope.scaling.yarn_beta_fast"
+k_slow:         .asciz  "rope.scaling.yarn_beta_slow"
+s_yarn:         .asciz  "RoPE scaling not supported (YaRN with a factor of 1 or more and an original context)"
+
+        .bss
+        .balign 8
+        .globl  g_oss, g_moe
+g_oss:          .skip   8                       // 1: the file is a gpt-oss
+g_moe:          .skip   8                       // 1: it has experts
+xm_q8:          .skip   8
+xm_xs:          .skip   8
+xm_xsum:        .skip   8
+xm_cnt:         .skip   8
+xm_list:        .skip   8
+xm_logits:      .skip   8
+xm_split:       .skip   8
+xm_cv:          .skip   8
+xm_first:       .skip   4                       // the experts whose lists a launch takes: from which on, how many
+xm_count:       .skip   4
+xm_pass:        .skip   4                       // how many at most
+        .section .note.GNU-stack, "", %progbits

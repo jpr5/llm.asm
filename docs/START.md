@@ -95,7 +95,7 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
 
-**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.
+**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
 
 ## An image of your own
 

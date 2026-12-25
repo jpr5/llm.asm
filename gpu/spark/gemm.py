@@ -16,9 +16,9 @@ Some results of every program are compared with the same sums computed here in
 64 bits, and all of them with today's program's.  The first one that is off, or a
 launch that the GPU refuses, ends the job; nothing is tried again.
 
-No root, nothing installed, no setting changed, no network.  It takes up to 2 GiB
+No root, nothing installed, no setting changed, no network.  It takes less than 1 GiB
 of memory and does not start with less than 12 GiB free.  It is over within 10
-minutes (usually 3).  The log goes to ~/tie-spark/logs; the summary holds nothing
+minutes.  The log goes to ~/tie-spark/logs; the summary holds nothing
 private.
 
 Exit status: 0 measured and every result right, 1 not, 2 this can't run here.
@@ -382,7 +382,7 @@ def one(folder, kind, m, k, tokens, runs, go, rnd):
 
 def play(folder):
     free = ask.available()
-    say("memory", "%.0f GiB available; this takes up to 2 and wants 12 free" % free)
+    say("memory", "%.0f GiB available; this takes less than 1 and wants 12 free" % free)
     if free < 12:
         return 3
     program = build(folder)

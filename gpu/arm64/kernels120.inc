@@ -139,29 +139,35 @@
         .equ    KO_q35_k_conv4_l2_fused, 0x11c400
         .equ    KO_q35_k_delta_gates_precompute, 0x11cf00
         .equ    KO_q35_k_delta128_prefill, 0x11d400
-        .equ    KO_q35_k_delta128_fast, 0x120600
-        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x121100
-        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x121600
-        .equ    KO_q35_k_flash256_half, 0x122400
-        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x125400
-        .equ    KO_q35_k_attn_gate_256_stripes, 0x127c00
-        .equ    KO_q35_k_attn_merge_stripes, 0x128700
-        .equ    KO_q35_k_attn_gate_256_half, 0x129200
-        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x12a200
-        .equ    KO_k_f16p, 0x12c800
-        .equ    KO_k_quant_q8_xs_batch, 0x12cc00
-        .equ    KO_k_swiglu_quant_q8_xs_batch, 0x12d400
-        .equ    KO_k_kq4_imma_128, 0x12de00
-        .equ    KO_k_kq4_glu_128, 0x135a00
-        .equ    KO_k_kq4g_imma_128, 0x13f000
-        .equ    KO_k_kq5g_imma_128, 0x147200
-        .equ    KO_k_kq6_imma_128, 0x14fb00
-        .equ    KO_k_kq6_glu_128, 0x15a200
-        .equ    KO_k_kq6g_imma_128, 0x166300
-        .equ    KO_k_kq_fixup_128, 0x170f00
-        .equ    KO_k_kq_fixup_128w, 0x172100
-        .equ    KO_k_kq_fixup_128e, 0x173800
-        .equ    KO_k_kq4_imma_128r, 0x174f00
+        .equ    KO_q35_k_delta_gates_log_precompute, 0x120600
+        .equ    KO_q35_k_delta_chunk_prep, 0x120c00
+        .equ    KO_q35_k_delta_chunk_state, 0x128e00
+        .equ    KO_q35_k_delta128_fast, 0x12a400
+        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x12af00
+        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x12b400
+        .equ    KO_q35_k_flash256_half, 0x12c200
+        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x12f200
+        .equ    KO_q35_k_attn_gate_256_stripes, 0x131a00
+        .equ    KO_q35_k_attn_merge_stripes, 0x132500
+        .equ    KO_q35_k_attn_gate_256_half, 0x133000
+        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x134000
+        .equ    KO_k_f16p, 0x136600
+        .equ    KO_k_att128, 0x136a00
+        .equ    KO_k_att256, 0x13ab00
+        .equ    KO_k_att128f, 0x143a00
+        .equ    KO_k_quant_q8_xs_batch, 0x147800
+        .equ    KO_k_swiglu_quant_q8_xs_batch, 0x148000
+        .equ    KO_k_kq4_imma_128, 0x148a00
+        .equ    KO_k_kq4_glu_128, 0x150600
+        .equ    KO_k_kq4g_imma_128, 0x159c00
+        .equ    KO_k_kq5g_imma_128, 0x161e00
+        .equ    KO_k_kq6_imma_128, 0x16a700
+        .equ    KO_k_kq6_glu_128, 0x174e00
+        .equ    KO_k_kq6g_imma_128, 0x180f00
+        .equ    KO_k_kq_fixup_128, 0x18bb00
+        .equ    KO_k_kq_fixup_128w, 0x18cd00
+        .equ    KO_k_kq_fixup_128e, 0x18e400
+        .equ    KO_k_kq4_imma_128r, 0x18fb00
 // Their registers, shared memory and block
         .equ    KR_k_causal_gqa_batch_f16_outf16, 64
         .equ    KS_k_causal_gqa_batch_f16_outf16, 0x4000

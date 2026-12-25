@@ -4448,6 +4448,16 @@ test-gpu-prompts-dense: $(TARGET)
 # Nano 30B-A3B's with experts (nmoe)
 #   make test-exact-gpu-prompts-mamba
 #   make test-exact-gpu-prompts-nmoe
+# Inkling 2 Mini's shape (ink): the same three, and the real model's shape
+#   make test-exact-gpu-prompts-ink test-gpu-prompts-ink test-gpu-ink-server
+.PHONY: test-exact-gpu-prompts-ink test-gpu-prompts-ink test-gpu-ink-server
+test-exact-gpu-prompts-ink: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xink.py
+	sh scripts/gpu/test_exact_prompts.sh ink
+test-gpu-prompts-ink: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh ink
+test-gpu-ink-server:
+	sh scripts/gpu/test_ink_server.sh
 .PHONY: test-exact-gpu-prompts-mamba test-exact-gpu-prompts-nmoe
 test-exact-gpu-prompts-mamba: $(TARGET)
 	$(PYTHON) tests/exact/gpu/test_xmamba.py

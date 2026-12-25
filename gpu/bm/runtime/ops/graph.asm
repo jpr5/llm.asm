@@ -1474,7 +1474,7 @@ out_slots:
     db 1 << 2           ; ADD_BIAS
     db 1 << 2           ; NORM_MUL
     db 1 << 2           ; SGATE
-    db 0                ; -
+    db (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) ; RES_MIX: the states, a mix a query
     db 1 << 2           ; CONV_SSM
     db (1 << 2) | (1 << 3)  ; SSM_SCAN: out; A3 the steps and decays
     db 1 << 2           ; SSM_NORM
@@ -1483,6 +1483,11 @@ out_slots:
     db 1 << 2           ; COPY
     db 1 << 2           ; HC_CAT
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; NORM_MIX: out, the stream A3 (read too), A4, A5
+    db 0                ; LANE
+    db 1 << 2           ; RES_CTL
+    db 1 << 2           ; CONV_RES
+    db 1 << 2           ; HEADS
+    db 1 << 2           ; ATTN_REL
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

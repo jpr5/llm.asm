@@ -113,6 +113,7 @@ BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_
 %include "gemma_rows.inc"
 %include "gptoss_rows.inc"
 %include "muse_rows.inc"
+%include "ink_rows.inc"
 %include "nemotron_rows.inc"
 %else
 %include "moe120_rows.inc"
@@ -209,6 +210,8 @@ pack_layouts:
     dq cv_q40                           ; so a row of an odd number of them is refused
     dd WT_MXFP4, 64, 34, 34, 16, 0      ; nibbles, then scale bytes (gptoss_args.inc): the same
     dq cv_mxfp4
+    dd WT_NVFP4, 64, 36, 36, 16, 0      ; nibbles, then scale bytes (ink_args.inc)
+    dq cv_nvfp4
     dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
     dq cv_q50
     dd WT_Q5_1, 32, 24, 34, 16, WT_Q8_0 ; (rounded: the float route)
@@ -219,6 +222,8 @@ pack_layouts:
     dq cv_q6k80
     dd WT_EXPERTS | WT_Q5_K, 256, 176, 272, 16, WT_Q8_0
     dq cv_q5k80
+    dd WT_EXPERTS | WT_BF16, 1, 2, 4, 16, WT_F32    ; (perm floats)
+    dq cv_bf16f
 %endif
 pack_layouts_end:
 
@@ -1615,6 +1620,7 @@ pack_derive:
 %include "nmoe_args.inc"
 %include "gptoss_args.inc"
 %include "muse_args.inc"
+%include "ink_args.inc"
 %else                                   ; gpt-oss (moe120_rows.inc)
 %include "heads_args.inc"
 %include "moe_lists_args.inc"

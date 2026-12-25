@@ -73,7 +73,7 @@ x_exps:     db ".ffn_down_exps.weight"
 x_exps_n    equ $ - x_exps
 
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
-; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
+; too, for which the exact rows' form and scratch are made: MXFP4, NVFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
 ; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
 ; that form; or is Gemma's
@@ -87,6 +87,8 @@ x_lists:
     mov ecx,[rax+TR_TYPE]
     xor eax,eax
     cmp ecx,WT_MXFP4
+    je .y
+    cmp ecx,WT_NVFP4
     je .y
     cmp ecx,WT_Q4_0
     je .y

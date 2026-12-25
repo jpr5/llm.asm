@@ -4,7 +4,7 @@
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
 ; tokens. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q4_0, Q8_0, Q4_K in the
+;   weights    a matrix's type picks its GEMM (.kind: MXFP4, NVFP4, Q4_0, Q8_0, Q4_K in the
 ;              file's blocks); gate and up alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
@@ -26,6 +26,8 @@ ml_stride:
     imul eax,eax,144
     ret
 .mx:
+    cmp r8d,WT_NVFP4
+    je .nv
     cmp r8d,WT_MXFP4
     jne x_q8_stride
     push rcx
@@ -35,6 +37,12 @@ ml_stride:
     lea eax,[rax+rcx+15]
     and eax,-16
     pop rcx
+    ret
+.nv:                                    ; nibbles, K / 16 scale bytes (K of 64)
+    shr eax,6
+    imul eax,eax,36
+    add eax,15
+    and eax,-16
     ret
 .q40:                                   ; nibbles, K / 32 fp16
     push rcx
@@ -72,6 +80,10 @@ p_ml_glu:
     cmp qword [rdi+MOA_BD],0            ; and no biases
     jne .no
 .sum_ok:
+    cmp dword [rdi+MOA_ACT],MOA_ACT_SITU ; gate and up in one, without biases
+    je .situ
+    cmp qword [rdi+MOA_GS],0
+    jne .no
     cmp dword [rdi+MOA_ACT],MOA_ACT_GELU
     ja .no
     cmp eax,ecx                         ; each takes a gate, and gpt-oss's its biases
@@ -83,6 +95,14 @@ p_ml_glu:
     cmp qword [rdi+MOA_BU],0
     je .no
     jmp .types
+.situ:
+    test dword [rdi+MOA_FLAGS],MOF_FUSED
+    jz .no
+    cmp qword [rdi+OPA_W1],0
+    jne .no
+    cmp qword [rdi+MOA_BD],0
+    je .types
+    jmp .no
 .relu2:                                 ; up alone, without a bias on it
     cmp eax,ecx
     jne .no
@@ -163,6 +183,8 @@ p_ml_glu:
     je .tr
     cmp eax,WT_Q4_0
     je .tr
+    cmp eax,WT_NVFP4
+    je .tr
     cmp eax,WT_Q8_0
 .tr: ret
 .no:
@@ -225,6 +247,8 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
+    cmp dword [rbx+MOA_ACT],MOA_ACT_SITU
+    je .situ
     cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
     je .gelu
     ja .relu2
@@ -245,6 +269,9 @@ x_ml_glu:
     jmp .bank
 .both:
     QNEW k_x_nm_act2, 64, 0x400, 256, 0, 0
+    jmp .bank
+.situ:
+    QNEW k_x_ink_act, 64, 0x400, 256, 0, 0
     jmp .bank
 .oai:
     QNEW k_x_go_act, 64, 0x400, 256, 0, 0
@@ -272,6 +299,22 @@ x_ml_glu:
     mov [rdi+0x1a8],rax
     mov edx,[rbx+MOA_USED]
     mov [rdi+0x1b0],edx
+    cmp dword [rbx+MOA_ACT],MOA_ACT_SITU
+    jne .actg
+    mov rax,[rbx+MOA_GS]
+    mov [rdi+0x1a0],rax
+    mov eax,__float32__(1.0)
+    movd xmm0,eax
+    movaps xmm1,xmm0
+    mov eax,[rbx+MOA_BETA]
+    mov [rdi+0x1a8],eax
+    divss xmm0,[rbx+MOA_BETA]
+    movd [rdi+0x1ac],xmm0
+    mov eax,[rbx+MOA_BETA2]
+    mov [rdi+0x1b8],eax
+    divss xmm1,[rbx+MOA_BETA2]
+    movd [rdi+0x1bc],xmm1
+.actg:
     mov ecx,[rbx+OPA_M]
     add ecx,255
     shr ecx,8
@@ -412,6 +455,8 @@ x_ml_glu:
 ; .gv -> rax a launch of W2's GEMV or 0 (r15 too), rdi its bank
 .gv:
     sub rsp,8
+    cmp dword [rbx+OPA_WT2],WT_NVFP4
+    je .gvnv
     cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
     cmp dword [rbx+OPA_WT2],WT_Q4_0
@@ -425,6 +470,9 @@ x_ml_glu:
     jmp .gvt
 .gv4:
     QNEW k_x_ge_q40, 88, 0x400, 128, 0, 0
+    jmp .gvt
+.gvnv:
+    QNEW k_x_gr_nv, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
     call x_many
@@ -525,6 +573,8 @@ x_ml_glu:
     mov dword [rel xm_placed],0
     cmp r8d,WT_Q4_0
     je .q40
+    cmp r8d,WT_NVFP4
+    je .nv
     test dword [rel ops_mode],PM_TILES
     jnz .words
 %ifndef SASS_SM120
@@ -545,6 +595,10 @@ x_ml_glu:
 .mx:
     QNEW k_x_gs_mx, 240, 0x12000, 256, 26, 0
     jmp .kind
+.nv:
+    mov dword [rel xm_rtile],32
+    QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
+    jmp .kindr
 .q4:
     test dword [rel ops_mode],PM_FTEST
     jnz .q4s

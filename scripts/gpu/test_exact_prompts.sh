@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | q4 | gptoss | muse | mamba | nmoe] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | q4 | gptoss | muse | mamba | nmoe | ink] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -53,6 +53,8 @@
 # mamba: synth-nm-g4, synth-gh-g4 and synth-gh-g6.gguf (Nemotron 3 Nano 4B's and Granite 4.0-H's shapes: Mamba-2
 # mixers, Q5_0 and Q6_K matrices). nmoe: synth-nl-g4.gguf (Nemotron 3.5 Lightning's Q4_0 file: Q4_0 experts, 16 query
 # heads a KV head) and synth-nl-g5.gguf (Nemotron 3 Nano 30B-A3B's Q4_K_M types).
+# ink: synth-ink-g3.gguf (Inkling 2 Mini's shape: 24 query heads on 8 KV heads of 128, layers 2 and 3 of 6 run
+# three times, a window of 6, NVFP4 and Q8_0 experts), synth-ink-gz.gguf (NVFP4 scales of every exponent, 8 heads on 2).
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
@@ -90,6 +92,9 @@ mamba)
 nmoe)
 	out=$out-nmoe; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-nl-g4.gguf $out/synth-nl-g5.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;
+ink)
+	out=$out-ink; cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model="$out/synth-ink-g3.gguf $out/synth-ink-gz.gguf"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 TIE_MAX_SEQ=64 ;;
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;
@@ -152,6 +157,12 @@ elif [ "${1:-}" = gptoss ]; then
 	prompts "$out/synth-gptoss.gguf" "$out/ids1" "$out/ids5:4" "$out/ids9+2" "$out/ids20" || rc=1
 	prompts "$out/synth-gptoss-e.gguf" "$out/ids3+1" "$out/ids20" || rc=1
 	prompts "$out/synth-gptoss-q8.gguf" "$out/ids3+1" || rc=1
+	[ $rc = 0 ]
+elif [ "${1:-}" = ink ]; then
+	rc=0                                # (1,018 tokens)
+	for n in 1 3 5 9 20; do seq -s , 30 37 $((30 + 37 * (n - 1))) > "$out/ids$n"; done
+	prompts "$out/synth-ink-g3.gguf" "$out/ids3+1" "$out/ids20:8" || rc=1
+	prompts "$out/synth-ink-gz.gguf" "$out/ids1" "$out/ids5:4" "$out/ids9+2" "$out/ids20" "$out/ids20:8+1" || rc=1
 	[ $rc = 0 ]
 elif [ "${1:-}" = mamba ] || [ "${1:-}" = nmoe ]; then
 	rc=0

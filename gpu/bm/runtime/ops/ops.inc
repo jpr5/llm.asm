@@ -435,6 +435,7 @@
 %define PM_GMF          0x10            ; beside PM_FAST: a Gemma file and a GPU that has run it with the
 %define PM_GMX          0x20            ; newer kernels (prog.asm gm_mode); beside PM_EXACT
 %define PM_GMQ          0x40            ; beside PM_GMF: ... and its experts' Q5_1 rows as the file has them
+%define PM_XATT         0x80            ; beside PM_EXACT: a GPU that has run k_x_attn_p, with room for its chunks (prog.asm xatt_fit)
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode
@@ -534,7 +535,7 @@
 %define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
 %define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
 %define OC_SEQ          192     ; u32 positions of the context
-%define OC_XATT_N       196     ; u32 slots there are at OC_XATT
+%define OC_XATT_N       196     ; u32 slots there are at OC_XATT (prog.asm xatt_fit)
 %define OC_XATT         200     ; u64 a prompt's attention, chunk by chunk (k_x_attn_p)
 %define OC_SIZE         208
 %define XATT_SLOT       2304    ; bytes of a slot (exact_attnp.inc's XP_SLOT)
@@ -542,6 +543,9 @@
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
 %define BIG_CHUNK       2048    ; ... of a file that OC_MAX_CHUNK is larger for (prog.asm rows_max)
+%ifdef OPS_DRAFT
+%define OPS_BIG                    ; a build that has such chunks: sm86, and sm120 (ops_sm120.sh)
+%endif
 
 ; graph kinds (ops_begin): carveout and prefetch defaults of their launches
 %define GK_DECODE       0

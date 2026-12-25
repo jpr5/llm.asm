@@ -906,11 +906,24 @@ q_mg_small:
 
 ; q_mg_ahead(rdi = the bank of a grouped GEMM, ecx, edx = its grid's X and Y, r8d = quarters of
 ; an SM's workgroups): the workgroup whose rows each has come into the L2 cache (scripts/gpu/moe_ahead.py)
-; is so many quarters times the SMs later; none with r8d = 0, or on GA10x, whose cache doesn't hold
-; them. Keeps the registers but r8, r9
+; is so many quarters times the SMs later; none with r8d = 0, or on a GPU that ah_gpu leaves out.
+; Keeps the registers but r8, r9
 %ifndef MG_GU
 %define MG_GU 2                         ; quarters of what the GPU runs at once: gate and up (two workgroups
 %define MG_DN 2                         ; an SM), down (four)
+%endif
+; ah_gpu() -> eax 1: Ada, or on Blackwell an RTX PRO 4500 (82 SMs): GPUs whose L2 cache holds such rows, and
+; that have run the kernels with them. Not GA10x (6 MB)
+ah_gpu:
+%ifdef SASS_SM120
+    xor eax,eax
+%ifndef AH120_OFF                       ; (to compare them on a card)
+    cmp dword [rel ops_ctx+OC_SMS],82
+    sete al
+%endif
+    ret
+%else
+    jmp kh_sm89
 %endif
 q_mg_ahead:
     push rax
@@ -919,7 +932,7 @@ q_mg_ahead:
     mov dword [rdi+QA(0x50)],0
     mov [rdi+QA(0x54)],ecx
     push r8
-    call kh_sm89
+    call ah_gpu
     pop r8
     mov ecx,[rsp]
     test eax,eax

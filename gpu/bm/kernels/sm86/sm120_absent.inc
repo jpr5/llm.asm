@@ -45,7 +45,6 @@
 %define SM86ONLY_ma_k_moe_scatter_add
 ; the pack's own of the kinds that newx_rows.inc has (exact_gemvr.inc, exact_gemms.inc) which
 ; new120_rows.inc doesn't: their launchers (exact_moe_args.inc) are here
-%define k_gm_tiles pack_absent
 %define k_x_gl_q80 pack_absent
 %define k_x_gl_q4k pack_absent
 %define k_x_delta35p pack_absent

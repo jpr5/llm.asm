@@ -1308,3 +1308,100 @@ k_x_tiles:
     S_BRA               .fill, PRED_P2, CTRL_ALU(5)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+; ----------------------------------------------------------------------------
+; k_gm_tiles: k_x_tiles for chunks of up to 2,048 tokens: 32 tiles an expert
+; ----------------------------------------------------------------------------
+align 256
+k_gm_tiles:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_MOV_C0            R2, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R3, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x174, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_IMAD_I            R1, R0, 8, RZ, CTRL_ALU(1)              ; the lane's first expert
+    S_IMAD_WIDE_U32_I   R2, R0, 32, R2, CTRL_ALU(5)
+    XGS_E8 S_IADD3_I    (24 + _ew), R1, _ew, RZ, CTRL_ALU(1)
+    XGS_E8 S_MOV_I      (16 + _ew), 0, CTRL_ALU(1)
+    %assign _j 0
+    %rep 2
+    %assign _i 0
+    %rep 4
+    S_ISETP_U32_R       CMP_LT, (P0 + _i), (24 + 4 * _j + _i), R6, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_YLD(13)
+    %assign _i 0
+    %rep 4
+    S_LDG_E             (16 + 4 * _j + _i), R2, (4 * (4 * _j + _i)), CTRL_WR(0, 1), (P0 + _i)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 2)
+    XGS_E8 S_IADD3_I    (32 + _ew), (16 + _ew), 63, RZ, CTRL_ALU(1)
+    S_MOV_I             R40, 0, CTRL_ALU(1)
+    XGS_E8 S_SHF_R_U32_I (32 + _ew), (32 + _ew), 6, CTRL_ALU(1)             ; their tiles
+    S_NOP               CTRL_ALU(5)
+    XGS_E8 S_IADD3_R    (41 + _ew), (40 + _ew), (32 + _ew), RZ, CTRL_ALU(6) ; the lane's before each; R48 all
+    ; the lanes' before: R8, and R48 in the end everyone's
+    S_MOV_I             R8, 0, CTRL_ALU(1)
+    %assign _d 1
+    %rep 5
+    S_LOP3_I            R9, R0, _d, LOP3_AND, CTRL_ALU(1)
+    S_SHFL_BFLY         R10, R48, _d, CTRL_WR(0, 5)
+    S_ISETP_U32_I       CMP_NE, P0, R9, 0, CTRL_YLD(13)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_IADD3_R           R8, R8, R10, RZ, CTRL_ALU(1), PRED_P0
+    S_IADD3_R           R48, R48, R10, RZ, CTRL_ALU(6)
+    %assign _d (_d * 2)
+    %endrep
+    ; an expert's words
+    %assign _e 0
+    %rep 8
+    S_IADD3_R           R9, R8, (40 + _e), RZ, CTRL_ALU(1)
+    S_IMAD_I            R11, (16 + _e), (1 << 18), (24 + _e), CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R12, R9, 4, R4, CTRL_ALU(1)
+    %assign _j 0
+    %rep 8
+    %assign _i 0
+    %rep 4
+    S_ISETP_U32_I       CMP_GT, (P0 + _i), (32 + _e), (4 * _j + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_YLD(13)
+    %assign _i 0
+    %rep 4
+    S_STG_E             R12, (4 * (4 * _j + _i)), R11, CTRL_RD(1, 2), (P0 + _i)
+    S_IADD3_I           R11, R11, 512, RZ, CTRL_WAIT(2, 6)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _j (_j + 1)
+    %endrep
+    %assign _e (_e + 1)
+    %endrep
+    ; all ones past the last
+    S_MOV_I             R11, 0xffffffff, CTRL_ALU(1)
+    S_MOV_R             R9, R0, CTRL_ALU(1)
+    S_MOV_I             R14, 0, CTRL_ALU(6)
+.fill:
+    S_ISETP_U32_R       CMP_LT, P1, R9, R7, CTRL_ALU(1)
+    S_IMAX_S32_R        R10, R9, R48, CTRL_ALU(1)
+    S_IADD3_I           R14, R14, 32, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R9, 4, R4, CTRL_ALU(4)
+    S_ISETP_U32_R       CMP_EQ, P0, R10, R9, CTRL_ALU(1)        ; at or past the count
+    S_ISETP_U32_R       CMP_LT, P2, R14, R7, CTRL_ALU(1)
+    S_MOV_I             R10, 0, CTRL_YLD(13)
+    S_MOV_I             R10, 1, CTRL_ALU(6), PRED_P0
+    S_SEL_R             R10, R10, RZ, P1, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
+    S_STG_E             R12, 0, R11, CTRL_RD(1, 2), PRED_P0
+    S_IADD3_I           R9, R9, 32, RZ, CTRL_WAIT(2, 6)
+    S_BRA               .fill, PRED_P2, CTRL_ALU(5)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL

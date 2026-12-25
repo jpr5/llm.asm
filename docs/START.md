@@ -68,11 +68,11 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 |---|---|---|---|
 | azure `--no-os` | Standard_DC2as_v5 (AMD) | $0.11 an hour | westus |
 | google `--no-os` | c3-standard-4 (Intel) | $0.23 an hour | us-central1-a |
-| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.81 an hour | us-west-2 |
-| aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.01 an hour | us-west-2 |
-| aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.87 an hour | us-west-2 |
+| aws `--gpu g6.xlarge` | g6.xlarge, one NVIDIA L4 | $0.82 an hour | us-west-2 |
+| aws `--gpu g5.xlarge` | g5.xlarge, one NVIDIA A10G | $1.02 an hour | us-west-2 |
+| aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.88 an hour | us-west-2 |
 
-With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  It needs an `aws` tool from May 2025 or later.
+With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk then reads 300 MB/s and not 125, for about $0.01 an hour: gpt-oss-20b answered 103 s after the launch and not 129 s, on a g5.xlarge.  It needs an `aws` tool from May 2025 or later.
 
 ## Options
 

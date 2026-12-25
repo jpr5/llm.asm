@@ -48,6 +48,14 @@
 %endmacro
 %endif
 
+%ifnmacro S_STS_64
+; S_STS_64 Ra, off, Rs, ctrl [, pred] (upstream's, sass_qwen35_ext.inc)
+%macro S_STS_64 4-5 PRED_PT
+    dq (0x0388 | (((%5) & 15) << 12) | (((%1) & 255) << 24) | (((%3) & 255) << 32) | (((%2) & 0xffffff) << 40))
+    dq (0x0000000000000a00 | (%4))
+%endmacro
+%endif
+
 %ifnmacro S_PRMT_R
 ; S_PRMT_R Rd, Ra, Rsel, Rc, ctrl [, pred]  (PRMT Rd, Ra, Rsel, Rc: byte i of Rd is
 ; the byte of {Rc, Ra} that bits 0 .. 2 of Rsel's nibble i name, or, with the nibble's

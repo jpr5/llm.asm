@@ -1,11 +1,13 @@
 #!/bin/sh
-# test_fast_lists.sh [q4idx] -- fast mode's logits for a small file of Qwen3.5-35B-A3B's shapes (synth-q35moe-f6.gguf), from the op
+# test_fast_lists.sh [q4idx | ends] -- fast mode's logits for a small file of Qwen3.5-35B-A3B's shapes (synth-q35moe-f6.gguf), from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones (tests/exact/gpu/fast_prompts.py), after 600
 # equal tokens in one chunk.  The same few experts get them all, more than the 512 that one list of an expert's
 # tokens holds (gpu/bm/kernels/sm86/moe_args.inc mg6_proj).
 # q4idx: for a small file of Qwen4-35B-A3B's shapes whose indexer keeps 16 cells, past the 19 positions where it keeps
 # every one: a chunk that crosses them, generated tokens that do, chunks of 8, a longer one; and not the logits of the
 # same file with every cell kept.  CASES: others.
+# ends: for synth-q35-27b.gguf, chunks that neither begin nor end at a sixteen of positions: the prompt attention takes the
+# whole sixteens and another kernel the rows around them (qwen35_args.inc q_flash_ends), on an L4 and on an A10G.
 # Needs python3 with numpy, and build/asm-llm-qwen35 (CPU_ENGINE=FILE: another).  No GPU.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -16,6 +18,7 @@ cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 mkdir -p "$out"
 case $fam in
 q35moe) python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35moe-f6.gguf > "$out/gguf.log" ;;
+ends) python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35-27b.gguf > "$out/gguf.log" ;;
 q4idx) python3 - "$top" "$out" <<'P'
 import os, sys
 sys.path.insert(0, os.path.join(sys.argv[1], "tests/exact"))
@@ -29,7 +32,7 @@ for name, top in (("q4idx", 16), ("every-cell", 64)):
             f.write(b)
 P
 	;;
-*) echo "usage: test_fast_lists.sh [q4idx]" >&2; exit 2 ;;
+*) echo "usage: test_fast_lists.sh [q4idx | ends]" >&2; exit 2 ;;
 esac
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
@@ -42,6 +45,11 @@ if [ "$fam" = q4idx ]; then
 		c="$c $out/ids$k"
 	done
 	TIE_MAX_SEQ=64 check --not "$out/every-cell.gguf" "$out/q4idx.gguf" $c
+elif [ "$fam" = ends ]; then
+	for n in 150 90 40; do seq 0 $((n - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }' > "$out/ids$n"; done
+	check "$out/synth-q35-27b.gguf" "$out/ids150:75" "$out/ids40"
+	CARD=a10g TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+	check "$out/synth-q35-27b.gguf" "$out/ids90:37"
 else
 	seq 600 | awk '{ printf "%s77", (NR > 1 ? "," : "") }' > "$out/ids"
 	TIE_MAX_SEQ=2048 check "$out/synth-q35moe-f6.gguf" "$out/ids:2048"

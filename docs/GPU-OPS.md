@@ -871,7 +871,7 @@ pack's code image) where an op reads part of a wider row:
 | `hc_add` 23 | `k_q4_hc_add` (the inject at column 256 of those rows), `flags=1` `k_hc_broadcast` |
 | `ple_rows` 24 | the host: each token's 2- and 3-gram hashes, the table's 16 IQ4_NL rows decoded to f32 into a host-visible buffer when the state block is written (`q4_ple_stage`, from `pack_state`; upstream's `qwen4_ple_stage`), then `k_vram_copy_128` to the GPU |
 | `ple_mix` 25 | five launches: `k_hc_norm4` (keys, in place), `k_hc_norm4` (the streams into A4), `k_ple_gate_bcast` (the gated value into the keys' rows), `k_hc_norm4` (its norm into A4), `k_ple_conv_add` (conv over the 9-row history, SiLU, both into the streams) |
-| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends.  Rows for longer contexts are under test, below.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
+| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; the decode graph's regime changes there (`pack_regime`).  Longer contexts: below.  A context of no more than those positions leaves the indexer out, its two matrices too (`dense` in `families/qwen4.asm`, on every GPU) |
 | `matmul` BF16 | `k_q4_mv_bf16` (the indexer's q_proj / k_proj: a warp a row, any B) |
 | `matmul` M = 64 n + 4 | a chunk of 16 or more: the Q8_0 IMMA GEMM on the first M - 4 rows, the B-row GEMV on the last 4 (upstream's lo and inject slices of `hc_*_down_inject`) |
 | `matmul` BF16, a chunk of 16 or more | the Q8_0 GEMMs, on Q8_0 rows made once at the start (`pack_derive_alt`), as exact mode has them |
@@ -895,15 +895,22 @@ and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
 `pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
 which `size_context` rounds down to 2,048.
 
-*Past them, under test:* no card has run this yet, so only `TIE_FAST=t` and `TIE_EXACT=t` start with a longer
-context, of up to 32,768 tokens.  Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
+*Past them:* the A10G and the L4 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
+The L40S hasn't run that yet and ends at 2,048, as any other card does; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
+Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
 the queries and keys, `k_x_ipool` the key of each block of four cells, `k_x_iscore` a token's scores and `k_x_isel` the
 512 best blocks in their order.  The attention then reads those blocks and the last, incomplete one as if they
-stood side by side: `k_x_attn35_l` in exact mode, `k_q4_attn_l2` (`heads_long256.inc`) in fast mode.  One token's cells are shared
-out to several CTAs, a prompt's token has one CTA for each four query heads.  An attention row that reads
+stood side by side: `k_x_attn35_l` in exact mode.  In fast mode a prompt's tokens take `k_q4_attn_p` (`q4_attn.inc`: a warp
+for a token and KV head, scores and sums on the matrix units), and one token `k_q4_attn_l2` (`heads_long256.inc`), whose
+cells several CTAs share.  An attention row that reads
 every cell refuses a call that needs the lists (`q4_lists`), so a shape without a row for them stops there too.
-With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`): it reads the keys that one writes.
+With drafts the second token's indexer waits for the first one's (`qmd3_lanes.inc` `ln_dep`), whose keys it reads, and each
+of the two has its own rows of angles.  The draft block attends every cell, however long the context is: it's a guess.
 `make test-gpu-prompts-q4idx` and `make test-exact-gpu-prompts-q4idx` run small files past the limit on the emulator.
+
+The rows of a chunk that fill whole sixteens of positions take the flash attention (`k_flash256_half*`), those before
+and after them `k_attn_gate_256_prefill_half`, as launches of their own (`q_flash_ends`).  That goes for every file with gated
+heads of 256: Qwen3.5's, 3.6's and 3.8's too.  `scripts/gpu/test_fast_lists.sh ends` runs such chunks on the emulator.
 
 A prompt goes through in chunks of up to 2,048 tokens in fast mode (`rows_max` in
 `prog.asm`), not 512 as elsewhere: a chunk reads nearly all of a layer's 256 experts, and a
@@ -964,8 +971,7 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and a card that has run the indexer's
-selection past 2,050 positions.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), and contexts past 2,048 tokens on the L40S.
 
 #### Qwen4 in exact mode
 
@@ -991,7 +997,7 @@ other GPU `TIE_EXACT=1` refuses a Qwen4 file, and `TIE_EXACT=t` runs it for a ch
 A prompt goes through in chunks of up to 2,048 tokens here too (`OC_MAX_CHUNK`), so the rows
 of IQ4_XS experts are made once for all of it.
 
-The context ends at `top_k` (2,048), not at `top_k + 3`: one token's attention has a faster
+On the L40S the context ends at `top_k` (2,048), not at `top_k + 3`: one token's attention has a faster
 kernel for caches of whole tiles of 32 positions.  One that `TIE_MAX_SEQ` sets can be any
 length up to that.
 
@@ -1034,6 +1040,29 @@ and files, tokens/s:
 | A10G | 2,412 | 2,888 | 97.7 |
 | L4 (AWS; the long prompt on Google's g2-standard-4) | 2,089 ± 156 | 2,469 | 66.4 |
 | L40S | 6,279 ± 339 | 7,722 | 138.8 |
+
+*Longer contexts* (December 25, 2026; AWS g5.xlarge and g6.xlarge, driver 595).  Exact mode's 248,320 logits after 2,051,
+2,052, 2,100, 4,000 and 8,000 tokens were the CPU engine's bytes on both cards, in chunks that end at position 2,051, cross
+it or begin behind it, and with the last tokens one at a time: eleven runs on each.  So were the tokens written after 2,040
+and after 4,000.  Tokens/s, from the second run on:
+
+| card | after | fast: reading | writing | llama.cpp v1.2.0: reading | writing | exact: reading | writing |
+|---|---|---|---|---|---|---|---|
+| L4 | 512 | 2,483 | 69.0 | 1,965 ± 163 | 66.0 | 1,167 | 57.9 |
+| | 1,900 | 2,681 | 69.0 | 2,577 | 64.9 | 1,564 | 57.9 |
+| | 4,000 | 2,666 | 68.9 | 2,620 | 64.3 | 1,515 | 57.6 |
+| | 8,000 | 2,622 | 68.8 | 2,594 | 64.3 | 1,480 | 57.5 |
+| | 32,000 | 1,666 | 69.1 | | | 1,147 | 57.8 |
+| A10G | 512 | 3,555 | 109.8 | 2,477 ± 188 | 93.8 | 1,626 | 77.6 |
+| | 1,900 | 4,471 | 109.7 | 3,212 | 94.6 | 2,240 | 77.5 |
+| | 4,000 | 4,486 | 109.8 | 3,302 | 93.4 | 2,163 | 77.6 |
+| | 8,000 | 4,432 | 109.8 | 3,283 | 94.2 | 2,127 | 77.5 |
+| | 32,000 | 2,702 | 110.2 | | | 1,547 | 77.7 |
+
+The contexts were 32,768 in fast mode and 16,384 in exact mode (32,768 for the last line, one run, before `k_q4_attn_p`, whose
+prompt is read faster now).  Fast mode's logits, on 6,000 tokens of [USAGE.md](USAGE.md), were as near to exact mode's past the
+limit as before it: a KL of 0.013 in the mean from there on, 0.024 to 0.026 before, the first choice the same at 119 (L4, before
+`k_q4_attn_p`) and 120 (A10G, with it) of 123 places.  At 32,768 tokens the card had 21,423 MiB in use in fast mode and 22,159 MiB in exact mode.
 
 Fast mode's distance from exact mode on an L4, KL after the same text: a token at a time
 (2,040 places) the median is 0.045 and the mean 0.218, in chunks of 16 (899 places) the mean

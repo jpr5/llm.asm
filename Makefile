@@ -4500,6 +4500,7 @@ test-gpu-prompts-q35moe: $(Q35_TARGET)
 test-gpu-prompts-q4idx: $(Q35_TARGET)
 	$(PYTHON) tests/exact/gpu/test_xheads.py list256
 	sh scripts/gpu/test_fast_lists.sh q4idx
+	sh scripts/gpu/test_fast_lists.sh ends
 # The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
 # without a switch for tests, only those that a card has run start
 .PHONY: test-gpu-mamba-server

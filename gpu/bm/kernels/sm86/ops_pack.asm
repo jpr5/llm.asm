@@ -1564,7 +1564,8 @@ pack_tail_batch:
     ret
 
 ; pack_ctx_max() -> rax: the positions its rows serve at most (0: any): with
-; an indexer (Qwen4), those where every cell is attended (p_qsa), top_k +
+; an indexer (Qwen4), 32,768 on the GPUs that have run it past those where every cell
+; is attended, else those where every cell is attended (p_qsa), top_k +
 ; kpool - 1 (exact mode: whole tiles of 32, as k_x_attn35_c's cache has them: top_k);
 ; in exact mode a qwen35moe file, whose groups of 8 query heads only
 ; k_x_attn35_b and k_x_attn35_c read: the largest context whose logits were
@@ -1578,7 +1579,17 @@ pack_ctx_max:
     add rax,3                           ; kpool 4 (families/qwen4.asm)
 %ifndef SASS_SM120
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
-    jnz .past                           ; past them: exact_q4i.inc, heads_long256.inc, which no card has run
+    jnz .past                           ; past them (exact_q4i.inc, heads_long256.inc): the GPUs that have run it
+    lea rdx,[rel q4_sms]
+.sms:
+    cmp dword [rdx],0
+    je .dense
+    mov ecx,[rel ops_ctx+OC_SMS]
+    cmp ecx,[rdx]
+    je .past
+    add rdx,4
+    jmp .sms
+.dense:
 %endif
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
@@ -1597,6 +1608,8 @@ pack_ctx_max:
     jne .r
     mov eax,32768
 .r: ret
+align 4
+q4_sms:     dd 58, 80, 0                ; SMs (L4 58, A10G 80, L40S 142), then 0
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the

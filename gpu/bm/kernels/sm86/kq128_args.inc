@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/kq128_args.inc - predicates and argument writers of the
-; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89),
+; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles),
 ; the dense IMMA GEMMs' conditions (p_kqd) with M a multiple of 128.
 ;
 ; The gate|up product with its SwiGLU (p_kh_glu, q_kh_glu) writes the down
@@ -474,7 +474,7 @@ p_kg_whole:
     xor eax,eax
     test dword [rdi+OPA_M],127
     jnz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jz .r
     mov edx,[rdi+OPA_WT]
@@ -587,7 +587,7 @@ p_kg:
     xor eax,eax
     test dword [rdi+OPA_M],127
     jnz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jnz kg_split
 .r: ret
@@ -683,7 +683,7 @@ p_kg_glu:
     call p_glu_kq
     test eax,eax
     jz .r
-    call kh_sm89
+    call f35_tiles
     test eax,eax
     jz .r
     mov edx,WT_Q4_K                     ; the 64 x 128 GEMM over both: whole tiles

@@ -19,7 +19,11 @@ audit: they are the reference here) on the same rows:
                    then k_swiglu_quant_q8_xs_batch: the down GEMM's int8 rows,
                    scales and XS, bit for bit (MUFU exact here, as both read it)
 
+  Q5_K             k_kq5g_imma_128 on the GGUF's blocks: the sums computed here
+
   test_kq128.py      (needs nasm, python3 with numpy)
+  XEMU_SCHED=sm120   the same kernels with the barriers, waits and stalls of a Blackwell build,
+                     under its distances (xemu.py), a store's and a load's registers read at any later time
 Exit status 1 on any hazard or difference."""
 import os
 import sys
@@ -30,7 +34,9 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path[:0] = [os.path.join(ROOT, "scripts", "gpu", "xemu"), os.path.join(ROOT, "scripts", "gpu")]
-os.environ.setdefault("XEMU_MEM_WINDOW", "20")      # upstream's kernels' window (audit_dense.py)
+SM120 = os.environ.get("XEMU_SCHED") == "sm120"
+if not SM120:
+    os.environ.setdefault("XEMU_MEM_WINDOW", "20")  # upstream's kernels' window (audit_dense.py)
 import kq_tail  # noqa: E402
 import xemu  # noqa: E402
 
@@ -110,6 +116,42 @@ def rows_q6kg(M, K, rng):
     return p, b.reshape(M, -1), nb * 210
 
 
+def rows_q5kg(M, K, rng):
+    """the GGUF's Q5_K blocks: {d, dmin, scales[12], high[32], codes[128]}; -> the rows, a row's bytes, and what they
+    are: the codes, and d, dmin, scale and minimum of each 32"""
+    nb = K // 256
+    q = rng.integers(0, 32, (M, nb, 256)).astype(np.uint8)
+    d, dm = (np.float32(np.float16(rng.random((M, nb)) * 0.01 + a)) for a in (0.001, 0))
+    s, m = (rng.integers(0, 64, (M, nb, 8)).astype(np.uint8) for _ in "sm")
+    b = np.zeros((M, nb, 176), np.uint8)
+    b[:, :, 0:2], b[:, :, 2:4] = (f16(x).view(np.uint8).reshape(M, nb, 2) for x in (d, dm))
+    b[:, :, 4:8] = s[:, :, :4] | (s[:, :, 4:] >> 4) << 6
+    b[:, :, 8:12] = m[:, :, :4] | (m[:, :, 4:] >> 4) << 6
+    b[:, :, 12:16] = s[:, :, 4:] & 15 | (m[:, :, 4:] & 15) << 4
+    for g in range(4):
+        lo, hi = q[:, :, 64 * g:64 * g + 32], q[:, :, 64 * g + 32:64 * g + 64]
+        b[:, :, 16:48] |= (lo >> 4) << 2 * g | (hi >> 4) << 2 * g + 1
+        b[:, :, 48 + 32 * g:80 + 32 * g] = lo & 15 | (hi & 15) << 4
+    return b.reshape(M, -1), nb * 176, (q, d, dm, s, m)
+
+
+def q5(new, M, K, B, n):
+    """k_kq5g_imma_128 in n ranges (0: whole tiles) -> its outputs, and what they are in binary64"""
+    rng, mem = np.random.default_rng(11), xemu.Memory()
+    r = rng.bit_generator.state
+    _, _, Xq, XS, st, T = setup(mem, "q4k", M, K, B, rng)
+    rng.bit_generator.state = r
+    W, stride, (q, d, dm, s, m) = rows_q5kg(M, K, rng)
+    y = gemm128(new, mem, "q5kg", M, K, B, mem.put(W), stride, Xq, XS, st, n, "fwd")
+    x = mem.get(Xq, np.int8, T * K).reshape(T, K // 32, 32)[:B].astype(np.int64)
+    xs = mem.get(XS, np.float32, K // 16 * T).reshape(K // 64, T, 4)[:, :B].astype(np.float64)
+    sx, ss = (xs[:, :, a:a + 2].transpose(1, 0, 2).reshape(B, K // 32) for a in (0, 2))
+    dots = np.einsum("mki,bki->bmk", q.reshape(M, K // 32, 32).astype(np.int64), x)
+    a = (d[:, :, None].astype(np.float64) * s).reshape(M, -1)
+    c = (dm[:, :, None].astype(np.float64) * m).reshape(M, -1)
+    return y, (np.einsum("bmk,bk,mk->bm", dots, sx, a) - np.einsum("bk,mk->bm", ss, c)).reshape(-1)
+
+
 def setup(mem, wt, M, K, B, rng):
     T = (B + 127) // 128 * 128
     if wt in ("q4kg", "q6kg"):                                    # two forms of the same weights: W, and the stride, are pairs
@@ -138,6 +180,7 @@ def order(grid, how):
 
 KERNELS = {"q4k": ("k_gemm_kq4_imma_64x128", "k_kq4_imma_128", "k_kq4_glu_128", 0xD000),
            "q4kg": ("k_gemm_kq4_imma_64x128", "k_kq4g_imma_128", "k_kq4g_glu_128", 0xD000),
+           "q5kg": (None, "k_kq5g_imma_128", None, 0xD000),
            "q6kg": ("k_gemm_kq6_imma_64x128", "k_kq6g_imma_128", None, 0xD400),
            "q6k": ("k_gemm_kq6_imma_64x128", "k_kq6_imma_128", "k_kq6_glu_128", 0xD400)}
 
@@ -169,7 +212,7 @@ def gemm128(k, mem, wt, M, K, B, W, stride, Xq, XS, st, n, how):
     if n:
         q = (xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64)
              .d(0x180, M // 128).d(0x184, n))
-        k.launch({"q6kg": "k_kq_fixup_128e", "q4kg": "k_kq_fixup_128w"}.get(wt, "k_kq_fixup_128"), (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
+        k.launch({"q6kg": "k_kq_fixup_128e", "q4kg": "k_kq_fixup_128w", "q5kg": "k_kq_fixup_128w"}.get(wt, "k_kq_fixup_128"), (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
     return mem.get(Y, np.float32, B * M)
 
 
@@ -265,13 +308,16 @@ def reuse():
 
 
 def main():
-    ok = static()
-    ok &= reuse()
+    ok = SM120 or static() & reuse()
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
-    new = kernels('%include "kq128.inc"\n')
-    ok &= tail(ref)
+    new = kernels((xemu.sm120() if SM120 else "") + '%include "kq128.inc"\n')
+    ok &= SM120 or tail(ref)
     try:
-        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k q6kg").split():
+        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q5kg q6k q6kg").split():
+            if wt == "q5kg":
+                for M, K, B, n in ((256, 512, 100, 0), (128, 2560, 200, 0), (256, 512, 300, 5), (128, 512, 128, 3), (128, 512, 128, 8)):
+                    ok &= report("q5kg M=%d K=%d B=%d, %s" % (M, K, B, "%d ranges" % n if n else "whole tiles"), *q5(new, M, K, B, n), exact=False)
+                continue
             # whole tiles, against the 64 x 128 kernel
             for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt[:3] == "q4k") + [(256, 2560, 60)] * (wt == "q6kg"):
                 mem = xemu.Memory()

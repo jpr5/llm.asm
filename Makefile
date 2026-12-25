@@ -4078,6 +4078,8 @@ test-spark-steps-emu:
 test-arm64-engine:
 	$(PYTHON) -B gpu/arm64/gen.py --check
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py launches
+	$(PYTHON) -B gpu/arm64/tests/att_test.py
+	XEMU_SCHED=sm120 $(PYTHON) -B gpu/arm64/tests/att_test.py
 # Qwen3-4B's four recorded questions on a Spark (gpu/spark/ask.py): the job's
 # verdicts, the engine reading a file of that shape against the model
 test-spark-ask:
@@ -4088,10 +4090,15 @@ test-spark-pace:
 # Beside llama.cpp and vLLM (gpu/spark/versus.py), with stand-ins for all three
 test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
+# A prompt's matrix products one by one (gpu/spark/gemm.py): small ones, today's
+# kernels and the int8 ones on the SASS emulator, against sums in binary64
+test-spark-gemm:
+	$(PYTHON) -B gpu/spark/gemm_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py turned
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm
+	$(PYTHON) -B gpu/arm64/tests/engine_test.py fast --cpu build/asm-llm --how 243
 # A request whose graph the GPU has no kernel for, or never finishes, ends in an
 # error, in the GPU container and the no-OS GPU image, without a GPU: the null
 # family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
@@ -4171,6 +4178,7 @@ test-gpu-gated:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_kq128.py
 # Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
 # replace, bit for bit, and the static pass
 .PHONY: test-gpu-fast35

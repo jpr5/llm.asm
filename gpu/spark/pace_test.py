@@ -95,6 +95,14 @@ def main():
     small = [sum(names[l["at"]] == "k_gemm_q4_k_hmma_sm86" and l["grid"] == (8, 304, 1) for l in m.list) for m in machines]
     t.check("--tiles: a chunk's matrices in small tiles and in large ones, in turn", rc == 0 and not left and new == [False, True] * 3 and
             small == [36 * 3 * ask.ROUNDS, 0] * 3 and "fast mode alone" in out and "exact mode wrote" not in out and out.count(" 19456 x 2560    36 x ") >= 4 and "T products/s" in out, (new, small, out))
+    machines = [gpu() for _ in range(8)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file, "--next"], 0)
+    print(out)
+    new = [{names[l["at"]] for l in m.list} & {"k_att128", "k_att128f", "k_causal_gqa_hmma_batch_f16_outf16", "k_gemm_q4_k_hmma_sm86", "k_kq4_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}
+           for m in machines]
+    ways = [{"k_causal_gqa_hmma_batch_f16_outf16", "k_gemm_q4_k_hmma_sm86"}, {"k_att128", "k_gemm_q4_k_hmma_sm86"}, {"k_att128f", "k_kq4_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}]
+    t.check("--next: a prompt's attention with the present kernel and the new one, then its matrices in 8 bits too, in turn", rc == 0 and not left and
+            new[:6] == ways * 2 and new[6] == ways[0] and new[7] in ways[1:] and "fast mode alone" in out, (new, out))
     rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
     t.check("a wrong token ends it", rc == 1 and "OTHER TOKENS than" in out and len(left) == 1, out)
     rc, out, log, left = t.job(program, [gpu(), gpu(runs=4000), gpu()], pace, [file], 0)
@@ -114,10 +122,11 @@ def main():
            for m in machines]
     t.check("Qwen3.5-4B, --tiles: Qwen3's kernels and its own, in turn", rc == 0 and new[0][0] > 0 and new == [[new[0][0], 0], [0, new[0][0]]] * 3 and
             out.count("  9216 x 2560 ") >= 4, (new, out))
-    rc, out, machines = ask_test.second(d, program, image, pace, ["--delta"], pace.NAMES, 6)
-    new = [sorted({(names[l["at"]][len("q35_k_delta128_prefill"):], l["grid"][0]) for l in m.list if names[l["at"]].startswith("q35_k_delta128_prefill")}) for m in machines]
-    t.check("Qwen3.5-4B, --delta: parts of eight, four and two columns", rc == 0 and new[:5] == [[("", 128)], [("_c4", 256)], [("_c2", 512)], [("", 128)], [("", 128)]] and
-            "fast mode alone" in out, (new, out))
+    rc, out, machines = ask_test.second(d, program, image, pace, ["--next"], pace.NAMES, 8)
+    new = [{names[l["at"]] for l in m.list} & {"k_att256", "q35_k_flash256_half", "q35_k_gemm_q5k_hmma_t", "k_gemm_q4_k_hmma_sm86", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"} for m in machines]
+    ways = [{"q35_k_flash256_half", "q35_k_gemm_q5k_hmma_t", "k_gemm_q4_k_hmma_sm86"}, {"k_att256", "q35_k_gemm_q5k_hmma_t", "k_gemm_q4_k_hmma_sm86"},
+            {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128"}]
+    t.check("Qwen3.5-4B, --next: the same", rc == 0 and new[:6] == ways * 2 and new[6] == ways[0] and new[7] in ways[1:] and "fast mode alone" in out, (new, out))
 
     smi = os.path.join(d, "nvidia-smi")
     with open(smi, "w") as f:

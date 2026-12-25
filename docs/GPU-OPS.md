@@ -675,17 +675,42 @@ caches and convolution rows of its own.  A sliding layer's cache is a ring.  The
 | Op | Name | What it computes |
 | --- | --- | --- |
 | 31 | `res_mix` | the row's state: IN2[b, first + n - 1] = rmsnorm(IN[b]) without weights (without `in`: as it is); then, with W0, for each of its rows q (four at most) OUT, A3, A4, A5 = the n states from `first` on, summed by the softmax of state . q / sqrt(K) |
-| 41 | `res_ctl` | OUT = IN - f IN + g IN2, u = W0 [rmsnorm(IN), rmsnorm(IN2)], f = tanh(W1 u), g = tanh(W2 u) |
+| 41 | `res_ctl` | OUT = IN - f IN + g IN2, u = W0 [rmsnorm(IN), rmsnorm(IN2)], f = tanh(W1 u), g = tanh(W2 u); A3: u's rows |
 | 42 | `conv_res` | OUT (+)= (IN + the causal convolution of kernel 4 over IN's rows, W0 the taps [M][4]) `c`; IN2: four more taps a head and row; the state is the layer's last three rows |
 | 43 | `heads` | each head's `hdim` values of IN times `scale`'s, cut to a length of `max` (without it: rmsnorm), times `tau`'s value for the position; into OUT, or into a `cache` at the position's row |
 | 44 | `attn_rel` | attention without RoPE: a score plus the sum of A3's 16 factors times W0's row for the distance; IN2 a sink a head and row; `window`, `ring` |
 
 The experts are NVFP4, or Q8_0 rows (Q5_K becomes Q8_0), on `moe_lists_args.inc`: gate and up are one
 matrix (`flags=4`), `act=4` is SiTU, `gs` and the router's `ds` the file's scales per expert.  `cv_nvfp4`
-(`ink_args.inc`) lays a row out as nibbles in order, then the scale bytes.  A token's experts take
-`k_x_gr_nv`, a chunk's `k_x_gs_nv`.  The other kernels are in `exact_ink.inc`, and `k_x_attn_i` is
-`exact_attn.inc`'s.  They keep the contract's steps, so both modes run them.  Fast mode has its own kernels
-for the Q8_0 matrices and the norms.
+(`ink_args.inc`) lays a row out as nibbles in order, then the scale bytes.
+
+Kernels of the contract's steps are in `exact_ink.inc`:
+
+- `res_mix` `k_x_ink_mix`, `conv_res` `k_x_ink_conv`, `heads` `k_x_ink_heads`, the router's choice `k_x_ink_route`, the
+  activation `k_x_ink_act`.
+- `res_ctl` is two launches, u and then the rest: `k_x_ink_dn1` and `_up1` for one token, `_dn8` and `_up8` in tiles of
+  eight tokens.
+- `attn_rel` is `k_x_attn_i` (`exact_attn.inc`) for one token and `k_x_attn_iq` (`muse_attn.inc`), which takes eight tokens
+  and up to four query heads a workgroup, for a chunk.
+- A token's experts take `k_x_ge_nv`, a chunk's `k_x_gs_nv`, with a workgroup for each tile of 64 tokens that the lists fill
+  (`k_x_nm_tiles`).
+
+Fast mode has kernels of its own in `ink_fast.inc`:
+
+- `k_g_ink_tile`, a chunk's products with NVFP4 rows, on `gemma_tile.inc`'s tiles of 128 rows by 64 tokens.  A weight times its
+  scale fits a half exactly, so an `HMMA.16816` takes the 16 weights of a scale, and nothing is left to do between two of
+  them.  The inputs are halves too, rounded from their int8 codes.
+- `k_g_attn_i`, a chunk's attention in tiles of 32 queries by 32 keys, and `k_g_attn1_i`, one token's with 16 warps a query
+  head.  Both are Gemma 4's (`GF_ATTN`, `GF_ATTN1` in `gemma_fast.inc`) with the bias, the sinks and an f32 cache.
+- `k_g_ink_mix`, `k_g_ink_act` and `k_g_ink_route`, near the exact ones, and `k_g_ink_dn1` and `k_g_ink_up1` for one token's
+  `res_ctl`.
+
+For one token fast mode takes exact mode's kernels for the Q8_0 matrices, the norms before them and the gate.  A prompt goes in
+chunks of up to 2,048 tokens (`rows_max`), as with other files of 128 experts.  k and v are one lane, and q, the bias's
+factors, the sinks and the gate another.  A chunk in fast mode has no lanes, because its int8 rows have one place.
+
+`test_xregs.py` also checks that a workgroup's threads times its registers fit an SM's 65,536.  A launch past that
+gives an exception on a card, and the emulator doesn't notice.
 
 Without a GPU: `make test-exact-gpu-prompts-ink` runs each kernel on the emulator against the contract's
 reference and compares the logits of two small files with the CPU engine's, byte for byte, the first 256 of them:
@@ -693,28 +718,36 @@ prompts of 1 to 20 tokens, in chunks of 4 and 8 too, and generated tokens, past 
 distance and `log_scale_floor`.  `make test-gpu-prompts-ink` holds fast mode's logits close to the CPU's, on a file
 that uses all its experts.  In the others a rounding can pick another expert.  `make test-gpu-ink-server` starts the
 container's engine with a small file, and records the graphs of the real model's shape in both modes, with
-contexts of 4,096 and 32,768.  A generated token takes about 1,550 launches.
+contexts of 4,096 and 32,768.
 
-On an L4 (driver 595.112.07, December 24, 2026) with Unsloth's UD-Q4_K_M file ([MODELS.md](MODELS.md#inkling-2-gguf)):
+On an L4, an A10G and an L40S (AWS g6, g5 and g6e.xlarge, driver 595.112.07, December 25, 2026) with Unsloth's UD-Q4_K_M
+file ([MODELS.md](MODELS.md#inkling-2-gguf)), the same on all three:
 
 - Exact mode: the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 1,520 tokens, after 8 and 16
-  tokens more, and at 1,536 places of six other chats, one token at a time and 16 at a time.  Three greedy answers of 57,
-  200 and 200 tokens are the CPU's.
-- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off): 0.0021 at 3,840
-  places of the model's own answers, exact mode 0.0021, llama.cpp with its default settings 0.0021.  At 1,536 places of
-  documents in a question: 0.066, 0.079 and 0.078.  Seven questions through the server got correct answers.
+  tokens more, and at 1,536 places of six other chats, one token at a time and 96 places 16 at a time.  Three greedy
+  answers are the CPU's.
+- Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off): 0.0022 at 3,840
+  places of the model's own answers, exact mode 0.0021.  At 1,536 places of documents in a question: 0.078 and 0.079.
+
+Seven questions through the server in fast mode, on the A10G and the L40S: four answers are the CPU's, the other three are
+worded another way and right.
 
 | Tokens a second | prompt of 512 | prompt of 2,048 | writing |
 | --- | --- | --- | --- |
-| fast mode | 921 | 568 | 34.1 |
-| llama.cpp v1.2.0 | 1,332 | 1,337 | 48.6 |
+| L4, fast mode | 1,538 | 1,879 | 49.4 |
+| L4, exact mode | 1,201 | 1,092 | 44.9 |
+| L4, llama.cpp v1.2.0 | 1,334 | 1,354 | 49.1 |
+| A10G, fast mode | 2,111 | 2,597 | 79.9 |
+| A10G, exact mode | 1,694 | 1,627 | 66.6 |
+| A10G, llama.cpp v1.2.0 | 1,698 | 1,872 | 71.1 |
+| L40S, fast mode | 4,620 | 6,530 | 113.2 |
+| L40S, exact mode | 4,060 | 3,879 | 94.9 |
+| L40S, llama.cpp v1.2.0 | 5,070 | 4,626 | 106.6 |
 
-Exact mode reads 910 and 556 tokens a second there and writes 31.6.
+In a prompt of 512 tokens on the L40S `k_g_ink_tile` takes half of fast mode's time.
 
-In a prompt of 2,048 tokens `k_x_attn_i` takes 55% of fast mode's time, `k_x_gs_nv` 23% and `k_x_ink_ctl` 10%.  For a
-generated token the Q8_0 matrices take 30%, `k_x_ink_ctl` 25% and `k_x_gr_nv` 23%.
-
-Not run on a card: the A10G, the L40S, prompts past 2,048 tokens, exact mode through the server.
+Not run on a card: prompts past 2,048 tokens, exact mode through the server, and on the L4 fast mode through the server
+with these kernels.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 
@@ -3482,6 +3515,8 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
+| `k_g_attn_i`, `k_g_attn1_i` | `ink_fast.inc` | the two above for Inkling 2: an f32 cache, a bias by distance, sinks |
+| `k_g_ink_tile` | `ink_fast.inc` | fast mode's prompt GEMM on NVFP4 rows by expert, on HMMA.16816, 128 rows by 64 tokens a tile |
 | `k_g_geglu`, `_q8` | `gemma_fast.inc` | the GELU gate, as f32 in place or as the down GEMM's int8 rows |
 | `k_x_norm_mix1`, `_mix2`, `_mix1_120`, `_mix1_168` | `gemma_mix.inc` | both modes, `norm_mix`: one product's rows in or two, and rows of the 12B's and 31B's lengths |
 | `k_x_rdots_1`, `k_x_rdots_c` | `gemma_route.inc` | both modes, the router's logits for a few tokens, and in tiles of 32 tokens by 16 experts |

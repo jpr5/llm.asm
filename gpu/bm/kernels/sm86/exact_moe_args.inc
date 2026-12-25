@@ -633,6 +633,8 @@ P_NEWE p_xmg_few
 P_NEWE p_x4_mg_gr
 P_NEWA p_h_att_b
 P_NEWA p_h_att_o
+P_NEWA p_x_att_b
+P_NEWA p_x_att_o
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs
@@ -698,7 +700,7 @@ align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
-x_newa_ran:     dd 1, 58,  -1
+x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:

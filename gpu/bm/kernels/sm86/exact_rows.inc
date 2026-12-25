@@ -31,12 +31,12 @@ EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att,
 ; a chunk's rows with groups of 4: 8 tokens a CTA (exact_attnb.inc; 100 KB
 ; carveout: one CTA a SM)
 %ifndef X_NO_KEEP
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_bk, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b_na, 0, k_x_attn_bk, 248, 0x18000, 256, 1, a_x_attn_bk, 0, 26, 0
 %endif
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_b, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
-; ... with any other group: 32 tokens of one query head a CTA; under test
+; ... with any other group: 32 tokens of one query head a CTA
 %ifndef X_NO_KEEP
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_o, 0, k_x_attn_o, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_o_na, 0, k_x_attn_o, 252, 0x18000, 256, 1, a_x_attn_o, 0, 26, 0
 %endif
 ; a chunk's rows with a group of 4 or more: K through a shared tile (100 KB
 ; carveout: two CTAs a SM)

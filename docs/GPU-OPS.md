@@ -2949,7 +2949,9 @@ which thread holds what:
   takes the positions of its own window from them. Its tiles take turns in two
   places, the next one's rows on the way while the warps read this one.
 - `k_x_attn_p` (`exact_attnp.inc`) is `k_x_attn_b` for prompts of more than one chunk,
-  under test: no card has run it. It reads the keys once. Each chunk's outputs, `M_c` and
+  under test: an A10G and an L40S have run it, with `k_x_attn_bk`'s bytes. At 8,000 tokens it
+  was 5% quicker than that one on the A10G and as quick on the L40S, but its memory ends at about
+  14,000 positions with Qwen3-4B, and that is 256 MiB. It reads the keys once. Each chunk's outputs, `M_c` and
   `S_c` go to GPU memory (`OC_XATT`, up to 256 MiB, taken only with the kernels under
   test), and the merge comes after the last chunk. Its tiles take turns as
   `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
@@ -2983,18 +2985,19 @@ and 1,100 ids and, one token at a time, 40 and 600. On an L4 and an L40S
 (December 23): both models' for prompts of 7, 40, 600 and 1,200 ids, with the
 eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
 
-**Other groups, and one pass over the chunks.** An L4 takes `k_x_attn_o_h64` and `k_x_attn_bk_h64`,
-which it has run (`x_newa_ran` in `exact_moe_args.inc`); the others, and all of them on other
-GPUs, are under test (`TIE_EXACT=t`).
+**Other groups, and one pass over the chunks.** The A10G, the L4 and the L40S take `k_x_attn_o`,
+`k_x_attn_bk` and their `_h64`, the cards that have run them (`x_newa_ran` in `exact_moe_args.inc`).
+On other GPUs these are under test (`TIE_EXACT=t`), and `k_x_attn_d` is everywhere.
 
 - `k_x_attn_o`, `k_x_attn_o_h64`: a prompt with any number of query heads a KV head. A CTA
   takes 32 tokens of one query head, a warp four tokens one after the other, and reads each K and
   V row once. The four tokens end at up to four different positions, so each has its own
   count in the max, the sum and the output. Until now such a file (SmolLM2 and
   Qwen3-1.7B, Phi-4-mini, Qwen2.5) read the cache anew for each token.
-- `k_x_attn_ca`, `k_x_attn_ma` and their `_h64`: one token with such groups, a CTA a chunk of 512
-  positions, then the merge. A group of 1 to 3 fills a CTA's four places with its last head
-  again; 5 to 8 heads take two CTAs. On the emulator only.
+- `k_x_attn_d` (`exact_attnd.inc`), `k_x_attn_ma` and their `_h64`: one token with a group of any
+  size, a CTA a chunk of 512 positions, then the merge. A group of 1 to 3 fills a CTA's four places
+  with its last head again; 5 to 8 heads take two CTAs. Eight warps share the scores and the
+  softmax, and a warp's next reads are on their way while it computes. On the emulator only.
 - `k_x_attn_bk`, `k_x_attn_bk_h64`, `k_x_attn_bwk_h64`, and `k_x_attn_o*` too: a chunk's output needs its own max and sum
   alone, so it waits in device memory until all are known, and the scores are computed once,
   not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
@@ -3012,6 +3015,26 @@ these, beside our fast mode:
 
 The logits after 1,700 and 7,000 tokens were the bytes of the kernels before for both files, on that L4 and
 on an A10G. SmolLM2's after 3, 20, 130 and 300 were the CPU engine's.
+
+An A10G (g5.xlarge) and an L40S (g6e.xlarge), December 24, 2026, exact mode, milliseconds for a prompt, the
+kernels before / these, and our fast mode. These ran with the matrix tiles of 128 rows (`exact_gemmw.inc`, under
+test); with the official ones of 64 a prompt of 512 tokens took up to 5% longer on the A10G, and between 3% less
+and 2% more on the L40S.
+
+| | A10G, 2,048 tokens | fast | 8,000 | fast | L40S, 2,048 | fast | 8,000 | fast |
+|---|---|---|---|---|---|---|---|---|
+| SmolLM2-1.7B Q4_K_M | 2,848 / 268 | 147 | 2,003 (new) | 812 | 722 / 105 | 66 | 801 (new) | 340 |
+| Llama-3.2-1B Q4_K_M | 203 / 166 | 86 | 1,839 / 1,275 | 429 | 80 / 66 | 41 | 706 / 495 | 198 |
+| Qwen2.5-0.5B Q8_0 | 265 / 112 | 53 | 3,581 / 854 | 349 | 112 / 46 | 30 | 1,371 / 359 | 188 |
+| Phi-4-mini Q4_K_M | 1,720 / 452 | 313 | | | 585 / 193 | 115 | | |
+| Qwen3-4B Q4_K_M | 692 / 555 | 318 | 6,058 / 4,104 | 2,082 | 288 / 240 | 132 | 2,475 / 1,730 | 670 |
+
+On an L4 (g6.xlarge) the same day Qwen3-4B took 973 / 781 (fast 390) at 2,048 tokens and 8,335 / 5,874 (1,981)
+at 8,000, and Phi-4-mini 1,819 / 629 (352) at 2,048. There the logits of each of 40 written tokens were the bytes of the
+kernels before too, after prompts of 1 to 7,000 tokens.
+
+The logits after prompts of 700, 1,700, 4,000 and 7,000 tokens (Phi-4-mini: to 4,000) were the bytes of the kernels before for every file
+on both cards, and after 3, 20, 130 and 300 tokens the CPU engine's.
 
 ### Two programs on one card
 

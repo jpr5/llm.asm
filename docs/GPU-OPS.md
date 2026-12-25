@@ -3921,6 +3921,10 @@ fast mode against exact mode on the A10G, 26B-A4B after 14 such prompts:
 (*: another first choice than exact mode's.  Near ties are the ones after 560 tokens, 0.02 between
 the two words, and after 1,500, 0.26.)
 
+Long prompts in the chat format are not like that.  On the L4, 16 prompts of 1,904 tokens, six answers and articles in a
+row, gave 26B-A4B's fast mode a mean KL of 0.0005 from exact mode, 0.007 at most, and the same first choice each time; the 256 tokens
+written after them 0.0032, with the same first choice in 99.6%.  Chunks of 512 tokens instead of one of 2,048 gave the same picture.
+
 Of the five recorded requests ([EXACT.md](EXACT.md#reference-answers)), 26B-A4B in fast mode with
 the older kernels gives four recorded texts word for word, and the sampled one goes on differently
 after a sentence and a half.  The 31B gives all five.
@@ -3932,37 +3936,60 @@ after a sentence and a half.  The 31B gives all five.
 | L4 | fast | 3,310 | 3,960 | 63.7 |
 | | exact | 2,560 | 2,240 | 59.6 |
 | | llama.cpp v1.2.0 | 3,065 | 3,124 | 61.8 |
-| A10G | fast | 4,950 | 5,560 | 111.4 |
-| | exact | 3,830 | 3,250 | 101.9 |
+| A10G | fast | 4,955 | 5,590 | 111.4 |
+| | exact | 3,830 | 3,250 | 101.3 |
 | | llama.cpp v1.2.0 | 4,197 | 4,125 | 103.6 |
-| L40S | fast | 11,050 | 14,040 | 160.4 |
-| | exact | 8,770 | 8,000 | 145.4 |
+| L40S | fast | 10,970 | 14,290 | 160.8 |
+| | exact | 8,820 | 8,230 | 145.7 |
 | | llama.cpp v1.2.0 | 10,772 | 10,458 | 149.3 |
 
 The 12B:
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L4 | fast | 1,840 | 1,930 | 32.0 |
-| | exact | 1,140 | 960 | 29.2 |
-| | llama.cpp v1.2.0 | 1,875 | 1,843 | 32.1 |
-| A10G | fast | 2,897 | 2,781 | 60.2 |
-| | exact | 1,747 | 1,392 | 54.3 |
+| L4 | fast | 1,910 | 2,020 | 32.2 |
+| | exact | 1,280 | 1,080 | 29.8 |
+| | llama.cpp v1.2.0 | 1,940 | 1,890 | 32.4 |
+| A10G | fast | 2,896 | 2,806 | 60.0 |
+| | exact | 1,879 | 1,506 | 54.3 |
 | | llama.cpp v1.2.0 | 2,789 | 2,686 | 59.2 |
-| L40S | fast | 7,380 | 7,490 | 85.9 |
-| | exact | 4,270 | 3,670 | 78.5 |
+| L40S | fast | 7,460 | 7,680 | 85.9 |
+| | exact | 4,720 | 4,030 | 78.8 |
 | | llama.cpp v1.2.0 | 6,992 | 6,831 | 85.0 |
 
 On the L4, prompts of 512 tokens of the 12B are still 2% behind llama.cpp.  The card draws its 72 W there, so its clock falls with
-either engine.
+either engine.  Keeping the state block, which every kernel reads, in the card's memory instead of the computer's made no difference there.
 
 The 31B:
 
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
-| L40S | fast | 2,810 | 2,850 | 37.3 |
-| | exact | 1,710 | 1,430 | 32.7 |
+| L40S | fast | 2,930 | 2,950 | 37.3 |
+| | exact | 1,830 | 1,560 | 32.7 |
 | | llama.cpp v1.2.0 | 2,765 | 2,600 | 35.8 |
+
+**Where exact mode's time goes.**  A prompt of 512 tokens, milliseconds in each kind of kernel (`TIE_PROF`, which slows
+both modes a little), exact / fast.  Exact mode took the matrices in tiles of 64 rows in these runs:
+
+| | 12B, L4 | 12B, A10G | 12B, L40S | 31B, L40S |
+|---|---|---|---|---|
+| Q4_K matrices | 289 / 193 | 201 / 129 | 81 / 49 | 210 / 133 |
+| Q6_K matrices, and `attn_v` beside them, as Q8_0 rows | 64 / 45 | 44 / 22 | 18 / 10 | 48 / 26 |
+| GELU | 20 / 0 | 12 / 0 | 5 / 0 | 9 / 0 |
+| attention and RoPE | 36 / 16 | 24 / 16 | 11 / 6 | 25 / 12 |
+| norms and the rest | 16 / 15 | 12 / 11 | 5 / 6 | 10 / 10 |
+| together | 425 / 269 | 293 / 178 | 120 / 71 | 302 / 182 |
+
+- Six tenths of the difference is in the Q4_K matrices.  For 64 rows by 64 tokens and 256 weights a row, a warp of exact mode
+  issues 5,940 instructions in tiles of 64 rows and 5,690 in tiles of 128, fast mode 4,270 (counted on the emulator).
+  1,024 of them are the block minimums, a multiply-add for each output and block of 32, which the contract adds up in chains of their
+  own.  Fast mode has the tensor cores do them in TF32, whose 10 bits of mantissa exact mode can't take.
+- Fast mode has the GELU in the tile that makes gate and up.  Exact mode writes both to memory and reads them again.
+- Exact attention keeps K and V in 32 bits and adds each score up in the contract's order.
+- The exact speeds of the 12B and the 31B above are from `exact_gemmw.inc`'s tiles of 128 rows.  `exact_gemml.inc`'s, which load whole
+  cache lines and which every matrix of the two fits, take their place now.  Left to gain without another contract: the GELU in the tile.
+- A longer prompt gives attention more of it: at 2,048 tokens 28% for the 31B on the L40S and 27% for the 12B on the A10G.
+- Loads that tell the L2 cache to give up the weights' lines first (`L2::evict_first`) changed nothing in fast mode for the 12B on the L4.
 
 TIE's are `lbench` runs at a context of 4,096 tokens, llama.cpp's `llama-bench` with flash attention, its faster setting, on the
 same machine and file, one after the other.  Each is the median of the runs after the first: of a few rounds of ours their mean, of

@@ -547,7 +547,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
-| AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | built and run (g6.xlarge, us-west-2; [below](#on-awss-gpu-instances)); g5 and g6e not tried |
+| AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | **built and run** (g5.xlarge, g6.xlarge and g6e.xlarge, us-west-2; [below](#on-awss-gpu-instances)) |
 | AWS | none: the no-OS CPU image on Intel, AMD and Graviton, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS CPU image | **built and run** (c7i, c7a and c7g.xlarge, us-west-2; [below](#on-awss-cpu-instances)) |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 
@@ -1172,7 +1172,7 @@ How to use it: [RECEIPTS.md](RECEIPTS.md#receipts-of-the-no-os-image).
 ### On AWS's GPU instances
 
 The no-OS GPU image ([gpu/README.md](../gpu/README.md#the-bare-metal-gpu-image-bm_gpu)) attests with NitroTPM on EC2's g5
-(A10G), g6 (L4) and g6e (L40S).  It ran on a g6.xlarge ([Tested](#tested)); not yet on the A10G and the L40S.  Only our own code and
+(A10G), g6 (L4) and g6e (L40S).  It ran on all three ([Tested](#tested)).  Only our own code and
 NVIDIA's firmware start there: no operating system and no NVIDIA driver (`x86/baremetal/platform/nitro.asm`).
 
 **What it shows.**  AWS vouches that the instance started this image, with this model, these settings and this GPU firmware.  With a receipt, that it gave
@@ -1201,7 +1201,7 @@ It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` ta
 - **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  It can't be added to an AMI that exists.  Without it, and
   outside AWS, the image measures nothing, and `/v1/attestation` is a 404.
 - **Receipts need exact mode**: `TIE_EXACT=1` in the user data.
-- **A request for evidence holds up the others** while NitroTPM answers, 0.08 s on the g6.xlarge.
+- **A request for evidence holds up the others** while NitroTPM answers, about 0.1 s.
 - **The document names your instance** (`module_id`), and AWS's signature covers that.  Whoever gets the evidence can read it.
 
 ```bash
@@ -1366,6 +1366,16 @@ them with the quote:
   passed.  Refused: another image, other settings, another model, no `--attest-platform`, no token, a changed answer or
   receipt, another request, and evidence for a nonce alone.  After a reboot, and after a stop and a start, new evidence
   passed.  A changed image was not started on AWS.
+- The same on a g5.xlarge (A10G) and a g6e.xlarge (L40S), us-west-2, December 24, 2026: private AMIs of Qwen3-4B and
+  Qwen3.5-4B Q4_K_M, built from 4a3d2197 with the release's own scripts, each on both cards.  Passed on each: the evidence, before the first
+  question; the five answers recorded from the CPU engine, with evidence for each receipt; four people chatting for 3 or 10
+  minutes while somebody asked for evidence every second, every answer right and all evidence good; 20 requests for evidence at once.  Refused:
+  another boot file, other settings, another model, no `--attest-platform`, no token, a changed receipt, and from the
+  saved files a changed answer, a changed receipt, another request, and evidence for a nonce alone.  After a reboot, and on the A10G after a stop
+  and start, new evidence passed, the answers were the same, and the server gave no evidence for a receipt from before; with the
+  evidence saved for it, that receipt still passed.  `tie replay` and `scripts/tie replay` gave the same tokens and text on an x86-64 CPU, and
+  for Qwen3-4B on the L40S also on an ARM64 one.  EC2 needs about 5 minutes to stop or end such a machine, although the image switches
+  itself off at once.
 - The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
   2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
   Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and

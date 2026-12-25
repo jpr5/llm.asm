@@ -16,8 +16,11 @@
 ;   [0x180] u32 used (<= 32)  [0x188] u32 OUT row stride (u32s); and
 ;   [0x190] b f32 [E]  [0x198] f32 scale  [0x19c] u32 flags 1: normalized
 ; ----------------------------------------------------------------------------
+; XNMR name, ink: the kernel. ink (k_x_ink_route, Inkling 2): the weights are fl(fl(p_j / fl(S +
+; 1e-20)) scale), and with c0[0x1a0] f32 [E], a scale an expert's output has, or 0, that times it
+%macro XNMR 2
 align 256
-k_x_nm_route:
+%1:
     X_ENTRY
     S_S2R               R3, SR_TID_X, CTRL_WR(0, 1)            ; lane
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -88,8 +91,12 @@ k_x_nm_route:
     S_FADD_R            R51, R51, R52, CTRL_ALU(6), PRED_P1
     %assign _q (_q + 1)
     %endrep
+    %if %2
+    S_FADD_I            R51, R51, 0x1e3ce508, CTRL_ALU(6)      ; 1e-20
+    %else
     S_MOV_I             R52, 0x38800000, CTRL_ALU(6)           ; 2^-14
     XMAX                R51, R51, R52, P1
+    %endif
     XDIV                R53, R105, R51, R80
     S_MOV_C0            R52, 0x19c, CTRL_ALU(1)
     S_MOV_C0            R54, 0x198, CTRL_ALU(1)                ; scale
@@ -102,6 +109,16 @@ k_x_nm_route:
     S_SEL_R             R53, R53, R105, P1, CTRL_ALU(6)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_FMUL_R            R53, R53, R54, CTRL_ALU(6)
+    %if %2
+    S_MOV_C0            R12, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x1a4, CTRL_ALU(6)
+    S_LOP3_R            R14, R12, R13, LOP3_OR, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R49, 4, R12, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R14, 0, CTRL_YLD(13)
+    S_LDG_E             R14, R12, 0, CTRL_WR(0, 2), PRED_P1
+    S_NOP               CTRL_WAIT(1, 6)
+    S_FMUL_R            R53, R53, R14, CTRL_ALU(6), PRED_P1
+    %endif
     S_IMAD_R            R10, R1, R24, R3, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R12, R10, 4, R8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R14, R22, 4, R12, CTRL_ALU(6)
@@ -109,6 +126,8 @@ k_x_nm_route:
     S_STG_E             R14, 0, R53, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+XNMR k_x_nm_route, 0
 
 ; ----------------------------------------------------------------------------
 ; k_x_nm_act: h = fl(m m), m = u > 0 ? u : +0, for each route's up rows (no

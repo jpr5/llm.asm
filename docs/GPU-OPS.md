@@ -556,6 +556,38 @@ test-gpu-contexts`, records the graphs of the files people download from their
 headers alone, both modes: NVIDIA's 4B, 3.5 Lightning in Q4_0 and Q8_0, a 3 Nano
 30B-A3B and three of IBM's Granite 4.0-H.
 
+### Inkling 2 on sm86
+
+`inkling.asm` runs `inkling2_loop` files ([MODELS.md](MODELS.md#inkling-2-gguf)).  **No card has run
+it**, so it starts with `TIE_FAST=t` or `TIE_EXACT=t` alone, and `tie build` has no GPU form for it.
+docs/EXACT.md "Inkling 2" has the steps.
+
+Layers 6 to 17 of Inkling 2 Mini run three times: 48 visits of 24 layers (`visits`).  Each visit has KV
+caches and convolution rows of its own.  A sliding layer's cache is a ring.  The cache is f32 in both modes.
+
+| Op | Name | What it computes |
+| --- | --- | --- |
+| 31 | `res_mix` | the row's state: IN2[b, first + n - 1] = rmsnorm(IN[b]) without weights (without `in`: as it is); then, with W0, for each of its rows q (four at most) OUT, A3, A4, A5 = the n states from `first` on, summed by the softmax of state . q / sqrt(K) |
+| 39 | `res_ctl` | OUT = IN - f IN + g IN2, u = W0 [rmsnorm(IN), rmsnorm(IN2)], f = tanh(W1 u), g = tanh(W2 u) |
+| 40 | `conv_res` | OUT (+)= (IN + the causal convolution of kernel 4 over IN's rows, W0 the taps [M][4]) `c`; IN2: four more taps a head and row; the state is the layer's last three rows |
+| 41 | `heads` | each head's `hdim` values of IN times `scale`'s, cut to a length of `max` (without it: rmsnorm), times `tau`'s value for the position; into OUT, or into a `cache` at the position's row |
+| 42 | `attn_rel` | attention without RoPE: a score plus the sum of A3's 16 factors times W0's row for the distance; IN2 a sink a head and row; `window`, `ring` |
+
+The experts are NVFP4, or Q8_0 rows (Q5_K becomes Q8_0), on `moe_lists_args.inc`: gate and up are one
+matrix (`flags=4`), `act=4` is SiTU, `gs` and the router's `ds` the file's scales per expert.  `cv_nvfp4`
+(`ink_args.inc`) lays a row out as nibbles in order, then the scale bytes.  A token's experts take
+`k_x_gr_nv`, a chunk's `k_x_gs_nv`.  The other kernels are in `exact_ink.inc`, and `k_x_attn_i` is
+`exact_attn.inc`'s.  They keep the contract's steps, so both modes run them.  Fast mode has its own kernels
+for the Q8_0 matrices and the norms.
+
+Without a GPU: `make test-exact-gpu-prompts-ink` runs each kernel on the emulator against the contract's
+reference and compares the logits of two small files with the CPU engine's, byte for byte, the first 256 of them:
+prompts of 1 to 20 tokens, in chunks of 4 and 8 too, and generated tokens, past the window, the table's last
+distance and `log_scale_floor`.  `make test-gpu-prompts-ink` holds fast mode's logits close to the CPU's, on a file
+that uses all its experts.  In the others a rounding can pick another expert.  `make test-gpu-ink-server` starts the
+container's engine with a small file, and records the graphs of the real model's shape in both modes, with
+contexts of 4,096 and 32,768.  A generated token takes about 2,000 launches.
+
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 
 `families/qwen4.asm` is family 2 (Qwen3.5's numerics), so the sm86 pack's
@@ -841,7 +873,11 @@ source declares:
   `a[i] + b[i]` of two arrays (2^63, past any limit, where a `b[i]` is 0 or the lengths differ).
 - `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
-  recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
+  recurrent state; `zero`: cleared at reset), `rope NAME static|angles|logscale`
+  (logscale: a value a position, 1 up to position `dims`, then `1 + theta ln((pos + 1) / dims)`).
+- `visits count=E layer=E`: `for` runs over so many visits, `V`, and the second expression
+  gives the layer of each, so a layer can run more than once ([Inkling 2](#inkling-2-on-sm86)).
+  `L`, the weights and the expressions go by the layer.  A state has a part for every visit.
 - `graph forward` (the B rows of a chunk, or a decode step) and `graph head`
   (last row -> logits -> token): op calls (`norm in=x out=xn weight=w[L]
   eps=eps ...`; a value runs to the next `key=`), `for L in E`, `if E ...
@@ -2928,7 +2964,8 @@ its own (`q5r_rows.inc`), and `k_x_gr_q50` is its alone.
 
 `exact_gemms.inc` has the exact prompt GEMMs of every family in tiles of 64 rows by 64
 tokens (`k_x_gs_q80`, `_q4k`, `_q4kg`, `_mx`), with the bytes of `k_x_mm_*`, `k_x_gm_*`
-and `k_x_gt_*`.  A workgroup fills an SM.  Its eight warps each load and unpack a share
+and `k_x_gt_*`.  `k_x_gs_nv`, for NVFP4 rows, has 32 rows instead: they have a scale for 16 weights,
+so a second place in the tile holds the other half of each block.  A workgroup fills an SM.  Its eight warps each load and unpack a share
 of a chunk of 256 weights into one half of shared memory while they compute on the
 other, so a weight is loaded and unpacked once for 64 tokens and no warp waits for
 global memory.  Q4_K's second chains, the ones with the block minimums, run in a second
@@ -3569,12 +3606,14 @@ Format additions (old programs keep their bytes; `opdump.py` reads them):
   row order at upload (`perm pad to=E`: rows of zeros up to a multiple of E;
   `perm pairs hd=E`: a head's adjacent pairs as
   halves; `perm partial hd=E rot=E rows=E`: the first rot dims' halves where
-  the halves of the head turn, the rest where cos is 1); with n = 3 the
+  the halves of the head turn, the rest where cos is 1; `perm floats`: a BF16 matrix's
+  values as f32); with n = 3 the
   `requires E` expression: the program serves its arch only where E is not
   0, and is picked before a program of the same arch listed after it.
   Every program TIE has is written with n = 7: the offset of the masks of the types after `test` (0: none),
   the `context` line's `cache` expression, the `check` expression and the offset of two expressions a
-  tensor, k and m; `req`, `cache` and `check` are -1 where the program has none.
+  tensor, k and m; `req`, `cache` and `check` are -1 where the program has none.  With `visits`
+  n = 9: then its two expressions.
 - the expression function `fdiv64(a, b, c)`: a / (b c) in double, rounded
   once; the op `scale` (op 17): each value times `c`; the attention keys
   `bq bk bv` (bias VAs) and `rot`.

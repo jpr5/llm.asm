@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_fast_prompts.sh [mamba | nmoe] -- fast mode's logits for gpt-oss's shapes, from the op
+# test_fast_prompts.sh [mamba | nmoe | ink] -- fast mode's logits for gpt-oss's shapes, from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones.
 # Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them,
 # and its top token has to be the CPU's or one the CPU scores less than 0.1 below
@@ -14,6 +14,8 @@
 # mamba: synth-nm-g4.gguf and synth-gh-g4.gguf (Nemotron 3 Nano 4B's and Granite
 # 4.0-H's shapes); nmoe: synth-nl-g4.gguf and synth-nl-g5.gguf (Nemotron 3.5
 # Lightning's and Nemotron 3 Nano 30B-A3B's): 3 tokens and a generated one; 20; 40.
+# ink: synth-ink-gf.gguf (Inkling 2 Mini's shape; every token takes every expert, so that a rounding
+# picks no other one): the same 3 and 1; 20; 40.
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -22,7 +24,8 @@ case $fam in
 gptoss) models="synth-gptoss synth-gptoss-q8" ;;
 mamba) models="synth-nm-g4 synth-gh-g4" ;;
 nmoe) models="synth-nl-g4 synth-nl-g5" ;;
-*) echo "usage: test_fast_prompts.sh [mamba | nmoe]" >&2; exit 2 ;;
+ink) models="synth-ink-gf" ;;
+*) echo "usage: test_fast_prompts.sh [mamba | nmoe | ink]" >&2; exit 2 ;;
 esac
 models=${MODELS:-$models}                # (MODELS="synth-..": those alone)
 out=$top/build/gpu/fprompts-$fam

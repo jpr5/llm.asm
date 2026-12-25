@@ -6329,6 +6329,10 @@ gg_walk_ik:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     .toks
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB                 ; (checked after the layers: gg_check_emb)
@@ -6389,6 +6393,7 @@ gg_walk_ik:
     xor     ecx, ecx
     xor     r8d, r8d
     call    gg_e_mat
+.toks:
     cmp     qword [rel gg_pre], 9       ; inkling2: ignore_merges
     jne     .no_whole
     call    gg_walk_whole

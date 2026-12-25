@@ -50,7 +50,13 @@ a_nm_route:
     mov edx,[rbx+OPA_M]
     shr edx,3
     QG rcx, edx, eax, 1
+    test dword [rbx+MOA_FLAGS],MOF_TINY ; Inkling 2's
+    jnz .tiny
     QNEW k_x_nm_route, 136, 0x400, 32, 0, 0
+    jmp .new
+.tiny:
+    QNEW k_x_ink_route, 136, 0x400, 32, 0, 0
+.new:
     test rax,rax
     jz .r
     mov rcx,rax
@@ -71,6 +77,8 @@ a_nm_route:
     mov [rdi+0x198],eax
     mov eax,[rbx+MOA_FLAGS]
     mov [rdi+0x19c],eax
+    mov rax,[rbx+MOA_DS]
+    mov [rdi+0x1a0],rax
     mov eax,[rbx+OPA_ROWS]
     QG rcx, eax, 1, 1
 .r: pop rbx

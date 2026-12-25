@@ -87,7 +87,9 @@ def nvfp4_tensor(rng, M, K, edge=False):
 
 def build(rng, dim=192, heads=4, kvh=2, hd=64, layers=8, block=2, core=(2, 6), passes=3, rank=16, experts=8, used=3, ffn=128, window=24,
           extent=40, nrel=16, floor=8192, vocab=None, template=TEMPLATE, edge=False, drop_key=None, key_as_string=None, change=None,
-          drop_tensor=None, retype=None, q8_from=6, soft=30.0, padded=PADDED, floats=False):
+          drop_tensor=None, retype=None, q8_from=6, soft=30.0, padded=PADDED, floats=False, blank=False):
+    """An inkling2_loop GGUF file in bytes. blank: the matrices are zeros and not made, and the experts' gate and up are Q5_K
+    where they are not NVFP4, as in Unsloth's file: (the file up to its tensors, [(offset, bytes)] of the rest, its size)."""
     tokens, types, merges = vocab or vocabulary(rng)
     nv = len(tokens)
     padded = max(padded, nv)
@@ -142,10 +144,20 @@ def build(rng, dim=192, heads=4, kvh=2, hd=64, layers=8, block=2, core=(2, 6), p
                 tens += [(b + "loop_%s_ctrl_down.weight" % c, T_F32, [2 * dim, rank], "proj"), (b + "loop_%s_ctrl_gain.weight" % c, T_F32, [rank, dim], "conv"),
                          (b + "loop_%s_ctrl_forget.weight" % c, T_F32, [rank, dim], "conv")]
     tens = [t for t in tens if t[0] != drop_tensor]
-    data, infos = bytearray(), b""
+    data, infos, vecs, end = bytearray(), b"", [], 0
     for name, t, dims, kind in tens:
         data += b"\0" * (-len(data) % 32)
         off, n = len(data), int(np.prod(dims))
+        if blank:
+            off = end + -end % 32
+            if t == T_Q8_0 and "gate_up" in name:
+                t = 13
+            size = n // {T_F32: 1, T_BF16: 1, T_Q8_0: 32, T_NVFP4: 64, 13: 256}[t] * {T_F32: 4, T_BF16: 2, T_Q8_0: 34, T_NVFP4: 36, 13: 176}[t]
+            if t in (T_F32, T_BF16):
+                vecs.append((off, np.full(n, 0.01, "<f4").tobytes() if t == T_F32 else np.full(n, 0x3c24, "<u2").tobytes()))
+            end = off + size
+            infos += s(name.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims) + struct.pack("<IQ", t, off)
+            continue
         if floats and t in (T_Q8_0, T_NVFP4):   # (to compare the graph alone with llama.cpp's: no rounded inputs)
             t, kind = T_F32, "proj"
         if t in (T_F32, T_BF16):
@@ -160,7 +172,10 @@ def build(rng, dim=192, heads=4, kvh=2, hd=64, layers=8, block=2, core=(2, 6), p
         infos += s(name.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
         infos += struct.pack("<IQ", 39 if name == retype else t, off)
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(kv(*k) for k in keys) + infos
-    return head + b"\0" * (-len(head) % 32) + bytes(data)
+    head += b"\0" * (-len(head) % 32)
+    if blank:
+        return head, [(len(head) + o, v) for o, v in vecs], len(head) + end
+    return head + bytes(data)
 
 
 # ---------------------------------------------------------------- reference

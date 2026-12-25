@@ -286,7 +286,7 @@ def t_gemm(K, rng):
     """the prompt tile: more than one, warps without a token, every number of groups of 64 past a chunk of 256"""
     ok = True
     for M, Kd, B, E, used, xmode, add in ((32, 128, 5, 1, 1, 0, 0), (64, 64, 3, 1, 1, 0, 1), (32, 192, 20, 1, 1, 0, 1), (96, 448, 34, 1, 1, 0, 0),
-                                          (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0)):
+                                          (32, 256, 66, 1, 1, 0, 0), (32, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 320, 11, 3, 2, 1, 0), (32, 2304, 17, 2, 1, 0, 0), (32, 64, 131, 1, 1, 0, 0)):
         c = Case(xtest.ref(), rng, M, Kd, B, E, used, xmode, nv_rows, R.NVFP4)
         ok &= run_gemm(K, c, "k_x_gs_nv", "gemm nv", add, tile=64, block=256, shmem=0x12000, rtile=32)
         ok &= run_gemm(K, c, "k_x_gl_nv", "gemm nv, 64 rows", add, tile=64, block=256, shmem=0x13000, rtile=64, memory=Watched)

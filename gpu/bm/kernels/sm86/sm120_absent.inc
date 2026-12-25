@@ -66,5 +66,6 @@
 %define k_x_ge_nv pack_absent
 %define k_x_gs_nv pack_absent
 %define k_x_gl_nv pack_absent
+%define k_x_xst pack_absent
 %define k_x_ink_route pack_absent
 %define k_g_ink_route pack_absent

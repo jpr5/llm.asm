@@ -130,6 +130,6 @@ grids:
       apple: Apple GPU
     rows:
       - name: Receipt anyone can replay
-        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: none}
+        cells: {cpu: released, noos: released, nvidia: released, v710: next, apple: next}
       - name: Signed by the attested server
         cells: {cpu: released, noos: next, nvidia: next, v710: none, apple: none}

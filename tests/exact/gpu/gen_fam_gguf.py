@@ -79,6 +79,9 @@ CPU engine:
                       dense feed-forward of 320 (the real 704 and 2112 are no multiples of 256 either); the down
                       matrices, dense and experts': Q5_1 and Q5_1 in layer 0, Q5_0 and Q8_0 in 1, Q8_0 and Q5_0
                       in 2; the experts' gate | up Q4_K, in layer 1 Q6_K
+  synth-gm-e2q.gguf, synth-gm-e2b.gguf   gemma4 (E2B's and E4B's): per-layer inputs, 8 heads on 1 KV head, five layers of which
+                      the last two read the caches of the two before them, with a wider FFN; every matrix Q8_0, or Q4_K but for the
+                      down matrices and those of the per-layer inputs (their table Q4_K)
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
                       the experts' gate | up Q4_K, their down matrices Q5_1 (Q8_0 in 2); the rest as a4b.
                       A seed with which the CPU engine's --fast is at most 0.02 off (g8q too)
@@ -357,6 +360,15 @@ def build_gemma(rng, heads, types):
                     window=6, softcap=30.0, vocab=vocab, merges=merges, types=dict(q4, **types))
 
 
+def build_gemma_ple(rng, types):
+    """E2B's and E4B's layers: per-layer inputs, one KV head, and at the end layers that read the caches of others"""
+    import gemma_test as gt
+    vocab, merges = gt.vocabulary()
+    q8 = dict((k, g.T_Q8_0) for k in ("emb", "q", "k", "v", "o", "gate", "up", "down", "ple_emb", "ple_gate", "ple_out"))
+    return gt.build(rng, dim=256, hidden=(512, 512, 512, 1024, 1024), pattern=(1, 1, 0, 1, 0), heads=8, kvs=1, hds=256, kvg=1, hdg=512, no_v_global=False,
+                    window=6, softcap=30.0, vocab=vocab, merges=merges, types=dict(q8, **types), ple=256, shared=2)
+
+
 def build_gemma_moe(rng):
     import gemma_test as gt
     import nemotron_test as nt
@@ -461,6 +473,9 @@ def main():
                                "0.attn_q", "0.attn_k", "0.attn_v", "0.attn_output", "0.ffn_gate", "0.ffn_up",
                                "2.attn_q", "2.attn_k")]))),
                        ("synth-gm-g8b.gguf", lambda r: build_gemma(np.random.default_rng(259), 8, dict(emb=g.T_Q6_K))),
+                       ("synth-gm-e2q.gguf", lambda r: build_gemma_ple(np.random.default_rng(12), {})),
+                       ("synth-gm-e2b.gguf", lambda r: build_gemma_ple(np.random.default_rng(13), dict(
+                           (k, g.T_Q4_K) for k in ("emb", "q", "k", "v", "o", "gate", "up", "ple_emb")))),
                        ("synth-gm-a4b.gguf", build_gemma_moe), ("synth-gm-a4q.gguf", lambda r: build_gemma_ud(np.random.default_rng(134))),
                        ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
                        ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True)),

@@ -282,11 +282,10 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
   Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
-- Of Gemma 4, the engine starts with 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
+- Of Gemma 4, the engine starts with the 12B, 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
   26B-A4B fits a 24 GB card with a context of 32,768 tokens.  Its files with Q5_K, Q6_K or
   Q8_0 experts are refused.  Use an L40S for the 31B.
-  No card has run the 12B yet, so the engine and `scripts/tie build --gpu` refuse it
-  ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
+  Of the 12B and the 31B, Q4_K_M files have run ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
   modes.  Any other GPU refuses it.  `scripts/tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
 - Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,

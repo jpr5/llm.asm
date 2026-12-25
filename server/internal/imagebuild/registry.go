@@ -80,10 +80,11 @@ func (r *registry) mayAsk(u *url.URL) bool {
 func localHost(host string) bool {
 	h, _, err := net.SplitHostPort(host)
 	if err != nil {
-		h = host
+		h = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // no port
 	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
 	ip := net.ParseIP(h)
-	return h == "localhost" || ip != nil && ip.IsLoopback()
+	return h == "localhost" || strings.HasSuffix(h, ".localhost") || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // at is the host that serves the registry: Docker Hub's has another name than its images.

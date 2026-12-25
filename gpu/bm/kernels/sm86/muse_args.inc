@@ -103,6 +103,33 @@ p_mu_attf:                              ; any group: the dense rows have one tok
     mov ecx,128                         ; with RoPE alone, which this RoPE is not, and a
     jmp p_gm_attf                       ; chunk's output as Q8 alone, which the gate can't read
 
+p_hw_w:                                 ; k_h_attn_qw: a window over a ring, a group of up to 16 (a power of two)
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],33
+    jb .r
+    test dword [rdi+ATA_FLAGS],ATF_VISK
+    jnz .r
+    mov ecx,128
+    jmp p_gm_attf
+.r: ret
+p_hw_w_16:
+    call p_hw_w
+    jmp p_hw_16
+a_hw_attn_w16:
+    call a_hw_attn16
+    jmp a_hw_attn_w.w
+a_hw_attn_w:
+    call a_hw_attn
+.w: mov eax,[rsi+ATA_WINDOW]
+    test eax,eax
+    jnz .s
+    mov eax,0x7fffffff
+.s: mov [rdi+0x1ac],eax
+    mov r8d,2
+    call gm_mask
+    mov [rdi+0x1b0],eax
+    ret
+
 a_x_sgate:                              ; k_x_geglu's bank; the gate's rows
     call a_x_swiglu
     mov rax,[rsi+OPA_IN2_VA]

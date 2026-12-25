@@ -46,6 +46,14 @@ on:
         description: "nvidia-linux or amd-v710"
         type: string
         default: nvidia-linux
+      version:
+        description: "Without a version tag: the version in the image and its tag"
+        type: string
+        default: 0.0.0-dev
+      keep:
+        description: "Without push: keep each image without its model for the release's parts and tie jobs"
+        type: boolean
+        default: false
     secrets:
       HF_TOKEN:
         required: false
@@ -103,12 +111,13 @@ jobs:
         env:
           IN_ROWS: ${{ inputs.rows }}
           IN_PUSH: ${{ inputs.push }}
+          IN_VERSION: ${{ inputs.version }}
         run: |
           case "$FAMILY" in nvidia-linux|amd-v710) ;; *) echo "::error::family is nvidia-linux or amd-v710"; exit 1 ;; esac
           case "$GITHUB_REF_TYPE:$GITHUB_REF_NAME" in
             tag:v[0-9]*.[0-9]*.[0-9]*) VERSION=${GITHUB_REF_NAME#v} ;;
             *) [ "$IN_PUSH" != true ] || { echo "::error::push is for a version tag (v1.2.3), not $GITHUB_REF"; exit 1; }
-               VERSION=0.0.0-dev ;;
+               VERSION=${IN_VERSION:-0.0.0-dev} ;;
           esac
           ROWS=$(python3 - "$IN_ROWS" <<'PY'
           import csv, json, os, sys
@@ -240,6 +249,17 @@ jobs:
           cat "build/dist/$ROW/$KIND.model.json"
           [ ! -f "$RUNNER_TEMP/tested" ] || grep -q "$(cat "$RUNNER_TEMP/tested")" "build/dist/$ROW/$KIND.model.json" ||
             { echo "::error::the image's engine is not the program tested above"; exit 1; }
+
+      - name: Keep the image without its model, as a registry has it
+        if: inputs.keep && steps.have.outputs.digest == ''
+        run: python3 scripts/dist/rehearse.py keep "127.0.0.1/$OWNER/$IMAGE_NAME:$KIND-$ROW-v$VERSION" kept
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.keep && steps.have.outputs.digest == ''
+        with:
+          name: kept-${{ env.KIND }}-${{ matrix.row }}
+          path: kept
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Without a GPU it says so
         run: |

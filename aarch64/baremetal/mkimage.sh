@@ -29,7 +29,8 @@ trap 'rm -f "$part" "$cut" "$tmpcrc"' EXIT
 mkdir -p "$(dirname "$out")"
 bytes=$(( $(stat -c %s "$efi") + ${EXTRA_BYTES:-0} ))
 msize=0
-[ -n "$model" ] && msize=$(stat -c %s "$model") && bytes=$((bytes + msize))
+# (-L: the model can be a link, as in Hugging Face's own download folder)
+[ -n "$model" ] && msize=$(stat -L -c %s "$model") && bytes=$((bytes + msize))
 crc=${MODEL_CRC:-}
 if [ -z "$crc" ] && [ "$msize" -ge 4294967296 ]; then
 	top=$(cd "$(dirname "$0")/../.." && pwd)

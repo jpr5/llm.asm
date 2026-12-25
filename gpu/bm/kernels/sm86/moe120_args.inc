@@ -35,8 +35,48 @@ P_OSS p_go_route
 P_OSS p_ml_few
 P_OSS p_ml_glu
 
-; what other models' lists ask for: not here (sm120_absent.inc)
-x_mg_gelu:
-    xor eax,eax
+; Nemotron's (nemo120_rows.inc)
+P_NH p_nh_k128, p_h_k128
+P_NH p_nh_k256, p_k256
+P_NH p_nh_attq, p_mu_attq
+P_NH p_nh_att1, p_mu_att1
+P_NH p_nh_att, p_mu_att
+P_NH p_nh_attf, p_mu_wide_f
+a_f16p:                                 ; k_f16p (gpu/arm64/f16p.asm): a CTA a row
+    mov rax,[rdx+OC_F16P]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x170],eax
+    mov eax,[rsi+OPA_ROWS]
+    GRID eax,1,1
     ret
+p_mu_wide_f:
+    call p_mu_wide
+    test eax,eax
+    jnz p_mu_attf
+    ret
+
+; Gemma 4's (gemma120_rows.inc)
+%macro P_GM 1                           ; p_g: the predicate p for that model
+%1_g:
+    call p_gm_q8e
+    test eax,eax
+    jnz %1
+    ret
+%endmacro
+P_GM p_gm_route_1
+P_GM p_gm_route_c
+P_GM p_ml_few
+P_GM p_ml_glu
+P_GM p_gr_few
+P_GM p_h_gs
+p_gm_rope_256_r:                        ; ... on a card that has run it
+    call p_gm_rope_256
+    jmp p_gm_ran
+p_gm_rope_512_r:
+    call p_gm_rope_512
+    jmp p_gm_ran
+
 p_gr_n: jmp p_gr

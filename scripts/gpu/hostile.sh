@@ -2,7 +2,7 @@
 # hostile.sh files|null|trace|nv [SECONDS [SEED [KEEP]]] -- scripts/gpu/test_hostile_files.py on generated files of every GPU
 # family (make test-gpu-hostile-files, test-gpu-hostile-nv).  Without a GPU:
 #   null    the GPU containers' engine with the null family, under scripts/guard_run.c; x86-64 Linux with nasm, gcc, make, numpy
-#   trace   for experts, gpt-oss, Gemma 4, Muse Glimmer, Mamba-2 layers and Qwen4 the same runtime on the tracing driver
+#   trace   for experts, gpt-oss, Gemma 4, Muse Glimmer, Inkling 2, Mamba-2 layers and Qwen4 the same runtime on the tracing driver
 #           (tieops), under the same guard
 #   files   both
 #   nv      the ARM64 engine for NVIDIA's driver against the model of it; qemu-aarch64 on x86-64
@@ -27,7 +27,7 @@ trace() { # the families that the null one has no kernels for: the runtime recor
 	sh scripts/gpu/trace/link.sh ops $d/tieops-trace
 	mkdir -p $d/golden
 	$py tests/exact/models_test.py --lib-dir $d/golden/lib --save $d/golden --only qwen4-ud > /dev/null
-	printf '%s\n' $d/synth-gptoss*.gguf $d/synth-gm-*.gguf $d/synth-mu-*.gguf $d/synth-nm-*.gguf $d/synth-gh-*.gguf $d/synth-nl-*.gguf $d/synth-q3moe-g4.gguf $d/synth-q35moe-g4.gguf $d/golden/qwen4-ud.gguf |
+	printf '%s\n' $d/synth-gptoss*.gguf $d/synth-gm-*.gguf $d/synth-mu-*.gguf $d/synth-nm-*.gguf $d/synth-gh-*.gguf $d/synth-nl-*.gguf $d/synth-ink-*.gguf $d/synth-q3moe-g4.gguf $d/synth-q35moe-g4.gguf $d/golden/qwen4-ud.gguf |
 		hostile --trace $d/tieops-trace $d/golden/qwen4-ud.gguf.ple ""
 	$py tests/exact/gpu/test_draft.py --save $d/qwen4-draft.gguf # (one with the layer that drafts)
 	echo $d/qwen4-draft.gguf | hostile --trace $d/tieops-trace $d/qwen4-draft.gguf.ple --drafts

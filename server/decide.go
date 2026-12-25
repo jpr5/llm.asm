@@ -37,6 +37,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 const (
@@ -213,7 +215,7 @@ func decision(q decideQuestion, sc []Scored, ms float64) map[string]any {
 		if math.IsNaN(p) {
 			p = 0
 		}
-		probs[q.Options[i]] = p
+		probs[q.Options[i]] = decimal.Number(p)
 		lps[q.Options[i]] = jsonLogprob(c.LogProb)
 		toks[q.Options[i]] = c.NTokens
 	}
@@ -222,7 +224,7 @@ func decision(q decideQuestion, sc []Scored, ms float64) map[string]any {
 		mass = math.Min(1, math.Max(0, mass))
 	}
 	return map[string]any{"id": q.ID, "choice": q.Options[best], "index": best, "probabilities": probs,
-		"logprobs": lps, "tokens": toks, "option_mass": mass, "ms": ms}
+		"logprobs": lps, "tokens": toks, "option_mass": decimal.Number(mass), "ms": ms}
 }
 
 func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {

@@ -82,7 +82,9 @@ pack_forms_alloc:
     call moe_alloc                      ; a file with experts: their scratch
     test rax,rax
     jnz .oom
+%ifndef SASS_SM120                      ; (Blackwell: Q6_K experts, x_lists)
     jmp .fok
+%endif
 .fast:
     call x_lists
     test eax,eax
@@ -95,10 +97,13 @@ pack_forms_alloc:
 %endif
 .q8e:
     ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]; Gemma's
-    ; twice (its experts' branch has the second half: runtime/ops/graph.asm "Lanes")
+    ; and Inkling's twice (a branch has the second half: runtime/ops/graph.asm "Lanes")
 %ifdef OPS_DRAFT
     cmp dword [rel g_arch_buf],'gemm'
+    je .q8e2
+    cmp dword [rel g_arch_buf],'inkl'
     jne .q8e1
+.q8e2:
     add r12d,r12d
 .q8e1:
 %endif

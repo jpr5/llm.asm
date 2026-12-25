@@ -10,6 +10,7 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 | yes | yes |
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
+| gpt-oss | small files so far ([below](#gpt-oss-the-gptoss-program)) | small files so far |
 
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core
@@ -693,15 +694,16 @@ simdgroup per (output row, row), the k experts in order), `k_gate_add`;
 rows of any block type through the 16-weight decoders, inputs as f32, half
 or deferred-norm rows. That is the form for decode and prompts of fewer
 than 32 rows (`MX_MINB`); it reads each expert's rows once per (token, slot).
+Experts of MXFP4 rows have kernels of their own there (`ko_gu`, `ko_down`: four rows a simdgroup).
 
 A prompt of 32 rows or more runs `moe_glu` grouped by expert, as llama.cpp
 Metal's `kernel_mul_mm_id_map0` / `kernel_mul_mm_id` (3f4c934,
 `ggml-metal/kernels/mul_mm.metal`): `k_moe_map` (one threadgroup, a thread
-per expert) counts each expert's (row, slot) entries, sorts them by expert
-and cuts them into tiles of at most 32 entries of one expert; then
+per expert, or up to eight) counts each expert's (row, slot) entries, sorts them by expert
+and cuts them into tiles of at most 64 entries of one expert (`MX_NT`); `k_moe_gath` puts the
+entries' input rows in that order, as half; then
 `k_moe_mgu_*` per (tile, 64 rows of the expert): gate and up on the tensor
-units (`matmul2d`, 32 entries x 64 rows x 64 of K a step, the entries' input
-rows gathered into threadgroup memory as half, the expert's blocks decoded
+units (`matmul2d`, 64 entries x 64 rows x 64 of K a step, the expert's blocks decoded
 once per tile), silu(gate) * up to half rows in the entries' sorted order;
 `k_moe_mdown_*` per (tile, 64 output rows): down, reading those rows in
 place; `k_moe_comb`: each row's sum over its slots in slot order (the plain
@@ -832,6 +834,27 @@ logits (`99b4ff30...`). Not checked: thinking on, the server's exact mode on
 Qwen4, prompts past one chunk of the runtime's rows; exact mode's speed was
 not measured (the 3,186-token prompt took 26 to 30 s on this machine at a
 load above 100, the decode about 11 tok/s).
+
+## gpt-oss (the gptoss program)
+
+`gpu/bm/runtime/ops/families/gptoss.asm`, the program the NVIDIA engines run, for ggml-org's MXFP4 files. Built for
+Metal (`-DMETAL`) it names two more scratch rows, for the grouped experts and for exact mode.
+
+| what the family has | fast mode | exact mode |
+|---|---|---|
+| biases on q, k and v; RoPE with YaRN by correction dimensions | `ko_rope`: a threadgroup per row, K and V to the half cache, q back as half rows. cos and sin from the host's tables in both modes (`oss_yarn`, shared with the ARM64 NVIDIA engine) | `xo_rope`, f32 cache |
+| heads of 64, a sliding window on every second layer, a sink a head | `ko_fa` for a prompt (`k_fa` with the window's blocks alone and the sink in the last sum), `ko_attn` for one token (a threadgroup per head and 256 positions of the window; `ko_attn_red` when there are more) | `xo_attn`: Qwen3.5's steps, chunks at multiples of 512 positions with a window or without |
+| a bias on the output's product | `ko_bias` for one token (with the sums of squares the next norm reads), else `xo_bias` | `xo_bias` |
+| a router with a bias | `k_moe_route`; a prompt's rows and up to 64 experts: `k_moe_route_t`, one product for 32 rows | `xm_route` |
+| MXFP4 experts with biases, gpt-oss's gate | `ko_gu`, `ko_down` for one token; a prompt's grouped as [above](#qwen35-moe-the-qwen35moe-program) (`k_moe_mgu_mx`, `k_moe_mdown_mx`) | `xm_gu`, `xm_h`, `xm_down`, `xm_comb`; an MXFP4 row by `xrow_mx`, again in integers where a scale is so small that a sum could be subnormal |
+
+Checked on the M5 Max on December 25, 2026, with small files of random weights. No published gpt-oss file has run on Metal yet.
+
+| check | result |
+|---|---|
+| exact mode against the contract's reference (`models_test.py --metal`): the logits after each prompt length and each of four written tokens. A plain file, one of edge values in the MXFP4 blocks, a window over 640 tokens, and one with the 20B's 64 heads on 8 and 32 experts | the same bytes |
+| the server in exact mode: the x86-64 engine's receipts replayed on Metal, chat prompts of 193 to 1,391 tokens (`test_receipt.sh`) | the same bytes |
+| fast mode against the family's float64 reference (`make test-metal-gptoss`): prompts of 1 to 300 tokens, then written ones | KL at most 4.2e-5 |
 
 ## Packaging
 

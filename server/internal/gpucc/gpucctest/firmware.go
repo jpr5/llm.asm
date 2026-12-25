@@ -15,6 +15,11 @@ type Firmware struct {
 	Masks   [3][12]byte // of the security engine's keys: user, kernel, scrubber
 	Refused string
 
+	// for Transfer: the GPU's memory, and what of the system's it can see, from this address on
+	Memory, Shared []byte
+	SharedAt       uint64
+	moves          *Side
+
 	master, seed []byte
 	opened       [3]byte
 	in, out      struct {
@@ -37,6 +42,7 @@ func NewFirmware(export []byte, driver610 bool) *Firmware {
 	f := &Firmware{master: append([]byte(nil), export[:32]...), later: driver610}
 	f.seed = named(f.master, "ce_channel")
 	f.in.key, f.out.key = named(f.master, "cpu_gsp_locked_rpc"), named(f.master, "gsp_cpu_locked_rpc")
+	f.moves = &Side{in: aead(named(f.master, "cpu_gsp_dma")), out: aead(named(f.master, "gsp_cpu_dma"))}
 	for i := range f.Masks {
 		rand.Read(f.Masks[i][:])
 	}
@@ -138,4 +144,63 @@ func (f *Firmware) Write(msg []byte) []byte {
 	le.PutUint32(b[sum:], fold(b))
 	f.out.number++
 	return b
+}
+
+// Mover is the firmware's side of the keys for Transfer.
+func (f *Firmware) Mover() *Side { return f.moves }
+
+// Try is the firmware as it is now, with memory of its own: what is done to it
+// leaves f as it was.
+func (f *Firmware) Try() *Firmware {
+	g, m := *f, *f.moves
+	g.moves, g.Memory, g.Shared = &m, append([]byte(nil), f.Memory...), append([]byte(nil), f.Shared...)
+	return &g
+}
+
+// Transfer moves bytes between the GPU's memory and shared memory, or fills the
+// GPU's, as the command 0x20800afa asks, and returns the command's parameters.
+func (f *Firmware) Transfer(p []byte) []byte {
+	p = append([]byte(nil), p...)
+	no := func(why string) []byte { f.Refused = "memory: " + why; return p }
+	if len(p) != 96 {
+		return no("the size of the parameters")
+	}
+	n := le.Uint64(p[80:])
+	place := func(b []byte) (kind uint32, m []byte) { // {address, size, offset, where, how the CPU caches it}
+		at, size, off := le.Uint64(b), le.Uint64(b[8:]), le.Uint64(b[16:])
+		all := f.Memory
+		switch kind = le.Uint32(b[24:]); kind {
+		case 1:
+			at -= f.SharedAt
+			all = f.Shared
+		case 2:
+		default:
+			return 0, nil
+		}
+		if n == 0 || n > size || off > size-n || at > uint64(len(all)) || size > uint64(len(all))-at {
+			return 0, nil
+		}
+		return kind, all[at+off:][:n]
+	}
+	src, from := place(p)
+	dst, to := place(p[48:])
+	switch op := le.Uint32(p[92:]); {
+	case op == 1 && dst == 2 && n%4 == 0:
+		for i := 0; i < len(to); i += 4 {
+			le.PutUint32(to[i:], le.Uint32(p[88:]))
+		}
+	case op == 0 && src == 1 && dst == 2:
+		b, err := f.moves.Open(append(append([]byte(nil), from...), p[32:48]...))
+		if err != nil {
+			return no("the bytes don't verify")
+		}
+		copy(to, b)
+	case op == 0 && src == 2 && dst == 1:
+		b := f.moves.Seal(from)
+		copy(to, b)
+		copy(p[32:48], b[n:])
+	default:
+		return no("the operation or a place")
+	}
+	return p
 }

@@ -65,7 +65,16 @@ func TestKeyNames(t *testing.T) {
 			t.Error("a copy channel does not sign")
 		}
 	}
+	mem, err := c.MemoryKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	same("memory in", mem[12:44], "670f32fa4f470400f253d81c95c0a78c5b87a9e7514ad8bc670e0e03e516368a")
+	same("memory out", mem[68:100], "475fbe4d163dc7850bd54090414ab691e9512ede912989d88c9336971aad3513")
 	c.Forget()
+	if _, err := c.MemoryKeys(); err == nil {
+		t.Error("memory keys after the master key is gone")
+	}
 	if _, _, err := c.Queues(Queue595); err == nil {
 		t.Error("a queue after the master key is gone")
 	}

@@ -716,6 +716,7 @@ image, each a check of the other.
 | the session: SPDM 1.1 with secured messages | `server/internal/gpucc/spdm` | DMTF's libspdm 3.5.0 in the GPU's place, and in the driver's place against our model of the GPU |
 | the certificates, up to NVIDIA's root, before anything else is sent | `verify.SessionKey` | the chain and the report of a real RTX PRO 6000 |
 | the keys of all channels, and the firmware's message queue | `server/internal/gpucc/keys.go` | our model of the GPU, whose code for this is its own, and Python's HMAC for the names |
+| writing the GPU's memory through its firmware | `server/internal/gpucc/memory.go` | our model of the GPU |
 | all of that for the no-OS image | [`gpu/cc/session`](../gpu/cc/session/README.md) | our model of the GPU, and libspdm in the GPU's place |
 | the model of the GPU: refuses all but the driver's bytes | `server/internal/gpucc/gpucctest` | libspdm's host side, set up as NVIDIA's driver sets it up |
 
@@ -752,16 +753,36 @@ are not: 610 puts two headers in front, and the tag behind the check sum.  Both 
 
 **Where it comes from.**  Read, not copied: NVIDIA's open kernel modules (MIT), `src/nvidia/src/kernel/gpu/spdm/spdm.c` and `arch/hopper/spdm_gh100.c`,
 `conf_compute/conf_compute.c`, `ccsl.c`, `arch/hopper/conf_compute_keystore_gh100.c` and `arch/blackwell/conf_compute_keystore_gb100.c`,
-`gsp/message_queue_cpu.c` and `gsp/arch/hopper/kernel_gsp_gh100.c`; DMTF's libspdm (BSD, 3 clauses), whose copy in NVIDIA's tree the driver runs.
+`gsp/message_queue_cpu.c` and `gsp/arch/hopper/kernel_gsp_gh100.c`, `mem_mgr/mem_utils.c`, `bus/arch/maxwell/kern_bus_gm107.c`, and for the parameters `gspifpub.h`; DMTF's libspdm (BSD, 3 clauses), whose copy in NVIDIA's tree the driver runs.
 The formats are DMTF's standards DSP0274 and DSP0277.  The two certificates between NVIDIA's root and this chip are from a real card's report.
 Tests fetch libspdm by its sha256; nothing of it is here or in what we ship.
+
+### What this mode closes for our no-OS driver
+
+Our no-OS image can start a Blackwell GPU without this mode ([gpu/README.md](../gpu/README.md)), with a driver that writes only the registers on one list.  This is what has to
+change there, by NVIDIA's source and not yet tried.  Whether a GPU is in confidential mode, it says in bit 0 of its register 0x590.
+
+| what it does today | in confidential mode | instead |
+|---|---|---|
+| starts the firmware's ordinary first stage, with its ordinary signature | NVIDIA's driver takes others | the first stage for this mode, out of the same source release, and the signature for it, which is in the firmware file that we have (`.fwsignature_cc_gb20x`) |
+| start parameters without a session | the first stage waits for one | the address and size of the shared buffer, at 56, 64 and 72 of the parameters |
+| puts the first two messages (system information, settings) in the queue before the start | the firmware takes only encrypted ones | the session first, then the two messages, encrypted.  The firmware waits for them |
+| writes its page tables into the GPU's memory through the PCI window (BAR 1), and switches that window to plain addresses | the window is closed | asks the firmware to write them: the bytes encrypted in shared memory, the request in the encrypted queue |
+| reads the page tables back the same way | closed | the same request, the other way round |
+| reads where the firmware's protected memory lies (two registers) | may not be readable | NVIDIA's driver takes it as not there, before the start.  We do the same |
+| queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work) |
+| registers a buffer for memory faults | the firmware keeps its own | leave it out |
+| the start through the GPU's security processor, the mailboxes, the doorbells, the page for flushes | NVIDIA's driver does the same in this mode | nothing |
+
+The fourth row was the open question: how page tables get into closed memory before there is a channel to write them with.  The firmware has a command for it (0x20800afa),
+with a pair of keys of its own, and NVIDIA's driver tests it at every start before it relies on it.  It copies, both ways, and fills.
 
 **Whose cryptography.**  None of our own.  In Go it is Go's standard library.  In the object for the image it is [ring](https://github.com/briansmith/ring),
 with [webpki](https://github.com/rustls/webpki) for the certificates, the two that rustls stands on.  Cure53 looked at them in 2020, with rustls.  They are not
 formally proven.  The proven libraries don't have all that this chip asks for: HACL* has no P-384, and s2n-bignum has its arithmetic, but not the
 signature or the key exchange on top, which we would have to write.
 
-**What is still missing:** the start of the firmware in this mode, page tables and channels through the encrypted queue, and the object's place in the image.
+**What is still missing:** the right-hand column above in the driver, and the object's place in the image.
 
 ## Before this is more than a proof
 

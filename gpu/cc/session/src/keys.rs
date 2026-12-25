@@ -248,6 +248,15 @@ pub extern "C" fn cc_copy_keys(s: &mut Cc, out: &mut [u8; BUNDLE]) {
     k.seed = named(&k.seed, b"update_keyseeed"); // so spelled
 }
 
+/// The keys for what the firmware writes to the GPU's memory for the CPU, or reads there (its
+/// command 0x20800afa), which is how page tables get there. Once in a session: it is one count.
+#[no_mangle]
+pub extern "C" fn cc_memory_keys(s: &mut Cc, out: &mut [u8; BUNDLE]) {
+    out.fill(0);
+    out[12..44].copy_from_slice(&named(&s.keys.master, b"cpu_gsp_dma"));
+    out[68..100].copy_from_slice(&named(&s.keys.master, b"gsp_cpu_dma"));
+}
+
 /// The keys of the next security-engine channel. `user`: 0 a program's, 1 the driver's, 2 the
 /// memory scrubber's. `mask` is the firmware's for that one.
 #[no_mangle]

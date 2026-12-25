@@ -163,6 +163,16 @@ func TestNative(t *testing.T) {
 				if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, 64)) || !s.Signed([]byte("methods."), b[80:112]) {
 					t.Errorf("security engine, channel %d: %v", i, err)
 				}
+			case 0x140: // bytes for the GPU's memory, and some out of it
+				got, err := f.Mover().Open(b)
+				if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(i)}, 4096)) {
+					t.Errorf("memory, message %d: %v", i, err)
+				}
+				return f.Mover().Seal(bytes.Repeat([]byte{byte(i) + 7}, 4096))
+			case 0x141:
+				if !bytes.Equal(b, bytes.Repeat([]byte{byte(i) + 7}, 4096)) {
+					t.Errorf("memory, answer %d", i)
+				}
 			case 0x130: // a copy channel's message in, and one out
 				if i%3 == 0 {
 					side = f.Copy()
@@ -182,7 +192,7 @@ func TestNative(t *testing.T) {
 		if status != 0 || n.card.Beats != 2 || n.card.Rekeyed != 1 {
 			t.Errorf("driver %s: status %d, %d heartbeats, %d changes of keys", driver, status, n.card.Beats, n.card.Rekeyed)
 		}
-		if fmt.Sprint(told) != "map[256:1 272:5 273:5 288:6 304:9 305:9]" {
+		if fmt.Sprint(told) != "map[256:1 272:5 273:5 288:6 304:9 305:9 320:2 321:2]" {
 			t.Errorf("driver %s: %v", driver, told)
 		}
 	}

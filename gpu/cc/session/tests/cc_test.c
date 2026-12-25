@@ -92,6 +92,17 @@ int main(int argc, char **argv)
 		n = must(cc_queue_open(s, driver, b, len));
 		tell(0x111, b + body, n);
 	}
+	cc_memory_keys(s, bundle); // a page to the GPU's memory by the firmware, and one back
+	cc_channel(c, bundle);
+	for (int i = 0; i < 2; i++) {
+		memset(b, i, 4096);
+		must(cc_channel_seal(c, b, 4096, b + 4096));
+		tell(0x140, b, 4112);
+		if (get(b, sizeof(b)) != 4112) return 3;
+		memcpy(tag, b + 4096, 16);
+		must(cc_channel_open(c, b, 4096, tag));
+		tell(0x141, b, 4096);
+	}
 	for (int i = 0; i < 6; i++) { // channels of the security engine: a message in, and a signature
 		must(cc_security_keys(s, i % 3, mask, bundle));
 		cc_channel(c, bundle);

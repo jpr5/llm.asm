@@ -37,6 +37,7 @@ ptrdiff_t cc_queue_seal(void *s, uint32_t driver, uint8_t *b, size_t room, size_
 ptrdiff_t cc_queue_pages(uint32_t driver, const uint8_t first[4096]);
 ptrdiff_t cc_queue_open(void *s, uint32_t driver, uint8_t *b, size_t len);
 
+void cc_memory_keys(void *s, uint8_t out[CC_BUNDLE]);
 void cc_copy_keys(void *s, uint8_t out[CC_BUNDLE]);
 ptrdiff_t cc_security_keys(void *s, uint32_t user, const uint8_t mask[12], uint8_t out[CC_BUNDLE]);
 

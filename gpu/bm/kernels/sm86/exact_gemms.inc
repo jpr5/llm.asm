@@ -51,7 +51,8 @@
 ; `left` (a register, signed) are the row's
 ; lines 1: whole cache lines of codes: 128 bytes of two tokens an instruction, and not 32 of eight:
 ; a load costs by the lines it touches. The rows of the lane's eight tokens (2 j + (l >> 4) of the
-; warp's 16) at XGS_ROW, R174 K, R14 the place in a row
+; warp's 16) at XGS_ROW, R174 K, R14 the place in a row. And the lane's two blocks of Q8_0 weights
+; are q and q + 4 (P3) of the chunk, not 2 q and 2 q + 1
 %define XGS_ROW(f) (236 - 52 * ((f) == 4))
 %macro XGS_LOAD 2-3 0
     S_ISETP_S32_R       CMP_LT, P0, 152, %2, CTRL_ALU(1)      ; my weights' group
@@ -61,8 +62,13 @@
     S_LDG_E_128         176, R8, 0, CTRL_WR(2, 1), PRED_P0
     S_LDG_E_128         180, R10, 0, CTRL_WR(2, 1), PRED_P0
     %if %1 == 0
+    %if %3
+    S_LDG_E_128         184, R8, 128, CTRL_WR(2, 1), PRED_P3
+    S_LDG_E_128         188, R10, 128, CTRL_WR(2, 1), PRED_P3
+    %else
     S_LDG_E_128         184, R8, 32, CTRL_WR(2, 1), PRED_P0
     S_LDG_E_128         188, R10, 32, CTRL_WR(2, 1), PRED_P0
+    %endif
     %endif
     %if %1 == 0 || %1 == 4
     S_LDG_E             156, R12, 0, CTRL_WR(2, 1), PRED_P1    ; two fp16
@@ -228,10 +234,11 @@
     S_F16_TO_F32_H0     60, _pc, CTRL_ALU(1)
     S_F16_TO_F32_H1     61, _pc, CTRL_ALU(1)
     %endif
+    %assign _nb (2048 * (1 + 3 * (%4 && %1 == 0)))            ; to the lane's other block
     S_STS_128           R22, ((%2) * XGS_HALF), 208, CTRL_RD(3, 1)
-    S_STS_128           R22, ((%2) * XGS_HALF + 2048), 212, CTRL_RD(3, 1)
+    S_STS_128           R22, ((%2) * XGS_HALF + _nb), 212, CTRL_RD(3, 1)
     S_STS_128           R22, ((%2) * XGS_HALF + 16), 216, CTRL_RD(3, 1)
-    S_STS_128           R22, ((%2) * XGS_HALF + 2064), 220, CTRL_RD(3, 1)
+    S_STS_128           R22, ((%2) * XGS_HALF + _nb + 16), 220, CTRL_RD(3, 1)
     S_NOP               CTRL_ALU(2)
     S_STS               R23, ((%2) * XGS_HALF), 60, CTRL_RD(3, 1)
     S_STS               R23, ((%2) * XGS_HALF + 256), 61, CTRL_RD(3, 1)
@@ -553,7 +560,7 @@ align 256
     %elif %2
     S_IMAD_I            R62, 152, 32, RZ, CTRL_ALU(5)
     %else
-    S_IMAD_I            R62, 152, 64, RZ, CTRL_ALU(5)
+    S_IMAD_I            R62, 152, (64 >> (%3 == 2 && XGS_LINES)), RZ, CTRL_ALU(5)
     %endif
     S_IMAD_WIDE_U32_R   R8, 202, R45, R56, CTRL_ALU(1)
     S_IMAD_I            R62, 203, 16, R62, CTRL_ALU(6)
@@ -593,7 +600,7 @@ align 256
     S_ISUB_R            245, 245, 247, CTRL_ALU(1)
     %endif
     ; ... goes to [2 q][tid >> 7][(tid >> 6) & 1][4 g' + 2 half]
-    S_IMAD_I            R22, 152, 4096, RZ, CTRL_ALU(1)
+    S_IMAD_I            R22, 152, (4096 >> (%3 == 2 && XGS_LINES && %2 == 0)), RZ, CTRL_ALU(1)
     S_IMAD_I            203, 203, 32, RZ, CTRL_ALU(5)
     S_IMAD_I            R22, 201, 512, R22, CTRL_ALU(1)       ; (tid >> 6 = 2 wm + half of the rows)
     S_IMAD_I            203, 200, 64, 203, CTRL_ALU(6)
@@ -670,6 +677,10 @@ align 256
     S_IMAD_I            202, 202, 512, RZ, CTRL_ALU(6)
     S_IADD3_R           R24, R24, 202, RZ, CTRL_ALU(6)
     S_IADD3_I           R24, R24, XGS_B, RZ, CTRL_ALU(1)
+    %if %2 == 0                         ; the weights' 64-groups: of block q, and of q + 4
+    S_SHF_R_U32_I       152, 152, 1, CTRL_ALU(6)
+    S_IADD3_I           155, 152, 2, RZ, CTRL_ALU(1)
+    %endif
     %endif
     ; ---- xs of token R206, blocks 2 q, 2 q + 1 of q = tid & 3
     S_IMAD_I            201, R46, 2, RZ, CTRL_ALU(6)

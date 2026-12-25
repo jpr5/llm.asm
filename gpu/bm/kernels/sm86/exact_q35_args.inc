@@ -581,6 +581,7 @@ p_x35_att_r:                            ; groups of 1 to 8, at most 65,536 posit
     jbe p_x35_att_any
     xor eax,eax
     ret
+P_NEW p_x35_att_r
 
 a_x35_attn_r:                           ; no window, no ring; the gate rows after them
     push rcx

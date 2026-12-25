@@ -3449,7 +3449,7 @@ which thread holds what:
   another through the tokens' heads, so a group of 6 has no head twice, and each query
   ends at its own position.  K and V rows come straight from the cache, four at a time
   with the next four on their way.  Caches of up to 32,768 positions.
-- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`), under test (`TIE_EXACT=t`), not on a card yet: the
+- `k_x_attn35_r`, `k_x_attn_gc256`, `k_x_attn_gc512` (`exact_attnc.inc`; the A10G, the L4 and the L40S have run them): the
   same bytes as `k_x_attn35_q`, and for Gemma 4 as `k_x_attn_gb256` and `_gb512`, with fewer loads.  On the emulator's
   count those wait for the unit that loads: `k_x_attn35_q` loads K and V once a warp, and `k_x_attn_gb*` read K 32
   bytes of a cache line at a time.  Here a CTA has 32 queries of a KV head, eight a warp, and loads every row of K and V once, in
@@ -3832,7 +3832,7 @@ program), and become Q8_0 rows when they are Q5_K or Q6_K.
 | `k_x_gm_pin`, `k_x_gm_pgate` | `gemma_kernels.inc` | both modes, E2B's and E4B's per-layer inputs and their gate |
 | `k_x_attn_g256`, `_g512` | `gemma_attn.inc` | exact attention of a prompt chunk: a warp a (token, query head) |
 | `k_x_attn_gb256`, `_gb512` | `gemma_attnb.inc` | the same bytes with four queries a warp and K and V a part ahead in shared memory |
-| `k_x_attn_gc256`, `_gc512` | `exact_attnc.inc` | the same bytes with eight queries a warp, K and V loaded once for 32 queries, one pass over several chunks; under test |
+| `k_x_attn_gc256`, `_gc512` | `exact_attnc.inc` | the same bytes with eight queries a warp, K and V loaded once for 32 queries, one pass over several chunks |
 | `k_x_attn_gd256`, `_gd512_8`, `_gd512_16`, `k_x_attn_gm256`, `_gm512` | `gemma_attn.inc` | exact attention of one token: a CTA a chunk of 512 positions, then the chunks joined |
 | `k_g_attn_256`, `_512` | `gemma_fast.inc` | fast attention of a prompt chunk on HMMA.16816, 32 queries by 32 keys a tile |
 | `k_g_attn1_256`, `_512` | `gemma_fast.inc` | fast attention of one token |
@@ -3908,7 +3908,8 @@ Exact mode, against the CPU engine, 26B-A4B and the 31B with the older kernels:
   mode's rows for those still need `TIE_EXACT=t`.
 
 With the newer kernels, all three models on each of their cards: all logits after 1, 3, 40, 600 and
-2,048 tokens of text, the last in one chunk, the same bytes.  The recorded requests haven't run with these, nor with the 12B.
+2,048 tokens of text, the last in one chunk, the same bytes.  The five recorded requests
+through the server and `tie-gpu` gave the recorded texts on each of those cards too.
 
 **How near fast mode is.**  26B-A4B, against the logits that llama.cpp v1.2.0 computes in float32
 on a CPU from the same file, for the same tokens.  16 questions in the chat format with
@@ -3994,13 +3995,13 @@ The 12B:
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
 | L4 | fast | 1,910 | 2,020 | 32.2 |
-| | exact | 1,280 | 1,080 | 29.8 |
+| | exact | 1,630 | 1,510 | 29.8 |
 | | llama.cpp v1.2.0 | 1,940 | 1,890 | 32.4 |
 | A10G | fast | 2,896 | 2,806 | 60.0 |
-| | exact | 1,879 | 1,506 | 54.3 |
+| | exact | 2,450 | 2,215 | 54.3 |
 | | llama.cpp v1.2.0 | 2,789 | 2,686 | 59.2 |
 | L40S | fast | 7,460 | 7,680 | 85.9 |
-| | exact | 4,720 | 4,030 | 78.8 |
+| | exact | 6,220 | 5,790 | 78.8 |
 | | llama.cpp v1.2.0 | 6,992 | 6,831 | 85.0 |
 
 On the L4, prompts of 512 tokens of the 12B are still 2% behind llama.cpp.  The card draws its 72 W there, so its clock falls with
@@ -4011,7 +4012,7 @@ The 31B:
 | tokens/s | | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|---|
 | L40S | fast | 2,930 | 2,950 | 37.3 |
-| | exact | 1,830 | 1,560 | 32.7 |
+| | exact | 2,420 | 2,220 | 32.7 |
 | | llama.cpp v1.2.0 | 2,765 | 2,600 | 35.8 |
 
 **Where exact mode's time goes.**  A prompt of 512 tokens, milliseconds in each kind of kernel (`TIE_PROF`, which slows
@@ -4032,8 +4033,8 @@ both modes a little), exact / fast.  Exact mode took the matrices in tiles of 64
   own.  Fast mode has the tensor cores do them in TF32, whose 10 bits of mantissa exact mode can't take.
 - Fast mode has the GELU in the tile that makes gate and up.  Exact mode writes both to memory and reads them again.
 - Exact attention keeps K and V in 32 bits and adds each score up in the contract's order.
-- The exact speeds of the 12B and the 31B above are from `exact_gemmw.inc`'s tiles of 128 rows.  `exact_gemml.inc`'s, which load whole
-  cache lines and which every matrix of the two fits, take their place now.  Left to gain without another contract: the GELU in the tile.
+- The exact reading speeds of the 12B and the 31B above are from `exact_gemml.inc`'s tiles of 128 rows and `exact_attnc.inc`'s attention
+  (December 25, 2026).  Left to gain without another contract: the GELU in the tile.
 - A longer prompt gives attention more of it: at 2,048 tokens 28% for the 31B on the L40S and 27% for the 12B on the A10G.
 - Loads that tell the L2 cache to give up the weights' lines first (`L2::evict_first`) changed nothing in fast mode for the 12B on the L4.
 

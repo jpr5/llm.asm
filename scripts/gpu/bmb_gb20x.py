@@ -48,6 +48,7 @@ CC = {
         ("    dd NV_GSP_FALCON_OS,0,0             ; W7", "    dd NV_GSP_MAILBOX0,CC_MB_REQUEST,0  ; a frame of the session\n"
          "    dd NV_GSP_MAILBOX0,CC_MB_KEYS,0     ; the keys are made\n    dd NV_GSP_MAILBOX1,CC_MB_BYE,0      ; and gone\n    dd NV_GSP_FALCON_OS,0,0             ; W7"),
         ("s_fwsig: db '.fwsignature_gb20x',0", "s_fwsig: db '.fwsignature_cc_gb20x',0"),
+        ("puts:\n%ifdef BMB_QUIET\n", "puts:\n    cmp byte [cc_hush],0                ; two lines for each page of the tables: no\n    je .loud\n    ret\n.loud:\n%ifdef BMB_QUIET\n"),
         (".suspend:\n    poll_until chk_unloaded,2000\n", ".suspend:\n    call cc_goodbye\n    poll_until chk_unloaded,2000\n"),
         ('%include "drivers/nvidia_gb20x/bmb_gpu.inc"\n', '%include "gb20x_cc_defs.inc"\n%include "drivers/nvidia_gb20x/bmb_gpu.inc"\n'),
         ('%include "drivers/nvidia_gb20x/bmb_m2.inc"\n', '%include "drivers/nvidia_gb20x/bmb_m2.inc"\n%include "gb20x_cc.inc"\n'),
@@ -68,6 +69,18 @@ CC = {
         ("    cmp byte [rcx+30],0                         ; bProtected\n    jne .next\n",
          "    cmp byte [rcx+30],0                         ; bProtected: in this mode that is what nobody else reads\n    je .next\n"),
         ("    mov byte [m2_ctx_fb],1\n    xor edi,edi ", "    mov byte [m2_ctx_fb],1\n    call cc_clear\n    test eax,eax\n    jz .fail\n    xor edi,edi "),
+        # the tables are made in memory of ours: the arena is shared with the host, who could change one before it is sealed
+        ("m2_tables:\n    push rdi\n", "m2_tables:\n    push rdi\n    call cc_tabs_get\n    test eax,eax\n    jnz .tabs\n    pop rdi\n    ret\n.tabs:\n"),
+        ("    mov rdi,[m2_host]\n    lea rdx,[rax+A_PD3+M2_PDE_VID]\n", "    mov rdi,[cc_tabs]\n    lea rdx,[rax+A_PD3+M2_PDE_VID]\n"),
+        ("    mov rsi,[m2_host]\n    add rsi,rbx\n    mov edx,r12d\n    call fb_page\n", "    mov rsi,[cc_tabs]\n    add rsi,rbx\n    mov edx,r12d\n    call fb_page\n"),
+        ("    mov rdx,[m2_host]\n    add rdx,rbx\n    mov rdx,[rdx+r13*8]\n", "    mov rdx,[cc_tabs]\n    add rdx,rbx\n    mov rdx,[rdx+r13*8]\n"),
+        ("    jae .bad\n    add rdx,[m2_host]\n    cmp ecx,21\n", "    jae .bad\n    add rdx,[cc_tabs]\n    cmp ecx,21\n"),
+        (".page:\n    cmp rbx,[m2_tbytes]\n    jae .done\n", ".page:\n    mov rax,[m2_tbytes]\n    test r12d,r12d                      ; looking again: the arena's, not all of the card's memory\n    cmovz rax,[cc_tab0]\n    cmp rbx,rax\n    jae .done\n"),
+        # shared memory for bulk copies at the arena's end, and the card's own memory in the same tables
+        ("    mov [m2_size],r13\n", "    mov [cc_stage],r13d\n    add r13,CC_STAGE_BYTES\n    mov [m2_size],r13\n"),
+        ("    cmp rdx,A_CTX\n    jb .sys\n", "    cmp rdx,A_CTX\n    jb .sys\n    cmp edx,[cc_stage]\n    jae .sys\n"),
+        ("    jb .pte\n    pop rdi\n    mov esi,1\n    jmp m2_vram\n",
+         "    jb .pte\n    call cc_tables\n    pop rdi\n    test eax,eax\n    jz .no_tables\n    mov esi,1\n    jmp m2_vram\n.no_tables:\n    ret\n"),
         ("%define M2_GOLD_FIRST 4 ", "%define M2_GOLD_FIRST 3 "),      # its memory in the card, as NVIDIA's driver
         ("    mov edi,NV_WPR2_LO_PFB\n    call gpu_rd32\n    mov r14d,eax\n", "    jmp .out\n.deny:\n", "    call cc_fb_page\n    jmp .out\n.deny:\n"),
         ("\nbar1_phys:\n", "\nbar1_phys:                               ; BAR 1 is closed; the console isn't there\n    mov byte [lg_live],1\n    ret\n"),
@@ -76,6 +89,7 @@ CC = {
          "    test eax,eax\n    jz .fail\n    mov byte [m2_ok],1\n    jmp .out\n    mov byte [m2_step],0x13\n"),
         ("\nm2_sfb_reg:\n", "\nm2_sfb_reg:                              ; in this mode the fault buffers are the firmware's\n    ret\n"),
     ),
+    "gb20x_eh.inc": (("    cmp byte [rax+30],0\n    jne .next\n", "    cmp byte [rax+30],0                 ; protected, as in m2_fb_pick\n    je .next\n"),),
     "bmb_version.inc": (
         ("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),
         ("%define RMBOOT_BYTES 290816\n", "%define RMBOOT_BYTES 503808            ; the second stage for this mode\n"),

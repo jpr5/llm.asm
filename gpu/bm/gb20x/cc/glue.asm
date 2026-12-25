@@ -18,7 +18,7 @@ default rel
 
 global cc_table, cc_random, cc_abort, memcpy, memmove, memset, memcmp, bcmp
 extern cc_size, cc_queue_seal, cc_queue_pages, cc_queue_open, cc_memory_keys
-extern cc_channel_size, cc_channel, cc_channel_seal, cc_channel_open, cc_channel_sign, cc_security_keys, cc_copy_keys, kputs, plat_fatal
+extern cc_channel_size, cc_channel, cc_channel_seal, cc_channel_open, cc_channel_sign, cc_security_keys, cc_copy_keys, kputs, plat_fatal, plat_alloc_low
 %ifdef BMB_SIM
 extern cc_open_test
 %else
@@ -255,6 +255,7 @@ section .data
 align 8
 cc_table:   dq c_open, c_seal, c_pages, c_unseal, c_mem_seal, c_mem_open
             dq c_sec_open, c_sec_seal, c_sec_sign, c_copy_open, c_copy_seal, c_copy_unseal
+            dq plat_alloc_low
 
 section .bss
 alignb 64

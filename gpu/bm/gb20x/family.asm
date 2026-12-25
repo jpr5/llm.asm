@@ -68,7 +68,14 @@ global gpu_family_gb20x
 %define HAL_WAIT        24
 %define HAL_FREE        32
 %define HAL_SMS         40
+%ifdef BM_CC                            ; a card in confidential mode: what of its own memory the
+%define HAL_SEND        48              ; engine wants there, and back
+%define HAL_BACK        56
+%define HAL_ENTRIES     8
+global cc_send, cc_back
+%else
 %define HAL_ENTRIES     6
+%endif
 %ifdef BMB_SIM
 %define GPU_VENDOR      0x1234          ; QEMU's edu device: upstream's simulated GPU
 %else
@@ -687,6 +694,12 @@ gb20x_vram_free:
     jmp [g_hal+HAL_FREE]
 gb20x_sm_count:
     jmp [g_hal+HAL_SMS]
+%ifdef BM_CC
+cc_send:
+    jmp [g_hal+HAL_SEND]
+cc_back:
+    jmp [g_hal+HAL_BACK]
+%endif
 
 ; (rdi = descriptor, rsi = program, rdx = its bytes, rcx = constant bank 0,
 ; r8d = registers, r9d = shared bytes, r10 = the bank's CPU address): upstream's

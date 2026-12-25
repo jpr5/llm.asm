@@ -9,11 +9,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,29 +31,36 @@ import (
 // scripts/gpu/bm.sh needs, QEMU and OVMF.
 
 type imageCard struct {
-	n       *native
+	s       *gpucctest.Session
 	f       *gpucctest.Firmware
 	change  func(what byte, b []byte) []byte // of what goes back
 	spoil   func(what byte, b []byte)        // what the host changes before the card reads it
 	sec     *gpucctest.Side                  // the security engine's channel
-	own     []byte                           // the card's memory that it writes to
-	ownVA   uint64
+	fb      []byte                           // the card's memory
+	tabs    map[uint64][]byte                // its pages that the firmware was asked to write: page tables
+	root    uint64                           // the first of them
+	area    []byte                           // the shared part of the driver's arena
+	stage   []byte                           // and its end, for bulk copies
+	stageAt uint64
+	at      [3]uint32            // where the next piece of it goes
 	refused error                // by one of its engines
 	out     *gpucctest.Side      // the copy channel's
 	queues  map[byte]*imageQueue // by the letter of its doorbell
 	did     map[byte]int
+
+	launches, slots int // chains started, launches in them
 }
 
 func (c *imageCard) answer(what byte, b []byte) ([]byte, error) {
 	c.did[what]++
 	if what == 'S' {
-		return c.n.card.Exchange(b)
+		return c.s.Exchange(b)
 	}
 	if c.f == nil {
-		if c.n.card.Export == nil {
+		if c.s.Export == nil {
 			return nil, errors.New("a message before the session")
 		}
-		c.f = gpucctest.NewFirmware(c.n.card.Export, true)
+		c.f = gpucctest.NewFirmware(c.s.Export, true)
 	}
 	switch what {
 	case 'R':
@@ -57,35 +68,71 @@ func (c *imageCard) answer(what byte, b []byte) ([]byte, error) {
 	case 'W':
 		return c.f.Write(b), nil
 	case 'O':
-		return c.f.Mover().Open(b)
+		if len(b) != 4120 {
+			return nil, errors.New("no page")
+		}
+		p, err := c.f.Mover().Open(b[:4112])
+		if a := binary.LittleEndian.Uint64(b[4112:]); err == nil {
+			if c.tabs == nil {
+				c.tabs, c.root = map[uint64][]byte{}, a
+			}
+			c.root = min(c.root, a)
+			c.tabs[a] = bytes.Clone(p)
+		}
+		return p, err
 	case 'E':
 		return c.f.Mover().Seal(b), nil
 	case 'K': // the driver's own first, then a program's
 		return slices.Concat(c.f.Masks[1][:], c.f.Masks[0][:], c.f.Masks[2][:]), nil
 	case 'C':
-		c.sec, c.own = c.f.Security(0), make([]byte, ownN)
+		c.sec = c.f.Security(0)
 		if len(b) != 56 || !c.sec.Starts(b[:12], b[24:]) || !bytes.Equal(b[12:24], make([]byte, 12)) {
 			return nil, errors.New("another count than the card's")
 		}
 		return []byte{1}, nil
 	case 'F':
-		at := binary.LittleEndian.Uint32(b)
-		if c.own == nil || at > ownN-4096 {
-			return nil, errors.New("no such memory")
+		p, err := c.mem(binary.LittleEndian.Uint64(b), 4096)
+		if err != nil {
+			return nil, err
 		}
-		return c.f.Mover().Seal(c.own[at:][:4096]), nil
+		return c.f.Mover().Seal(p), nil
+	case 'A':
+		c.at = [3]uint32{binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:]), binary.LittleEndian.Uint32(b[8:])}
+		c.stageAt = uint64(c.at[0])
+		return nil, nil
+	case 'B', 'b':
+		if what == 'b' {
+			c.at = [3]uint32{binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[4:]), binary.LittleEndian.Uint32(b[8:])}
+			c.stageAt = uint64(c.at[0])
+		}
+		if c.stage == nil {
+			c.stage = make([]byte, stageN)
+		}
+		o, n := c.at[1]-c.at[0], c.at[2]
+		if o > stageN || n > stageN-o || what == 'B' && int(n) != len(b) {
+			return nil, errors.New("outside the staging")
+		}
+		if what == 'b' {
+			return c.stage[o:][:n], nil
+		}
+		copy(c.stage[o:], b)
+		return nil, nil
 	case 'P': // what it refuses it doesn't do, and nothing after it
 		if c.refused != nil {
 			return nil, nil
 		}
 		b, c.refused = c.security(b)
 		return b, nil
-	case 'Q', 'U': // both as offsets in the arena, whose card's part is mapped to itself
-		at := c.ownVA - arenaVA
-		q := &imageQueue{end: binary.LittleEndian.Uint64(b) - at, ring: binary.LittleEndian.Uint64(b[8:]) - at}
-		if c.ownVA == 0 || q.end > ownN-0x200 || q.ring > ownN-8*entriesN {
-			return nil, errors.New("a queue outside")
+	case 'Q', 'U':
+		end, err := c.mem(binary.LittleEndian.Uint64(b), 0x200)
+		if err != nil {
+			return nil, err
 		}
+		ring, shared, err := c.translate(binary.LittleEndian.Uint64(b[8:]), 8*entriesN)
+		if err != nil || shared {
+			return nil, fmt.Errorf("a queue outside: %v", err)
+		}
+		q := &imageQueue{end: end, ring: ring}
 		if what == 'Q' {
 			c.out = c.f.Copy()
 			c.queues = map[byte]*imageQueue{'D': q}
@@ -107,7 +154,8 @@ const (
 	arenaVA  = 0x1020000000 // upstream's M2_AVA
 	areaVA   = arenaVA + 0x170000
 	areaN    = 0x10000
-	ownN     = 0x20000
+	fbN      = 0x800000000 // upstream's simulated card has 32 GB
+	stageN   = 8 << 20
 	entriesN = 32
 )
 
@@ -135,7 +183,7 @@ func (c *imageCard) security(b []byte) (area []byte, err error) {
 // imageQueue is a channel's queue in the card's memory: where it is there, and
 // where its end pointer is.
 type imageQueue struct {
-	ring, end uint64
+	ring, end []byte
 	get       uint32
 }
 
@@ -184,9 +232,15 @@ func (c *imageCard) work(q *imageQueue, kind gpucctest.Kind, area []byte) (_ []b
 		}
 	}()
 	card := c.engine(area)
-	card.Launch = func(desc uint64) { launch(card, desc) }
-	for put := binary.LittleEndian.Uint32(c.own[q.end+0x8c:]); q.get != put; q.get = (q.get + 1) % entriesN {
-		e := binary.LittleEndian.Uint64(c.own[q.ring+8*uint64(q.get):])
+	card.Launch = func(desc uint64) {
+		if c.launches++; c.launches == 1 { // the driver's own, whose answers it looks at
+			launch(card, desc)
+		} else {
+			c.chain(card, desc)
+		}
+	}
+	for put := binary.LittleEndian.Uint32(q.end[0x8c:]); q.get != put; q.get = (q.get + 1) % entriesN {
+		e := binary.LittleEndian.Uint64(q.ring[8*q.get:])
 		pb, shared := card.Mem(e&(1<<40-1), int(e>>42)*4)
 		if shared || put >= entriesN {
 			return nil, errors.New("a pushbuffer in shared memory, or an end past the queue")
@@ -201,22 +255,132 @@ func (c *imageCard) work(q *imageQueue, kind gpucctest.Kind, area []byte) (_ []b
 	return area, nil
 }
 
+// chain is what an engine's launches do at their end; nothing is computed here. A
+// slot has the older descriptor, then the one for this card, which names the next
+// (runtime/ops/encoders/qmd3.asm).
+func (c *imageCard) chain(card *gpucctest.Card, desc uint64) {
+	const slotN, v5 = 2048, 1024
+	for {
+		q, shared := card.Mem(desc-v5, slotN)
+		if shared {
+			card.Fatal("a launch descriptor in shared memory")
+		}
+		c.slots++
+		d := q[v5:]
+		if d[42]&1 == 0 {
+			w, shared := card.Mem(uint64(binary.LittleEndian.Uint32(d[60:]))|uint64(d[64])<<32, 8)
+			if shared {
+				card.Fatal("a semaphore in shared memory")
+			}
+			copy(w, d[68:76])
+			return
+		}
+		if next := uint64(binary.LittleEndian.Uint32(d[48:])) << 8; next != desc+slotN {
+			card.Fatal("the chain goes from %#x to %#x", desc, next)
+		}
+		desc += slotN
+	}
+}
+
+// mem is a piece of the card's memory by its own address.
+func (c *imageCard) mem(at uint64, n int) ([]byte, error) {
+	if at > fbN || uint64(n) > fbN-at {
+		return nil, fmt.Errorf("%#x: the card has no such memory", at)
+	}
+	if c.fb == nil { // only what is touched takes any of ours
+		var err error
+		if c.fb, err = syscall.Mmap(-1, 0, fbN, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE|syscall.MAP_NORESERVE); err != nil {
+			return nil, err
+		}
+	}
+	return c.fb[at:][:n:n], nil
+}
+
+// walk goes through the page tables that the driver had the firmware write, as
+// the card does (gh100/dev_mmu.h): where va lies, in system memory or its own,
+// and how much of the page is left from there.
+func (c *imageCard) walk(va uint64) (at uint64, system bool, left uint64, err error) {
+	const addr = 0x000ffffffffff000
+	t := c.root
+	entry := func(i uint64) uint64 {
+		if p := c.tabs[t]; p != nil {
+			return binary.LittleEndian.Uint64(p[8*i:])
+		}
+		err = fmt.Errorf("%#x: a table at %#x that nobody wrote", va, t)
+		return 0
+	}
+	page := func(e, size uint64) (uint64, bool, uint64, error) {
+		ap := e >> 1 & 3
+		if err != nil || e&1 == 0 || e>>8&15 != 6 || ap != 0 && ap != 2 || e&addr&(size-1) != 0 {
+			return 0, false, 0, fmt.Errorf("%#x: not mapped: entry %#x, %v", va, e, err)
+		}
+		return e&addr + va&(size-1), ap == 2, size - va&(size-1), nil
+	}
+	down := func(e uint64) bool {
+		if err == nil && (e&1 != 0 || e>>1&3 != 1) {
+			err = fmt.Errorf("%#x: not mapped: directory entry %#x", va, e)
+		}
+		t = e & addr
+		return err == nil
+	}
+	if va>>57 != 0 {
+		return 0, false, 0, fmt.Errorf("%#x: no address", va)
+	}
+	for _, l := range []struct{ shift, mask uint64 }{{56, 1}, {47, 511}, {38, 511}, {29, 511}} {
+		if !down(entry(va >> l.shift & l.mask)) {
+			return 0, false, 0, err
+		}
+	}
+	i := va >> 21 & 255
+	if big := entry(2 * i); big&1 != 0 {
+		return page(big, 2<<20)
+	}
+	if !down(entry(2*i + 1)) {
+		return 0, false, 0, err
+	}
+	return page(entry(va>>12&511), 4096)
+}
+
+// translate gives n bytes at an address of the channels'.
+func (c *imageCard) translate(va uint64, n int) ([]byte, bool, error) {
+	at, system, left, err := c.walk(va)
+	for got := left; err == nil && got < uint64(n); got += left {
+		var a uint64
+		var s bool
+		if a, s, left, err = c.walk(va + got); err == nil && (a != at+got || s != system) {
+			err = fmt.Errorf("%#x: %d bytes that don't lie in one piece", va, n)
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !system {
+		b, err := c.mem(at, n)
+		return b, false, err
+	}
+	first, _, _, err := c.walk(arenaVA)
+	if err != nil {
+		return nil, false, err
+	}
+	o := at - first
+	if a := o - (areaVA - arenaVA); o >= areaVA-arenaVA && a+uint64(n) <= areaN {
+		return c.area[a:][:n:n], true, nil
+	}
+	if a := o - c.stageAt; c.stage != nil && o >= c.stageAt && a+uint64(n) <= stageN {
+		return c.stage[a:][:n:n], true, nil
+	}
+	return nil, false, fmt.Errorf("%#x: in shared memory, but nothing for the card is there", va)
+}
+
 func (c *imageCard) engine(area []byte) *gpucctest.Card {
+	c.area = area
 	card := &gpucctest.Card{Fatal: func(f string, a ...any) { panic(fmt.Sprintf(f, a...)) }}
 	card.Mem = func(va uint64, n int) ([]byte, bool) {
-		if o := va - areaVA; o < areaN && o+uint64(n) <= areaN {
-			return area[o:][:n], true
+		b, shared, err := c.translate(va, n)
+		if err != nil {
+			panic(err)
 		}
-		// the card's: the one place there that the driver writes to. Its page tables
-		// say where it is, and the first write is at its start
-		if c.ownVA == 0 {
-			c.ownVA = va
-		}
-		o := va - c.ownVA
-		if va < arenaVA+0x200000 || o > ownN || o+uint64(n) > ownN {
-			panic(fmt.Sprintf("%#x: not mapped", va))
-		}
-		return c.own[o:][:n], false
+		return b, shared
 	}
 	return card
 }
@@ -267,8 +431,14 @@ func TestImage(t *testing.T) {
 		}
 	}
 	// a start, until a line or the machine's end
-	boot := func(until string, change func(byte, []byte) []byte, spoil func(byte, []byte)) (string, *imageCard, error) {
+	boot := func(until string, change func(byte, []byte) []byte, spoil func(byte, []byte), then ...func(url string)) (string, *imageCard, error) {
 		t.Helper()
+		free, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := free.Addr().(*net.TCPAddr).Port
+		free.Close()
 		d, _ := os.MkdirTemp(dir, "boot")
 		disk, sock, serial := filepath.Join(d, "disk"), filepath.Join(d, "com2"), filepath.Join(d, "serial")
 		os.MkdirAll(filepath.Join(disk, "EFI/BOOT"), 0o755)
@@ -280,7 +450,7 @@ func TestImage(t *testing.T) {
 			}
 			os.WriteFile(filepath.Join(disk, to), b, 0o644)
 		}
-		os.WriteFile(filepath.Join(disk, "LLM.CFG"), []byte("mode=server\nmodel=MODEL.GGUF\n"), 0o644)
+		os.WriteFile(filepath.Join(disk, "LLM.CFG"), []byte("mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\n"), 0o644)
 		l, err := net.Listen("unix", sock)
 		if err != nil {
 			t.Fatal(err)
@@ -293,14 +463,18 @@ func TestImage(t *testing.T) {
 		q := exec.Command("qemu-system-x86_64", "-machine", "pc,accel=tcg", // as Google's: no MCFG table, the card behind a second root bridge
 			"-cpu", "max", "-m", "3G", "-smp", "1", "-display", "none", "-monitor", "none", "-no-reboot",
 			"-drive", "if=pflash,format=raw,readonly=on,file="+fw, "-drive", "if=none,id=d0,format=raw,file=fat:rw:"+disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-			"-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:"+serial, "-serial", "unix:"+sock)
+			"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-:8080", port), "-device", "virtio-net-pci,netdev=n0", "-device", "pxb,id=far,bus_nr=2,bus=pci.0", "-device", "edu,bus=far", "-serial", "file:"+serial, "-serial", "unix:"+sock)
 		if err := q.Start(); err != nil {
 			t.Fatal(err)
 		}
 		over := make(chan error, 1)
 		go func() { over <- q.Wait() }()
-		card := &imageCard{n: n, change: change, spoil: spoil, did: map[byte]int{}}
-		n.card = &gpucctest.Session{Key: n.card.Key, Chain: n.card.Chain}
+		card := &imageCard{s: &gpucctest.Session{Key: n.card.Key, Chain: n.card.Chain}, change: change, spoil: spoil, did: map[byte]int{}}
+		defer func() {
+			if card.fb != nil {
+				syscall.Munmap(card.fb)
+			}
+		}()
 		served := make(chan error, 1)
 		go func() {
 			conn, err := l.Accept()
@@ -317,6 +491,13 @@ func TestImage(t *testing.T) {
 			case <-over:
 				ended = true
 			default:
+			}
+			b, _ := os.ReadFile(serial)
+			text = strings.ReplaceAll(string(b), "\r", "")
+		}
+		if !ended && strings.Contains(text, until) {
+			for _, f := range then {
+				f(fmt.Sprintf("http://127.0.0.1:%d", port))
 			}
 			b, _ := os.ReadFile(serial)
 			text = strings.ReplaceAll(string(b), "\r", "")
@@ -343,20 +524,44 @@ func TestImage(t *testing.T) {
 	}
 
 	build("")
-	text, card, err := boot("[exit ", nil, nil)
-	if err != nil || n.card.Refused != "" {
-		t.Errorf("the card: %v %s", err, n.card.Refused)
+	ask := func(url string) {
+		c := http.Client{Timeout: 10 * time.Minute}
+		r, err := c.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one two three"}],"max_tokens":3,"temperature":0}`))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		if r.StatusCode != 200 || !strings.Contains(string(b), `"choices"`) {
+			t.Errorf("a request: %s %s", r.Status, b)
+		}
+	}
+	text, card, err := boot("http: listening on", nil, nil, ask)
+	if err != nil || card.s.Refused != "" {
+		t.Errorf("the card: %v %s", err, card.s.Refused)
+	}
+	if !strings.Contains(text, "http: listening on") {
+		t.Fatalf("no server:\n%s", text[max(0, len(text)-4000):])
 	}
 	has(text, "sev_sim: ok", "IOMMU: device address != host address", "CC session open", "CC security engine: a page into the card's memory, and the same bytes back",
 		"CC copy channel: its queue in the card's memory; a page out, another in and out, the same bytes", "CC compute channel: its queue in the card's memory; the hello kernel ran there, 256 of 256",
-		"TIE: the card is ready in confidential mode, and the engine does not run in it yet", "gpu: nvidia-gb20x bring-up stopped")
-	if card.refused != nil || card.did['F'] != 1 || card.did['D'] != 4 || card.did['G'] != 2 {
+		"gpu: nvidia-gb20x ready")
+	if card.refused != nil || card.did['F'] != 1 || card.did['D'] < 4 || card.did['G'] < 3 {
 		t.Errorf("the security engine: %v, asked %d times", card.refused, card.did['P'])
 	}
 	if card.did['S'] < 6 || card.did['R'] < 20 || card.did['O'] < 10 || card.did['E'] < card.did['O'] {
 		t.Errorf("the card was asked too little: %v", card.did)
 	}
-	t.Logf("asked: %v", card.did)
+	if card.launches < 4 || card.slots < 10*card.launches/2 {
+		t.Errorf("%d chains, %d launches", card.launches, card.slots)
+	}
+	t.Logf("asked: %v; %d chains of %d launches", card.did, card.launches, card.slots)
+
+	if os.Getenv("TIE_CC_IMAGE") == "start" { // while working on it
+		t.Log(text[max(0, len(text)-3000):])
+		return
+	}
 
 	// one bit changed on the way back: the start ends, and says at what
 	nth := func(what byte, at, off int) func(byte, []byte) []byte {
@@ -387,6 +592,17 @@ func TestImage(t *testing.T) {
 			}
 		}
 	}
+	var all sync.WaitGroup // each start is a machine of its own: some at a time
+	turn := make(chan bool, max(1, min(8, runtime.NumCPU()/2)))
+	aside := func(f func()) {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			turn <- true
+			defer func() { <-turn }()
+			f()
+		}()
+	}
 	for name, c := range map[string]struct {
 		change func(byte, []byte) []byte
 		spoil  func(byte, []byte)
@@ -403,12 +619,43 @@ func TestImage(t *testing.T) {
 		"a page to the copy engine":           {nil, when('D', 2, 0xf000+9), "CC FAIL: the copy engine did not do what it was sent"},
 		"where it writes to, a signed method": {nil, in(0x2000 + 28), "CC FAIL: the security engine did not do what it was sent"},
 	} {
-		text, _, _ := boot("[exit ", c.change, c.spoil)
-		has(text, c.line, "gpu: nvidia-gb20x bring-up stopped")
-		if strings.Contains(text, "TIE: the card is ready") {
-			t.Errorf("%s changed: it went on", name)
-		}
+		aside(func() {
+			text, _, _ := boot("[exit ", c.change, c.spoil)
+			has(text, c.line, "gpu: nvidia-gb20x bring-up stopped")
+			if strings.Contains(text, "gpu: nvidia-gb20x ready") {
+				t.Errorf("%s changed: it went on", name)
+			}
+		})
 	}
+	// and once the engine is at work
+	for name, c := range map[string]struct {
+		change func(byte, []byte) []byte
+		spoil  func(byte, []byte)
+		line   string
+	}{
+		"a piece of the model":          {nil, when('B', 5, 40), "CC FAIL: the copy engine did not do what it was sent"},
+		"its tag":                       {nil, when('B', 6, 3), "CC FAIL: the copy engine did not do what it was sent"},
+		"what comes back from a launch": {nth('b', 1, 7), nil, "CC FAIL: a page from the copy engine does not verify"},
+	} {
+		aside(func() {
+			text := ""
+			if c.spoil != nil { // the model doesn't even load
+				text, _, _ = boot("[exit ", c.change, c.spoil)
+			} else {
+				text, _, _ = boot("http: listening on", c.change, c.spoil, func(url string) {
+					h := http.Client{Timeout: 5 * time.Minute}
+					if r, err := h.Post(url+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"synth","messages":[{"role":"user","content":"one"}],"max_tokens":2}`)); err == nil {
+						r.Body.Close()
+						if r.StatusCode == 200 {
+							t.Errorf("%s changed: an answer all the same", name)
+						}
+					}
+				})
+			}
+			has(text, c.line, "CC: nothing more goes to the card after this.")
+		})
+	}
+	all.Wait()
 	for fault, line := range map[string]string{"101": "in the one for developers", "102": "not in confidential mode"} {
 		build(fault)
 		text, card, _ := boot("[exit ", nil, nil)

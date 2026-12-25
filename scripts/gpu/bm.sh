@@ -107,7 +107,9 @@ else
 	ops=$top/build/gpu/$o
 fi
 cp "$ops/tops.blob" "$out/tops.blob"
-if [ "$dir" != cc ] && [ "$dir" != amd ]; then
+ccimg=	# the no-OS image for a card in confidential mode: the op runtime alone too, with the calls of gpu/bm/cc
+[ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || ccimg=yes
+if [ "$dir" != cc ] && [ "$dir" != amd ] && [ -z "$ccimg" ]; then
 make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
 q=$bm/qwen35/build
 [ "$isa" != sm86 ] || python3 "$top/scripts/gpu/fmnmx_stalls.py" "$q/kernels.o"
@@ -137,6 +139,10 @@ blobsyms=$(opsyms BLOB "$ops/tops.elf")
 if [ "$dir" = cc ]; then
 	# the runtime's calls beyond bm_env (gpu/bm/cc/client.asm)
 	for _s in SEND:g_fam_send BACK:g_fam_back ARM:g_fam_arm TURN:g_fam_turn; do
+		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
+	done
+elif [ -n "$ccimg" ]; then
+	for _s in SEND:g_fam_send BACK:g_fam_back; do
 		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
 	done
 elif [ "$dir" = amd ]; then

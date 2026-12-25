@@ -2,8 +2,8 @@
 ; gpu/bm/gb20x/cc/gb20x_cc.inc -- upstream's Blackwell driver on a card in
 ; confidential mode (docs/GPU-CC.md, "Without NVIDIA's driver"). Included into
 ; the build's copy of bmb.asm by scripts/gpu/bmb_gb20x.py --cc, which also leads
-; its places of call here. BEING BUILT: a card has seen it up to the first objects, and the engine
-; doesn't run on these channels yet.
+; its places of call here. BEING BUILT: a card has seen it up to the first objects. The engine's
+; calls through the channels are in gb20x_cc_work.inc.
 ;
 ;   cc_mode      before anything: is the card in that mode, and not in the one
 ;                for developers?
@@ -451,8 +451,32 @@ cc_fb_page:
     mov qword [m_tx+M_CTL_HDR+80],4096
     mov edx,CC_CMD_MEMORY
     mov ecx,CC_MEM_PARAMS
+    mov byte [cc_hush],1
     call m_ctl
+    mov byte [cc_hush],0
     test eax,eax
+    jnz .asked
+    show k_m_status,[m_nv_status],8
+    say k_nl
+    xor eax,eax
+.asked:
+    ret
+
+; cc_tabs_get() -> eax = 1 with cc_tabs = memory of ours for the page tables, zeros at first
+cc_tabs_get:
+    cmp qword [cc_tabs],0
+    jne .ok
+    mov edi,EFI_BOOT_SERVICES_DATA
+    mov esi,M2_TWIN
+    lea rdx,[cc_tabs]
+    boot_call BS_ALLOCATE_POOL
+    test rax,rax
+    jns .ok
+    mov qword [cc_tabs],0
+    xor eax,eax
+    ret
+.ok:
+    mov eax,1
     ret
 
 ; cc_clear() -> eax = 1: the slab's part for the channels' instance blocks and method buffers is
@@ -1015,7 +1039,7 @@ cc_sec_run:
     jz .r
     mov eax,S_SEM
     mov edx,[cc_seq]
-    call m2_wait
+    call cc_spin
 .r: pop rbx
     ret
 
@@ -1312,8 +1336,7 @@ cc_queue:
     imul r13d,edi,P_NEXT
     add r13d,[m2_sfb_off]               ; the channel's part
     lea rax,[cc_tails]
-    mov ebx,[rax+r14*4]
-    mov r12d,ebx
+    mov r12d,[rax+r14*4]
     and r12d,15
     shl r12d,10
     lea r12d,[r12+r13+P_PB]
@@ -1324,13 +1347,26 @@ cc_queue:
     and edx,~15
     call cc_sec_in
     test eax,eax
-    jz .r
+    jz cc_enter.r
     mov eax,r12d
     call m2_va
     mov edx,[cc_cpn]
     shl rdx,42
     or rax,rdx
     mov dword [cc_cpn],0
+    jmp cc_enter.in
+; cc_enter(edi = 0 or 1, as above, rax = an entry): only the queue's part, for a pushbuffer that is there
+cc_enter:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14d,edi
+    imul r13d,edi,P_NEXT
+    add r13d,[m2_sfb_off]
+.in:
+    lea rcx,[cc_tails]
+    mov ebx,[rcx+r14*4]
     mov qword [cc_two+8],0              ; 16 bytes at a time: two entries
     mov [cc_two],rax
     lea rcx,[cc_lasts]
@@ -1402,7 +1438,7 @@ cc_copy_run:
     jz .r
     mov eax,S_DONE
     mov edx,[cc_cn]
-    call m2_wait
+    call cc_spin
     test eax,eax
     jnz .r
     say k_cc_copy_no
@@ -1964,8 +2000,9 @@ sim_cc_memory:
     sub rdi,rax
     cmp rdi,CC_OWN_BYTES-4096
     ja .own
-    mov [sim_cc_buf],edi
-    mov ecx,4
+    mov rax,[rbx]
+    mov [sim_cc_buf],rax
+    mov ecx,8
     mov al,'F'
     lea rsi,[sim_cc_buf]
     lea rdi,[sim_cc_buf]
@@ -1988,8 +2025,10 @@ sim_cc_memory:
     lea rsi,[rbx+32]
     movsq
     movsq
+    mov rax,[rbx+48]                    ; and where it goes: it reads the page tables itself
+    stosq
     lea rsi,[sim_cc_buf]
-    mov ecx,4112
+    mov ecx,4120
     pop rdi
     mov al,'O'
     call sim_go
@@ -2136,11 +2175,8 @@ sim_cc_cchan:
     repe scasd
     jne sim_cc_chan.no
     mov rax,[sim_body+M_ALLOC_HDR+CH_USERD]
-    sub rax,[m2_fb]
-    mov [sim_cc_buf],rax                ; where in the arena, as the queue's address will be there
+    mov [sim_cc_buf],rax                ; the card's address of the one, the channel's of the other
     mov rax,[sim_body+M_ALLOC_HDR+CH_GPFIFO]
-    mov rcx,M2_AVA
-    sub rax,rcx
     mov [sim_cc_buf+8],rax
     lea rsi,[sim_cc_buf]
     lea rdi,[sim_cc_buf]
@@ -2178,6 +2214,17 @@ sim_cc_cdb:
     jz .bad
     cmp [rax+SIM_H],r13d
     jne .bad
+    cmp r14b,'D'                        ; what lies in the staging for it
+    jne .no_in
+    mov eax,[w_used]
+    test eax,eax
+    jz .no_in
+    xor ecx,ecx
+    call .stage_in
+    mov eax,64*W_PIECES
+    mov ecx,ST_TAGS
+    call .stage_in
+.no_in:
     mov r12,[m2_host]
     lea rsi,[r12+CC_AREA]
     lea rdi,[sim_cc_buf]
@@ -2186,6 +2233,17 @@ sim_cc_cdb:
     call sim_go
     cmp eax,CC_AREA_BYTES
     jne .r
+    cmp r14b,'D'
+    jne .no_out
+    mov eax,[w_oused]
+    test eax,eax
+    jz .no_out
+    mov ecx,CC_HALF
+    call .stage_out
+    mov eax,64*W_PIECES
+    mov ecx,CC_HALF+ST_TAGS
+    call .stage_out
+.no_out:
     lea rsi,[sim_cc_buf]
     lea rdi,[r12+CC_AREA]
     mov ecx,CC_AREA_BYTES/8
@@ -2194,6 +2252,37 @@ sim_cc_cdb:
 .bad:
     say k_sim_cc_sec
     ret
+.at:                                    ; ecx = where in the staging, eax = how much
+    add ecx,[cc_stage]
+    mov edx,[cc_stage]
+    mov [sim_cc_buf],edx
+    mov [sim_cc_buf+4],ecx
+    mov [sim_cc_buf+8],eax
+    lea rsi,[sim_cc_buf]
+    ret
+.stage_in:
+    push rax
+    call .at
+    push rcx
+    lea rdi,[sim_cc_buf]
+    mov ecx,12
+    mov al,'A'
+    call sim_go
+    pop rax
+    call m2_hp
+    mov rsi,rax
+    pop rcx
+    lea rdi,[sim_cc_buf]
+    mov al,'B'
+    jmp sim_go
+.stage_out:
+    call .at
+    mov eax,ecx
+    call m2_hp
+    mov rdi,rax
+    mov ecx,12
+    mov al,'b'
+    jmp sim_go
 
 ; the security engine's doorbell (esi = the token): each pushbuffer goes to the Go program with all
 ; of the shared part, and that part comes back

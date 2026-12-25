@@ -7,6 +7,7 @@
 cc_reg: resd 1
 cc_bad: resb 1
 cc_on: resb 1
+cc_hush: resb 1                         ; nothing on the console
 alignb 16
 cc_tag: resb 16
 cc_buf: resb 65536
@@ -34,6 +35,29 @@ cc_cn: resd 1                           ; answers asked for
 cc_ce: resd 1                           ; the engine
 cc_tok_a: resd 1
 cc_rl_a: resd 1
+; gb20x_cc_work.inc's
+alignb 8
+cc_tabs: resq 1                         ; the page tables as we wrote them
+cc_tab0: resq 1                         ; where in them ours begin
+cc_pool: resq 1                         ; the engine's own memory: address,
+cc_pool_fb: resq 1                      ; the card's memory behind it,
+cc_pool_at: resq 1                      ; what is taken
+cc_big: resq 1                          ; where a piece is sealed and opened
+cc_scratch: resq 1                      ; the card's, for what doesn't lie on a boundary
+cc_zeros: resq 1                        ; the card's, a piece of them
+w_spent: resq 1                         ; blocks under the copy channel's keys
+w_list: resq 2*W_SENDS                  ; ranges to send
+w_backs: resq 2*W_BACKS                 ; ranges that come back
+w_outs: resq 4*W_PIECES                 ; pieces under way: to, bytes, sealed bytes, where in the staging
+cc_stage: resd 1                        ; the staging's place in the arena
+cc_patience: resd 1                     ; ms, 0: 5000
+w_used: resd 1
+w_count: resd 1
+w_oused: resd 1
+w_ocount: resd 1
+w_nsend: resd 1
+w_nback: resd 1
+w_dead: resb 1
 %ifdef BMB_SIM
 %if SIM_H != SC_H || SIM_CHID != SC_CHID || SIM_GPFIFO != SC_GPFIFO || SIM_ENTRIES != SC_ENTRIES || SIM_GET != SC_GET || SIM_USERD != SC_USERD
 %error the simulated card's channel record changed

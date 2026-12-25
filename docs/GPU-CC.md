@@ -715,7 +715,7 @@ NVIDIA's code on the CPU.  The GPU's own firmware stays NVIDIA's.
 | our driver: the start, the session with the card, its keys | works |
 | our driver: messages to the firmware and back, encrypted; first objects made | works |
 | our driver: its page tables, the three channels, a launch | not yet: so far on the simulated card only |
-| the engine's work, a model's answer | not built |
+| our engine: a model loaded, a request answered | not yet: on the simulated card, which computes nothing |
 
 The session, the keys and the encrypted messages are here twice, in Go and as one object file for the image, each a check of the other.
 
@@ -816,6 +816,8 @@ change there, by NVIDIA's source.  All of it is built (`gpu/bm/gb20x/cc`).  On a
 | reads the page tables back the same way | closed | the same request, the other way round |
 | reads where the firmware's protected memory lies (two registers) | may not be readable | NVIDIA's driver takes it as not there, before the start.  We do the same |
 | queues, launch descriptors, code and semaphores in system memory | the GPU takes them only from its own | the security engine's channel brings them in, as [above](#starting-work).  The channels are there, with their queues in the GPU's memory, and have run a small kernel, on the simulated GPU |
+| makes the page tables in memory that the GPU can read | the host can write there too, and could turn a page of the GPU's memory into one of its own before the table is encrypted | makes them in the VM's encrypted memory, and compares what comes back with that |
+| the engine writes and reads the GPU's memory itself | closed | [the calls of the worker](#go-and-the-assembly-worker), answered in the image itself: `gpu/bm/gb20x/cc/gb20x_cc_work.inc` |
 | registers a buffer for memory faults | the firmware keeps its own | leave it out |
 | the start through the GPU's security processor, the mailboxes, the doorbells, the page for flushes | NVIDIA's driver does the same in this mode | nothing |
 
@@ -827,9 +829,19 @@ with [webpki](https://github.com/rustls/webpki) for the certificates, the two th
 formally proven.  The proven libraries don't have all that this chip asks for: HACL* has no P-384, and s2n-bignum has its arithmetic, but not the
 signature or the key exchange on top, which we would have to write.
 
+**The engine in the image.**  It makes the same calls as the worker under Linux, and the driver answers them, with one copy channel in place of two.  What the engine
+writes itself lies in the VM's encrypted memory, and the GPU has memory of its own mapped at the same addresses; the engine says what has to go over.  All of the GPU's
+free memory is mapped once, before the GPU sees the tables, so nothing has to be flushed later.  Bytes on their way are encrypted and checked in memory that the host doesn't see, and copied from there.
+After the first error nothing more is sent.
+
+On the simulated GPU, `make test-gpu-gb20x-cc`, the image loads a small model and answers a request.  The simulated GPU reads the page tables that the driver wrote and translates every
+address by them, checks every signature and every tag, and stops at what a real one wouldn't allow.  It doesn't compute: whether an answer is right, only a card can show.
+
 **What is still missing**
 
-- The engine's work through these channels: the model in, launches, answers, new keys.  In Go that has run on a card.  The no-OS image stops once the channels are open, and says so.
+- All of that on a card, and answers held against the CPU engine's.
+- New keys.  The copy channel's are good for some 370 GB.  Then the driver stops and says so; the machine has to be started again.
+- The short way for a token ([above](#go-and-the-assembly-worker)): here each token takes the long one.
 - The GPU's report as evidence.
 - The image as something to download.  The platform is there: with AMD SEV, which a G4 has, the image's memory is encrypted and only the driver's buffers are shared.  `GB20X_CC=1 sh scripts/gpu/bm.sh nvidia-gb20x` builds it.
 

@@ -12,6 +12,14 @@
 %define CC_COPY_OPEN 72                 ; () the next copy channel's keys
 %define CC_COPY_SEAL 80                 ; (bytes, count, tag)
 %define CC_COPY_UNSEAL 88               ; (bytes, count, tag)
+%define CC_LOW 96                       ; (bytes) -> memory of ours below 4 GB, zeros
+
+; gb20x_cc_work.inc
+%define CC_STAGE_BYTES 0x800000         ; shared, the arena's end: half for bytes in, half for bytes out
+%define CC_HALF 0x400000
+%define ST_TAGS 0x3f0000                ; in each half of the staging: 64 bytes for each piece
+%define W_PIECES 8                      ; in one pushbuffer
+%define CC_POOL_BYTES 0x8000000         ; what the engine touches itself
 
 %define CC_HEAD 56                      ; a sealed page: headers, tag, extra data
 %define CC_REG_MODE 0x590               ; bit 0 confidential mode, bit 1 for developers

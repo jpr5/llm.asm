@@ -531,6 +531,7 @@ class Model:
         code, ahead = f(1024, 53) << 4, (f(1920, 9) << 32 | f(1888, 32)) << 8
         if ahead != code or not 1 <= f(1077, 9):
             raise Wrong("what is fetched ahead is not the code")
+        self.at(code, f(1077, 9) << 8)                  # and it is mapped to its end
         k = next((k for k in self.kernels if self.rd(code, len(k["code"])) == k["code"]), None)
         if k is None:
             raise Wrong("no kernel of ours at 0x%x" % code)

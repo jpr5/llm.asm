@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_act_bounds.py TIEOPS -- a prompt chunk's matrix products write inside
+"""test_act_bounds.py TIEOPS SHORT -- a prompt chunk's matrix products write inside
 their activation's buffer.  TIEOPS: tieops linked against the tracing NVRM
 (link.sh ops OUT, without TRACE_DATA); no GPU.
 
@@ -7,7 +7,9 @@ Two small files whose attention rows are wider than their DeltaNet rows, as
 Qwen3.5-27B's are (2 x 24 x 256 of q | gate, (2 x 16 + 48) x 128 of q | k |
 v): qwen35 and qwen35moe, matrices Q4_K. A chunk of 300 ids is traced and
 every prefill GEMM's output, (rows - 1) ldy + M floats, must end inside the
-allocation its address is in."""
+allocation its address is in.  SHORT: the same with TRACE_SHORT=1, a tracing
+NVRM that takes each buffer for half as long: it has to stop the program, as it
+does when the GPU would fetch code past a buffer's end."""
 import bisect
 import os
 import struct
@@ -89,7 +91,7 @@ def check(syms, trace):
 
 
 def main():
-    tie = os.path.abspath(sys.argv[1])
+    tie, short = (os.path.abspath(x) for x in sys.argv[1:3])
     syms = sorted((int(f[0], 16), f[2]) for f in (x.split() for x in subprocess.run(
         ["nm", tie], capture_output=True, text=True, check=True).stdout.split("\n")) if len(f) == 3)
     ok = True
@@ -107,6 +109,12 @@ def main():
                 print("FAIL %s: %s" % (f, line))
             ok &= seen > 0 and not bad
             print("%s %s: %d prompt GEMMs inside their buffers" % ("PASS" if seen and not bad else "FAIL", f, seen - len(bad)))
+            r = subprocess.run([short, f + ".gguf", "ids", "ids", "1"], cwd=d, capture_output=True, text=True,
+                               env=dict(os.environ, TIE_MAX_SEQ="512"))
+            told = r.returncode == 99 and "fetch code outside" in r.stderr
+            print("%s %s: the tracing NVRM stops a launch whose code ends past its buffer%s" % (
+                "PASS" if told else "FAIL", f, "" if told else ": status %d, %s" % (r.returncode, r.stderr[-200:])))
+            ok &= told
     return 0 if ok else 1
 
 

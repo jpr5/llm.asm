@@ -158,6 +158,7 @@ class Tap:
 
     def __init__(self, mem, beside):
         self.mem, self.beside, self.wrote, self.atomic, self.hits = mem, beside, [], False, {}
+        mem.atomic = False                      # (xemu sets it, by whatever name the instruction goes)
 
     def look(self, va, n, how):
         if self.beside:
@@ -165,8 +166,8 @@ class Tap:
                 self.hits.setdefault((name, how), at)
 
     def __enter__(self):
-        mem, self.inc = self.mem, xemu.Cta.xS_ATOMG_E_INC_STRONG_GPU
-        read, write, inc = mem.read, mem.write, self.inc
+        mem = self.mem
+        read, write = mem.read, mem.write
         gather, scatter = getattr(mem, "gather", None), getattr(mem, "scatter", None)
 
         def write_(va, data):
@@ -187,11 +188,7 @@ class Tap:
         def gather_(va, n):
             self.look(va, n, "reads")
             return gather(va, n)
-
-        def seen(*a):
-            self.atomic = True
-            return inc(*a)
-        mem.write, xemu.Cta.xS_ATOMG_E_INC_STRONG_GPU = write_, seen
+        mem.write = write_
         if scatter:
             mem.scatter = scatter_
         if self.beside:
@@ -203,7 +200,7 @@ class Tap:
     def __exit__(self, *a):
         for n in ("read", "write", "gather", "scatter"):
             self.mem.__dict__.pop(n, None)
-        xemu.Cta.xS_ATOMG_E_INC_STRONG_GPU = self.inc
+        self.atomic = self.mem.atomic
 
 
 def run_launch(k, jobs, order, mem, beside=None, **how):

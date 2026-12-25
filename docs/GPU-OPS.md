@@ -206,6 +206,19 @@ cache and attention in one launch), `k_qk_norm_rope_kv_batch_f16`, then
 `k_causal_gqa_batch_f16_outf32` / `_hmma_batch_f16_outf32` (more than 32
 rows). `programs.asm` lists `qwen35moe` and `qwen3moe` for NVIDIA.
 
+Under test (`TIE_FAST=t`), on Ada, a prompt's Q8_0 matmuls take `k_k80_imma_128`, whose tiles have
+128 rows by 128 tokens (`kq128.inc`).  A launch is whole tiles where their rounds leave few SMs idle.
+Else its tiles are split between CTAs along K, and `k_kq_fixup_128w` adds up the parts (`kg80_ctas` in
+`kq128_args.inc`).  The shared expert's gate and up go the same way when they aren't adjacent in the file
+(`q_sgu80`).  F32 rows of 2,048 values, those of the router, `ssm_alpha` and `ssm_beta`, take `k_dot_f32_4` (`fast35.inc`):
+four rows by eight tokens a CTA, with the bytes of `k_gemv_f32_4w`.
+
+The experts' prompt GEMMs are upstream's, with one change that `scripts/gpu/moe_ahead.py` makes at the
+build: each workgroup has the rows of a later one come into the L2 cache, as
+[Nemotron's](#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h) do.  Qwen3-30B-A3B's kernels get it
+too.  The answers are the same bytes, and no load leaves the matrix: `make test-gpu-iq4xs` checks both
+(`test_moe_ahead.py`).  `q_mg_ahead` in `moe_args.inc` says how much later.  It's off until a card has been measured.
+
 Upstream's `prepare_imma_weights` planar Q8_0 copies (`LAY_Q8PLANAR`) are
 made in place: the pack's `pack_derive` says so (`ecx` 1), the runtime
 relayouts each matrix into a scratch (the largest activation buffer if it
@@ -689,6 +702,10 @@ results: one launch squares the experts' rows and the shared expert's (`moe_glu 
 `k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch
 (`a_xwv_even`, `xge_rows`): as many as give every warp the card can hold at once the same
 share, in as many waves as leave a warp 8 at most.
+
+*Q8_0 rows of a prompt in fast mode.* Under test on Ada: `k_k80_imma_128`, tiles of 128 rows by 128
+tokens, split between the SMs where whole ones would leave many idle (`p_nh80` in `kq128_args.inc`).
+In the 4B these are the Q5_0 matrices, whose rows the pack stores as Q8_0.
 
 *Which files start.* An A10G, an L4 and an L40S have run Nemotron 3 Nano 4B and Nemotron 3.5
 Lightning with Q4_0 experts. So those files start in fast mode on the cards of this pack, and in
@@ -2931,7 +2948,7 @@ have:
 |---|---|
 | `matmul` (`ssm_alpha`, `ssm_beta`) | `k_x_dot_q8g`, `k_x_dot_f32g`, `k_x_dot_q4kg`: f32 dots over the file's Q8_0, F32 or Q4_K blocks as floats, 32 lanes and the tree; at most 64 rows. A file with another type there is refused in exact mode |
 | `conv_l2` | `k_x_conv35`: a warp a head and token, the 4-tap fma chain, silu, the q / k norms; then `k_x_cstate35`, the state after the chunk |
-| `delta` | `k_x_gate35`: decay and beta in binary64 as the CPU's; then `k_x_delta35`: a CTA a value head, its 128 x 128 state in registers, the chunk's tokens one after another |
+| `delta` | `k_x_gate35`: decay and beta in binary64 as the CPU's; then `k_x_delta35`: a CTA a value head, its 128 x 128 state in registers, the chunk's tokens one after another. Under test (`TIE_EXACT=t`), not on a card yet: `k_x_delta35p` (`exact_delta35.inc`) for 8 tokens or more, a warp for 32 of a head's columns, which goes over the keys once a token and not twice, with the tokens' inputs loaded ahead |
 | `gated_norm` | `k_x_gnorm35` |
 | `rope_kv`, `attention` | `k_x_rope35`, `k_x_attn35` and (a group of 4, a prompt) `k_x_attn35_t`; for groups of 4, 6, 7 and 8 `k_x_attn35_b` (a prompt) and `k_x_attn35_c` (one token): heads of 256, 64 rotary dims, the output gate; the attention steps are `k_x_attn`'s |
 | `ffn_glu` | gate and up by the Q4_K GEMM or GEMV, `k_x_swiglu` |
@@ -3385,6 +3402,15 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
   alone, so it waits in device memory until all are known, and the scores are computed once,
   not twice. A CTA takes a place there with an atomic and gives it back. The SM's number does not
   name one: on an A10G two CTAs met in one place, and the logits were wrong.
+- `k_x_gl_q4k`, `k_x_gl_q80` (`exact_gemml.inc`), under test (`TIE_EXACT=t`), not on a card yet: a prompt's matrices in
+  tiles of 128 rows by 64 tokens that load whole cache lines. With parts of `k_x_gw_*` cut out, the largest
+  part of its time on an L40S was its loads of weights and codes, and after them shared memory and the pass over the
+  blocks' minimums. A load costs by the lines it touches, and `k_x_gw_*` reads each line twice, half of it
+  each time, because it holds two of the contract's four chains. These hold all four, with the
+  weights in shared memory as they are packed. On the emulator a tile touches 352 lines for each 256 values of a Q4_K
+  row and not 1,376, and 560 and not 1,824 for Q8_0. The build switches `XGL_OFF`, `XGL_RAW=0` (each chunk's
+  scales by themselves) and `XGL_DN=n` (the rows of the tile n quarters of the GPU's SMs later come into the L2
+  cache, as for the experts) are there to compare them on a card.
 
 An L4 (Google's g2-standard-4, December 24, 2026), exact mode, Q4_K_M files, the kernels before /
 these, beside our fast mode:

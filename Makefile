@@ -4190,7 +4190,7 @@ test-gpu-v710:
 # cases (test_xmath, test_xrows, test_xattn, test_xmoe, test_x35) with every hazard
 # collected, each still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
-# pass alone; --part=attn, attn64, q35 or rest: a share of the cases. Then every exact row's register count against
+# pass alone; --part=NAME: a share of the cases (PARTS there). Then every exact row's register count against
 # its kernel, and test_x35's and test_xmoe's binary64 kernels on TIE's emulator, whose
 # instructions upstream's does not have.
 EXACT_GPU_AUDIT_OPTS ?=
@@ -4270,6 +4270,7 @@ test-gpu-iq4:
 .PHONY: test-gpu-iq4xs
 test-gpu-iq4xs:
 	$(PYTHON) tests/exact/gpu/test_iq4xs.py
+	$(PYTHON) tests/exact/gpu/test_moe_ahead.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc

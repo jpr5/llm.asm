@@ -17,7 +17,18 @@
 %define W_PIECE 0x100000                ; one encrypted copy at most, as on Linux
 %define W_SENDS 64
 %define W_BACKS 8
-%define W_SPENT 23300000000             ; blocks of 16 bytes under one key; NVIDIA's lower mark. New keys: not built here
+; New keys for the copy channel (docs/GPU-CC.md, "Encryption, IVs, keys"). NVIDIA's lower mark, in
+; blocks of 16 bytes and one for each message, and its upper one, which nothing passes; and half
+; of the messages that a direction's count has room for
+%define W_SPENT 24300000000
+%ifdef BMB_SIM                          ; often, so that the test sees it: 8 MB
+%define W_RENEW 0x80000
+%define W_BULK 0x400000                 ; after so much of one call it looks at the marks again
+%else
+%define W_RENEW 23300000000
+%define W_BULK 0x40000000
+%endif
+%define W_MESSAGES 0x80000000
 %define W_LAUNCH_MS 30000               ; how long a launch may take
 %define CE_PLAIN 0x4000186              ; both sides the card's
 %if ST_TAGS+64*W_PIECES > CC_HALF || M2_AVA+M2_MAX > EH_VRAM_VA
@@ -417,6 +428,7 @@ w_spend:
     cmp rax,rcx
     ja .no
     mov [w_spent],rax
+    inc qword [w_said]
     or eax,1
     ret
 .no:
@@ -424,6 +436,45 @@ w_spend:
     mov byte [w_dead],1
     xor eax,eax
     ret
+
+; w_renew() -> eax = 1: the copy channel has keys that are good for what comes. Between two calls of the
+; engine's, when nothing is sealed that the card has not read: the firmware takes the channel off its engine, gives
+; it the next keys and puts it back, and we make the same ones. The counts start again with them
+w_renew:
+    mov rax,W_RENEW
+    cmp [w_spent],rax
+    jae .now
+    mov eax,W_MESSAGES
+    cmp [w_said],rax
+    jae .now
+    mov eax,1
+    ret
+.now:
+    call w_flush
+    test eax,eax
+    jz .r
+    call m_clear
+    lea rax,[m_tx+M_CTL_HDR]
+    mov dword [rax],1
+    mov dword [rax+4],M_H_CLIENT
+    mov dword [rax+4+64*4],CC_H_ACH
+    mov byte [rax+4+2*64*4],1
+    mov edx,CC_CMD_KEYS
+    mov ecx,CC_KEYS_PARAMS
+    mov byte [cc_hush],1
+    call m_ctl
+    mov byte [cc_hush],0
+    test eax,eax
+    jz .no
+    CC_CALL CC_COPY_OPEN
+    mov qword [w_spent],0
+    mov qword [w_said],0
+    mov eax,1
+    ret
+.no:
+    say k_cc_renew
+    jmp w_die
+.r: ret
 
 ; w_flush() -> eax = 1 when the copy channel has done all that is in the pushbuffer
 w_flush:
@@ -677,7 +728,11 @@ w_dma:
     mov r13,rdx
     test rdx,rdx
     jz .ok
+    call w_renew
+    test eax,eax
+    jz .r
     xor r14d,r14d                       ; 1 to us, 2 from us
+    mov rdi,rbx
     mov rsi,r13
     call w_ours
     adc r14d,0
@@ -723,11 +778,23 @@ w_dma:
     or eax,r13d
     test eax,31
     jnz .odd
+.i: mov r15d,W_BULK
+    cmp r13,r15
+    cmovb r15,r13
     mov rdi,rbx
     mov rsi,r12
-    mov rdx,r13
+    mov rdx,r15
     call w_put
-    jmp .r
+    test eax,eax
+    jz .r
+    add rbx,r15
+    add r12,r15
+    sub r13,r15
+    jz .ok
+    call w_renew
+    test eax,eax
+    jz .r
+    jmp .i
 .odd:                                   ; by way of a place that lies on a boundary
     mov r15d,W_PIECE
     cmp r13,r15
@@ -774,7 +841,11 @@ w_dma:
     add rbx,r15
     add r12,r15
     sub r13,r15
+    jz .ok
+    call w_renew
+    test eax,eax
     jnz .o
+    jmp .r
 .ok:
     mov eax,1
     jmp .r
@@ -805,6 +876,9 @@ w_submit:
     jz .bad
     cmp esi,65536
     ja .bad
+    call w_renew
+    test eax,eax
+    jz .r
     call w_sends
     test eax,eax
     jz .r
@@ -952,6 +1026,7 @@ cc_spin:
 %macro CC_WORK_DATA 0
 k_cc_tables: db 'CC: no room for the page tables, or no memory of the card to map.',13,10,0
 k_cc_spent: db 'CC: the copy channel',39,'s keys have done as much as they may; start the machine again.',13,10,0
+k_cc_renew: db 'CC: the firmware gave the copy channel no new keys.',13,10,0
 k_cc_dead: db 'CC: nothing more goes to the card after this.',13,10,0
 k_cc_range: db 'CC: a range that the engine does not have.',13,10,0
 k_cc_slow: db 'CC: a launch did not end in time.',13,10,0

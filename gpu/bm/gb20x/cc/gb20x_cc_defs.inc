@@ -34,6 +34,8 @@
 %define CC_SETTINGS 0x40                ; gsp_proxy_reg.h NVLINK_ENCRYPTION: NVIDIA's driver always asks for it on this chip
 %define CC_CMD_MEMORY 0x20800afa        ; ctrl2080internal.h MEMMGR_MEMORY_TRANSFER_WITH_GSP
 %define CC_MEM_PARAMS 96
+%define CC_CMD_KEYS 0x20800b07          ; ctrl2080internal.h CONF_COMPUTE_ROTATE_PER_CHANNEL_KEYS: new ones for copy
+%define CC_KEYS_PARAMS 520              ; channels: how many, 64 clients, their 64 channels, and on they go
 %define CC_CMD_SPDM 0x20800ad9          ; ctrl2080spdm.h INTERNAL_SPDM_PARTITION: a frame of the session, once the
 %define CC_SPDM_PARAMS 192              ; firmware serves calls: an index; at +4 the command; at +164 its answer,
 %define CC_SPDM_STATUS 168              ; with a status

@@ -2126,6 +2126,24 @@ sim_cc_masks:
     lea rdi,[sim_body+M_CTL_HDR+4]
     mov al,'K'
     jmp sim_go
+; new keys for the copy channel: the Go program moves on to them
+sim_cc_keys:
+    lea rsi,[sim_body+M_CTL_HDR]
+    cmp dword [rsi],1
+    jne sim_cc_no
+    cmp dword [rsi+4],M_H_CLIENT
+    jne sim_cc_no
+    cmp dword [rsi+4+64*4],CC_H_ACH
+    jne sim_cc_no
+    cmp byte [rsi+4+2*64*4],1
+    jne sim_cc_no
+    xor ecx,ecx
+    lea rdi,[sim_cc_buf]
+    mov al,'N'
+    call sim_go
+    cmp eax,1
+    jne sim_cc_no
+    ret
 ; what a copy engine can: the third one encrypts
 %define SIM_CE (M_ENG_COPY0+2)
 sim_cc_caps:

@@ -89,6 +89,12 @@ func (c *ImageCard) answer(what byte, b []byte) ([]byte, error) {
 			return nil, errors.New("another count than the card's")
 		}
 		return []byte{1}, nil
+	case 'N': // new keys for the copy channel, whose counts start again
+		if c.out == nil {
+			return nil, errors.New("new keys before the channel")
+		}
+		c.out = c.f.Copy()
+		return []byte{1}, nil
 	case 'F':
 		p, err := c.mem(binary.LittleEndian.Uint64(b), 4096)
 		if err != nil {

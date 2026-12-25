@@ -47,6 +47,7 @@ cc_big: resq 1                          ; where a piece is sealed and opened
 cc_scratch: resq 1                      ; the card's, for what doesn't lie on a boundary
 cc_zeros: resq 1                        ; the card's, a piece of them
 w_spent: resq 1                         ; blocks under the copy channel's keys
+w_said: resq 1                          ; and messages
 w_list: resq 2*W_SENDS                  ; ranges to send
 w_backs: resq 2*W_BACKS                 ; ranges that come back
 w_outs: resq 4*W_PIECES                 ; pieces under way: to, bytes, sealed bytes, where in the staging

@@ -99,6 +99,9 @@ func TestImage(t *testing.T) {
 	if card.Did['S'] < 6 || card.Did['R'] < 20 || card.Did['O'] < 10 || card.Did['E'] < card.Did['O'] {
 		t.Errorf("the card was asked too little: %v", card.Did)
 	}
+	if card.Did['N'] < 4 { // the model alone has 35 MB, and there are new keys after 8
+		t.Errorf("%d times new keys", card.Did['N'])
+	}
 	if card.Launches < 4 || card.Slots < 10*card.Launches/2 {
 		t.Errorf("%d chains, %d launches", card.Launches, card.Slots)
 	}
@@ -182,10 +185,16 @@ func TestImage(t *testing.T) {
 		"a piece of the model":          {nil, when('B', 5, 40), "CC FAIL: the copy engine did not do what it was sent"},
 		"its tag":                       {nil, when('B', 6, 3), "CC FAIL: the copy engine did not do what it was sent"},
 		"what comes back from a launch": {nth('b', 1, 7), nil, "CC FAIL: a page from the copy engine does not verify"},
+		"new keys that it doesn't give": {func(what byte, b []byte) []byte {
+			if what == 'N' {
+				return nil
+			}
+			return b
+		}, nil, "CC: the firmware gave the copy channel no new keys"},
 	} {
 		aside(func() {
 			text := ""
-			if c.spoil != nil { // the model doesn't even load
+			if c.spoil != nil || strings.HasPrefix(name, "new keys") { // the model doesn't even load
 				text, _, _ = boot("[exit ", c.change, c.spoil)
 			} else {
 				text, _, _ = boot("http: listening on", c.change, c.spoil, func(url string) {

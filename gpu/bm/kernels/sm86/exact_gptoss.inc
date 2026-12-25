@@ -251,8 +251,10 @@ k_x_go_act:
     S_NOP               CTRL_WAIT(1, 1)
 %endmacro
 
+; XNORM_F name, codes: 0: k_x_norm's row alone (k_x_norm_f, its bank and [0x1b0]; past its range warp 0 takes k_x_norm's steps)
+%macro XNORM_F 2
 align 256
-k_x_norm_qf:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R15, SR_CTAID_X, CTRL_WR(1, 1)
@@ -400,6 +402,11 @@ k_x_norm_qf:
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), R19, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 1)
     XNF_EACH            S_FMUL_R XNF(0, _blk), XNF(0, _blk), XNF(1, _blk), CTRL_ALU(1)     ; y
+    %if %2 == 0
+    S_NOP               CTRL_ALU(5)
+    XNF_EACH            S_STG_E R2, (2048 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    %else
     ; m = max |y| as integers: a NaN or an infinity is the largest of them
     XNF_EACH            S_LOP3_I XNF(1, _blk), XNF(0, _blk), 0x7fffffff, (0xff ^ LOP3_AND), CTRL_ALU(1)   ; ~|y|
     %assign _d 16
@@ -467,10 +474,22 @@ k_x_norm_qf:
     %assign _k (_k + 1)
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
+    %endif
 .slow:
     S_NOP               CTRL_WAIT(63, 6)
+    %if %2
     XNORM_Q
+    %else
+    S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    XNORM_ROW
+    %endif
     S_END_KERNEL
+%endmacro
+XNORM_F k_x_norm_qf, 1
+%ifndef X_NO_KEEP
+XNORM_F k_x_norm_f, 0
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_rdots: the router's logits l_be = fl(dot_f32(x_b, W_e) + bias_e):
@@ -668,8 +687,10 @@ XRGDOTS k_x_nm_rdots, 0
     %endrep
 %endmacro
 
+; XRDOTS2 name, a bias
+%macro XRDOTS2 2
 align 256
-k_x_go_rdots2:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R13, SR_CTAID_X, CTRL_WR(1, 1)
@@ -713,7 +734,7 @@ k_x_go_rdots2:
     %assign _s (_s + 1)
     %endrep
     %if _n < 15
-    S_BRA               .sum, PRED_P6, CTRL_ALU(5)
+    S_BRA               %%sum, PRED_P6, CTRL_ALU(5)
     %endif
     %if _n < 10
     XR2_PREDS           (_n + 6)
@@ -721,7 +742,7 @@ k_x_go_rdots2:
     %endif
     %assign _n (_n + 1)
     %endrep
-.sum:
+%%sum:
     S_NOP               CTRL_ALU(5)
     %assign _t 0
     %rep 5
@@ -747,6 +768,7 @@ k_x_go_rdots2:
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
     S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    %if %2
     S_MOV_C0            R2, 0x188, CTRL_ALU(1)
     S_MOV_C0            R3, 0x18c, CTRL_ALU(1)
     S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
@@ -756,9 +778,16 @@ k_x_go_rdots2:
     S_NOP               CTRL_WAIT(1, 6)
     S_FADD_R            R10, R10, R12, CTRL_ALU(1)
     S_FADD_R            R11, R11, R13, CTRL_ALU(6)
+    %else
+    S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
+    S_IMAD_WIDE_U32_I   R4, R17, 4, R4, CTRL_ALU(6)
+    %endif
     S_STG_E_64          R4, 0, R10, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XRDOTS2 k_x_go_rdots2, 1
 
 ; ----------------------------------------------------------------------------
 ; k_x_moe_sumb: the routes' sum with each expert's bias (exact_moe.inc XMSUM)

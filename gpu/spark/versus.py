@@ -7,7 +7,7 @@ stands beside them.  TIE's exact mode, whose answers are the same bytes on every
 machine, stands beside TIE's fast mode: that is what exactness costs.  (Job 6 had only
 exact mode to set beside the others; that was no fair comparison.)
 
-    python3 gpu/spark/versus.py FILE.gguf [--how N]
+    python3 gpu/spark/versus.py FILE.gguf [--how N] [--next]
         [--llama-bench PATH]
         [--vllm-image IMAGE | --vllm 'COMMAND'] [--vllm-model FOLDER] [--vllm-memory 0.25]
 
@@ -18,7 +18,9 @@ computes there.
 
 TIE         a file of ask.py's, fast mode, then exact mode, where one of ask.py's
             questions comes first and has to get its recorded answer.  --how: how it
-            asks for memory (pace.py; 35, the engine's own way, without it)
+            asks for memory (pace.py; 35, the engine's own way, without it).  --next:
+            both once more with the kernels under test, whose exact answers after
+            both prompts have to be the same
 llama.cpp   the same file, llama-bench: every layer on the GPU, flash attention,
             pieces of 512 and of 2,048 tokens, of which the faster counts
 vLLM        with Qwen3-4B only: a checkpoint of its own, because its GGUF support is experimental and
@@ -151,7 +153,7 @@ def tie(engine, path, folder, texts, how, long, fast=False):
         out["read", n] = n * 1e6 / statistics.median(read[part])
         out["write", n] = WRITE * 1e6 / statistics.median(wrote[part])
     version = re.search(r"tie-exact/([\d.]+)", text)
-    return out, ("tie-exact/%s" % (version.group(1) if version else "?") if not fast else "it may round") + ", memory as --how %d" % how
+    return out, ("tie-exact/%s" % (version.group(1) if version else "?") if not fast else "it may round") + ", memory as --how %d" % how, answers
 
 
 def llama(bench, path):
@@ -249,6 +251,7 @@ def vllm(a, folder, texts):
 
 def options(ap):
     ap.add_argument("--how", type=int, default=ask.EXACT, choices=[n for n in range(48) if not n & 16], help="how TIE asks for memory (pace.py)")
+    ap.add_argument("--next", action="store_true", help="TIE once more with the kernels under test")
     ap.add_argument("--llama-bench", help="the owner's llama-bench")
     one = ap.add_mutually_exclusive_group()
     one.add_argument("--vllm-image", help="a docker image with vLLM that is here already, best with its sha256")
@@ -298,8 +301,12 @@ def play(folder, path, a):
     texts, table, long = prompts(questions), [], next(q for q in questions if q["name"] == "long")
     parts = [("TIE fast", "fast mode, 4 bits", lambda: tie(engine, path, folder, texts, a.how, long, True)),
              ("TIE exact", "exact mode, the same file", lambda: tie(engine, path, folder, texts, a.how, long)),
+             *([("TIE fast, new", "fast mode with the kernels under test for a prompt's attention", lambda: tie(engine, path, folder, texts, a.how | 64, long, True)),
+                ("TIE fast, 8 bits", "and with a prompt's matrices in 8 bits", lambda: tie(engine, path, folder, texts, a.how | 192, long, True)),
+                ("TIE exact, new", "exact mode with the kernels under test", lambda: tie(engine, path, folder, texts, a.how | 8, long))] if a.next else []),
              ("llama.cpp", "the same file", a.llama_bench and (lambda: llama(a.llama_bench, path))),
              ("vLLM", "its own checkpoint", (a.vllm or a.vllm_image) and (lambda: vllm(a, folder, texts)))]
+    exact = []
     for name, words, part in parts:
         say("")
         if not part:
@@ -309,6 +316,13 @@ def play(folder, path, a):
         got = part() if alone() else None
         if not got and name.startswith("TIE"):
             return 1
+        if got and name.startswith("TIE exact"):
+            exact.append(got[2])
+            if exact[0] != got[2]:
+                say("  OTHER TOKENS or probabilities than without them")
+                return 1
+            if a.next and len(exact) > 1:
+                say("  after both prompts it wrote the same tokens with the same probabilities as without them")
         if got:
             say("  " + got[1])
             table.append((name + (" " + got[1].split()[0] if name == "llama.cpp" else ""), got[0]))

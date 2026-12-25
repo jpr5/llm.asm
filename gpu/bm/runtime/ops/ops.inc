@@ -154,15 +154,21 @@
 %define OP_RES_MIX      31      ; A1[b][RXA_FIRST + RXA_N - 1] = rmsnorm(A0[b]) without weights (no A0: as it is);
                                 ;  then, with W0, for each of its M rows q (at most 4) A2, A3, A4, A5 [b][K] =
                                 ;  sum_s w_s A1[b][RXA_FIRST + s], w the softmax over RXA_N states of A1 . q / sqrt(K)
-%define OP_RES_CTL      39      ; A2 = A0 - f A0 + g A1, u = W0 [M][2 K] [n(A0) | n(A1)], f = tanh(W1 u), g = tanh(W2 u)
+%define OP_RES_CTL      41      ; A2 = A0 - f A0 + g A1, u = W0 [M][2 K] [n(A0) | n(A1)], f = tanh(W1 u), g = tanh(W2 u)
                                 ;  (W1, W2 [K][M]; n: rmsnorm without weights)
-%define OP_CONV_RES     40      ; A2 (+)= (A0 + causal conv4 of its rows (W0 the taps [M][4]) + with A1 four more taps a
+%define OP_CONV_RES     42      ; A2 (+)= (A0 + causal conv4 of its rows (W0 the taps [M][4]) + with A1 four more taps a
                                 ;  head and row, the newest row's first) c; the layer's last three rows before (CRA_*)
-%define OP_HEADS        41      ; A2, or a cache's rows, = each head's values of A0 times HDA_W's, cut to a length of HDA_MAX
+%define OP_HEADS        43      ; A2, or a cache's rows, = each head's values of A0 times HDA_W's, cut to a length of HDA_MAX
                                 ;  (0: rmsnorm without weights instead), times the position's value of HDA_TAU (HDA_*)
-%define OP_ATTN_REL     42      ; attention without RoPE over q = A0 and the caches: a score plus sum_j A3[b][h][j] W0[d][j]
+%define OP_ATTN_REL     44      ; attention without RoPE over q = A0 and the caches: a score plus sum_j A3[b][h][j] W0[d][j]
                                 ;  at distance d < M, 0 beyond; A1 a sink a head and row (ATA_*, ATA_RING)
-%define OP_COUNT        43      ; (graph.asm out_slots: ops 0 .. 42)
+; Gemma 4's norms between two matrix products (docs/EXACT.md "Gemma 4"), n(v) = rmsnorm(v):
+%define OP_NORM_MIX     39      ; A3[B, K] = (A3 + t) * NXA_S[0], t = n(A0) * NXA_W1, or with A1:
+                                ;  n(n(A0) * NXA_W1 + n(A1) * NXA_W2) * NXA_WF; then, of the new
+                                ;  A3: A2 = n(A3) * NRA_W, A4 = n(A3) * NXA_C * NXA_WR, A5 =
+                                ;  n(A3) * NXA_WE, each where the call names it
+%define OP_LANE         40      ; no launch: the calls after it are in lane M (graph.asm "Lanes")
+%define OP_COUNT        48      ; (graph.asm out_slots: ops 0 .. 47)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
@@ -200,7 +206,8 @@
 %define OPA_W2          288     ; u64 W2 VA
 %define OPA_WT2         296     ; u32
 %define OPA_ROWS        300     ; u32 runtime: B of the graph being recorded
-%define OPA_SIZE        304
+%define OPA_LANE        304     ; u32 runtime: the lane it was called in (OP_LANE)
+%define OPA_SIZE        320
 %define OPA_NACT        8       ; activation slots: IN, IN2, OUT, A3..A7
 
 %define NO_ACT          0xffffffff
@@ -235,6 +242,13 @@
 %define NRF_LAST        1               ; only the last of the B rows
 %define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
 %define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
+%define NXA_C           (OPA_AUX + 12)  ; OP_NORM_MIX: f32, beside NRA_W and NRA_EPS
+%define NXA_S           (OPA_AUX + 16)  ;  VA of one f32 (0: none, times 1)
+%define NXA_W1          (OPA_AUX + 24)  ;  weights' VAs
+%define NXA_W2          (OPA_AUX + 32)
+%define NXA_WF          (OPA_AUX + 40)
+%define NXA_WR          (OPA_AUX + 48)
+%define NXA_WE          (OPA_AUX + 56)
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2
@@ -401,6 +415,8 @@
 %define PM_EXACT        2
 %define PM_XTEST        4
 %define PM_FTEST        8               ; fast rows that no card has run (TIE_FAST=t)
+%define PM_GMF          0x10            ; beside PM_FAST: a Gemma file and a GPU that has run it with the
+%define PM_GMX          0x20            ; newer kernels (prog.asm gm_mode); beside PM_EXACT
 ; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
 ; that asks takes only rows with the bit, one that does not takes any.
 ; Never set in ops_mode
@@ -473,8 +489,8 @@
 %define OC_IDS          8       ; u64 prompt ids VA (u32 [MAX_CHUNK])
 %define OC_Q81          16      ; u64 Q8_1 scratch: int8 [max K]
 %define OC_Q81_DS       24      ; u64 {d, s} per 32
-%define OC_F16P         32      ; u64 packed FP16 scratch [MAX_CHUNK][max K]
-%define OC_Q8B          40      ; u64 batched int8 [MAX_CHUNK][max K]
+%define OC_F16P         32      ; u64 packed FP16 scratch [OC_MAX_CHUNK][max K]
+%define OC_Q8B          40      ; u64 batched int8 [OC_MAX_CHUNK][max K]
 %define OC_Q8B_SC       48      ; u64 batched scales
 %define OC_Q8B_SS       56      ; u64 batched per-32 sums
 %define OC_FX           64      ; u64 stream-K partial tiles

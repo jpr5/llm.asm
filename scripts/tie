@@ -40,11 +40,13 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       --ple FILE: a Qwen4 model's second file, its PLE table
       --skip-reference: no reference answer (no docker at hand)
 
-  scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest]
+  scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest] [--push]
                     (WEIGHTS=FILE, RAW_ARCH, STEPS)
       a row of scripts/dist/models.tsv, as the release workflow builds it;
       --form gpu --gpu FAMILY[,FAMILY]: its no-OS GPU disk images;
-      --form container --gpu FAMILY[,FAMILY]: its GPU container images
+      --form container --gpu FAMILY[,FAMILY]: its GPU container images;
+      --push: the server or eval image to the release's registry (the release
+      workflow), else into a file, build/dist/ROW/FORM.oci.tar
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
                       | --model FILE) [--manifest BUILD.JSON]
@@ -1365,6 +1367,10 @@ def build_row(a):
         raise Refused("--form %s needs --gpu FAMILY[,FAMILY] (%s)" % (form, ", ".join(GPU_FAMILIES)))
     if fams and form not in ("gpu", "container"):
         raise Refused("for a row, --gpu goes with --form gpu (disk) or --form container")
+    if a.push:
+        raise Refused("--push takes no name with --row: REGISTRY, OWNER and IMAGE_NAME say where (docs/DISTRIBUTION.md)")
+    if a.push is not None and form not in ("server", "eval"):
+        raise Refused("--push is for a row's server and eval images")
     gpu_form = form if fams else None
     form = "gpu" if fams else form
     if form == "gpu" and row["kind"] == "fetch":
@@ -1433,7 +1439,7 @@ def build_row(a):
     if a.dry_run:
         env["DRY_RUN"] = "1"
     if form in ("server", "eval"):
-        run_dist("build-push.sh", [row["row"], form], env)
+        run_dist("build-push.sh", (["--push"] if a.push is not None else []) + [row["row"], form], env)
     else:
         run_dist("raw-image.sh", [row["row"]], env)
     return 0
@@ -1537,6 +1543,8 @@ def build_user(a):
             raise Refused("--raw %s needs linux/%s in --platforms" % (r, r))
     if not platforms and not fams:
         raise Refused("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
+    if a.push == "":
+        raise Refused("--push REGISTRY/OWNER/NAME, e.g. ghcr.io/me/mymodel")
     if not platforms and (a.eval or a.attest or a.push):
         raise Refused("--eval, --attest and --push are for the container images (--platforms)")
     # a GPU image is a raw image (licenses.sh: the raw form's notice)
@@ -1601,7 +1609,7 @@ def build_user(a):
         if not a.push:
             e["OCI_OUT"] = os.path.join(out, "%s-%s.oci.tar" % (name, form))
             e["FORCE_TAG"] = "1"
-        run_dist("build-push.sh", [name, form], e)
+        run_dist("build-push.sh", (["--push"] if a.push else []) + [name, form], e)
         tag = "%s/%s/%s:%s-%s-v%s" % (env["REGISTRY"] if "REGISTRY" in env else "ghcr.io", env["OWNER"],
                                       env.get("IMAGE_NAME") or env["PROJECT"], form, name, env["VERSION"])
         results[form] = ("%s (docker load -i; tag %s)" % (e["OCI_OUT"], tag)) if e.get("OCI_OUT") else "pushed as " + tag
@@ -2484,7 +2492,8 @@ def main(argv):
     b.add_argument("--eval", action="store_true")
     b.add_argument("--raw", default="")
     b.add_argument("--ami", action="store_true")
-    b.add_argument("--push")
+    b.add_argument("--push", nargs="?", const="", metavar="REGISTRY/OWNER/NAME",
+                   help="push the images there, not into files; with --row (server, eval) to the release's registry: without a name")
     b.add_argument("--out")
     b.add_argument("--attest", action="store_true",
                    help="build the server with attestation (docs/ATTESTATION.md); off: none in the image")

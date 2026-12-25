@@ -126,6 +126,14 @@ def engine_part(d):
     t.check("TIE's engine: a recorded question, then prompts of 512 and 4,096 tokens and 128 after each, six times", rc == 0 and not left and
             "the recorded question got the recorded answer" in out and len(row) == 1 and all(float(x) > 0 for x in row[0]), out + log[-3000:])
     t.check("its memory as --how 3 has it", {k for k, n in m.how.items() if n > 1 << 30} == {(True, True)}, m.how)
+    machines = [gpu(tokens) for _ in range(5)]
+    rc, out, log, left = t.job(program, list(machines), versus, [file, "--next"], 0)
+    has = [[any(names[l["at"]] == n for l in x.list) for x in machines] for n in ("k_att128", "k_kq4_glu_128", "k_x_attn_p")]
+    t.check("--next: both modes once more with the kernels under test, exact mode's answers the same", rc == 0 and not left and
+            has == [[i == at for i in range(5)] for at in (2, 3, 4)] and "TIE exact, new " in out and "as without them" in out, (has, out))
+    other = [x + (x == 600) for x in tokens]
+    rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens), gpu(tokens), gpu(tokens), gpu(other)], versus, [file, "--next"], 0)
+    t.check("--next: another token in exact mode ends it", rc == 1 and "OTHER TOKENS or probabilities than without them" in out, out)
     tokens[-7] += 1
     rc, out, log, left = t.job(program, [gpu(tokens), gpu(tokens)], versus, [file, "--how", "3"], 0)
     t.check("another token in the last round: not measured", rc == 1 and "different answers" in out, out)

@@ -968,7 +968,21 @@ mine_rows:
         sub     x11, x11, #1
         add     x9, x9, x11
         bic     x22, x9, x11                    // x22: a row's bytes
-        cbz     x25, 5f
+        LDRG    x9, g_int8                      // whole rows from the start, so that one launch reads gate and up
+        cbz     x9, 41f
+        neg     x9, x22
+        and     x9, x9, x22
+        mov     x10, #256
+        cmp     x9, x10
+        csel    x9, x9, x10, ls
+        udiv    x9, x10, x9
+        mul     x9, x9, x22                     // (the least multiple of a row's bytes and 256)
+        sub     x10, x26, x25
+        add     x10, x10, x9
+        sub     x10, x10, #1
+        udiv    x10, x10, x9
+        madd    x26, x10, x9, x25
+41:     cbz     x25, 5f
         add     x9, x26, #1                     // (derive takes the 1 off)
         str     x9, [x21, #NT_VA2]
         mov     w10, #LAY_Q4ROWS
@@ -1033,6 +1047,36 @@ pair_q4k:
 1:      mov     x0, #1
         UNFRAME
 2:      mov     x0, #0
+        UNFRAME
+
+// glu8_ok(): g_glu8 = 1 when every matrix after a SwiGLU is one that reads its 8-bit rows (fast.s)
+glu8_ok:
+        FRAME
+        LADR    x19, g_t
+        LADR    x9, g_m
+        ldr     x20, [x9, #M_NT]
+        mov     x21, #1
+1:      cbz     x20, 9f
+        mov     x0, x19
+        LADR    x1, n_down
+        mov     x2, #15
+        bl      named
+        cbz     x0, 2f
+        ldr     w9, [x19, #TR_TYPE]
+        cmp     w9, #WT_Q4_K
+        mov     w10, #WT_Q6_K
+        ccmp    w9, w10, #4, ne
+        csel    x21, x21, xzr, eq
+        ldr     x9, [x19, #TR_NE0]
+        tst     x9, #255
+        csel    x21, x21, xzr, eq
+        ldr     x9, [x19, #TR_NE1]
+        tst     x9, #127
+        csel    x21, x21, xzr, eq
+2:      add     x19, x19, #48
+        sub     x20, x20, #1
+        b       1b
+9:      SETG    x21, g_glu8
         UNFRAME
 
 // derive(): exact mode's prompt rows, made on the GPU in one graph
@@ -1320,6 +1364,39 @@ buffers:
         lsl     x21, x28, #10
         ALLOC   x21
         str     x0, [x20, #OC_F16P]
+        LDRG    x9, g_next                      // Qwen3.5's delta rule 32 tokens at a time (fast.s, delta_wy)
+        cbz     x9, 75f
+        GETW    w9, ops_ctx + OC_FAM
+        cmp     w9, #FAM_QWEN35
+        b.ne    75f
+        ldr     x21, =WY_ROOM
+        ALLOC   x21
+        SETG    x0, g_wy
+75:     LDRG    x9, g_int8
+        cbz     x9, 72f
+        mov     x22, #0                         // twice: int8 rows, a scale and what a GEMM reads beside them
+74:     lsl     x21, x28, #9
+        ALLOC   x21
+        mov     x23, x0
+        lsl     x21, x28, #6
+        ALLOC   x21
+        mov     x24, x0
+        lsl     x21, x28, #7
+        ALLOC   x21
+        add     x9, x20, #OC_Q8B
+        LADR    x10, g_q8c
+        cmp     x22, #0
+        csel    x9, x9, x10, eq
+        stp     x23, x24, [x9]
+        str     x0, [x9, #16]
+        add     x22, x22, #1
+        cmp     x22, #2
+        b.lo    74b
+        GETW    w9, g_sms                       // and the tiles that split launches share
+        lsl     x21, x9, #16
+        ALLOC   x21
+        str     x0, [x20, #OC_FX]
+        bl      glu8_ok
         b       72f
 73:     lsl     x21, x28, #9
         SETG    x21, g_q8e_n
@@ -1371,7 +1448,9 @@ nv_setup:
         csel    x9, x9, x10, eq
         LDRG    x10, g_round
         cbz     x10, 11f
-        mov     x9, #PM_FAST
+        LDRG    x9, g_int8                      // with the rows in 8 bits ahead (fast.s)
+        lsl     x9, x9, #3                      // PM_FTEST
+        orr     x9, x9, #PM_FAST
 11:     SETG    x9, ops_mode
         ldr     w9, [x19, #PH_FID]
         SETG    w9, ops_ctx + OC_FAM
@@ -1787,6 +1866,7 @@ n_gate: .ascii  "ffn_gate.weight"
 n_up:   .ascii  "up.weight"
 n_up0:  .ascii  "ffn_up.weight"
 n_gate0: .ascii "gate.weight"
+n_down: .ascii  "ffn_down.weight"
 s_nextn: .asciz "nextn_predict_layers"
 s_full: .asciz  "the context is full"
 s_norow: .asciz "the GPU has no kernel for a call of the graph program"
@@ -1810,6 +1890,10 @@ g_big:  .skip   8                               // the largest activation's byte
 g_bigva: .skip  8
 g_pos:  .skip   8
 g_mine: .skip   8                               // 1: mine_rows made some
+        .globl  g_q8c, g_glu8, g_wy
+g_wy:   .skip   8                               // delta_wy's memory, or 0
+g_q8c:  .skip   24                              // a second set of OC_Q8B, OC_Q8B_SC and OC_Q8B_SS
+g_glu8: .skip   8
 g_far:  .skip   8                               // 1: the recorded step is one far into the context
 g_bad:  .skip   8
 g_logits: .skip 8

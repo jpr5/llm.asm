@@ -23,7 +23,7 @@ XATTNB k_x_attn_o_h64, 0, 1, 1
 XATTNC k_x_attn_c_h64
 XATTNM k_x_attn_m_h64
 %ifndef X_NO_KEEP
-XATTNC k_x_attn_ca_h64, 0, 1
+XATTND k_x_attn_d_h64
 XATTNM k_x_attn_ma_h64, 0, 1
 %endif
 XATTNC k_x_attn_cw_h64, 1

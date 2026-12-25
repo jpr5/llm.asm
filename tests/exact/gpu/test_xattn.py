@@ -24,7 +24,7 @@ SFX = ""                                # the kernels' names at that width
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnd.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
                           '%include "exact_rope.inc"\n%include "exact_scale.inc"\n%include "exact_heads.inc"\n')
     return K
 
@@ -459,12 +459,15 @@ def t_attnc(rng):
     return ok
 
 
-def t_attnca(rng):
-    """one token, groups of any size (k_x_attn_ca, k_x_attn_ma): one or two CTAs a KV head, places left over"""
+def t_attnd(rng):
+    """one token, groups of any size (k_x_attn_d, k_x_attn_ma): one or two CTAs a KV head, places left over; every
+    number of tiles ahead, whole ones and not"""
     k, L, ok = kern(), xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
     for g, nkv, start, maxseq in [(1, 3, 40, 512), (1, 2, 1236, 2048), (2, 2, 99, 512), (3, 2, 511, 1024), (5, 2, 700, 1024), (6, 1, 40, 512), (7, 2, 513, 1024),
-                                  (8, 1, 1100, 1536), (4, 2, 40, 512)]:
+                                  (8, 1, 1100, 1536), (4, 2, 40, 512),
+                                  (4, 1, 0, 512), (4, 1, 7, 512), (4, 1, 13, 512), (4, 1, 31, 512), (4, 1, 63, 512), (4, 2, 64, 512), (2, 1, 95, 512), (4, 1, 127, 512),
+                                  (1, 1, 255, 512), (4, 1, 480, 512), (4, 1, 500, 512), (4, 1, 607, 1024), (4, 1, 1023, 1024)]:
         nh, CH, n, cpk = g * nkv, maxseq // 512, start + 1, 1 + (g > 4)
         qkvd, nx = (nh + 2 * nkv) * HD, nkv * cpk
         x = rng.standard_normal((1, qkvd)).astype(np.float32)
@@ -476,7 +479,7 @@ def t_attnca(rng):
              .q(0x180, state(mem, start, 1)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4 // cpk)
              .f(0x194, float(scale)).d(0x198, g).q(0x1a0, mem.zeros(nx * CH * 16 * HD, 0xA5))
              .q(0x1a8, mem.zeros(nx * CH * 32, 0xA5)).d(0x1b0, CH).d(0x1b4, cpk - 1))
-        k.launch("k_x_attn_ca" + SFX, (nx, CH, 1), 128, p.bytes(), mem, shmem=0x2400)
+        k.launch("k_x_attn_d" + SFX, (nx, CH, 1), 256, p.bytes(), mem, shmem=0x2400)
         k.launch("k_x_attn_ma" + SFX, (nx, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
         want = np.zeros((nh, HD), np.float32)
         for h in range(nh):
@@ -484,7 +487,7 @@ def t_attnca(rng):
             L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // g, :n])),
                               xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
             want[h] = o
-        ok &= xtest.report("attn_ca" + SFX + " nkv=%d group=%d start=%d" % (nkv, g, start), mem.get(O, np.float32, nh * HD), want.ravel())
+        ok &= xtest.report("attn_d" + SFX + " nkv=%d group=%d start=%d" % (nkv, g, start), mem.get(O, np.float32, nh * HD), want.ravel())
     return ok
 
 
@@ -711,8 +714,8 @@ def at_width(hd, f):
     return run
 
 
-GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnp": lambda rng: t_attnb(rng, True), "attnc": t_attnc, "attno": t_attno, "attnca": t_attnca, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
-for _n in ("rope_v", "attn", "attnb", "attnc", "attno", "attnca"):      # the same kernels at heads of 64 (exact_heads.inc)
+GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnp": lambda rng: t_attnb(rng, True), "attnc": t_attnc, "attno": t_attno, "attnd": t_attnd, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
+for _n in ("rope_v", "attn", "attnb", "attnc", "attno", "attnd"):      # the same kernels at heads of 64 (exact_heads.inc)
     GROUPS[_n + "_h64"] = at_width(64, GROUPS[_n])
 GROUPS["attnw_h64"] = at_width(64, t_attnw)
 GROUPS["attnbw_h64"] = at_width(64, t_attnbw)

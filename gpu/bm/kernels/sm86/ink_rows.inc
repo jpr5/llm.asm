@@ -5,8 +5,8 @@
 ; distance, the few f32 rows, the experts on NVFP4 rows. Its other matrices, norms
 ; and the experts on Q8_0 rows are the dense rows', the router Nemotron's
 ; (nmoe_rows.inc). Kernels: exact_ink.inc; argument writers and predicates:
-; ink_args.inc. They keep the contract's steps, so a row serves both modes; no card
-; has run them (TIE_FAST=t, TIE_EXACT=t)
+; ink_args.inc. They keep the contract's steps, so a row serves both modes. An L4 has run
+; them; the model starts with TIE_FAST=t or TIE_EXACT=t alone
 ; ============================================================================
 MROW OP_RES_MIX, WT_ANY, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_mix, 0, k_x_ink_mix, 104, 0x400, 512, 1, a_ink_mix, 0, 0, 0
 MROW OP_RES_CTL, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_ctl, 0, k_x_ink_ctl, 232, 0x400, 256, 1, a_ink_ctl, 0, 0, 0

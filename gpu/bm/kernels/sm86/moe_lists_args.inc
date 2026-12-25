@@ -467,6 +467,13 @@ x_ml_glu:
     je .nv
     test dword [rel ops_mode],PM_NEW
     jnz .words
+%ifndef SASS_SM120
+    cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)
+    je .t64
+    test dword [rel ops_mode],PM_FTEST
+    jnz .words
+.t64:
+%endif
     cmp r8d,WT_Q4_K
     je .q4
     call x_new
@@ -483,8 +490,11 @@ x_ml_glu:
     QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
     jmp .kindr
 .q4:
+    test dword [rel ops_mode],PM_FTEST
+    jnz .q4s
     call x_newe                         ; (else the older one)
     jz .q4o
+.q4s:
     QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
     jmp .kind
 .words:                                 ; tiles of 128 rows, a CTA a tile that there is: under test
@@ -500,6 +510,10 @@ x_ml_glu:
     pop r13
     test rax,rax
     jz .kindr
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_FTEST
+    jnz .fast
+%endif
     cmp r8d,WT_Q4_K
     je .q4w
     cmp r8d,WT_MXFP4
@@ -512,6 +526,16 @@ x_ml_glu:
 .q4w:
     QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
     jmp .kindr
+%ifndef SASS_SM120
+.fast:
+    cmp r8d,WT_Q4_K
+    je .q4f
+    QNEW k_gm_tile_q80, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+.q4f:
+    QNEW k_gm_tile_q4kg, 252, 0xf000, 256, 26, 0
+    jmp .kindr
+%endif
 .q4o:
     mov dword [rel xm_tile],32
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
@@ -556,7 +580,8 @@ x_ml_glu:
     mov [rdi+0x1a8],rax
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],eax
     mov eax,[rbx+OPA_ROWS]
     mov ecx,[rel xm_tile]
     lea eax,[rax+rcx-1]
@@ -609,11 +634,9 @@ p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gi
     ret
 x_many:                                 ; -> eax 1: k_x_gr_mxs
     xor eax,eax
-    test dword [rel ops_mode],XGV_MXS
-    jz .r
     cmp dword [rel ops_ctx+OC_SMS],XGV_MANY
     setae al
-.r: ret
+    ret
 
 x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)
     push rbx

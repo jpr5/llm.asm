@@ -1132,8 +1132,9 @@ was printed and that QEMU exited by itself after the power-off):
 
 - Hardware: c7i.large and c7a.large on AWS (phase 6), Standard_D2ls_v7, D2s_v7 and D2as_v7 on
   Azure (phase 8), 2 cores each, and N2, C3, C4, N4 and C4D with 2 or 4 on
-  Google Cloud (phase 7); the rest is TCG. Cores beyond 4, x2APIC, the ACPI
-  S5 fallback and the reboot path have not run.
+  Google Cloud (phase 7); the rest is TCG. Cores beyond 4, x2APIC and the ACPI
+  S5 fallback have not run.  The restart by the firmware ran on a c7i.large
+  ([Watchdog](BAREMETAL.md#watchdog)).
 - Azure: accelerated networking stays off in the rig; with it on, the
   host offers a MANA or Mellanox function beside netvsc, which this image
   leaves unused (`netvsc: the host has a VF ...` on the console), but that

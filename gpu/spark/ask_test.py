@@ -159,6 +159,10 @@ def main():
     rc, out, m = second(d, program, image, args=["--fast"], runs=2)
     t.check("Qwen3.5-4B, --fast: the same", rc == 0 and out.count("the same first choice; every token exact mode's") == 4 and
             any(names[l["at"]] == "q35_k_flash256_half" for l in m[1].list), out)
+    rc, out, m = second(d, program, image, args=["--fast", "--how", "243"], runs=2)
+    new = {names[l["at"]] for l in m[1].list}
+    t.check("Qwen3.5-4B, --fast --how 243: with the kernels under test", rc == 0 and "fast mode, --how 243:" in out and
+            {"k_att256", "k_kq5g_imma_128", "k_kq4_glu_128", "k_kq6_imma_128", "q35_k_delta_chunk_state"} <= new and not {n for n in new if "hmma_sm86" in n or "hmma_t" in n}, (new, out))
     subprocess.run(["rm", "-r", d], check=True)
     print("ask_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

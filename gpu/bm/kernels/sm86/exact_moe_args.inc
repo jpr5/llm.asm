@@ -10,14 +10,15 @@
 %define XM_MAXF         2048
 %define XM_CODES        (MOE_SLOTS * XM_MAXF)
 %define XM_SCALES       (MOE_SLOTS * (XM_MAXF / 32) * 4)
-; the lists by expert (k_x_bucket): counts, {slot, token} [E][MAX_CHUNK]; the
+; the lists by expert (k_x_bucket): counts, {slot, token} [E][OC_MAX_CHUNK]; the
 ; Q8_0 rows of a Q6_K matrix, or of as many of its experts at a time as fit
-%define XM_LISTS        (MOE_MAX_E * 4 + MOE_MAX_E * MAX_CHUNK * 8 + XM_WORDS)
-; and their tiles' words (k_x_tiles)
-%define XM_WORDS        ((MAX_CHUNK * MOE_MAX_K / 64 + MOE_MAX_E) * 4)
+%define XM_LISTS        (MOE_MAX_E * 8)         ; a token's
+; and their tiles' words (k_x_tiles): a token's, and one an expert
+%define XM_WORDS        (MOE_MAX_K * 4 / 64)
+%define XM_WORDS_E      (MOE_MAX_E * 4)
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
-%define XM_LOGITS       (MAX_CHUNK * MOE_MAX_E * 4)
+%define XM_LOGITS       (MOE_MAX_E * 4)         ; a token's
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
@@ -64,8 +65,11 @@ x_exps_n    equ $ - x_exps
 ; too, for which the exact rows' form and scratch are made: MXFP4, NVFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
 ; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
-; that form
+; that form; or is Gemma's
 x_lists:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'gemm'   ; (Gemma: norm_mix and one token's Q8_0 products)
+    je .y
     call x_experts
     test rax,rax
     jz .odd
@@ -126,7 +130,9 @@ x_moe_alloc:
     call x_experts
     test rax,rax
     jz .ok
-    mov edi,XM_CODES + 2 * XM_SCALES + XM_LISTS + XM_LOGITS + XM_CV
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edi,edi,XM_LISTS + XM_WORDS + XM_LOGITS
+    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_WORDS_E + XM_CV
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -140,11 +146,15 @@ x_moe_alloc:
     mov [rel xm_cnt],rax
     add rax,MOE_MAX_E * 4
     mov [rel xm_list],rax
-    add rax,MOE_MAX_E * MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edx,ecx,XM_LISTS
+    add rax,rdx
     mov [rel xm_tiles],rax
-    add rax,XM_WORDS
+    imul edx,ecx,XM_WORDS
+    lea rax,[rax+rdx+XM_WORDS_E]
     mov [rel xm_logits],rax
-    add rax,XM_LOGITS
+    imul ecx,ecx,XM_LOGITS
+    add rax,rcx
     mov [rel xm_cv],rax
 .ok:
     xor eax,eax
@@ -275,10 +285,12 @@ x_gm_words:
 x_gm_lists:
     lea rdi,[r15+256]
     mov eax,r13d
-    imul rax,rax,MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],ecx
+    shl ecx,3
+    imul rax,rcx
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
     test dword [rel ops_mode],PM_NEW
     jnz .n
     mov eax,r13d
@@ -324,8 +336,13 @@ x_tiles:
     cmp eax,ecx
     cmova eax,ecx
     mov [rel xm_ntiles],eax
+    cmp dword [rbx+OPA_ROWS],MAX_CHUNK
+    ja .long
     QNEW k_x_tiles, 56, 0x400, 32, 0, 0
-    test rax,rax
+    jmp .n
+.long:                                  ; more than eight tiles an expert
+    QNEW k_gm_tiles, 56, 0x400, 32, 0, 0
+.n: test rax,rax
     jz .r
     mov rcx,[rel xm_tiles]
     mov [rax+256+0x160],rcx
@@ -503,9 +520,10 @@ x_moe_ran:
 x_ran_here:
     push rdi
     push rbx
+    lea rbx,[rel x_ran]
+.in:
     call kh_sm89
     mov edx,eax                         ; 1: Ada
-    lea rbx,[rel x_ran]
 .l: cmp dword [rbx],0
     je .no
     mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe", "qwen4exp", "gpt-oss",
@@ -527,9 +545,35 @@ x_ran_here:
     pop rdi
     ret
 
+; x_newn() -> ZF clear: this GPU has run k_x_norm4f and k_x_dot_q8f with this file's
+; architecture (x_newn_ran), or rows under test were asked for. Keeps the registers but eax
+x_newn:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call .ran
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    test eax,eax
+.r: ret
+.ran:
+    push rdi
+    push rbx
+    lea rbx,[rel x_newn_ran]
+    jmp x_ran_here.in
+
 ; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
 ; them (k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), with this kind of model
-; (x_newe_q4: Qwen4) or on a card that takes them for every one (x_newe_ran), or rows under
+; (x_newe_q4, _q3, _q35: Qwen4, and Qwen3's and Qwen3.5's mixtures; PM_GMF, PM_GMX: Gemma 4) or on a card that takes them for every one (x_newe_ran), or rows under
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
@@ -557,8 +601,19 @@ x_newe:
     lea rcx,[rel x_newe_q4]
     cmp dword [rel g_arch_buf+4],'4exp'
     je x_new.in
+    test dword [rel ops_mode],PM_GMF | PM_GMX
+    jnz .gm
+    lea rcx,[rel x_newe_q3]
+    cmp dword [rel g_arch_buf+4],'3moe'
+    je x_new.in
+    lea rcx,[rel x_newe_q35]
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je x_new.in
     lea rcx,[rel x_newe_ran]
     jmp x_new.in
+.gm:
+    pop rcx
+    ret
 ; x_new() -> ZF clear: this GPU has run the kernels for a matrix row in one piece and for a
 ; prompt's tiles in shared memory (x_new_ran: exact_gemvr.inc's k_x_gr_q80, _q6k, _mx,
 ; _q4k, exact_gemms.inc's k_x_gs_q80, _mx, _q4k, and k_x_norm_qf), or rows under test were
@@ -701,7 +756,9 @@ align 4
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
 x_newa_ran:     dd 1, 58,  -1
-x_newe_q4:      dd 1, 58,  1, 142,  -1
+x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
+x_newe_q3:      dd 1, 58,  1, 142,  -1
+x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
@@ -722,6 +779,15 @@ x_ran:
     dd 'tron', 0, 80
     dd 'tron', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
+    dd 0
+; as x_ran: k_x_norm4f, k_x_dot_q8f (x_newn)
+x_newn_ran:
+    dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd '4exp', 0, 80
+    dd '4exp', 1, 142
+    dd '35mo', 1, 58                    ; Qwen3.5-35B-A3B, Qwen3.6-35B-A3B
+    dd '35mo', 0, 80
+    dd '35mo', 1, 142
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text
@@ -1135,7 +1201,8 @@ x_mg_lists:
     mov [rdi+0x17c],eax
     mov eax,[rbx+MOA_NEXP]
     mov [rdi+0x180],eax
-    mov dword [rdi+0x184],MAX_CHUNK
+    mov r8d,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x184],r8d
     add eax,3
     shr eax,2
     QG rcx, eax, 1, 1

@@ -39,13 +39,14 @@ ROW OP_MATMUL, WT_Q8_0, LAY_Q8PLANAR, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_q8_
 ROW OP_QUANT, WT_BF16, LAY_Q8PLANAR, ONE, F4, 0, 0, PC_ANY, p_x_k256, 0, k_x_cv_bf16, 72, 0x400, 256, 1, a_x35_cv, 0, 0, 0
 %endif
 ; the QSA indexer: its BF16 matrices; up to top + kpool - 1 positions every
-; cell is attended (the attention rows' dense regime), past them no row
+; cell is attended (the attention rows' dense regime)
 ROW OP_MATMUL, WT_BF16, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_bf16, 0, k_q4_mv_bf16, 48, 0x400, 128, 1, q4_bf16, 0, 9, 4096
 %ifndef SASS_SM120
 ; ... with a context past them: the exact kernels' keys, scores and choice (exact_q4i.inc), and the attention over the
-; chosen blocks (heads_long256.inc), which no card has run
-TROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_idx, 0, k_x_iq, 88, 0x400, 32, 1, a_x4_idx, 0, 0, 0
-TROW OP_ATTENTION, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_q4_att, 0, k_q4_attn_l2, 252, 0x4800, 256, 1, a_q4_att, 0, 0, 0
+; chosen blocks (a prompt's: q4_attn.inc; the rest: heads_long256.inc): pack_ctx_max says where
+ROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_idx, 0, k_x_iq, 88, 0x400, 32, 1, a_x4_idx, 0, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, F4, FMT_F32, FMT_F32, PC_ANY, p_q4_att_p, 0, k_q4_attn_p, 252, 0x400, 32, 1, a_q4_att_p, 0, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_q4_att, 0, k_q4_attn_l2, 252, 0x4800, 256, 1, a_q4_att, 0, 0, 0
 %endif
 ROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_qsa, 0, k_q4_fill, 16, 0x400, 256, 1, q4_qsa, 0, 9, 4096
 ; Qwen3.5's ops on Qwen4's rows

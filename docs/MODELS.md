@@ -266,7 +266,7 @@ The official file, Unsloth's UD-Q4_K_M with its table, on 8-vCPU, 64 GB machines
 
 wikitext-2, 4 chunks of 512 (1,020 scored tokens): perplexity 5.391 on both machines against llama.cpp's 5.383 (Graviton4) and 5.365 (Sapphire Rapids); the same top token as llama.cpp at 94.2% of positions, mean KL 0.024. Past 2,050 tokens a prompt is read one token at a time: 3,186 tokens in exact mode took 63 s on Graviton4 and 119 s on Sapphire Rapids (8 threads). Exact mode, the float reference and the greedy answers: [QWEN4.md](QWEN4.md#checked).
 
-Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS with a context of 2,048 tokens, in fast mode and on the A10G, the L4 and the L40S in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
+Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS, with a context of up to 32,768 tokens on the A10G and the L4 and of 2,048 on the others, in fast mode and on the A10G, the L4 and the L40S in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 

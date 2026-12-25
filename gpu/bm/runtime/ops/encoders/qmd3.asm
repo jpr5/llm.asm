@@ -1033,6 +1033,7 @@ enc_row_pf:     dd 0
 enc_row_op:     dd 0                    ; the op of the row being written (a profile's record)
 %ifdef OPS_DRAFT
 global enc_lane, enc_forks
+global dev_of
 enc_lane:       dd 0                    ; the lane of the launches asked for from now on
 enc_forks:      dd 0                    ; 1: the graph being recorded has branches
 %endif

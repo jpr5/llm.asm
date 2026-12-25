@@ -13,6 +13,9 @@ pack_code_start:
 %include "exact_gemm.inc"
 %include "exact_attn.inc"
 %include "exact_attnb.inc"
+%ifndef X_NO_KEEP
+%include "exact_attnd.inc"
+%endif
 %include "exact_attnp.inc"
 %include "exact_cv.inc"
 %include "exact_cv5.inc"

@@ -539,8 +539,8 @@ p_x_att_p:                              ; p_x_att_b, a cache of whole tiles of 3
 ; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing
 ; reads those between a norm's readers and the output projection's quant)
 %ifndef X_NO_KEEP
-; ... groups of any size, heads of 64 or 128 (k_x_attn_ca*, k_x_attn_ma*): one or two CTAs a KV head
-a_x_attn_ca:
+; ... groups of any size, heads of 64 or 128 (exact_attnd.inc's k_x_attn_d*, k_x_attn_ma*): one or two CTAs a KV head
+a_x_attn_d:
     call a_x_attn
     push rbx
     push r12
@@ -563,7 +563,7 @@ a_x_attn_ca:
     add ebx,ebx
     mov dword [rdi+0x1b4],1
     shr dword [rdi+0x190],1
-.g: mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+.g: mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
     GRID ebx,r8w,1
     imul r8d,ebx
     imul r8,r13
@@ -839,9 +839,9 @@ p_x_att_o:                              ; p_x_att, at most 80 chunks: an output 
     xor eax,eax
     ret
 
-p_x_att_ca:                             ; one token, any group: a cache of whole tiles of 32
+p_x_att_d:                             ; one token, any group: a cache of whole tiles of 32
     call p_x_att                        ; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows
-x_ca_fits:                              ; (eax: 0 refuses)
+x_d_fits:                              ; (eax: 0 refuses)
     test eax,eax
     jz .r
     push rdx

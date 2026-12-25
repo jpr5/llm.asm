@@ -253,7 +253,7 @@ k_x_go_act:
 
 ; XNORM_QF name, warps: XNF_P blocks a warp. groups 1 (k_x_norm_gqf): a row is group g of a
 ; token's G, x rows [B G][n]; the weights are [G][n], codes, xs and xsum those of rows of G n
-; values, and no y is written. [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
+; values. y is not x's place. [0x18c] u32 G, a power of two, [0x1b4] u32 its logarithm
 %macro XNORM_QF 2-3 0
 align 256
 %1:
@@ -467,9 +467,7 @@ align 256
     XNF_EACH            S_FMUL_R XNF(6, _blk), XNF(0, _blk), XNF(4, _blk), CTRL_ALU(1)
     XNF_EACH            S_FADD_I XNF(6, _blk), XNF(6, _blk), XF_MAGIC, CTRL_ALU(1)
     XNF_EACH            S_MOV_R XNF(1, _blk), XNF(6, _blk), CTRL_ALU(1)
-    %if %3 == 0
     XNF_EACH            S_STG_E R2, (128 * %2 * _blk), XNF(0, _blk), CTRL_RD(2, 1), (P1 + _blk)
-    %endif
     XNF_EACH            S_STG_E_U8 R8, (32 * %2 * _blk), XNF(6, _blk), CTRL_RD(2, 1), (P1 + _blk)
     ; xsum = fl(float(sum of the codes) xs)
     %assign _d 16

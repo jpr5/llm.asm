@@ -89,9 +89,11 @@ def t_act(K, L, rng):
         ldb = (n + 31) // 32 * 32
         mem = xemu.Memory()
         Q, S, X = mem.zeros(n * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
-        p = (xemu.Params().q(0x160, mem.put(u)).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, M).d(0x194, ldb).d(0x1b0, used).d(0x1b4, blk))
+        U = mem.put(u)
+        p = (xemu.Params().q(0x160, U).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, M).d(0x194, ldb).d(0x1b0, used).d(0x1b4, blk).d(0x1b8, B & 1))
         K.launch("k_x_nm_act", ((M // 32 + blk - 1) // blk, used, B), 256, p.bytes(), mem)
         tag = "act F=%d B=%d used=%d, %d blocks" % (M, B, used, blk)
+        ok &= xtest.report(tag + " h", mem.get(U, F, n * M), (m * m if B & 1 else u).ravel())
         ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, n * M).astype(F), q.ravel().astype(F))
         ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), s.ravel())
         ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), x.ravel())

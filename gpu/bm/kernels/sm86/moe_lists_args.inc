@@ -260,6 +260,7 @@ x_ml_glu:
     shr ecx,8
     cmp dword [rbx+MOA_ACT],MOA_ACT_RELU2
     jne .ag
+    mov dword [rdi+0x1b8],0
     mov dword [rdi+0x1b4],8             ; k_x_nm_act: a few tokens' in 256 values a CTA
     test r14d,r14d
     jnz .ag

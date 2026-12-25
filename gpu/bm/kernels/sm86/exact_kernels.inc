@@ -274,7 +274,7 @@ k_x_norm:
 ;   c0[0x190] codes  [0x198] xs  [0x1a0] xsum  [0x1a8] u32 ldb  [0x1ac] u32 W
 ; ----------------------------------------------------------------------------
 ; (the steps are a macro: k_x_norm_qf, exact_gptoss.inc, falls back to them; 1: k_x_norm_gqf's
-; groups, whose weights, xs and xsum are the token's at group g, and no y)
+; groups, whose weights, xs and xsum are the token's at group g)
 %macro XNORM_Q 0-1 0
     XNORM_INV 1
     S_MOV_R             R48, R22, CTRL_ALU(1)                  ; inv
@@ -324,10 +324,8 @@ k_x_norm:
     S_IMAD_WIDE_U32_R   R6, R60, R31, R6, CTRL_ALU(6)
     S_FMUL_R            R10, R10, R48, CTRL_ALU(6)
     S_FMUL_R            R10, R10, R11, CTRL_ALU(6)
-    %if %1 == 0
     S_STG_E             R2, 0, R10, CTRL_RD(2, 2)
     S_IMAD_WIDE_U32_R   R2, R60, R31, R2, CTRL_WAIT(4, 6)
-    %endif
     XQ_BLOCK
     S_STG_E_U8          R50, 0, R20, CTRL_RD(3, 1)
     S_STG_E             R52, 0, R13, CTRL_RD(3, 1), PRED_P3

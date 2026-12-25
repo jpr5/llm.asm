@@ -127,7 +127,7 @@ k_x_nm_route:
 ; gate), quantized to FMT_Q8E for the down rows. Warp w takes the 32-blocks w + 8 j, all of
 ; whose values it asks for at once. The bank k_x_go_act's (exact_gptoss.inc).
 ;   grid = (ceil(F / 32 / m), used, B), block 256, regs 64; m [0x1b4] blocks a CTA: 64, or
-;   for a few rows 8, one a warp
+;   for a few rows 8, one a warp; [0x1b8] u32 1: h in the rows' place too
 ;   c0[0x160] rows [B used][F] f32  [0x168] codes  [0x170] xs  [0x178] xsum
 ;   [0x180] u32 F  [0x194] u32 ldb  [0x1b0] u32 used
 ; ----------------------------------------------------------------------------
@@ -160,6 +160,7 @@ k_x_nm_act:
     S_ISETP_S32_I       CMP_LE, P0, R26, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMIN_U32_R        R26, R26, R52, CTRL_ALU(6)
+    S_MOV_C0            R25, 0x1b8, CTRL_ALU(1)                ; h into its place too
     S_IMAD_R            R30, R27, R24, R28, CTRL_ALU(1)        ; n F + i
     S_IMAD_R            R31, R5, R29, R27, CTRL_ALU(4)         ; block ldb + n
     S_MOV_I             R52, 1, CTRL_ALU(1)
@@ -191,6 +192,8 @@ k_x_nm_act:
     S_FSETP_R           CMP_GT, P0, (54 + _j), RZ, XCP
     S_FSEL_R            R10, (54 + _j), RZ, P0, XC
     S_FMUL_R            R10, R10, R10, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P6, R25, 0, CTRL_YLD(13)
+    S_STG_E             R6, (1024 * _j), R10, CTRL_RD(3, 2), PRED_P6
     XQ_BLOCK
     S_ISETP_U32_I       CMP_EQ, P6, R4, 0, CTRL_YLD(13)
     S_STG_E_U8          R8, (256 * _j), R20, CTRL_RD(3, 1)

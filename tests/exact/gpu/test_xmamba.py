@@ -171,15 +171,15 @@ def t_norm(rng):
             q, s, x = quant_rows(L, np.concatenate(want).reshape(B, M))
             ldb = (B + 31) // 32 * 32
             Q, S, X = mem.zeros(B * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
-            I = mem.put(v)
-            p = (xemu.Params().q(0x160, I).q(0x168, I).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
+            I, Y = mem.put(v), mem.zeros(4 * B * M, 0xA5)
+            p = (xemu.Params().q(0x160, Y).q(0x168, I).q(0x170, mem.put(w)).d(0x178, n).f(0x17c, eps).d(0x180, n).d(0x184, n)
                  .d(0x188, 0).d(0x18c, G).q(0x190, Q).q(0x198, S).q(0x1a0, X).d(0x1a8, ldb).d(0x1ac, 16).f(0x1b0, 1 / F(n)).d(0x1b4, G.bit_length() - 1))
             k.launch("k_x_norm_gqf", (B * G, 1, 1), 512, p.bytes(), mem, shmem=0x3400)
             tag = "gated norm to Q8E M=%d G=%d B=%d%s" % (M, G, B, tag)
             ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, B * M).astype(F), q.ravel().astype(F))
             ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :B].T.ravel(), s.ravel())
             ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * M // 32).reshape(-1, ldb)[:, :B].T.ravel(), x.ravel())
-            ok &= bool((mem.get(I, F, B * M).reshape(B, M) == v).all())
+            ok &= xtest.report(tag + " f32", mem.get(Y, F, B * M), np.concatenate(want))
     return ok
 
 

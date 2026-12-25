@@ -309,26 +309,17 @@ p_ssm_norm:
     pop rdx
     ret
 
-; ... into FMT_Q8E for the product after it (k_x_norm_gqf): one token, or exact mode's prompts,
-; whose products read that form; groups of at most 96 32-blocks, a power of two of them
+; ... and into FMT_Q8E for the product after it (k_x_norm_gqf): up to 64 tokens (silu(z) y lies
+; behind their int8 rows meanwhile), groups of at most 96 32-blocks, a power of two of them
 p_ssm_normq:
-    call p_few_q
-    test eax,eax
-    jz .r
-    cmp dword [rdi+SNA_HDIM],96 * 32
-    jbe p_ssm_norm
-    xor eax,eax
-.r: ret
-; p_few_q(rdi = OPA) -> eax: p_nh, and the call's rows are read as FMT_Q8E
-p_few_q:
     call p_nh
     test eax,eax
     jz .r
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .r
-    cmp dword [rdi+OPA_ROWS],1
-    sete al
-    movzx eax,al
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],64
+    ja .r
+    cmp dword [rdi+SNA_HDIM],96 * 32
+    jbe p_ssm_norm
 .r: ret
 a_ssm_normq:
     push rbx
@@ -336,7 +327,17 @@ a_ssm_normq:
     push r13
     mov rbx,rsi
     mov r12,rdx
+    mov rax,[rbx+OPA_OUT_VA]
+    push rax
+    mov eax,[rbx+OPA_M]
+    imul eax,[rbx+OPA_ROWS]
+    add eax,255
+    and eax,-256
+    add rax,[r12+OC_Q8E]
+    mov [rbx+OPA_OUT_VA],rax
     call a_ssm_mul
+    pop rax
+    mov [rbx+OPA_OUT_VA],rax
     QNEW k_x_norm_gqf, 80, 0x3400, 512, 0, 0
     test rax,rax
     jz .r
@@ -364,6 +365,13 @@ a_ssm_normq:
     mov [rdi+0x1b4],eax
     mov rcx,r13
     call a_ssm_grp
+    mov eax,[rbx+OPA_M]
+    imul eax,[rbx+OPA_ROWS]
+    lea rdi,[r13+256]
+    add eax,255
+    and eax,-256
+    add rax,[r12+OC_Q8E]
+    mov [rdi+0x168],rax
 .r: pop r13
     pop r12
     pop rbx
@@ -423,10 +431,10 @@ a_ssm_grp:
     QG rcx, eax, 1, 1
     ret
 
-; ReLU^2 into FMT_Q8E: the experts' k_x_nm_act on rows without routes
+; ReLU^2 and its rows in FMT_Q8E: the experts' k_x_nm_act on rows without routes
 p_relu2q:
     test dword [rdi+OPA_K],31
-    jz p_few_q
+    jz p_nh
     xor eax,eax
     ret
 a_relu2q:
@@ -442,6 +450,7 @@ a_relu2q:
     XLDB
     mov [rdi+0x194],eax
     mov dword [rdi+0x1b0],1
+    mov dword [rdi+0x1b8],1
     mov r10d,8                          ; blocks a CTA: one a warp for a few tokens
     mov eax,64
     cmp dword [rsi+OPA_ROWS],XM_GEMM_ROWS

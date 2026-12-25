@@ -1209,7 +1209,13 @@ build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
 GPU images and no [GPU containers](#gpu-containers)) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
-they are. On a tag the release workflow's `gpu` job, one per row and
+they are. A fetch row's container downloads its model, but a disk image would carry it, 12 GB
+and more for each family.  So the release makes disk images of such a row only when the variable
+`DIST_GPU_DISK_ROWS` names it too.  `gpt-oss-20b-mxfp4` and `gemma-4-26b-a4b-it-ud-q4_k_m` are
+prepared for that: 12.4 GB and 17.3 GB for each family, which AWS stores as long as the release's
+AMIs are kept.
+
+On a tag the release workflow's `gpu` job, one per row and
 family:
 
 1. downloads NVIDIA's pinned driver package from NVIDIA and checks it and
@@ -1279,6 +1285,16 @@ the newest ten releases stay, the newest public one, and those that
 | `nvidia-linux` | NVIDIA's kernel driver: A10G, L4, L40S, V100, Blackwell ([gpu/README.md](../gpu/README.md#the-gpu-container)) | `gpu-ROW-vVERSION` | of `DIST_GPU_ROWS` |
 | `amd-v710` | AMD's Radeon PRO V710, on TIE's own driver ([GPU-AMD.md](GPU-AMD.md#the-container)) | `gpu-amd-v710-ROW-vVERSION` | those of them with the form `container-amd-v710` in `models.tsv`: `qwen3-4b-q4_k_m` |
 
+**Rows whose container downloads the model.**  ghcr.io takes at most 10 GB in a layer.  A larger model is a
+[fetch row](#fetch-rows) with the form `container-nvidia-linux`: the image has the pinned address, size and
+SHA-256, and the server downloads the file into `/models` on first start and checks it.  Before the build,
+`scripts/tie build` reads the header of the real file and holds it against what the GPU engine reads.  To publish them,
+the variable is
+
+    gh variable set DIST_GPU_ROWS --body "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0"
+
+A row that is on `hold` in `models.tsv` (Muse Glimmer, Gemma 4 31B) is built and checked by hand, and a release refuses it.
+
 For each it
 
 1. builds the image with `scripts/tie build` into a registry on the runner, with
@@ -1291,7 +1307,9 @@ For each it
    `NOTICE.TXT`;
 3. starts it, and it has to say that it finds no GPU.  For the V710 the same
    engine program first has to give the CPU engine's answers on an emulator of
-   the card (`make test-gpu-v710`);
+   the card (`make test-gpu-v710`).  An image that downloads its model gets small files from a server on the
+   runner instead (`scripts/gpu/fetch_container_test.py`): one cut off, one stopped half-way, wrong ones, and a disk that is
+   too small.  Then Hugging Face is asked whether it still has the pinned files, by size and SHA-256;
 4. on a version tag, with `push`: copies that image to `ghcr.io/OWNER/IMAGE` by
    digest, mirrors it, signs it and attests its model in every repository, and
    verifies that, with the scripts of the other images (`mirror.sh`, `sign.sh`,
@@ -1723,7 +1741,8 @@ checks the others.
    | Variable | Without it | On December 24, 2026 |
    |---|---|---|
    | `DIST_ROWS` | no images | 21 rows |
-   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B |
+   | `DIST_GPU_ROWS` | no GPU images and no GPU containers | Qwen3-4B and Qwen3.5-4B.  gpu/README.md names five more, so the release stops until they are in it: [the list](#gpu-containers) |
+   | `DIST_GPU_DISK_ROWS` | the larger models have no image without an operating system | not set |
    | `DIST_ATTEST_ROWS` | no program `tie`, and no container that attests | **not set** |
    | `DIST_PARTS`: `yes` | `tie build` makes no image without an operating system | not set |
    | `DIST_CVM`: `yes` | `tie start --no-os` finds nothing on Azure and Google Cloud | not set; [what it needs first](#no-os-images-for-confidential-vms) |

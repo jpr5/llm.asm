@@ -7,8 +7,8 @@
 ; that run together read it from memory once and from the GPU's cache once,
 ; and share the time a launch takes to start.
 ;
-; The second token needs three things of the first: its keys and values, its
-; recurrent states, and that the first is through with a state before it goes
+; The second token needs these things of the first: its keys and values, its
+; indexer's keys (Qwen4 past the positions that it keeps anyway), its recurrent states, and that the first is through with a state before it goes
 ; on with it (the copy, for a token that has to be taken back, comes between).
 ; All are in the launches of a few ops (ln_dep), about one place a layer. So
 ; each lane is an ordinary chain cut at those places, and the channel starts
@@ -36,6 +36,8 @@ ln_dep:
     cmp eax,OP_DELTA
     je .y
     cmp eax,OP_PLE_MIX
+    je .y
+    cmp eax,OP_QSA_INDEX
     je .y
     clc
     ret
@@ -134,6 +136,8 @@ enc_end_lanes:
     call ln_dep
     jnc .a4
     cmp eax,OP_ROPE_KV
+    je .a4
+    cmp eax,OP_QSA_INDEX
     je .a4
     mov edx,[rsp+8]
     cmp edx,[rsp+4]

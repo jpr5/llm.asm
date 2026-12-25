@@ -50,7 +50,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 | Nemotron 3 Nano 4B | as before | new: fast and exact ([docs](docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)) | NVIDIA's Q4_K_M |
 | Qwen4-35B-A3B | as before | new: exact, with a context of 2,048 tokens ([docs](docs/QWEN4.md#on-an-nvidia-gpu)) | Unsloth's UD-IQ4_XS |
 
-- **There's no ready-made GPU image of these yet.**  `scripts/tie build MODEL.gguf --form container --gpu nvidia-linux` makes the container.  For the two Nemotrons, use `scripts/gpu/container.sh`.  In exact mode, each gives the CPU engine's answers.
+- **Ready-made GPU containers** for the A10G, L4 and L40S have gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning.  Each downloads its model at the first start, 12 to 32 GB, checks it against the SHA-256 in the image, and keeps it in the volume that you give it (`-v tie-models:/models`).  A download that was cut off goes on where it stopped.  These images haven't run on a card yet; their engine, their server and these files have ([which image](gpu/README.md#images-that-download-their-model)).
+- For the other models of this table, `scripts/tie build MODEL.gguf --form container --gpu nvidia-linux` makes the container.  For Nemotron 3 Nano 4B, use `scripts/gpu/container.sh`.  In exact mode, each gives the CPU engine's answers.
 - **On other NVIDIA cards** Muse Glimmer and gpt-oss are refused, because they haven't run there.  Nemotron 3 Nano 4B and Nemotron 3.5 Lightning have no exact mode there, and other files of Lightning don't start on a GPU yet.  Qwen4 runs in fast mode.
 - `reasoning_effort` sets how long Muse Glimmer thinks.  Qwen3.8 takes it with `--think` or `"think": true`: `xhigh` (its default), `medium` or `low`.
 - Lightning in fast mode was faster than llama.cpp, reading and writing, on every CPU we tried, from AWS Graviton, Intel and AMD ([speeds](docs/BENCHMARKS.md#nemotron-35-lightning-30b-a3b-q4_0)).
@@ -75,7 +76,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **The rest of `scripts/tie` is in `tie` too, without Python:** `tie replay`, `tie check`, `tie raw-memory`, `tie chip`, and `tie verify` with `--url`, `--image` or `--model`, with the same options, output and exit status.  `scripts/tie check`, `raw-memory` and `verify` now run the compiled `tie` when it is there ([docs](docs/RECEIPTS.md#replaying)).
 - The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do.  They're also at `public.ecr.aws/jpr5/tie`, under the same tags ([which image for which card](gpu/README.md#the-gpu-container)).
 - **An upgrade of a container downloads only what changed,** as long as the model is the same.  The model is a layer of its own, and from this release on that layer stays the same.  The upgrade to this release still downloads it once more.
-- The Helm chart takes a `strategy` for updates, and has example values for the V710, which haven't run on a cluster yet.
+- The Helm chart takes a `strategy` for updates, and has example values for the V710 and for the GPU containers that download their model, which haven't run on a cluster yet.
+- An image that downloads its model says when the disk is too small for it, and how much is missing, before it downloads anything.  And it no longer follows an address that leads on to plain HTTP.
 - The no-OS GPU image switches its machine off by itself with `TIE_OFF_AFTER=MINUTES` in the user data, so that a test machine doesn't run on ([docs](docs/BAREMETAL.md#settings-from-the-user-data)).
 
 **Proof of what runs, and of an answer**

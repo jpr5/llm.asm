@@ -1475,8 +1475,8 @@ Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 | Qwen3-4B, fast, Dec 22, 2026 | 10,115 | 208 |
 | Qwen3-4B, llama.cpp 3f4c934 CUDA, Dec 19 | 8,986 | 186 |
 | Qwen3.5-4B, fast, Dec 22, 2026 | 6,430 | 192 |
-| Qwen3-4B, exact, Dec 25 | 6,735 | 179 |
-| Qwen3.5-4B, exact, Dec 25 | 5,520 | 120 |
+| Qwen3-4B, exact, Dec 25, driver 595.112.07 | 6,735 | 179 |
+| Qwen3.5-4B, exact, Dec 25, driver 595.112.07 | 5,520 | 120 |
 
 Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
 correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832

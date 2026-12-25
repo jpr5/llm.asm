@@ -204,7 +204,7 @@ def workflow_rules():
             m = re.match(r"(?:FROM\s+(?:--platform=\S+\s+)?|ARG\s+\w+_IMAGE=|# syntax=)(\S+)(?:\s+AS\s+(\S+))?", l)
             if not m:
                 continue
-            if "@sha256:" not in m.group(1) and m.group(1) not in stages and not re.fullmatch(r"\$\{\w+_IMAGE\}|\$goimage", m.group(1)):
+            if "@sha256:" not in m.group(1) and m.group(1) not in stages and not re.fullmatch(r"\$\{\w+_IMAGE\}|\$(goimage|debian)", m.group(1)):
                 bad.append("%s: %s is not named by its digest" % (f, m.group(1)))
             stages.add(m.group(2))
     return bad

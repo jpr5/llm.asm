@@ -704,6 +704,15 @@
         .equ    KR_k_x_ip_q80, 24
         .equ    KS_k_x_ip_q80, 0x2400
         .equ    KB_k_x_ip_q80, 256
+        .equ    KR_k_x_ipool, 96
+        .equ    KS_k_x_ipool, 0x400
+        .equ    KB_k_x_ipool, 32
+        .equ    KR_k_x_iscore, 216
+        .equ    KS_k_x_iscore, 0x8000
+        .equ    KB_k_x_iscore, 256
+        .equ    KR_k_x_isel, 72
+        .equ    KS_k_x_isel, 0x400
+        .equ    KB_k_x_isel, 256
         .equ    KR_k_x_last, 24
         .equ    KS_k_x_last, 0x400
         .equ    KB_k_x_last, 256

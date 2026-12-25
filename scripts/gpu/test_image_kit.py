@@ -59,6 +59,23 @@ class Kit(unittest.TestCase):
             self.assertEqual([t.extractfile(x).read() for x in m["Layers"]], self.layers)
             self.assertEqual(m["RepoTags"], ["localhost/tie-kit:gpu-x-v1.2.3"])
 
+    def test_without_a_model(self):
+        """The image of a row that downloads its model: the kit is all of it"""
+        layers = [self.layers[0], self.layers[2]]
+        config = json.dumps({"config": {}, "rootfs": {"type": "layers", "diff_ids": ["sha256:" + hashlib.sha256(x).hexdigest() for x in layers]}}).encode()
+        with open(self.p("small.tar"), "wb") as f:
+            f.write(tar(("c.json", config), ("0", layers[0]), ("1", layers[1]), ("manifest.json", json.dumps([{"Config": "c.json", "Layers": ["0", "1"]}]).encode())))
+        self.assertEqual(run("pack", self.p("small.tar"), self.p("small")).returncode, 0)
+        r = run("load", self.p("small"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+            m = json.load(t.extractfile("manifest.json"))[0]
+            self.assertEqual(([t.extractfile(x).read() for x in m["Layers"]], t.extractfile(m["Config"]).read()), (layers, config))
+        self.assertIsNone(json.loads(run("about", self.p("small")).stdout)["model"])
+        for a, why in ((("load", self.p("small"), self.p("m.gguf")), b"has no model in it"), (("load", self.p("kit")), b"needs its model")):
+            r = run(*a)
+            self.assertTrue(r.returncode and why in r.stderr, r.stderr)
+
     def test_about_and_files(self):
         a = json.loads(run("about", self.p("kit")).stdout)
         self.assertEqual((a["image"], a["labels"]["k"], a["model"]), (self.id, "v", {"sha256": hashlib.sha256(self.model).hexdigest(), "bytes": len(self.model)}))

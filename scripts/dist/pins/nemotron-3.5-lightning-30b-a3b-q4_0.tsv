@@ -1,0 +1,3 @@
+# Nemotron 3.5 Lightning 30B-A3B, ggml-org's Q4_0 file, downloaded by the GPU container on first start (fetch row).  The file of the reference answers (tests/exact/answers).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF	75d8aba6a80eb9481ae3802f39ed8abb06d6e2e0	NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf	b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b	18898091616

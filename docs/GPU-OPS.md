@@ -562,7 +562,7 @@ memory gives at two thirds of its rate. So while it computes, it has the rows of
 come into the L2 cache, in the order they lie in memory: those of the one that starts about when it
 ends, as many CTAs later as the card runs at once (`ml_ahead`). The loads go to no register and
 nothing waits for them, so an answer can't depend on them; they stay inside the matrix, which
-`test_xnmoe.py ahead` checks. It's on for the L40S alone. An A10G's L2 cache of 6 MB is too
+`test_xnmoe.py ahead` checks. It's on for the L40S and the L4. An A10G's L2 cache of 6 MB is too
 small for it. Any GEMM over the experts' lists can take these macros: it needs a grid
 with the rows first and the tiles second, eight registers at the start, three to keep, and a scoreboard.
 
@@ -637,7 +637,7 @@ Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) o
 |---|---|---|---|---|---|---|
 | A10G | 4,584 | 3,120 | 6,397 | 4,301 | 138.7 | 137.2 |
 | L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
-| L40S | 9,552 | 10,026 ± 253 | 15,138 | 10,122 | 197.7 | 194.5 |
+| L40S | 10,486 | 9,710 ± 604 | 15,777 | 10,037 | 197.6 | 194.7 |
 
 Its exact mode, and what it costs against fast mode:
 
@@ -645,7 +645,7 @@ Its exact mode, and what it costs against fast mode:
 |---|---|---|---|
 | A10G | 4,028 (12%) | 4,830 (24%) | 135.7 (2%) |
 | L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
-| L40S | 8,948 (6%) | 12,395 (18%) | 193.0 (2%) |
+| L40S | 9,852 (6%) | 12,865 (18%) | 192.9 (2%) |
 
 Of a written token of the 4B on the L4 in fast mode, the matrices are 91%: the Q5_0 ones 47%, the
 Q4_K ones 18%, the LM head and the other Q8_0 ones 15%, the Q6_K ones 11%.

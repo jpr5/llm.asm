@@ -701,11 +701,9 @@ ml_places:
 
 ; ml_ahead(rdi = a GEMM's bank, esi = the CTAs that share a tile's rows: its grid's fast dimension, r8d =
 ; the tiles' places, the slow one, ecx = groups of 64 rows a CTA): moe_ahead.inc's words: the CTA
-; whose rows each has come into the L2 cache is as many later as the GPU runs at once. The L40S
-; alone has run it (AH_SMS); an A10G's cache of 6 MB doesn't hold them. Keeps rdi, rsi, r8
-%ifndef AH_SMS
-%define AH_SMS 142                      ; SMs of a GPU that takes it, at least
-%endif
+; whose rows each has come into the L2 cache is as many later as the GPU runs at once. An L40S and
+; an L4 have run it (142 and 58 SMs), and no other GPU takes it; an A10G's cache of 6 MB doesn't
+; hold them. Keeps rdi, rsi, r8
 %ifndef AH_WAVE
 %define AH_WAVE 4                       ; quarters of the SMs
 %endif
@@ -716,8 +714,11 @@ ml_ahead:
     call kh_sm89
     pop r8
     imul eax,[rel ops_ctx+OC_SMS]
-    cmp eax,AH_SMS
-    jb .r
+    cmp eax,142
+    je .on
+    cmp eax,58
+    jne .r
+.on:
     imul eax,eax,AH_WAVE
     shr eax,2
     jz .r

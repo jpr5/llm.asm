@@ -2657,7 +2657,7 @@ plain file's.
 <a id="qwen38-27b"></a>
 Qwen3.8-27B on the cards (Thu Dec 24, 2026; NVIDIA 595.112.07; sessions q38-card on
 an L4, g2-standard-4, tie-q38-l40s and tie-q38-a10g, g6e.xlarge and g5.xlarge, and for
-speed tie-q38-a10gb, tie-q38-l4b, tie-q38-l4c and tie-q38-l40sb, g5.xlarge, g6.xlarge and g6e.xlarge),
+speed tie-q38-a10gc, tie-q38-l4b, tie-q38-l4c and tie-q38-l40sb, g5.xlarge, g6.xlarge and g6e.xlarge),
 LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes.
 
 Exact mode, on the L40S: the CPU engine's bytes in the logits after prompts of 1,536
@@ -2669,10 +2669,10 @@ most likely token is the same everywhere.  KL divergence / largest difference:
 
 | after | A10G | L4 | L40S |
 |---|---|---|---|
-| a prompt of 1,536 tokens | 1.2e-5 / 0.22 | 2.0e-5 / 0.19 | 6.4e-6 / 0.20 |
-| a prompt of 1,520 tokens | 1.4e-3 / 0.25 | 5.5e-4 / 0.27 | 1.6e-3 / 0.27 |
-| 8 tokens written after it | 1.5e-4 / 0.36 | 1.1e-4 / 0.31 | 8.2e-5 / 0.29 |
-| 16 tokens written after it | 1.8e-5 / 0.21 | 1.9e-5 / 0.20 | 6.9e-6 / 0.18 |
+| a prompt of 1,536 tokens | 6.0e-6 / 0.23 | 2.0e-5 / 0.19 | 6.4e-6 / 0.20 |
+| a prompt of 1,520 tokens | 6.9e-4 / 0.27 | 5.5e-4 / 0.27 | 1.6e-3 / 0.27 |
+| 8 tokens written after it | 2.3e-4 / 0.32 | 1.1e-4 / 0.31 | 8.2e-5 / 0.29 |
+| 16 tokens written after it | 1.1e-5 / 0.25 | 1.9e-5 / 0.20 | 6.9e-6 / 0.18 |
 
 The five requests gave the CPU engine's text on the L40S.  On the A10G and the L4 the
 sampled one left it after 195 characters.
@@ -2688,20 +2688,22 @@ probabilities, and one that falls close to the border of two tokens can take the
 one.  From there on the text is another one.  Exact mode adds in one fixed order on
 every card.
 
-Two more files on the L4 (g6.xlarge, session tie-q38-l4), fast mode, the same checks,
-with the products on whole tiles or in upstream's split:
+Two more files on the L4 (g6.xlarge, session tie-q38-l4d), fast mode, the same checks:
 
 | | Qwen3.5-27B | Qwen3.6-27B |
 |---|---|---|
 | file, Q4_K_M | Unsloth's, `84b5f7f1` | LM Studio's, `33625d8d` |
-| a prompt of 1,536 tokens | 1.7e-3 / 0.35 | 2.5e-4 / 0.30 |
-| a prompt of 1,520 tokens | 2.3e-6 / 0.31 | 2.3e-6 / 0.34 |
-| 8 tokens written after it | 2.8e-4 / 0.66 | 1.6e-5 / 0.33 |
-| 16 tokens written after it | 7.4e-4 / 0.22 | 2.9e-4 / 0.23 |
-| the CPU engine's text | 4 of 5 | 4 of 5 |
+| a prompt of 1,536 tokens | 3.9e-4 / 0.32 | 2.3e-4 / 0.24 |
+| a prompt of 1,520 tokens | 4.5e-6 / 0.23 | 1.4e-5 / 0.42 |
+| 8 tokens written after it | 7.7e-5 / 0.58 | 1.1e-4 / 0.39 |
+| 16 tokens written after it | 2.8e-4 / 0.20 | 2.3e-4 / 0.23 |
+| the CPU engine's text | 4 of 5 | 5 of 5 |
+| 512-token prompt, tok/s, llama.cpp's | 870, 817 | 904, 817 |
+| 4,096-token prompt | 840, 863 | 870, 865 |
+| 128 tokens written | 15.0, 14.9 | 15.1, 15.0 |
 
-The request with another text is the sampled one in both.  The most likely token is
-the same everywhere.
+The request with another text is the sampled one.  The most likely token is the same
+everywhere.  llama.cpp ran in turns with the engine, with flash attention.
 
 Fast mode in tok/s, with llama.cpp v1.2.0's on the same card and file, flash attention
 off / on (`tieops lbench`, `llama-bench`):
@@ -2710,8 +2712,8 @@ off / on (`tieops lbench`, `llama-bench`):
 |---|---|---|---|
 | L40S | 2,836 | 2,717 | 40.3 |
 | L40S, llama.cpp | 3,028 / 3,057 | 2,840 / 2,995 | 41.1 / 41.2 |
-| A10G | 1,254 | 1,167 | 28.8 |
-| A10G, llama.cpp | - / 1,083 | - / 1,233 | - / 28.5 |
+| A10G | 1,352 | 1,295 | 28.8 |
+| A10G, llama.cpp | - / 1,091 | - / 1,234 | - / 28.5 |
 | L4 | 900 | 861 | 15.1 |
 | L4, llama.cpp | 828 / 786 | 796 / 859 | 14.9 / 15.0 |
 
@@ -2729,25 +2731,26 @@ prompt they take 61%, the attention 20% and the delta rule 9%.
 Of a 512-token chunk of the long prompt on the L4, the matrix products take 85% in
 fast mode, the delta rule 6% and the attention 6%.
 
-On Ada, three rows run the Q4_K and Q6_K products of such a chunk on the dense
+On Ada and the A10G, three rows run the Q4_K and Q6_K products of such a chunk on the dense
 families' 128 x 128 tiles, whose loaders read the GGUF's blocks in place
 (`k_kq4g_imma_128`, `k_kq6g_imma_128`, `k_kq4g_glu_128` in `kq128.inc`).  The last
 one takes `ffn_gate` and `ffn_up` together and writes the down projection's int8
 rows itself, into the scratch that gate and up have otherwise.  They serve what the
 64 x 128 kernels would launch as whole tiles, so every value stays the same to the
-bit (`make test-gpu-kq128`), and the 27B's logits on the L4 and the L40S too.
+bit (`make test-gpu-kq128`), and the 27B's logits on the L4 and the L40S too.  Dense files take
+them on Ada alone.
 
 On the GPUs in `f35_ran` (`qwen35_args.inc`: the A10G and L4), Qwen3.5 files take the kernels of
 `kernels/sm86/fast35.inc` too, which give the bytes of the ones that they replace (`make
 test-gpu-fast35`): `k_delta128_h` (a chunk's delta rule), `k_dot_q4kg_4` (`ssm_alpha`
 and `ssm_beta` for four tokens or more), `k_mv_q6kg_4` (a token's Q6_K products) and
-`k_quant_q8xs_a` (a chunk's int8 rows).  On the L4 a Qwen3.8-27B file's Q4_K and Q6_K products
-that whole tiles of 128 x 128 would leave SMs idle for are split between all of them
-(`kg_split` in `kq128_args.inc`, `k_kq_fixup_128w` and `_128e`).  That rounds
-[in another order](#fast-split-products), so other files, whose logits were not
-compared with it, keep upstream's split; Qwen3.8-27B is told from Qwen3.5-27B and 3.6-27B
-by its MTP block.  Elsewhere `TIE_FAST=t` takes all of them, and on the A10G the 128 x 128
-tiles and `k_flash256_half_4w` too, which no card but Ada's has run.
+`k_quant_q8xs_a` (a chunk's int8 rows).  There a 27B file's Q4_K and Q6_K products that
+whole tiles of 128 x 128 would leave SMs idle for are split between all of them
+(`kg_split` in `kq128_args.inc`, `k_kq_fixup_128w` and `_128e`): on the L4 all three
+files above, on the A10G Qwen3.8-27B alone, which is told from the two others by its MTP
+block.  That rounds [in another order](#fast-split-products), so files whose logits were
+not compared with it on that card keep upstream's split.  Elsewhere `TIE_FAST=t` takes
+all of them.
 
 A chunk of more than 32 tokens has a row of its own there, for the gated attention with
 heads of 256: upstream's `k_flash256_half_4w`, which it builds for Blackwell alone

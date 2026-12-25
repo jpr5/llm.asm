@@ -909,8 +909,8 @@ q_mg_small:
 ; is so many quarters times the SMs later; none with r8d = 0, or on GA10x, whose cache doesn't hold
 ; them. Keeps the registers but r8, r9
 %ifndef MG_GU
-%define MG_GU 0                         ; quarters of what the GPU runs at once: gate and up (two workgroups
-%define MG_DN 0                         ; an SM), down (four); (no card has run them yet)
+%define MG_GU 2                         ; quarters of what the GPU runs at once: gate and up (two workgroups
+%define MG_DN 2                         ; an SM), down (four)
 %endif
 q_mg_ahead:
     push rax

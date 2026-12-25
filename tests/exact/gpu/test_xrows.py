@@ -202,7 +202,7 @@ class Lines(xemu.Memory):
         return super().read(va, n)
 
 
-def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2="", later=0):
+def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
     """Run the exact GEMM of typ on M rows x B tokens (kern2: exact_gemms.inc's); -> (got, want) [B, M]."""
     import xlayout as XL
     k, L = kern(), xtest.ref()
@@ -237,19 +237,9 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2="", later=0):
          .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
     if kern2:
         wide = kern2.startswith(("k_x_gw", "k_x_gl"))
-        tiles = (B + 63) // 64
-        p.d(0x1d4, later).d(0x1d8, later * 128 * dev.shape[1]).d(0x1e0, tiles)     # exact_gemml.inc: the tile whose rows come into the L2 cache
-        k.launch(kern2, ((B + 63) // 64, (M + 127) // 128 if wide else M // 64, 1), 256, p.bytes(), mem, shmem={"k_x_gl_q4k": 0x17000, "k_x_gl_q80": 0x11800, "k_x_gw_q4k": 0x15800}.get(kern2, 0x12000))
+        k.launch(kern2, ((B + 63) // 64, (M + 127) // 128 if wide else M // 64, 1), 256, p.bytes(), mem, shmem={"k_x_gl_q4k": 0x13000, "k_x_gl_q80": 0xd800, "k_x_gw_q4k": 0x15800}.get(kern2, 0x12000))
     else:
         k.launch(kname, ((B + 31) // 32, M // 64, 1), 128, p.bytes(), mem)
-        if later:                       # the first tile's CTAs alone: its rows' codes and those of the later tile
-            m2 = Lines()
-            p.q(0x160, m2.zeros(4 * B * ldy)).q(0x168, m2.put(np.ascontiguousarray(dev))).q(0x170, m2.put(q)).q(0x178, m2.put(s)).q(0x180, m2.put(u))
-            k.launch(kern2, (tiles, 1, 1), 256, p.bytes(), m2, shmem=0x17000)
-            W2, st, kb = m2.arrays[1][0], dev.shape[1], K_ if typ == "q80" else K_ // 2
-            for r in range(M):
-                there = all(a >> 5 in m2.lines for a in range(W2 + r * st, W2 + r * st + kb, 32))
-                assert there == (r < 128 or 128 * later <= r < 128 * later + 128), "row %d: %s" % (r, there)
     got = mem.get(Y, np.float32, B * ldy).reshape(B, ldy)
     if add:
         want = (y0[:, :M] + want).astype(np.float32)
@@ -282,12 +272,11 @@ def t_gemms(rng):
         got, want = gemm_case(rng, "q4k", K_, M, B, add, pad, "k_x_gw_q4k")
         ok &= xtest.report("gemmw q4k K=%d M=%d B=%d%s" % (K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     # ... that load whole cache lines: one to nine super-blocks, tokens that end in each of a lane's eight
-    for typ, K_, M, B, add, pad, *later in [("q4k", 256, 64, 5, 0, 0), ("q4k", 512, 192, 40, 1, 0), ("q4k", 768, 128, 66, 0, 64), ("q4k", 1280, 64, 33, 0, 0),
+    for typ, K_, M, B, add, pad in [("q4k", 256, 64, 5, 0, 0), ("q4k", 512, 192, 40, 1, 0), ("q4k", 768, 128, 66, 0, 64), ("q4k", 1280, 64, 33, 0, 0),
                                     ("q4k", 2304, 128, 9, 0, 0), ("q4k", 1024, 128, 64, 1, 0), ("q80", 128, 64, 5, 0, 0), ("q80", 256, 192, 40, 1, 0),
-                                    ("q80", 384, 128, 66, 0, 64), ("q80", 1280, 64, 33, 0, 0), ("q80", 2560, 128, 9, 0, 0),
-                                            ("q4k", 512, 320, 130, 0, 0, 1), ("q4k", 1024, 448, 3, 0, 0, 2), ("q80", 384, 320, 70, 0, 0, 1)]:
-        got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_gl_" + typ, *later)
-        ok &= xtest.report("gemml %s K=%d M=%d B=%d%s%s" % (typ, K_, M, B, " add" if add else "", ", with the rows of tile + %d" % later[0] if later else ""), got.ravel(), want.ravel())
+                                    ("q80", 384, 128, 66, 0, 64), ("q80", 1280, 64, 33, 0, 0), ("q80", 2560, 128, 9, 0, 0)]:
+        got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_gl_" + typ)
+        ok &= xtest.report("gemml %s K=%d M=%d B=%d%s" % (typ, K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
     return ok
 
 

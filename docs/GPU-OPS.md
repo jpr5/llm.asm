@@ -573,6 +573,7 @@ products.
 *Chunks of 2,048 tokens.* A chunk of 512 tokens already goes to nearly all 128 experts of a
 layer, so most of what it reads from memory is their weights. A longer chunk reads them once
 too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_max`, `BIG_CHUNK`).
+The 4B takes them too: a launch of a longer chunk leaves fewer SMs without a tile at its end.
 
 *Fewer launches a token.* A launch costs about a microsecond before it does anything. For one
 token the convolution writes its own state and has the heads' steps beside it (`k_x_conv_dt`), the
@@ -594,11 +595,11 @@ exact mode on those three (`x_ran`). Their rows are in `mamba_rows.inc`, `nemotr
 and Granite's start in neither mode. `tie build` has no GPU form for any of these models;
 `scripts/gpu/container.sh` makes the container ([gpu/README.md](../gpu/README.md#the-gpu-container)).
 
-On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24, 2026),
+On an A10G, an L4 and an L40S (AWS g5, g6 and g6e.xlarge, driver 595.112.07, December 24 and 25, 2026),
 against the CPU engine with `--exact` on the same machine:
 
 - NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`: all logits after prompts of 1, 20, 106
-  and 600 tokens, the same bytes; the five recorded requests
+  and 600 tokens and of 2,000 in one chunk, the same bytes; the five recorded requests
   ([EXACT.md](EXACT.md#reference-answers)) through the server and `tie-gpu`, the recorded
   tokens. The matrices' kernels before these (`k_x_mv_*`, `k_x_mm_*`, `k_x_gt_q80`) gave
   the same, and all logits of 48 written tokens after two prompts were the same with both.
@@ -619,23 +620,23 @@ v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
 
 | tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
 |---|---|---|---|---|---|---|
-| A10G | 7,248 | 5,950 ± 125 | 7,035 | 6,004 | 156.5 | 155.7 |
-| L4 | 5,134 | 4,782 ± 80 | 4,864 | 4,747 | 85.0 | 85.0 |
-| L40S | 16,075 | 15,948 ± 675 | 15,439 | 16,217 | 221.3 | 222.1 |
+| A10G | 7,235 | 5,949 ± 125 | 7,599 | 6,001 | 156.6 | 155.7 |
+| L4 | 5,027 | 4,742 ± 74 | 4,962 | 4,741 | 85.1 | 85.1 |
+| L40S | 15,827 | 16,036 ± 691 | 17,449 | 16,294 | 221.1 | 222.0 |
 
 Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 5,070 (30%) | 4,155 (41%) | 153.0 (2%) |
-| L4 | 3,874 (25%) | 3,109 (36%) | 82.9 (2%) |
-| L40S | 13,245 (18%) | 10,856 (30%) | 216.3 (2%) |
+| A10G | 5,064 (30%) | 4,190 (45%) | 153.0 (2%) |
+| L4 | 3,860 (23%) | 3,179 (36%) | 83.0 (2%) |
+| L40S | 13,394 (15%) | 11,679 (33%) | 216.7 (2%) |
 
 Nemotron 3.5 Lightning in fast mode, beside llama.cpp v1.2.0 (`-ngl 99 -fa 1`) on the same card and file:
 
 | tokens/s | prompt of 512 | llama.cpp | prompt of 2,048 | llama.cpp | writing | llama.cpp |
 |---|---|---|---|---|---|---|
-| A10G | 4,584 | 3,120 | 6,397 | 4,301 | 138.7 | 137.2 |
+| A10G | 4,691 | 3,184 ± 316 | 6,633 | 4,309 | 138.4 | 137.4 |
 | L4 | 3,094 | 2,637 ± 206 | 4,421 | 3,113 | 78.3 | 78.7 |
 | L40S | 10,486 | 9,710 ± 604 | 15,777 | 10,037 | 197.6 | 194.7 |
 
@@ -643,7 +644,7 @@ Its exact mode, and what it costs against fast mode:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| A10G | 4,028 (12%) | 4,830 (24%) | 135.7 (2%) |
+| A10G | 4,135 (12%) | 5,034 (24%) | 135.5 (2%) |
 | L4 | 2,823 (9%) | 3,454 (22%) | 77.4 (1%) |
 | L40S | 9,852 (6%) | 12,865 (18%) | 192.9 (2%) |
 

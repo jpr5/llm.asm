@@ -3458,7 +3458,9 @@ rows_fit:
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too. So for Nemotron's files with
-; experts (128), and for Gemma 4's (128), on the GPUs of gm_mode. For Qwen3.5's mixtures too, if
+; experts (128), and for Gemma 4's (128), on the GPUs of gm_mode. Nemotron's without experts have
+; it for the SMs that a matrix's last tiles leave idle: 512 tokens make 1.4 tiles for each of an
+; L40S's, 2,048 make 5.5. For Qwen3.5's mixtures too, if
 ; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
@@ -3470,15 +3472,7 @@ rows_max:
     mov rcx,[rel g_arch]
     mov rdx,'nemotron'
     cmp [rcx],rdx
-    jne .q35
-    mov rdx,'_h_moe'                    ; (and its 0)
-    shl rdx,16
-    mov rcx,[rcx+8]
-    shl rcx,16
-    cmp rcx,rdx
     je .big
-    jmp .set
-.q35:
     mov rcx,[rel g_arch]
     mov rdx,'qwen35mo'
     cmp [rcx],rdx

@@ -30,7 +30,8 @@
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm).
 ; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
-; other value for fast mode (md_exact).
+; other value for fast mode, and TIE_OFF_AFTER=MINUTES a power-off that long after
+; the start (md_gpu; power.asm).
 ;
 ; The HTTP client is one TCP connection at a time with its own small state
 ; machine (tcp.asm only accepts connections): active open, the request in one
@@ -233,7 +234,7 @@ md_token:
 %ifdef ENGINE_LATE
     mov     rdi, r15
     mov     rsi, rbp
-    call    md_exact
+    call    md_gpu
 %endif
     mov     rdi, r15
     mov     rsi, rbp
@@ -1760,10 +1761,16 @@ md_tcp:
     ret
 
 %ifdef ENGINE_LATE
-; md_exact(rdi = user data, rsi = length): TIE_EXACT= sets g_md_exact: 1 if
-; its value is "1", else 2; no such line leaves 0
-md_exact:
+extern g_power_after
+; md_gpu(rdi = user data, rsi = length): TIE_EXACT= sets g_md_exact: 1 if
+; its value is "1", else 2; no such line leaves 0. TIE_OFF_AFTER= sets
+; g_power_after: 1 to 9999 minutes, in ns; another value is said and ignored
+md_gpu:
+    push    rbx
+    push    r12
     sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
     lea     rdx, [rel s_exact]
     mov     ecx, 10
     call    md_line
@@ -1777,8 +1784,40 @@ md_exact:
     mov     ecx, 1
 .set:
     mov     [rel g_md_exact], ecx
-.r: add     rsp, 8
+.r: mov     rdi, rbx
+    mov     rsi, r12
+    lea     rdx, [rel s_off_after]
+    mov     ecx, 14
+    call    md_line
+    test    rax, rax
+    jz      .none
+    lea     rcx, [rdx - 1]
+    cmp     rcx, 3                      ; 1 to 4 digits
+    ja      .bad
+    xor     esi, esi
+    xor     ecx, ecx
+.d: movzx   edi, byte [rax + rcx]
+    sub     edi, '0'
+    cmp     edi, 9
+    ja      .bad
+    imul    esi, esi, 10
+    add     esi, edi
+    inc     ecx
+    cmp     rcx, rdx
+    jb      .d
+    test    esi, esi
+    jz      .bad
+    mov     rax, 60000000000
+    imul    rax, rsi
+    mov     [rel g_power_after], rax
+.none:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
     ret
+.bad:
+    KPUTS   `power: TIE_OFF_AFTER in the user data is not 1 to 9999 minutes: ignored\n`
+    jmp     .none
 %endif
 
 ; md_userdata(rdi = user data, rsi = length) -> rax = 0 if no line starts with
@@ -1900,6 +1939,7 @@ s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
 %ifdef ENGINE_LATE
 s_exact:        db "TIE_EXACT="
+s_off_after:    db "TIE_OFF_AFTER="
 %endif
 s_tcp_off:      db "TIE_ALLOW_UNPROTECTED_TCP="
 s_http1:        db "HTTP/1."
@@ -1944,7 +1984,7 @@ alignb 8
 global g_md_tcp_cap, g_md_tcp_off
 %ifdef ENGINE_LATE
 global g_md_exact
-g_md_exact:     resq 1                  ; TIE_EXACT (md_exact)
+g_md_exact:     resq 1                  ; TIE_EXACT (md_gpu)
 %endif
 g_md_tcp_cap:   resq 1                  ; TIE_TCP_PEER_CONNS (md_tcp)
 g_md_tcp_off:   resq 1                  ; TIE_ALLOW_UNPROTECTED_TCP (md_tcp)

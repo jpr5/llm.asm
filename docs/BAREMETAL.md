@@ -319,9 +319,12 @@ decides, and without either the protection is on:
 | `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
 
-The NVIDIA GPU image takes one more, `TIE_EXACT=1`: exact mode
+The NVIDIA GPU image takes two more. `TIE_EXACT=1`: exact mode
 ([gpu/README.md](../gpu/README.md)). The CPU images take their mode from
-`engine=` in `LLM.CFG` alone.
+`engine=` in `LLM.CFG` alone. `TIE_OFF_AFTER=N`: the machine switches itself off N
+minutes after its start, 1 to 9999, for a test that nobody might be there to end.  On AWS the
+instance then stops, or goes away if it was started with
+`--instance-initiated-shutdown-behavior terminate`.  Another value is ignored with a console note.
 
 What is in force is on the console before `http: listening`:
 

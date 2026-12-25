@@ -21,13 +21,43 @@
 ;   0x7400  xsum        [p][wn][2][t] f32 as xs, with the tokens of a pair swapped
 ;
 ; Registers as exact_gemmw.inc's, but: a set, R192 .. or R160 ..: 0 weights, 8 codes, 16 the
-; header (set 0), 20 xs, 22 xsum; Q8_0: 0 weights, 16 scales, 20 xs, 24 codes. R184 .. R187 a
+; header (set 0), 20 xs, 22 xsum; Q8_0: 0 weights, 16 scales, 20 xs, 24 codes; Q5_1: 16 {d, -m}, 18 fifth bits. R184 .. R187 a
 ; block's minimums, R216 .. R223 its xsums, R188 .. R191 a header's copy for the second half of
-; its super-block; R231 where the lane's xsums go, R232 .. R235 where they come from
+; its super-block, or where Q5_1's fifth bits come from; R231 where the lane's xsums go, R232 .. R235 where they come from
 ; ============================================================================
 %define GMT_HALF    0x7800
 %define GMT_MIN     0x6c00
 %define GMT_SUM     0x7400
+
+; Q5_1 rows for fast mode (cv_q51r, q5_conv.inc: the file's weights, w = d q + m, q 0 .. 31): of each
+; 64 weights 48 bytes, two blocks: 32 bytes of q's low four bits, byte i {of weight i, of 32 + i};
+; a u32 for the 16 i's from 0, one from 16: bit 8 (i & 3) + (i >> 2 & 3) is weight i's fifth bit, + 4
+; weight 32 + i's; {fp16 d, fp16 -m} of each block.  They are 24 bytes a block, as the file's, where the Q8_0
+; rows have 34, and a prompt's experts wait for memory.
+; GMQ_BITS low, bits, temp: joins a share's fifth bits to its nibbles: the blocks' words R(low) ..
+; + 3, R(low + 4) .. + 7
+%macro GMQ_BITS 3
+    %assign _b 0
+    %rep 2
+    %assign _w 0
+    %rep 4
+    %assign _j (4 * _b + _w)
+    %if _j < 5
+    S_SHL_I             (%3 + _w), %2, (4 - _j), CTRL_ALU((1 + 2 * (_w / 3)))
+    %else
+    S_SHF_R_U32_I       (%3 + _w), %2, (_j - 4), CTRL_ALU((1 + 2 * (_w / 3)))
+    %endif
+    %assign _w (_w + 1)
+    %endrep
+    %assign _w 0
+    %rep 4
+    S_LOP3_3I           (%1 + 4 * _b + _w), (%3 + _w), 0x10101010, (%1 + 4 * _b + _w), 0xea, CTRL_ALU((1 + 2 * (_w / 3)))
+    %assign _w (_w + 1)
+    %endrep
+    %assign _b (_b + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+%endmacro
 
 ; GMT_INC pointer, bytes: pointer += bytes (R1 = 1)
 %macro GMT_INC 2
@@ -41,7 +71,7 @@
     %define _lc CTRL_WR_RD_WAIT((2 + 2 * (%2)), 5, 0, 1)
     S_ISETP_S32_R       CMP_LT, P0, 224, %3, CTRL_ALU(1)
     S_ISETP_S32_R       CMP_LT, P1, 225, %3, CTRL_YLD(13)
-    %if %1 == 5
+    %if %1 == 6
     S_LDG_E_64          _s, R8, 0, _lc, PRED_P0
     S_LDG_E_64          (_s + 2), R8, 16, _lc, PRED_P0
     S_LDG_E_64          (_s + 4), R10, 0, _lc, PRED_P0
@@ -56,7 +86,11 @@
     S_LDG_E_128         (_s + 8), R8, 32, _lc, PRED_P0
     S_LDG_E_128         (_s + 12), R10, 32, _lc, PRED_P0
     S_LDG_E             (_s + 16), R12, 0, _lc, PRED_P1        ; two fp16
-    %elif (%2) == 0 && %1 != 5
+    %elif %1 == 5
+    S_LDG_E_64          (_s + 16), R12, 0, _lc, PRED_P1        ; two {d, -m}
+    S_LDG_E             (_s + 18), 188, 0, _lc, PRED_P0        ; the rows' fifth bits
+    S_LDG_E             (_s + 19), 190, 0, _lc, PRED_P0
+    %elif (%2) == 0 && %1 != 6
     S_LDG_E_128         (_s + 16), R12, 0, _lc, PRED_P1        ; the super-block's header
     %endif
     S_NOP               CTRL_ALU(2)
@@ -65,11 +99,17 @@
     GMT_INC             R8, 128
     GMT_INC             R10, 128
     GMT_INC             R12, 8
-    %elif %1 == 5
+    %elif %1 == 6
     GMT_INC             R8, 64
     GMT_INC             R10, 64
     GMT_INC             R12, 8
     GMT_INC             232, 8
+    %elif %1 == 5
+    GMT_INC             R8, 96
+    GMT_INC             R10, 96
+    GMT_INC             R12, 96
+    GMT_INC             188, 96
+    GMT_INC             190, 96
     %else
     %assign _aw (64 + 16 * (%1 & 1) * (%2))                    ; (past the next header)
     GMT_INC             R8, _aw
@@ -94,7 +134,7 @@
     S_LDG_E_64          (_c + 6), R16, 32, _lc, PRED_P2
     S_LDG_E             (_s + 20), R18, 0, _lc, PRED_P3
     S_LDG_E             (_s + 21), R20, 0, _lc, PRED_P3
-    %if %1 && %1 != 5
+    %if %1 && %1 != 6
     S_LDG_E             (_s + 22), 232, 0, _lc, PRED_P3
     S_LDG_E             (_s + 23), 234, 0, _lc, PRED_P3
     %endif
@@ -104,7 +144,7 @@
     GMT_INC             R16, 128
     S_IMAD_WIDE_U32_R   R18, R30, R1, R18, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R20, R30, R1, R20, CTRL_ALU(1)
-    %if %1 && %1 != 5
+    %if %1 && %1 != 6
     S_IMAD_WIDE_U32_R   232, R30, R1, 232, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   234, R30, R1, 234, CTRL_ALU(1)
     %endif
@@ -216,9 +256,15 @@
     %assign _s (192 - 32 * (%2))
     %assign _c (_s + 8 + 16 * ((%1) == 0))
     S_NOP               CTRL_WAIT((4 << (2 * (%2))), 6)
-    %if %1 == 5
+    %if %1 == 6
     GMT_NV              _s
     %elif %1
+    %if %1 == 5
+    S_F16_TO_F32_H0     72, (_s + 16), CTRL_ALU(1)
+    S_F16_TO_F32_H0     73, (_s + 17), CTRL_ALU(1)
+    S_F16_TO_F32_H1     74, (_s + 16), CTRL_ALU(1)
+    S_F16_TO_F32_H1     75, (_s + 17), CTRL_ALU(1)
+    %else
     %if (%2) == 0
     %assign _hd (_s + 16)
     XGW_E 4, S_MOV_R    (188 + _ew), (_s + 16 + _ew), CTRL_ALU(1)
@@ -227,9 +273,27 @@
     %endif
     GMT_Q4SC            _hd, 0, 72, %2
     GMT_Q4SC            _hd, 1, 74, %2
+    %endif
     XGW_E 8, S_SHF_R_U32_I (40 + _ew), (_s + _ew), 4, CTRL_ALU(1)
     XGW_E 8, S_LOP3_I   (100 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (_s + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     XGW_E 8, S_LOP3_I   (104 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (40 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    %if %1 == 5                         ; (GMQ_BITS, of both rows)
+    %assign _j 0
+    %rep 16                             ; 8 (row) + 4 (block) + the word
+    %if (_j & 7) < 5
+    S_SHL_I             (48 + _j), (_s + 18 + (_j >> 3)), (4 - (_j & 7)), CTRL_ALU(1)
+    %else
+    S_SHF_R_U32_I       (48 + _j), (_s + 18 + (_j >> 3)), ((_j & 7) - 4), CTRL_ALU(1)
+    %endif
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep 16
+    %assign _wu (100 + (_j >> 3) + 4 * ((_j >> 2) & 1) + 8 * ((_j >> 1) & 1) + 2 * (_j & 1))
+    S_LOP3_3I           _wu, (48 + _j), 0x10101010, _wu, 0xea, CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    %endif
     %else
     %assign _j 0
     %rep 16
@@ -251,14 +315,14 @@
     S_ISETP_U32_I       CMP_LT, P3, 227, 99, CTRL_ALU(1)
     S_STS               R23, _hh, 72, CTRL_RD(3, 1)
     S_STS               R23, (_hh + 512), 73, CTRL_RD(3, 1)
-    %if %1 && %1 != 5
+    %if %1 && %1 != 6
     S_STS               R23, (_hh + GMT_MIN - XGW_WS), 74, CTRL_RD(3, 1)
     S_STS               R23, (_hh + GMT_MIN - XGW_WS + 512), 75, CTRL_RD(3, 1)
     %endif
     S_NOP               CTRL_YLD(13)
     S_STS               R25, _hh, (_s + 20), CTRL_RD(3, 1), PRED_P3
     S_STS               R25, (_hh + 256), (_s + 21), CTRL_RD(3, 2), PRED_P3
-    %if %1 && %1 != 5
+    %if %1 && %1 != 6
     S_STS               231, _hh, (_s + 22), CTRL_RD(3, 1), PRED_P3
     S_STS               231, (_hh + 256), (_s + 23), CTRL_RD(3, 2), PRED_P3
     %endif
@@ -297,7 +361,7 @@
 %macro GMT_STEPS 3
     GMT_LDS             0, 0, %3
     GMT_LDS             1, 1, %3
-    %if %1 && %1 != 5
+    %if %1 && %1 != 6
     GMT_LDM             0, %3
     %endif
     %assign _p 0
@@ -307,7 +371,7 @@
     %if _p + 2 < %2
     GMT_LDS             (_p & 1), (_p + 2), %3
     %endif
-    %if %1 && %1 != 5
+    %if %1 && %1 != 6
     ; y -= fl(m dmin) xsum
     S_NOP               CTRL_WAIT(8, 1)
     %assign _o 0
@@ -426,17 +490,17 @@
     S_EXIT              PRED_PT, CTRL_ALU(5)
 %endmacro
 
-; GMT name, fm (0: Q8_0 rows, 2: the pack's Q4_K, 3: the file's, 5: NVFP4)
+; GMT name, fm (0: Q8_0 rows, 2: the pack's Q4_K, 3: the file's, 5: Q5_1 rows, 6: NVFP4)
 %macro GMT 2
 align 256
 %1:
-    %if %2 == 5
+    %if %2 == 6
     GMT_HEAD            SR_CTAID_Z
     AH_PLACE            64, SR_CTAID_Y, SR_CTAID_Z, 0x1b0, 3   ; (moe_ahead.inc)
     %else
     GMT_HEAD            SR_CTAID_X
     %endif
-    %if %2 == 5                         ; (32 rows of a tile, or 96)
+    %if %2 == 6                         ; (32 rows of a tile, or 96)
     S_IMAD_I            R58, 237, 32, RZ, CTRL_ALU(6)
     S_ISETP_S32_R       CMP_GE, P0, R58, R56, CTRL_YLD(13)     ; rows past the matrix's
     S_MOV_I             R57, 1, CTRL_ALU(6), PRED_P0
@@ -474,7 +538,7 @@ align 256
     S_SEL_R             R58, R58, RZ, P5, CTRL_ALU(6)          ; ... of half a tile
     S_IADD3_R           225, 225, R58, RZ, CTRL_ALU(1)
     S_IADD3_R           224, 224, R58, RZ, CTRL_ALU(1)
-    %if %2 == 5
+    %if %2 == 6
     S_IMAD_I            R58, R54, 16, RZ, CTRL_ALU(6)          ; 32 rows of a tile, or 96: a warp has 16 of them
     S_ISETP_S32_R       CMP_GE, P0, R58, R56, CTRL_YLD(13)
     S_MOV_I             224, 99, CTRL_ALU(1), PRED_P0
@@ -493,19 +557,29 @@ align 256
     S_LOP3_I            R52, R50, 1, LOP3_AND, CTRL_ALU(1)     ; the weights' u
     S_IMAD_I            R53, R54, 16, R49, CTRL_ALU(6)
     S_IADD3_R           R53, R53, R51, RZ, CTRL_ALU(1)
+    %if %2 == 5
+    S_IMAD_I            R58, R52, 48, RZ, CTRL_ALU(5)
+    %else
     S_IMAD_I            R58, R52, (64 >> (%2 > 0)), RZ, CTRL_ALU(5)
+    %endif
     S_IMAD_WIDE_U32_R   R8, R53, R45, R56, CTRL_ALU(1)
-    S_IMAD_I            R58, R41, (16 >> (%2 == 5)), R58, CTRL_ALU(6)
+    S_IMAD_I            R58, R41, (16 >> (%2 == 6)), R58, CTRL_ALU(6)
     %if %2 == 3
     S_IADD3_I           R58, R58, 16, RZ, CTRL_ALU(6)          ; (after the header)
     %endif
     S_IMAD_WIDE_U32_R   R8, R58, R1, R8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R45, 8, R8, CTRL_ALU(1)
+    %if %2 == 5
+    S_IMAD_I            R59, R41, -12, RZ, CTRL_ALU(6)         ; the fifth bits: 48 u + 32 + 4 half
+    S_IADD3_I           R59, R59, 32, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   188, R59, R1, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   190, R59, R1, R10, CTRL_ALU(1)
+    %endif
     S_IMAD_I            R22, R52, 8192, RZ, CTRL_ALU(6)
     S_IMAD_I            R22, R54, 512, R22, CTRL_ALU(6)
     S_IMAD_I            R22, R49, 64, R22, CTRL_ALU(6)
     S_IMAD_I            R22, R41, 32, R22, CTRL_ALU(1)
-    %if %2 == 5
+    %if %2 == 6
     ; ---- both rows' scale bytes of the group; the new scales of row r + 8 half to
     ; [2 u][row >> 5][row & 7] + 4 ((row >> 3) & 3)
     S_IMAD_I            217, R41, 1, RZ, CTRL_ALU(1)           ; the half (kept)
@@ -536,6 +610,9 @@ align 256
     S_IMAD_WIDE_U32_R   R12, R53, R45, R56, CTRL_ALU(1)
     %if %2 == 0
     S_IMAD_I            R58, R41, 4, R44, CTRL_ALU(6)
+    %elif %2 == 5
+    S_IMAD_I            R58, R41, 48, RZ, CTRL_ALU(6)
+    S_IADD3_I           R58, R58, 40, RZ, CTRL_ALU(6)
     %elif %2 == 2
     S_SHF_R_U32_I       R58, R44, 3, CTRL_ALU(6)
     S_IMAD_I            R58, R58, 5, RZ, CTRL_ALU(6)           ; the headers: 160 K / 256
@@ -552,7 +629,7 @@ align 256
     S_IMAD_I            R23, R58, 16, R23, CTRL_ALU(6)
     S_IMAD_I            R23, R52, 4, R23, CTRL_ALU(6)
     S_IADD3_I           R23, R23, XGW_WS, RZ, CTRL_ALU(1)
-    %if %2
+    %if %2 && %2 != 5
     S_IMAD_I            229, R41, 2, RZ, CTRL_ALU(6)
     S_IADD3_I           230, 229, 0x4441, RZ, CTRL_ALU(1)
     S_IADD3_I           229, 229, 0x4440, RZ, CTRL_ALU(1)
@@ -562,7 +639,7 @@ align 256
     S_IADD3_I           R59, R31, -2, RZ, CTRL_ALU(6)
     GMT_LOADW           %2, 0, R31
     GMT_LOADW           %2, 1, R59
-    %if %2 == 5
+    %if %2 == 6
     AH_START            64, R40, 3
     AH_STEP             64, 66, 2, 3
     S_MOV_R             218, 64, CTRL_ALU(1)                   ; (kept)
@@ -605,7 +682,7 @@ align 256
     S_IADD3_R           R56, R53, R46, RZ, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R18, R53, 4, R60, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R20, R56, 4, R60, CTRL_ALU(1)
-    %if %2 && %2 != 5
+    %if %2 && %2 != 6
     S_MOV_C0            R60, 0x180, CTRL_ALU(1)
     S_MOV_C0            R61, 0x184, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   232, R53, 4, R60, CTRL_ALU(1)
@@ -613,7 +690,7 @@ align 256
     %endif
     S_IMAD_I            R30, R46, 16, RZ, CTRL_ALU(1)          ; a chunk's
     XGW_XSTO            R25, 512
-    %if %2 && %2 != 5
+    %if %2 && %2 != 6
     S_LOP3_I            231, R25, 4, LOP3_XOR, CTRL_ALU(6)
     S_IADD3_I           231, 231, GMT_SUM, RZ, CTRL_ALU(1)
     %endif
@@ -648,13 +725,13 @@ align 256
     GMT_PUT             %2, (1 - _h)
     GMT_LOADW           %2, (1 - _h), R124
     GMT_LOADC           %2, (1 - _h), R124
-    %if %2 == 5
+    %if %2 == 6
     AH_STEP             218, 220, 2, 3
     %endif
 .last %+ _h:
     S_ISETP_S32_I       CMP_LT, P4, R31, 2, CTRL_YLD(13)       ; one group is left
     S_BRA               .idle %+ _h, PRED_P6, CTRL_ALU(5)
-    %if %2 == 0 || %2 == 5
+    %if %2 == 0 || %2 == 5 || %2 == 6
     S_BRA               .one %+ _h, PRED_P4, CTRL_ALU(5)
     %endif
     GMT_STEPS           %2, 4, _h
@@ -668,12 +745,12 @@ align 256
     %endif
     %assign _h (_h + 1)
     %endrep
-    %if %2 == 0 || %2 == 5
+    %if %2 == 0 || %2 == 5 || %2 == 6
 .one0:
-    GMT_STEPS           0, 2, 0
+    GMT_STEPS           %2, 2, 0
     S_BRA               .out, PRED_PT, CTRL_ALU(5)
 .one1:
-    GMT_STEPS           0, 2, 1
+    GMT_STEPS           %2, 2, 1
     %endif
 .out:
     S_EXIT              PRED_P6, CTRL_ALU(5)
@@ -684,7 +761,10 @@ align 256
 %ifndef SASS_SM120
 GMT k_gm_tile_q80, 0
 GMT k_gm_tile_q4kg, 3
-GMT k_g_ink_tile8, 5
+GMT k_g_ink_tile8, 6
+GMT k_gm_tile_q51, 5
+; a few tokens' products of those rows, four rows a warp: exact_gemvr.inc's kernel without its chains
+XGVR k_gm_gr_q51, 9, 2
 
 ; ----------------------------------------------------------------------------
 ; k_gm_tiles: k_x_tiles (exact_gemms.inc) for chunks of up to 2,048 tokens: 32 tiles an expert

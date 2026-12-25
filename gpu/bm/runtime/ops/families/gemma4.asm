@@ -83,7 +83,7 @@ ltensor wdown    "blk.%d.ffn_down.weight"  types q4_k q5_k q6_k q8_0 q5_0 q5_1  
 ltensor rscale   "blk.%d.ffn_gate_inp.scale" optional  types f32  shape k=dim
 ltensor wrouter  "blk.%d.ffn_gate_inp.weight" optional  types f32  shape k=dim m=nexp
 ltensor wgue     "blk.%d.ffn_gate_up_exps.weight" optional  types q4_k q5_k q6_k q8_0 perm experts  shape k=dim m=2 * eff * nexp
-ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q8_0 q5_0 q5_1  shape k=eff m=dim * nexp
+ltensor wde      "blk.%d.ffn_down_exps.weight" optional  types q8_0 q5_0 q5_1 perm experts  shape k=eff m=dim * nexp
 ltensor dscale   "blk.%d.ffn_down_exps.scale" optional  types f32  shape k=nexp
 ltensor p1_norm  "blk.%d.post_ffw_norm_1.weight" optional  types f32  shape k=dim
 ltensor x_norm   "blk.%d.pre_ffw_norm_2.weight" optional  types f32  shape k=dim

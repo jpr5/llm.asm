@@ -877,6 +877,7 @@ p_x_att_o:                              ; p_x_att, at most 80 chunks: an output 
     xor eax,eax
     ret
 
+%define X_D_END     4096
 p_x_att_d:                             ; one token, any group: a cache of whole tiles of 32
     call p_x_att                        ; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows
 x_d_fits:                              ; (eax: 0 refuses)
@@ -909,6 +910,18 @@ x_d_fits:                              ; (eax: 0 refuses)
     ja .no
     mov eax,1
     pop rdx
+%ifndef X_NO_KEEP
+    ; groups of 4: k_x_attn_c reads faster from X_D_END positions on (pack_regime)
+    mov dword [rel hl_from],-1
+    mov ecx,[rdi+ATA_NKV]
+    shl ecx,2
+    cmp [rdi+ATA_NH],ecx
+    jne .r
+    mov dword [rel hl_from],X_D_END
+    cmp dword [rsi+OC_START],X_D_END
+    jb .r
+    xor eax,eax
+%endif
 .r: ret
 .no:
     xor eax,eax

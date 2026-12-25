@@ -185,7 +185,7 @@ GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3
              "gemma4": (512,), "muse-glimmer": (128,), "gpt-oss": (64,)}
 # a family of which cards have run some models only, by their width: the engine starts
 # with those alone (kernels/sm86/gemma_args.inc, gm_ran)
-GPU_RAN = {"gemma4": {2816: "26B-A4B", 5376: "31B"}}
+GPU_RAN = {"gemma4": {2816: "26B-A4B", 3840: "12B", 5376: "31B"}}
 FAT32_MAX = 1 << 32
 # a model over that goes on a bare-metal disk in parts of 4000 MiB (MODEL.BIN,
 # MODEL.BIN.2 ..; aarch64/baremetal/mkimage.sh, platform/parts), 99 at most

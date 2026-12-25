@@ -93,7 +93,7 @@ p_kh:
 .r: ret
 
 ; kh_tiles() -> eax 1: a GPU that takes these tiles for Q4_K and Q6_K: Ada, and an A10G for the families that were
-; faster with them there: Muse Glimmer, Qwen3, Llama and Gemma 4
+; faster with them there: Muse Glimmer, Qwen3, Qwen2.5, Llama, Granite, Phi and Gemma 4
 ; (gm_mode; the 12B's file has run there with them). Keeps rdi, rsi, rdx
 kh_tiles:
     call kh_sm89
@@ -102,21 +102,32 @@ kh_tiles:
     test dword [rel ops_mode],PM_FTEST  ; (under test there for every dense model)
     setnz al
     jnz .r
-    mov eax,1
-    cmp dword [rel g_arch_buf],'muse'
-    je .r
-    cmp dword [rel g_arch_buf],'llam'
-    je .r
-    cmp dword [rel g_arch_buf],'qwen'
+    mov eax,[rel g_arch_buf]
+    mov ecx,[rel g_arch_buf+4]
+    cmp eax,'muse'
+    je .y
+    cmp eax,'llam'
+    je .y
+    cmp eax,'phi3'
+    je .y
+    cmp eax,'gran'                      ; ("granite" and its end)
+    jne .q
+    cmp ecx,'ite'
+    je .y
+.q: cmp eax,'qwen'
     jne .g
-    cmp word [rel g_arch_buf+4],'3'     ; ("qwen3" and its end)
-    je .r
+    cmp cx,'3'                          ; ("qwen3" and "qwen2", and their ends)
+    je .y
+    cmp cx,'2'
+    je .y
 .g: xor eax,eax
-    cmp dword [rel g_arch_buf+4],'a4'
+    cmp ecx,'a4'
     jne .r
     test dword [rel ops_mode],PM_GMF
     setnz al
 .r: ret
+.y: mov eax,1
+    ret
 
 ; p_kh_whole: any other dense product whose 64 x 128 launch (q_kq) is a grid
 ; of whole tiles: a whole tile's values are the same to the bit on 64 and on

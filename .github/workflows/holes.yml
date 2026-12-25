@@ -1,0 +1,65 @@
+name: Known holes
+
+# Published holes in Go and in the modules that our server and tie are built with
+# (scripts/ci/known-holes.sh). For every change; and each night for main and for the newest release,
+# because a hole gets known without a change of ours. Its own workflow: Nightly counts a night as
+# green only when all of it is, and a release with a hole stays red until the next one is out.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 9 * * *"   # 01:41 Pacific standard time
+  workflow_dispatch:
+
+concurrency:
+  group: holes-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  here:
+    name: this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: sh scripts/ci/known-holes.sh
+
+  release:
+    name: the newest release
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Its source
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          case $tag in v[0-9]*) ;; *) echo "no release tag: '$tag'"; exit 1 ;; esac
+          git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+          git worktree add --detach "$RUNNER_TEMP/release" "refs/tags/$tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Go and its modules
+        run: sh scripts/ci/known-holes.sh "$RUNNER_TEMP/release"
+      # The one image of ours with a Linux distribution in it. A warning only: Debian fixes much that
+      # the image never runs, and a new image comes with the next release
+      - name: Debian's packages in the import image
+        if: always() && env.TAG != ''
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tie:import-$TAG"
+          list=$(docker run --rm --entrypoint sh "$image" -c 'apt-get update -qq && apt-get -s upgrade' | grep '^Inst .*Debian-Security' || true)
+          echo "${list:-no security updates outstanding in $image}"
+          [ -z "$list" ] || echo "::warning::$image: $(printf '%s\n' "$list" | wc -l) packages have a security update from Debian"

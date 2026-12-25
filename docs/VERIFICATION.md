@@ -401,6 +401,18 @@ These are small random files with the layout of ggml-org's Q4_0 file (`synth-nm3
 | `models_test.py`'s `load-q40`, `nemotron-35`, `ask-nemotron-35` against the reference | the same, both engines | the contract's bytes |
 | Q4_0 blocks decoded by `scripts/gguf_to_asmbin.py` against the `gguf` package | the same | bit for bit |
 
+## Mixtures of experts in groups of 16 rows: generated files
+
+How the experts are laid out: [DESIGN.md](../aarch64/DESIGN.md).  These are small random files of each family; ARM64 ran under qemu on an x86-64 machine (Zen 4), December 25, 2026.
+
+| Check | Result |
+|---|---|
+| `make test-moe-cross` (Qwen3, Qwen3-Next and Qwen3.5 mixtures): one-token prompts against the reference's logits and experts; 1, 3, 8 and 17 threads; prompts in chunks and one token at a time; the x86-64 engine with its AVX-512 VNNI kernels (experts in groups) and its AVX2 kernels (plain rows), and both ARM64 builds | pass; the same bytes in exact mode from all four |
+| `make test-gemma-cross`, `test-gptoss-cross`, `test-nemotron-cross`, `test-granite-cross`: the same for the other families | pass; the same bytes in exact mode |
+| `make test-qwen4-cross`: Qwen4 after prompts of 1, 6, 40 and 150 tokens, the logits after them; 1, 3 and 8 threads, chunks and one token at a time; the same engines, and the ARM64 one on a CPU without i8mm | pass; the same bytes in exact mode |
+| The ARMv8.0 build, which keeps plain rows (`qemu-aarch64 -cpu cortex-a72`): `make test-portable-a64`; the checks of `test-moe-a64` and `test-gptoss-a64` with it | pass |
+| Qwen4's n-gram table (`make test-qwen4-ready-x86`, `test-qwen4-ready-a64`): a table file that isn't in the page cache is there once the engine is ready | pass; an engine built without that step fails the check |
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |

@@ -110,7 +110,7 @@ int main(void) {
 #else
 extern u64 g_nic_mac;
 int nic_init(void);
-u64 g_tdx, g_cvm_iso, g_cfg[64];
+u64 g_tdx, g_sev, g_cvm_iso, g_cfg[64];
 static char asked[64];
 
 u64 cfg_num(const char *s) { (void)s; return 0; }
@@ -144,8 +144,8 @@ static void tables(void) {
 	for (int i = 0; i < 5; i++)
 		memcpy(t[i], names[i], 4), at = (u64)t[i], memcpy(xsdt + 36 + 8 * i, &at, 8);
 	g_rsdp = rsdp;
-	for (int vm = 0; vm < 3; vm++) {
-		g_tdx = vm == 1, g_cvm_iso = vm == 2;
+	for (int vm = 0; vm < 4; vm++) {
+		g_tdx = vm == 1, g_cvm_iso = vm == 2, g_sev = vm == 3;
 		for (int i = 0; i < 5; i++)
 			CHECK(!acpi_find(sig4(names[i])) == (vm && i < 3), "tables: %s, VM %d", names[i], vm);
 	}
@@ -160,8 +160,8 @@ u64 g_allow_unprot;
 u64 k_memeq(const void *a, const void *b, u64 n) { return !memcmp(a, b, n); }
 static void allow(void) {
 	static const char on[] = "A=1\nTIE_ALLOW_UNPROTECTED_MEMORY=1\n", off[] = "TIE_ALLOW_UNPROTECTED_MEMORY=0\n";
-	for (int vm = 0; vm < 3; vm++) {
-		g_tdx = vm == 1, g_cvm_iso = vm == 2;
+	for (int vm = 0; vm < 4; vm++) {
+		g_tdx = vm == 1, g_cvm_iso = vm == 2, g_sev = vm == 3;
 		g_allow_unprot = 0, md_allow(on, sizeof on - 1);
 		CHECK(g_allow_unprot == !vm, "user data: memory protection off, VM %d: %d", vm, (int)g_allow_unprot);
 		g_allow_unprot = 0, md_allow(off, sizeof off - 1);
@@ -173,11 +173,12 @@ static void allow(void) {
 int main(void) {
 	tables();
 	allow();
-	static const struct { u64 tdx, iso; const char *want, *what; } t[] = {
-		{0, 0, "evng", "an ordinary VM"}, {1, 0, "g", "an Intel TDX guest without a paravisor"}, {0, 1, "n", "an Azure confidential VM"}};
-	for (int i = 0; i < 3; i++) {
+	static const struct { u64 tdx, iso, sev; const char *want, *what; } t[] = {
+		{0, 0, 0, "evng", "an ordinary VM"}, {1, 0, 0, "g", "an Intel TDX guest without a paravisor"}, {0, 1, 0, "n", "an Azure confidential VM"},
+		{0, 0, 1, "g", "an AMD SEV guest without a paravisor"}};
+	for (int i = 0; i < 4; i++) {
 		asked[0] = 0;
-		g_tdx = t[i].tdx, g_cvm_iso = t[i].iso;
+		g_tdx = t[i].tdx, g_cvm_iso = t[i].iso, g_sev = t[i].sev;
 		CHECK(nic_init() != 0, "pick: a card where there is none");
 		CHECK(!strcmp(asked, t[i].want), "pick: %s asks the drivers %s, not %s", t[i].what, asked, t[i].want);
 	}

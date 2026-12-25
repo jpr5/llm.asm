@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """receipt_test.py --server SERVER --cpu ASM_LLM --gpu TIE_GPU [--cpu35 ASM_LLM_QWEN35] [--same] [--ctx N] MODEL.gguf ...
-receipt_test.py --server SERVER --cpu ASM_LLM [--cpu35 ASM_LLM_QWEN35] --record DIR [--ctx N] MODEL.gguf ...
-receipt_test.py --server SERVER --recorded DIR --gpu TIE_METAL [--same] [--ctx N] MODEL.gguf ...
+receipt_test.py --server SERVER (--cpu ASM_LLM [--cpu35 ASM_LLM_QWEN35] | --gpu TIE_GPU) --record DIR [--ctx N] MODEL.gguf ...
+receipt_test.py --server SERVER (--cpu ASM_LLM [--cpu35 ASM_LLM_QWEN35] | --gpu TIE_GPU) --recorded DIR [--same] [--ctx N] MODEL.gguf ...
 
 Replay receipts (docs/RECEIPTS.md) of the GPU container: TIE's Go server in front of TIE_GPU, against the
 same server in front of the CPU engine. Per model:
@@ -15,8 +15,12 @@ TIE_GPU of scripts/gpu/vfio.sh null needs no GPU, only one 1 GiB hugepage and ro
 nothing, so their fingerprints differ from the CPU's. --same: on a GPU; the output is the CPU's too, and
 the replays match in both directions. The no-OS image has the same test: bm_test.py receipt.
 
-The Mac's engine and the CPU engines don't run on one machine without Docker: --record writes the CPU's answers
-to DIR/MODEL.json, and --recorded compares with those (scripts/metal/test_receipt.sh).
+The Mac's engine and the CPU engines run on different systems: --record writes one engine's answers to
+DIR/MODEL.json, and --recorded holds another one to those, on another machine, and replays their receipts on
+it (scripts/metal/test_receipt.sh). --tie: the compiled tie too, which has to say what scripts/tie says; both
+also start the server themselves (tie replay --engine).
+
+MODEL.gguf.ple beside a model is its second file (Qwen4's PLE table).
 """
 import argparse
 import hashlib
@@ -54,6 +58,8 @@ class Server:
         env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "TIE_EXACT")}
         env.update(LISTEN=self.url[7:], MODEL_PATH=os.path.abspath(model), MODEL_NAME="m", ENGINE_PATH=engine, ENGINE_ARGS=mode,
                    CTX_LEN=str(CTX), SLOTS="1", WORKERS="1", NO_API_KEY="1")
+        if os.path.exists(model + ".ple"):
+            env["PLE_PATH"] = os.path.abspath(model + ".ple")
         self.log = tempfile.TemporaryFile()
         self.p = subprocess.Popen([binary, "-build-manifest", version], env=env, stdout=self.log, stderr=self.log)
         for _ in range(3000):
@@ -82,7 +88,7 @@ class Server:
 
 
 class Recorded:
-    """The CPU's answers to this model's requests, made on another machine."""
+    """Another engine's answers to this model's requests, made on another machine."""
     url = None
 
     def __init__(self, d, model):
@@ -112,7 +118,7 @@ def receipt(text):
 
 
 class Recorder:
-    """A server in front of the CPU engine that keeps what it answers."""
+    """A server that keeps what it answers."""
 
     def __init__(self, server):
         self.server, self.url, self.kept = server, server.url, {}
@@ -141,11 +147,12 @@ def main():
     ap.add_argument("--recorded", metavar="DIR")
     ap.add_argument("--ctx", type=int, default=CTX)
     ap.add_argument("--same", action="store_true")
+    ap.add_argument("--tie", type=os.path.abspath)
     ap.add_argument("models", nargs="+")
     a = ap.parse_args()
-    if bool(a.cpu) == bool(a.recorded) or bool(a.gpu) == bool(a.record):
-        ap.error("one of --cpu and --recorded, and one of --gpu and --record")
-    a.same = a.same or bool(a.record)       # (the CPU against itself)
+    if a.record and a.recorded or (bool(a.cpu) == bool(a.gpu)) == bool(a.record or a.recorded) or not (a.cpu or a.gpu):
+        ap.error("--cpu and --gpu; or one of them, with --record or --recorded")
+    a.same = a.same or bool(a.record)       # (against itself)
     CTX, bad = a.ctx, 0
 
     def check(what, ok, info=""):
@@ -158,25 +165,33 @@ def main():
         with open(build, "w") as f:
             json.dump({"engine": {"version": "1.2.3", "revision": "abc"}}, f)
 
-        def replay(answer, body, url):
+        def replay(answer, body, *on):
             for name, b in (("answer", answer.encode()), ("request", body)):
                 with open(os.path.join(td, name), "wb") as f:
                     f.write(b)
-            r = subprocess.run([sys.executable, TIE, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), "--url", url],
-                               capture_output=True, text=True)
-            return r.returncode, (r.stdout + r.stderr).strip().split("\n")[0]
+            said = []
+            for cmd in [[sys.executable, TIE]] + ([[a.tie]] if a.tie else []):
+                r = subprocess.run(cmd + ["replay", os.path.join(td, "answer"), os.path.join(td, "request"), *on],
+                                   capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build))
+                said.append((r.returncode, (r.stdout + r.stderr).strip()))
+            if said[0] != said[-1]:
+                check("the compiled tie says what scripts/tie says", False, "%r, %r" % (said[-1], said[0]))
+            return said[0][0], said[0][1].split("\n")[0]
 
         for m in a.models:
             name = os.path.basename(m)
             with open(m, "rb") as f:
                 head = f.read(4096)
-            qwen35, thinks = b"qwen35" in head, b"qwen3" in head
+            qwen4 = b"qwen4exp" in head
+            qwen35, thinks = b"qwen35" in head or qwen4, b"qwen3" in head or qwen4
             engine = a.cpu35 if qwen35 and a.cpu35 else a.cpu
-            cpu = Recorded(a.recorded, m) if a.recorded else Server(a.server, engine, m, "--exact", build)
+            alone = engine or a.gpu
             if a.record:
-                cpu = gpu = Recorder(cpu)
+                cpu = gpu = Recorder(Server(a.server, alone, m, "--exact", build))
+            elif a.recorded:
+                cpu, gpu = Recorded(a.recorded, m), Server(a.server, alone, m, "--exact", build)
             else:
-                gpu = Server(a.server, a.gpu, m, "--exact", build)
+                cpu, gpu = Server(a.server, engine, m, "--exact", build), Server(a.server, a.gpu, m, "--exact", build)
             try:
                 with urllib.request.urlopen(gpu.url + "/v1/models") as r:
                     ctx = int(re.search(r'"(?:context_length|max_model_len)":(\d+)', r.read().decode()).group(1))
@@ -194,31 +209,37 @@ def main():
                     check("%s: %s" % (name, what), ok, "%d prompt tokens" % json.loads(g)["prompt"]["tokens"] if ok else "CPU %d %s\n GPU %d %s" % (cs, c or ct, gs, g or gt))
                     if not ok or q.get("stream"):
                         continue
-                    rc, line = replay(gt, body, gpu.url)
+                    rc, line = replay(gt, body, "--url", gpu.url)
                     check("%s: %s: replay on the GPU server" % (name, what), rc == 0 and "and the same text" in line, line[:60])
-                    for made, on, way in ((gt, cpu, "a GPU receipt on the CPU server"), (ct, gpu, "a CPU receipt on the GPU server")):
-                        if not on.url:                  # recorded: the CPU's server isn't here
-                            continue
-                        rc, line = replay(made, body, on.url)
+                    ways = ((gt, cpu, "a GPU receipt on the CPU server"), (ct, gpu, "a CPU receipt on the GPU server"))
+                    if a.recorded:                      # (the other server isn't here)
+                        ways = ((ct, gpu, "the other engine's receipt on this server"),)
+                    for made, on, way in () if a.record else ways:
+                        rc, line = replay(made, body, "--url", on.url)
                         check("%s: %s: %s" % (name, what, way), rc == 0 or (not a.same and rc == 1 and line.startswith("NO MATCH: output.")), line[:80])
                 body = json.dumps(dict(REQUESTS[0][1], receipt=True, logprobs=True)).encode()
-                if not a.record:
+                if a.gpu and not a.record:
                     s, t = gpu.post(body)
                     check("%s: logprobs beside it: the engine's reason" % name, s == 400 and "are not supported" in t and "logprobs" in t
                           and "receipt" not in t, t.strip()[:120])
             finally:
                 cpu.close()
                 gpu.close()
+            if a.recorded:                              # and without a server of one's own
+                body = json.dumps(dict(REQUESTS[0][1], receipt=True)).encode()
+                rc, line = replay(cpu.post(body)[1], body, "--engine", alone, "--model", m, "--server", a.server,
+                                  *(["--ple", m + ".ple"] if os.path.exists(m + ".ple") else []))
+                check("%s: tie replay --engine" % name, rc == 0 or (not a.same and rc == 1 and line.startswith("NO MATCH: output.")), line[:80])
             body = json.dumps(dict(REQUESTS[0][1], receipt=True)).encode()
             said = [cpu.post(body, "fast")] if a.recorded else []
-            for fast in [x for x in (a.cpu and engine, a.gpu) if x] if a.record or m == a.models[-1] else []:
+            for fast in [x for x in (engine, a.gpu) if x] if a.record or m == a.models[-1] else []:
                 s = Server(a.server, fast, m, "--fast", build)
                 said.append(s.post(body))
                 s.close()
             if a.record:
                 cpu.write(a.record, m, {body.decode(): said[0]})
         said *= 2 if a.record else 1
-        check("%s: fast mode: refused as on the CPU" % name, said[0] == said[1] and said[1][0] == 400 and "receipt_unavailable" in said[1][1], said[1][1].strip()[:120])
+        check("%s: fast mode: refused in the same words" % name, said[0] == said[1] and said[1][0] == 400 and "receipt_unavailable" in said[1][1], said[1][1].strip()[:120])
     print("receipt_test: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 

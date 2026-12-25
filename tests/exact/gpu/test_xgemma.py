@@ -101,12 +101,13 @@ def t_norm(rng):
 def t_mix(rng):
     """the norms between two matrix products in one launch: the steps of k_x_norm_add, k_x_norm, k_x_norm_mul and k_x_quant"""
     k, L, ok = kern(), xtest.ref(), True
-    # K, rows, rows of the grid, y', s, float rows and int8 rows of n(x) wn, the two other outputs, Q8E's strides (0: FMT_Q8's, 2: FMT_Q8S's), eps
+    # K, rows, rows of the grid, y', s, float rows and int8 rows of n(x) wn, the two other outputs, Q8E's strides (0: FMT_Q8's, 2: FMT_Q8S's, 3: FMT_Q8_1's), eps
     for Kd, B, G, two, scaled, out, side, q8e, eps in [
             (2816, 3, 3, 0, 0, 3, 1, 1, 1e-6), (2816, 6, 6, 1, 1, 3, 0, 1, 1e-6), (256, 5, 16, 0, 1, 3, 1, 0, 1e-6), (3072, 3, 16, 1, 0, 3, 0, 0, 1e-6),
             (2208, 6, 6, 1, 1, 0, 0, 1, 1e-6), (32, 2, 2, 0, 1, 1, 0, 1, 1e-5), (544, 7, 7, 0, 1, 3, 0, 1, 1e-6), (1536, 7, 7, 1, 1, 3, 0, 1, 1e-6),
             (5376, 7, 16, 0, 1, 3, 0, 2, 1e-6), (2816, 6, 16, 1, 1, 3, 0, 2, 1e-6), (3840, 7, 16, 0, 1, 3, 0, 2, 1e-6),
-            (5376, 7, 7, 0, 1, 3, 0, 1, 1e-6), (5376, 3, 16, 0, 1, 3, 0, 0, 1e-6), (5376, 1, 1, 0, 0, 0, 0, 1, 1e-6), (3840, 7, 7, 0, 1, 3, 0, 1, 1e-6)]:
+            (5376, 7, 7, 0, 1, 3, 0, 1, 1e-6), (5376, 3, 16, 0, 1, 3, 0, 0, 1e-6), (5376, 1, 1, 0, 0, 0, 0, 1, 1e-6), (3840, 7, 7, 0, 1, 3, 0, 1, 1e-6),
+            (3840, 1, 1, 0, 1, 3, 0, 3, 1e-6), (5376, 1, 1, 0, 1, 3, 0, 3, 1e-6), (2816, 1, 1, 1, 1, 3, 0, 3, 1e-6), (3840, 1, 1, 0, 0, 3, 0, 3, 1e-6)]:
         def rows(gain=1.0):
             a = (rng.standard_normal((B, Kd)) * np.exp2(rng.integers(-6, 6, (B, 1))) * gain).astype(F)
             return a
@@ -118,24 +119,25 @@ def t_mix(rng):
             x[4], y[4], z[4] = x[4] * F(2.0 ** 50), 0, 0
         ws = [rng.uniform(0.1, 3, Kd).astype(F) for _ in range(6)]
         w1, w2, wf, wn, wr, we = ws
-        wn[-32:] *= F(2.0 ** -75)
+        if q8e != 3 or scaled:                  # (a block for the long way)
+            wn[-32:] *= F(2.0 ** -75)
         if B == 7:
             wn[:32] = 0
             wn[32:64] *= F(2.0 ** -118)
         s, c, e, nb = F(rng.uniform(0.2, 1.5)), F(1 / np.sqrt(Kd)), F(eps), Kd // 32
         mem = xemu.Memory()
-        q8s, q8e = q8e == 2, q8e == 1
+        q81, q8s, q8e = q8e == 3, q8e == 2, q8e == 1
         ldb = (G + 31) // 32 * 32 if not q8s else (G + 127) // 128 * 128
-        sizes = (4 * B * Kd, 4 * B * Kd, G * Kd, 4 * nb * (ldb if q8e else G), (8 if q8s else 4) * nb * ldb, 4 * B * Kd, 4 * B * Kd)
+        sizes = (4 * B * Kd, 4 * B * Kd, G * Kd, 4 * nb * (ldb if q8e else G), (8 if q8s or q81 else 4) * nb * ldb, 4 * B * Kd, 4 * B * Kd)
         X, O, Q, S, U, R, V = (mem.zeros(n + 256, 0xA5) for n in sizes)
         mem.write(X, x.tobytes())
         W = [mem.put(w) for w in ws]
         p = (xemu.Params().q(0x160, X).q(0x168, mem.put(y)).q(0x170, mem.put(z)).q(0x178, W[0]).q(0x180, W[1]).q(0x188, W[2])
              .q(0x190, mem.put(np.array([s])) if scaled else 0).q(0x198, W[3] if out else 0).q(0x1a0, O).q(0x1a8, Q if out & 2 else 0)
-             .q(0x1b0, U if q8s else S).q(0x1b8, U + 8 if q8s else U if q8e else 0).q(0x1c0, R if side else 0).q(0x1c8, W[4]).q(0x1d0, V).q(0x1d8, W[5])
+             .q(0x1b0, U if q8s or q81 else S).q(0x1b8, U + 8 if q8s else U + 4 if q81 else U if q8e else 0).q(0x1c0, R if side else 0).q(0x1c8, W[4]).q(0x1d0, V).q(0x1d8, W[5])
              .d(0x1e0, Kd).f(0x1e4, eps).f(0x1e8, F(1) / F(Kd)).f(0x1ec, float(c))
-             .d(0x1f0, 16 * ldb if q8s else 8 * ldb if q8e else 8).d(0x1f4, 16 if q8s else 4 if q8e else 4 * nb).d(0x1f8, B)
-             .d(0x1fc, 4 * ldb if q8e else 4).q(0x200, S if q8s else 0))
+             .d(0x1f0, 16 * ldb if q8s else 8 * ldb if q8e else 16 if q81 else 8).d(0x1f4, 16 if q8s else 4 if q8e else 4 * nb).d(0x1f8, B)
+             .d(0x1fc, 4 * ldb if q8e else 8 if q81 else 4).q(0x200, S if q8s else 0).f(0x208, 0.125 if q81 else 1.0).d(0x20c, int(q81)))
         k.launch("k_x_norm_mix%d" % (1 + two) + {3840: "_120", 5376: "_168"}.get(Kd, ""), (G, 1, 1), 512, p.bytes(), mem, shmem=0x6400, regs=128 if Kd > 3840 else 104)
         tag = "norm_mix%d K=%d B=%d" % (1 + two, Kd, B)
         want = [np.zeros((B, Kd), F), np.zeros((B, Kd), F), np.zeros((G, Kd), np.int8), np.zeros((G, nb), F), np.zeros((G, nb), F),
@@ -154,18 +156,24 @@ def t_mix(rng):
             want[5][b] = rms(n, np.ones(Kd, F), e) * c * wr
             want[6][b] = rms(n, we, e)
         for i, (name, a) in enumerate(zip(("x", "n(x) wn", "codes", "xs", "xsum", "n(x) c wr", "n(x) we"), (X, O, Q, S, U, R, V))):
-            there = (1, out & 1, out & 2, out & 2, out & 2 and (q8e or q8s), side, side)[i]
+            there = (1, out & 1, out & 2, out & 2, out & 2 and (q8e or q8s or q81), side, side)[i]
+            if i == 3 and q81:
+                continue
             if not there:
                 ok &= untouched(tag + " " + name, mem.get(a, np.uint8, sizes[i] + 256))
                 continue
             if i == 2:
                 got, w = mem.get(a, np.int8, G * Kd).astype(F), want[i].astype(F)
+                if q81:                     # (of each 64 the words 0, 8, 1, 9, ..: k_quant_q8_1_vec's Q8_PAIR_OFFSET)
+                    w = w.reshape(-1, 2, 8, 4).transpose(0, 2, 1, 3).ravel()
             elif i == 4 and q8s:            # [step][row] {xs, xs, xsum, xsum}
                 raw = mem.get(a, F, 2 * nb * ldb).reshape(nb // 2, ldb, 4)
                 got = np.concatenate([raw[:, :G, s:s + 2].transpose(1, 0, 2).reshape(G, nb) for s in (0, 2)])
                 got[G + B:] += F(0)              # (a row of zeros: -0 is as good)
                 w = np.concatenate([want[3], want[4]])
                 ok &= untouched(tag + " " + name + " apart", raw[:, G:])
+            elif i == 4 and q81:            # [block] {xs, xsum / 8}
+                got, w = mem.get(a, F, 2 * nb), np.stack([want[3][0], want[4][0] * F(0.125)], 1).ravel()
             elif i in (3, 4) and q8e:
                 raw = mem.get(a, F, nb * ldb).reshape(nb, ldb)
                 got, w = raw[:, :B].T, want[i][:B]

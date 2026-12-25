@@ -676,6 +676,20 @@ a_gm_mix:
     mov [rdi+0x1f0],eax
     mov dword [rdi+0x1f4],4
     ret
+; ... FMT_Q8_1's, for one token: {xs, xsum / 8} a block (k_quant_q8_1_vec's sum is of the floats)
+a_gm_mix81:
+    call gm_mix
+    mov rax,[rdx+OC_Q81]
+    mov [rdi+0x1a8],rax
+    mov rax,[rdx+OC_Q81_DS]
+    mov [rdi+0x1b0],rax
+    add rax,4
+    mov [rdi+0x1b8],rax
+    mov dword [rdi+0x1f0],16
+    mov dword [rdi+0x1fc],8
+    mov dword [rdi+0x208],0x3e000000
+    mov dword [rdi+0x20c],1
+    ret
 ; ... FMT_Q8S's: FMT_Q8's and the steps' {xs, xs, xsum, xsum} of k_q8_sums_batch
 a_gm_mixs:
     call a_gm_mixb
@@ -757,6 +771,7 @@ gm_mix:
     mov [rdi+0x1ec],eax
     mov eax,[rsi+OPA_ROWS]
     mov [rdi+0x1f8],eax
+    mov dword [rdi+0x208],0x3f800000
     GRID eax,1,1
     ret
 

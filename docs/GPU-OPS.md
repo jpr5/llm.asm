@@ -3340,55 +3340,48 @@ newer kernels only where that is said):
 - The 12B, Unsloth's Q4_K_M, on an L4, under test: all logits after 1, 3, 40, 600 and 2,048
   tokens of text, the same bytes.
 
-Fast mode, against exact mode's logits: the KL divergence after so many tokens of text.  The
-three cards give the same figures for 26B-A4B with the older kernels, which these are.
+**How near fast mode is.**  26B-A4B, against the logits that llama.cpp v1.2.0 computes in float32
+on a CPU from the same file, for the same tokens.  16 questions in the chat format with
+llama.cpp's own greedy answers, and 8 passages of wikitext-2 as the model's answer, 320 tokens
+each, the last 256 places compared, one token at a time (an L4, December 24, 2026):
 
-| | tokens | 1 | 3 | 40 | 70 | 600 | 2,048 |
-|---|---|---|---|---|---|---|---|
-| 26B-A4B | the cards | 0.059 | 0.00003 | 0.00005 | 0.0005 | 0.0009 | 0.92 |
-| | the CPU engine's fast mode | 0.044 | 0.00008 | 0.007 | 0.0007 | 0.018 | 1.26 |
-| 31B | the L40S | 0.0014 | 0.012 | 0.65 | 0.0002 | 0.003 | 0.73 |
-| | the CPU engine's fast mode | 0.00003 | 0.051 | 1.93 | 0.0004 | 0.006 | 0.88 |
-
-The most likely token is exact mode's in all six for 26B-A4B, and in four for the 31B, the
-CPU engine's fast mode's too: not after 40 and 2,048 tokens.  Of the five recorded requests,
-26B-A4B gives four recorded texts word for word, and the sampled one goes on differently
-after a sentence and a half.  The 31B gives all five.
-
-**The newer kernels against the older ones**, in fast mode, 26B-A4B.  The router, the experts'
-kernels, the branches side by side and the longer chunks leave the logits as they were.  The
-norms in one launch change them: `norm_mix` takes exact mode's steps, the older rows a faster
-norm.  The KL divergence from exact mode after 14 prompts of one text, on the A10G:
-
-| tokens | 120 | 210 | 330 | 450 | 560 | 600 | 760 |
-|---|---|---|---|---|---|---|---|
-| older | 0.080 | 0.012 | 0.091 | 0.30 | 0.0026 (*) | 0.0009 | 0.066 |
-| newer | 1.31 (*) | 0.0025 | 0.0073 | 0.018 | 0.010 (*) | 0.033 | 0.038 |
-
-| tokens | 900 | 1,100 | 1,300 | 1,500 | 1,700 | 1,900 | 2,040 |
-|---|---|---|---|---|---|---|---|
-| older | 0.102 | 0.165 | 0.0006 | 0.38 | 0.0010 | 3.36 (*) | 0.0025 |
-| newer | 0.109 | 0.050 | 0.0045 | 1.39 (*) | 0.0009 | 0.40 | 0.0033 |
-
-(*): the first choice is another one than exact mode's.  Two of these are near ties in exact
-mode's logits: 0.02 between the two words after 560 tokens, 0.26 after 1,500.  The others are
-not: 3.5 after 120, 4.7 after 1,900.  The means are 0.33 and 0.24, the medians 0.073 and 0.026.
-One prompt says little here.  A last bit moves its figure by a factor of ten or more, up or
-down: after 2,048 tokens the newer kernels gave 0.96 on the L4 in chunks of 512, 1.38 in one
-chunk, and 5.8 on the A10G, with another first choice.
-
-So the L4 compared them at many places of that text, with `tieops score`:
-
-| | places | KL, mean: older | newer | difference | first choice exact mode's: older | newer |
+| | answers: same first choice | KL, mean | perplexity | articles: same first choice | KL, mean | perplexity |
 |---|---|---|---|---|---|---|
-| read 16 tokens at a time | 128 | 0.60 | 0.78 | +0.19 ± 0.12 | 77.3% | 72.7% |
-| read 128 at a time | 16 | 0.63 | 0.55 | -0.09 ± 0.08 | 13 of 16 | 11 of 16 |
-| one token at a time | 1,025 | 0.558 | 0.566 | +0.008 ± 0.036 | 75.3% | 75.3% |
+| llama.cpp | | | 1.086 | | | 17.233 |
+| exact mode | 99.0% | 0.0023 | 1.086 | 97.7% | 0.0068 | 17.224 |
+| fast mode, older kernels | 99.1% | 0.0024 | 1.085 | 97.6% | 0.0074 | 17.282 |
+| fast mode, newer kernels | 99.2% | 0.0025 | 1.086 | 96.9% | 0.0093 | 17.064 |
 
-(±: the standard error of the mean difference.)  The two are equally far from exact mode, as
-far as this tells them apart.  Both are far from it: in a quarter of the places fast mode's
-first choice is another word.  We haven't measured which mode is nearer to the model's own
-float32 values.
+The CPU engine's exact mode gives the same row as the GPU's, and its fast mode 99.1% and 0.0023
+for the answers, 97.5% and 0.0068 for the articles.  How near is near enough: with ggml-org's
+Q8_0 file in llama.cpp as the reference, this 4-bit file is off by a KL of 0.0128 in llama.cpp
+and 0.0127 in exact mode for the answers, by 0.036 and 0.035 for the articles.  So the
+difference between the engines is a fifth of what the 4 bits cost.  Of the newer kernels only `norm_mix` changes fast mode's logits: it takes
+exact mode's steps, the older rows a faster norm.  The router, the experts' kernels, the branches
+side by side and the longer chunks leave them as they were.  By sequence, the newer kernels' mean
+KL is higher than the older ones' by 0.00005 ± 0.00015 for the answers and by 0.0018 ± 0.0015 for
+the articles (the standard error): not significant.  A small loss can't be ruled out.  The
+geometric mean, at 0.0003 to 0.0004 for the articles and far less for the answers, is 4 to 11%
+higher, 1.4 to 2.8 standard errors, and in 97 of the 6,144 places the newer kernels' first
+choice isn't llama.cpp's, 1.6%, against 88 with the older ones, 1.4%.
+
+**Compare on text in the chat format.**  On raw text these instruct models are noise in every
+engine: on wikitext-2 without the format llama.cpp itself has a perplexity of 15,430 with this
+file, and any two engines, or two modes, choose another word in a quarter of the places.  One
+prompt's KL then moves by a factor of ten or more, up or down, with a last bit.  For the record,
+fast mode against exact mode on the A10G, 26B-A4B after 14 such prompts:
+
+| tokens | 120 | 210 | 330 | 450 | 560 | 600 | 760 | 900 | 1,100 | 1,300 | 1,500 | 1,700 | 1,900 | 2,040 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| older | 0.080 | 0.012 | 0.091 | 0.30 | 0.0026* | 0.0009 | 0.066 | 0.102 | 0.165 | 0.0006 | 0.38 | 0.0010 | 3.36* | 0.0025 |
+| newer | 1.31* | 0.0025 | 0.0073 | 0.018 | 0.010* | 0.033 | 0.038 | 0.109 | 0.050 | 0.0045 | 1.39* | 0.0009 | 0.40 | 0.0033 |
+
+(*: another first choice than exact mode's.  Near ties are the ones after 560 tokens, 0.02 between
+the two words, and after 1,500, 0.26.)
+
+Of the five recorded requests ([EXACT.md](EXACT.md#reference-answers)), 26B-A4B in fast mode with
+the older kernels gives four recorded texts word for word, and the sampled one goes on differently
+after a sentence and a half.  The 31B gives all five.
 
 26B-A4B:
 

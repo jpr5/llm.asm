@@ -23,7 +23,8 @@
 ;   0x1ec f32 c  0x1f0 u32 bytes from a block's xs to the next but one's, 0x1f4 from a
 ;   row's, 0x1fc from an even block's to the next's (xsum's the same)  0x1f8 u32 rows: the
 ;   grid's further ones are zeros in the int8 rows  0x200 xs once more as [row][block]
-;   f32 (0: none)
+;   f32 (0: none)  0x208 f32 what xsum is multiplied with: 1, or 1/8 for FMT_Q8_1's s_x8
+;   0x20c u32 1: the codes in FMT_Q8_1's order
 ;   k_x_norm_mix1_120, _168 are k_x_norm_mix1 for rows of 113 to 128 blocks (the 12B's)
 ;   and of 161 to 176 (the 31B's), regs 104 and 128, without the two further outputs
 ; Registers: R0 lane, R1 warp, R12 the warp's first column, R13 row n + that, R14 n,
@@ -298,6 +299,18 @@ align 256
     XMX_STORE           2, R8, 0x1a0
     XMX_NULL            0x1a8
     S_EXIT              PRED_P0, CTRL_ALU(5)
+    ; FMT_Q8_1's order: of each 64 codes the words 0, 8, 1, 9, .. 7, 15
+    S_MOV_C0            R27, 0x20c, CTRL_ALU(1)
+    S_LOP3_I            R20, R12, 0xffffffc3, LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       R21, R12, 3, CTRL_ALU(1)
+    S_LOP3_I            R22, R12, 0x1c, LOP3_AND, CTRL_ALU(6)
+    S_LOP3_I            R21, R21, 4, LOP3_AND, CTRL_ALU(1)
+    S_IMAD_I            R20, R22, 2, R20, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P0, R27, 0, CTRL_YLD(13)
+    S_IADD3_R           R20, R20, R21, RZ, CTRL_ALU(6)
+    S_SEL_R             R20, R20, R12, P0, CTRL_ALU(6)
+    S_ISUB_R            R13, R13, R12, CTRL_ALU(6)
+    S_IADD3_R           R13, R13, R20, RZ, CTRL_ALU(6)
     ; the int8 rows, as k_x_norm_qf makes them. QG: 0 y  1 ~m  2 a temporary  3 r  4 q  5 xs  6 code
     XMX_EACH            S_LOP3_I QG(1, _blk), QG(0, _blk), 0x7fffffff, (0xff ^ LOP3_AND), CTRL_ALU(1)   ; ~|y|
     %assign _d 16
@@ -357,7 +370,8 @@ align 256
     S_MOV_I             R21, 1, CTRL_ALU(5)
     XMX_EACH            S_STG_E_U8 R8, (512 * _blk), QG(6, _blk), CTRL_RD(2, 1), _prd
     S_MOV_C0            R2, 0x1b8, CTRL_ALU(1)
-    S_MOV_C0            R3, 0x1bc, CTRL_ALU(6)
+    S_MOV_C0            R3, 0x1bc, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x208, CTRL_ALU(6)
     XMX_NULL            0x1b8
     S_IMAD_WIDE_U32_I   R2, R22, 1, R2, CTRL_ALU(1)
     S_BRA               %%scales, PRED_P0, CTRL_ALU(6)
@@ -375,6 +389,7 @@ align 256
     S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     XMX_EACH            S_FMUL_R QG(1, _blk), QG(1, _blk), QG(5, _blk), CTRL_ALU(1)
+    XMX_EACH            S_FMUL_R QG(1, _blk), QG(1, _blk), R4, CTRL_ALU(1)
     %assign _k 0
     %rep XNF_P
     %assign _prd XMX_PR(_k)
@@ -450,6 +465,8 @@ align 256
     S_LDS               R10, R29, 0, CTRL_WR(0, 2)
     S_NOP               CTRL_WAIT(1, 6)
     XQ_BLOCK
+    S_MOV_C0            R48, 0x208, CTRL_ALU(6)
+    S_FMUL_R            R21, R21, R48, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P0, R0, 0, CTRL_YLD(13)
     S_SEL_R             R48, R27, RZ, P0, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P1, R48, 0, CTRL_YLD(13)

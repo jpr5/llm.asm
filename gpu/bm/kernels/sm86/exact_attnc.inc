@@ -49,6 +49,14 @@
 %define GC_KP(set)  (56 + 16 * ((set) & 1))
 %define GC_FL       88
 %define GC_Q(j, s)  (120 + _nv * (j) + (s))
+; The register file has two banks, even and odd, and a multiply-add whose operands lie in one waits for it.  In the
+; scores a row's value stays at the FMA for the eight queries (GC_KEEP, .reuse in NVIDIA's listings), and query j lies in
+; bank j & 1 (GC_QS2: pairs of queries, value by value), its accumulator (GC_AI) in the other; in the outputs p stays, and an
+; output lies in the other bank than its value (GC_QV) until GC_UNSWAP
+%define GC_QS2(j, s) (120 + 2 * _nv * ((j) >> 1) + 2 * (s) + ((j) & 1))
+%define GC_AI(i)    (GC_A + ((i) ^ 1))
+%define GC_QV(j, s) GC_Q(j, (s) ^ 1)
+%define GC_KEEP(c)  ((c) * (1 << 58))
 %define GC_SC       0x8000
 
 ; GC_8 instruction: for _mq = 0 .. 7
@@ -185,8 +193,8 @@
     %assign _i 0
     %rep 32
     %if (_i & (_done | %1)) == 0
-    S_SEL_R             (%3 + _n), (GC_A + _i), (GC_A + _i + %1), %2, CTRL_ALU(1)
-    S_SEL_R             (GC_A + _i), (GC_A + _i + %1), (GC_A + _i), %2, CTRL_ALU(1)
+    S_SEL_R             (%3 + _n), GC_AI(_i), GC_AI(_i + %1), %2, CTRL_ALU(1)
+    S_SEL_R             GC_AI(_i), GC_AI(_i + %1), GC_AI(_i), %2, CTRL_ALU(1)
     %assign _n (_n + 1)
     %endif
     %assign _i (_i + 1)
@@ -202,7 +210,7 @@
     %assign _i 0
     %rep 32
     %if (_i & (_done | %1)) == 0
-    S_FADD_R            (GC_A + _i), (GC_A + _i), (%3 + _n), CTRL_ALU(1)
+    S_FADD_R            GC_AI(_i), GC_AI(_i), (%3 + _n), CTRL_ALU(1)
     %assign _n (_n + 1)
     %endif
     %assign _i (_i + 1)
@@ -233,9 +241,9 @@
     %assign _i 0
     %rep 32
     %if _s
-    S_FFMA_R            (GC_A + _i), GC_Q(_i & 7, _s), (GC_KP(_p) + 4 * (_i >> 3) + _t), (GC_A + _i), CTRL_ALU(1)
+    S_FFMA_R            GC_AI(_i), (GC_KP(_p) + 4 * (_i >> 3) + _t), GC_QS2(_i & 7, _s), GC_AI(_i), CTRL_ALU(1) | GC_KEEP((_i & 7) < 7)
     %else
-    S_FFMA_R            (GC_A + _i), GC_Q(_i & 7, 0), (GC_KP(_p) + 4 * (_i >> 3)), RZ, CTRL_ALU(1)
+    S_FFMA_R            GC_AI(_i), (GC_KP(_p) + 4 * (_i >> 3)), GC_QS2(_i & 7, 0), RZ, CTRL_ALU(1) | GC_KEEP((_i & 7) < 7)
     %endif
     %assign _i (_i + 1)
     %endrep
@@ -251,15 +259,15 @@
     GC_HALVES           4, P2, _tt
     GC_HALVES           1, P3, _tt
     GC_HALVES           2, P4, _tt
-    S_FMUL_R            GC_A, GC_A, R14, CTRL_ALU(1)           ; s of the pair with the lane's number
+    S_FMUL_R            GC_AI(0), GC_AI(0), R14, CTRL_ALU(1)           ; s of the pair with the lane's number
     S_SHF_R_U32_I       _tt, R0, 3, CTRL_ALU(1)
     S_MOV_I             (_tt + 1), 0xff800000, CTRL_ALU(5)
     S_IMAD_I            _tt, R20, _tr, _tt, CTRL_ALU(6)
     S_IADD3_I           _tt, _tt, (4 * (_p / _hn)), RZ, CTRL_ALU(6)            ; its row in the chunk
     S_ISUB_R            _tt, _tt, 249, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P6, _tt, 250, CTRL_YLD(13)
-    S_SEL_R             GC_A, GC_A, (_tt + 1), P6, CTRL_ALU(6)
-    S_STS               R7, (GC_SC + 128 * (_p / _hn)), GC_A, CTRL_RD(5, 2)
+    S_SEL_R             GC_AI(0), GC_AI(0), (_tt + 1), P6, CTRL_ALU(6)
+    S_STS               R7, (GC_SC + 128 * (_p / _hn)), GC_AI(0), CTRL_RD(5, 2)
     S_NOP               CTRL_WAIT(32, 1)
     %endif
     %if _p < 6
@@ -434,7 +442,7 @@
     GC_N 4, S_ISETP_U32_R CMP_LT, GC_P(_mq), (2 + _mq), (32 + 4 * _g + _mq), GC_LP(4)
     %assign _j 0
     %rep 4
-    GC_N _nv, S_FFMA_R  GC_Q(4 * _g + _j, _mq), (_b + 4 * _g + _j), (_b + 8 + _mq), GC_Q(4 * _g + _j, _mq), CTRL_ALU(1), GC_P(_j)
+    GC_N _nv, S_FFMA_R  GC_QV(4 * _g + _j, _mq), (_b + 4 * _g + _j), (_b + 8 + _mq), GC_QV(4 * _g + _j, _mq), CTRL_ALU(1), GC_P(_j)
     %assign _j (_j + 1)
     %endrep
     %assign _g (_g + 1)
@@ -443,7 +451,7 @@
     %else
     %assign _j 0
     %rep 8
-    GC_N _nv, S_FFMA_R  GC_Q(_j, _mq), (_b + _j), (_b + 8 + _mq), GC_Q(_j, _mq), CTRL_ALU(1)
+    GC_N _nv, S_FFMA_R  GC_QV(_j, _mq), (_b + _j), (_b + 8 + _mq), GC_QV(_j, _mq), CTRL_ALU(1) | GC_KEEP(_mq < _nv - 1)
     %assign _j (_j + 1)
     %endrep
     %endif
@@ -454,6 +462,18 @@
     %endif
     %assign _p (_p + 1)
     %endrep
+%endmacro
+
+; GC_UNSWAP: GC_QV's outputs where GC_Q has them. temps R24 .. R55
+%macro GC_UNSWAP 0
+    %assign _g 0
+    %rep (_nv / 8)                      ; 64 registers at a time
+    GC_N 32, S_MOV_R    (24 + _mq), (120 + 64 * _g + 2 * _mq), CTRL_ALU(1)
+    GC_N 32, S_MOV_R    (120 + 64 * _g + 2 * _mq), (121 + 64 * _g + 2 * _mq), CTRL_ALU(1)
+    GC_N 32, S_MOV_R    (121 + 64 * _g + 2 * _mq), (24 + _mq), CTRL_ALU(1)
+    %assign _g (_g + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
 %endmacro
 
 ; XGATC name, head_dim, 1: an output gate (heads of 256)
@@ -587,7 +607,7 @@ align 256
     GC_PTRS             40, 24, 0x168, 0x188, 1, 56, _hd
     %assign _j 0
     %rep 8
-    GC_N _nv, S_LDG_E   GC_Q(_j, _mq), (40 + 2 * _j), (128 * _mq), CTRL_WR_RD_WAIT(0, 5, 0, 1)
+    GC_N _nv, S_LDG_E   GC_QS2(_j, _mq), (40 + 2 * _j), (128 * _mq), CTRL_WR_RD_WAIT(0, 5, 0, 1)
     %assign _j (_j + 1)
     %endrep
     GC_ASK 0, R20
@@ -823,6 +843,7 @@ align 256
     S_IADD3_I           R20, R20, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P5, R20, R21, CTRL_YLD(13)
     S_BRA               .v_lp, PRED_P5, CTRL_ALU(5)
+    GC_UNSWAP
 
     %if %3
     S_ISETP_U32_I       CMP_EQ, P0, R9, 0, CTRL_YLD(13)

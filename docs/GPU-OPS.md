@@ -3822,6 +3822,10 @@ fast mode against exact mode on the A10G, 26B-A4B after 14 such prompts:
 (*: another first choice than exact mode's.  Near ties are the ones after 560 tokens, 0.02 between
 the two words, and after 1,500, 0.26.)
 
+Long prompts in the chat format are not like that.  On the L4, 16 prompts of 1,904 tokens, six answers and articles in a
+row, gave 26B-A4B's fast mode a mean KL of 0.0005 from exact mode, 0.007 at most, and the same first choice each time; the 256 tokens
+written after them 0.0032, with the same first choice in 99.6%.  Chunks of 512 tokens instead of one of 2,048 gave the same picture.
+
 Of the five recorded requests ([EXACT.md](EXACT.md#reference-answers)), 26B-A4B in fast mode with
 the older kernels gives four recorded texts word for word, and the sampled one goes on differently
 after a sentence and a half.  The 31B gives all five.
@@ -3855,7 +3859,7 @@ The 12B:
 | | llama.cpp v1.2.0 | 6,992 | 6,831 | 85.0 |
 
 On the L4, prompts of 512 tokens of the 12B are still 2% behind llama.cpp.  The card draws its 72 W there, so its clock falls with
-either engine.
+either engine.  Keeping the state block, which every kernel reads, in the card's memory instead of the computer's made no difference there.
 
 The 31B:
 

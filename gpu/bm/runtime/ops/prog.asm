@@ -3412,12 +3412,23 @@ gm_mode:
     or [rel ops_mode],eax
 .r: ret
 
-; rows_fit(rbx = positions, r12 = the program): OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
-; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK
+; rows_fit(rbx = positions, r12 = the program) -> rbx: OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
+; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK.
+; A context that nobody asked for (rbx) gives up to an eighth of itself for them.
+; The program's reserve is a round number, more than what is allocated beside the weights, and
+; a context is chosen with it.  What is left over goes by what the engine did allocate for
+; Qwen3.6-35B-A3B at 512 rows (scripts/gpu/trace): 210 MiB in fast mode and 311 in exact mode,
+; whose attention may ask for 2.5 KiB a position more (exact_args.inc x_keep, on 80 SMs).  A larger model
+; goes by the reserve
+%define FIT_OVER_F      ((610 - 240) << 20)
+%define FIT_OVER_X      ((610 - 350) << 20)
+%define FIT_XPOS        4096
 rows_fit:
     push r13
     push r14
-    sub rsp,8
+    push r15
+    push rbp
+    sub rsp,24                          ; [rsp] a position's bytes, [rsp+8] the least context
     mov edi,[r12+PH_RESERVE]
     call eval
     mov r13,rax
@@ -3425,19 +3436,70 @@ rows_fit:
     add r13,rax
     call alt_bytes
     add r13,rax
-    call ctx_bytes
-    add r13,rax
+    mov edi,[r12+PH_PERPOS]
+    call eval
+    mov [rsp],rax
+    xor r15d,r15d                       ; exact mode's more a position
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .avail
+    cmp rax,2048
+    ja .avail
+    cmp dword [rel g_nlayers],40
+    ja .avail
+    mov eax,FIT_OVER_F
+    test dword [rel ops_mode],PM_EXACT
+    jz .over
+    mov eax,FIT_OVER_X
+    mov r15d,FIT_XPOS
+.over:
+    sub r13,rax
+    add [rsp],r15
+.avail:
     mov rcx,[rel g_env]
     mov r14,[rcx+QE_VRAM_FREE]
-    sub r14,r13
+    sub r14,r13                         ; for the context and the rows
     jbe .r
+    mov rax,rbx
+    mov rdx,[rcx+QE_MAX_SEQ]
+    test rdx,rdx
+    jnz .least
+    shr rax,3
+    neg rax
+    add rax,rbx
+    cmp rax,2048
+    jae .least
+    mov eax,2048
+.least:
+    mov [rsp+8],rax
     mov dword [rel ops_ctx+OC_MAX_CHUNK],BIG_CHUNK
 .t: call rows_bytes                     ; (0 for MAX_CHUNK)
-    cmp rax,r14
+    mov rbp,rax
+    call ctx_bytes
+    mov rcx,rbx
+    imul rcx,r15
+    add rax,rcx
+    add rax,rbp
+    sub rax,r14                         ; what is missing
     jbe .ok
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+    jbe .ok
+    xor edx,edx                         ; that many positions fewer, in steps of 512
+    div qword [rsp]
+    mov rcx,rbx
+    sub rcx,rax
+    jbe .half
+    dec rcx
+    and rcx,-512
+    cmp rcx,[rsp+8]
+    jb .half
+    mov rbx,rcx
+    jmp .ok
+.half:
     shr dword [rel ops_ctx+OC_MAX_CHUNK],1
     jmp .t
 .ok:
+    mov [rel g_max_seq],rbx
     mov eax,[rel ops_ctx+OC_MAX_CHUNK]
     mov [rel g_chunk_max],rax
     cmp eax,MAX_CHUNK
@@ -3448,7 +3510,10 @@ rows_fit:
     call say_dec
     lea rdi,[rel s_chunks_of]
     call say
-.r: add rsp,8
+.r: mov [rel g_max_seq],rbx
+    add rsp,24
+    pop rbp
+    pop r15
     pop r14
     pop r13
     ret
@@ -6341,7 +6406,7 @@ s_fast_off:     db "fast mode is switched off for this model: no card has run it
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
-q36_sms:        dd 80, 0                ; SMs (A10G 80, L4 58, L40S 142), then 0
+q36_sms:        dd 58, 80, 0            ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0

@@ -377,11 +377,12 @@ k_q4_fill:
 
 ; k_q4_bucket_slots: multi-arch's k_bucket_slots (grouped_prefill.inc) with
 ;   the expert count from the arguments, not 128: Qwen4's 256 experts.
-;   Slot tables by expert for the 64 x 64 grouped GEMMs.
+;   Slot tables by expert for the 64 x 64 grouped GEMMs, which know tables of 512
+;   slots an expert: an expert's slots from 512 p on are piece p's.
 ;   grid = experts / 4, block 128, regs 40
 ;   c0[0x160] u64 sids  [0x168] u64 counts  [0x170] u64 state (its u32 at
-;   +16: the chunk's tokens)  [0x178] u64 slot tables [expert][512]
-;   [0x180] u32 experts
+;   +16: the chunk's tokens)  [0x178] u64 slot tables [piece][expert][512]
+;   [0x180] u32 experts  [0x184] u32 pieces (<= 32); counts [piece][expert]
 align 256
 k_q4_bucket_slots:
     S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
@@ -411,17 +412,17 @@ k_q4_bucket_slots:
     S_IMAD_WIDE_U32_I R22,R24,4,R22,CTRL_ALU(6)
     S_SHF_L_U32_R R24,R18,R2,RZ,CTRL_ALU(6)
     S_IADD3_I R24,R24,-1,RZ,CTRL_ALU(6)
-    S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(1)        ; P5 = (lane == 0)
+    S_SHL_I R31,R9,9,CTRL_ALU(6)                          ; a piece's slots
     S_MOV_I             R11, 0, CTRL_ALU(1)                   ; cnt = 0
     S_MOV_I             R12, 0, CTRL_ALU(6)                   ; base = 0
 
 .b1_lp:
     S_IADD3_R           R13, R12, R2, RZ, CTRL_ALU(6)         ; s = base + lane
     S_ISETP_U32_R       CMP_LT, P0, R13, R8, CTRL_YLD(13)     ; P0 = (s < total_slots)
+    S_MOV_I             R14, 0xffffffff, CTRL_ALU(1), PRED_NP0
     S_LDG_E             R14, R4, 0, CTRL_WR_RD_WAIT(0, 1, 0, 4), PRED_P0
     S_IADD3_I           R12, R12, 32, RZ, CTRL_ALU(1)         ; base += 32
     S_IMAD_WIDE_U32_I   R4, R18, 128, R4, CTRL_WAIT(2, 1)     ; s_ids_ptr += 128B (wait rd bar 1)
-    S_MOV_I             R14, 0xffffffff, CTRL_ALU(6), PRED_NP0
     S_NOP               CTRL_WAIT(1, 1)                       ; wait bar 0 (id)
     S_ISETP_U32_R       CMP_EQ, P1, R14, R10, CTRL_YLD(13)    ; P1 = (id == e)
     S_VOTE_ANY          R15, P2, P1, CTRL_YLD(13)             ; R15=ballot(P1), P2=any(P1)
@@ -430,6 +431,9 @@ k_q4_bucket_slots:
     S_LOP3_R R25,R15,R24,LOP3_AND,CTRL_ALU(6)
     S_POPC R26,R25,CTRL_WR(3,4)
     S_IADD3_R R26,R11,R26,RZ,CTRL_WAIT(8,6)
+    S_SHF_R_U32_I R30,R26,9,CTRL_ALU(1)
+    S_LOP3_I R26,R26,511,LOP3_AND,CTRL_ALU(6)
+    S_IMAD_R R26,R30,R31,R26,CTRL_ALU(6)
     S_IMAD_WIDE_U32_I R28,R26,4,R22,CTRL_ALU(6)
     S_STG_E R28,0,R13,CTRL_RD(5,4),PRED_P1
     S_NOP CTRL_WAIT(32,1)
@@ -438,6 +442,16 @@ k_q4_bucket_slots:
     S_ISETP_U32_R       CMP_LT, P4, R12, R8, CTRL_YLD(13)     ; warp-uniform!
     S_BRA               .b1_lp, PRED_P4, CTRL_ALU(5)
 
-    S_STG_E             R6, 0, R11, CTRL_ALU(6), PRED_P5
+    ; lane p: piece p's count, min(max(count - 512 p, 0), 512)
+    S_MOV_C0            R12, 0x184, CTRL_ALU(1)
+    S_IMAD_I            R13, R2, -512, R11, CTRL_ALU(1)
+    S_IMAD_R            R14, R2, R9, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P5, R2, R12, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_LT, P1, R13, 0, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_GT, P2, R13, 512, CTRL_YLD(13)
+    S_MOV_I             R13, 0, CTRL_ALU(1), PRED_P1
+    S_MOV_I             R13, 512, CTRL_ALU(1), PRED_P2
+    S_IMAD_WIDE_U32_I   R6, R14, 4, R6, CTRL_ALU(6)
+    S_STG_E             R6, 0, R13, CTRL_ALU(6), PRED_P5
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL

@@ -334,7 +334,7 @@ jobs:
       - run: make test-gpu-expert-tiles
 
   prompts-q35moe:
-    name: Qwen3.5-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    name: Qwen3.5-35B-A3B's exact prompt and decode logits, and a fast prompt's, on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -344,6 +344,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35moe
+      - run: make test-gpu-prompts-q35moe
 
   prompts-q4:
     name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's, ${{ matrix.case }}

@@ -1261,6 +1261,14 @@ p_mg6_grp:
     test eax,eax
     jz .r
     xor eax,eax
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]  ; (the lists' places an expert, moe_alloc: more is refused)
+    cmp [rdi+OPA_ROWS],ecx
+    ja .r
+    cmp dword [rdi+OPA_ROWS],512        ; (and more than 512 for Qwen3-30B's 128, whose lists' kernel is
+    jbe .p                              ; multi-arch's)
+    cmp dword [rdi+MOA_NEXP],128
+    je .r
+.p:
     cmp dword [rdi+OPA_ROWS],32
     seta al
 .r: ret
@@ -1405,32 +1413,69 @@ q_mg6_small:
     pop rbx
     ret
 
-; one grouped projection (rax = its QMD): rsi = Y, rdx = W, rcx = X, r8 =
-; gate / weights, r9d = N, r10d = K, r11d = row bytes, [rsp + 8] = mode;
-; rbx = OPA
+; one grouped projection, a launch for each 512 slots an expert may have: rax = its kernel, rsi = Y,
+; rdx = W, rcx = X, r8 = gate / weights, r9d = N, r10d = K, r11d = row bytes, edi = mode; rbx = OPA
+; -> rax 0 when out of slots. r14: the piece
 mg6_proj:
-    push r12
-    mov r12,rax
+    mov [rel mg6_a],rax
+    mov [rel mg6_a+8],rsi
+    mov [rel mg6_a+16],rdx
+    mov [rel mg6_a+24],rcx
+    mov [rel mg6_a+32],r8
+    mov [rel mg6_a+40],r9d
+    mov [rel mg6_a+44],r10d
+    mov [rel mg6_a+48],r11d
+    mov [rel mg6_a+52],edi
+    xor r14d,r14d
+.l: mov rsi,[rel mg6_a]
+    mov edx,136
+    mov ecx,16384
+    mov r8d,128
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .r
     lea rdi,[rax+256]
-    mov [rdi+QA(0x00)],rsi
-    mov [rdi+QA(0x08)],rdx
-    mov [rdi+QA(0x10)],rcx
-    mov [rdi+QA(0x18)],r8
-    mov [rdi+QA(0x38)],r9d
-    mov [rdi+QA(0x3c)],r10d
-    mov [rdi+QA(0x40)],r11d
-    A64 0x20, [rel moe_cnt]
-    A64 0x30, [rel moe_mslots]
-    mov eax,[rsp+16]
-    mov [rdi+QA(0x44)],eax
-    shr r9d,6
-    mov eax,[rbx+OPA_ROWS]
-    add eax,63
-    shr eax,6
-    mov ecx,[rbx+MOA_NEXP]              ; grid y: the experts
-    QG r12, r9d, ecx, eax
-    pop r12
-    ret
+    %assign _i 0
+    %rep 4
+    mov rcx,[rel mg6_a+8+_i]
+    mov [rdi+QA(_i)],rcx
+    %assign _i _i+8
+    %endrep
+    mov rcx,[rel mg6_a+40]              ; N, K
+    mov [rdi+QA(0x38)],rcx
+    mov rcx,[rel mg6_a+48]              ; row bytes, mode
+    mov [rdi+QA(0x40)],rcx
+    mov ecx,[rbx+MOA_NEXP]
+    imul ecx,r14d
+    shl ecx,2                           ; piece r14's counts and lists
+    mov rdx,[rel moe_cnt]
+    add rdx,rcx
+    mov [rdi+QA(0x20)],rdx
+    shl rcx,9
+    add rcx,[rel moe_mslots]
+    mov [rdi+QA(0x30)],rcx
+    mov edx,r14d
+    shl edx,9
+    mov ecx,[rbx+OPA_ROWS]
+    sub ecx,edx
+    cmp ecx,512
+    jbe .z
+    mov ecx,512
+.z: add ecx,63
+    shr ecx,6
+    mov r8d,ecx                         ; grid z: tiles of 64
+    mov ecx,[rel mg6_a+40]
+    shr ecx,6
+    mov edx,[rbx+MOA_NEXP]              ; grid y: the experts
+    QG rax, ecx, edx, r8d
+    inc r14d
+    mov ecx,r14d
+    shl ecx,9
+    cmp ecx,[rbx+OPA_ROWS]
+    jb .l
+.r: ret
 
 q_mg6_grp:
     push rbx
@@ -1469,13 +1514,14 @@ q_mg6_grp:
     cmp ecx,128
     je .b128                            ; ma_k_bucket_slots: 128, no argument
     mov [rdi+QA(0x20)],ecx
+    mov eax,[rbx+OPA_ROWS]              ; the pieces of 512
+    add eax,511
+    shr eax,9
+    mov [rdi+QA(0x24)],eax
 .b128:
     shr ecx,2
     QG r13, ecx, 1, 1
     ; gate (mode 0) into A3, the slots' rows
-    QNEW ma_k_grouped_q4k, 136, 16384, 128, 9, 4096
-    test rax,rax
-    jz .r
     mov rsi,[rbx+OPA_A3_VA]
     mov rdx,[rbx+OPA_W]
     mov rcx,[rbx+OPA_IN_VA]
@@ -1483,13 +1529,12 @@ q_mg6_grp:
     mov r9d,[rbx+OPA_M]
     mov r10d,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
-    push 0
+    mov edi,0
+    lea rax,[rel ma_k_grouped_q4k]
     call mg6_proj
-    add rsp,8
-    ; up (mode 1): silu(gate) * up in place of the gate's rows
-    QNEW ma_k_grouped_q4k, 136, 16384, 128, 9, 4096
     test rax,rax
     jz .r
+    ; up (mode 1): silu(gate) * up in place of the gate's rows
     mov rsi,[rbx+OPA_A3_VA]
     mov rdx,[rbx+OPA_W1]
     mov rcx,[rbx+OPA_IN_VA]
@@ -1497,28 +1542,27 @@ q_mg6_grp:
     mov r9d,[rbx+OPA_M]
     mov r10d,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
-    push 1
+    mov edi,1
+    lea rax,[rel ma_k_grouped_q4k]
     call mg6_proj
-    add rsp,8
-    ; down (mode 2) with the route's weight into A4
-    QNEW ma_k_grouped_q6k, 136, 16384, 128, 9, 4096
     test rax,rax
     jz .r
-    push rax
+    ; down (mode 2) with the route's weight into A4
     mov edi,WT_Q6_K
     mov esi,[rbx+OPA_M]
     call moe_row_bytes
     mov r11d,eax
-    pop rax
     mov rsi,[rbx+OPA_A3_VA+8]
     mov rdx,[rbx+OPA_W2]
     mov rcx,[rbx+OPA_A3_VA]
     mov r8,[rel moe_sprob]
     mov r9d,[rbx+OPA_K]
     mov r10d,[rbx+OPA_M]
-    push 2
+    mov edi,2
+    lea rax,[rel ma_k_grouped_q6k]
     call mg6_proj
-    add rsp,8
+    test rax,rax
+    jz .r
     call mg6_scatter
 .r: add rsp,8
     pop r14
@@ -1550,7 +1594,7 @@ moe_alloc:
     jz .ok
     mov edi,[rel ops_ctx+OC_MAX_CHUNK]
     imul edi,edi,MOE_ROW
-    add edi,2 * 4096
+    add edi,2 * 4096 + MOE_MAX_E * 4 * 512      ; (mslots: whole pieces of 512 slots)
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -1594,6 +1638,7 @@ moe_sslot:      resq 1
 moe_sprob2:     resq 1
 moe_cnt:        resq 1
 moe_off:        resq 1
-moe_mslots:     resq 1                  ; multi-arch's slot tables: [expert][MAX_CHUNK]
+moe_mslots:     resq 1                  ; multi-arch's slot tables: [piece][expert][512]
+mg6_a:          resb 56                 ; mg6_proj's arguments
 moe_own:        resd 1                  ; the routes the split form holds (a handle)
 section .text

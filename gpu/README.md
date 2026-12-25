@@ -217,7 +217,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
+| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5, also on an L4 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 1 of 5 different |
 | Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |

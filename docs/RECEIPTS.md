@@ -94,6 +94,8 @@ The second line asks for evidence for this one receipt and checks both.  The thi
 
 They could still read both: this gives no secrecy.  For that you need TLS, so a container.
 
+`tie replay` works in both directions between a container and the x86-64 image.  With gpt-oss and Muse Glimmer the prompt names the day and a reasoning effort, and the receipt carries both.  The image takes the day (`prompt_date`), and of the efforts the one that its prompt has anyway: `medium` for gpt-oss, `xhigh` for Muse Glimmer and for Qwen3.8 when it thinks, `high` or `off` for Qwen4.  A receipt with another effort replays on a container only.  The ARM64 image takes neither yet.
+
 The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  The confidential VM image has done this on Azure, on an AMD machine (DC2as_v5); on Intel TDX only under QEMU so far.  The GPU image did it on AWS, on an A10G, an L4 and an L40S, and the CPU image on a c7i, a c7a and a c7g.xlarge.
 
 ### What a verified receipt proves

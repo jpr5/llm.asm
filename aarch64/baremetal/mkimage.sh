@@ -56,7 +56,7 @@ if [ "$psize" -eq 0 ] && [ "$msize" -ge 4294967296 ]; then
 	echo "mkimage: $model is 4 GiB or larger and FAT32 holds no such file: make its check file with tie-crc write --part 4194304000" >&2; exit 1
 fi
 mib=$(( (bytes + (bytes >> 6)) / 1048576 + 8 ))
-[ "$mib" -lt 40 ] && mib=40
+[ "$mib" -lt "${IMAGE_MIB:-40}" ] && mib=${IMAGE_MIB:-40}
 # beside the output: /tmp is often a small tmpfs and the partition is as large as the model
 part=$(mktemp "$out.part.XXXXXX")
 truncate -s "${mib}M" "$part"

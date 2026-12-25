@@ -32,6 +32,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Added**
 - Meta's Muse Glimmer 1.5 30B, text, from its GGUF file, on ARM64 and x86-64 CPUs, in exact and fast mode.  A 4-bit file needs about 16 GB of memory.  `reasoning_effort` sets how long it thinks ([docs](docs/MODELS.md#muse-glimmer-gguf)).
+- `scripts/tie build --gpu` makes no-OS GPU images of Muse Glimmer 1.5 30B, gpt-oss-20b and Qwen4-35B-A3B (with `--ple`), with the container's prompts and replies ([docs](gpu/README.md#what-the-images-serve)).
+- The no-OS GPU image takes a model file larger than the machine's memory, when it starts from an NVMe disk, as on AWS.  It checks every piece it reads a second time against the first reading, and stops if one has changed.
+- The no-OS images for x86-64 take `prompt_date`, so `tie replay` works on them with gpt-oss and Muse Glimmer ([docs](docs/RECEIPTS.md#receipts-of-the-no-os-image)).
 - Muse Glimmer 1.5 30B on NVIDIA's A10G, L4 and L40S, in the container, from Meta's Q4_K file, in fast and exact mode.  Exact mode gives the CPU engine's answers.  Other NVIDIA cards refuse the model, because it hasn't run on them ([docs](docs/GPU-OPS.md#muse-glimmer)).
 - Thinking Machines' Inkling 2 Mini, text, on ARM64 and x86-64 CPUs, in exact and fast mode, from a GGUF file that you download yourself.  Unsloth's UD-Q4_K_M file needs about 17 GB of memory.  There's no ready-made image with it, and Thinking Machines' use policy applies to the weights ([docs](docs/MODELS.md#inkling-2-gguf)).
 - `tie start` creates a TIE server on a confidential VM in your own Azure, Google Cloud or AWS account, checks its proof, asks it a question and checks the signed answer.  `tie list` shows what is there, and `tie stop` deletes it and looks again.  `--dry-run` only shows the commands.  With `--no-os` (Azure, Google Cloud) or `--gpu g6.xlarge` (AWS) it starts the image without an operating system.  It needs an image of your own until we publish one with attestation.  So far it ran on Azure, with the container and with `--no-os`, and on AWS with the container and with `--gpu g6.xlarge` ([docs](docs/START.md)).
@@ -79,6 +82,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Fixed**
 - Fast mode with a Q4_K file on NVIDIA's A10G, L4 and L40S no longer reads a place in the GPU's shared memory that nothing has written, which could happen when a short prompt met a small matrix.  A test found it.  We know of no wrong answer from it.
 - `scripts/tie build` labels the image of a model of your own with your licence (`LicenseRef-Weights`).  It said Apache-2.0, whatever the model's licence was.
+- `scripts/tie replay --engine` no longer hangs with a model that takes long to load.  `tie replay` never did.
 - `scripts/tie check --template-as` works without jinja2, as its message says.  The template is replaced, and the comparison is left out.
 - In a conversation with Nemotron 3 or Granite 4.2, spaces and newlines in front of an earlier reply stay in the prompt, as their templates have it.
 - `tie verify` compares a Qwen4 model's PLE table with the build manifest's.  Before, it only compared the receipt's table with the measured one.

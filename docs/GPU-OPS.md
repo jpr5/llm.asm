@@ -589,9 +589,8 @@ second GGUF, whose tensors `gguf_index` lists after the model's with layout
 `ops.inc`'s out slots for ops 20-26; the keys `ldx=` (`conv_l2`, `hc_act`,
 `hc_add`) and `ldz=` (`gated_norm`) and `delta`'s A6. Metal reads each
 activation's row stride itself and ignores them. The GPU container maps the
-table with `--ple` (the server's `PLE_PATH`); the no-OS disk has no place for a
-second file, so a Qwen4 file is not served there (`ops_probe`: the table is
-missing).
+table with `--ple` (the server's `PLE_PATH`); the no-OS image has it on its disk
+as `PLE.GGUF` and keeps it in memory (`x86/baremetal/platform/ple.asm`).
 
 The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
 `k_moe_gate_up_swiglu_iq4xs` for one token and up to 15 rows,
@@ -3442,8 +3441,8 @@ attention kernels here mask a row's address.  Memory, computed from the file's s
 and the program's reserve: Meta's 4-bit file and its cache take 16.7 GB at 4,096
 tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24 GB.
 
-It's for the GPU container.  The no-OS image refuses it: it hasn't the chat
-template.  Nor do the V100's pack and the Blackwell build have the kernels.
+The container and the no-OS image take it.  The no-OS image ran on an A10G (g5.xlarge) and an L4
+(g6.xlarge) in exact mode on December 24, 2026: the CPU engine's five answers, 400 tokens at most.  The V100's pack and the Blackwell build don't have the kernels.
 
 On an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver
 595.112.07, December 24, 2026), with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256

@@ -11,6 +11,9 @@ bits 64
 default rel
 %include "family.inc"
 
+%ifndef NULL_SMS
+%define NULL_SMS 0
+%endif
 %ifndef NULL_VRAM_BYTES
 %define NULL_VRAM_BYTES (1536 << 20)    ; what GF_VRAM_FREE reports: the engine
 %endif                                  ; sizes its KV cache from it
@@ -136,10 +139,13 @@ null_submit:
 null_wait:
     mov eax,1
     ret
-null_fill_qmd:
+null_fill_qmd:                          ; NULL_ADA: the pack takes it for an Ada card (kh_sm89)
+%ifdef NULL_ADA
+    mov byte [rdi+51*4+3],0x89
+%endif
     ret
-null_sm_count:                          ; no GPU: unknown
-    xor eax,eax
+null_sm_count:                          ; no GPU: unknown; NULL_SMS=80: an A10G's, for the models that start
+    mov eax,NULL_SMS                    ; on the GPUs that have run them alone
     ret
 null_vram_free:
     mov rax,[rel null_vram]

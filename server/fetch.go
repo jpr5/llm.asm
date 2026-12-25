@@ -617,19 +617,19 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 	}()
 	var p fetchProgress
 	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, context.Background(), log)
-	if ln, err := net.Listen("tcp", cfg.Listen); err != nil {
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
 		log.Error("listen", "err", err)
 		return nil
-	} else {
-		go serve(hs, limitConns(ln, cfg.MaxConns))
 	}
+	go serve(hs, limitConns(ln, cfg.MaxConns))
 	client := &http.Client{CheckRedirect: onlyHTTPS, Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
 		IdleConnTimeout:       time.Minute,
 	}}
-	err := roomFor(specs, diskFree)
+	err = roomFor(specs, diskFree)
 	for _, s := range specs {
 		if err != nil {
 			break
@@ -644,6 +644,7 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 		hs.Shutdown(sctx)
 		scancel()
 		hs.Close() // what is still open then: nobody is told "ok" by this one any more
+		ln.Close() // serve may not have begun, and would close it only then
 	}
 	if err != nil {
 		stop()

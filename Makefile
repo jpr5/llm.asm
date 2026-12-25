@@ -3336,6 +3336,11 @@ $(BM_BUILD)/fmt_drv.o: $(BM_DIR)/tests/fmt_drv.s
 $(BM_BUILD)/fmt_drv: $(BM_BUILD)/fmt_drv.o $(BM_BUILD)/platform/fmt.o
 	$(A64_LD) -static $^ -o $@
 
+# The text of the numbers in answers (server/internal/decimal; docs/EXACT.md, "How numbers are written"): every float32
+.PHONY: test-decimal
+test-decimal:
+	cd server && DECIMAL_ALL=1 $(GO) test -count=1 -v -timeout 60m ./internal/decimal
+
 test-fmt-a64: $(BM_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
 	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BM_BUILD)/fmt_drv --run "$(A64_RUN)" --n $(FMT_N) --go $(GO)
@@ -4549,6 +4554,10 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# gpt-oss in fast mode on small files against its float64 reference
+.PHONY: test-metal-gptoss
+test-metal-gptoss: metal
+	$(PYTHON) gpu/metal/tests/gptoss_fast.py build/metal/tie-metal
 # Replay receipts of tie-metal against the CPU engine's (docs/RECEIPTS.md "Tests"):
 # on Linux `sh scripts/metal/test_receipt.sh cpu DIR`, then with that DIR here, and
 # back there. -null: without a GPU, as CI does it

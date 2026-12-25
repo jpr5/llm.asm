@@ -195,8 +195,10 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, &apiError{http.StatusServiceUnavailable, "server_error", "evidence_busy", "", "too many requests for evidence; retry later"})
 		return
 	}
-	ev, err := s.att.Evidence(nonce, s.build)
-	done()
+	ev, err := func() (*attest.Evidence, error) {
+		defer done() // (also when it panics, which logRequests answers: the turn would be gone for good)
+		return s.att.Evidence(nonce, s.build)
+	}()
 	if err != nil {
 		s.log.Error("attestation", "err", err)
 		writeError(w, http.StatusInternalServerError, "server_error", "attestation_failed", "", "the TPM did not produce evidence")

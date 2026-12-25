@@ -10,7 +10,7 @@
 # null: tie-metal without a GPU (scripts/metal/build.sh null), for Macs whose GPU can't
 # run the kernels. Its tokens mean nothing, so the fingerprint of the output is left out,
 # and there is nothing to take back. MODELS: some of synth-qwen3 synth-q35-g4
-# synth-q35moe-g4 synth-qwen4 (with its second file), all without it.
+# synth-q35moe-g4 synth-qwen4 (with its second file) synth-gptoss, all without it.
 # Linux needs make, Go, binutils, python3 with numpy; the Mac Go, Xcode's
 # tools and python3, and without null its Metal toolchain and nasm.
 set -eu
@@ -20,7 +20,7 @@ usage() { echo "usage: test_receipt.sh cpu|mac|back DIR [null]" >&2; exit 2; }
 what=$1 dir=$2 null=${3:-}
 case $null in '' | null) ;; *) usage ;; esac
 py=${PYTHON:-python3}
-models=${MODELS:-synth-qwen3 synth-q35-g4 synth-q35moe-g4 synth-qwen4}
+models=${MODELS:-synth-qwen3 synth-q35-g4 synth-q35moe-g4 synth-qwen4 synth-gptoss}
 # receipts MODEL... with the options before --: each model with its own context
 receipts() {
 	rc=0

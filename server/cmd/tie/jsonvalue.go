@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
 )
 
 type object struct {
@@ -162,7 +164,18 @@ func number(v any) (*big.Rat, bool) {
 	return nil, false
 }
 
+// numberMost: a longer number is compared digit by digit. Its value would take minutes to
+// work out, and the server or the file it is from can be anybody's.
+const numberMost = 4000
+
+func long(v any) bool { n, ok := v.(json.Number); return ok && len(n) > numberMost }
+
 func equal(a, b any) bool {
+	if long(a) || long(b) {
+		x, ok1 := a.(json.Number)
+		y, ok2 := b.(json.Number)
+		return ok1 && ok2 && x == y
+	}
 	if x, ok := number(a); ok {
 		y, ok := number(b)
 		return ok && x.Cmp(y) == 0
@@ -236,9 +249,9 @@ func dumpNumber(n json.Number) string {
 	case math.IsInf(f, -1):
 		return "-Infinity"
 	case e != 0 && (e < 1e-4 || e >= 1e16):
-		return strconv.FormatFloat(f, 'e', -1, 64)
+		return decimal.Format(f, 'e', 64)
 	}
-	s := strconv.FormatFloat(f, 'f', -1, 64)
+	s := decimal.Format(f, 'f', 64)
 	if !strings.Contains(s, ".") {
 		s += ".0"
 	}

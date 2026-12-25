@@ -73,6 +73,8 @@
         .equ    OP_CONV_RES, 42
         .equ    OP_HEADS, 43
         .equ    OP_ATTN_REL, 44
+        .equ    OP_PLE_IN, 45
+        .equ    OP_PLE_GATE, 46
         .equ    OP_NORM_MIX, 39
         .equ    OP_LANE, 40
         .equ    OP_COUNT, 48
@@ -105,7 +107,9 @@
         .equ    OPA_WT2, 296
         .equ    OPA_ROWS, 300
         .equ    OPA_LANE, 304
+        .equ    OPA_STATE, 308
         .equ    OPA_SIZE, 320
+        .equ    HEAD_STATE, 32
         .equ    OPA_NACT, 8
         .equ    NO_ACT, 0xffffffff
         .equ    ATA_QNORM, (OPA_AUX + 0)
@@ -128,6 +132,7 @@
         .equ    ATA_WINDOW, (OPA_AUX + 112)
         .equ    ATA_SINK, (OPA_AUX + 120)
         .equ    ATA_RING, (OPA_AUX + 116)
+        .equ    ATA_KVOF, (OPA_AUX + 116)
         .equ    NRA_W, (OPA_AUX + 0)
         .equ    NRA_EPS, (OPA_AUX + 8)
         .equ    NRA_FLAGS, (OPA_AUX + 12)
@@ -149,6 +154,14 @@
         .equ    ATF_PAIRS, 32
         .equ    ATF_VNORM, 64
         .equ    ATF_VISK, 128
+        .equ    ATF_QALONE, 256
+        .equ    PIA_W, (OPA_AUX + 0)
+        .equ    PIA_EPS, (OPA_AUX + 8)
+        .equ    PIA_C, (OPA_AUX + 12)
+        .equ    PIA_C2, (OPA_AUX + 16)
+        .equ    PIA_N, (OPA_AUX + 20)
+        .equ    PGA_COL, (OPA_AUX + 0)
+        .equ    PGA_LDX, (OPA_AUX + 4)
         .equ    CVA_STATE, (OPA_AUX + 0)
         .equ    CVA_NQK, (OPA_AUX + 8)
         .equ    CVA_NV, (OPA_AUX + 12)
@@ -442,6 +455,8 @@
         .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
         .byte   0
         .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2

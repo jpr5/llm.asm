@@ -171,6 +171,7 @@ jobs:
           - { what: attention, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn }
           - { what: attention with heads of 64, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=attn64 }
           - { what: Qwen3.5, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=q35 }
+          - { what: experts, make: test-exact-gpu-audit-cases EXACT_GPU_AUDIT_OPTS=--part=experts }
           - { what: "the other kernels, registers and binary64", make: test-exact-gpu-audit-cases test-exact-gpu-audit-f64 EXACT_GPU_AUDIT_OPTS=--part=rest }
     steps:
       - uses: actions/checkout@v7
@@ -486,7 +487,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }]
+        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }, { model: E2B, file: e2q }, { model: E4B, file: e2b }]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
@@ -562,7 +563,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }]
+        include: [{ model: 12B, file: g16 }, { model: 31B, file: g8 }, { model: 26B-A4B, file: a4b }, { model: E2B, file: e2 }]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain

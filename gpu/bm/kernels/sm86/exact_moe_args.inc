@@ -472,7 +472,7 @@ x_newn:
 
 ; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
 ; them (k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), with this kind of model
-; (x_newe_q4: Qwen4) or on a card that takes them for every one (x_newe_ran), or rows under
+; (x_newe_q4: Qwen4; PM_GMF, PM_GMX: Gemma 4) or on a card that takes them for every one (x_newe_ran), or rows under
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
@@ -496,8 +496,13 @@ x_newe:
     lea rcx,[rel x_newe_q4]
     cmp dword [rel g_arch_buf+4],'4exp'
     je x_new.in
+    test dword [rel ops_mode],PM_GMF | PM_GMX
+    jnz .gm
     lea rcx,[rel x_newe_ran]
     jmp x_new.in
+.gm:
+    pop rcx
+    ret
 ; x_new() -> ZF clear: this GPU has run the kernels for a matrix row in one piece and for a
 ; prompt's tiles in shared memory (x_new_ran: exact_gemvr.inc's k_x_gr_q80, _q6k, _mx,
 ; _q4k, exact_gemms.inc's k_x_gs_q80, _mx, _q4k, and k_x_norm_qf), or rows under test were

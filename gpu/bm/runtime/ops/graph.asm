@@ -159,8 +159,7 @@ ops_begin:
     add ecx,edx
     cmp ecx,2
     jae .lanes
-    test dword [rel ops_mode],PM_FTEST | PM_XTEST       ; (no card has run them)
-    setnz al
+    inc eax
 .lanes:
     mov [rel g_lanes_ok],eax
     ret

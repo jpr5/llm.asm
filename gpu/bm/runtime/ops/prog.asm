@@ -3312,23 +3312,54 @@ rows_bytes:
     ret
 %endif
 
+%ifdef OPS_DRAFT
+; gm_mode(): PM_GMF, or PM_GMX in exact mode, for a Gemma file on a GPU that has run it with the
+; newer kernels (gemma_rows.inc GROW, GXROW), the larger chunks and the branches side by side
+gm_mode:
+    mov rcx,[rel g_arch]
+    cmp dword [rcx],'gemm'
+    jne .r
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .r
+    mov edx,[rel gpu_sm_count]
+    lea rcx,[rel gm_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp eax,[rcx]
+    jne .n
+    cmp edx,[rcx+4]
+    je .y
+.n: add rcx,8
+    jmp .l
+.y: mov eax,PM_GMF
+    test dword [rel ops_mode],PM_EXACT
+    jz .set
+    mov eax,PM_GMX
+.set:
+    or [rel ops_mode],eax
+.r: ret
+%endif
+
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack, and for Gemma 4's file with experts, BIG_CHUNK: 512 tokens go to nearly all of a layer's
 ; 256 (128) experts, whose weights are most of what a chunk reads, and more tokens read them
 ; only once too
 rows_max:
+%ifdef OPS_DRAFT
+    call gm_mode
+%endif
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
     mov rcx,[rel g_arch]
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
-    ; Gemma 4 with experts, under test: TIE_FAST=t, TIE_EXACT=t
-    test dword [rel ops_mode],PM_FTEST | PM_XTEST
-    jz .set
     cmp dword [rcx],'gemm'
     jne .set
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
+    jz .set
     lea rdi,[rel s_k_expert_count]
     call meta_value
     mov ecx,0
@@ -6091,6 +6122,10 @@ s_k_nh:         db "@attention.head_count", 0
 s_k_nkv:        db "@attention.head_count_kv", 0
 s_k_hv:         db "@ssm.time_step_rank", 0
 s_k_expert_count: db "@expert_count", 0
+s_k_dim:        db "@embedding_length", 0
+align 4
+; the width of a Gemma model, SMs (A10G 80, L4 58)
+gm_sms:         dd 2816, 58,  2816, 80,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha

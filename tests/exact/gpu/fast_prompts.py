@@ -29,7 +29,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 
 
 def cpu(a, d, ids, mode):
-    subprocess.run([a.cpu, "-m", a.model, "-c", "1024", "--tokens", ",".join(map(str, ids)), "-n", "1", mode, "--dump-logits", "cpu", "-t", "2"],
+    subprocess.run([a.cpu, "-m", a.model, "-c", os.environ.get("TIE_MAX_SEQ", "1024"), "--tokens", ",".join(map(str, ids)), "-n", "1", mode, "--dump-logits", "cpu", "-t", "2"],
                    cwd=d, check=True, capture_output=True)
     return np.fromfile(os.path.join(d, "cpu"), np.float32)
 

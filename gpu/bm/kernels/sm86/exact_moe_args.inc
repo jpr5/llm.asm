@@ -896,6 +896,25 @@ P_GW p_x_mm
 P_GW p_x35_mm
 P_GW p_x35_glub
 P_GW p_h_gs
+; p_gm_mm_w, p_gm_gs_w: the same for a row that Gemma 4 takes too (GXROW: PM_GMX): the 12B's and the
+; 31B's matrices, 3,840 or 5,376 values wide or high. 26B-A4B's prompts were no faster with them
+%macro P_GMW 2
+%1:
+    test dword [rel ops_mode],PM_XTEST
+    jnz %2
+    cmp dword [rdi+OPA_K],3840
+    je %2
+    cmp dword [rdi+OPA_K],5376
+    je %2
+    cmp dword [rdi+OPA_M],3840
+    je %2
+    cmp dword [rdi+OPA_M],5376
+    je %2
+    xor eax,eax
+    ret
+%endmacro
+P_GMW p_gm_mm_w, p_x_mm_w
+P_GMW p_gm_gs_w, p_h_gs_w
 %endif
 
 section .data

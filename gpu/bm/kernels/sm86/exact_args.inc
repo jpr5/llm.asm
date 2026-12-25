@@ -17,7 +17,12 @@ x_forms:
     mov eax,FMT_Q8E
     ret
 
-extern fam_alloc
+extern fam_alloc, zero_dev, g_max_seq
+section .data
+align 8
+x_kept:         dq 0                    ; k_x_attn_bk's memory, and its bytes for a SM
+x_kept_sm:      dd 0
+section .text
 ; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
 ; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
 pack_forms_alloc:
@@ -394,6 +399,81 @@ x_att_groups:
     pop rcx
     ret
 
+a_x_attn_o:                             ; 32 tokens of a query head a CTA, a warp 4 of them
+    call a_x_attn
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    add eax,31
+    shr eax,5
+    mov r8d,eax
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    push rdx
+    mov eax,65535
+    xor edx,edx
+    div dword [rdi+0x198]
+    inc eax                             ; ceil(65536 / group)
+    pop rdx
+    mov [rdi+0x1b4],eax
+    mov eax,[rsi+ATA_NH]
+    GRID eax,r8w,1
+    jmp x_keep
+a_x_attn_bk:                            ; a_x_attn_b, its chunks' outputs kept in x_kept
+    call a_x_attn_b
+x_keep:                                 ; their memory: 16 KB a chunk of 512 positions (heads of 128, else half)
+    push rdi                            ; for each SM, 64 chunks at most, and after it a word a place, 0 before
+    push rsi                            ; the first launch.  Asked for with the first of these launches, when all that the
+    push rdx                            ; model needs is there.  Without it, or with one chunk: two passes
+    push rcx
+    push rdi
+    mov r8d,[rel ops_ctx+OC_SMS]
+    mov rax,[rel x_kept]
+    test rax,rax
+    jnz .is
+    cmp dword [rel x_kept_sm],0         ; (asked for before)
+    jne .none
+    mov rcx,[rel g_max_seq]
+    add rcx,511
+    shr rcx,9
+    cmp rcx,64
+    jbe .k
+    mov ecx,64
+.k: shl ecx,14
+    mov [rel x_kept_sm],ecx
+    cmp ecx,16384
+    jbe .none
+    mov edi,ecx
+    imul rdi,r8
+    add rdi,4096
+    xor esi,esi
+    call fam_alloc
+    mov [rel x_kept],rax
+    test rax,rax
+    jz .none
+    mov r8d,[rel ops_ctx+OC_SMS]
+    mov edi,[rel x_kept_sm]
+    imul rdi,r8
+    add rdi,rax
+    mov edx,4096
+    call zero_dev
+    mov r8d,[rel ops_ctx+OC_SMS]
+    mov rax,[rel x_kept]
+.is:
+    mov ecx,[rel x_kept_sm]
+    jmp .set
+.none:
+    xor eax,eax
+    xor ecx,ecx
+    xor r8d,r8d
+.set:
+    pop rdi
+    mov [rdi+0x1d0],rax
+    mov [rdi+0x1d8],ecx
+    mov [rdi+0x1dc],r8d
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    ret
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call a_x_attn
 .b: mov eax,[rsi+OPA_ROWS]
@@ -441,6 +521,63 @@ p_x_att_p:                              ; p_x_att_b, a cache of whole tiles of 3
 %ifndef X_NO_Q35                        ; (QNEW: exact_moe_args.inc; sm70 has no such row)
 ; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing
 ; reads those between a norm's readers and the output projection's quant)
+%ifndef X_NO_KEEP
+; ... groups of any size, heads of 64 or 128 (k_x_attn_ca*, k_x_attn_ma*): one or two CTAs a KV head
+a_x_attn_ca:
+    call a_x_attn
+    push rbx
+    push r12
+    push r13
+    mov r13d,[rsi+ATA_HDIM]
+    mov r8d,r13d
+    shl r8d,11                          ; a chunk of the cache
+    push rdx
+    mov eax,[rsi+ATA_KVSTRIDE]
+    lea eax,[rax+r8-1]
+    xor edx,edx
+    div r8d
+    pop rdx
+    mov [rdi+0x1b0],eax
+    mov r8d,eax
+    mov ebx,[rsi+ATA_NKV]
+    mov dword [rdi+0x1b4],0
+    cmp dword [rdi+0x198],4
+    jbe .g
+    add ebx,ebx
+    mov dword [rdi+0x1b4],1
+    shr dword [rdi+0x190],1
+.g: mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    GRID ebx,r8w,1
+    imul r8d,ebx
+    imul r8,r13
+    shl r8,4                            ; a chunk's four outputs
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x1a0],rax
+    add rax,r8
+    mov [rdi+0x1a8],rax
+    mov r12,rdi
+    cmp r13d,64
+    je .h64
+    QNEW k_x_attn_ma, 72, 0x1000, 128, 0, 0
+    jmp .m
+.h64:
+    QNEW k_x_attn_ma_h64, 72, 0x1000, 128, 0, 0
+.m: test rax,rax
+    jz .r
+    mov rcx,rax
+    xor r8d,r8d
+.cp:                                    ; the same bank
+    mov rdx,[r12+0x160+r8]
+    mov [rax+256+0x160+r8],rdx
+    add r8d,8
+    cmp r8d,0x58
+    jb .cp
+    QG rcx, ebx, 1, 1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
 a_x_attn_c:
     call a_x_attn
     push rbx
@@ -671,6 +808,50 @@ x_group48:
     ret
 .y: mov eax,1
 .r: ret
+
+p_x_att_o:                              ; p_x_att, at most 80 chunks: an output row holds the records of
+    cmp dword [rdi+ATA_KVSTRIDE],80 * 512 * 512 ; 16 past the shared 64 (k_x_attn_o)
+    jbe p_x_att
+    xor eax,eax
+    ret
+
+p_x_att_ca:                             ; one token, any group: a cache of whole tiles of 32
+    call p_x_att                        ; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows
+x_ca_fits:                              ; (eax: 0 refuses)
+    test eax,eax
+    jz .r
+    push rdx
+    mov ecx,[rdi+ATA_HDIM]
+    shl ecx,7                           ; a tile
+    mov eax,[rdi+ATA_KVSTRIDE]
+    xor edx,edx
+    div ecx
+    test edx,edx
+    jnz .no
+    add eax,15
+    shr eax,4                           ; chunks
+    cmp eax,128
+    ja .no
+    mov ecx,[rdi+ATA_NKV]
+    imul eax,ecx
+    shl ecx,2
+    cmp [rdi+ATA_NH],ecx
+    jbe .one
+    add eax,eax                         ; two CTAs a KV head
+.one:
+    mov ecx,[rdi+ATA_HDIM]
+    shl ecx,4
+    add ecx,32
+    imul eax,ecx
+    cmp eax,[rel x_q8e_n]
+    ja .no
+    mov eax,1
+    pop rdx
+.r: ret
+.no:
+    xor eax,eax
+    pop rdx
+    ret
 
 p_x_att_b:                              ; p_x_att, a group of 4 or 8, at most 65,536
     call x_group48                      ; positions (the kernel's chunk records)

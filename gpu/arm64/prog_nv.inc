@@ -486,9 +486,12 @@ place:
         ldr     w10, [x10, w20, uxtw #2]
         ldr     w0, [x19, #TR_TYPE]
         cbz     w10, 1f
-        cmp     w0, #31
-        b.hi    9f
-        lsr     w10, w10, w0
+        cmp     w0, #WT_MXFP4                   // (in the masks' bit 31)
+        mov     w11, #31
+        csel    w11, w11, w0, eq
+        ccmp    w0, #31, #0, ne
+        b.hs    9f
+        lsr     w10, w10, w11
         tbz     w10, #0, 9f
 1:      bl      layout_of
         cbz     x0, 9f
@@ -1351,6 +1354,8 @@ buffers:
         bl      eval
         mov     x28, x0
 71:     LADR    x20, ops_ctx
+        LDRG    x9, g_oss                       // (gpt-oss's fast mode reads exact mode's form, too)
+        cbnz    x9, 73f
         LDRG    x9, g_round
         cbz     x9, 73f
         lsl     x21, x28, #9                    // fast mode's: int8 rows, their scales, a chunk's f16 rows
@@ -1423,7 +1428,13 @@ buffers:
         mul     x21, x9, x10
         ALLOC   x21
         str     x0, [x20, #OC_XATT]
-72:
+72:     LDRG    x9, g_oss                       // the experts' scratch (moe.s)
+        cbz     x9, 76f
+        bl      moe_bytes
+        mov     x21, x0
+        ALLOC   x21
+        bl      moe_room
+76:
         ALLOC2  #STATE_BYTES
         str     x0, [x20, #OC_STATE]
         add     x0, x0, #S_IDS
@@ -1476,12 +1487,14 @@ nv_setup:
 2:      add     x22, x22, #1
         b       1b
 3:      mov     w9, #1                          // (what else the programs serve is not exact here yet:
-        ldr     w11, [x19, #PH_FID]             // "qwen3" and "qwen35" alone)
+        LDRG    x10, g_oss                      // "qwen3", "qwen35" and "gpt-oss" alone)
+        cbnz    x10, 31f
+        ldr     w11, [x19, #PH_FID]
         ldr     x10, [x20, #(M_ARCH + 8)]
         add     w11, w11, #4
         cmp     x10, x11
         b.ne    90f
-        SETG    w9, g_exact_arch
+31:     SETG    w9, g_exact_arch
         LADR    x0, s_nextn                     // the blocks that guess ahead, after the layers: not run
         bl      gguf_meta_at
         ldr     x9, [x20, #M_NL]

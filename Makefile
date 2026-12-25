@@ -4164,6 +4164,15 @@ test-exact-gpu-audit:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
+# gpt-oss's kernels as a Blackwell build schedules them (gpu/bm/kernels/sm86/moe120_rows.inc): the first
+# hazard under Blackwell's distances ends it (needs nasm, python3 with numpy, cc)
+.PHONY: test-exact-gpu-moe120
+test-exact-gpu-moe120:
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xgptoss.py gemms gemv act sum rdots norm bias
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xk64.py embed gemv
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xattn.py rope_v_h64 attnw_h64 attnbw_h64 attncw_h64
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xmoe.py bucket route
+	XEMU_SCHED=sm120 $(PYTHON) tests/exact/gpu/test_xheads.py
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)

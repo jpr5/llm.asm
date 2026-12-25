@@ -56,6 +56,8 @@ g_int8:         .skip   8                       // 1: and a prompt's matrices in
 program:        .incbin "qwen3.opb"
         .balign 16
 program35:      .incbin "qwen35.opb"
+        .balign 16
+program_oss:    .incbin "gptoss.opb"
         .balign 256
 kernels:        .incbin "kernels120.bin"
 kernels_end:
@@ -124,7 +126,13 @@ _start:
         cset    w0, eq                          // its family's bit in chips.s
         b.ne    21f
         la      x24, program35
-21:     ldg     x9, g_round
+21:     cmp     x9, #7                          // "gpt-oss"
+        b.ne    26f
+        la      x24, program_oss
+        mov     w0, #2
+        mov     x9, #1
+        stg     x9, g_oss
+26:     ldg     x9, g_round
         cbz     x9, 24f
         puts    "mode: fast, under test: its answers may differ from exact mode's\n"
         b       25f

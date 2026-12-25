@@ -124,8 +124,10 @@
 %endmacro
 
 ; the GEMM (exact_gemmt.inc) and the GEMV (exact_gemvt.inc) on these rows
+%ifndef SASS_SM120                      ; (sm120's build never had these two: k_x_gs_mx and k_x_gr_mx do their work)
 XGTM k_x_gt_mx, 1
 XGVT k_x_gv_mx, 1
+%endif
 XGVR k_x_gr_mx, 1, 2
 XGVR k_x_gr_mxs, 1, 3
 

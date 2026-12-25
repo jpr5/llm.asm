@@ -96,7 +96,13 @@ class Coarse:
 
 
 def model(name, path, other=()):
-    """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3)"""
+    """Writes the file.  other: {part of a tensor's name: type} in place of a Q4_K_M file's (qwen3).  gptoss: MXFP4 experts in
+    layers with a window and without; -e: an odd scale here and there, groups of four, 32 experts; -q8: Q8_0 experts"""
+    if name.startswith("gptoss"):
+        blob = fam.build_gptoss(np.random.default_rng(7), name == "gptoss-e", name == "gptoss-q8")
+        with open(path, "wb") as f:
+            f.write(blob)
+        return len(blob)
     def maker(kind):
         return lambda rng, rows, cols: blocks(kind, rows * cols // VALUES[kind])
     keep = dict(g.MAKE), g.q6k_tensor
@@ -179,7 +185,7 @@ def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False, fast=F
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     p = subprocess.run([engine, model_file, "ids", "ids", str(steps)], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq)))
+                       env=dict(os.environ, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq), **{"TIE_FAST": "t"} if fast and new else {}))
     if p.returncode:
         raise SystemExit("tape.py: %s: %s" % (engine, p.stdout.decode()[-600:]))
     t = Trace(engine, os.path.join(d, "trace.bin"))

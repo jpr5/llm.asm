@@ -82,92 +82,125 @@
         .equ    KO_k_x_gr_q80, 0xd1e00
         .equ    KO_k_x_gr_q4k, 0xd3700
         .equ    KO_k_x_gr_q6k, 0xd5800
-        .equ    KO_k_x_gs_q80, 0xd7800
-        .equ    KO_k_x_gs_q4k, 0xdf400
-        .equ    KO_k_moe_rt_rows, 0xec500
-        .equ    KO_k_moe_rt_split, 0xec800
-        .equ    KO_k_gate_add, 0xecb00
-        .equ    KO_k_copy16, 0xed200
-        .equ    KO_k_q4_hc_act, 0xed400
-        .equ    KO_k_q4_hc_add, 0xed700
-        .equ    KO_k_q4_gnorm_sig, 0xedd00
-        .equ    KO_k_q4_delta_gates, 0xee200
-        .equ    KO_k_q4_mv_bf16, 0xee700
-        .equ    KO_k_q4_fill, 0xeed00
-        .equ    KO_k_q4_bucket_slots, 0xeef00
-        .equ    KO_k_embed_q4_k, 0xef400
-        .equ    KO_k_embed_q6_k, 0xef900
-        .equ    KO_k_embed_batch_q4_k, 0xefe00
-        .equ    KO_k_embed_batch_q6_k, 0xf0300
-        .equ    KO_k_rmsnorm, 0xf0800
-        .equ    KO_k_rmsnorm_q8_1, 0xf1000
-        .equ    KO_k_quant_q8_1_vec, 0xf1900
-        .equ    KO_k_matvec_q4_k_q8_1_4w, 0xf1e00
-        .equ    KO_k_matvec_q6_k_q8_1_4w, 0xf2900
-        .equ    KO_k_fused_qk_rope_gqa_f16, 0xf3600
-        .equ    KO_k_swiglu_vec, 0xf6e00
-        .equ    KO_k_rmsnorm_batch_outf16, 0xf7100
-        .equ    KO_k_gemm_q4_k_hmma_sm86, 0xf7900
-        .equ    KO_k_gemm_q6_k_hmma_sm86, 0xfb100
-        .equ    KO_k_gemm_q4_k_hmma_64x128, 0xfdd00
-        .equ    KO_k_gemm_q6_k_hmma_64x128, 0x100c00
-        .equ    KO_k_qk_norm_rope_kv_batch_f16, 0x103100
-        .equ    KO_k_causal_gqa_batch_f16_outf16, 0x103b00
-        .equ    KO_k_causal_gqa_hmma_batch_f16_outf16, 0x105100
-        .equ    KO_k_swiglu_batch_outf16, 0x107b00
-        .equ    KO_k_copy_last_x, 0x108100
-        .equ    KO_q35_k_q8_planar, 0x108400
-        .equ    KO_q35_k_quant_q8_1_vec, 0x108700
-        .equ    KO_q35_k_embed_q4k, 0x108c00
-        .equ    KO_q35_k_embed_q5k, 0x109e00
-        .equ    KO_q35_k_embed_q6k, 0x10b100
-        .equ    KO_q35_k_rmsnorm_256, 0x10bf00
-        .equ    KO_q35_k_norm_quant256, 0x10c900
-        .equ    KO_q35_k_gemv_q8_planar, 0x10d900
-        .equ    KO_q35_k_matvec_q6_k_q8_1, 0x10e800
-        .equ    KO_q35_k_gemm_q4k_hmma_sm86, 0x10f500
-        .equ    KO_q35_k_gemm_q5k_hmma_sm86, 0x111600
-        .equ    KO_q35_k_gemm_q6k_hmma_sm86, 0x113c00
-        .equ    KO_q35_k_gemv_q4k_1w, 0x115d00
-        .equ    KO_q35_k_gemv_q5k_1w, 0x116c00
-        .equ    KO_q35_k_gemv_q5k_b4, 0x117d00
-        .equ    KO_q35_k_gemv_q5k_b2, 0x118d00
-        .equ    KO_q35_k_gemv_q6k_1w, 0x119900
-        .equ    KO_q35_k_gemv_q6k_b4, 0x11a300
-        .equ    KO_q35_k_gemv_q6k_b2, 0x11b300
-        .equ    KO_q35_k_swiglu_batch_f32, 0x11bf00
-        .equ    KO_q35_k_conv4_l2_fused, 0x11c400
-        .equ    KO_q35_k_delta_gates_precompute, 0x11cf00
-        .equ    KO_q35_k_delta128_prefill, 0x11d400
-        .equ    KO_q35_k_delta_gates_log_precompute, 0x120600
-        .equ    KO_q35_k_delta_chunk_prep, 0x120c00
-        .equ    KO_q35_k_delta_chunk_state, 0x128e00
-        .equ    KO_q35_k_delta128_fast, 0x12a400
-        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x12af00
-        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x12b400
-        .equ    KO_q35_k_flash256_half, 0x12c200
-        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x12f200
-        .equ    KO_q35_k_attn_gate_256_stripes, 0x131a00
-        .equ    KO_q35_k_attn_merge_stripes, 0x132500
-        .equ    KO_q35_k_attn_gate_256_half, 0x133000
-        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x134000
-        .equ    KO_k_f16p, 0x136600
-        .equ    KO_k_att128, 0x136a00
-        .equ    KO_k_att256, 0x13ab00
-        .equ    KO_k_att128f, 0x143a00
-        .equ    KO_k_quant_q8_xs_batch, 0x147800
-        .equ    KO_k_swiglu_quant_q8_xs_batch, 0x148000
-        .equ    KO_k_kq4_imma_128, 0x148a00
-        .equ    KO_k_kq4_glu_128, 0x150600
-        .equ    KO_k_kq4g_imma_128, 0x159c00
-        .equ    KO_k_kq5g_imma_128, 0x161e00
-        .equ    KO_k_kq6_imma_128, 0x16a700
-        .equ    KO_k_kq6_glu_128, 0x174e00
-        .equ    KO_k_kq6g_imma_128, 0x180f00
-        .equ    KO_k_kq_fixup_128, 0x18bb00
-        .equ    KO_k_kq_fixup_128w, 0x18cd00
-        .equ    KO_k_kq_fixup_128e, 0x18e400
-        .equ    KO_k_kq4_imma_128r, 0x18fb00
+        .equ    KO_k_x_rope_b_h64, 0xd7800
+        .equ    KO_k_x_rope_p_h64, 0xd8000
+        .equ    KO_k_x_attn_h64, 0xd8600
+        .equ    KO_k_x_attn_t_h64, 0xdb900
+        .equ    KO_k_x_attn_w_h64, 0xdf100
+        .equ    KO_k_x_attn_tw_h64, 0xe3000
+        .equ    KO_k_x_attn_b_h64, 0xe7400
+        .equ    KO_k_x_attn_bw_h64, 0xef000
+        .equ    KO_k_x_attn_c_h64, 0xf8000
+        .equ    KO_k_x_attn_m_h64, 0xfda00
+        .equ    KO_k_x_attn_cw_h64, 0xfeb00
+        .equ    KO_k_x_attn_mw_h64, 0x104600
+        .equ    KO_k_h_attn, 0x106300
+        .equ    KO_k_h_attn_w, 0x10ad00
+        .equ    KO_k_h_attn_1, 0x10ff00
+        .equ    KO_k_h_attn_1b, 0x111d00
+        .equ    KO_k_h_attn_1bw, 0x113d00
+        .equ    KO_k_h_attn_1bo, 0x11b700
+        .equ    KO_k_h_rope, 0x11d800
+        .equ    KO_k_h_rope_b, 0x11df00
+        .equ    KO_k_h_embed_q80, 0x11e700
+        .equ    KO_k_h_mv_q80, 0x11eb00
+        .equ    KO_k_h_quant_q8, 0x11f100
+        .equ    KO_k_x_gr_mx, 0x11fa00
+        .equ    KO_k_x_gr_mxs, 0x121800
+        .equ    KO_k_x_go_act, 0x124100
+        .equ    KO_k_x_norm_qf, 0x125900
+        .equ    KO_k_x_go_rdots, 0x12ac00
+        .equ    KO_k_x_nm_rdots, 0x12c800
+        .equ    KO_k_x_go_rdots2, 0x12e300
+        .equ    KO_k_x_moe_sumb, 0x131700
+        .equ    KO_k_x_add_bias, 0x132b00
+        .equ    KO_k_x_gs_mx, 0x132e00
+        .equ    KO_k_x_gs_q80, 0x13b600
+        .equ    KO_k_x_gs_q4k, 0x143200
+        .equ    KO_k_moe_rt_rows, 0x150300
+        .equ    KO_k_moe_rt_split, 0x150600
+        .equ    KO_k_gate_add, 0x150900
+        .equ    KO_k_copy16, 0x151000
+        .equ    KO_k_q4_hc_act, 0x151200
+        .equ    KO_k_q4_hc_add, 0x151500
+        .equ    KO_k_q4_gnorm_sig, 0x151b00
+        .equ    KO_k_q4_delta_gates, 0x152000
+        .equ    KO_k_q4_mv_bf16, 0x152500
+        .equ    KO_k_q4_fill, 0x152b00
+        .equ    KO_k_q4_bucket_slots, 0x152d00
+        .equ    KO_k_embed_q4_k, 0x153200
+        .equ    KO_k_embed_q6_k, 0x153700
+        .equ    KO_k_embed_batch_q4_k, 0x153c00
+        .equ    KO_k_embed_batch_q6_k, 0x154100
+        .equ    KO_k_rmsnorm, 0x154600
+        .equ    KO_k_rmsnorm_q8_1, 0x154e00
+        .equ    KO_k_quant_q8_1_vec, 0x155700
+        .equ    KO_k_matvec_q4_k_q8_1_4w, 0x155c00
+        .equ    KO_k_matvec_q6_k_q8_1_4w, 0x156700
+        .equ    KO_k_fused_qk_rope_gqa_f16, 0x157400
+        .equ    KO_k_swiglu_vec, 0x15ac00
+        .equ    KO_k_rmsnorm_batch_outf16, 0x15af00
+        .equ    KO_k_gemm_q4_k_hmma_sm86, 0x15b700
+        .equ    KO_k_gemm_q6_k_hmma_sm86, 0x15ef00
+        .equ    KO_k_gemm_q4_k_hmma_64x128, 0x161b00
+        .equ    KO_k_gemm_q6_k_hmma_64x128, 0x164a00
+        .equ    KO_k_qk_norm_rope_kv_batch_f16, 0x166f00
+        .equ    KO_k_causal_gqa_batch_f16_outf16, 0x167900
+        .equ    KO_k_causal_gqa_hmma_batch_f16_outf16, 0x168f00
+        .equ    KO_k_swiglu_batch_outf16, 0x16b900
+        .equ    KO_k_copy_last_x, 0x16bf00
+        .equ    KO_q35_k_q8_planar, 0x16c200
+        .equ    KO_q35_k_quant_q8_1_vec, 0x16c500
+        .equ    KO_q35_k_embed_q4k, 0x16ca00
+        .equ    KO_q35_k_embed_q5k, 0x16dc00
+        .equ    KO_q35_k_embed_q6k, 0x16ef00
+        .equ    KO_q35_k_rmsnorm_256, 0x16fd00
+        .equ    KO_q35_k_norm_quant256, 0x170700
+        .equ    KO_q35_k_gemv_q8_planar, 0x171700
+        .equ    KO_q35_k_matvec_q6_k_q8_1, 0x172600
+        .equ    KO_q35_k_gemm_q4k_hmma_sm86, 0x173300
+        .equ    KO_q35_k_gemm_q5k_hmma_sm86, 0x175400
+        .equ    KO_q35_k_gemm_q6k_hmma_sm86, 0x177a00
+        .equ    KO_q35_k_gemv_q4k_1w, 0x179b00
+        .equ    KO_q35_k_gemv_q5k_1w, 0x17aa00
+        .equ    KO_q35_k_gemv_q5k_b4, 0x17bb00
+        .equ    KO_q35_k_gemv_q5k_b2, 0x17cb00
+        .equ    KO_q35_k_gemv_q6k_1w, 0x17d700
+        .equ    KO_q35_k_gemv_q6k_b4, 0x17e100
+        .equ    KO_q35_k_gemv_q6k_b2, 0x17f100
+        .equ    KO_q35_k_swiglu_batch_f32, 0x17fd00
+        .equ    KO_q35_k_conv4_l2_fused, 0x180200
+        .equ    KO_q35_k_delta_gates_precompute, 0x180d00
+        .equ    KO_q35_k_delta128_prefill, 0x181200
+        .equ    KO_q35_k_delta_gates_log_precompute, 0x184400
+        .equ    KO_q35_k_delta_chunk_prep, 0x184a00
+        .equ    KO_q35_k_delta_chunk_state, 0x18cc00
+        .equ    KO_q35_k_delta128_fast, 0x18e200
+        .equ    KO_q35_k_rmsnorm_swiglu_heads, 0x18ed00
+        .equ    KO_q35_k_qk_norm_rope_kv_half, 0x18f200
+        .equ    KO_q35_k_flash256_half, 0x190000
+        .equ    KO_q35_k_attn_gate_256_prefill_half, 0x193000
+        .equ    KO_q35_k_attn_gate_256_stripes, 0x195800
+        .equ    KO_q35_k_attn_merge_stripes, 0x196300
+        .equ    KO_q35_k_attn_gate_256_half, 0x196e00
+        .equ    KO_q35_k_gemm_q5k_hmma_t, 0x197e00
+        .equ    KO_k_f16p, 0x19a400
+        .equ    KO_k_att128, 0x19a800
+        .equ    KO_k_att256, 0x19e900
+        .equ    KO_k_att128f, 0x1a7800
+        .equ    KO_k_quant_q8_xs_batch, 0x1ab600
+        .equ    KO_k_swiglu_quant_q8_xs_batch, 0x1abe00
+        .equ    KO_k_kq4_imma_128, 0x1ac800
+        .equ    KO_k_kq4_glu_128, 0x1b4400
+        .equ    KO_k_kq4g_imma_128, 0x1bda00
+        .equ    KO_k_kq5g_imma_128, 0x1c5c00
+        .equ    KO_k_kq6_imma_128, 0x1ce500
+        .equ    KO_k_kq6_glu_128, 0x1d8c00
+        .equ    KO_k_kq6g_imma_128, 0x1e4d00
+        .equ    KO_k_kq_fixup_128, 0x1ef900
+        .equ    KO_k_kq_fixup_128w, 0x1f0b00
+        .equ    KO_k_kq_fixup_128e, 0x1f2200
+        .equ    KO_k_kq4_imma_128r, 0x1f3900
 // Their registers, shared memory and block
         .equ    KR_k_causal_gqa_batch_f16_outf16, 64
         .equ    KS_k_causal_gqa_batch_f16_outf16, 0x4000
@@ -196,6 +229,18 @@
         .equ    KR_k_gemm_q6_k_hmma_sm86, 128
         .equ    KS_k_gemm_q6_k_hmma_sm86, 0x4000
         .equ    KB_k_gemm_q6_k_hmma_sm86, 128
+        .equ    KR_k_h_attn_1bw, 128
+        .equ    KS_k_h_attn_1bw, 0x8000
+        .equ    KB_k_h_attn_1bw, 512
+        .equ    KR_k_h_attn_w, 128
+        .equ    KS_k_h_attn_w, 0x4000
+        .equ    KB_k_h_attn_w, 64
+        .equ    KR_k_h_embed_q80, 72
+        .equ    KS_k_h_embed_q80, 0x400
+        .equ    KB_k_h_embed_q80, 256
+        .equ    KR_k_h_rope_b, 64
+        .equ    KS_k_h_rope_b, 0x400
+        .equ    KB_k_h_rope_b, 32
         .equ    KR_k_matvec_q4_k_q8_1_4w, 48
         .equ    KS_k_matvec_q4_k_q8_1_4w, 0x400
         .equ    KB_k_matvec_q4_k_q8_1_4w, 128
@@ -223,6 +268,9 @@
         .equ    KR_k_swiglu_vec, 24
         .equ    KS_k_swiglu_vec, 0x400
         .equ    KB_k_swiglu_vec, 256
+        .equ    KR_k_x_add_bias, 24
+        .equ    KS_k_x_add_bias, 0x400
+        .equ    KB_k_x_add_bias, 256
         .equ    KR_k_x_argmax_p1, 32
         .equ    KS_k_x_argmax_p1, 0x400
         .equ    KB_k_x_argmax_p1, 256
@@ -247,24 +295,45 @@
         .equ    KR_k_x_attn_b, 248
         .equ    KS_k_x_attn_b, 0x18000
         .equ    KB_k_x_attn_b, 256
+        .equ    KR_k_x_attn_bw_h64, 248
+        .equ    KS_k_x_attn_bw_h64, 0x18000
+        .equ    KB_k_x_attn_bw_h64, 256
         .equ    KR_k_x_attn_c, 248
         .equ    KS_k_x_attn_c, 0x2400
         .equ    KB_k_x_attn_c, 128
+        .equ    KR_k_x_attn_cw_h64, 248
+        .equ    KS_k_x_attn_cw_h64, 0x2400
+        .equ    KB_k_x_attn_cw_h64, 128
         .equ    KR_k_x_attn_m, 72
         .equ    KS_k_x_attn_m, 0x1000
         .equ    KB_k_x_attn_m, 128
+        .equ    KR_k_x_attn_m_h64, 72
+        .equ    KS_k_x_attn_m_h64, 0x1000
+        .equ    KB_k_x_attn_m_h64, 128
         .equ    KR_k_x_attn_ma, 72
         .equ    KS_k_x_attn_ma, 0x1000
         .equ    KB_k_x_attn_ma, 128
         .equ    KR_k_x_attn_ma_h64, 72
         .equ    KS_k_x_attn_ma_h64, 0x1000
         .equ    KB_k_x_attn_ma_h64, 128
+        .equ    KR_k_x_attn_mw_h64, 72
+        .equ    KS_k_x_attn_mw_h64, 0x1000
+        .equ    KB_k_x_attn_mw_h64, 128
         .equ    KR_k_x_attn_p, 248
         .equ    KS_k_x_attn_p, 0x18000
         .equ    KB_k_x_attn_p, 256
         .equ    KR_k_x_attn_t, 136
         .equ    KS_k_x_attn_t, 0xc200
         .equ    KB_k_x_attn_t, 128
+        .equ    KR_k_x_attn_tw_h64, 136
+        .equ    KS_k_x_attn_tw_h64, 0xc200
+        .equ    KB_k_x_attn_tw_h64, 128
+        .equ    KR_k_x_attn_w_h64, 128
+        .equ    KS_k_x_attn_w_h64, 0x8000
+        .equ    KB_k_x_attn_w_h64, 128
+        .equ    KR_k_x_bucket, 48
+        .equ    KS_k_x_bucket, 0x400
+        .equ    KB_k_x_bucket, 128
         .equ    KR_k_x_conv35, 72
         .equ    KS_k_x_conv35, 0x400
         .equ    KB_k_x_conv35, 32
@@ -295,6 +364,12 @@
         .equ    KR_k_x_cv_q6kg, 72
         .equ    KS_k_x_cv_q6kg, 0x400
         .equ    KB_k_x_cv_q6kg, 256
+        .equ    KR_k_x_cvf_q5kg, 136
+        .equ    KS_k_x_cvf_q5kg, 0x400
+        .equ    KB_k_x_cvf_q5kg, 128
+        .equ    KR_k_x_cvf_q6kg, 136
+        .equ    KS_k_x_cvf_q6kg, 0x400
+        .equ    KB_k_x_cvf_q6kg, 128
         .equ    KR_k_x_delta35, 240
         .equ    KS_k_x_delta35, 0x400
         .equ    KB_k_x_delta35, 128
@@ -328,24 +403,87 @@
         .equ    KR_k_x_gate35, 104
         .equ    KS_k_x_gate35, 0x400
         .equ    KB_k_x_gate35, 32
+        .equ    KR_k_x_geglu, 64
+        .equ    KS_k_x_geglu, 0x400
+        .equ    KB_k_x_geglu, 256
+        .equ    KR_k_x_gm_q4kg, 248
+        .equ    KS_k_x_gm_q4kg, 0x400
+        .equ    KB_k_x_gm_q4kg, 128
+        .equ    KR_k_x_gm_q80, 248
+        .equ    KS_k_x_gm_q80, 0x400
+        .equ    KB_k_x_gm_q80, 128
         .equ    KR_k_x_gnorm35, 72
         .equ    KS_k_x_gnorm35, 0x400
         .equ    KB_k_x_gnorm35, 32
+        .equ    KR_k_x_go_act, 64
+        .equ    KS_k_x_go_act, 0x400
+        .equ    KB_k_x_go_act, 256
+        .equ    KR_k_x_go_rdots, 136
+        .equ    KS_k_x_go_rdots, 0x400
+        .equ    KB_k_x_go_rdots, 128
+        .equ    KR_k_x_go_rdots2, 136
+        .equ    KS_k_x_go_rdots2, 0x400
+        .equ    KB_k_x_go_rdots2, 64
+        .equ    KR_k_x_gr_mx, 88
+        .equ    KS_k_x_gr_mx, 0x400
+        .equ    KB_k_x_gr_mx, 128
+        .equ    KR_k_x_gr_mxs, 104
+        .equ    KS_k_x_gr_mxs, 0x400
+        .equ    KB_k_x_gr_mxs, 128
         .equ    KR_k_x_gr_q4k, 96
         .equ    KS_k_x_gr_q4k, 0x400
         .equ    KB_k_x_gr_q4k, 128
+        .equ    KR_k_x_gr_q4kg, 96
+        .equ    KS_k_x_gr_q4kg, 0x400
+        .equ    KB_k_x_gr_q4kg, 128
         .equ    KR_k_x_gr_q6k, 96
         .equ    KS_k_x_gr_q6k, 0x400
         .equ    KB_k_x_gr_q6k, 128
         .equ    KR_k_x_gr_q80, 88
         .equ    KS_k_x_gr_q80, 0x400
         .equ    KB_k_x_gr_q80, 128
+        .equ    KR_k_x_gs_mx, 240
+        .equ    KS_k_x_gs_mx, 0x12000
+        .equ    KB_k_x_gs_mx, 256
         .equ    KR_k_x_gs_q4k, 240
         .equ    KS_k_x_gs_q4k, 0x12000
         .equ    KB_k_x_gs_q4k, 256
+        .equ    KR_k_x_gs_q4kg, 240
+        .equ    KS_k_x_gs_q4kg, 0x12000
+        .equ    KB_k_x_gs_q4kg, 256
         .equ    KR_k_x_gs_q80, 240
         .equ    KS_k_x_gs_q80, 0x12000
         .equ    KB_k_x_gs_q80, 256
+        .equ    KR_k_x_gt_mx, 248
+        .equ    KS_k_x_gt_mx, 0x400
+        .equ    KB_k_x_gt_mx, 128
+        .equ    KR_k_x_gt_q40, 248
+        .equ    KS_k_x_gt_q40, 0x400
+        .equ    KB_k_x_gt_q40, 128
+        .equ    KR_k_x_gt_q80, 248
+        .equ    KS_k_x_gt_q80, 0x400
+        .equ    KB_k_x_gt_q80, 128
+        .equ    KR_k_x_gv_q4kg, 104
+        .equ    KS_k_x_gv_q4kg, 0x400
+        .equ    KB_k_x_gv_q4kg, 128
+        .equ    KR_k_x_gv_q5kg, 136
+        .equ    KS_k_x_gv_q5kg, 0x400
+        .equ    KB_k_x_gv_q5kg, 128
+        .equ    KR_k_x_gv_q6kg, 136
+        .equ    KS_k_x_gv_q6kg, 0x400
+        .equ    KB_k_x_gv_q6kg, 128
+        .equ    KR_k_x_gv_q80, 88
+        .equ    KS_k_x_gv_q80, 0x400
+        .equ    KB_k_x_gv_q80, 128
+        .equ    KR_k_x_gw_mx, 252
+        .equ    KS_k_x_gw_mx, 0x15800
+        .equ    KB_k_x_gw_mx, 256
+        .equ    KR_k_x_gw_q4kg, 252
+        .equ    KS_k_x_gw_q4kg, 0x15800
+        .equ    KB_k_x_gw_q4kg, 256
+        .equ    KR_k_x_gw_q80, 252
+        .equ    KS_k_x_gw_q80, 0x15800
+        .equ    KB_k_x_gw_q80, 256
         .equ    KR_k_x_last, 24
         .equ    KS_k_x_last, 0x400
         .equ    KB_k_x_last, 256
@@ -355,6 +493,15 @@
         .equ    KR_k_x_mm_q80, 200
         .equ    KS_k_x_mm_q80, 0x400
         .equ    KB_k_x_mm_q80, 128
+        .equ    KR_k_x_moe_sum, 56
+        .equ    KS_k_x_moe_sum, 0x400
+        .equ    KB_k_x_moe_sum, 256
+        .equ    KR_k_x_moe_sum_r, 64
+        .equ    KS_k_x_moe_sum_r, 0x400
+        .equ    KB_k_x_moe_sum_r, 256
+        .equ    KR_k_x_moe_sumb, 80
+        .equ    KS_k_x_moe_sumb, 0x400
+        .equ    KB_k_x_moe_sumb, 256
         .equ    KR_k_x_mv_q4k, 72
         .equ    KS_k_x_mv_q4k, 0x400
         .equ    KB_k_x_mv_q4k, 128
@@ -364,12 +511,18 @@
         .equ    KR_k_x_mv_q80, 48
         .equ    KS_k_x_mv_q80, 0x400
         .equ    KB_k_x_mv_q80, 128
+        .equ    KR_k_x_nm_act, 64
+        .equ    KS_k_x_nm_act, 0x400
+        .equ    KB_k_x_nm_act, 256
         .equ    KR_k_x_norm, 56
         .equ    KS_k_x_norm, 0x400
         .equ    KB_k_x_norm, 32
         .equ    KR_k_x_norm_q, 72
         .equ    KS_k_x_norm_q, 0x400
         .equ    KB_k_x_norm_q, 32
+        .equ    KR_k_x_norm_qf, 80
+        .equ    KS_k_x_norm_qf, 0x3400
+        .equ    KB_k_x_norm_qf, 32
         .equ    KR_k_x_quant, 56
         .equ    KS_k_x_quant, 0x400
         .equ    KB_k_x_quant, 256
@@ -382,18 +535,27 @@
         .equ    KR_k_x_rope_b, 64
         .equ    KS_k_x_rope_b, 0x400
         .equ    KB_k_x_rope_b, 32
+        .equ    KR_k_x_rope_b_h64, 64
+        .equ    KS_k_x_rope_b_h64, 0x400
+        .equ    KB_k_x_rope_b_h64, 32
         .equ    KR_k_x_rope_p, 64
         .equ    KS_k_x_rope_p, 0x400
         .equ    KB_k_x_rope_p, 32
         .equ    KR_k_x_rope_r, 64
         .equ    KS_k_x_rope_r, 0x400
         .equ    KB_k_x_rope_r, 32
+        .equ    KR_k_x_route, 112
+        .equ    KS_k_x_route, 0x400
+        .equ    KB_k_x_route, 32
         .equ    KR_k_x_scale, 24
         .equ    KS_k_x_scale, 0x400
         .equ    KB_k_x_scale, 256
         .equ    KR_k_x_swiglu, 56
         .equ    KS_k_x_swiglu, 0x400
         .equ    KB_k_x_swiglu, 256
+        .equ    KR_k_x_tiles, 56
+        .equ    KS_k_x_tiles, 0x400
+        .equ    KB_k_x_tiles, 32
         .equ    KR_q35_k_attn_gate_256_half, 64
         .equ    KS_q35_k_attn_gate_256_half, 0x1400
         .equ    KB_q35_k_attn_gate_256_half, 128

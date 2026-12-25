@@ -415,8 +415,10 @@ x_ml_glu:
     mov dword [rel xm_tile],64          ; tokens a tile
     cmp r8d,WT_Q4_0
     je .q40
+%ifndef SASS_SM120                      ; (sm120's build has no tiles of 128 rows)
     test dword [rel ops_mode],PM_NEW
     jnz .words
+%endif
     cmp r8d,WT_Q4_K
     je .q4
     call x_new

@@ -38,8 +38,8 @@ FAMILIES = (0, 1, 2)                    # rows of any family, and of the dense Q
 EXPERTS = {"a_xgm", "q_xgm6", "a_xwv", "a_xmr", "x_mg", "x_mg_grp", "a_x35_ip", "a_x35_glu1q8", "a_x35_glubq8", "a_x35_ga",
            "a_x_rope35", "a_x_attn35"}
 QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_rows.inc): this engine has no Qwen4
-PROGRAMS = ["qwen3", "qwen35"]
-CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
+PROGRAMS = ["qwen3", "qwen35", "gptoss"]
+CHIP_FAMILIES = ["qwen3", "qwen35", "gptoss"]        # the bits of chips.s
 PM_FAST, PM_EXACT, PM_XTEST, ROW = 1, 2, 4, 96
 # fast mode's kernels, upstream's: object -> names, whole or up to a prefix's rest.  A row of the pack that names another
 # one is left out: a file that needs it is refused
@@ -254,6 +254,8 @@ def pack():
             pass                            # a row of both modes
         elif mode & PM_FAST and not exact and mine and fam in FAMILIES and not (args or "").startswith(NOT_FAST):
             pass
+        elif mode & PM_FAST and not exact and (pred or "").endswith(("_o", "p_oss")):        # gpt-oss's (moe120_rows.inc)
+            pass
         elif not exact and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:
@@ -285,9 +287,9 @@ def pack():
     k = ["// kernels120.inc -- written by gen.py; do not edit.  Where each kernel starts in the image."]
     k += ["        .equ    KO_%s, 0x%x" % (n, v) for n, v in sorted(kernels.items(), key=lambda p: p[1])]
     # what the writers start themselves (QNEW): registers, shared memory, block, as the row or the x86-64 writer has them
-    for name in ("exact_args.inc", "exact_q35_args.inc"):
+    for name in ("exact_args.inc", "exact_q35_args.inc", "exact_moe_args.inc", "moe_lists_args.inc", "heads_args.inc"):
         with open(os.path.join(PACK, name)) as f:
-            for n, *v in re.findall(r"^\s*QNEW (k_x_\w+), *(\w+), *(\w+), *(\w+), *0, *0", f.read(), re.M):
+            for n, *v in re.findall(r"^\s*QNEW (k_x_\w+), *(\d+), *(\w+), *(\d+), *\d+, *0", f.read(), re.M):
                 numbers.setdefault(n, [int(x, 0) for x in v])
     k += ["// Their registers, shared memory and block"]
     k += ["        .equ    KR_%s, %d\n        .equ    KS_%s, 0x%x\n        .equ    KB_%s, %d" % (n, v[0], n, v[1], n, v[2]) for n, v in sorted(numbers.items())]

@@ -499,6 +499,10 @@ x_moe_ran:
 
 ; x_ran_here() -> eax 1: x_ran has this file's architecture with this GPU, else 0
 x_ran_here:
+%ifdef SASS_SM120                      ; (x_ran's cards are none of Blackwell's, whatever their SMs)
+    xor eax,eax
+    ret
+%endif
     push rdi
     push rbx
     call kh_sm89

@@ -245,6 +245,7 @@ a_x_attn:
 // att_groups() -> w9 CTAs in x for the kernels of groups of 4: a group of 8 (of
 // heads of 256: of 6 and 7, too) is two on one KV head, which take 8 less the
 // group's heads twice
+        .globl  att_groups
 att_groups:
         ldr     w10, [x1, #ATA_NH]
         ldr     w9, [x1, #ATA_NKV]

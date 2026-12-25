@@ -4992,6 +4992,7 @@ rope_angles_init:
     push rbx
     mov edi,[rel ops_ctx+OC_MAX_CHUNK]
     shl edi,10
+    add edi,4096                        ; (the indexer's rows after them)
     mov esi,ALLOC_BARVRAM & ~8
     call fam_alloc
     test rax,rax
@@ -5068,7 +5069,9 @@ rope_angles_init:
     pop rbx
     ret
 
-; rope_angles(edi = start, esi = rows): the rows' angles into the table
+; rope_angles(edi = start, esi = rows): the rows' angles into the table. For Qwen4's indexer one row more, the
+; first position's of the block that the rows find begun; and after two rows, which can be two tokens side by side
+; (draft.inc), each one's two as a call of its own has them: rows 3 and 4, 5 and 6 (exact_q4_args.inc q4_angles)
 rope_angles:
     cmp qword [rel g_angles_va],0
     je .r
@@ -5107,21 +5110,32 @@ rope_angles:
     sub rdx,rsi
     mov rdi,[rel g_angles_va]
     call stream
-.d: call rope_begun                      ; Qwen4's indexer: after them the first position's of the block
-    jne .sent                           ; that the rows find begun
-    mov eax,r12d
-    and eax,-4
+.d: call rope_begun
+    jne .sent
     lea rdi,[rel rope_host]
+    xor ebx,ebx
+.more:
+    call .index
     call rope_live
-    mov rdx,[rel g_rope_dims]
-    shl rdx,2
-    mov eax,r13d
-    imul rax,rdx
+    inc ebx
+    cmp ebx,1
+    je .two
+    cmp ebx,5
+    jb .more
+    jmp .put
+.two:
+    cmp r13d,2
+    je .more
+.put:
+    mov rdx,rdi
     lea rsi,[rel rope_host]
+    sub rdx,rsi
+    mov eax,r13d
+    imul rax,[rel g_rope_dims]
     mov rdi,[rel g_angles_va]
-    add rdi,rax
+    lea rdi,[rdi+rax*4]
     call stream
-    inc r13d
+    add r13d,ebx
 .sent:
     mov rdi,[rel g_angles_va]
     mov esi,r13d
@@ -5132,6 +5146,19 @@ rope_angles:
     pop r12
     pop rbx
 .r: ret
+.index:                                 ; ebx = the row after the call's -> eax: its position
+    lea eax,[rbx-1]
+    shr eax,1                           ; (1, 2: the first token's own and its block's; 3, 4 the second's)
+    test ebx,ebx
+    jnz .i1
+    xor eax,eax
+.i1:
+    add eax,r12d
+    test ebx,1
+    jnz .i2
+    and eax,-4
+.i2:
+    ret
 .exact:                                 ; cos and sin as the CPU engines' tables
     xor ebx,ebx
 .xp:
@@ -5148,20 +5175,32 @@ rope_angles:
     inc ebx
     cmp ebx,r13d
     jb .xp
-    call rope_begun                     ; (the block's, as above)
+    call rope_begun                     ; (the indexer's, as above)
     jne .all
+    xor ebx,ebx
+.xm:
     mov rcx,[rel g_rope_dims]
-    mov eax,r13d
-    inc r13d
+    lea eax,[r13+rbx]
     imul rax,rcx
     shr rcx,1
     lea rdi,[rel rope_host]
     lea rdi,[rdi+rax*4]
     lea rsi,[rdi+rcx*4]
     lea rdx,[rel rope_freq]
-    mov r8d,r12d
-    and r8d,-4
+    call .index
+    mov r8d,eax
     call compute_rope_cs
+    inc ebx
+    cmp ebx,1
+    je .x2
+    cmp ebx,5
+    jb .xm
+    jmp .x5
+.x2:
+    cmp r13d,2
+    je .xm
+.x5:
+    add r13d,ebx
 .all:
     mov eax,r13d
     imul rax,[rel g_rope_dims]

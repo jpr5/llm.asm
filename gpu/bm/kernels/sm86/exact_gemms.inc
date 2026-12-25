@@ -479,7 +479,8 @@
 %%on:
 %endmacro
 ; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0; 5: NVFP4), deep:
-; the weights two chunks ahead, and with lists a grid of (1, M / 64, the places of [0x1c8]) (k_x_nm_tiles)
+; the weights two chunks ahead, and with lists, as for NVFP4, a grid of (1, M / 64, the places of [0x1c8])
+; (k_x_nm_tiles)
 %macro XGSM 3
 align 256
 %1:
@@ -524,7 +525,7 @@ align 256
     S_IADD3_I           175, R63, -1, RZ, CTRL_ALU(1)
     S_IADD3_I           163, R63, -1, RZ, CTRL_ALU(6)
     %endif
-    %if %3
+    %if %3 || %2 == 5
     ; with lists the CTA's place in k_x_nm_tiles' (exact_nmoe.inc): expert, tile and tokens
     S_MOV_C0            R54, 0x1c8, CTRL_ALU(1)
     S_MOV_C0            R55, 0x1cc, CTRL_ALU(1)
@@ -551,7 +552,7 @@ align 256
     S_SHF_R_U32_I       173, R54, 1, CTRL_ALU(1)               ; wn
     S_ISETP_U32_I       CMP_NE, P4, R62, 0, CTRL_ALU(1)        ; a list
     S_ISETP_U32_I       CMP_NE, P3, R49, 0, CTRL_ALU(1)
-    %if %3
+    %if %3 || %2 == 5
     S_NOP               CTRL_YLD(13)
     %else
     S_IMAD_WIDE_U32_I   R52, R43, 4, R52, CTRL_YLD(13)

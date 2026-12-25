@@ -207,8 +207,15 @@ x_ml_glu:
     cmp dword [rbx+OPA_WT],WT_Q4_0
     je .tiles
     cmp dword [rbx+OPA_WT2],WT_Q4_0
+    je .tiles
+    cmp dword [rbx+OPA_WT],WT_NVFP4
+    je .tilesx
+    cmp dword [rbx+OPA_WT2],WT_NVFP4
     jne .up
-.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40
+.tilesx:                                ; (fast mode's: x_tiles)
+    test dword [rel ops_mode],PM_FTEST
+    jnz .up
+.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40 and k_x_gs_nv
     QNEW k_x_nm_tiles, 80, 0x400, 32, 0, 0
     test rax,rax
     jz .r
@@ -609,6 +616,7 @@ x_ml_glu:
     jnz .words
 %endif
     mov dword [rel xm_rtile],32
+    mov dword [rel xm_placed],1
     QNEW k_x_gs_nv, 240, 0x12000, 256, 26, 0
     jmp .kindr
 .q4:
@@ -726,6 +734,8 @@ x_ml_glu:
     je .rt
     mov rax,[rel xm_places]
     mov [rdi+0x1c8],rax
+    cmp dword [rel xm_rtile],32         ; (k_x_gs_nv: 32 rows)
+    je .pl
     mov dword [rdi+0x1d0],XGS_ROWS      ; groups of 64 rows a CTA
     add esi,XGS_ROWS-1
     mov eax,esi
@@ -733,6 +743,7 @@ x_ml_glu:
     mov ecx,XGS_ROWS
     div ecx
     mov esi,eax
+.pl:
     call ml_tiles
     mov r8d,eax
     mov ecx,1

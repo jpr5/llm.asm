@@ -120,10 +120,10 @@ def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rtile=64, r
     if kname.startswith("k_x_gd_"):
         grid = (grid[0], (grid[1] + rows - 1) // rows, grid[2])
         p.d(0x1d0, rows)
-        if c.E > 1:                                         # (a CTA a tile of k_x_nm_tiles', two places more)
-            n = int(((cnt + 63) // 64).sum()) + 2
-            p.q(0x1c8, places(K, mem, np.asarray(cnt, np.uint32), c.B, n)[0])
-            grid = (1, grid[1], n)
+    if c.E > 1 and (kname.startswith("k_x_gd_") or kname == "k_x_gs_nv"):       # (a CTA a tile of k_x_nm_tiles', two places more)
+        n = int(((cnt + 63) // 64).sum()) + 2
+        p.q(0x1c8, places(K, mem, np.asarray(cnt, np.uint32), c.B, n)[0])
+        grid = (1, grid[1], n)
     K.launch(kname, grid, block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
     ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d groups of rows a CTA" % rows if rows > 1 else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),

@@ -94,6 +94,7 @@ From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the las
 | `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
 | `engine=` `TIE_EXACT=` `TIE_FAST=` | 3 10 | an option the engine doesn't know stops the boot; `TIE_FAST=` is for a test on a card, and anything but `t` means no | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` `gpu/vfio/refuse_test.py: TIE_FAST` |
 | `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
+| `TIE_OFF_AFTER=` | 3 | the no-OS GPU image alone; whoever sets the user data can stop the machine anyway; a value not understood is ignored | `gpu/vfio/off_test.py` |
 | `TIE_DRAFT=` | 3 9 | the engine by itself: anything but `1` means no; a file or a card that can't draft starts without, and an answer is the same either way | `make test-gpu-draft-switch` `gpu/vfio/draft_test.py` `make test-gpu-draft` |
 | `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
 | `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |

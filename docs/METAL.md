@@ -864,13 +864,13 @@ Checked on the M5 Max on December 25, 2026, with ggml-org's `gpt-oss-20b-MXFP4.g
 
 Speed, beside llama.cpp's Metal backend (1.1.1, build 12977, Homebrew's) on the same file, `gpu/metal/tests/bench.sh`:
 three rounds, the engines in turns, medians in tok/s. The Mac was in use meanwhile, with a load of 40 to 90 on its 18
-cores, so these aren't the speeds of a quiet one:
+cores, so these aren't the speeds of a quiet one (exact mode ran afterwards, by itself):
 
-| test | tie-metal, fast | llama.cpp Metal |
-|---|---:|---:|
-| reading 512 tokens | 3,516 (3,466-3,560) | 3,270 (3,191-3,319) |
-| reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) |
-| writing 128 tokens | 59.6 (59.1-59.7) | 92.0 (82.5-95.4) |
+| test | tie-metal, fast | llama.cpp Metal | tie-metal, exact |
+|---|---:|---:|---:|
+| reading 512 tokens | 3,516 (3,466-3,560) | 3,270 (3,191-3,319) | 148 |
+| reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) | 144 |
+| writing 128 tokens | 59.6 (59.1-59.7) | 92.0 (82.5-95.4) | 48.0 |
 
 TIE writes more slowly there. The GPU is busy all that time. Qwen3-4B lost as much on a loaded Mac and was level on a
 quiet one ([Dec 18](#dec-18-decode-gemvs-by-block-count-argmax-in-two-launches)); gpt-oss hasn't been measured on a quiet one.

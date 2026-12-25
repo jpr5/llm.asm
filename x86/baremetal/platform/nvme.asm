@@ -40,7 +40,8 @@
 %define IO_N            64              ; entries of the I/O queue, or as many as the controller takes
 %define PIECE_MAX       0x20000         ; 128 KiB a read: 32 pages, 31 of them in its list
 ; a queue: its entries, their number, where the next goes, the next answer, its phase, its id, and
-; a bit for the number of each command under way
+; a bit for each command under way, and what the numbers of these have above their five lowest bits: another
+; one whenever none is under way, so that a second completion of an old command is not one of a new one's
 %define Q_SQ            0
 %define Q_CQ            8
 %define Q_N             16
@@ -49,7 +50,8 @@
 %define Q_PHASE         28
 %define Q_ID            32
 %define Q_UNDERWAY      36
-%define Q_SIZE          40
+%define Q_ROUND         40
+%define Q_SIZE          48
 %define WAIT_MS         30000           ; a command not done after this never will be
 
 extern g_efi_systab, pci_at, pci_bar, pci_enable, plat_map_mmio, plat_alloc, plat_clock_ns, kputs, kputu
@@ -190,6 +192,8 @@ nvme_open:
     mov     rcx, rax
     shr     rcx, 32
     and     ecx, 15
+    cmp     ecx, 9                      ; (the four doorbells are in what is mapped)
+    ja      .bad
     mov     edx, 4
     shl     edx, cl
     mov     [rel g_nv_stride], edx      ; bytes between two doorbells
@@ -396,12 +400,17 @@ admin_at:
     lea     rbx, [rel g_nv_q]
     mov     r8, rbx
     call    entry
+    push    rcx
+    xor     ecx, ecx
+    call    number
+    shl     ecx, 16
+    or      edi, ecx
+    pop     rcx
     mov     [r9], edi
     mov     [r9 + 4], esi
     mov     [r9 + 24], rax
     mov     [r9 + 40], edx
     mov     [r9 + 44], ecx
-    or      dword [r8 + Q_UNDERWAY], 1  ; (number 0)
     call    ring
     call    answer
     test    eax, eax
@@ -429,6 +438,22 @@ entry:
     mov     [r8 + Q_TAIL], eax
     pop     rdi
     pop     rcx
+    pop     rax
+    ret
+
+; number(r8 = queue, ecx = 0 to 15, no other one under way has it) -> ecx = the number of the next command, which is
+; under way from now on. Keeps the rest
+number:
+    cmp     dword [r8 + Q_UNDERWAY], 0
+    jne     .bit
+    inc     dword [r8 + Q_ROUND]
+    and     dword [r8 + Q_ROUND], 0x7FF
+.bit:
+    bts     [r8 + Q_UNDERWAY], ecx
+    push    rax
+    mov     eax, [r8 + Q_ROUND]
+    shl     eax, 5
+    or      ecx, eax
     pop     rax
     ret
 
@@ -471,8 +496,11 @@ answer:
     jmp     .r
 .got:
     movzx   ecx, word [r12 + 12]        ; its command's number
-    cmp     ecx, 32
-    jae     .stray
+    mov     edx, ecx
+    shr     edx, 5
+    cmp     edx, [rbx + Q_ROUND]
+    jne     .stray
+    and     ecx, 31
     btr     [rbx + Q_UNDERWAY], ecx
     jnc     .stray
     shr     eax, 1
@@ -656,8 +684,9 @@ submit:
     cmova   rax, r12
     mov     r10, rax                    ; bytes of this one
     call    entry
-    bts     dword [r8 + Q_UNDERWAY], r15d
-    mov     eax, r15d                   ; Read; its number: no other one under way has it
+    mov     ecx, r15d
+    call    number
+    mov     eax, ecx                    ; Read
     shl     eax, 16
     or      eax, 2
     mov     [r9], eax

@@ -537,7 +537,11 @@ fat_files:
     jbe     .ok
     mov     rcx, [rel g_part_size]
     cmp     rax, rcx
-    cmova   rax, rcx
+    jbe     .last
+    test    ecx, 4095                   ; parts of whole pages (with verify=0 nobody has asked)
+    jnz     .bad
+    mov     rax, rcx
+.last:
     mov     r15, rax                    ; its bytes
     mov     rdi, r14
     call    part_name
@@ -1055,8 +1059,28 @@ pg_fault:
 
 ; pg_from_disk(rdi = byte of the file, rsi = bytes, rdx = where, a whole page) -> rax = 0 or -1: from
 ; where they lie on the disk, by our own driver. What is asked for ends with the file or
-; with a page, and there is memory to the end of the last page
+; with a page, and there is memory to the end of the last page: what the disk has there after the file is
+; in no hash, so it becomes zeros
 pg_from_disk:
+    push    rbx
+    push    r12
+    push    r12
+    mov     r12, rsi
+    lea     rbx, [rdx + rsi]
+    call    pieces
+    test    rax, rax
+    jnz     .r
+    mov     rdi, rbx
+    mov     ecx, r12d
+    neg     ecx
+    and     ecx, 4095
+    rep     stosb
+.r: pop     r12
+    pop     r12
+    pop     rbx
+    ret
+
+pieces:
     push    rbx
     push    r12
     push    r13

@@ -21,16 +21,18 @@
 #               reads the model's files after ExitBootServices
 #               (x86/baremetal/platform/late.asm): whole, in parts, with a second
 #               file, larger than the memory, and with a disk that changes
+#   host        there again, a disk that answers the second question for a block with
+#               other bytes, and swtpm: PCR 15 has what the image uses (gpu/vfio/host_test.py)
 #   off         TIE_OFF_AFTER in the user data (gpu/vfio/off_test.py)
 # Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
-# dosfstools, gdisk, and but for disk and off root and one free 1 GiB hugepage (reserved here if none is).
+# dosfstools, gdisk, swtpm for host, and but for disk, host and off root and one free 1 GiB hugepage (reserved here if none is).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
-[ $# -gt 0 ] || set -- plain filters qwen4 pager disk aws off
+[ $# -gt 0 ] || set -- plain filters qwen4 pager disk aws host off
 huge=
 for p in "$@"; do
-	case $p in plain | filters | qwen4 | pager | aws) huge=1 ;; disk | off) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
+	case $p in plain | filters | qwen4 | pager | aws) huge=1 ;; disk | host | off) ;; *) echo "test_receipt: no part $p" >&2; exit 2 ;; esac
 done
 hp=/sys/kernel/mm/hugepages/hugepages-1048576kB
 if [ -n "$huge" ] && [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; then
@@ -116,6 +118,15 @@ aws() {
 	python3 gpu/vfio/pager_test.py --oem AMAZON --efi build/gpu/bm/null/BOOTX64.EFI "$m/synth-ll-g4u.gguf" || rc=1
 	unset IMAGE_MIB
 	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
+}
+
+host() {
+	make -s -B baremetal-gpu-objs BM_GPU_FLAGS=-DPG_TEST_FRAMES=4
+	sh scripts/gpu/vfio.sh null
+	cp build/gpu/bm/null/BOOTX64.EFI "$m/paged.efi"
+	make -s -B baremetal-gpu-objs   # (nothing of the test left in the objects)
+	sh scripts/gpu/vfio.sh null
+	python3 gpu/vfio/host_test.py --efi build/gpu/bm/null/BOOTX64.EFI --paged "$m/paged.efi" "$m/synth-ll-g4u.gguf" || rc=1
 }
 
 off() {

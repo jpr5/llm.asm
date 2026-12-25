@@ -3867,6 +3867,16 @@ test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
 
+# A disk controller that lies to the GPU images' driver (x86/baremetal/tests/nvme_attack.c, a Linux
+# program around it). NVME_ATTACK="SECONDS SEED"
+NVME_ATTACK  ?= 20 1
+$(BMX_BUILD)/nvme_attack: $(BMX_DIR)/tests/nvme_attack.c $(BMX_BUILD)/platform-gpu/nvme.o
+	$(X86_OBJCOPY) $(foreach s,known open first mem ns ahead seg piece,--globalize-symbol=g_nv_$(s)) $(BMX_BUILD)/platform-gpu/nvme.o $@.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,noexecstack $< $@.o -o $@
+.PHONY: test-nvme-attack-x86
+test-nvme-attack-x86: $(BMX_BUILD)/nvme_attack
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/nvme_attack $(NVME_ATTACK)
+
 # Hostile bodies for the routes that read JSON (x86/baremetal/tests/vec_attack.c, a
 # Linux program around the images' own objects): lists longer than they were counted,
 # answers longer than their buffer, and random ones

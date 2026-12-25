@@ -3067,6 +3067,9 @@ hostile-asmbin:
 test-hostile-files: $(HOSTILE_DEPS)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
 
 fuzz-files: $(HOSTILE_DEPS) gguf-faults-files hostile-asmbin
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf

@@ -2,7 +2,7 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. **Nothing of this is released.** The hang that we had at the start
+schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. On December 25, 2026, our image without an operating system ran there: answers proven on the card; the evidence passes all checks but one, which this firmware can't satisfy ([below](#the-one-check-that-fails)).  **Nothing of this is released.** The hang that we had at the start
 of some sessions is gone since we changed one thing ([below](#the-proof)). How somebody else would check it: [step by step](#checking-the-evidence-step-by-step).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
@@ -821,8 +821,25 @@ What was wrong on our side, by the recording or by the first starts on a card:
 
 After NVIDIA's driver was unloaded, the next one didn't take the card until it had a function reset (PCIe FLR), which a program in the VM can ask for.  The VM needn't be started again.
 
-**What changes with the driver's version.**  Between 595.112.07 and 610 the session and the keys are the same line for line.  The pages of the message queue
-are not: 610 puts two headers in front, and the tag behind the check sum.  Both forms are here.  620.85.02 changes the heartbeat, which we haven't followed.
+#### Two releases of the firmware
+
+**What changes with the driver's version.**  Between 595.112.07 and 610 the session and the keys are the same line for line.  620.85.02 changes the heartbeat, which we haven't followed.
+The image is built for one of two releases of NVIDIA's firmware, `GB20X_CC=595` or `GB20X_CC=610`.  This is all that differs for our driver, by the sizes and offsets that a compiler gives for the structures of both
+source releases, and by reading the code that fills them:
+
+| | 610.57.04 | 595.112.07 |
+|---|---|---|
+| the head of a page in the message queue | 56 bytes: two headers, check sum, number, length, tag, extra data | 48 bytes: tag, extra data, check sum, number, how many pages |
+| the firmware's arguments | 152 bytes | 136: none for a file of tables at the end, which we leave 0 |
+| system information, the second message | 952 bytes | 944: without the last field |
+| the firmware's answer about the card | 1,600 bytes | 1,592: the handles from 1,536 on, not 1,544 |
+| the request for a channel | 376 bytes | 368: one handle fewer, so all behind it is 8 lower |
+| which copy engines there are | places for 64 units | for 32 |
+| the version of the messages, in the first call | 0x2e, 0x0d | 0x2d, 0x03 |
+| memory that the GPU's power controller keeps, at the end | 0x19A0000 bytes | 0x1920000 |
+| the firmware and its two stages for this mode | NVIDIA's of that release | NVIDIA's of that release; the same sizes for the stages |
+
+The same in both: the start parameters with the shared buffer, the numbers of the messages and commands, the registers, the classes, the page tables, the heap's size.
 
 **Where it comes from.**  Read, not copied: NVIDIA's open kernel modules (MIT), `src/nvidia/src/kernel/gpu/spdm/spdm.c` and `arch/hopper/spdm_gh100.c`,
 `conf_compute/conf_compute.c`, `ccsl.c`, `arch/hopper/conf_compute_keystore_gh100.c` and `arch/blackwell/conf_compute_keystore_gb100.c`,
@@ -917,17 +934,17 @@ What somebody who runs or reaches the machine could swap, and whether `tie verif
 So the evidence is good against everybody but the host itself, which on a G4 is Google.  The claim stays the one of [`google-vtpm`](ATTESTATION.md#google-cloud-with-an-nvidia-gpu), but one gap is
 closed: under Linux [the relay gap](#the-relay-gap) rests on the pinned image alone, and here the verifier sees for itself that the GPU in the report has the other end of the session.
 
-**The firmware for it.**  NVIDIA publishes reference values for driver 595.112.07 and 610.57.04, and none for 610.43.02, which our other images have.  So the image for confidential mode
-has 610.57.04 (`gpu/firmware-cc.pins`).  By NVIDIA's source, nothing that our driver uses is different: the messages, the commands and their layouts, the registers, the heap's size and the checks
-are the same.  What changed for us is the firmware file and its length, the two stages of this mode, and the version's name.  The new release also sets a longer time limit for answers on the PCI bus on
-cards for servers; we don't.  The recording on a card was of 610.43.02.  Our driver started a card with both.
+**The firmware for it.**  NVIDIA publishes reference values for 25 releases of its driver for this chip (as of December 25, 2026), 595.112.07 and 610.57.04 among them, and none for 610.43.02, which our other images have.  So the image for confidential mode
+has one of these two (`gpu/firmware-cc-595.pins`, `gpu/firmware-cc-610.pins`).  Between 610.43.02 and 610.57.04, by NVIDIA's source, nothing that our driver uses is different: the messages, the commands and their layouts, the registers, the heap's size and the checks
+are the same.  What changed for us is the firmware file and its length, the two stages of this mode, and the version's name.  [595.112.07 differs more](#two-releases-of-the-firmware).  The new release also sets a longer time limit for answers on the PCI bus on
+cards for servers; we don't.  The recording on a card was of 610.43.02.  Our driver started a card with these two.
 
 #### The one check that fails
 
 `tie verify --fetch-certs` ends with a failure on this evidence, and it should.  NVIDIA's file for this card's VBIOS asks that the report give the security version of the code in the GPU's boot processor, 3 at least.
 The firmware 610.57.04 writes its reports in the older form, which has no place for it.  So nothing shows whether that code is one with known holes.  NVIDIA's own verifier counts a missing version as a failure too.
-The report of driver 595.112.07 from the same kind of card has it, and says 3.  NVIDIA publishes reference values for these two drivers only, so 595.112.07 is the one that can pass.  Our driver would have to learn its
-messages and start parameters first.  We haven't loosened the check.
+The report of driver 595.112.07 from the same kind of card has it, and says 3.  Held against NVIDIA's values of today, that report passes every check of `tie gpu --fetch-certs`.  So we take 595.112.07.  Our driver has its
+messages and start parameters now, and runs with it on the simulated GPU.  A card hasn't tried that yet.  We haven't loosened the check.
 
 **What the check doesn't use.**  The boot log's entries carry text beside their digests.  `tie verify` replays the digests and believes a text only where it draws something from it, the memory's encryption, and there it
 checks the text against its digest.  A changed letter in another entry's text goes unnoticed, and nothing follows from it.
@@ -937,7 +954,7 @@ checks the text against its digest.  A changed letter in another entry's text go
 - Evidence that passes whole: [a firmware that names that version](#the-one-check-that-fails).
 - New keys on a card, runs of hours, more than one client at a time, larger models.
 - Fast mode, and sampling at length.
-- The image as something to download.  `GB20X_CC=1 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
+- The image as something to download.  `GB20X_CC=610 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
 - A machine that hides the CPU's registers from its host: SEV-SNP or Intel TDX with such a GPU.
 
 ## Before this is more than a proof

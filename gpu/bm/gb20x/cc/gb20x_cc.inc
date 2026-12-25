@@ -281,10 +281,16 @@ cc_take:
     mov ecx,1
     mov eax,r15d
     call .copy
+%if CC_FW == 610
     mov ecx,[r14+16]                    ; the length of the sealed part, from our copy
     add ecx,CC_HEAD+4095
     jc .none
     shr ecx,12
+%else
+    mov ecx,[r14+40]                    ; how many pages, from our copy
+    test ecx,ecx
+    jz .none
+%endif
     cmp ecx,16
     ja .none
     cmp ecx,ebx
@@ -518,8 +524,8 @@ cc_names:
 cc_guest:
     call m_clear
     lea rdi,[m_tx]
-    mov dword [rdi],0x2e                ; vgpu_version.h, of that release
-    mov dword [rdi+4],0x0d
+    mov dword [rdi],CC_VGX_MAJOR        ; vgpu_version.h, of that release
+    mov dword [rdi+4],CC_VGX_MINOR
     mov eax,256
     mov [rdi+8],eax
     mov [rdi+12],eax
@@ -1230,7 +1236,7 @@ cc_copy_open:
     ; engine's too in this mode: one that it shares doesn't encrypt
     call m_clear
     lea rdi,[m_tx+M_CTL_HDR]
-    mov ecx,64+4
+    mov ecx,CC_UNITS+4
     mov eax,0xf
     rep stosd
     mov dword [rdi],(1 << 4) | (1 << 5)
@@ -2377,11 +2383,11 @@ sim_cc_cemap:
     jne sim_cc_no
     cmp dword [rsi+3*4],5
     jne sim_cc_no
-    cmp dword [rsi+64*4],0xf            ; not shared with the graphics engine
+    cmp dword [rsi+CC_UNITS*4],0xf            ; not shared with the graphics engine
     jne sim_cc_no
-    cmp dword [rsi+68*4],0x30
+    cmp dword [rsi+(CC_UNITS+4)*4],0x30
     jne sim_cc_no
-    cmp byte [rsi+69*4],1
+    cmp byte [rsi+(CC_UNITS+5)*4],1
     jne sim_cc_no
     or byte [sim_cc_got],8
 sim_cc_fine:

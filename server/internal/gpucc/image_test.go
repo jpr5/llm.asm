@@ -22,13 +22,13 @@ import (
 
 func TestImage(t *testing.T) {
 	top, _ := filepath.Abs("../../..")
-	n := newNative(t)
+	n, release := newNative(t), gpucctest.ReleaseOf(t)
 	dir := t.TempDir()
 	build := func(fault string) {
 		t.Helper()
 		c := exec.Command("sh", "scripts/gpu/bm.sh", "nvidia-gb20x")
 		c.Dir = top
-		c.Env = append(os.Environ(), "GB20X_CC=1", "GB20X_SIM=1", "GB20X_FAULT="+fault, "GB20X_CC_ANCHOR="+n.anchor)
+		c.Env = append(os.Environ(), "GB20X_SIM=1", "GB20X_FAULT="+fault, "GB20X_CC_ANCHOR="+n.anchor)
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out[max(0, len(out)-3000):])
 		}
@@ -36,7 +36,7 @@ func TestImage(t *testing.T) {
 	// a start, until a line or the machine's end
 	boot := func(until string, change func(byte, []byte) []byte, spoil func(byte, []byte), then ...func(url string)) (string, *gpucctest.ImageCard, error) {
 		t.Helper()
-		card := &gpucctest.ImageCard{S: &gpucctest.Session{Key: n.card.Key, Chain: n.card.Chain}, Change: change, Spoil: spoil, Did: map[byte]int{}}
+		card := &gpucctest.ImageCard{Release: release, S: &gpucctest.Session{Key: n.card.Key, Chain: n.card.Chain}, Change: change, Spoil: spoil, Did: map[byte]int{}}
 		defer card.Free()
 		m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": filepath.Join(top, "build/gpu/bm/nvidia-gb20x/BOOTX64.EFI"),
 			"GSP.DAT": filepath.Join(top, "build/gpu/bm/nvidia-gb20x/GSP.DAT"), "MODEL.GGUF": filepath.Join(top, "build/gguf/synth-g4-mix.gguf")},

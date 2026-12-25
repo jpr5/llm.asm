@@ -14,7 +14,10 @@ default rel
 %define CC_ROOM 16384                   ; the session's state
 %define CHANNEL_ROOM 4096
 %define BUNDLE 124
-%define DRIVER 610                      ; whose queue pages: gpu/firmware.pins
+%ifndef CC_FW
+%error "CC_FW is 595 or 610: whose queue pages (gpu/firmware-cc-*.pins)"
+%endif
+%define DRIVER CC_FW
 
 global cc_table, gpu_said, gpu_certificates, cc_random, cc_abort, memcpy, memmove, memset, memcmp, bcmp
 extern cc_size, cc_queue_seal, cc_queue_pages, cc_queue_open, cc_memory_keys
@@ -65,7 +68,7 @@ c_open:
     mov rax,-12
     pop rbx
     ret
-; (message at +56, room, bytes) -> pages
+; (message at +CC_HEAD, room, bytes) -> pages
 c_seal:
     mov r8,rdx
     mov rcx,rsi
@@ -77,7 +80,7 @@ c_pages:
     mov rsi,rdi
     mov edi,DRIVER
     jmp cc_queue_pages
-; (pages, their bytes) -> bytes of the message at +56
+; (pages, their bytes) -> bytes of the message at +CC_HEAD
 c_unseal:
     mov rcx,rsi
     mov rdx,rdi

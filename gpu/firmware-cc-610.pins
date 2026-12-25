@@ -1,4 +1,4 @@
-# As firmware.pins, for the image for a GPU in confidential mode (GB20X_CC=1). A GPU's
+# As firmware.pins, for the image for a GPU in confidential mode, GB20X_CC=610. A GPU's
 # report can be held against NVIDIA's reference values only where NVIDIA publishes them for the
 # driver's version: for 610.57.04 it does, for 610.43.02, which the other images have, it doesn't
 # (docs/GPU-CC.md). NVIDIA's sources say that nothing our driver uses differs between the two.

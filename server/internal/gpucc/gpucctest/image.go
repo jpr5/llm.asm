@@ -27,6 +27,7 @@ import (
 // ImageCard is that card.
 type ImageCard struct {
 	S       *Session
+	Release string // of its firmware: 595 or 610, as the image's build has it
 	f       *Firmware
 	Change  func(what byte, b []byte) []byte // of what goes back
 	Spoil   func(what byte, b []byte)        // what the host changes before the card reads it
@@ -63,7 +64,7 @@ func (c *ImageCard) answer(what byte, b []byte) ([]byte, error) {
 		if c.S.Export == nil {
 			return nil, errors.New("a message before the session")
 		}
-		c.f = NewFirmware(c.S.Export, true)
+		c.f = NewFirmware(c.S.Export, c.Release == "610")
 	}
 	switch what {
 	case 'R':
@@ -475,6 +476,15 @@ type Machine struct {
 	Served chan error // the card's side has
 	serial string
 	cmd    *exec.Cmd
+}
+
+// ReleaseOf is GB20X_CC, which an image and its card are built for.
+func ReleaseOf(t testing.TB) string {
+	r := os.Getenv("GB20X_CC")
+	if r != "595" && r != "610" {
+		t.Skip("GB20X_CC: 595 or 610")
+	}
+	return r
 }
 
 // Start starts a machine with card, whose disk has files (by their name there, from a file of

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bmb_gb20x.py DRIVER_DIR [--sim-96g] [--cc BLOBS_PY]: upstream's no-OS Blackwell driver for cards of more than 47 GB
+"""bmb_gb20x.py DRIVER_DIR [--sim-96g] [--cc RELEASE BLOBS_PY]: upstream's no-OS Blackwell driver for cards of more than 47 GB
 
 Edits a build tree's copy of 00-engine/baremetal/drivers/nvidia_gb20x, never the
 files in 00-engine. The driver keeps its page tables in a window of GPU memory:
@@ -16,10 +16,12 @@ context buffers behind the window (1 MiB, 256 pages). No address changes.
              driver"; being built): the first stage and the signature for that
              mode, the session before the first message, sealed messages, and
              the firmware instead of BAR 1. The code is TIE's, in
-             gpu/bm/gb20x/cc; here are the places that lead to it. BLOBS_PY is
+             gpu/bm/gb20x/cc; here are the places that lead to it. RELEASE is
+             595 or 610, NVIDIA's firmware (gpu/firmware-cc-*.pins), BLOBS_PY
              the tree's copy of upstream's tests/bmb_blobs.py.
 """
 import os
+import re
 import sys
 
 TWIN = "%define M2_TWIN (A_PT + (M2_MAX >> 21) * 0x1000) ; largest table window: 127 page tables\n"
@@ -91,15 +93,6 @@ CC = {
         ("\nm2_sfb_reg:\n", "\nm2_sfb_reg:                              ; in this mode the fault buffers are the firmware's\n    ret\n"),
     ),
     "gb20x_eh.inc": (("    cmp byte [rax+30],0\n    jne .next\n", "    cmp byte [rax+30],0                 ; protected, as in m2_fb_pick\n    je .next\n"),),
-    "bmb_version.inc": (
-        ("%define FW_NAME '610.43.02'\n", "%define FW_NAME '610.57.04'\n"),    # the release that has reference values (gpu/firmware-cc.pins)
-        ('"610.43.02",0', '"610.57.04",0'),
-        ("%define GSP_ELF_BYTES 84277400\n", "%define GSP_ELF_BYTES 84310168\n"),
-        ("%define FWIMAGE_BYTES 84226048 ", "%define FWIMAGE_BYTES 84258816 "),
-        ("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),
-        ("%define RMBOOT_BYTES 290816\n", "%define RMBOOT_BYTES 503808            ; the second stage for this mode\n"),
-        ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
-    ),
     "bmb_gpu.inc": (("    cmp esi,[m2_tok_e]\n    je .hit\n", "    cmp esi,[m2_tok_e]\n    je .hit\n    cmp esi,[cc_tok_s]\n    je .hit\n    cmp esi,[cc_tok_a]\n    je .hit\n"),),
     "bmb_sim_data.inc": (("sim_hwcfg2: dd HWCFG2_TARGET_MASK\n", "sim_hwcfg2: dd 0\n"),
         ("    db 1,1,0                            ; supportCompressed, supportISO, bProtected\n", "    db 1,1,1\n"),
@@ -116,7 +109,7 @@ CC = {
         ("    cmp eax,M_CMD_DI\n    je .di\n", "    cmp eax,M_CMD_DI\n    je .di\n    cmp eax,CC_CMD_MEMORY\n    je .ccmem\n    cmp eax,CC_CMD_SPDM\n    je .ccspdm\n"),
         (".name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n", ".ccmem:\n    call sim_cc_memory\n    jmp .ctl_echo\n.ccspdm:\n    call sim_cc_spdm\n    jmp .ctl_echo\n.name:\n    lea rsi,[sim_static+M_STATIC_NAME]\n"),
         ("    cmp eax,RPC_FN_FREE\n    je .free\n", "    cmp eax,RPC_FN_FREE\n    je .free\n    cmp eax,CC_FN_GUEST\n    je .guest\n"),
-        (".free_echo:\n", ".guest:\n    cmp dword [sim_body+24],'610.'\n    jne .free_echo\n    mov ecx,CC_FN_GUEST\n    jmp .echo\n.free_echo:\n"),
+        (".free_echo:\n", ".guest:\n    cmp dword [sim_body],CC_VGX_MAJOR\n    jne .free_echo\n    cmp dword [sim_body+24],CC_FW_IS\n    jne .free_echo\n    mov ecx,CC_FN_GUEST\n    jmp .echo\n.free_echo:\n"),
         ("    call queue_pop\n", "    call sim_cc_pop\n", 2),
         ("    call queue_push\n", "    call sim_cc_push\n"),
         ("%define SIM_MAXCH 4\n", "%define SIM_MAXCH 8\n"),
@@ -131,19 +124,77 @@ CC = {
 # kgspGetGspRmBootUcodeStorage_GB100), and a real card was seen to start with these.
 CC_BLOBS = (('BOOT = "GspRmBoot_GB202"\n', 'BOOT = "ConcatenatedFMC_GB202"\nDESC = "ConcatenatedFMCDesc_GB202"\n'),
             ('sources = {FMC: bindata(tree, FMC), BOOT: bindata(tree, BOOT)}', 'sources = {a: bindata(tree, a) for a in (FMC, BOOT, DESC)}'),
-            ('"UCODE_IMAGE_PROD"), 290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"',
-             '"UCODE_IMAGE_PROD"), 503808, "a5d9f6656e525d6f247ac43ef72a2a238ca211a96a65c0acf20fc923f9a2b6cf"'),
             ('(BOOT, "UCODE_DESC_PROD"), 92, "6f4ecedadb0a7da00feb59a6d8bff7cc428cdfe32ba9b455c067a9393f4c0c91"',
              '(DESC, "UCODE_DESC_PROD"), 92, "bbdabd5a7c8336526e073cd3405958c87e6402eb6ba02fcb23619a955430b90f"'),
             ('FMC = "GspRmFmcGfwProdSigned_GB202"\n', 'FMC = "GspRmCcFmcGfwProdSigned_GB202"\n'),
             ('b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_gb20x\\x00.shstrtab\\x00"', 'b"\\x00.fwimage\\x00.fwversion\\x00.fwsignature_cc_gb20x\\x00.shstrtab\\x00"'),
-            ('shstr.index(b".fwsignature_gb20x")', 'shstr.index(b".fwsignature_cc_gb20x")'),
-            # the first stage of 610.57.04 for this mode, from the source release that gpu/firmware-cc.pins names
-            ('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "c005bcbb351c4565e8f86132901f57a790921f323dadbfc989b428f731a94bfb"'),
-            ('"80f2ccdfef58a6f574eb919e89d3258bafb559c50b104f61b075e1c2d791ca0b"', '"54513d05bb07447066220ea915524f10bb3edddf940dc0a6ff844c4812aedb6b"'),
-            ('"9d66bb3cc07227fe429d034bd1fea71fadaeef7d61dc87ec645a351fb740efd8"', '"d3d0eb1b5afa38e1988aa2f050644c3d9a711e9d536aa1fc370d9db9424659ed"'),
-            ('84277400, "00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce"', '84310168, "c0156954f3e048d56011524e0c2ae2881bb6db8173b53f9b2f4eb94197f02999"'),
-            ('b"610.43.02\\x00"', 'b"610.57.04\\x00"'))
+            ('shstr.index(b".fwsignature_gb20x")', 'shstr.index(b".fwsignature_cc_gb20x")'))
+
+# What differs between the releases of NVIDIA's firmware (gpu/firmware-cc-*.pins), beside
+# gb20x_cc_defs.inc. All of it is in the headers and generated files of the open kernel module.
+RELEASES = {
+    "610": {
+        "name": "610.57.04",
+        "gsp": (84310168, "c0156954f3e048d56011524e0c2ae2881bb6db8173b53f9b2f4eb94197f02999"), "fwimage": 84258816,
+        "fmc": ("c005bcbb351c4565e8f86132901f57a790921f323dadbfc989b428f731a94bfb",
+                "54513d05bb07447066220ea915524f10bb3edddf940dc0a6ff844c4812aedb6b",
+                "d3d0eb1b5afa38e1988aa2f050644c3d9a711e9d536aa1fc370d9db9424659ed"),
+        "boot": "a5d9f6656e525d6f247ac43ef72a2a238ca211a96a65c0acf20fc923f9a2b6cf",
+        "numbers": {},
+    },
+    "595": {
+        "name": "595.112.07",
+        "gsp": (72849392, "310b65a49442dacf42b6820246c321d948f1e74a21ec7d73eccb7ed164920373"), "fwimage": 72806400,
+        "fmc": ("bd7a8fb3262d768077f9179919c19c0de2c117f9041be3d7a83667b553da1d71",
+                "f6ce3150b899681b16f2d5e8f474719b523fb85a2ae3b5272cf087fed4645bf3",
+                "c3e29be697f472c737fcefdde9b766118531595513ad3a3c89c14f1e7c244663"),
+        "boot": "0ee0596fad2e6879e13ffbc9f8d192364c0fa91e68de92349389296ea878947d",
+        "numbers": {
+            "bmb_version.inc": {
+                "PMU_RESERVED": ("0x19A0000", "0x1920000"),         # pmu/kern_pmu.c: 0x900000 + 0x1000000 + 0x1000, to 128 KiB
+                "FRTS_VIDMEM_OFFSET": ("0x1BC0000", "0x1B40000"),   # and 0x220000 more
+                "RMARGS_BYTES": ("152", "136"),                     # gsp_init_args.h: no bindataArgs at the end
+            },
+            "bmb_m2.inc": {                                         # alloc_channel.h: no hHandleVASpace, so all after it is 8 lower
+                "CH_BYTES": ("376", "368"), "CH_USERD_OFF": ("72", "64"), "CH_ENGINE": ("136", "128"), "CH_CID": ("140", "132"),
+                "CH_INST": ("152", "144"), "CH_USERD": ("176", "168"), "CH_RAMFC": ("200", "192"), "CH_MTHD": ("224", "216"),
+                "CH_IFLAGS": ("252", "244"),
+            },
+            "../nvidia_ga10x/r610_structs.inc": {                   # gsp_static_config.h: no VBIOS revisions, no bIsCxlDevice
+                "ARGS_BYTES": ("152", "136"), "SYSTEM_BYTES": ("952", "944"), "STATIC_BYTES": ("1600", "1592"), "CHANNEL_BYTES": ("376", "368"),
+                "STATIC_CLIENT": ("1544", "1536"), "STATIC_DEVICE": ("1548", "1540"), "STATIC_SUBDEVICE": ("1552", "1544"),
+                "STATIC_WPR_LAYOUT": ("1576", "1568"),
+            },
+        },
+    },
+}
+
+
+def release(r):
+    """-> what to change in the driver, by file, and in bmb_blobs.py"""
+    files = {
+        "bmb_version.inc": [
+            ("%define FW_NAME '610.43.02'\n", "%%define FW_NAME '%s'\n" % r["name"]),
+            ('"610.43.02",0', '"%s",0' % r["name"]),
+            ("%define FW_VERSION_BYTES 10 ", "%%define FW_VERSION_BYTES %d " % (len(r["name"]) + 1)),
+            ("%define GSP_ELF_BYTES 84277400\n", "%%define GSP_ELF_BYTES %d\n" % r["gsp"][0]),
+            ("%define FWIMAGE_BYTES 84226048 ", "%%define FWIMAGE_BYTES %d " % r["fwimage"]),
+            ("%define FMC_BYTES 287304\n", "%define FMC_BYTES 257096\n"),
+            ("%define RMBOOT_BYTES 290816\n", "%define RMBOOT_BYTES 503808            ; the second stage for this mode\n"),
+            ("%define GSP_FW_HEAP 0x8700000 ", "%define GSP_FW_HEAP 0x8400000 "),   # the card doesn't tell its size here: NVIDIA's sum without it
+        ],
+    }
+    for name, numbers in r["numbers"].items():
+        files.setdefault(name, []).extend(
+            (r"(?m)^%%define %s %s\b" % (n, old), "%%define %s %s" % (n, new), re) for n, (old, new) in numbers.items())
+    image, digest, signature = r["fmc"]
+    blobs = [('287304, "17a15ce8f0e697f83d6d59ee48dc7beb9f8574ad6206d6956564c33fe5584ce0"', '257096, "%s"' % image),
+             ('"80f2ccdfef58a6f574eb919e89d3258bafb559c50b104f61b075e1c2d791ca0b"', '"%s"' % digest),
+             ('"9d66bb3cc07227fe429d034bd1fea71fadaeef7d61dc87ec645a351fb740efd8"', '"%s"' % signature),
+             ('290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"', '503808, "%s"' % r["boot"]),
+             ('84277400, "00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce"', '%d, "%s"' % r["gsp"]),
+             ('b"610.43.02\\x00"', 'b"%s\\x00"' % r["name"])]
+    return files, blobs
 
 
 def edit(path, pairs):
@@ -151,6 +202,11 @@ def edit(path, pairs):
         text = f.read()
     for old, new, *more in pairs:
         n = 1
+        if more and more[0] is re:      # a pattern
+            text, n = re.subn(old, new, text)
+            if n != 1:
+                sys.exit("bmb_gb20x.py: upstream's %s changed, %d places like:\n%s" % (os.path.basename(path), n, old))
+            continue
         if more and isinstance(more[0], int):
             n = more[0]
         elif more:                      # from old to before new
@@ -172,12 +228,14 @@ if __name__ == "__main__":
     sim96 = "--sim-96g" in args
     if sim96:
         args.remove("--sim-96g")
-    if len(sys.argv) < 2 or args and (len(args) != 2 or args[0] != "--cc"):
+    if len(sys.argv) < 2 or args and (len(args) != 3 or args[0] != "--cc" or args[1] not in RELEASES):
         sys.exit(__doc__)
     edit(os.path.join(sys.argv[1], "bmb_m2.inc"), [(TWIN, WIDE)])
     if sim96:
         edit(os.path.join(sys.argv[1], "bmb_sim_data.inc"), SIM)
     if args:
-        for name, pairs in CC.items():
-            edit(os.path.join(sys.argv[1], name), pairs)
-        edit(args[1], CC_BLOBS)
+        files, blobs = release(RELEASES[args[1]])
+        for part in (CC, files):
+            for name, pairs in part.items():
+                edit(os.path.join(sys.argv[1], name), pairs)
+        edit(args[2], list(CC_BLOBS) + blobs)

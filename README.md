@@ -61,7 +61,7 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | Any EC2 instance with a NitroTPM, with the no-OS image | AWS | AWS |
 | Google Cloud's g4-standard-48, with an NVIDIA GPU | Google for the VM, NVIDIA for the GPU | Google Cloud |
 
-Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
+Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: answers proven on the card; the evidence passes all checks but one, which this firmware can't satisfy ([docs](docs/GPU-CC.md#the-one-check-that-fails)).  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest

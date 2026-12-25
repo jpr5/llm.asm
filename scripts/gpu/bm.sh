@@ -23,7 +23,8 @@
 # dosfstools, gdisk.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
-pins=$top/gpu/firmware${GB20X_CC:+-cc}.pins
+case ${GB20X_CC:-} in "" | 595 | 610) ;; *) echo "bm.sh: GB20X_CC is 595 or 610: which of NVIDIA's releases (gpu/firmware-cc-*.pins)" >&2; exit 2 ;; esac
+pins=$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins
 version=$(awk '$1 == "version" { print $2 }' "$pins")
 fw=$top/build/gpu/firmware/$version
 sha() {
@@ -171,10 +172,10 @@ gspflags() { # the GSP firmware the image will accept as GSP.DAT
 	echo "-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 }
 bmb_edit() { # our places in the build's copy of upstream's Blackwell driver (GB20X_CC: for confidential mode, being built)
-	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g} ${GB20X_CC:+--cc "$bm/tests/bmb_blobs.py"}
+	python3 "$top/scripts/gpu/bmb_gb20x.py" "$bm/drivers/nvidia_gb20x" ${GB20X_SIM_96G:+--sim-96g} ${GB20X_CC:+--cc "$GB20X_CC" "$bm/tests/bmb_blobs.py"}
 }
 bmb_image() { # [nasm options]: that driver with TIE's hook
-	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 "$@" -I"$out/" \
+	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 ${GB20X_CC:+-DCC_FW=$GB20X_CC} "$@" -I"$out/" \
 		-I"$top/gpu/bm/gb20x/hook/" -I"$top/gpu/bm/gb20x/cc/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
 	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/ ${GB20X_CC:+-DBM_CC}"
 }
@@ -277,7 +278,7 @@ if [ -n "${GB20X_CC:-}" ] && [ "$dir" = gb20x ]; then
 	[ -n "${GB20X_CC_SESSION:-}" ] || sh "$s" fetch
 	if [ -n "${GB20X_CC_SESSION:-}" ]; then cp "$GB20X_CC_SESSION" "$out/cc.o"	# built before
 	elif [ -n "${GB20X_SIM:-}" ]; then sh "$s" test "$out/cc_test"; mv "$out/cc_test.o" "$out/cc.o"; else sh "$s" lib "$out/cc.o"; fi
-	nasm -f elf64 ${GB20X_SIM:+-DBMB_SIM -DCC_ANCHOR="'$GB20X_CC_ANCHOR'"} "$top/gpu/bm/gb20x/cc/glue.asm" -o "$out/glue.o"
+	nasm -f elf64 -DCC_FW="$GB20X_CC" ${GB20X_SIM:+-DBMB_SIM -DCC_ANCHOR="'$GB20X_CC_ANCHOR'"} "$top/gpu/bm/gb20x/cc/glue.asm" -o "$out/glue.o"
 	objs="$objs $out/glue.o $out/cc.o"
 fi
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \

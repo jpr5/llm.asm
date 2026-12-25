@@ -44,12 +44,12 @@ func TestGPUCCImage(t *testing.T) {
 	certs := pemBlocks(g.gpu.chain)
 	chain := append(append(make([]byte, 52), certs[1].Raw...), certs[0].Raw...)
 	binary.LittleEndian.PutUint16(chain, uint16(len(chain)))
-	card := &gpucctest.ImageCard{Did: map[byte]int{}, S: &gpucctest.Session{Key: g.gpu.key, Chain: chain,
+	card := &gpucctest.ImageCard{Release: gpucctest.ReleaseOf(t), Did: map[byte]int{}, S: &gpucctest.Session{Key: g.gpu.key, Chain: chain,
 		Opaque: append([]byte{gpuFWID, 0, 48, 0}, g.gpu.firmware...)}}
 	defer card.Free()
 	anchor := writeFile(t, filepath.Join(dir, "anchor.der"), certs[2].Raw)
 	build := exec.Command("sh", "scripts/gpu/bm.sh", "nvidia-gb20x")
-	build.Dir, build.Env = top, append(os.Environ(), "GB20X_CC=1", "GB20X_SIM=1", "GB20X_CC_ANCHOR="+anchor)
+	build.Dir, build.Env = top, append(os.Environ(), "GB20X_SIM=1", "GB20X_CC_ANCHOR="+anchor)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out[max(0, len(out)-3000):])
 	}

@@ -11,13 +11,13 @@
 #   against the pins alone (the release checks every GPU image it publishes:
 #   NVIDIA's firmware and licence byte for byte, and the README as written).
 # firmware.sh test -- install onto a scratch FAT image and check it.
-# GB20X_CC=1: the ones for a GPU in confidential mode, gpu/firmware-cc.pins.
+# GB20X_CC=595 or 610: the ones for a GPU in confidential mode, gpu/firmware-cc-595.pins or -610.
 # firmware.sh fetch-amd -- AMD's CP and MES firmware for the V710 VF from
 #   linux-firmware at the pinned commit, with LICENSE.amdgpu, checked, into
 #   build/gpu/firmware/amd-COMMIT12/ (firmware.sh dir-amd prints the path).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
-pins=$top/gpu/firmware${GB20X_CC:+-cc}.pins
+pins=$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins
 version=$(awk '$1 == "version" { print $2 }' "$pins")
 out=$top/build/gpu/firmware/$version
 tmp=$(mktemp -d)

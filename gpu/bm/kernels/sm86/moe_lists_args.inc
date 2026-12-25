@@ -685,6 +685,7 @@ x_ml_glu:
     jmp .kindr
 %ifndef SASS_SM120
 .fast:
+    mov dword [rel xm_placed],2         ; (the rows first in the grid, then the tiles)
     cmp r8d,WT_Q5_1
     je .q51f
     cmp r8d,WT_Q4_K
@@ -757,8 +758,8 @@ x_ml_glu:
     mov esi,eax                         ; ... of rows
     pop rcx
     mov r8d,[rbx+MOA_NEXP]
-    cmp dword [rel xm_placed],0
-    je .rt
+    cmp dword [rel xm_placed],1
+    jne .rt
     mov rax,[rel xm_places]
     mov [rdi+0x1c8],rax
     mov dword [rdi+0x1d0],XGS_ROWS      ; groups of 64 rows a CTA
@@ -780,6 +781,14 @@ x_ml_glu:
     mov rax,[rel xm_tiles]
     mov [rdi+0x1b0],rax
     mov ecx,[rel xm_ntiles]
+    mov r8d,1
+    cmp dword [rel xm_placed],2
+    jne .grid
+    mov r8d,ecx
+    mov ecx,2
+    call ml_ahead
+    mov ecx,esi
+    mov esi,r8d
     mov r8d,1
 .grid:
     QG r15, ecx, esi, r8d

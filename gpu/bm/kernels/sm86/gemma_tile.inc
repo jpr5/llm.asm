@@ -12,7 +12,7 @@
 ; half h = c & 1 of shared memory through set h of registers. Round c: unpack c + 1,
 ; load c + 3, compute c, meet.
 ;
-;   grid = (the lists' tiles, or ceil(tokens / 64), ceil(M / 128)), block 256, regs 252,
+;   grid = (ceil(M / 128), the lists' tiles, or ceil(tokens / 64)), block 256, regs 252,
 ;   shared memory 0xf000; c0 as exact_gemms.inc's
 ;
 ; A half of shared memory, 0x7800 bytes: exact_gemmw.inc's half, then
@@ -302,8 +302,8 @@ align 256
 %1:
     X_ENTRY
     S_S2R               R40, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R41, SR_CTAID_X, CTRL_WR(1, 1)
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_S2R               R41, SR_CTAID_Y, CTRL_WR(1, 1)
+    S_S2R               R42, SR_CTAID_X, CTRL_WR(2, 1)
     S_MOV_I             R43, 0, CTRL_ALU(1)
     S_MOV_I             R1, 1, CTRL_ALU(1)
     XGW_E 4, S_MOV_I    (4 + _ew), XF_MAGIC, CTRL_ALU(1)
@@ -454,6 +454,12 @@ align 256
     GMT_LOADW           %2, 0, R31
     GMT_LOADW           %2, 1, R59
     S_NOP               CTRL_WAIT(1, 6)
+    AH_PLACE            120, SR_CTAID_X, SR_CTAID_Y, 0x1b0, 1              ; (moe_ahead.inc: kept at R239, R248:R249)
+    AH_START            120, R40, 1
+    AH_STEP             120, 122, 2, 5
+    S_MOV_R             239, 120, CTRL_ALU(1)
+    S_MOV_R             248, 122, CTRL_ALU(1)
+    S_MOV_R             249, 123, CTRL_ALU(1)
     ; the outputs' rows of Y (all ones: none)
     S_MOV_I             R62, 0xffffffff, CTRL_ALU(6)
     %assign _j 0
@@ -533,6 +539,7 @@ align 256
     GMT_LOADW           %2, (1 - _h), R124
     GMT_LOADC           %2, (1 - _h), R124
 .last %+ _h:
+    AH_STEP             239, 248, 1, 5
     S_ISETP_S32_I       CMP_LT, P4, R31, 2, CTRL_YLD(13)       ; one group is left
     S_BRA               .idle %+ _h, PRED_P6, CTRL_ALU(5)
     %if %2 == 0 || %2 == 5
@@ -559,7 +566,7 @@ align 256
 .out:
     S_EXIT              PRED_P6, CTRL_ALU(5)
     ; ---- the lane's 32 outputs: eight tokens, rows g + 8 r of the warp's 32
-    S_S2R               R42, SR_CTAID_Y, CTRL_WR(0, 1)
+    S_S2R               R42, SR_CTAID_X, CTRL_WR(0, 1)
     S_MOV_C0            R43, 0x198, CTRL_ALU(1)                ; ldy
     S_MOV_C0            R50, 0x160, CTRL_ALU(1)
     S_MOV_C0            R51, 0x164, CTRL_ALU(1)

@@ -426,7 +426,7 @@ k_g_ink_tile:
     S_MOV_C0            R58, 0x168, CTRL_ALU(1)
     S_MOV_C0            R59, 0x16c, CTRL_ALU(1)
     S_LOP3_I            R41, R40, 3, LOP3_AND, CTRL_ALU(1)     ; s
-    S_SHF_R_U32_I       R49, R40, 2, CTRL_ALU(5)
+    S_SHF_R_U32_I       R49, R40, 2, CTRL_ALU(6)
     S_LOP3_I            R49, R49, 7, LOP3_AND, CTRL_ALU(6)
     S_IMAD_I            R53, R54, 16, R49, CTRL_ALU(6)         ; r in the tile
     S_ISETP_S32_R       CMP_GE, P0, R53, R56, CTRL_ALU(1)
@@ -435,7 +435,7 @@ k_g_ink_tile:
     S_SEL_R             224, R57, RZ, P0, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R58, R43, R47, R58, CTRL_ALU(6)        ; the expert's rows
     S_IMAD_WIDE_U32_R   R58, R53, R45, R58, CTRL_ALU(1)
-    S_IMAD_I            R57, R41, 8, RZ, CTRL_ALU(5)
+    S_IMAD_I            R57, R41, 8, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R8, R57, R1, R58, CTRL_ALU(1)
     S_SHF_R_U32_I       R57, R44, 1, CTRL_ALU(5)               ; the scales, after K / 2 bytes
     S_IMAD_WIDE_U32_I   R10, R45, 8, R8, CTRL_ALU(1)
@@ -531,8 +531,8 @@ k_g_ink_tile:
     %endrep
 .out:
     S_EXIT              PRED_P6, CTRL_ALU(5)
-    S_NOP               CTRL_ALU(15)
-    S_NOP               CTRL_ALU(15)
+    S_NOP               CTRL_YLD(13)
+    S_NOP               CTRL_YLD(13)
     XGW_E 32, S_FMUL_I  (128 + _ew), (128 + _ew), 0x41800000, CTRL_ALU(1)
     S_NOP               CTRL_ALU(4)
     GMT_OUT

@@ -873,6 +873,7 @@ align 256
     %assign _r (_r + 1)
     %endrep
     %if _ink
+    S_NOP               CTRL_ALU(2)
     %assign _w 0
     %rep 5
     %assign _r 0
@@ -884,7 +885,7 @@ align 256
     %endif
     %assign _r (_r + 1)
     %endrep
-    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_ALU(2)
     %assign _w (_w + 1)
     %endrep
     %else

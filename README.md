@@ -83,7 +83,7 @@ tie verify --receipt answer.json --evidence evidence/
 
 `tie` comes from `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
 
-More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).
+More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).  Step by step, from the next release on: [an NVIDIA GPU server that proves its answers](docs/ATTESTED-GPU.md).
 
 ## Quick start
 

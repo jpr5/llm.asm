@@ -334,7 +334,7 @@ jobs:
       - run: make test-gpu-expert-tiles
 
   prompts-q35moe:
-    name: Qwen3.5-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's
+    name: Qwen3.5-35B-A3B's exact prompt and decode logits, and a fast prompt's, on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -344,6 +344,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35moe
+      - run: make test-gpu-prompts-q35moe
 
   prompts-q4:
     name: Qwen4-35B-A3B's exact prompt and decode logits on the SASS emulator against the CPU engine's, ${{ matrix.case }}
@@ -440,6 +441,22 @@ jobs:
       - run: make test-gpu-prompts-dense
         env:
           CARD: ${{ matrix.card }}
+
+  fast-long:
+    name: Fast mode's written tokens after a long prompt, on the SASS emulator close to the CPU engine's (${{ matrix.what }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [long, long35]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-prompts-${{ matrix.what }}
 
   prompts-mamba:
     name: Nemotron's, Granite 4.0-H's and Inkling 2's exact kernels, prompts, fast mode and the server's engine without a GPU (${{ matrix.what }})

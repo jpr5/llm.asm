@@ -1490,7 +1490,13 @@ check_fit:
     dec rdi                             ; (the last token written is not read)
     cmp rdi,[rel info+LI_CTX_MAX]
     jle .r
+    mov edi,2
     lea rsi,[rel s_no_fit]
+    call write_cstr
+    mov edi,2
+    mov rsi,[rel info+LI_CTX_MAX]
+    call write_u64
+    lea rsi,[rel s_no_fit2]
     jmp die
 .r: ret
 no_model:
@@ -1521,7 +1527,8 @@ s_silent:    db "tieops: no answer from the GPU in 30 s", 10, 0
 s_probe_op:  db "tieops: probe: op ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
-s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context (TIE_MAX_SEQ=N sets it)", 10, 0
+s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context, ", 0
+s_no_fit2:   db " positions (TIE_MAX_SEQ=N sets it, up to what the model's engine takes)", 10, 0
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R]", 10, 0
 s_no_model:  db "tieops: cannot map the model", 10, 0
 s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0

@@ -75,6 +75,9 @@ gm_ran:
     dd 2816, 0, 80
     dd 2816, 1, 142
     dd 5376, 1, 142                     ; 31B
+    dd 3840, 1, 58                      ; 12B
+    dd 3840, 0, 80
+    dd 3840, 1, 142
     dd 0
 gm_fast_not:    db "fast mode is switched off for this model: no card has run it yet (the CPU engines run it)", 10, 0
 section .text

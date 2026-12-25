@@ -218,6 +218,9 @@ ops_entry:
     dec eax                             ; 1 or 2
     cmp eax,2
     jb .file
+%ifdef OPS_DRAFT
+    call gm_mode                        ; (the experts' rows depend on it)
+%endif
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
@@ -2561,6 +2564,11 @@ place:
 .ex:
     cmp eax,3
     jne .pl
+    cmp edi,WT_Q5_1                     ; (rows for fast mode's kernels alone)
+    jne .exl
+    test dword [rel ops_mode],PM_FTEST | PM_GMQ
+    jz .pl
+.exl:
     or edi,WT_EXPERTS
     call layout_of
     test rax,rax
@@ -3405,9 +3413,9 @@ gm_mode:
     jne .n
     cmp edx,[rcx+4]
     je .y
-.n: add rcx,8
+.n: add rcx,12
     jmp .l
-.y: mov eax,PM_GMF
+.y: mov eax,[rcx+8]
     test dword [rel ops_mode],PM_EXACT
     jz .set
     mov eax,PM_GMX
@@ -3415,12 +3423,23 @@ gm_mode:
     or [rel ops_mode],eax
 .r: ret
 
-; rows_fit(rbx = positions, r12 = the program): OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
-; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK
+; rows_fit(rbx = positions, r12 = the program) -> rbx: OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
+; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK.
+; A context that nobody asked for (rbx) gives up to an eighth of itself for them.
+; The program's reserve is a round number, more than what is allocated beside the weights, and
+; a context is chosen with it.  What is left over goes by what the engine did allocate for
+; Qwen3.6-35B-A3B at 512 rows (scripts/gpu/trace): 210 MiB in fast mode and 311 in exact mode,
+; whose attention may ask for 2.5 KiB a position more (exact_args.inc x_keep, on 80 SMs).  A larger model
+; goes by the reserve
+%define FIT_OVER_F      ((610 - 240) << 20)
+%define FIT_OVER_X      ((610 - 350) << 20)
+%define FIT_XPOS        4096
 rows_fit:
     push r13
     push r14
-    sub rsp,8
+    push r15
+    push rbp
+    sub rsp,24                          ; [rsp] a position's bytes, [rsp+8] the least context
     mov edi,[r12+PH_RESERVE]
     call eval
     mov r13,rax
@@ -3428,19 +3447,70 @@ rows_fit:
     add r13,rax
     call alt_bytes
     add r13,rax
-    call ctx_bytes
-    add r13,rax
+    mov edi,[r12+PH_PERPOS]
+    call eval
+    mov [rsp],rax
+    xor r15d,r15d                       ; exact mode's more a position
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    jc .avail
+    cmp rax,2048
+    ja .avail
+    cmp dword [rel g_nlayers],40
+    ja .avail
+    mov eax,FIT_OVER_F
+    test dword [rel ops_mode],PM_EXACT
+    jz .over
+    mov eax,FIT_OVER_X
+    mov r15d,FIT_XPOS
+.over:
+    sub r13,rax
+    add [rsp],r15
+.avail:
     mov rcx,[rel g_env]
     mov r14,[rcx+QE_VRAM_FREE]
-    sub r14,r13
+    sub r14,r13                         ; for the context and the rows
     jbe .r
+    mov rax,rbx
+    mov rdx,[rcx+QE_MAX_SEQ]
+    test rdx,rdx
+    jnz .least
+    shr rax,3
+    neg rax
+    add rax,rbx
+    cmp rax,2048
+    jae .least
+    mov eax,2048
+.least:
+    mov [rsp+8],rax
     mov dword [rel ops_ctx+OC_MAX_CHUNK],BIG_CHUNK
 .t: call rows_bytes                     ; (0 for MAX_CHUNK)
-    cmp rax,r14
+    mov rbp,rax
+    call ctx_bytes
+    mov rcx,rbx
+    imul rcx,r15
+    add rax,rcx
+    add rax,rbp
+    sub rax,r14                         ; what is missing
     jbe .ok
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+    jbe .ok
+    xor edx,edx                         ; that many positions fewer, in steps of 512
+    div qword [rsp]
+    mov rcx,rbx
+    sub rcx,rax
+    jbe .half
+    dec rcx
+    and rcx,-512
+    cmp rcx,[rsp+8]
+    jb .half
+    mov rbx,rcx
+    jmp .ok
+.half:
     shr dword [rel ops_ctx+OC_MAX_CHUNK],1
     jmp .t
 .ok:
+    mov [rel g_max_seq],rbx
     mov eax,[rel ops_ctx+OC_MAX_CHUNK]
     mov [rel g_chunk_max],rax
     cmp eax,MAX_CHUNK
@@ -3451,7 +3521,10 @@ rows_fit:
     call say_dec
     lea rdi,[rel s_chunks_of]
     call say
-.r: add rsp,8
+.r: mov [rel g_max_seq],rbx
+    add rsp,24
+    pop rbp
+    pop r15
     pop r14
     pop r13
     ret
@@ -3461,11 +3534,10 @@ rows_fit:
 ; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 on the sm86
 ; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
 ; of what a chunk reads, and more tokens read them only once too. So for Nemotron's files with
-; experts (128), and for Gemma 4's (128), on the GPUs of gm_mode, and for Inkling 2's under
-; test. Nemotron's without experts have
-; it for the SMs that a matrix's last tiles leave idle: 512 tokens make 1.4 tiles for each of an
-; L40S's, 2,048 make 5.5. For Qwen3.5's mixtures too, if
-; they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode,
+; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
+; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
+; Qwen3.5's mixtures too, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
 %ifdef OPS_DRAFT
@@ -3505,13 +3577,6 @@ rows_max:
     jne .set
     test dword [rel ops_mode],PM_FTEST | PM_XTEST | PM_GMF | PM_GMX
     jz .set
-    lea rdi,[rel s_k_expert_count]
-    call meta_value
-    mov ecx,0
-    cmovc eax,ecx
-    test eax,eax
-    mov eax,MAX_CHUNK
-    jz .set                             ; (no experts)
     jmp .big
 .ink:
     test dword [rel ops_mode],PM_FTEST | PM_XTEST
@@ -6352,7 +6417,7 @@ s_fast_off:     db "fast mode is switched off for this model: no card has run it
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
-q36_sms:        dd 80, 0                ; SMs (A10G 80, L4 58, L40S 142), then 0
+q36_sms:        dd 58, 80, 0            ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
@@ -6362,8 +6427,9 @@ s_k_hv:         db "@ssm.time_step_rank", 0
 s_k_expert_count: db "@expert_count", 0
 s_k_dim:        db "@embedding_length", 0
 align 4
-; the width of a Gemma model, SMs (A10G 80, L4 58)
-gm_sms:         dd 2816, 58,  2816, 80,  0
+; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
+gm_sms:         dd 2816, 58, PM_GMF | PM_GMQ,  2816, 80, PM_GMF | PM_GMQ,  2816, 142, PM_GMF | PM_GMQ,  5376, 142, PM_GMF
+                dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha

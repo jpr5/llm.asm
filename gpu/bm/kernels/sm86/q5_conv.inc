@@ -45,6 +45,74 @@ cv_q50:
     jnz .b
     ret
 
+; cv_q51r(rdi = dst row, rsi = src row, rdx = cols, 64 k): a Q5_1 row in the order of fast mode's
+; kernels (gemma_tile.inc), the same weights: of two blocks 32 bytes of low nibbles, their fifth
+; bits, {d, -m} of each
+cv_q51r:
+    push rbx
+    shr rdx,6
+    lea r11,[rel q51_bits]
+    movdqa xmm5,[rel q51_c15]
+.g: mov eax,[rsi]                       ; {d, m} of the two blocks
+    mov ecx,[rsi+24]
+    xor eax,0x80000000
+    xor ecx,0x80000000
+    mov [rdi+40],eax
+    mov [rdi+44],ecx
+    movdqu xmm0,[rsi+8]                 ; a byte: weights i, i + 16 of the first
+    movdqu xmm1,[rsi+32]                ; ... of the second
+    movdqa xmm2,xmm0
+    movdqa xmm3,xmm1
+    pand xmm0,xmm5
+    pand xmm1,xmm5
+    psllw xmm1,4
+    por xmm0,xmm1
+    psrlw xmm2,4
+    pand xmm2,xmm5
+    movdqa xmm4,xmm5
+    pandn xmm4,xmm3
+    por xmm2,xmm4
+    movdqu [rdi],xmm0
+    movdqu [rdi+16],xmm2
+    mov eax,[rsi+4]                     ; the fifth bits, weight i at bit i
+    mov ecx,[rsi+28]
+    xor r10d,r10d                       ; the half
+.h: xor r8d,r8d
+%assign _w 0
+%rep 4                                  ; four weights: bit k to byte k
+    mov r9d,eax
+    mov ebx,ecx
+    and r9d,15
+    and ebx,15
+    mov r9d,[r11+r9*4]
+    mov ebx,[r11+rbx*4]
+    shl r9d,_w
+    shl ebx,(4 + _w)
+    or r8d,r9d
+    or r8d,ebx
+    shr eax,4
+    shr ecx,4
+%assign _w (_w + 1)
+%endrep
+    mov [rdi+32+r10*4],r8d
+    inc r10d
+    cmp r10d,2
+    jb .h
+    add rsi,48
+    add rdi,48
+    dec rdx
+    jnz .g
+    pop rbx
+    ret
+align 16
+q51_c15:    times 16 db 15
+q51_bits:
+%assign _w 0
+%rep 16
+    dd ((_w & 1) | ((_w >> 1) & 1) << 8 | ((_w >> 2) & 1) << 16 | ((_w >> 3) & 1) << 24)
+%assign _w (_w + 1)
+%endrep
+
 ; cv_q51(rdi = dst row, rsi = src row, rdx = cols): a Q5_1 row (per 32 weights
 ; fp16 d, fp16 m, their high bits, their low nibbles) as a Q8_0 row by the float
 ; route (docs/EXACT.md "Load-time conversions"), in the steps of the CPU

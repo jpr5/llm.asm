@@ -217,7 +217,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
+| Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5, also on an L4 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 1 of 5 different |
 | Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
@@ -282,11 +282,10 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
   Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
-- Of Gemma 4, the engine starts with 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
+- Of Gemma 4, the engine starts with the 12B, 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
   26B-A4B fits a 24 GB card with a context of 32,768 tokens.  Its files with Q5_K, Q6_K or
   Q8_0 experts are refused.  Use an L40S for the 31B.
-  No card has run the 12B yet, so the engine and `scripts/tie build --gpu` refuse it
-  ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
+  Of the 12B and the 31B, Q4_K_M files have run ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
   modes.  Any other GPU refuses it.  `scripts/tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
 - Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,

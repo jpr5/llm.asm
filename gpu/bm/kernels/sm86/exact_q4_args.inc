@@ -761,6 +761,22 @@ q4_sparse:
     seta al
     ret
 
+; q4_lists(rdi = the attention's OPA, rsi = context) -> eax 1: it has lists (A4) and one of its tokens needs them
+q4_lists:
+    xor eax,eax
+    cmp dword [rdi+OPA_A3+4],NO_ACT
+    je .r
+    cmp dword [rdi+ATA_KPOOL],0
+    je .r
+    push rcx
+    push rdx
+    mov ecx,[rdi+OPA_ROWS]
+    mov rdx,rsi
+    call q4_sparse
+    pop rdx
+    pop rcx
+.r: ret
+
 ; the queries and the keys; the blocks' keys; past the dense positions the scores and the choice
 a_x4_idx:
     push rbx
@@ -869,9 +885,7 @@ p_x4_att:
     je .no
     cmp dword [rdi+ATA_KPOOL],4
     jne .no
-    mov ecx,[rdi+OPA_ROWS]
-    mov rdx,rsi
-    call q4_sparse
+    call q4_lists
     test eax,eax
     jz .no
     mov eax,[rdi+ATA_KVSTRIDE]
@@ -881,8 +895,9 @@ p_x4_att:
     ja .no
     mov eax,[rdi+ATA_NKV]
     shl eax,3
+    mov r8d,8
     cmp eax,[rdi+ATA_NH]
-    je p_x35_att_any
+    je p_x35_att_l
 .no:
     xor eax,eax
     ret
@@ -898,6 +913,72 @@ a_x4_att:
     add eax,4
     mov [rdi+0x1c0],eax                 ; the lists' row (families/qwen4.asm isl)
     ret
+
+; fast mode's (heads_long256.inc k_q4_attn_l2): heads of 256 on two KV heads, groups of 2 to 4, 6 or 8, FP16 caches
+p_q4_att:
+    call q4_lists
+    test eax,eax
+    jz .no
+    cmp dword [rdi+ATA_KPOOL],4
+    jne .no
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    jz .no
+    cmp dword [rdi+ATA_HDIM],256
+    jne .no
+    cmp dword [rdi+ATA_NKV],2
+    jne .no
+    test dword [rdi+ATA_KVSTRIDE],4 * 512 - 1
+    jnz .no
+    mov eax,[rdi+ATA_NH]
+    test eax,1
+    jnz .no
+    shr eax,1
+    lea ecx,[rax-2]
+    cmp ecx,6
+    ja .no
+    cmp eax,4
+    jbe .y
+    test eax,1
+    jnz .no
+.y: cmp dword [rdi+OPA_ROWS],1
+    jne .yes
+    sub rsp,8
+    call p_hl.mem                       ; one token: several CTAs a KV head, if there is memory for their join
+    add rsp,8
+.yes:
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+a_q4_att:
+    call a_hl_256
+    mov rax,[rsi+OPA_A3_VA+8]
+    mov [rdi+0x1b0],rax
+    mov eax,[rel q4_qsa_end]
+    sub eax,3
+    mov [rdi+0x1bc],eax                 ; the cells kept at most
+    shr eax,2
+    add eax,4
+    mov [rdi+0x1b8],eax                 ; the lists' row
+    mov eax,[rsi+ATA_NH]
+    shl eax,10
+    mov [rdi+0x1c0],eax                 ; a token's q's
+    mov r9d,[rsi+OPA_ROWS]
+    cmp r9d,1
+    jne .one
+    cmp qword [rel hl_join],0
+    jne .r
+.one:                                   ; a CTA takes all of a token's cells
+    mov dword [rdi+0x1a8],1
+    mov dword [rdi+0x1ac],65536
+    mov eax,2
+    cmp dword [rdi+0x190],0
+    je .g
+    add eax,eax                         ; (halves of a group)
+.g: GRID eax,r9w,1
+.r: ret
 %endif
 
 section .bss

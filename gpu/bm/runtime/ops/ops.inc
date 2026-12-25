@@ -370,8 +370,8 @@
 %define PMA_N           (OPA_AUX + 24)  ; u32 dilation (the n-gram size)
 %define PMA_KERN        (OPA_AUX + 28)  ; u32 conv taps
 ; OP_QSA_INDEX
-%define QSA_RAW         (OPA_AUX + 0)   ; u64 the raw keys [MAXSEQ][hd] (f16) VA
-%define QSA_POOL        (OPA_AUX + 8)   ; u64 the pooled keys [MAXSEQ / kpool][hd] (f16) VA
+%define QSA_RAW         (OPA_AUX + 0)   ; u64 the raw keys [MAXSEQ][hd] (f32) VA
+%define QSA_POOL        (OPA_AUX + 8)   ; u64 the pooled keys [MAXSEQ / kpool][hd] (f32) VA
 %define QSA_NH          (OPA_AUX + 16)  ; u32 indexer heads
 %define QSA_HD          (OPA_AUX + 20)  ; u32 their width
 %define QSA_TOP         (OPA_AUX + 24)  ; u32 cells kept (top_k)

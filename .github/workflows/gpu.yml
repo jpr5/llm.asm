@@ -366,7 +366,7 @@ jobs:
           CASES: ${{ matrix.case }}
 
   prompts-q4-indexer:
-    name: Qwen4-35B-A3B's exact logits past the positions where its indexer keeps every cell, on the SASS emulator against the CPU engine's
+    name: Qwen4-35B-A3B's logits past the positions where its indexer keeps every cell, exact and fast, on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -376,6 +376,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
       - run: make test-exact-gpu-prompts-q4idx
+      - run: make test-gpu-prompts-q4idx
 
   drafts-q4:
     name: Qwen4-35B-A3B's logits with drafts from its own layer against those without, on the SASS emulator, ${{ matrix.case }}

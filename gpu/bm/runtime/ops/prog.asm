@@ -5074,26 +5074,9 @@ rope_angles:
 .live:
     xor ebx,ebx
     lea rdi,[rel rope_host]
-    lea r9,[rel rope_freq]
 .at:
     lea eax,[r12+rbx]
-    cvtsi2ss xmm0,rax
-    xor ecx,ecx
-    mov rdx,[rel g_rope_dims]
-    shr rdx,1
-.ap:
-    movss xmm1,[r9+rcx*4]
-    mulss xmm1,xmm0
-    movss [rel g_ftmp],xmm1
-    fld dword [rel g_ftmp]
-    fsincos
-    fstp dword [rdi+rcx*4]
-    lea r8,[rdi+rdx*4]
-    fstp dword [r8+rcx*4]
-    inc rcx
-    cmp rcx,rdx
-    jb .ap
-    lea rdi,[rdi+rdx*8]
+    call rope_live
     inc ebx
     cmp ebx,r13d
     jb .at
@@ -5102,7 +5085,23 @@ rope_angles:
     sub rdx,rsi
     mov rdi,[rel g_angles_va]
     call stream
-.d: mov rdi,[rel g_angles_va]
+.d: call rope_begun                      ; Qwen4's indexer: after them the first position's of the block
+    jne .sent                           ; that the rows find begun
+    mov eax,r12d
+    and eax,-4
+    lea rdi,[rel rope_host]
+    call rope_live
+    mov rdx,[rel g_rope_dims]
+    shl rdx,2
+    mov eax,r13d
+    imul rax,rdx
+    lea rsi,[rel rope_host]
+    mov rdi,[rel g_angles_va]
+    add rdi,rax
+    call stream
+    inc r13d
+.sent:
+    mov rdi,[rel g_angles_va]
     mov esi,r13d
     imul rsi,[rel g_rope_dims]
     shl rsi,2
@@ -5127,13 +5126,9 @@ rope_angles:
     inc ebx
     cmp ebx,r13d
     jb .xp
-    ; Qwen4's indexer: after them the first position's of the block that the rows find begun
-    mov rax,'qwen4exp'
-    cmp [rel g_arch_buf],rax
+    call rope_begun                     ; (the block's, as above)
     jne .all
     mov rcx,[rel g_rope_dims]
-    cmp rcx,128
-    ja .all
     mov eax,r13d
     inc r13d
     imul rax,rcx
@@ -5152,7 +5147,39 @@ rope_angles:
     lea rsi,[rel rope_host]
     mov rdi,[rel g_angles_va]
     call stream
-    jmp .d
+    jmp .sent
+
+; rope_begun -> ZF set: a model whose indexer wants the angles of a block begun before the rows
+rope_begun:
+    mov rax,'qwen4exp'
+    cmp [rel g_arch_buf],rax
+    jne .r
+    cmp qword [rel g_rope_dims],128
+    ja .r
+    cmp eax,eax
+.r: ret
+
+; rope_live(eax = position, rdi = its row) -> rdi the next row
+rope_live:
+    cvtsi2ss xmm0,rax
+    lea r9,[rel rope_freq]
+    xor ecx,ecx
+    mov rdx,[rel g_rope_dims]
+    shr rdx,1
+.ap:
+    movss xmm1,[r9+rcx*4]
+    mulss xmm1,xmm0
+    movss [rel g_ftmp],xmm1
+    fld dword [rel g_ftmp]
+    fsincos
+    fstp dword [rdi+rcx*4]
+    lea r8,[rdi+rdx*4]
+    fstp dword [r8+rcx*4]
+    inc rcx
+    cmp rcx,rdx
+    jb .ap
+    lea rdi,[rdi+rdx*8]
+    ret
 
 ; ===========================================================================
 ; The interpreter: a graph's code into op calls

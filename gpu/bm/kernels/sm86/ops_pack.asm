@@ -1571,15 +1571,19 @@ pack_ctx_max:
     jc .any
     mov eax,eax
     add rax,3                           ; kpool 4 (families/qwen4.asm)
+%ifndef SASS_SM120
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .past                           ; past them: exact_q4i.inc, heads_long256.inc, which no card has run
+%endif
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     and eax,-32
-%ifndef SASS_SM120
-    test dword [rel ops_mode],PM_XTEST  ; past them: exact_q4i.inc, which no card has run
-    jz .r
-    mov eax,32768
-%endif
     ret
+%ifndef SASS_SM120
+.past:
+    mov eax,32768
+    ret
+%endif
 .any:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST

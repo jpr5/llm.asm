@@ -68,7 +68,7 @@ scratch max(hdim, max(vd, qd))
 ; activations and states
 u32 kvb     = 2 + 2 * EXACT
 
-context cap=65536 per_pos=nfull*2*kvb*kvd+(MAXSEQ > dense ? nfull*(ikd+ikd/4)*kvb : 0)+DRAFT*8*kvd reserve=WTS+1073741824
+context cap=65536 per_pos=nfull*2*kvb*kvd+(MAXSEQ > dense ? nfull*(ikd+ikd/4)*4 : 0)+DRAFT*8*kvd reserve=WTS+1073741824
 
 tensor  emb       "token_embd.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
 tensor  head      "output.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=rows(emb)
@@ -174,8 +174,8 @@ state kc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
 state vc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
 state ptk  16 when has(pkey[L]) zero
 state pch  (pkern - 1) * pn * hdim * 4 when has(pkey[L]) zero
-state ikr  MAXSEQ * ikd * kvb when L < nlayer && has(iqp[L])
-state ikq  MAXSEQ / kpool * ikd * kvb when L < nlayer && has(iqp[L])
+state ikr  MAXSEQ * ikd * 4 when L < nlayer && has(iqp[L])
+state ikq  MAXSEQ / kpool * ikd * 4 when L < nlayer && has(iqp[L])
 ; the draft block's cache: f32 in both modes, as its kernels are exact mode's
 state dkc  kvd * MAXSEQ * 4 when DRAFT && L == nlayer
 state dvc  kvd * MAXSEQ * 4 when DRAFT && L == nlayer

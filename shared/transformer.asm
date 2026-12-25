@@ -57,6 +57,7 @@ extern f_2m64                           ; 2^-64
 %define Q35B_JDN    0x100               ; Q35B job parks (q35b_jpark): the DeltaNet heads
 %define Q35B_JATT   0x101               ; ... the attention
 %define Q35B_JMOE   0x102               ; ... a mixture of experts' FFN (moe.inc moe_chunk)
+%define Q35B_JQ4    0x103               ; ... a Qwen4 step between two matmuls (qwen4.inc q4_pj)
 %define Q4MM_KIND   0x200               ; q35b_park kind of a Qwen4 matrix (qwen4.inc q4_mm): + its weight type
 %define Q35B_QMAIN  8                   ; (q35b_qmain)
 %define MOE_BDIM    4096                ; widest model a mixture's prompt chunk takes (moe.inc)
@@ -5930,6 +5931,10 @@ q35b_chunk:
     je      .jatt
     cmp     rax, Q35B_JMOE
     je      .jmoe
+%if Q4X_ON
+    cmp     rax, Q35B_JQ4
+    je      .jq4
+%endif
     call    q35b_mm_run
     jmp     .round
 .jdn:
@@ -5938,6 +5943,13 @@ q35b_chunk:
     shr     rsi, 7
     call    tp_run
     jmp     .round
+%if Q4X_ON
+.jq4:
+    lea     rdi, [rel q4_pj_rows]
+    mov     rsi, [rel q35b_n]
+    call    tp_run
+    jmp     .round
+%endif
 .jatt:
     call    q35b_att_run
     jmp     .round

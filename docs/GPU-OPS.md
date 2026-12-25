@@ -453,6 +453,29 @@ with Llama-3.2-1B on the L40S after 2,048.
 `make test-gpu-prompts-long` and `test-gpu-prompts-long35` hold the logits after 1,030 tokens close to the CPU
 engine's, the first one across a change of kernels too; `test_xheads.py long long256` has the kernels alone.
 
+### A chunk's attention after a long prompt on sm86 (fast mode, under test)
+
+Each row of a chunk reads the keys and values of all positions before it. With 8,000 tokens
+of Qwen3-4B that took 54% of the prompt's time on an A10G, 35% on an L4 and 26% on an L40S
+(`k_causal_gqa_hmma_batch_f16`, `k_atk_*`), and an A10G spends it waiting for memory: a workgroup
+has 16 rows of one or two heads, so a chunk of 512 reads the cache again and again. Qwen3.5's
+`k_flash256_half_4w` also computes each score four times.
+
+`heads_wide.inc` has kernels whose workgroups take four heads of a group together:
+- `k_h_attn_q`, heads of 128: 32 rows of each. With one or two heads in a group, 128 or 64 rows.
+- `k_h_attn_q16`: 16 rows, for a GPU with as many SMs as the first one has workgroups.
+- `k_h_attn_q256`, Qwen3.5's gated heads of 256: 16 rows, tiles of 16 keys.
+- `k_h_attn_qw`, `k_h_attn_qw16`: the first two with a sliding window over a ring of rows and groups
+  of up to 16, for Muse Glimmer. `k_g_attn_128` shares the cache among as many rows, but each score is
+  computed twice.
+
+`k_h_attn_q` and `_q16` write f32 rows. Where the next product reads int8 rows, `k_quant_q8_batch`
+follows in a second launch.
+
+The next tile of keys and values is on its way while the warps compute. No card has run them:
+`TIE_FAST=t` takes them, on the emulator so far (`test_xheads.py attnq attnq256 attnqw`, chunks of up to 2,048 rows;
+`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` run whole small models with them).
+
 ### gpt-oss on sm86
 
 `gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:

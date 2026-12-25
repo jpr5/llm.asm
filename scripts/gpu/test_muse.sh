@@ -11,7 +11,8 @@
 #   fast     fast mode's logits of a whole prompt past the sliding window and of
 #            a generated token, on the emulator, near the CPU engine's
 #            (tests/exact/gpu/fast_prompts.py); and the same with chunks of 8, where the
-#            sliding layers' caches (16 rows then) wrap. MUSE: g16 (the 30B's grouping of
+#            sliding layers' caches (16 rows then) wrap; 70 tokens at once and in chunks of 40, enough
+#            for heads_wide.inc's attention. MUSE: g16 (the 30B's grouping of
 #            heads, the default) or mix
 # x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy, cc; server: go.
 set -eu
@@ -45,7 +46,8 @@ fast)
 	python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
 	seq -s , 300 71 868 > "$out/ids9"
 	seq -s , 300 29 793 > "$out/ids18"
-	exec python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$out/$m" "$out/ids9+1" "$out/ids18:8+1" ;;
+	seq -s , 300 11 1059 > "$out/ids70"
+	exec python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$out/$m" "$out/ids9+1" "$out/ids18:8+1" "$out/ids70" "$out/ids70:40+1" ;;
 *)
 	echo "test_muse.sh: kernels, server or fast" >&2; exit 2 ;;
 esac

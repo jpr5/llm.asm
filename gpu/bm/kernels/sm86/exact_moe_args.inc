@@ -13,9 +13,9 @@
 ; the lists by expert (k_x_bucket): counts, {slot, token} [E][OC_MAX_CHUNK]; the
 ; Q8_0 rows of a Q6_K matrix, or of as many of its experts at a time as fit
 %define XM_LISTS        (MOE_MAX_E * 8)         ; a token's
-; and their tiles' words (k_x_tiles): a token's; and an expert's one
-%define XM_WORDS        (MOE_MAX_K / 8)
-%define XM_WORDS0       (MOE_MAX_E * 4)
+; and their tiles' words (k_x_tiles): a token's, and one an expert
+%define XM_WORDS        (MOE_MAX_K * 4 / 64)
+%define XM_WORDS_E      (MOE_MAX_E * 4)
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
 %define XM_LOGITS       (MOE_MAX_E * 4)         ; a token's
@@ -129,8 +129,8 @@ x_moe_alloc:
     test rax,rax
     jz .ok
     mov edi,[rel ops_ctx+OC_MAX_CHUNK]
-    imul edi,edi,XM_LISTS + XM_LOGITS
-    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_CV
+    imul edi,edi,XM_LISTS + XM_WORDS + XM_LOGITS
+    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_WORDS_E + XM_CV
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -149,7 +149,7 @@ x_moe_alloc:
     add rax,rdx
     mov [rel xm_tiles],rax
     imul edx,ecx,XM_WORDS
-    lea rax,[rax+rdx+XM_WORDS0]
+    lea rax,[rax+rdx+XM_WORDS_E]
     mov [rel xm_logits],rax
     imul ecx,ecx,XM_LOGITS
     add rax,rcx
@@ -571,7 +571,7 @@ x_newn:
 
 ; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
 ; them (k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), with this kind of model
-; (x_newe_q4: Qwen4; PM_GMF, PM_GMX: Gemma 4) or on a card that takes them for every one (x_newe_ran), or rows under
+; (x_newe_q4, _q3, _q35: Qwen4, and Qwen3's and Qwen3.5's mixtures; PM_GMF, PM_GMX: Gemma 4) or on a card that takes them for every one (x_newe_ran), or rows under
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
@@ -601,6 +601,12 @@ x_newe:
     je x_new.in
     test dword [rel ops_mode],PM_GMF | PM_GMX
     jnz .gm
+    lea rcx,[rel x_newe_q3]
+    cmp dword [rel g_arch_buf+4],'3moe'
+    je x_new.in
+    lea rcx,[rel x_newe_q35]
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je x_new.in
     lea rcx,[rel x_newe_ran]
     jmp x_new.in
 .gm:
@@ -749,6 +755,8 @@ x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_ran:     dd 1, 58,  -1
 x_newa_ran:     dd 1, 58,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
+x_newe_q3:      dd 1, 58,  1, 142,  -1
+x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
@@ -774,6 +782,10 @@ x_ran:
 x_newn_ran:
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
     dd '4exp', 0, 80
+    dd '4exp', 1, 142
+    dd '35mo', 1, 58                    ; Qwen3.5-35B-A3B, Qwen3.6-35B-A3B
+    dd '35mo', 0, 80
+    dd '35mo', 1, 142
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text

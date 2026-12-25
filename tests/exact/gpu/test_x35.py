@@ -111,6 +111,10 @@ def t_dot(rng):
             p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(rows)).q(0x170, mem.put(x)).d(0x178, KK)
                  .d(0x17c, rows[0].nbytes).d(0x180, KK).d(0x184, M))
             k.launch("k_x_dot_" + kind, (M, B, 1), 32, p.bytes(), mem)
+            if kind == "f32g" and KK % 512 == 0:
+                Z = mem.zeros(4 * B * M)
+                k.launch("k_x_dot_f32f", (M, B, 1), 32, p.q(0x160, Z).bytes(), mem)
+                ok &= xtest.report("dot f32f M=%d K=%d B=%d" % (M, KK, B), mem.get(Z, F, B * M), mem.get(Y, F, B * M))
             want = [L.ref_dot_f32(P(c(x[b])), P(c(vals[m])), KK) for b in range(B) for m in range(M)]
             ok &= xtest.report("dot %s M=%d K=%d B=%d" % (kind, M, KK, B), mem.get(Y, F, B * M), want)
     return ok

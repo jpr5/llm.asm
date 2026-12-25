@@ -242,9 +242,10 @@ def main():
     import test_xheads
     import test_xgemma
     import test_gemma_fast
+    import test_gemma_tile
     import test_xmuse
-    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_xmuse):
-        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast, test_xmuse):
+    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse):
+        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast, test_gemma_tile, test_xmuse):
             continue                    # (scripts/gpu/test_gemma.sh kernels, test_muse.sh kernels)
         sys.argv = [mod.__file__]
         # (k_x_gate35's, k_x_route's, k_x_gate_add's, k_x_ssm_dt's, k_x_nm_route's and some of Qwen4's binary64 instructions are xemu's alone:
@@ -270,7 +271,7 @@ def main():
     ok &= not hz
     # the instructions of each kernel of the full image that no case ran
     # (padding and S_END_KERNEL's tail aside)
-    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_", "k_g_")) and "." not in n):
+    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_", "k_g_", "k_gm_t")) and "." not in n):
         pcs = [pc for pc in k.code if top(k, pc) == kn and k.code[pc].name not in ("?", "S_END_KERNEL")]
         miss = [pc for pc in pcs if (kn, pc - k.syms[kn]) not in ran]
         movs_miss = [pc for pc in miss if k.code[pc].name == "S_MOV_C0"]

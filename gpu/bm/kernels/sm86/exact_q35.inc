@@ -292,6 +292,32 @@ k_x_dot_f32g:
     S_BRA               .lp, PRED_P0, CTRL_ALU(5)
     XDOTG_OUT
 
+; k_x_dot_f32f: k_x_dot_f32g's bytes for rows of 512 k values: sixteen loads of each at once
+align 256
+k_x_dot_f32f:
+    XDOTG_IN
+    S_IMAD_WIDE_U32_I   R4, R0, 4, R4, CTRL_ALU(1)             ; row + 4 lane
+    S_SHF_R_U32_I       R10, R10, 9, CTRL_ALU(6)
+.lp:
+    %assign _j 0
+    %rep 16
+    S_LDG_E             (32 + _j), R4, (128 * _j), CTRL_WR(0, 1)       ; w
+    S_LDG_E             (48 + _j), R6, (128 * _j), CTRL_WR(1, 1)       ; x
+    %assign _j (_j + 1)
+    %endrep
+    S_IADD3_I           R10, R10, -1, RZ, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(3, 1)
+    S_IMAD_WIDE_U32_I   R4, R15, 2048, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R15, 2048, R6, CTRL_ALU(1)
+    %assign _j 0
+    %rep 16
+    S_FFMA_R            R14, (32 + _j), (48 + _j), R14, CTRL_ALU(4)
+    %assign _j (_j + 1)
+    %endrep
+    S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
+    S_BRA               .lp, PRED_P0, CTRL_ALU(5)
+    XDOTG_OUT
+
 ; a turn a super-block of 256: sub-block j (values 32 j + lane) the nibble j & 1
 ; of byte 16 + 32 (j >> 1) + lane; sc and mn as k_x_cv_q4kg takes them apart
 align 256

@@ -40,7 +40,8 @@ MADE = []
 # test_xattn takes longer than all the others together: its heads of 64 (the groups named *_h64) are a share
 # of their own. A module of the whole run that is in none, or in two, stops every run
 PARTS = {"attn": ["test_xattn"], "attn64": [], "q35": ["test_x35"],
-         "rest": ["test_xrows", "test_xheads", "test_xmoe", "test_xk64", "test_xgptoss", "test_xmath", "test_xmamba", "test_xnmoe", "test_xink", "test_x4"]}
+         "experts": ["test_xmoe", "test_xgptoss", "test_xnmoe", "test_xink"],
+         "rest": ["test_xrows", "test_xheads", "test_xk64", "test_xmath", "test_xmamba", "test_x4"]}
 
 
 def extend(cta):

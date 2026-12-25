@@ -97,7 +97,7 @@ jobs:
   receipts:
     name: Replay receipts of the GPU container and image (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6

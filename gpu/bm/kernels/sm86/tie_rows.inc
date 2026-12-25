@@ -96,11 +96,15 @@
 ; the modes that take a kernel no card has run where an argument writer chooses it, as XROW's
 ; rows do (one that some GPUs have run: x_new, x_newe, exact_moe_args.inc)
 %define PM_NEW      PM_XTEST
+; X_TILES -> ZF clear: an expert's prompt goes in tiles of 128 rows (exact_gemmw.inc): under test; on
+; Blackwell also on the cards that have run them (x_tiled, exact_moe_args.inc). Keeps the registers
+%macro X_TILES 0
 %ifdef SASS_SM120
-%define PM_TILES    0                   ; ... and an expert's tiles of 128 rows: not in this build
+    call x_tiled
 %else
-%define PM_TILES    PM_NEW
+    test dword [rel ops_mode],PM_NEW
 %endif
+%endmacro
 
 ; a prompt GEMM's tiles of so many values or fewer are never split between CTAs (kq_ctas)
 %define KQ_FEW      512

@@ -1,0 +1,5 @@
+Model weights: @MODEL_UPSTREAM@ (Meta)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: Apache License 2.0 (APACHE-2.0.TXT)
+  Usage policy: the USAGE_POLICY.md file in the model repository applies to
+  anyone who uses the model.

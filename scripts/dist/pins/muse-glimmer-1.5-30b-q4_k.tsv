@@ -1,0 +1,3 @@
+# Muse Glimmer 1.5 30B, Meta's Q4_K file, downloaded by the GPU container on first start (fetch row, hold: docs/DISTRIBUTION.md, GPU containers).  The file of the reference answers (tests/exact/answers).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+meta-models/Muse-Glimmer-1.5-30B-GGUF	916bf4e6737f6e99751310a7d4c569f21da516aa	Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf	ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91	15686273440

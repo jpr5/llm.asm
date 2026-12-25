@@ -51,7 +51,7 @@ def vkey(v):
 attest = {t for t in tags if t.startswith("server-") and t.endswith("-attest")}
 tags = [t for t in tags if t not in attest]
 used, out = set(), []
-GPU = {"gpu": "gpu-nvidia-", "gpu-amd-v710": "container-amd-v710"}     # kind: the form its rows list
+GPU = {"gpu": ("gpu-nvidia-", "container-nvidia-linux"), "gpu-amd-v710": ("container-amd-v710",)}     # kind: the forms its rows list
 for kind in ("server", "eval", "gpu", "gpu-amd-v710"):
     for r in rows:
         if not any(f.startswith(GPU[kind]) if kind in GPU else f == kind for f in r["forms"].split(",")):
@@ -96,6 +96,8 @@ for kind in ("server", "eval", "gpu", "gpu-amd-v710"):
             out.append("  docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v " + project + "-models:/models " + ref)
         elif kind == "server":
             out.append("  docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 " + ref)
+        elif kind == "gpu" and r["kind"] == "fetch":
+            out.append("  docker run --rm --gpus all -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v " + project + "-models:/models " + ref)
         elif kind == "gpu":
             out.append("  docker run --rm --gpus all -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 " + ref)
         elif kind == "gpu-amd-v710":

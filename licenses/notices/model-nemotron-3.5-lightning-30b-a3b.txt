@@ -1,0 +1,5 @@
+Model weights: @MODEL_UPSTREAM@ (NVIDIA)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: OpenMDW License Agreement, version 1.1 (WEIGHTS-LICENSE.TXT),
+  https://openmdw.ai/license/1-1/
+  Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.

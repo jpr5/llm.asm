@@ -170,7 +170,10 @@ helm install tie deploy/helm/tie --namespace tie --create-namespace \
 ```
 
 For Qwen3.5-4B, set `model=qwen3.5-4b-q4_k_m` and
-`image.tag=gpu-qwen3.5-4b-q4_k_m-$V`.  For another model, build the image
+`image.tag=gpu-qwen3.5-4b-q4_k_m-$V`.  The images that
+[download their model](../gpu/README.md#images-that-download-their-model) need a volume and more
+memory: use [`examples/nvidia-gpu-download.yaml`](../deploy/helm/tie/examples/nvidia-gpu-download.yaml)
+instead.  For another model, build the image
 ([gpu/README.md](../gpu/README.md#the-gpu-container)), push it to a registry of
 yours, and set `image.repository=REPOSITORY,image.tag=TAG`.
 

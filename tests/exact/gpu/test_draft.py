@@ -15,7 +15,7 @@ The tracing driver computes nothing, so the host reads token 0 each time and dra
 those that TIE_DRAFT_MISS changes to 1.
   CASE  LEN[:CHUNK]+N[/MISS][,fast][,second]: a prompt of LEN made-up ids in chunks of CHUNK, N tokens after its
         first, every MISSth draft wrong (0: none).  fast: fast mode, whose reference is itself without drafts: a step's logits and
-        those after a right draft have to be the same bytes.  second: where two lanes run side by side, the emulator
+        those after a right draft have to be the same bytes.  idx: a file whose indexer keeps 16 cells and not every one.  second: where two lanes run side by side, the emulator
         runs the second one's launches first (without it, the first's).  Either way a launch must not touch what one
         beside it wrote
 """
@@ -34,17 +34,17 @@ sys.path[:0] = [os.path.join(ROOT, "tests/exact"), os.path.join(ROOT, "tests/exa
 import model as R  # noqa: E402
 import models_test as MT  # noqa: E402
 
-CASES = ["3+3", "5:4+4/2", "20:16+4/2", "3+3,second", "3+3,fast", "5:4+3/2,fast"]
+CASES = ["3+3", "5:4+4/2", "20:16+4/2", "3+3,second", "3+3,fast", "5:4+3/2,fast", "14+6/2,idx", "17+4,idx,second"]
 N, NF = 512, 256                                        # logits compared; fast mode's head has 4 a CTA
 
 
-def gguf():
+def gguf(idx=False):
     q5, block = MT.Q5K, {}
     for n in ("attn_k", "attn_output", "attn_q", "attn_v", "ffn_down_exps", "ffn_gate_exps", "ffn_up_exps", "ffn_down_shexp", "ffn_gate_shexp",
               "ffn_up_shexp", "hc_attn_down_inject", "hc_attn_up", "hc_ffn_down_inject", "hc_ffn_up", "nextn.eh_proj", "nextn.hc_head_down",
               "nextn.hc_head_up"):
         block["_l4__" + n] = q5
-    return MT.qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=64), table=MT.IQ4NL, **block, ffn_gate_exps=MT.IQ4XS,
+    return MT.qwen4(shape=dict(dim=512, heads=8, kv_heads=1, head_dim=256, rot=64, per=2, top_k=16 if idx else 64, ih=4 if idx else 2), table=MT.IQ4NL, **block, ffn_gate_exps=MT.IQ4XS,
                     ffn_up_exps=MT.IQ4XS, ffn_down_exps=MT.Q4K, attn_qkv_gate=q5, hc_attn_up=MT.Q6K, hc_ffn_up=MT.Q6K, ple_key=MT.BF16T,
                     ple_value=MT.BF16T, token_embd=q5, output=MT.Q6K)
 
@@ -139,8 +139,8 @@ class Itself:
         return None
 
 
-def save(path):
-    main_, table = gguf()
+def save(path, idx=False):
+    main_, table = gguf(idx)
     with open(path, "wb") as f, open(path + ".ple", "wb") as g:
         f.write(main_)
         g.write(table)
@@ -154,20 +154,22 @@ def main():
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, "draft.gguf")
     save(path)
+    save(path + "x", True)
     R.load(build_dir=os.path.join(d, "lib"))
-    ref, bad = None, 0
+    refs, bad, plain = {}, 0, path
     for c in cases:
         c, *how = c.split(",")
         ln, ch, steps, miss = re.fullmatch(r"(\d+)(?::(\d+))?\+(\d+)(?:/(\d+))?", c).groups()
         ln, ch, steps, miss = int(ln), int(ch or 512), int(steps), int(miss or 0)
         ids = [(i * 7919 + 1013) % 150000 + 300 for i in range(ln)]
         c = " ".join([c] + how)
+        path = plain + ("x" if "idx" in how else "")
         try:
             if "fast" in how:
                 want = expected(Itself(tie, path, d, ids, ch, steps), ids, steps, miss)
             else:
-                ref = ref or Ref(path)
-                want = expected(ref, ids, steps, miss)
+                refs[path] = refs.get(path) or Ref(path)
+                want = expected(refs[path], ids, steps, miss)
             if "second" in how:                       # (the second lane's argmax is the first to run)
                 for i in range(2, len(want), 3):
                     want[i:i + 2] = want[i + 1], want[i]

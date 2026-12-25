@@ -1176,6 +1176,8 @@ The no-OS GPU image ([gpu/README.md](../gpu/README.md#the-bare-metal-gpu-image-b
 (A10G), g6 (L4) and g6e (L40S).  It ran on all three ([Tested](#tested)).  Only our own code and
 NVIDIA's firmware start there: no operating system and no NVIDIA driver (`x86/baremetal/platform/nitro.asm`).
 
+**Step by step**, from the start to the replay on a CPU: [ATTESTED-GPU.md](ATTESTED-GPU.md).
+
 **What it shows.**  AWS vouches that the instance started this image, with this model, these settings and this GPU firmware.  With a receipt, that it gave
 this answer to this request.
 

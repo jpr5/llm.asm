@@ -75,6 +75,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Fixed**
 - `scripts/tie build` labels the image of a model of your own with your licence (`LicenseRef-Weights`).  It said Apache-2.0, whatever the model's licence was.
+- `scripts/tie replay --engine` no longer hangs with a model that takes long to load.  `tie replay` never did.
 - `scripts/tie check --template-as` works without jinja2, as its message says.  The template is replaced, and the comparison is left out.
 - In a conversation with Nemotron 3 or Granite 4.2, spaces and newlines in front of an earlier reply stay in the prompt, as their templates have it.
 - `tie verify` compares a Qwen4 model's PLE table with the build manifest's.  Before, it only compared the receipt's table with the measured one.

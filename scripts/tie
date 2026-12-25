@@ -2344,8 +2344,9 @@ def local_server(a):
         addr = "127.0.0.1:%d" % k.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH")}
     env["NO_API_KEY"] = "1"                     # ours alone, on a loopback port, for one request
+    log = tempfile.TemporaryFile()              # not a pipe: the server writes a line for every /readyz below, and would wait for a reader
     p = subprocess.Popen([server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact",
-                          "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                          "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=log)
     url = "http://" + addr
     while p.poll() is None:
         try:
@@ -2353,7 +2354,8 @@ def local_server(a):
             return p, url
         except OSError:
             time.sleep(0.1)
-    raise Refused("the server stopped: " + p.stderr.read().decode("utf-8", "replace").strip()[-600:])
+    log.seek(0)
+    raise Refused("the server stopped: " + log.read().decode("utf-8", "replace").strip()[-600:])
 
 
 def replay(a):

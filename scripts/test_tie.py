@@ -143,6 +143,43 @@ def hostile(files, t, have_jinja):
                 ok("subprocess" not in str(e), "a template that %s is refused: %s" % (what, tie.plain(e).strip()[:120]))
 
 
+def talkative():
+    """tie replay's own server may write much before it is ready, as with a large model."""
+    with tempfile.TemporaryDirectory() as t:
+        path, stop = os.path.join(t, "server.py"), os.path.join(t, "stop")
+        with open(path, "w") as f:
+            f.write("""#!%s
+import http.server, sys
+sys.stderr.write("x" * 300000)
+sys.stderr.flush()
+if sys.argv[sys.argv.index("-model") + 1].endswith("stop"):
+    sys.exit("no such model")
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+
+h, p = sys.argv[sys.argv.index("-listen") + 1].split(":")
+http.server.HTTPServer((h, int(p)), H).serve_forever()
+""" % sys.executable)
+        os.chmod(path, 0o755)
+        open(stop, "w").close()
+        a = tie.argparse.Namespace(server=path, engine=path, model=path, ple=None, kv="f32")
+        p, url = tie.local_server(a)
+        ok(p.poll() is None and url.startswith("http://127.0.0.1:"), "replay: its server writes 300,000 bytes before it is ready")
+        p.terminate()
+        p.wait()
+        a.model = stop
+        try:
+            tie.local_server(a)
+            ok(False, "replay: its server stops")
+        except tie.Refused as e:
+            ok("no such model" in str(e), "replay: its server stops and says why")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True)
@@ -164,6 +201,7 @@ def main():
         good, msg = refused(os.path.join(d, f + ".gguf"), needle)
         ok(good, "%s refused: %s" % (f, msg.strip().splitlines()[0][:100]))
 
+    talkative()
     if a.tie:
         env = dict(os.environ, TIE_SCRIPT_ONLY="1")
         both = [[os.path.abspath(a.tie)], [sys.executable, os.path.join(HERE, "tie")]]

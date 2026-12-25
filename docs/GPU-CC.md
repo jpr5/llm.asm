@@ -2,7 +2,7 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. On December 25, 2026, our image without an operating system ran there: answers proven on the card; the evidence passes all checks but one, which this firmware can't satisfy ([below](#the-one-check-that-fails)).  **Nothing of this is released.** The hang that we had at the start
+schedule that takes about 0.02 ms a token. TIE's server ran on it the same day, in [our own system image](#the-image-for-it) too. On December 25, 2026, our image without an operating system ran there: with NVIDIA's firmware 610.57.04 the recorded answers came out right, and with 595.112.07 the evidence passes every check.  Both with one firmware is [still to be shown](#what-was-shown-and-where).  **Nothing of this is released.** The hang that we had at the start
 of some sessions is gone since we changed one thing ([below](#the-proof)). How somebody else would check it: [step by step](#checking-the-evidence-step-by-step).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
@@ -716,13 +716,13 @@ no Linux, and none of NVIDIA's code on the CPU.  The GPU's own firmware stays NV
 |---|---|---|
 | the start, the session, its keys, encrypted messages to the firmware | yes, at every start | each message changed, cut, repeated or left out: the session ends |
 | page tables, the security engine, the copy engine, compute | yes: a page in and out again, the same bytes; a small kernel with 256 of 256 right | bytes changed on the way, in both directions: the driver stops |
-| answers | exact mode's, the same as the CPU engine's: Qwen3-4B's five [recorded answers](EXACT.md#reference-answers), which ARM and x86-64 CPUs, NVIDIA GPUs and an AMD one gave too, token for token, before and after a second start; and three of Qwen3-0.6B, in two starts | |
+| answers | with 610.57.04 exact mode's, the same as the CPU engine's: Qwen3-4B's five [recorded answers](EXACT.md#reference-answers), which ARM and x86-64 CPUs, NVIDIA GPUs and an AMD one gave too, token for token, before and after a second start; and three of Qwen3-0.6B, in two starts.  With 595.112.07 **only one short answer** ("The capital of France is Paris."), the same as with 610.57.04: the connection broke before the recorded ones | |
 | fast mode | no | the start and a request; nothing is computed there |
 | the short way for a token | it's in the code that gave those answers, which takes it by itself; nothing on the card counted it | 58 of 60 tokens |
 | new keys for the copy channel | **no**: they come after 370 GB, and no run was that long | yes, after every 8 MB |
-| the evidence, for a nonce and for a receipt | yes, but for [one check that this firmware can't pass](#the-one-check-that-fails).  Everything else holds: Google's word on the start and the encrypted memory, the VM's name, our files, the GPU's certificates and signature, the session, and all 41 measurements for which NVIDIA publishes a value | a TPM that gives wrong lengths, a card that doesn't answer |
-| one bit of that evidence changed | refused, in each of ten places: the quote, its signature, PCR 15, two entries of the boot log, the model's entry, the report, its nonce, its signature, the key exchange.  A letter of the answer changed: refused | |
-| a stop and a second start | stopped from the cloud's side, off after 40 s, started again, the same answers and new evidence.  The GPU's report or session of the one start in the evidence of the other is refused.  Whether our driver shut the GPU down in that stop we don't know: Google drops the console when the machine goes off | |
+| the evidence, for a nonce and for a receipt | with 595.112.07 yes, every check: Google's word on the start and the encrypted memory, the VM's name, our files, the GPU's certificates and signature, the session, the version of its boot code, and all 41 measurements for which NVIDIA publishes a value.  With 610.57.04 all but [one that this firmware can't pass](#the-one-check-that-fails) | a TPM that gives wrong lengths, a card that doesn't answer |
+| one bit of that evidence changed | refused, with either firmware, in each of ten places: the quote, its signature, PCR 15, two entries of the boot log, the model's entry, the report, its nonce, its signature, the key exchange.  A letter of the answer changed: refused | |
+| a stop and a second start | with 610.57.04: stopped from the cloud's side, off after 40 s, started again, the same answers and new evidence.  The GPU's report or session of the one start in the evidence of the other is refused.  Whether our driver shut the GPU down in that stop we don't know: Google drops the console when the machine goes off | |
 | runs of hours, many clients, a model larger than Qwen3-4B | no | no |
 
 How the first starts on a card went, and what each one taught, is [below](#what-the-first-starts-on-a-card-taught).
@@ -941,20 +941,20 @@ cards for servers; we don't.  The recording on a card was of 610.43.02.  Our dri
 
 #### The one check that fails
 
-`tie verify --fetch-certs` ends with a failure on this evidence, and it should.  NVIDIA's file for this card's VBIOS asks that the report give the security version of the code in the GPU's boot processor, 3 at least.
+With the firmware 610.57.04, `tie verify --fetch-certs` ends with a failure on this evidence, and it should.  NVIDIA's file for this card's VBIOS asks that the report give the security version of the code in the GPU's boot processor, 3 at least.
 The firmware 610.57.04 writes its reports in the older form, which has no place for it.  So nothing shows whether that code is one with known holes.  NVIDIA's own verifier counts a missing version as a failure too.
 The report of driver 595.112.07 from the same kind of card has it, and says 3.  Held against NVIDIA's values of today, that report passes every check of `tie gpu --fetch-certs`.  So we take 595.112.07.  Our driver has its
-messages and start parameters now, and runs with it on the simulated GPU.  A card hasn't tried that yet.  We haven't loosened the check.
+messages and start parameters now, and with it the evidence of our image passes this check and all others, on the same kind of card.  We haven't loosened the check.
 
 **What the check doesn't use.**  The boot log's entries carry text beside their digests.  `tie verify` replays the digests and believes a text only where it draws something from it, the memory's encryption, and there it
 checks the text against its digest.  A changed letter in another entry's text goes unnoticed, and nothing follows from it.
 
 **What is still missing**
 
-- Evidence that passes whole: [a firmware that names that version](#the-one-check-that-fails).
+- With 595.112.07 on a card: the recorded answers, a stop and a second start.
 - New keys on a card, runs of hours, more than one client at a time, larger models.
 - Fast mode, and sampling at length.
-- The image as something to download.  `GB20X_CC=610 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
+- The image as something to download.  `GB20X_CC=595 sh scripts/gpu/image.sh nvidia-gb20x` builds it.
 - A machine that hides the CPU's registers from its host: SEV-SNP or Intel TDX with such a GPU.
 
 ## Before this is more than a proof

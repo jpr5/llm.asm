@@ -685,6 +685,50 @@ nme_j_bb:
 %define NMG_RB_SHIFT    5               ; 32 rows an item
 %define NMG_EX          12              ; an entry of nmg_ex
 
+; nmg_room(rdi = memory, or 0) -> rax = the bytes of nmg_x, nmg_hs, nmg_h and
+; nmg_y, 0 for a model without Q4_0 rows in groups; with memory it places them
+; (gh_setup's mapping: an image without an operating system has all of its .bss
+; in memory, whatever the model). Clobbers rcx, rdx, rsi, r8.
+nmg_room:
+    xor     eax, eax
+    cmp     qword [rel g_nme_e], 0
+    je      .ret
+    lea     rcx, [rel g_ctx]
+    mov     r8, [rcx + CTX_DIM]
+    mov     rcx, [rcx + CTX_N_LAYERS]
+    mov     rdx, [rel g_gh_lt]
+.l:
+    cmp     byte [rdx + GHL_EWT], 2
+    je      .g
+    add     rdx, GHL_SZ
+    dec     rcx
+    jnz     .l
+.ret:
+    ret
+.g:
+    mov     [rel nmg_x], rdi
+    mov     eax, NMG_XS * PREFILL_BATCH_MAX
+    lea     rsi, [rdi + rax]
+    mov     [rel nmg_hs], rsi
+    mov     rdx, [rel g_nme_k]
+    shl     rdx, 7                      ; pairs of a chunk
+%if PREFILL_BATCH_MAX > 128
+%error nmg_room counts on chunks of at most 128
+%endif
+    imul    rcx, rdx, NMG_HS
+    add     rax, rcx
+    lea     rsi, [rdi + rax]
+    mov     [rel nmg_h], rsi
+    shl     rdx, 2
+    mov     rcx, [rel g_nme_f]
+    imul    rcx, rdx
+    add     rax, rcx
+    lea     rsi, [rdi + rax]
+    mov     [rel nmg_y], rsi
+    imul    rdx, r8
+    add     rax, rdx
+    ret
+
 nme_tail_g:
     push    r13
     push    r14
@@ -692,15 +736,15 @@ nme_tail_g:
     mov     [rel nme_up_lt], r12
     mov     rdi, r13
     mov     rsi, [rbx + CTX_DIM]
-    lea     rdx, [rel nmg_x]
+    mov     rdx, [rel nmg_x]
     call    q40_slot
     ; a pair per choice, by rank: its item, its expert
     xor     ecx, ecx
     lea     r8, [rel nmg_iu]
     lea     r9, [rel nmg_id]
-    lea     r10, [rel nmg_x]
+    mov     r10, [rel nmg_x]
     lea     r11, [rel nme_hk]
-    lea     r13, [rel nmg_hs]
+    mov     r13, [rel nmg_hs]
     lea     r14, [rel nme_yk]
     lea     r15, [rel nme_sel]
     lea     rdx, [rel nmg_ex]
@@ -858,7 +902,7 @@ nmg_j_x:
     lea     rax, [rel nme_xs]
     lea     rdi, [rax + rdi*4]
     imul    rdx, r12, NMG_XS
-    lea     rax, [rel nmg_x]
+    mov     rax, [rel nmg_x]
     add     rdx, rax
     call    q40_slot
     inc     r12
@@ -985,7 +1029,7 @@ nme_chunk_g:
     xor     r14d, r14d                  ; token
 .t:
     imul    r15, r14, NMG_XS
-    lea     rax, [rel nmg_x]
+    mov     rax, [rel nmg_x]
     add     r15, rax
     mov     rbp, r14
     shl     rbp, 6                      ; its rows of nme_tsel, nme_tw, nmg_tp
@@ -1009,18 +1053,18 @@ nme_chunk_g:
     mov     [r8], r15
     mov     rdx, rcx
     imul    rdx, [rel g_nme_f]
-    lea     rax, [rel nmg_h]
+    mov     rax, [rel nmg_h]
     lea     rdx, [rax + rdx*4]
     mov     [r8 + 8], rdx
     lea     r8, [rel nmg_id]
     add     r8, r9
     imul    rdx, rcx, NMG_HS
-    lea     rax, [rel nmg_hs]
+    mov     rax, [rel nmg_hs]
     add     rdx, rax
     mov     [r8], rdx
     mov     rdx, rcx
     imul    rdx, [rbx + CTX_DIM]
-    lea     rax, [rel nmg_y]
+    mov     rax, [rel nmg_y]
     lea     rdx, [rax + rdx*4]
     mov     [r8 + 8], rdx
     ; nmg_tp: the token's pairs, ascending (insertion; pairs ascend with the expert)
@@ -1290,8 +1334,8 @@ nmg_pw:         resd NME_MAX_P          ; each pair's weight
 alignb 64
 nmg_iu:         resq 2 * NME_MAX_P      ; each pair's items: the up rows' {x, up},
 nmg_id:         resq 2 * NME_MAX_P      ; the down rows' {h, y}
-alignb 64
-nmg_x:          resb NMG_XS * PREFILL_BATCH_MAX ; the tokens' slots,
-nmg_hs:         resb NMG_HS * NME_MAX_P ; the pairs' (h)
-nmg_h:          resd NME_MAX_F * NME_MAX_P ; the pairs' up rows, then h; their y
-nmg_y:          resd NME_MAX_DIM * NME_MAX_P
+; in gh_setup's mapping (nmg_room), the model's sizes:
+nmg_x:          resq 1                  ; the tokens' slots (NMG_XS each),
+nmg_hs:         resq 1                  ; the pairs' (h, NMG_HS each),
+nmg_h:          resq 1                  ; the pairs' up rows, then h; their y
+nmg_y:          resq 1

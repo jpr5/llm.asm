@@ -3963,8 +3963,9 @@ both modes a little), exact / fast.  Exact mode took the matrices in tiles of 64
   own.  Fast mode has the tensor cores do them in TF32, whose 10 bits of mantissa exact mode can't take.
 - Fast mode has the GELU in the tile that makes gate and up.  Exact mode writes both to memory and reads them again.
 - Exact attention keeps K and V in 32 bits and adds each score up in the contract's order.
-- What is left to gain without another contract: the tiles of 128 rows, which the 12B and the 31B take now, and the GELU in the tile.  Read with those tiles, 512
-  tokens of the 12B were 7 to 8% faster on the three cards, and of the 31B 3% on the L40S.
+- Tiles of 128 rows (`k_x_gw_*`, from which the exact speeds of the 12B and the 31B above are) read 512 tokens of the 12B 7 to 8% faster
+  on the three cards, and of the 31B 3% on the L40S.  `k_x_gl_*`, which load whole cache lines, come before them now.  Left to gain
+  without another contract: the GELU in the tile.
 - A longer prompt gives attention more of it: at 2,048 tokens 28% for the 31B on the L40S and 27% for the 12B on the A10G.
 - Loads that tell the L2 cache to give up the weights' lines first (`L2::evict_first`) changed nothing in fast mode for the 12B on the L4.
 

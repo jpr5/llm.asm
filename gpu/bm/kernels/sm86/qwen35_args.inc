@@ -105,6 +105,26 @@ p_dot4:                                 ; k_dot_q4kg_4: four tokens or more, up 
     xor eax,eax
     ret
 
+p_dotf:                                 ; k_dot_f32_4: rows of 2,048 values, four of them or more
+    call p_f32mv
+    test eax,eax
+    jnz p_dotf_shape
+    ret
+p_dotf_shape:
+    cmp dword [rdi+OPA_K],2048
+    jne .no
+    cmp dword [rdi+OPA_WSTRIDE],8192
+    jne .no
+    cmp dword [rdi+OPA_ROWS],4
+    jb .no
+    test dword [rdi+OPA_M],3
+    jnz .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
 ; delta_kernel() -> rsi = the chunk's delta rule, given the gates
 delta_kernel:
     lea rsi,[rel k_delta128_h]
@@ -812,6 +832,20 @@ q_f32mv:
     mov edx,[rsi+OPA_ROWS]
     QGRID eax, edx, 1
     ret
+
+%ifndef SASS_SM120
+q_dotf:                                 ; four rows by eight tokens a CTA
+    call q_f32mv
+dotf_grid:
+    mov edx,[rsi+OPA_ROWS]
+    mov [rdi+QA(0x28)],edx
+    add edx,7
+    shr edx,3
+    mov eax,[rsi+OPA_M]
+    shr eax,2
+    QGRID eax, edx, 1
+    ret
+%endif
 
 ; the B-row GEMVs: (W, x, y, rows, K, row bytes, add), grid (rows/4, B)
 q_gemv_common:

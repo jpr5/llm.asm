@@ -21,13 +21,14 @@
 # long35: the same for Qwen3.5's gated heads of 256 (six query heads a KV head: Qwen3.8-27B's; build/asm-llm-qwen35).
 # long also without TIE_FAST, across the position from which on they are taken.
 # FAST=0: without the rows under test.
+# synth-nm-f4.gguf (mamba): 300 tokens as on an L4, whose tiles of 128 rows by 128 tokens are split between the SMs.
 # Needs python3 with numpy, and build/asm-llm (CPU_ENGINE=FILE: another).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 fam=${1:-gptoss}
 case $fam in
 gptoss) models="synth-gptoss synth-gptoss-q8" ;;
-mamba) models="synth-nm-g4 synth-gh-g4" ;;
+mamba) models="synth-nm-g4 synth-gh-g4 synth-nm-f4" ;;
 nmoe) models="synth-nl-g4 synth-nl-g5" ;;
 ink) models="synth-ink-gf" ;;
 long35) models="synth-q35-27b"; CPU_ENGINE=${CPU_ENGINE:-$top/build/asm-llm-qwen35} ;;
@@ -50,16 +51,18 @@ struct.pack_into("<I", b, i, 2048); open(sys.argv[1], "wb").write(b)' "$out/$m.g
 done ;; esac
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
+CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-l4" > /dev/null
 
 # one MODEL TOKENS DECODE_STEPS
 one() {
 	d=$out/$1-$2; rm -rf "$d"; mkdir "$d"
 	# enough of the head for the 256 logits compared: a Q6_K one (Granite's) does a row a CTA
 	h=64; case $1.$fam in synth-gh* | *.long*) h=256 ;; esac
+	e=$out/tieops-trace; [ $1 != synth-nm-f4 ] || e=$out/tieops-l4
 	v=1070; case $1 in synth-ink*) v=980 ;; esac        # (the ids within the file's vocabulary)
 	s=$(seq 0 $(($2 - 1)) | awk -v v=$v '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % v }'); echo "$s" > "$d/ids"
-	(cd "$d" && TIE_FAST=${FAST:-t} TIE_MAX_SEQ=${SEQ:-1024} "$out/tieops-trace" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
-	python3 "$top/scripts/gpu/xemu/replay.py" "$out/tieops-trace" "$d/trace.bin" --stop-at-argmax $(($3 + 1)) \
+	(cd "$d" && TIE_FAST=${FAST:-t} TIE_MAX_SEQ=${SEQ:-1024} "$e" "$out/$1.gguf" ids ids $(($3 + 1)) > run.log 2>&1) || { tail -5 "$d/run.log"; return 1; }
+	python3 "$top/scripts/gpu/xemu/replay.py" "$e" "$d/trace.bin" --jobs "${JOBS:-4}" --stop-at-argmax $(($3 + 1)) \
 		-v --head-ctas $h --logits "$d/gpu" > "$d/replay.log" 2>&1 || { tail -5 "$d/replay.log"; return 1; }
 	case $fam in long*) false ;; esac || grep -q k_h_attn_l "$d/replay.log" || { echo "$1: k_h_attn_l wasn't taken"; return 1; }
 	k=0
@@ -89,6 +92,7 @@ for m in $models; do
 		# as it ships: the kernels change in the middle of an answer
 		[ $m != synth-gr-g4 ] || (FAST=0; one $m 510 3) || rc=1
 		continue ;; esac
+	[ $m != synth-nm-f4 ] || { one $m 300 0 || rc=1; continue; }
 	one $m 3 1 || rc=1
 	[ $m = synth-gptoss-q8 ] || one $m 20 0 || rc=1
 	[ $m = synth-gptoss ] || one $m 40 0 || rc=1

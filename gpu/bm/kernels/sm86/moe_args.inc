@@ -432,6 +432,55 @@ q_sgu_kq:
     pop r12
     pop rbx
     ret
+%ifndef SASS_SM120
+; the shared expert's gate and up on tiles of 128 rows (kq128_args.inc kg80_ctas), then the SwiGLU
+p_sgu80:
+    call p_sgu_many
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_W1],15
+    jz kg80_ok
+.r: ret
+q_sgu80:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    lea rdi,[rel kg_opa]
+    mov ecx,OPA_SIZE / 8
+    rep movsq
+    mov dword [rel kg_opa+OPA_ADD],0
+    mov dword [rel kg_opa+OPA_LDY],0
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rel kg_opa+OPA_OUT_VA],rax
+    mov rcx,r13
+    call .one
+    QNEW k_k80_imma_128, 232, 0xD000, 256, 17, 8192
+    test rax,rax
+    jz .r
+    mov rcx,[rbx+OPA_W1]
+    mov [rel kg_opa+OPA_W],rcx
+    mov rcx,[rbx+OPA_OUT_VA]
+    mov [rel kg_opa+OPA_OUT_VA],rcx
+    mov rcx,rax
+    call .one
+    call sgu_glu
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.one:                                   ; (rcx = its QMD)
+    sub rsp,8
+    lea rdi,[rcx+256]
+    lea rsi,[rel kg_opa]
+    mov rdx,r12
+    call q_kg80
+    add rsp,8
+    ret
+%endif
 q_sgu_two:
     push rbx
     push r12
@@ -454,6 +503,13 @@ q_sgu_two:
     mov r10,[rbx+OPA_OUT_VA]
     xor r11d,r11d
     call q8g
+    call sgu_glu
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+sgu_glu:                                ; (rbx = OPA) silu(A3) OUT into OUT
+    sub rsp,8
     QNEW q35_k_swiglu, 64, 0x400, 32, 9, 4096
     test rax,rax
     jz .r
@@ -468,9 +524,7 @@ q_sgu_two:
     shr ecx,5
     mov edx,[rbx+OPA_ROWS]
     QG rax, ecx, edx, 1
-.r: pop r13
-    pop r12
-    pop rbx
+.r: add rsp,8
     ret
 
 ; ---------------------------------------------------------------------------
@@ -504,6 +558,13 @@ p_mr_2048:                              ; k_router_gemv2048: rows of 2048
     cmp dword [rdi+OPA_WSTRIDE],8192
     sete al
 .r: ret
+%ifndef SASS_SM120
+p_mr_dotf:                              ; k_dot_f32_4: rows of 2,048, the dots themselves
+    call p_mr
+    test eax,eax
+    jnz p_dotf_shape
+    ret
+%endif
 p_mr_hmma:                              ; k_gemm_f32_hmma_sm86: B >= 16, M % 64
     call p_mr
     test eax,eax
@@ -553,6 +614,19 @@ q_mr_hmma:
     add r9d,63
     shr r9d,6
     QGRID eax, r9d, 1
+    jmp q_mr_topk
+%ifndef SASS_SM120
+q_mr_dotf:
+    A64 0x00, [rsi+OPA_W]
+    A64 0x08, [rsi+OPA_IN_VA]
+    A64 0x10, [rel moe_logits]
+    A32 0x18, [rsi+OPA_M]
+    A32 0x1c, [rsi+OPA_K]
+    A32 0x20, [rsi+OPA_WSTRIDE]
+    push rdx
+    call dotf_grid
+    pop rdx
+%endif
 ; the top-k into the routes: one token's split form is the ops' layout (OUT);
 ; a chunk's goes to the scratch, then k_moe_rt_rows writes OUT
 q_mr_topk:
@@ -1508,6 +1582,10 @@ mg6_proj:
     mov ecx,[rel mg6_a+40]
     shr ecx,6
     mov edx,[rbx+MOA_NEXP]              ; grid y: the experts
+    push r8
+    mov r8d,4 * MG_DN
+    call q_mg_ahead
+    pop r8
     QG rax, ecx, edx, r8d
     inc r14d
     mov ecx,r14d

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_moe_ahead.py -- upstream's prompt GEMMs over Qwen3.5's experts on the SASS emulator, as they are and as
+"""test_moe_ahead.py -- upstream's prompt GEMMs over Qwen3.5's and Qwen3's experts on the SASS emulator, as they are and as
 scripts/gpu/moe_ahead.py makes them: the same bytes whichever later workgroup's rows they fetch, and no load outside an
 array.  Descriptors with several tiles an expert, void ones at the end, and the grid's last workgroups.
 
@@ -49,6 +49,71 @@ def build(ahead):
             subprocess.run([sys.executable, os.path.join(SCRIPTS, "moe_ahead.py"), q35], check=True)
         subprocess.run(["make", "-s", "-C", q35, "build/kernels.o"], check=True)
         return xemu.Kernels(*elfimg.load(os.path.join(q35, "build", "kernels.o")))
+
+
+def build_ma(ahead):
+    """Qwen3's (multi-arch), with moe_ahead.py's loads or without"""
+    with tempfile.TemporaryDirectory() as tmp:
+        sm86 = os.path.join(tmp, "00-engine", "kernels", "sm86")
+        shutil.copytree(os.path.join(xtest.ROOT, "00-engine", "kernels", "sm86"), sm86, ignore=shutil.ignore_patterns("build"))
+        ma = os.path.join(sm86, "multi-arch")
+        if ahead:
+            subprocess.run([sys.executable, os.path.join(SCRIPTS, "moe_ahead.py"), ma], check=True)
+        subprocess.run(["make", "-s", "-C", ma, "build/kernels_moe.o"], check=True)
+        return xemu.Kernels(*elfimg.load(os.path.join(ma, "build", "kernels_moe.o")))
+
+
+def run_ma(k, name, mode, seed, M, K, counts, later, memory):
+    """mode 0 gate, 1 up (silu(gate) up in place), 2 down with the route's weight; -> Y's bytes, the bytes loaded, the experts' tiles"""
+    rng, E, B = np.random.default_rng(seed), len(counts), 40
+    mem = memory()
+    q6 = "q6k" in name
+    block = 210 if q6 else 144
+    w = rng.integers(0, 256, (E * M, K // 256, block), dtype=np.uint8)
+    head = (rng.uniform(0.5, 1.5, (E * M, K // 256, 2)) / 4096).astype(np.float16)
+    w[:, :, (208 if q6 else 0):(210 if q6 else 4)] = head[:, :, :1 if q6 else 2].copy().view(np.uint8).reshape(E * M, K // 256, -1)
+    slots = B * 8
+    lists = np.zeros((E, 512), np.uint32)
+    free = rng.permutation(slots)
+    at = 0
+    for e, c in enumerate(counts):
+        lists[e, :c] = free[at:at + c]
+        at += c
+    X = mem.put(rng.standard_normal((slots if mode == 2 else B, K)).astype(F))
+    Y = mem.put(np.concatenate([np.full(slots * M, 7.5, F).view(np.uint8), np.full(64, 0xA5, np.uint8)]))
+    gate = mem.put(rng.standard_normal((slots, M) if mode < 2 else slots).astype(F))
+    p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(w)).q(0x170, X).q(0x178, gate).q(0x180, mem.put(np.array(counts, np.uint32)))
+         .q(0x190, mem.put(lists)).d(0x198, M).d(0x19c, K).d(0x1a0, K // 256 * block).d(0x1a4, mode))
+    nx, nz = M // 64, (max(counts) + 63) // 64
+    if later is not None:
+        p.d(0x1a8, later % nx).d(0x1ac, later // nx).d(0x1b0, E).d(0x1b4, nx)
+    k.launch(name, (nx, E, nz), 128, p.bytes(), mem, shmem=0x4000, regs=128, audit=False)
+    return mem.get(Y, np.uint8, slots * M * 4 + 64), getattr(mem, "bytes", 0)
+
+
+def qwen3():
+    ok = True
+    old, new = build_ma(False), build_ma(True)
+    for name, mode, M, K, counts in (("k_grouped_q4k", 0, 128, 512, [3, 0, 70, 20]), ("k_grouped_q4k", 1, 192, 2048, [17, 40]), ("k_grouped_q4k", 2, 128, 256, [5, 1, 0]),
+                                     ("k_grouped_q6k", 2, 128, 768, [3, 0, 70, 20]), ("k_grouped_q6k", 2, 64, 2048, [9, 65])):
+        want, _ = run_ma(old, name, mode, 3, M, K, counts, None, xemu.Memory)
+        if not np.isfinite(want[:-64].view(F)).all() or not (want[-64:] == 0xA5).all() or not (want[:-64].view(F) != 7.5).any():
+            print("FAIL %s: the case itself" % name)
+            ok = False
+        nx = M // 64
+        for later in (None, 0, 1, 2, 5, 100):
+            got, loaded = run_ma(new, name, mode, 3, M, K, counts, later, Watched)
+            base = loaded if later is None else base
+            # the bytes that come early: a word of each 32 of 64 rows, once for each later workgroup of an expert with tokens
+            here = [(i, i + (later if later is not None else 1 << 30)) for i in range(nx * len(counts)) if counts[i // nx]]
+            there = [j for _, j in here if j < nx * len(counts)]        # (its expert is there: a lane reads the count of its tokens)
+            n = sum(counts[j // nx] > 0 for j in there)
+            early = n * 64 * (K // 256 * (210 if "q6k" in name else 144)) // 32 * 4 + 512 * len(there)
+            same = bool((got == want).all()) and loaded - base == early
+            ok &= same
+            print("%s %s M=%d K=%d, %d experts, %s: %s" % ("PASS" if same else "FAIL", name, M, K, len(counts), "nothing ahead" if later is None else "the rows of the CTA %d later" % later,
+                                                          "the same bytes" if (got == want).all() else "%d bytes differ" % (got != want).sum()) + ("" if same else ", %d bytes early, not %d" % (loaded - base, early)), flush=True)
+    return ok
 
 
 def rows(rng, n, K, block):
@@ -110,6 +175,7 @@ def main():
                 ok &= same
                 print("%s %s M=%d K=%d, %d experts, %s: %s" % ("PASS" if same else "FAIL", name, M, K, len(counts), "nothing ahead" if later is None else
                                                               "the rows of the CTA %d later" % later, "the same bytes" if same else "%d bytes differ" % (got != want).sum()), flush=True)
+    ok &= qwen3()
     print("moe_ahead: %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 

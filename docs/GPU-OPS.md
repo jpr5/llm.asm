@@ -514,28 +514,44 @@ The container and the no-OS image have the same runtime.
   `replay.py --host-reads` counts the loads from the computer's memory.  `make test-gpu-state-requests` has the
   engine give the GPU what a new engine does after a request that was ended, after several, and with drafts.
 
-### A chunk's attention after a long prompt on sm86 (fast mode, under test)
+### A chunk's attention after a long prompt on sm86 (fast mode)
 
-Each row of a chunk reads the keys and values of all positions before it. With 8,000 tokens
-of Qwen3-4B that took 54% of the prompt's time on an A10G, 35% on an L4 and 26% on an L40S
-(`k_causal_gqa_hmma_batch_f16`, `k_atk_*`), and an A10G spends it waiting for memory: a workgroup
-has 16 rows of one or two heads, so a chunk of 512 reads the cache again and again. Qwen3.5's
-`k_flash256_half_4w` also computes each score four times.
-
+Each row of a chunk reads the keys and values of all positions before it. An A10G waits for its
+memory there: with 16 rows of one or two heads in a workgroup, a chunk of 512 reads the cache again and again.
 `heads_wide.inc` has kernels whose workgroups take four heads of a group together:
+
 - `k_h_attn_q`, heads of 128: 32 rows of each. With one or two heads in a group, 128 or 64 rows.
 - `k_h_attn_q16`: 16 rows, for a GPU with as many SMs as the first one has workgroups.
 - `k_h_attn_q256`, Qwen3.5's gated heads of 256: 16 rows, tiles of 16 keys.
 - `k_h_attn_qw`, `k_h_attn_qw16`: the first two with a sliding window over a ring of rows and groups
-  of up to 16, for Muse Glimmer. `k_g_attn_128` shares the cache among as many rows, but each score is
-  computed twice.
+  of up to 16, for Muse Glimmer on an A10G. On an L4 and an L40S they are under test (`TIE_FAST=t`), and `k_g_attn_128`
+  serves it: it shares the cache among as many rows, but computes each score twice.
 
-`k_h_attn_q` and `_q16` write f32 rows. Where the next product reads int8 rows, `k_quant_q8_batch`
-follows in a second launch.
+The next tile of keys and values is on its way while the warps compute. `k_h_attn_q` and `_q16` write f32 rows; where
+the next product reads int8 rows, `k_quant_q8_batch` follows in a second launch. That costs an L4 more than it gains
+while there are few positions, so on Ada the first 512 tokens of a prompt stay with `k_atk_q8`, and Qwen3.5's with
+`k_flash256_half_4w` (`hw_early`). Qwen3-30B-A3B's products read f32 rows, so it takes the new kernel from the start.
 
-The next tile of keys and values is on its way while the warps compute. No card has run them:
-`TIE_FAST=t` takes them, on the emulator so far (`test_xheads.py attnq attnq256 attnqw`, chunks of up to 2,048 rows;
-`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` run whole small models with them).
+Reading 8,000 tokens (Phi-4-mini: 4,000), tokens/s, TIE's fast mode / llama.cpp v1.2.0 with `-ngl 99 -fa 1`, each pair on
+one machine (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver 595.112.07, December 25, 2026):
+
+| Q4_K_M | A10G | L4 | L40S |
+|---|---|---|---|
+| Qwen3-4B | 5,605 / 5,531 | 4,438 / 4,437 | 12,611 / 13,480 |
+| Qwen3-8B | 3,587 / 3,576 | 2,707 / 2,736 | 8,672 / 9,346 |
+| Llama 3.1 8B | 3,694 / 3,688 | 2,709 / 2,742 | 9,011 / 9,640 |
+| Qwen2.5-7B | 4,055 / 4,099 | | |
+| Granite 4.1 8B | 3,174 / 3,152 | | |
+| Phi-4-mini | 7,263 / 6,922 | 5,713 / 5,573 | |
+| Qwen3.5-4B | 6,618 / 6,036 | 4,467 / 4,706 | 13,644 / 14,450 |
+| Qwen3.8-27B | | | 2,912 / 2,900 |
+| Qwen3-30B-A3B | 3,421 / 3,699 | 2,497 / 2,759 | 7,247 / 8,993 |
+
+After prompts of 300, 1,020, 4,000 and 7,000 made-up tokens the logits were as near to exact mode's as with the kernels before,
+KL 1e-4 to 9e-4, for Phi-4-mini up to 3e-3 and for the mixtures up to 7e-3. After 1,500 and 6,000 tokens of text Qwen3.5-4B's was below 1e-4.
+
+Without a GPU: `test_xheads.py attnq attnq256 attnqw` runs the kernels against binary64, with chunks of up to 2,048 rows, and
+`test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` whole small models.
 
 ### gpt-oss on sm86
 

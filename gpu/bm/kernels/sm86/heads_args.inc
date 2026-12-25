@@ -294,8 +294,24 @@ p_hw_att:
     ret
 p_hw_q8:                                ; ... whose output rows are whole blocks of 256
     test dword [rdi+OPA_K],255
+    jnz .no
+    call hw_early
     jz p_hw_att
+.no:
     xor eax,eax
+    ret
+; hw_early() -> ZF 0: a prompt's first 512 tokens on Ada, where k_atk_q8 (it writes the int8 rows itself) and
+; k_flash256_half_4w are as fast or faster. Keeps rdi, rdx
+hw_early:
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_START],512
+    jae .r
+    test dword [rel ops_mode],PM_FTEST
+    jnz .n
+    call kh_sm89
+.r: test eax,eax
+    ret
+.n: xor eax,eax
     ret
 p_hw_q8_16:
     call p_hw_q8
@@ -352,6 +368,9 @@ p_hw_256:                               ; k_h_attn_q256: more than 16 rows, the 
     jne .r
     cmp dword [rdi+OPA_ROWS],17
     jb .r
+    call hw_early
+    mov eax,0                           ; (the flags stay)
+    jnz .r
     mov ecx,[rdi+ATA_NKV]
     shl ecx,3
     cmp ecx,[rdi+ATA_NH]

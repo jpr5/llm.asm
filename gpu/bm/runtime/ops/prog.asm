@@ -3365,7 +3365,9 @@ rows_max:
     mov ecx,0
     cmovc eax,ecx
     test eax,eax
+    jnz .big
     mov eax,MAX_CHUNK
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST       ; (without experts: under test)
     jz .set
 .big:
     mov eax,BIG_CHUNK

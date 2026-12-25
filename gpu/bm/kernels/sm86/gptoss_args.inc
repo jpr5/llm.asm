@@ -98,19 +98,6 @@ a_h_attn_w:
 %ifndef HF_SPLIT_MIN
 %define HF_SPLIT_MIN    256
 %endif
-a_attn_fused_bo:                        ; k_h_attn_1bo: the window and the sinks alone
-    push r8
-    call a_attn_fused_bias
-    pop r8
-    push rsi
-    mov rsi,r8
-    call go_window
-    mov [rdi+0x1f0],eax
-    mov rax,[rsi+ATA_SINK]
-    mov [rdi+0x1f8],rax
-    pop rsi
-    ret
-
 a_attn_fused_bw:                        ; r8 = the attention's
     push r8
     call a_attn_fused_bias
@@ -166,21 +153,6 @@ p_go_pair:                              ; ... which writes FMT_Q8E too
     call p_h_pair_b
     test eax,eax
     jz .r
-    test dword [rel ops_mode],PM_FTEST
-    jnz .ran
-    call kh_sm89
-    mov edx,eax                         ; 1: Ada
-    lea rcx,[rel go_new_ran]
-.l: xor eax,eax
-    cmp dword [rcx],-1
-    je .r                               ; not here yet: k_h_attn_1bo
-    add rcx,8
-    cmp edx,[rcx-8]
-    jne .l
-    mov eax,[rel ops_ctx+OC_SMS]
-    cmp eax,[rcx-4]
-    jne .l
-.ran:
     xor eax,eax
     cmp qword [rel ops_ctx+OC_Q8E],0
     setne al
@@ -238,8 +210,6 @@ go_split:
 section .data
 align 8
 go_split_va:    dq 0
-; the GPUs that have run k_h_attn_1bw as it is now: 1 Ada, SMs (an A10G, an L4)
-go_new_ran:     dd 0, 80,  1, 58,  -1
 section .text
 
 ; a norm that quantizes too, of 128 k + 64 values alone: other models' norms keep theirs

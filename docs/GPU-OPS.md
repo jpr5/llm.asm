@@ -420,29 +420,28 @@ divergence of at most 0.0012. Other GPUs refuse the model in both modes (`p_go_r
 `x_ran`).
 
 Tokens a second in fast mode, beside llama.cpp v1.2.0 with flash attention on the same card
-and file.  The A10G and the L4 (one of Google's; llama.cpp's reading of 512 and 8,000 there is from an
-earlier session) ran `k_h_attn_1bw`; the L40S still `k_h_attn_1bo`, the kernel before it,
-until it has run the new one (`go_new_ran` in `gptoss_args.inc`).
+and file.  The L4 is one of Google's.  llama.cpp's reading of 512 and 8,000 there, and of 2,048 and
+8,000 on the L40S, is from an earlier session.
 
 | | A10G fast | llama.cpp | L4 fast | llama.cpp | L40S fast | llama.cpp |
 |---|---|---|---|---|---|---|
-| prompt of 512 | 5,551 | 4,972 | 3,630 | 3,605 | 13,030 | 12,577 |
-| prompt of 2,048 | 5,544 | 4,970 | 3,630 | 3,395 | 12,880 | 12,668 |
-| prompt of 8,000 | 5,163 | 4,742 | 3,450 | 3,404 | 12,080 | 12,102 |
-| writing | 157.4 | 154.8 | 87.8 | 85.5 | 216.2 | 225.4 |
-| writing after 2,048 | 155.1 | 151.0 | 85.9 | 82.7 | 207.8 | 217.0 |
-| writing after 8,000 | 148.2 | 143.6 | 81.9 | 79.3 | 183.4 | 203.9 |
+| prompt of 512 | 5,551 | 4,972 | 3,630 | 3,605 | 13,190 | 12,575 |
+| prompt of 2,048 | 5,544 | 4,970 | 3,630 | 3,395 | 12,960 | 12,668 |
+| prompt of 8,000 | 5,163 | 4,742 | 3,450 | 3,404 | 12,060 | 12,102 |
+| writing | 157.4 | 154.8 | 87.8 | 85.5 | 226.2 | 225.4 |
+| writing after 2,048 | 155.1 | 151.0 | 85.9 | 82.7 | 221.4 | 217.9 |
+| writing after 8,000 | 148.2 | 143.6 | 81.9 | 79.3 | 213.4 | 205.4 |
 
 Exact mode, and its share of fast mode's speed:
 
 | | A10G | L4 | L40S |
 |---|---|---|---|
-| prompt of 512 | 4,902 (88%) | 3,230 (89%) | 12,000 (92%) |
-| prompt of 2,048 | 4,102 (74%) | 2,730 (75%) | 9,860 (77%) |
-| prompt of 8,000 | 2,567 (50%) | 1,690 (49%) | 6,060 (50%) |
-| writing | 145.0 (92%) | 84.6 (96%) | 196.6 (91%) |
-| writing after 2,048 | 138.6 (89%) | 81.4 (95%) | 186.1 (90%) |
-| writing after 8,000 | 127.9 (86%) | 73.1 (89%) | 175.5 (96%) |
+| prompt of 512 | 4,902 (88%) | 3,230 (89%) | 12,000 (91%) |
+| prompt of 2,048 | 4,102 (74%) | 2,730 (75%) | 9,850 (76%) |
+| prompt of 8,000 | 2,567 (50%) | 1,690 (49%) | 6,070 (50%) |
+| writing | 145.0 (92%) | 84.6 (96%) | 206.8 (91%) |
+| writing after 2,048 | 138.6 (89%) | 81.4 (95%) | 193.1 (87%) |
+| writing after 8,000 | 127.9 (86%) | 73.1 (89%) | 183.4 (86%) |
 
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
 (`test_xgptoss.py`), then whole prompts and generated tokens of three small files

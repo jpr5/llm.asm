@@ -433,6 +433,7 @@ class Cta:
         self.audit = audit
         self.ids = [tuple(c) for c in ctaids]
         self.n = len(self.ids)
+        self.sms = {c: i for i, c in enumerate(self.ids)}       # those that run at once: a SM each
         self.shmem = shmem
         self.sm = np.zeros((self.n, (shmem + 15) & ~15), np.uint8)
         nw = (block + WARP - 1) // WARP
@@ -466,6 +467,7 @@ class Cta:
         c.k, c.cbuf, c.mem, c.block, c.audit = self.k, self.cbuf, self.mem, self.block, self.audit
         c.shmem, c.steps, c.top = self.shmem, self.steps, self.top
         c.ids = [self.ids[i] for i in which]
+        c.sms = self.sms
         c.n = len(c.ids)
         c.rngs = {x: self.rngs[x] for x in c.ids if x in self.rngs}
         c.sm = self.sm[which]
@@ -827,6 +829,8 @@ class Cta:
             v = self.ids_np[sr - 0x25]
         elif sr in (0x22, 0x23):
             v = self.Z
+        elif sr == 0x03:                    # SR_VIRTID: the SM in bits 16 .. 24
+            v = np.repeat(np.array([self.sms[c] << 16 | w.wid << 8 for c in self.ids], U32), WARP)
         else:
             raise NotImplementedError("S2R %#x" % sr)
         self.setr(w, a[1], v, g)

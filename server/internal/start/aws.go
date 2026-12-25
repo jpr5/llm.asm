@@ -27,11 +27,11 @@ func Family(size string) (family, card string, tested bool, err error) {
 	}
 	switch kind {
 	case "g5":
-		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", false, nil
+		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", n == "xlarge", nil
 	case "g6":
-		return "nvidia-ad10x", "NVIDIA L4, 24 GB", size == "g6.xlarge", nil
+		return "nvidia-ad10x", "NVIDIA L4, 24 GB", n == "xlarge", nil
 	case "g6e":
-		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", false, nil
+		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", n == "xlarge", nil
 	}
 	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
 }
@@ -170,8 +170,9 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
 	if s.Kind == GPU {
-		if s.Size == "g6.xlarge" && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
-			return 0.8048 + 0.005 + 0.0011, "AWS's list price of December 2026, with the disk and the address"
+		p := map[string]float64{"g5.xlarge": 1.006, "g6.xlarge": 0.8048, "g6e.xlarge": 1.861}[s.Size]
+		if p > 0 && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
+			return p + 0.005 + float64(s.DiskGB)*0.08/730, "AWS's list price of December 2026, with the disk and the address"
 		}
 		return 0, ""
 	}

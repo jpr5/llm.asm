@@ -37,6 +37,9 @@ extern tdx_sim_kernel, tdx_sim_late
 %endif
 %endif
 
+%ifdef BM_PAGER
+extern pg_open, pg_fault
+%endif
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
 global plat_reset, plat_reset_raw
@@ -103,6 +106,9 @@ kernel_main:
     call    cpu_init
 %ifdef BM_CVMPROBE
     call    cvm_probe_late              ; before power_init brings VMBus up
+%endif
+%ifdef BM_PAGER
+    call    pg_open                     ; a model that is not all in memory (pager.asm)
 %endif
     call    power_init                  ; the stop signal (power.asm)
     mov     edi, BOOT_PLATFORM
@@ -326,6 +332,39 @@ isr_common:
     push    rbx
     push    rax
     mov     rbx, rsp                    ; frame
+%ifdef BM_PAGER
+    cmp     qword [rbx + FR_VEC], 14    ; a page of the model that is not in memory: brought
+    jne     .report                     ; in (pager.asm), and on with what touched it
+    sub     rsp, 512 + 16
+    and     rsp, -16
+    fxsave64 [rsp]
+    cld
+    mov     rdi, cr2
+    mov     rsi, [rbx + FR_ERR]
+    call    pg_fault
+    fxrstor64 [rsp]
+    test    eax, eax
+    jz      .report
+    mov     rsp, rbx
+    pop     rax
+    pop     rbx
+    pop     rcx
+    pop     rdx
+    pop     rsi
+    pop     rdi
+    pop     rbp
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    pop     r12
+    pop     r13
+    pop     r14
+    pop     r15
+    add     rsp, 16                     ; vector, error code
+    iretq
+.report:
+%endif
     and     rsp, -16
     KPUTS   `\n*** exception: vector `
     mov     rdi, [rbx + FR_VEC]

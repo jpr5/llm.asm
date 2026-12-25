@@ -110,6 +110,17 @@ p_h_att_b:
     xor eax,eax
 .r: ret
 
+p_h_att_o:                              ; any number of heads, at most 72 chunks (k_x_attn_o_h64)
+    call p_h_att
+    cmp dword [rdi+ATA_KVSTRIDE],72 * 512 * HD_W * 4
+    jbe .r
+    xor eax,eax
+.r: ret
+
+p_h_att_ca:                             ; one token, any number of heads (k_x_attn_ca_h64)
+    call p_h_att
+    jmp x_ca_fits
+
 p_h_att_bw:                             ; the same with a window or sinks: groups of 8 too
     call p_h_att
     test eax,eax
@@ -262,6 +273,9 @@ a_x_attn_w:
     mov [rdi+0x1a8],rax
     jmp a_x_attn
 
+a_x_attn_bwk:                           ; ... its chunks' outputs kept
+    call a_x_attn_bw
+    jmp x_keep
 a_x_attn_bw:                            ; the same, 8 tokens a CTA
     call a_x_attn_w
     jmp a_x_attn_b.b

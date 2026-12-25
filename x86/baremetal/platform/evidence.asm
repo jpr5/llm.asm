@@ -53,7 +53,7 @@ extern sha256_init, sha256_update, sha256_final, rc_known
 
 section .text
 global tcg2_locate, tcg2_extend, log_copy, ob_hex, ob_b64, ob_events, ob_receipt, ob_end, sha_of, parse_nonce, which_receipt, att_bind
-global ev_config, ev_manifest, ev_model, ev_firmware, hexdig, s_c_failed, s_m_failed, s_c_nonce, s_m_nonce, s_c_notfound, s_m_off
+global ev_config, ev_manifest, ev_model, ev_firmware, ev_ple, hexdig, s_c_failed, s_m_failed, s_c_nonce, s_m_nonce, s_c_notfound, s_m_off
 global g_att_fail, g_att_cfg_absent, g_att_build, g_att_build_len, g_att_build_absent, g_att_model_absent, g_att_fw_absent
 global g_att_log, g_att_log_len, g_att_log_events, g_att_ndig, g_att_dig, g_att_dummy, g_att_nonce, g_att_zero
 
@@ -398,6 +398,14 @@ ob_events:
     mov     edx, 3
     mov     rcx, [rel g_att_fw_absent]
     call    ob_event
+    cmp     qword [rel g_att_ndig], 5   ; and a Qwen4 model's PLE table
+    jb      .end
+    OBS     `,`
+    lea     rdi, [rel s_n_ple]
+    mov     rsi, [rel g_cfg + CFG_PLE]
+    mov     edx, 4
+    xor     ecx, ecx
+    call    ob_event
 .end:
     OBS     `]`
     add     rsp, 8
@@ -650,11 +658,13 @@ TCGEV   ev_config, "tie:config"
 TCGEV   ev_manifest, "tie:manifest"
 TCGEV   ev_model, "tie:model"
 TCGEV   ev_firmware, "tie:firmware"
+TCGEV   ev_ple, "tie:ple"
 hexdig:         db "0123456789abcdef"
 b64dig:         db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 s_n_config:     db "config", 0
 s_n_manifest:   db "manifest", 0
 s_n_model:      db "model", 0
+s_n_ple:        db "ple", 0
 s_n_firmware:   db "firmware", 0
 s_p_config:     db "LLM.CFG", 0
 s_p_manifest:   db "LICENSES/BUILD.JSON", 0
@@ -690,7 +700,7 @@ g_att_log_len:      resq 1
 g_att_log_events:   resq 1
 g_att_log_trunc:    resq 1
 g_att_ndig:         resq 1
-g_att_dig:          resb 4 * 32
+g_att_dig:          resb 5 * 32
 g_att_dummy:        resq 1
 g_att_nonce:        resb 64
 g_att_rec:          resb 32             ; the receipt that the evidence is for,

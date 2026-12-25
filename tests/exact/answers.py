@@ -5,7 +5,7 @@
   answers.py run --url URL [--url URL ...] [--token T] [--model NAME] [--arithmetic V]
       sends a running server its model's requests and compares the answers;
       pass or fail per family. The server names its arithmetic version and its
-      model file; for one that cannot (docs/RECEIPTS.md: the Metal engine, and
+      model file; for one that cannot (docs/RECEIPTS.md: the Metal engine up to v0.8.6, and
       the GPU engine on an embedding model), --model says which file it runs and,
       for an image without the metric, --arithmetic which version it has. Answers of another version are not
       compared.

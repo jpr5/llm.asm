@@ -475,6 +475,9 @@ build_generate:
     xor     edx, edx
     mov     ecx, 86400
     div     rcx
+    mov     ecx, [rbx + GR_DAY]         ; or the day the request names
+    test    ecx, ecx
+    cmovnz  eax, ecx
     mov     [rel g_day], eax
     mov     edi, eax
     lea     rsi, [rel g_date]

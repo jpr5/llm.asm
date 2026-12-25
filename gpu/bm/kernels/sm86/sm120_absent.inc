@@ -47,3 +47,7 @@
 %define k_x_gr_q4kg pack_absent
 %define k_x_cvg_iq4xs pack_absent
 %define k_x_gs_q4kg pack_absent
+%define k_x_tiles pack_absent
+%define k_x_gw_q80 pack_absent
+%define k_x_gw_q4k pack_absent
+%define k_x_gw_q4kg pack_absent

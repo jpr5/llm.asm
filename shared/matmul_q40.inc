@@ -33,6 +33,12 @@
 ; Gemma 4 26B's experts; on AVX-512 VNNI alone): a block's codes are 512 bytes,
 ; eight times 64, + 128 each, 17 nb * 2 bytes a row. T_b = sum((c + 128) * x) -
 ; 128 * sum(x): the Q8_0 rows' own steps.
+;
+; q5g_rows, the same for Q5_0 rows in groups of 16 (ET_Q5G, gg_q5g_row: Nemotron 3
+; Nano 30B's experts; on AVX-512 VNNI alone): a block's codes as Q4_0's, then 64
+; bytes of their fifth bits, eight 64-bit masks for the eight vectors of nibbles
+; (z = 0 .. 3 low, then high; bit 4 r + i: row r's weight i of the vector), 11 nb * 2
+; bytes a row as in the file. T_b = sum(c * x) - 16 * sum(x).
 ; ============================================================================
 
 section Q8X_TEXT
@@ -81,11 +87,12 @@ q40_slot:
 ; r8-r11 the batch's slots, r13 whole fours, r14 blocks past them, r15 the
 ; group's end, rbp the byte offset of the group's rows in an out (4 r0)
 
-%macro Q40_KIND 1                       ; 0 Q4_0, 1 MXFP4, 2 Q8_0: what the macros below make
+%macro Q40_KIND 1                       ; 0 Q4_0, 1 MXFP4, 2 Q8_0, 4 Q5_0: what the macros below make
 %assign Q40_MX %1 & 1
-%assign Q40_Q8 %1 >> 1
+%assign Q40_Q8 (%1 >> 1) & 1
+%assign Q40_Q5 %1 >> 2
 %assign Q40_SB 32 - 16 * Q40_MX         ; bytes of a block's scales, of its codes
-%assign Q40_CB 256 + 256 * Q40_Q8
+%assign Q40_CB 256 + 256 * Q40_Q8 + 64 * Q40_Q5
 %endmacro
 Q40_KIND 0
 
@@ -102,6 +109,8 @@ Q40_KIND 0
     vpaddd  zmm%[q40T], zmm%[q40T], zmm23
 %elif Q40_Q8
     vpslld  zmm%[q40T], zmm%[q40T], 4   ; -128 s
+%elif Q40_Q5
+    vpaddd  zmm%[q40T], zmm%[q40T], zmm%[q40T] ; -16 s
 %endif
 %assign q40t q40t + 1
 %endrep
@@ -127,6 +136,11 @@ Q40_KIND 0
 %if Q40_MX
     vpshufb zmm20, zmm30, zmm20         ; v + 12
     vpshufb zmm21, zmm30, zmm21
+%elif Q40_Q5
+    kmovq   k1, [%3 + 256 + 8 * q40z]   ; the codes' fifth bits
+    kmovq   k2, [%3 + 288 + 8 * q40z]
+    vpaddb  zmm20{k1}, zmm20, zmm30
+    vpaddb  zmm21{k2}, zmm21, zmm30
 %endif
 %assign q40t 0
 %rep %1
@@ -208,8 +222,7 @@ align 16
     mov     rcx, r14
     test    rcx, rcx
     jz      %%red
-    mov     r12, r14
-    shl     r12, 8 + Q40_Q8
+    imul    r12, r14, Q40_CB
     add     r12, rax                    ; the last blocks' scales
     push    r12
     mov     r12, rbx
@@ -635,16 +648,88 @@ q8g_rows:
     pop     rbp
     pop     rbx
     ret
+; q5g_rows(rdi = W, rsi = items, rdx = items, rcx = K, r8 = r0, r9 = r1): as
+; q40_rows
+Q40_KIND 4
+q5g_rows:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 40
+    test    rdx, rdx
+    jz      .out
+    cmp     r8, r9
+    jae     .out
+    mov     [rsp], rsi
+    mov     [rsp + 8], rdx
+    mov     r13, rcx
+    shr     r13, 7
+    mov     r14, rcx
+    shr     r14, 5
+    and     r14d, 3
+    imul    rax, rcx, 11
+    mov     [rsp + 16], rax             ; 16 rows: 11 K bytes
+    lea     rbp, [r8*4]
+    shr     r8, 4
+    imul    r8, rax
+    add     rdi, r8
+    shl     r9, 2
+    mov     [rsp + 24], r9
+    vpbroadcastb zmm31, [rel q5_c0f]
+    vpbroadcastb zmm30, [rel q5g_c10]
+.g5:
+    mov     rsi, [rsp]
+    mov     rdx, [rsp + 8]
+.i4:
+    cmp     rdx, 4
+    jb      .i3
+    Q40_G5  4
+    add     rsi, 64
+    sub     rdx, 4
+    jnz     .i4
+    jmp     .n5
+.i3:
+    cmp     edx, 2
+    jb      .i1
+    je      .i2
+    Q40_G5  3
+    jmp     .n5
+.i2:
+    Q40_G5  2
+    jmp     .n5
+.i1:
+    Q40_G5  1
+.n5:
+    add     rdi, [rsp + 16]
+    add     rbp, 64
+    cmp     rbp, [rsp + 24]
+    jb      .g5
+.out:
+    vzeroupper
+    add     rsp, 40
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
 Q40_KIND 0
 section .rodata
 align 16
 mxg_v12:    db 12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0
 mxg_fe:     dd 0xFE
+q5g_c10:    db 16
+align 4
 mxg_one:    dd 0x00800000
 mxg_2m128:  dd 0x00200000
 %else
 mxg_rows:                               ; (never called: g_q8vnni stays 0)
 q8g_rows:
+q5g_rows:
     ret
 %endif
 section .text

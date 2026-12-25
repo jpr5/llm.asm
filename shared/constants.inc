@@ -403,7 +403,7 @@
 %define GHL_PB              80          ; exp_probs_b f32 [E], the experts' up rows (E x F, Q8_0,
 %define GHL_EUP             88          ; expert-major) and down rows (E x dim rows of F)
 %define GHL_EDN             96
-%define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm), 2 (both) Q4_0 rows in groups (matmul_q40.inc)
+%define GHL_EWT             104         ; u8 each, up then down: 0 Q8_0 rows, 1 Q5_0 rows (matmul.asm), 2 (both) Q4_0, 3 Q5_0, 4 Q8_0 rows in groups (matmul_q40.inc)
 %define GHL_SZ              112
 %define NME_MAX_E           512         ; limits of nemoe.inc (aarch64/gguf.s refuses the same)
 %define NME_MAX_K           16

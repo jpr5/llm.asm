@@ -1032,6 +1032,7 @@ MR_READ MR_NUM
 %define ET_Q5           6               ; Q5_0 rows, bits rearranged (gg_q5p_row; nemotron_h_moe experts)
 %define ET_Q8G          9               ; Q8_0, Q4_K rows in groups of 16 (matmul_q40.inc q8g_rows, matmul_q4g.inc; gemma4's experts)
 %define ET_Q4G          10
+%define ET_Q5G          11              ; Q5_0 rows in groups of 16 (gg_q5g_row; nemotron_h_moe experts)
 %define ET_MXG          8               ; MXFP4 rows in groups of 16 (gg_e_mx; matmul_q40.inc mxg_rows)
 %define ET_Q40          7               ; Q4_0 rows in groups of 16 (gg_q40g_row; nemotron_h_moe experts, both stacks Q4_0)
 
@@ -7741,6 +7742,8 @@ gg_rowb:
     je      .q6
     cmp     ecx, ET_Q5
     je      .q5
+    cmp     ecx, ET_Q5G
+    je      .q5
     cmp     ecx, ET_Q8G
     je      .q8
     test    ecx, ecx
@@ -8256,6 +8259,8 @@ gg_rows:
     add     [rsp], rax
     jmp     .next
 .grp:                                   ; the row as ever, then into its lane
+    cmp     r13d, ET_Q5G
+    je      .grp5
     lea     rdi, [rel gg_gbuf]
     mov     ecx, [rbx + TN_TYPE]
     xor     r8d, r8d
@@ -8275,6 +8280,20 @@ gg_rows:
     cmp     r13d, ET_Q8G
     cmovne  rax, r8
     call    rax
+    jmp     .gnext
+.grp5:
+    cmp     qword [rbx + TN_TYPE], GT_Q4_0 ; (beside another type: first as Q5_0 blocks)
+    jne     .g5
+    lea     rdi, [rel gg_gbuf]
+    call    gg_q40_q50
+    lea     rsi, [rel gg_gbuf]
+.g5:
+    mov     rdi, [rsp]
+    mov     edx, r12d
+    mov     ecx, ebp
+    neg     ecx
+    and     ecx, 15
+    call    gg_q5g_row
     jmp     .gnext
 %endif
 .done:
@@ -8516,6 +8535,59 @@ gg_q8g_row:
     mov     rdi, r10
     sub     edx, r9d
     jnz     .u
+    pop     rbx
+    ret
+; gg_q5g_row, the same from a row of the file's Q5_0 blocks (matmul_q40.inc q5g_rows)
+gg_q5g_row:
+    push    rbx
+    push    r12
+    mov     r8d, ecx
+    shr     edx, 5                      ; blocks
+.u:
+    mov     r9d, 4                      ; four blocks, or those left
+    cmp     edx, r9d
+    cmovb   r9d, edx
+    imul    r10d, r9d, 320
+    add     r10, rdi                    ; their scales
+    mov     r11d, r9d
+.b:
+    movzx   eax, word [rsi]
+    mov     [r10 + r8*2], ax
+%assign gg_z 0
+%rep 4
+    mov     eax, [rsi + 6 + 4*gg_z]
+    mov     [rdi + r8*4 + 64*gg_z], eax
+%assign gg_z gg_z + 1
+%endrep
+    mov     ebx, [rsi + 2]              ; the fifth bits: four to each vector's mask
+    mov     r12d, r8d
+    shr     r12d, 1
+    lea     r12, [rdi + r12 + 256]      ; the byte of the row (two rows each)
+    mov     ecx, r8d
+    and     ecx, 1
+    shl     ecx, 2
+%assign gg_z 0
+%rep 8
+    mov     eax, ebx
+    and     eax, 15
+    shl     eax, cl
+    test    ecx, ecx
+    jnz     .fb%[gg_z]
+    mov     byte [r12 + 8*gg_z], 0
+.fb%[gg_z]:
+    or      [r12 + 8*gg_z], al
+    shr     ebx, 4
+%assign gg_z gg_z + 1
+%endrep
+    add     rsi, 22
+    add     rdi, 320
+    add     r10, 32
+    dec     r11d
+    jnz     .b
+    mov     rdi, r10
+    sub     edx, r9d
+    jnz     .u
+    pop     r12
     pop     rbx
     ret
 gg_q4g_row:
@@ -10074,7 +10146,8 @@ gg_find:
 ; GHL_EWT byte: Q5_0 rows (ET_Q5, 1: the file's Q5_0, read natively as
 ; llama.cpp reads it, nemoe.inc, or its Q4_0 with the codes as Q5_0's), Q4_0
 ; rows in groups of 16 (ET_Q40, 2) where the layer's up and down experts are
-; both Q4_0, any other type Q8_0 rows (ET_Q8, 0). r12d = the layer's first record.
+; both Q4_0, any other type Q8_0 rows (ET_Q8, 0). With g_gg_mxg the Q5_0 and the
+; Q8_0 rows are in groups too (ET_Q5G, 3; ET_Q8G, 4). r12d = the layer's first record.
 ; Keeps edi.
 gg_nme_et:
     imul    eax, edi, TN_SIZE
@@ -10100,6 +10173,15 @@ gg_nme_et:
     mov     ecx, ET_Q5
     mov     eax, 1
 .ret:
+    cmp     dword [rel g_gg_mxg], 0     ; AVX-512 VNNI: these in groups of 16 too
+    je      .rows
+    cmp     ecx, ET_Q8
+    mov     ecx, ET_Q5G
+    mov     eax, 3
+    jne     .rows
+    mov     ecx, ET_Q8G
+    mov     eax, 4
+.rows:
     ret
 
 ; gg_nme_ext: a nemotron_h_moe file's experts, past the Qwen3 image (gg_walk_ext;
@@ -11912,7 +11994,7 @@ gg_zero_end:
 
 section .bss
 alignb 8
-g_gg_mxg:       resd 1                  ; 1: gpt-oss's and gemma4's experts in groups of 16 rows (main.asm: AVX-512 VNNI)
+g_gg_mxg:       resd 1                  ; 1: the experts in groups of 16 rows (main.asm: AVX-512 VNNI)
 %if GH_ON
 alignb 64
 gg_gbuf:        resb 32768              ; gg_rows: a row on its way into a group (K + K / 16, vector writes past it)

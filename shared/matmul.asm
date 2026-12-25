@@ -200,6 +200,7 @@ global q40_slot
 global q40_rows
 global mxg_rows
 global q8g_rows
+global q5g_rows
 global q4g_rows
 global q4g_slot
 global q8_xp

@@ -1385,6 +1385,61 @@ q4_rcs:
         ret
         .size q4_rcs, . - q4_rcs
 
+// q4_score_rows(x0 i0, x1 i1) (a pool job, packed 6): the scores of blocks [i0, i1)
+// -> Q4B_ISC: sum_h relu(q_h . pooled_j), heads in order. x19 = block, x20 = i1, x21
+// = head, x22 = ikl, x23 = the layer's pooled keys (q4_sck), x24 = heads; d8 = score.
+        .type q4_score_rows, %function
+q4_score_rows:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     d8, [sp, #64]
+        mov     x19, x0
+        mov     x20, x1
+        ADDR    x9, g_q4k
+        ldr     x22, [x9, #(Q4K_IKL * 8)]
+        ldr     x24, [x9, #(Q4K_IH * 8)]
+        ADDR    x9, q4_sck
+        ldr     x23, [x9]
+1:
+        cmp     x19, x20
+        b.hs    4f
+        movi    d8, #0
+        mov     x21, #0
+2:
+        cmp     x21, x24
+        b.hs    3f
+        mul     x10, x21, x22
+        ADDR    x9, q4_buf
+        ldr     x0, [x9, #(Q4B_IQ * 8)]
+        add     x0, x0, x10, lsl #2
+        mul     x10, x19, x22
+        add     x1, x23, x10, lsl #2
+        mov     x2, x22
+        bl      dot_f32_avx2
+        movi    d1, #0
+        fcmp    s0, s1
+        fcsel   s0, s0, s1, gt                  // relu: d > 0 ? d : 0
+        fadd    s8, s8, s0
+        add     x21, x21, #1
+        b       2b
+3:
+        ADDR    x9, q4_buf
+        ldr     x9, [x9, #(Q4B_ISC * 8)]
+        str     s8, [x9, x19, lsl #2]
+        add     x19, x19, #1
+        b       1b
+4:
+        ldr     d8, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size q4_score_rows, . - q4_score_rows
+
 // q4_idx_sel(x0 x [dim], x1 q4_lt entry, x2 attention-layer ordinal, x3 pos) -> x0 =
 // cells attended (Q4B_CELLS, in position order), when more blocks than top_k / CR
 // are complete: q_h = rope(rmsnorm(W_q x per head, q_norm)) at pos; score_j =
@@ -1463,35 +1518,13 @@ q4_idx_sel:
         mul     x11, x11, x22
         mul     x11, x11, x24
         add     x27, x27, x11, lsl #2
-        mov     x20, #0                         // block (x20: x is no longer needed)
-3:
-        cmp     x20, x25
-        b.hs    6f
-        movi    d8, #0
-        mov     x21, #0                         // head (x21: likewise)
-4:
-        ADDR    x9, g_q4k
-        ldr     x9, [x9, #(Q4K_IH * 8)]
-        cmp     x21, x9
-        b.hs    5f
-        mul     x10, x21, x24
-        ADDR    x9, q4_buf
-        ldr     x0, [x9, #(Q4B_IQ * 8)]
-        add     x0, x0, x10, lsl #2
-        mul     x10, x20, x24
-        add     x1, x27, x10, lsl #2
-        mov     x2, x24
-        bl      dot_f32_avx2
-        movi    d1, #0
-        fcmp    s0, s1
-        fcsel   s0, s0, s1, gt                  // relu: d > 0 ? d : 0
-        fadd    s8, s8, s0
-        add     x21, x21, #1
-        b       4b
-5:
-        str     s8, [x28, x20, lsl #2]
-        add     x20, x20, #1
-        b       3b
+        ADDR    x9, q4_sck
+        str     x27, [x9]
+        ADDR    x0, q4_score_rows               // the scores, on the pool (packed 6)
+        mov     x1, #0
+        mov     x2, #6
+        mov     x3, x25
+        bl      tp_gqa_attn
 6:
         // the top x26 blocks: a heap of {score, block} whose root is the worst kept
         ADDR    x9, q4_buf
@@ -2778,6 +2811,7 @@ q4_ple:         .skip   48                      // the table: data, row bytes, r
 q4_tokh:        .skip   1024                    // the sequence's tokens by position mod 256
 q4_sub:         .skip   8                       // q4_phase's sub-phase (QS_*)
 q4_gj:          .skip   32                      // q4_gather_rows
+q4_sck:         .skip   8                       // q4_score_rows: the layer's pooled keys
 q4_tbn:         .skip   16                      // q4_tb_mix: the norm, w (1) or none (0)
 q4_tilenn:      .skip   8                       // 1: QS_TILE without the norms
         .global q4_tbtok

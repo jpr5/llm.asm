@@ -65,13 +65,15 @@ extern sys_exit_group
 %define Q4B_ISC         12              ; [blocks] f32 scores
 %define Q4B_ISEL        13              ; [blocks] bytes: picked
 %define Q4B_IHEAP       14              ; [top blocks] {f32 score, u32 block}
-%define Q4B_GK          15              ; [kv heads][gcap][cache row] the cells' K
+%define Q4B_GK          15              ; [QSA layers][kv heads][gcap][cache row] the cells' K
 %define Q4B_GV          16              ;   and V
 %define Q4B_RCS         17              ; [rot] cos | sin at another position
 %define Q4B_HG          18              ; [PREFILL_BATCH_MAX][hc dim] a mixer's gate
 %define Q4B_CELLS       19              ; [top_k + CR] u32 the cells attended
-%define Q4B_GT          20              ; [gcap / KV_BLOCK_TOKENS + 2] block table of Q4B_GK
-%define Q4B_N           21
+%define Q4B_GT          20              ; [QSA layers][gcap / KV_BLOCK_TOKENS + 2] block tables of Q4B_GK
+%define Q4B_GC          21              ; [QSA layers] {u64 cells (0: none), u64 the last of them, u32 [top_k + CR]}:
+                                        ; which cells a layer's Q4B_GK and GV rows are of
+%define Q4B_N           22
 
 ; Q4S reg: the token's slot (a prompt chunk's: q35b_cur; else 0)
 %macro Q4S 1
@@ -523,6 +525,7 @@ q4_setup:
     mov     rax, [rbx + CTX_N_KV_HEADS]
     imul    rax, [rsp + 8]
     imul    rax, [rsp + 16]
+    imul    rax, [rbx + CTX_N_FULL]
     mov     [r13 + Q4B_GK*8], rax
     mov     [r13 + Q4B_GV*8], rax
     mov     rax, [rbx + CTX_ROT_DIM]
@@ -532,10 +535,16 @@ q4_setup:
     add     rax, [r12 + Q4K_CR*8]
     shl     rax, 2
     mov     [r13 + Q4B_CELLS*8], rax
+    add     rax, 16
+    mov     [rel q4_gcb], rax           ; bytes of a layer's Q4B_GC row
+    imul    rax, [rbx + CTX_N_FULL]
+    mov     [r13 + Q4B_GC*8], rax
     mov     rax, [rsp + 8]
     shr     rax, KV_BLOCK_SHIFT
     add     rax, 2
     shl     rax, 3
+    mov     [rel q4_gtb], rax           ; bytes of a layer's block table
+    imul    rax, [rbx + CTX_N_FULL]
     mov     [r13 + Q4B_GT*8], rax
     xor     edi, edi                    ; whole pages each, one mapping
     xor     ecx, ecx
@@ -570,18 +579,25 @@ q4_setup:
     Q4BUF   rax, Q4B_GK                 ; is laid out, one head's rows after another
     mov     rcx, [rsp + 16]
     shl     rcx, KV_BLOCK_SHIFT
+    mov     r8, [rsp + 8]
+    imul    r8, [rsp + 16]
+    mov     [rel q4_ghb], r8            ; a gathered head's bytes
+    imul    r8, [rbx + CTX_N_KV_HEADS]  ; and a layer's
+    mov     r9, [rbx + CTX_N_FULL]
+.gtl:
     mov     rdx, [rsp + 8]
     shr     rdx, KV_BLOCK_SHIFT
     add     rdx, 2
+    mov     r10, rax
 .gt:
-    mov     [rdi], rax
+    mov     [rdi], r10
     add     rdi, 8
-    add     rax, rcx
+    add     r10, rcx
     dec     rdx
     jnz     .gt
-    mov     rax, [rsp + 8]
-    imul    rax, [rsp + 16]
-    mov     [rel q4_ghb], rax           ; a gathered head's bytes
+    add     rax, r8
+    dec     r9
+    jnz     .gtl
     ; the PLE layer's conv weights: f16 [channel][tap] in the file -> f32 [tap][channel]
     mov     rax, [r12 + Q4K_PLEL*8]
     imul    rax, rax, Q4L_STRIDE
@@ -1530,13 +1546,66 @@ q4_rcs:
     add     rsp, 8
     ret
 
+; q4_score_rows(i0, i1) (tp_run): the scores of blocks [i0, i1) -> Q4B_ISC: sum_h
+; relu(q_h . pooled_j), heads in order. rbx = block, r12 = i1, r13 = head, r14 =
+; ikl, r15 = the layer's pooled keys; [rsp] score.
+q4_score_rows:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 16
+    mov     rbx, rdi
+    mov     r12, rsi
+    Q4K     r14, Q4K_IKL
+    mov     r15, [rel q4_sc_keys]
+.blk:
+    cmp     rbx, r12
+    jae     .done
+    vxorps  xmm0, xmm0, xmm0
+    vmovss  [rsp], xmm0
+    xor     r13d, r13d
+.bh:
+    cmp     r13, [rel g_q4k + Q4K_IH*8]
+    jae     .bput
+    mov     rax, r13
+    imul    rax, r14
+    Q4BUF   rdi, Q4B_IQ
+    lea     rdi, [rdi + rax*4]
+    mov     rax, rbx
+    imul    rax, r14
+    lea     rsi, [r15 + rax*4]
+    mov     rdx, r14
+    call    dot_f32_avx2
+    vxorps  xmm1, xmm1, xmm1
+    vmaxss  xmm0, xmm0, xmm1            ; relu: d > 0 ? d : 0
+    vaddss  xmm0, xmm0, [rsp]
+    vmovss  [rsp], xmm0
+    inc     r13
+    jmp     .bh
+.bput:
+    vmovss  xmm0, [rsp]
+    Q4BUF   rax, Q4B_ISC
+    vmovss  [rax + rbx*4], xmm0
+    inc     rbx
+    jmp     .blk
+.done:
+    add     rsp, 16
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; q4_idx_sel(rdi x [dim], rsi q4_lt entry, rdx attention-layer ordinal, rcx pos) ->
 ; rax = cells attended (Q4B_CELLS, in position order), when more blocks than top_k
 ; / CR are complete: q_h = rope(rmsnorm(W_q x per head, q_norm)) at pos; score_j =
 ; sum_h relu(q_h . pooled_j), heads in order; the top_k / CR blocks by (score
 ; descending, block ascending), then the incomplete tail. rbx = entry, r12 =
 ; ordinal, r13 = pos, r14 = ikl, r15 = the layer's pooled keys; [rsp] complete
-; blocks, [rsp + 8] top blocks, [rsp + 16] block, [rsp + 24] head, [rsp + 32] score.
+; blocks, [rsp + 8] top blocks, [rsp + 24] head. The scores: q4_score_rows.
 q4_idx_sel:
     push    rbx
     push    rbp
@@ -1604,39 +1673,15 @@ q4_idx_sel:
     imul    rax, r14
     Q4BUF   r15, Q4B_IPOOL
     lea     r15, [r15 + rax*4]
-    mov     qword [rsp + 16], 0         ; block
-.blk:
-    mov     rax, [rsp + 16]
-    cmp     rax, [rsp]
-    jae     .top
-    vxorps  xmm0, xmm0, xmm0
-    vmovss  [rsp + 32], xmm0
-    mov     qword [rsp + 24], 0         ; head
-.bh:
-    mov     rax, [rsp + 24]
-    cmp     rax, [rel g_q4k + Q4K_IH*8]
-    jae     .bput
-    imul    rax, r14
-    Q4BUF   rdi, Q4B_IQ
-    lea     rdi, [rdi + rax*4]
-    mov     rax, [rsp + 16]
-    imul    rax, r14
-    lea     rsi, [r15 + rax*4]
-    mov     rdx, r14
-    call    dot_f32_avx2
-    vxorps  xmm1, xmm1, xmm1
-    vmaxss  xmm0, xmm0, xmm1            ; relu: d > 0 ? d : 0
-    vaddss  xmm0, xmm0, [rsp + 32]
-    vmovss  [rsp + 32], xmm0
-    inc     qword [rsp + 24]
-    jmp     .bh
-.bput:
-    vmovss  xmm0, [rsp + 32]
-    Q4BUF   rax, Q4B_ISC
-    mov     rcx, [rsp + 16]
-    vmovss  [rax + rcx*4], xmm0
-    inc     qword [rsp + 16]
-    jmp     .blk
+    mov     [rel q4_sc_keys], r15
+    mov     rsi, [rsp]
+%if Q35B
+    lea     rdi, [rel q4_score_rows]
+    call    tp_run
+%else
+    xor     edi, edi
+    call    q4_score_rows
+%endif
 .top:
     ; the top blocks: a heap of {score, block} whose root is the worst kept
     Q4BUF   r10, Q4B_IHEAP
@@ -1778,7 +1823,8 @@ q4_sift:
 
 ; q4_gather_rows(i0, i1) (tp_run): items [i0, i1) of q4_gather_att's copy: item =
 ; (part * KV heads + KV head) * q4_g_units + u, part 0 K, 1 V, is the rows of cells
-; [u Q4G_UNIT, (u + 1) Q4G_UNIT) of Q4B_CELLS. rbx = g_ctx, r12 = a cache row's
+; [u Q4G_UNIT, (u + 1) Q4G_UNIT) of Q4B_CELLS that the layer's rows don't hold yet
+; (Q4B_GC: q4_g_gc). rbx = g_ctx, r12 = a cache row's
 ; bytes, r13 = part, r14 = cells' end, r15 = cell, rbp = the gathered row;
 ; [rsp] item, [rsp + 8] i1, [rsp + 16] the head's offset in a KV block.
 %define Q4G_UNIT 64
@@ -1822,6 +1868,7 @@ q4_gather_rows:
     mov     [rsp + 16], rcx
     imul    rdx, [rel q4_ghb]
     add     rbp, rdx
+    add     rbp, [rel q4_g_dst]
     mov     rax, r15
     imul    rax, r12
     add     rbp, rax
@@ -1830,6 +1877,14 @@ q4_gather_rows:
     jae     .next
     Q4BUF   rax, Q4B_CELLS
     mov     eax, [rax + r15*4]
+    mov     rdx, [rel q4_g_gc]
+    cmp     r15, [rdx]
+    jae     .copy
+    cmp     eax, [rdx + 16 + r15*4]
+    jne     .copy
+    add     rbp, r12                    ; it's there
+    jmp     .cn
+.copy:
     mov     rdx, rax
     shr     rdx, KV_BLOCK_SHIFT
     mov     rcx, [rbx + CTX_KV_TABLE]
@@ -1872,13 +1927,23 @@ q4_gather_rows:
     pop     rbx
     ret
 
+; q4_gc_row(rdx attention-layer ordinal) -> rax = its Q4B_GC row. Leaf.
+q4_gc_row:
+    mov     rax, [rel q4_gcb]
+    imul    rax, rdx
+    add     rax, [rel q4_buf + Q4B_GC*8]
+    ret
+
 ; q4_gather_att(rdi the layer's offset in a KV block, rsi cells, rdx packed scale |
-; gqa, rcx items): attention over Q4B_CELLS only: their K and V rows copied to
-; Q4B_GK / GV in order across the pool (q4_gather_rows; as a cache whose block
-; table is Q4B_GT), then ga_attend over those as positions 0 .. cells - 1
-; (g_ctx's block table, head stride and V offset stand for them meanwhile). rbx =
-; g_ctx; [rsp + 8] cells, [rsp + 16] packed, [rsp + 24] items, [rsp + 32..48] the
-; saved fields.
+; gqa, rcx items, r8 attention-layer ordinal, r9 pos): attention over Q4B_CELLS
+; only: their K and V rows in order in the layer's part of Q4B_GK / GV (as a cache
+; whose block table is its Q4B_GT), then ga_attend over those as positions 0 ..
+; cells - 1 (g_ctx's block table, head stride and V offset stand for them
+; meanwhile). The rows stay from token to token: only cells that weren't at their
+; place are copied, across the pool (q4_gather_rows); q4_attn_one, which writes
+; every row of the cache, drops them when it writes one of theirs again. rbx =
+; g_ctx, r12 = the Q4B_GC row, r13 = ordinal, r14 = pos; [rsp + 8] cells, [rsp +
+; 16] packed, [rsp + 24] items, [rsp + 32..48] the saved fields.
 q4_gather_att:
     push    rbx
     push    rbp
@@ -1891,6 +1956,16 @@ q4_gather_att:
     mov     [rsp + 16], rdx
     mov     [rsp + 24], rcx
     lea     rbx, [rel g_ctx]
+    mov     r13, r8
+    mov     r14, r9
+    mov     rdx, r8
+    call    q4_gc_row
+    mov     r12, rax
+    mov     [rel q4_g_gc], rax
+    mov     rax, [rel q4_ghb]
+    imul    rax, [rbx + CTX_N_KV_HEADS]
+    imul    rax, r13
+    mov     [rel q4_g_dst], rax
     mov     [rel q4_g_lo], rdi
     mov     [rel q4_g_cells], rsi
     add     rsi, Q4G_UNIT - 1
@@ -1905,13 +1980,22 @@ q4_gather_att:
     xor     edi, edi
     call    q4_gather_rows
 %endif
+    mov     rcx, [rsp + 8]              ; what they are of now
+    mov     [r12], rcx
+    mov     [r12 + 8], r14
+    lea     rdi, [r12 + 16]
+    Q4BUF   rsi, Q4B_CELLS
+    cld
+    rep     movsd
     mov     rax, [rbx + CTX_KV_TABLE]   ; the gathered cells stand for the cache
     mov     [rsp + 32], rax
     mov     rax, [rbx + CTX_KV_HEAD_BYTES]
     mov     [rsp + 40], rax
     mov     rax, [rbx + CTX_KV_V_OFF]
     mov     [rsp + 48], rax
-    Q4BUF   rax, Q4B_GT
+    mov     rax, [rel q4_gtb]
+    imul    rax, r13
+    add     rax, [rel q4_buf + Q4B_GT*8]
     mov     [rbx + CTX_KV_TABLE], rax
     mov     rax, [rel q4_ghb]
     mov     [rbx + CTX_KV_HEAD_BYTES], rax
@@ -2013,6 +2097,16 @@ q4_attn_one:
     mov     rdi, [rbx + CTX_BUF_K]
     mov     rcx, [rbx + CTX_N_KV_HEADS]
     call    rope_heads
+    mov     rax, [rsp + 8]              ; a cell written again (another text, a shorter
+    cmp     byte [rax + Q4L_QSA], 0     ; one): the layer's gathered rows may hold the old
+    je      .kvs                        ; one's (q4_gather_att)
+    mov     rdx, [rsp + 24]
+    call    q4_gc_row
+    mov     rcx, [rsp + 16]
+    cmp     rcx, [rax + 8]
+    ja      .kvs
+    mov     qword [rax], 0
+.kvs:
     ; K, V into the paged cache, as transformer_forward (--kv f16 and q8 too)
     mov     rax, [rsp + 24]
     imul    rax, [rbx + CTX_KV_LAYER_BYTES]
@@ -2117,6 +2211,8 @@ q4_attn_one:
     mov     rdi, [rsp + 40]
     mov     rdx, [rsp + 32]
     mov     rcx, [rsp + 48]
+    mov     r8, [rsp + 24]
+    mov     r9, [rsp + 16]
     call    q4_gather_att
     jmp     .att_done
 .all:
@@ -2434,6 +2530,11 @@ q4_ghb:         resq 1                  ; bytes of a gathered head (Q4B_GK, GV)
 q4_g_lo:        resq 1                  ; q4_gather_rows: the layer's offset in a KV block,
 q4_g_cells:     resq 1                  ; the cells, and the items of a head's K or V
 q4_g_units:     resq 1
+q4_g_gc:        resq 1                  ; the layer's Q4B_GC row, and its rows' offset in GK, GV
+q4_g_dst:       resq 1
+q4_gcb:         resq 1                  ; bytes of a layer's Q4B_GC row, and of its Q4B_GT
+q4_gtb:         resq 1
+q4_sc_keys:     resq 1                  ; q4_score_rows: the layer's pooled keys
 %if Q35B
 q4_pj_fn:       resq 1                  ; q4_pj: the parked step and each token's arguments
 q4_pj_arg:      resq PREFILL_BATCH_MAX * 4 ; {rdi, rsi, rdx, xmm0's float}

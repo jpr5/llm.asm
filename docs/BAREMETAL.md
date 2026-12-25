@@ -370,7 +370,7 @@ token like the rest of `/v1/`:
 | `boot_ms` | milliseconds since entry at each milestone; `model_loaded` is the end of the load step |
 | `uptime_ms` | |
 | `model_file_bytes`, `model_read_bytes` | size of the model file; bytes read from it (the header is read twice) |
-| `model_read_ms`, `model_read_bytes_per_s` | time inside the firmware's read calls, and the rate that gives |
+| `model_read_ms`, `model_read_bytes_per_s` | time inside the firmware's read calls, or, where the image reads after ExitBootServices, the time for reading, checking and hashing together; and the rate that gives |
 | `model_load_ms` | the whole load step: the reads plus what the engine did with the bytes |
 | `memory_bytes.loaded` | what the engine's load step allocated and kept: the weights in their kernel layouts, tokenizer, norm vectors. About the file size (the interleaved Q4_K layout is 2.8% larger than the file's matrices) |
 | `memory_bytes.loaded_peak` | the most the load step held at one time, its scratch included |
@@ -388,8 +388,9 @@ a tensor the kernel reads as it is in the file goes straight to its final
 address, the others pass through an 8 MiB buffer on the way into their
 layout, so the file is never in memory as a whole. If the reads dominate a
 boot, the options are larger pieces, the Block I/O protocol, or reading after
-ExitBootServices with an NVMe driver of the image's own; none of these is
-built.
+ExitBootServices with an NVMe driver of the image's own. The GPU images do the last
+on AWS (`x86/baremetal/platform/late.asm`); there `model_loaded` comes after
+`exit_boot_services`. The CPU images do none of these.
 
 ### The model check
 

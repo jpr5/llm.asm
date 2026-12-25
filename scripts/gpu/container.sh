@@ -57,6 +57,8 @@ case $fam in nvidia-*|amd-v710|null) ;; *) die "FAMILY is a GPU family (nvidia-l
 : "${HTTP_PORT:=8080}" "${MODEL_URL:=}" "${PLE_URL:=}"
 if [ -n "$MODEL_URL" ]; then
 	[ -z "${WEIGHTS:-}${PLE_WEIGHTS:-}" ] || die "WEIGHTS puts the model into the image, MODEL_URL leaves it out: one of the two"
+	# (the others run as root without a capability, which can't write into a volume of the server's user)
+	case $fam in nvidia-linux|null) ;; *) die "only the nvidia-linux container downloads its model" ;; esac
 	WEIGHTS=${MODEL_FILE:?MODEL_FILE=the name the model file gets in /models}
 	for v in "$MODEL_URL" "${MODEL_SHA256:?the sha256 of the model file}" "${MODEL_SIZE:?its size in bytes}" "$MODEL_FILE" \
 		${PLE_URL:+"$PLE_URL" "${PLE_SHA256:?the sha256 of the PLE table}" "${PLE_SIZE:?its size in bytes}" "${PLE_FILE:?its name in /models}"}; do

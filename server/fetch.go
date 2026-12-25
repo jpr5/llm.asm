@@ -11,7 +11,15 @@ package main
 //   - otherwise the file is downloaded over HTTPS into MODEL_PATH.part (a
 //     download cut off is continued with a Range request on the next try or
 //     the next start), its size and sha256 checked, and only then renamed to
-//     MODEL_PATH. A part that does not check out is deleted.
+//     MODEL_PATH. A part that does not check out is deleted. What is checked is
+//     what the disk has, not what came over the network.
+//
+// Several servers may start on one volume. The part is locked (flock) while it is
+// written; the others wait for the file. Where the file system has no locks, the
+// check of what is on the disk still refuses what two of them wrote into each other.
+//
+// Whoever can write to the volume can put another file and marker there: it is
+// trusted (docs/SECURITY.md). But nothing is written through a link in it.
 //
 // Where the sizes are known, the disk has to have room for all that is still
 // missing, of every file, before the first byte is asked for.
@@ -81,6 +89,7 @@ func (s fetchSpec) what() string {
 type fetchProgress struct {
 	have, want atomic.Int64
 	what       atomic.Value // string: the file being fetched
+	checking   atomic.Bool  // not downloading (any more): reading the file to check it
 }
 
 func (p *fetchProgress) String() string {
@@ -122,22 +131,123 @@ func markerLine(sha string, st os.FileInfo) string {
 	return fmt.Sprintf("%s %d %d\n", sha, st.Size(), st.ModTime().UnixNano())
 }
 
-func hashFile(path string, h io.Writer, p *fetchProgress) (int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	var w io.Writer = h
-	if p != nil {
-		w = io.MultiWriter(h, progressWriter{p})
-	}
-	return io.Copy(w, f)
+// sums reads r to its end: its sha256, its check file and its length.
+func sums(ctx context.Context, r io.Reader) (string, *modelcrc.Sidecar, int64, error) {
+	h, cw := sha256.New(), modelcrc.NewWriter(0)
+	n, err := io.CopyBuffer(io.MultiWriter(h, cw), stoppable{ctx, r}, make([]byte, 1<<20))
+	return hex.EncodeToString(h.Sum(nil)), cw.Sidecar(), n, err
 }
 
-type progressWriter struct{ p *fetchProgress }
+// stoppable: a reader that ends with ctx
+type stoppable struct {
+	ctx context.Context
+	r   io.Reader
+}
 
-func (w progressWriter) Write(b []byte) (int, error) { w.p.have.Add(int64(len(b))); return len(b), nil }
+func (s stoppable) Read(b []byte) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.r.Read(b)
+}
+
+// present: is the pinned file there? An error when another one is.
+func present(ctx context.Context, s fetchSpec, log *slog.Logger, p *fetchProgress) (bool, error) {
+	st, err := os.Stat(s.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !st.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a file: move it away or mount an empty volume", s.Path)
+	}
+	// (releases up to v0.8.6 could mark a file that two starts had written into, longer than it should be)
+	if s.Size > 0 && st.Size() != s.Size {
+		return false, fmt.Errorf("%s is not the pinned %s (%d bytes, expected %d): move it away or mount an empty volume", s.Path, s.what(), st.Size(), s.Size)
+	}
+	p.checking.Store(true) // (its check file is made here where there is none)
+	if readMarker(s.Path+".sha256") == markerLine(s.SHA256, st) {
+		log.Info(s.what()+" present", "path", s.Path, "sha256", s.SHA256)
+		return true, writeCheckFile(s.Path, nil, false, log)
+	}
+	log.Info(s.what()+" present: checking its sha256", "path", s.Path, "bytes", st.Size())
+	f, err := os.Open(s.Path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	got, sc, _, err := sums(ctx, f)
+	if err != nil {
+		return false, err
+	}
+	if got != s.SHA256 {
+		return false, fmt.Errorf("%s is not the pinned %s (sha256 %s, expected %s): move it away or mount an empty volume", s.Path, s.what(), got, s.SHA256)
+	}
+	return true, writeProof(s, sc, st, log)
+}
+
+// writeProof: the check file and the marker of the file that st describes, just checked
+func writeProof(s fetchSpec, sc *modelcrc.Sidecar, st os.FileInfo, log *slog.Logger) error {
+	if err := writeCheckFile(s.Path, sc, true, log); err != nil {
+		return err
+	}
+	return modelcrc.Replace(s.Path+".sha256", []byte(markerLine(s.SHA256, st)))
+}
+
+// readMarker: the marker's line, empty when there is none or it can't be one
+func readMarker(path string) string {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 256 {
+		return ""
+	}
+	b, _ := os.ReadFile(path)
+	return string(b)
+}
+
+// partPoll: how often a start looks whether another one has finished the file
+var partPoll = 2 * time.Second
+
+// openPart opens MODEL_PATH.part and locks it. nil without an error: another start has it.
+func openPart(s fetchSpec, log *slog.Logger) (*os.File, error) {
+	part := s.Path + ".part"
+	f, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o644)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("%w: %s is a link: delete it", errFatal, part)
+	}
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err == nil && !st.Mode().IsRegular() {
+		err = fmt.Errorf("%w: %s is not a file: delete it", errFatal, part)
+	}
+	for err == nil {
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != syscall.EINTR {
+			break
+		}
+		err = nil
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, syscall.EWOULDBLOCK):
+		f.Close()
+		return nil, nil
+	case errors.Is(err, syscall.ENOLCK), errors.Is(err, syscall.ENOTSUP), errors.Is(err, syscall.ENOSYS), errors.Is(err, syscall.EINVAL):
+		log.Warn("this volume has no file locks: let one server at a time download into it", "path", part, "err", err)
+	default:
+		f.Close()
+		return nil, err
+	}
+	// It may be the file that another start has just finished, or deleted
+	now, err := os.Lstat(part)
+	if _, there := os.Stat(s.Path); err != nil || !os.SameFile(st, now) || there == nil {
+		f.Close()
+		return nil, nil
+	}
+	return f, nil
+}
 
 // ensureModel: MODEL_PATH holds the pinned file when it returns nil.
 func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slog.Logger, p *fetchProgress) error {
@@ -145,59 +255,58 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 		return err
 	}
 	p.what.Store(s.what())
+	p.checking.Store(false)
 	p.have.Store(0)
 	p.want.Store(s.Size)
-	if st, err := os.Stat(s.Path); err == nil {
-		if m, err := os.ReadFile(s.Path + ".sha256"); err == nil && string(m) == markerLine(s.SHA256, st) {
-			log.Info(s.what()+" present", "path", s.Path, "sha256", s.SHA256)
-			return writeCheckFile(s.Path, nil, false, log)
-		}
-		log.Info(s.what()+" present: checking its sha256", "path", s.Path, "bytes", st.Size())
-		h := sha256.New()
-		cw := modelcrc.NewWriter(0)
-		if _, err := hashFile(s.Path, io.MultiWriter(h, cw), nil); err != nil {
+	var f *os.File // the part, ours alone
+	for said := false; f == nil; {
+		if ok, err := present(ctx, s, log, p); ok || err != nil {
 			return err
 		}
-		if got := hex.EncodeToString(h.Sum(nil)); got != s.SHA256 {
-			return fmt.Errorf("%s is not the pinned %s (sha256 %s, expected %s): move it away or mount an empty volume", s.Path, s.what(), got, s.SHA256)
+		if !said {
+			dir := filepath.Dir(s.Path)
+			t, err := os.CreateTemp(dir, ".write-test-*")
+			if err != nil {
+				return fmt.Errorf("cannot write the %s into %s (%v): mount a volume there, e.g. -v tie-models:%s", s.what(), dir, err, dir)
+			}
+			t.Close()
+			os.Remove(t.Name())
 		}
-		if err := writeCheckFile(s.Path, cw.Sidecar(), true, log); err != nil {
+		var err error
+		if f, err = openPart(s, log); err != nil {
 			return err
 		}
-		return os.WriteFile(s.Path+".sha256", []byte(markerLine(s.SHA256, st)), 0o644)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		if f != nil {
+			break
+		}
+		if st, err := os.Stat(s.Path + ".part"); err == nil {
+			p.have.Store(st.Size())
+			if !said {
+				log.Info("another server is downloading the "+s.what()+" into this volume: waiting for it", "path", s.Path)
+			}
+			said = true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(partPoll):
+		}
 	}
-	dir := filepath.Dir(s.Path)
-	if f, err := os.CreateTemp(dir, ".write-test-*"); err != nil {
-		return fmt.Errorf("cannot write the %s into %s (%v): mount a volume there, e.g. -v tie-models:%s", s.what(), dir, err, dir)
-	} else {
-		f.Close()
-		os.Remove(f.Name())
-	}
+	defer f.Close() // and with it the lock
 	log.Info("downloading the "+s.what(), "url", s.shown(), "path", s.Path, "bytes", s.Size, "sha256", s.SHA256)
 	var err error
 	for try, wait := 1, 5*time.Second; ; try, wait = try+1, min(2*wait, 2*time.Minute) {
-		if err = download(ctx, s, client, log, p); err == nil || ctx.Err() != nil || errors.Is(err, errFatal) || try == 8 {
-			break
+		if err = download(ctx, s, f, client, log, p); err == nil || ctx.Err() != nil || errors.Is(err, errFatal) || try == 8 {
+			return err
 		}
+		p.checking.Store(false)
 		log.Warn("download interrupted; trying again", "err", err, "try", try, "in", wait.String(), "have", p.String())
 		select {
 		case <-ctx.Done():
+			return err
 		case <-time.After(wait):
 		}
 	}
-	if err != nil {
-		return err
-	}
-	st, err := os.Stat(s.Path)
-	if err != nil {
-		return err
-	}
-	if err := writeCheckFile(s.Path, nil, true, log); err != nil {
-		return err
-	}
-	return os.WriteFile(s.Path+".sha256", []byte(markerLine(s.SHA256, st)), 0o644)
 }
 
 // writeCheckFile writes path's check file (always, or only where there is
@@ -256,8 +365,10 @@ func roomFor(specs []fetchSpec, free func(string) (int64, error)) error {
 	return nil
 }
 
-// onlyHTTPS: a pinned file's address may send the client on, but not to plain HTTP
+// onlyHTTPS: a pinned file's address may send the client on, but not to plain HTTP,
+// and where it leads is not told the address, which can have a signature in it
 func onlyHTTPS(req *http.Request, via []*http.Request) error {
+	req.Header.Del("Referer")
 	if req.URL.Scheme != "https" {
 		return errors.New("it redirects to plain HTTP")
 	}
@@ -267,22 +378,23 @@ func onlyHTTPS(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// download: one attempt, continuing MODEL_PATH.part where it ends
-func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.Logger, p *fetchProgress) error {
+// download: one attempt, continuing f, MODEL_PATH.part, where it ends
+func download(ctx context.Context, s fetchSpec, f *os.File, client *http.Client, log *slog.Logger, p *fetchProgress) error {
 	part := s.Path + ".part"
-	h := sha256.New()
-	p.have.Store(0)
-	have, err := hashFile(part, h, p)
-	if errors.Is(err, os.ErrNotExist) {
-		have, err = 0, nil
-	}
+	st, err := f.Stat()
 	if err != nil {
 		return err
 	}
+	have := st.Size()
 	if s.Size > 0 && have > s.Size {
-		os.Remove(part)
-		return fmt.Errorf("%s is larger than %s: deleted", part, s.setting("SIZE"))
+		log.Warn("the part is larger than "+s.setting("SIZE")+": starting again", "path", part, "bytes", have)
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		have = 0
 	}
+	p.have.Store(have)
+	resumed := have > 0
 	if s.Size == 0 || have < s.Size {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -303,7 +415,6 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 			return err
 		}
 		defer resp.Body.Close()
-		flags := os.O_WRONLY | os.O_CREATE | os.O_APPEND
 		switch {
 		case resp.StatusCode == http.StatusPartialContent && have > 0:
 			if !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", have)) {
@@ -318,10 +429,11 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 			if have > 0 {
 				log.Info("the server does not continue downloads: starting again")
 			}
-			have = 0
-			h.Reset()
+			if err := f.Truncate(0); err != nil {
+				return err
+			}
+			have, resumed = 0, false
 			p.have.Store(0)
-			flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 			if s.Size == 0 && resp.ContentLength > 0 {
 				p.want.Store(resp.ContentLength)
 			}
@@ -330,10 +442,6 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 			return fmt.Errorf("%w: %s answered %s", errFatal, s.shown(), resp.Status)
 		default:
 			return fmt.Errorf("%s answered %s", s.shown(), resp.Status)
-		}
-		f, err := os.OpenFile(part, flags, 0o644)
-		if err != nil {
-			return err
 		}
 		// a stalled transfer is cut off: no byte for two minutes
 		var last atomic.Int64
@@ -372,12 +480,10 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 					}
 					break
 				}
-				h.Write(buf[:n])
 				p.have.Add(int64(n))
 				have += int64(n)
 				if s.Size > 0 && have > s.Size {
 					werr = fmt.Errorf("the download is larger than %s (%d bytes)", s.setting("SIZE"), s.Size)
-					f.Close()
 					os.Remove(part)
 					return fmt.Errorf("%w: %v", errFatal, werr)
 				}
@@ -396,9 +502,6 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 				werr = errFull(s, " after "+p.String())
 			}
 		}
-		if err := f.Close(); werr == nil {
-			werr = err
-		}
 		if werr != nil {
 			return werr
 		}
@@ -407,7 +510,26 @@ verify:
 	if s.Size > 0 && have != s.Size {
 		return fmt.Errorf("download ended at %d of %d bytes", have, s.Size)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != s.SHA256 {
+	if st, err = f.Stat(); err != nil {
+		return err
+	}
+	p.checking.Store(true)
+	log.Info("checking what was downloaded", "path", part, "bytes", st.Size())
+	got, sc, n, err := sums(ctx, io.NewSectionReader(f, 0, 1<<62))
+	if err != nil {
+		return err
+	}
+	if now, err := f.Stat(); err != nil || n != have || now.Size() != have || !now.ModTime().Equal(st.ModTime()) {
+		return fmt.Errorf("%s was written to by somebody else: let one server at a time download into this volume", part)
+	}
+	if got != s.SHA256 {
+		if resumed { // an earlier start can have left damage, when the machine went down
+			if err := f.Truncate(0); err != nil {
+				return err
+			}
+			p.have.Store(0)
+			return fmt.Errorf("the download that was continued has sha256 %s, expected %s: starting again", got, s.SHA256)
+		}
 		os.Remove(part)
 		return fmt.Errorf("%w: the download has sha256 %s, expected %s: deleted", errFatal, got, s.SHA256)
 	}
@@ -419,10 +541,13 @@ verify:
 		d.Close()
 	}
 	log.Info(s.what()+" downloaded and checked", "path", s.Path, "bytes", have, "sha256", s.SHA256)
+	if err := writeProof(s, sc, st, log); err != nil { // (the file itself is there, and the next start checks it)
+		return fmt.Errorf("%w: %w", errFatal, err)
+	}
 	return nil
 }
 
-// fetchHandler: what the listen address answers while the file downloads
+// fetchHandler: what the listen address answers while the files download and are checked
 func fetchHandler(p *fetchProgress) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -433,11 +558,14 @@ func fetchHandler(p *fetchProgress) http.Handler {
 		if what == "" {
 			what = "model file"
 		}
+		says := "downloading the " + what + ": " + p.String()
+		if p.checking.Load() {
+			says = "checking the " + what
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n",
-			strconv.Quote("downloading the "+what+": "+p.String()))
+		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n", strconv.Quote(says))
 	})
 }
 
@@ -468,10 +596,33 @@ func fetchSpecsFromEnv(c Config) ([]fetchSpec, error) {
 	return specs, nil
 }
 
+// lentListener is a listener that a server gives back open when it ends: closing one and
+// opening another on the same address leaves a moment in which nobody answers, and in which
+// the address can still be in use, by an engine's process that is just being started
+type lentListener struct {
+	*net.TCPListener
+	back atomic.Bool
+}
+
+func (l *lentListener) Accept() (net.Conn, error) {
+	c, err := l.TCPListener.Accept()
+	if err != nil && l.back.Load() {
+		return nil, net.ErrClosed // (a server goes on after a deadline)
+	}
+	return c, err
+}
+
+func (l *lentListener) Close() error {
+	l.back.Store(true)
+	return l.SetDeadline(time.Unix(1, 0)) // Accept returns
+}
+
 // fetchModel: ensureModel for each file while the listen address answers fetchHandler;
 // SIGTERM or SIGINT stops the download (the part stays for the next start).
-// False: a file is not there, the reason logged.
-func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) bool {
+// The address goes on answering until the caller calls what it gets back, which gives it
+// the open listener: the files are read once more before the engine starts, which takes a while.
+// nil: a file is not there, the reason logged.
+func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) (takeOver func() (net.Listener, error)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
@@ -486,20 +637,24 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 		}
 	}()
 	var p fetchProgress
-	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, ctx, log)
-	if ln, err := net.Listen("tcp", cfg.Listen); err != nil {
+	hs := newHTTPServer(cfg, fetchHandler(&p), tlsConf, context.Background(), log)
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
 		log.Error("listen", "err", err)
-		return false
-	} else {
-		go serve(hs, limitConns(ln, cfg.MaxConns))
+		return nil
 	}
+	lent, ended := &lentListener{TCPListener: ln.(*net.TCPListener)}, make(chan struct{})
+	go func() {
+		serve(hs, limitConns(lent, cfg.MaxConns))
+		close(ended)
+	}()
 	client := &http.Client{CheckRedirect: onlyHTTPS, Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
 		IdleConnTimeout:       time.Minute,
 	}}
-	err := roomFor(specs, diskFree)
+	err = roomFor(specs, diskFree)
 	for _, s := range specs {
 		if err != nil {
 			break
@@ -509,12 +664,21 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 			break
 		}
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
-	hs.Shutdown(sctx)
-	scancel()
-	if err != nil {
-		log.Error("model files", "err", err)
-		return false
+	takeOver = func() (net.Listener, error) {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		hs.Shutdown(sctx)
+		scancel()
+		hs.Close() // what is still open then: nobody is told "ok" by this one any more
+		<-ended
+		return ln, ln.(*net.TCPListener).SetDeadline(time.Time{})
 	}
-	return true
+	if err != nil {
+		takeOver()
+		ln.Close()
+		log.Error("model files", "err", err)
+		return nil
+	}
+	p.what.Store("model files")
+	p.checking.Store(true)
+	return takeOver
 }

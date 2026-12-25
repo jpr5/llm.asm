@@ -7,7 +7,7 @@
 ; which the card takes, may then be read in pieces (pager.asm).
 ;
 ;   ple_load(rdi = plat_env) -> rax = 0 (also without ple=), or -1 with ENV_ERRMSG set.
-;             Before ExitBootServices
+;             Before ExitBootServices. On AWS it is read after it, with the model (late.asm)
 ; ============================================================================
 
 %include "bm.inc"
@@ -17,6 +17,7 @@
 %define F_SETPOS        56
 
 extern g_cfg, g_efi_model, efi_puts, efi_open, efi_file_read, efi_load_alloc, parts_one, parts_close
+extern late_file
 extern vf_begin, vf_absent, vf_end, vf_failed, g_vf_state, g_vf_check, g_vf_msg, msg_reset, msg_cat, msg_model
 
 section .text
@@ -75,6 +76,12 @@ ple_load:
     lea     rdi, [rel s_no_mem]
     test    rax, rax
     jz      .say
+    mov     edi, 1
+    mov     rsi, r14
+    mov     rdx, rbx
+    call    late_file
+    test    rax, rax
+    jz      .late
     xor     edi, edi
     mov     rsi, r14
     mov     rdx, rbx
@@ -100,6 +107,14 @@ ple_load:
     mov     [rel g_ple_state], rax
     mov     eax, [rel g_vf_check]
     mov     [rel g_ple_check], eax
+    call    .close
+    xor     eax, eax
+    jmp     .r
+.late:
+    lea     rdi, [rel s_nl]
+    call    efi_puts
+    mov     [rel g_ple_mem], rbx
+    mov     [rel g_ple_len], r14
     call    .close
     xor     eax, eax
     jmp     .r

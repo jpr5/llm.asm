@@ -274,5 +274,105 @@ k_g_sgate:
 
 GF_GLUQ8 k_g_sgate_q8, GF_SIG, 1
 
+; ----------------------------------------------------------------------------
+; k_g_norm_add13: a chunk's norm added to the residual stream, for the model's rows of 6,656 values:
+; x += y w / sqrt(mean(y^2) + eps). k_x_norm_add_b's warps each read the whole row of y for its sum of squares;
+; here a thread has 13 times 4 values of the row, 512 apart, in registers from one round of loads, and the
+; four warps add their sums in shared memory.
+;   grid (rows), block 128, regs 224, shared 0x400; the bank: a_gm_norm_add's (s at 0x190 has to be 0)
+; Registers: R64 .. R115 y, R116 .. R167 x, R168 .. R219 w; R2, R4, R6 their addresses
+; ----------------------------------------------------------------------------
+align 256
+k_g_norm_add13:
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(0, 1)
+    S_MOV_C0            R2, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R3, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x180, CTRL_ALU(1)                 ; y's stride
+    S_MOV_C0            R9, 0x184, CTRL_ALU(1)                 ; x's
+    S_MOV_C0            R10, 0x17c, CTRL_ALU(1)                ; eps
+    S_MOV_C0            R11, 0x178, CTRL_ALU(5)                ; n
+    S_NOP               CTRL_WAIT(1, 2)
+    S_IMAD_I            R12, R0, 4, RZ, CTRL_ALU(6)
+    S_IMAD_R            R13, R1, R8, R12, CTRL_ALU(1)
+    S_IMAD_R            R14, R1, R9, R12, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R13, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R2, R14, 4, R2, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R12, 4, R6, CTRL_ALU(6)
+    %assign _j 0
+    %rep 13
+    S_LDG_E_128         (64 + 4 * _j), R4, (2048 * _j), CTRL_WR(0, 1)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep 13
+    S_LDG_E_128         (116 + 4 * _j), R2, (2048 * _j), CTRL_WR(1, 1)
+    S_LDG_E_128         (168 + 4 * _j), R6, (2048 * _j), CTRL_WR(1, 1)
+    %assign _j (_j + 1)
+    %endrep
+    S_S2R               R20, SR_LANEID, CTRL_WR(2, 2)
+    S_SHF_R_U32_I       R24, R0, 5, CTRL_ALU(6)
+    S_IMAD_I            R24, R24, 4, RZ, CTRL_ALU(1)           ; the warp's sum in shared memory
+    S_MOV_I             R25, 0, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(5, 2)
+    S_ISETP_U32_I       CMP_EQ, P0, R20, 0, CTRL_ALU(1)
+    ; ---- the sum of squares
+    %assign _i 0
+    %rep 52
+    %if _i < 4
+    S_FMUL_R            (16 + _i), (64 + _i), (64 + _i), CTRL_ALU(1)
+    %else
+    S_FFMA_R            (16 + (_i & 3)), (64 + _i), (64 + _i), (16 + (_i & 3)), CTRL_ALU(1)
+    %endif
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    S_FADD_R            R16, R16, R17, CTRL_ALU(1)
+    S_FADD_R            R18, R18, R19, CTRL_ALU(6)
+    S_FADD_R            R16, R16, R18, CTRL_ALU(6)
+    %assign _d 16
+    %rep 5
+    S_SHFL_BFLY         R17, R16, _d, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_FADD_R            R16, R16, R17, CTRL_ALU(6)
+    %assign _d (_d >> 1)
+    %endrep
+    S_STS               R24, 0, R16, CTRL_RD(0, 2), PRED_P0
+    S_NOP               CTRL_WAIT(1, 1)
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_LDS_128           R20, R25, 0, CTRL_WR(0, 2)
+    S_I2F_S32           R26, R11, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_FADD_R            R20, R20, R21, CTRL_ALU(1)
+    S_FADD_R            R22, R22, R23, CTRL_ALU(1)
+    S_MUFU              MUFU_RCP, R26, R26, CTRL_WR(0, 5)
+    S_FADD_R            R16, R20, R22, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(1, 1)
+    S_FFMA_R            R16, R16, R26, R10, CTRL_ALU(6)        ; the mean + eps
+    S_MUFU              MUFU_RSQ, R16, R16, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(3, 2)
+    %assign _i 0
+    %rep 52
+    S_FMUL_R            (64 + _i), (64 + _i), R16, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _i 0
+    %rep 52
+    S_FFMA_R            (116 + _i), (64 + _i), (168 + _i), (116 + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _j 0
+    %rep 13
+    S_STG_E_128         R2, (2048 * _j), (116 + 4 * _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
 %include "muse_attn.inc"             ; k_x_attn_q128
 %include "muse_norm.inc"             ; k_x_norm_q13 (exact_gptoss.inc's macros)

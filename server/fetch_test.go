@@ -8,13 +8,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"llm-asm/server/internal/modelcrc"
 )
@@ -61,6 +66,16 @@ func fileServer(t *testing.T, body []byte, cutAt int, noRange bool) (*httptest.S
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+func downloadOnce(t *testing.T, s fetchSpec, c *http.Client, p *fetchProgress) error {
+	t.Helper()
+	f, err := openPart(s, quietLog())
+	if f == nil {
+		t.Fatalf("the part: %v", err)
+	}
+	defer f.Close()
+	return download(context.Background(), s, f, c, quietLog(), p)
+}
+
 func TestFetchDownloadsAndChecks(t *testing.T) {
 	srv, gets, _ := fileServer(t, fetchBody, 0, false)
 	path := filepath.Join(t.TempDir(), "m.gguf")
@@ -93,13 +108,13 @@ func TestFetchContinuesCutDownload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.gguf")
 	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}
 	var p fetchProgress
-	if err := download(context.Background(), s, srv.Client(), quietLog(), &p); err == nil {
+	if err := downloadOnce(t, s, srv.Client(), &p); err == nil {
 		t.Fatal("cut download reported done")
 	}
 	if st, err := os.Stat(path + ".part"); err != nil || st.Size() == 0 {
 		t.Fatalf("no part kept: %v", err)
 	}
-	if err := download(context.Background(), s, srv.Client(), quietLog(), &p); err != nil {
+	if err := downloadOnce(t, s, srv.Client(), &p); err != nil {
 		t.Fatal(err)
 	}
 	if gets.Load() != 2 || ranges.Load() != 1 {
@@ -210,6 +225,134 @@ func TestFetchHandler(t *testing.T) {
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "25.0%") {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
+	p.checking.Store(true)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "checking the model file") {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+}
+
+// The listen address answers from the download until the server itself takes it, also
+// while the files are read again: a liveness probe must not end the container there
+func TestFetchModelAnswersUntilStopped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(path, fetchBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
+	ln.Close()
+	stop := fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
+	if stop == nil {
+		t.Fatal("no model")
+	}
+	for path, want := range map[string]struct {
+		code int
+		body string
+	}{"/healthz": {200, "ok"}, "/readyz": {503, "checking the model files"}, "/v1/models": {503, "checking the model files"}} {
+		r, err := http.Get("http://" + cfg.Listen + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != want.code || !strings.Contains(string(b), want.body) {
+			t.Errorf("%s: %d %s", path, r.StatusCode, b)
+		}
+	}
+	if ln, err = stop(); err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+}
+
+// The server takes the address over while it is open: nobody is refused in between, however
+// quickly it follows, and whatever processes start meanwhile (each has a copy of the socket
+// for a moment, so an address that was closed could still be in use)
+func TestFetchModelHandsTheAddressOver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(path, fetchBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Listen: ln.Addr().String(), MaxConns: 16}
+	ln.Close()
+	done, busy := make(chan struct{}), sync.WaitGroup{}
+	for i := 0; i < 4; i++ {
+		busy.Add(1)
+		go func() {
+			defer busy.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					exec.Command(os.Args[0], "-test.run=^$").Run()
+				}
+			}
+		}()
+	}
+	defer busy.Wait()
+	defer close(done)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	for i := 0; i < 40; i++ {
+		next := fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
+		if next == nil {
+			t.Fatal("start ", i, ": no model, or the address is in use")
+		}
+		stop, asked := make(chan struct{}), make(chan error, 1)
+		go func() {
+			var bad error
+			for {
+				select {
+				case <-stop:
+					asked <- bad
+					return
+				default:
+				}
+				if r, err := client.Get("http://" + cfg.Listen + "/healthz"); err == nil {
+					r.Body.Close()
+				} else if errors.Is(err, syscall.ECONNREFUSED) {
+					bad = err
+				}
+			}
+		}()
+		time.Sleep(time.Duration(i%4) * time.Millisecond)
+		ln, err := next()
+		if err != nil {
+			t.Fatal("start ", i, ": ", err)
+		}
+		hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("the server\n")) })}
+		go hs.Serve(ln)
+		r, err := client.Get("http://" + cfg.Listen + "/healthz")
+		if err != nil {
+			t.Fatal("start ", i, ": ", err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if string(b) != "the server\n" {
+			t.Fatalf("start %d: %q from the server that waited", i, b)
+		}
+		close(stop)
+		if err := <-asked; err != nil {
+			t.Fatal("start ", i, ": refused in between: ", err)
+		}
+		hs.Close()
+		for n := 0; n < 200; n++ { // (this test's own next start, not the server's: a process may still have a copy)
+			if l, err := net.Listen("tcp", cfg.Listen); err == nil {
+				l.Close()
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 }
 
 // A part of the file can be on the disk from an earlier start, and the file itself
@@ -257,7 +400,7 @@ func TestFetchLeavesPlainHTTPAlone(t *testing.T) {
 	c := srv.Client()
 	c.CheckRedirect = onlyHTTPS
 	s := fetchSpec{URL: srv.URL + "/model.gguf", SHA256: fetchSum(fetchBody), Path: filepath.Join(t.TempDir(), "m")}
-	if err := download(context.Background(), s, c, quietLog(), &fetchProgress{}); err == nil || !strings.Contains(err.Error(), "plain HTTP") || plain.Load() != 0 {
+	if err := downloadOnce(t, s, c, &fetchProgress{}); err == nil || !strings.Contains(err.Error(), "plain HTTP") || plain.Load() != 0 {
 		t.Fatalf("err %v, %d requests", err, plain.Load())
 	}
 }

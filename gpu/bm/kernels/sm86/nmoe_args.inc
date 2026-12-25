@@ -134,3 +134,50 @@ cv_q40:
     dec rcx
     jnz .g
     ret
+
+; ---- one token's experts with the shared one's activation (sum=2), into FMT_Q8E too
+p_ml_few2:
+    cmp dword [rdi+MOA_SUM],2
+    je p_ml_few
+    xor eax,eax
+    ret
+
+; ---- OUT += IN; with routes in IN2 and the experts' rows by slot in A3 (M routes a token):
+; OUT += (their sum in ascending id) + IN
+p_addto:
+    xor eax,eax
+    cmp dword [rdi+OPA_IN2],NO_ACT
+    sete al
+    ret
+p_addsum:
+    xor eax,eax
+    cmp dword [rdi+OPA_IN2],NO_ACT
+    je .r
+    cmp dword [rdi+OPA_A3],NO_ACT
+    je .r
+    mov ecx,[rdi+OPA_M]
+    dec ecx
+    cmp ecx,MOE_MAX_K
+    setb al
+.r: ret
+a_addsum:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_A3_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x198],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x178],eax
+    mov [rdi+0x184],eax
+    mov [rdi+0x188],eax
+    mov r8d,[rsi+OPA_M]
+    mov [rdi+0x17c],r8d
+    mov dword [rdi+0x180],1
+    add eax,255
+    shr eax,8
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret

@@ -435,7 +435,7 @@ with experts (`nemotron_h_moe`: Nemotron 3 Nano 30B-A3B, Nemotron 3.5 Lightning)
 | 33 | `ssm_scan` | the state-space heads: `nh` heads of `hdim` channels with `n` states each, over IN = [X, B, C]; the steps from IN2's columns `col ..` and W1, W0 the decays, W2 the skip; A3 a scratch of 2 `nh` a row |
 | 34 | `ssm_norm` | OUT = rmsnorm per group of `hdim` values of silu(IN) * IN2, times `weight` |
 | 35 | `relu2` | OUT = max(IN, 0)^2 |
-| 36 | `addto` | OUT += IN |
+| 36 | `addto` | OUT += IN; with routes in IN2 and the experts' rows in A3, OUT += (their sum) + IN |
 
 docs/EXACT.md "Mamba-2" and "Nemotron's experts" have the steps. The kernels are
 in `exact_mamba.inc` and `exact_nmoe.inc`, and both modes run them. A layer has
@@ -477,7 +477,10 @@ too. So files with experts take prompts in chunks of up to 2,048 tokens (`rows_m
 *Fewer launches a token.* A launch costs about a microsecond before it does anything. For one
 token the convolution writes its own state and has the heads' steps beside it (`k_x_conv_dt`), the
 gate, the state-space norm and the int8 rows of the next product are one launch
-(`k_x_norm_gqf`), and so are the squared ReLU and its int8 rows (`k_x_nm_act`).
+(`k_x_norm_gqf`). A decode step's graph has the experts' steps in another order, with the same
+results: one launch squares the experts' rows and the shared expert's (`moe_glu sum=2`,
+`k_x_nm_act2`), and one adds up the experts, the shared expert and `x` (`addto in2= a3=`,
+`k_x_moe_sums`).
 
 *Rows shared out evenly.* A one-token product is as slow as its last warp, so the kernels
 `k_x_ge_*` and `k_x_gr_q50` take the number of rows a warp from the launch

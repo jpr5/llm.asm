@@ -155,11 +155,19 @@ graph forward
       else
 %ifdef NM_MOE
         moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=2+ews bias=choice[L] scale=ewsc
-        moe_glu in=xn in2=rt out=eo a4=ed w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
-        matmul w=wus[L] in=xn out=gu k=dim
-        relu2 in=gu out=gu k=ff m=ff
-        matmul w=wds[L] in=gu out=eo add=1 m=dim k=ff
-        addto in=eo out=x k=dim
+        if CHUNK
+          moe_glu in=xn in2=rt out=eo a4=ed w=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp act=3
+          matmul w=wus[L] in=xn out=gu k=dim
+          relu2 in=gu out=gu k=ff m=ff
+          matmul w=wds[L] in=gu out=eo add=1 m=dim k=ff
+          addto in=eo out=x k=dim
+        else
+          ; the same steps in fewer launches: relu2 with the experts' own, both sums in one
+          matmul w=wus[L] in=xn out=gu k=dim
+          moe_glu in=xn in2=rt out=gu a4=ed w=wue[L] w2=wde[L] m=eff k=dim ldy=ff used=nused nexp=nexp act=3 sum=2
+          matmul w=wds[L] in=gu out=eo m=dim k=ff
+          addto in=eo in2=rt a3=ed out=x m=nused k=dim
+        end
 %else
         matmul w=wup[L] in=xn out=gu k=dim
         relu2 in=gu out=gu k=ff m=ff

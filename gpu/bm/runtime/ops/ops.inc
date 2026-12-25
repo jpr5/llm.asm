@@ -145,7 +145,7 @@
 %define OP_SSM_NORM     34      ; A2[B, M] = rmsnorm per group of SNA_HDIM (silu(A0) * A1) * SNA_W
                                 ;  (A0's rows SNA_LDX apart)
 %define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
-%define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
+%define OP_ADDTO        36      ; A2[B, K] += A0[B, K]; with A1 (routes, M a row) and A3 (their rows): += sum + A0
 %define OP_COPY         37      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
 %define OP_HC_CAT       38      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
                                 ;  (Qwen4's draft block: the token's embedding beside each stream)
@@ -292,7 +292,8 @@
 %define MOA_SCALE       (OPA_AUX + 44)  ; f32 (OP_MOE_ROUTE) a factor on the weights
 %define MOA_DS          (OPA_AUX + 48)  ; u64 a scale an expert on its output (f32 [experts]), 0: none
 %define MOA_SUM         (OPA_AUX + 56)  ; u32 0: ascending expert id by fma; 1: rank order, each product
-                                        ;  rounded, the first term as it is
+                                        ;  rounded, the first term as it is; 2: none yet (OP_ADDTO has it):
+                                        ;  the rows stay in A4, and A2 = max(A2, 0)^2 beside them
 %define MOF_SIGMOID     2               ; MOA_FLAGS, OP_MOE_ROUTE: sigmoid scores, the bias in the choice alone
 %define MOF_FUSED       4               ; MOA_FLAGS, OP_MOE_GLU: W0 has each expert's M gate rows, then its M
                                         ;  up rows; W1 is none. Without it and without W1: up alone, no gate

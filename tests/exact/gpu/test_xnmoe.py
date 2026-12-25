@@ -14,7 +14,7 @@ import xtest
 import xemu
 from test_x35 import noise
 from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv, tiles
-from test_xmoe import quant_rows
+from test_xmoe import fma32, quant_rows
 
 F = np.float32
 MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gemvr exact_gptoss exact_gemms exact_nmoe"
@@ -100,6 +100,55 @@ def t_act(K, L, rng):
     return ok
 
 
+def t_act2(K, L, rng):
+    """the experts' rows and the shared expert's in one launch: both as k_x_nm_act has them"""
+    ok = True
+    for M, B, used, M2 in ((1856, 1, 6, 3712), (64, 2, 3, 320), (512, 1, 1, 96), (320, 3, 2, 2080)):
+        mem, sets = xemu.Memory(), []
+        for m, n in ((M, B * used), (M2, B)):
+            u = (rng.standard_normal((n, m)) * np.exp2(rng.integers(-4, 6, (n, 1)))).astype(F)
+            u[0, :5] = [0, -0.0, -1, 1e-30, 1e10]
+            h = np.where(u > 0, u, F(0))
+            ldb = (n + 31) // 32 * 32
+            sets.append((m, n, ldb, u, h * h, mem.put(u), mem.zeros(n * m, 0xA5), mem.zeros(4 * ldb * m // 32, 0xA5), mem.zeros(4 * ldb * m // 32, 0xA5)))
+        (_, _, l1, _, _, U1, Q1, S1, X1), (_, _, l2, _, _, U2, Q2, S2, X2) = sets
+        x = (M + 255) // 256
+        p = (xemu.Params().q(0x160, U1).q(0x168, Q1).q(0x170, S1).q(0x178, X1).d(0x180, M).d(0x194, l1).d(0x1b0, used).d(0x1b4, 8).d(0x1b8, 0).d(0x1bc, x)
+             .q(0x1c0, U2).q(0x1c8, Q2).q(0x1d0, S2).q(0x1d8, X2).d(0x1e0, M2).d(0x1e4, l2))
+        K.launch("k_x_nm_act2", (x, used + ((M2 + 255) // 256 + x - 1) // x, B), 256, p.bytes(), mem)
+        for i, (m, n, ldb, u, hh, U, Q, S, X) in enumerate(sets):
+            q, c, t = quant_rows(L, hh)
+            tag = "act2 F=%d B=%d used=%d F'=%d, %s" % (M, B, used, M2, ("experts", "shared")[i])
+            ok &= xtest.report(tag + " h", mem.get(U, F, n * m), (hh if i else u).ravel())
+            ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, n * m).astype(F), q.ravel().astype(F))
+            ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * m // 32).reshape(-1, ldb)[:, :n].T.ravel(), c.ravel())
+            ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * m // 32).reshape(-1, ldb)[:, :n].T.ravel(), t.ravel())
+    return ok
+
+
+def t_sums(K, L, rng):
+    """x + ((the experts' sum in ascending id) + the shared expert's row)"""
+    ok = True
+    for M, B, used in ((300, 2, 6), (256, 1, 10), (40, 1, 1)):
+        ids = np.stack([rng.permutation(64)[:used] for _ in range(B)]).astype(np.uint32)
+        w = rng.random((B, used)).astype(F)
+        D, o, sh = (rng.standard_normal(shape).astype(F) for shape in ((B * used, M), (B, M), (B, M)))
+        mem = xemu.Memory()
+        O = mem.put(o)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(D)).q(0x170, mem.put(np.concatenate([ids, w.view(np.uint32)], 1))).d(0x178, M).d(0x17c, used)
+             .d(0x180, 1).d(0x184, M).d(0x188, M).q(0x198, mem.put(sh)))
+        K.launch("k_x_moe_sums", ((M + 255) // 256, B, 1), 256, p.bytes(), mem)
+        want = np.zeros((B, M), F)
+        for b in range(B):
+            for r in range(M):
+                acc = F(0)
+                for j in np.argsort(ids[b]):
+                    acc = fma32(w[b, j], D[b * used + j, r], acc)
+                want[b, r] = o[b, r] + F(acc + sh[b, r])
+        ok &= xtest.report("sums M=%d B=%d used=%d" % (M, B, used), mem.get(O, F, B * M), want.ravel())
+    return ok
+
+
 def q40_rows(rng, n, Kd):
     """n random Q4_0 rows, codes then fp16 scales, and with the device's padding to 16 bytes."""
     d = (rng.random((n, Kd // 32)) * 0.02).astype(np.float16)
@@ -144,7 +193,7 @@ def t_rdots(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act, "tiles": t_tiles}
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act, "act2": t_act2, "sums": t_sums, "tiles": t_tiles}
 F64 = ("route",)                                       # binary64 kernels (xemu alone runs them)
 
 

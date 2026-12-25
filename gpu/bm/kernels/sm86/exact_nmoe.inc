@@ -131,9 +131,7 @@ k_x_nm_route:
 ;   c0[0x160] rows [B used][F] f32  [0x168] codes  [0x170] xs  [0x178] xsum
 ;   [0x180] u32 F  [0x194] u32 ldb  [0x1b0] u32 used
 ; ----------------------------------------------------------------------------
-align 256
-k_x_nm_act:
-    X_ENTRY
+%macro XNM_ACT 1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -149,6 +147,26 @@ k_x_nm_act:
     S_MOV_C0            R49, 0x174, CTRL_ALU(1)
     S_MOV_C0            R50, 0x178, CTRL_ALU(1)
     S_MOV_C0            R51, 0x17c, CTRL_ALU(4)
+    %if %1                              ; from y = used on: the second rows, in the bank at 0x1c0
+    S_MOV_C0            R52, 0x1bc, CTRL_WAIT(15, 6)           ; the grid's x
+    S_ISETP_U32_R       CMP_GE, P0, R2, R25, CTRL_ALU(1)
+    S_ISUB_R            R53, R2, R25, CTRL_ALU(1)
+    S_MOV_I             R12, 0, CTRL_YLD(13)
+    S_IMAD_R            R1, R53, R52, R1, CTRL_ALU(1), PRED_P0
+    S_MOV_I             R2, 0, CTRL_ALU(1), PRED_P0
+    S_MOV_I             R25, 1, CTRL_ALU(1), PRED_P0
+    S_MOV_I             R12, 1, CTRL_ALU(1), PRED_P0
+    %assign _q 0
+    %rep 2
+    S_MOV_C0            (6 + _q), (0x1c0 + 4 * _q), CTRL_ALU(1), PRED_P0
+    S_MOV_C0            (8 + _q), (0x1c8 + 4 * _q), CTRL_ALU(1), PRED_P0
+    S_MOV_C0            (48 + _q), (0x1d0 + 4 * _q), CTRL_ALU(1), PRED_P0
+    S_MOV_C0            (50 + _q), (0x1d8 + 4 * _q), CTRL_ALU(1), PRED_P0
+    %assign _q (_q + 1)
+    %endrep
+    S_MOV_C0            R24, 0x1e0, CTRL_ALU(1), PRED_P0
+    S_MOV_C0            R29, 0x1e4, CTRL_ALU(6), PRED_P0
+    %endif
     S_SHF_R_U32_I       R26, R24, 5, CTRL_WAIT(15, 6)          ; blocks
     S_SHF_R_U32_I       R5, R0, 5, CTRL_ALU(1)
     S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(5)      ; lane
@@ -160,7 +178,11 @@ k_x_nm_act:
     S_ISETP_S32_I       CMP_LE, P0, R26, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMIN_U32_R        R26, R26, R52, CTRL_ALU(6)
+    %if %1
+    S_MOV_R             R25, R12, CTRL_ALU(1)
+    %else
     S_MOV_C0            R25, 0x1b8, CTRL_ALU(1)                ; h into its place too
+    %endif
     S_IMAD_R            R30, R27, R24, R28, CTRL_ALU(1)        ; n F + i
     S_IMAD_R            R31, R5, R29, R27, CTRL_ALU(4)         ; block ldb + n
     S_MOV_I             R52, 1, CTRL_ALU(1)
@@ -206,6 +228,20 @@ k_x_nm_act:
     %assign _j (_j + 1)
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+align 256
+k_x_nm_act:
+    X_ENTRY
+    XNM_ACT             0
+    S_END_KERNEL
+
+; k_x_nm_act2: k_x_nm_act for one token, and beside it the same for the shared expert's row, whose h goes
+; into its place too.  grid = (x, used + ceil(blocks of it / 8 / x), B), x = [0x1bc] = ceil(F / 256), m 8;
+;   c0[0x1c0] rows [B][F'] f32  [0x1c8] codes  [0x1d0] xs  [0x1d8] xsum  [0x1e0] u32 F'  [0x1e4] u32 ldb
+align 256
+k_x_nm_act2:
+    X_ENTRY
+    XNM_ACT             1
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
@@ -324,6 +360,9 @@ k_x_tiles:
     S_BRA               .f, PRED_P0, CTRL_ALU(5)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+; k_x_moe_sums: the experts' sum, plus the shared expert's row, into x: fl(x + fl(acc + s))
+XMSUM k_x_moe_sums, 0, 1
 
 ; ----------------------------------------------------------------------------
 ; k_x_addto: out = fl(out + x). grid = (ceil(K / 256), B), block 256, regs 24

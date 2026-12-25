@@ -88,8 +88,20 @@ p_ml_glu:
     jne .no
     cmp qword [rdi+MOA_BU],0
     jne .no
-    cmp dword [rdi+MOA_SUM],0           ; ascending ids alone, no scales
+    test dword [rdi+MOA_SUM],~2         ; ascending ids alone, no scales; 2: OUT, the shared
+    jnz .no                             ; expert's rows, goes through the activation too, and the sum
+    cmp dword [rdi+MOA_SUM],0           ; comes later (OP_ADDTO)
+    je .own
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    jae .no
+    mov edx,[rdi+OPA_LDY]
+    test edx,edx
+    jz .no
+    test edx,31
+    jnz .no
+    cmp qword [rdi+OPA_W1],0
     jne .no
+.own:
     cmp qword [rdi+MOA_DS],0
     jne .no
 .types:
@@ -227,7 +239,12 @@ x_ml_glu:
     jz .r
     jmp .down
 .relu2:
+    cmp dword [rbx+MOA_SUM],0
+    jne .both
     QNEW k_x_nm_act, 64, 0x400, 256, 0, 0
+    jmp .bank
+.both:
+    QNEW k_x_nm_act2, 64, 0x400, 256, 0, 0
     jmp .bank
 .oai:
     QNEW k_x_go_act, 64, 0x400, 256, 0, 0
@@ -262,11 +279,37 @@ x_ml_glu:
     jne .ag
     mov dword [rdi+0x1b8],0
     mov dword [rdi+0x1b4],8             ; k_x_nm_act: a few tokens' in 256 values a CTA
+    cmp dword [rbx+MOA_SUM],0
+    jne .second
     test r14d,r14d
     jnz .ag
     mov dword [rdi+0x1b4],64            ; .. a chunk's in 2048
     add ecx,7
     shr ecx,3
+    jmp .ag
+.second:                                ; the shared expert's row beside them, into FMT_Q8E
+    mov [rdi+0x1bc],ecx
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rdi+0x1c0],rax
+    mov rax,[r12+OC_Q8E]
+    mov [rdi+0x1c8],rax
+    mov rax,[r12+OC_Q8E_XS]
+    mov [rdi+0x1d0],rax
+    mov rax,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x1d8],rax
+    mov eax,[rbx+OPA_ROWS]
+    XLDB
+    mov [rdi+0x1e4],eax
+    mov eax,[rbx+OPA_LDY]
+    mov [rdi+0x1e0],eax
+    add eax,255
+    shr eax,8
+    lea eax,[rax+rcx-1]
+    push rdx
+    xor edx,edx
+    div ecx
+    pop rdx
+    add edx,eax
 .ag:
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
@@ -293,6 +336,9 @@ x_ml_glu:
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
     ; the sum: in ascending expert id, or by rank
 .sum:
+    mov rax,r15
+    cmp dword [rbx+MOA_SUM],2           ; (OP_ADDTO's: a_addsum)
+    je .r
     cmp dword [rbx+MOA_SUM],0
     jne .rank
     cmp qword [rbx+MOA_BD],0

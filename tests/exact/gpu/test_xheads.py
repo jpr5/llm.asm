@@ -350,7 +350,7 @@ def t_list256(rng):
         want = np.array([[attend(q[b, h], kc[cells[b], h // group], vc[cells[b], h // group], scale) / (1 + np.exp(-x[b, h, 1].astype(np.float64)))
                           for h in range(nh)] for b in range(B)])
         for i in range(2 if S > 1 else 1):
-            k.launch("k_q4_attn_l2", (nkv * parts * S, B, 1), 256, p.bytes(), mem, shmem=0x4800, regs=248)
+            k.launch("k_q4_attn_l2", (nkv * parts * S, B, 1), 256, p.bytes(), mem, shmem=0x4800, regs=252)
             got = np.frombuffer(mem.read(O, B * nh * hd * 4 + 256), np.float32)
             ok &= close("q4_attn group=%d start=%d B=%d keep=%d S=%d" % (group, start, B, keep, S), got[:B * nh * hd], want, 2e-5)
             ok &= (got[B * nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()

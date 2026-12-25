@@ -19,7 +19,7 @@ EROW OP_PLE_ROWS, WT_IQ4_NL, LH, ANYB, F4, 0, FMT_F32, PC_ANY, p_plerows, 0, q35
 EROW OP_PLE_MIX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_ple, 0, k_x_norm4, 56, 0x400, 32, 1, a_x4_plemix, 0, 0, 0
 %ifndef SASS_SM120
 EROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_idx, 0, k_x_iq, 88, 0x400, 32, 1, a_x4_idx, 0, 0, 0
-EROW OP_ATTENTION, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_att, 0, k_x_attn35_l, 248, 0x16100, 128, 1, a_x4_att, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_att, 0, k_x_attn35_l, 252, 0x16100, 128, 1, a_x4_att, 0, 26, 0
 %endif
 EROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_qsa, 0, k_q4_fill, 16, 0x400, 256, 1, q4_qsa, 0, 9, 4096
 ; Qwen3.5's ops on Qwen4's rows

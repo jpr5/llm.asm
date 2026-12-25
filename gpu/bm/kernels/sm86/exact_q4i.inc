@@ -119,7 +119,7 @@ k_x_iq:
 ; ----------------------------------------------------------------------------
 ; k_x_ipool: the key of each block that the run completes: fl(((c0 + c1) + c2) + c3) / 4,
 ; normed, rotated at the block's first position.
-;   grid = (blocks: B / 4 + 1 at most), block 32, regs 88
+;   grid = (blocks: B / 4 + 1 at most), block 32, regs 96
 ;   c0[0x160] the cells' keys  [0x168] the blocks' keys [ctx / 4][128]  [0x170] their norm
 ;   [0x178] cos | sin [B + 1][2][32]: the run's rows, then the first position's of the
 ;   block that the run finds begun  [0x180] state  [0x188] u32 B  [0x18c] f32 eps
@@ -192,7 +192,7 @@ k_x_ipool:
 ; ----------------------------------------------------------------------------
 ; k_x_iscore: the score of each block for each token: over four heads in order, from +0,
 ; max(dot(query, block key), 0), the dot in 32 lanes and their tree.
-;   grid = (blocks of the context / 64, ceil(B / 8)), block 256, regs 208, shared 0x8000
+;   grid = (blocks of the context / 64, ceil(B / 8)), block 256, regs 216, shared 0x8000
 ;   c0[0x160] queries [B][4][128]  [0x168] the blocks' keys  [0x170] scores [B][row]
 ;   [0x178] state  [0x180] u32 B  [0x184] u32 row
 ; A CTA has 64 blocks for eight tokens, a warp each: the keys come once into shared memory,

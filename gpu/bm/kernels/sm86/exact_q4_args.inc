@@ -810,7 +810,7 @@ a_x4_idx:
     lea eax,[r13*4+1]                   ; (x 0: the key)
     mov r8d,[rbx+OPA_ROWS]
     GRID eax,r8w,1
-    QNEW k_x_ipool, 88, 0x400, 32, 0, 0
+    QNEW k_x_ipool, 96, 0x400, 32, 0, 0
     test rax,rax
     jz .r
     lea rdi,[rax+256]
@@ -832,7 +832,7 @@ a_x4_idx:
     QG rax, ecx, 1, 1
     test r13d,r13d
     jz .r
-    QNEW k_x_iscore, 208, 0x8000, 256, 0, 0
+    QNEW k_x_iscore, 216, 0x8000, 256, 0, 0
     test rax,rax
     jz .r
     lea rdi,[rax+256]

@@ -2,7 +2,7 @@
 
 `POST /v1/chat/completions` takes OpenAI's `tools`.  The model can then answer with calls of your functions instead of text, your program runs them, and you send the results back in the next request.  Every finished call names one of your functions, and its arguments are JSON that parses and fits that function's schema.
 
-It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, gpt-oss, Muse Glimmer 1.5 and Gemma 4 (26B-A4B and 31B), on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next and Qwen3-Coder among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
+It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, gpt-oss, Muse Glimmer 1.5, Gemma 4 (26B-A4B and 31B) and Nemotron 3.5 Lightning, on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next, Qwen3-Coder, Nemotron 3 and Granite among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -63,7 +63,7 @@ A schema of more than 16 KiB counts as such a part: without `strict`, the argume
 
 An object never gets names that aren't in its `properties`, whatever `additionalProperties` says.  One without `properties` takes any, and a schema in `additionalProperties` holds for each of their values.  A name in `required` that isn't in `properties` is a part that can't be enforced.
 
-### Qwen3.5 to Qwen4 and Muse Glimmer: give every parameter a type
+### Qwen3.5 to Qwen4, Nemotron 3.5 Lightning and Muse Glimmer: give every parameter a type
 
 These models write each argument by itself, and a text without quotes.  You get JSON all the same.  But where the schema allows a text and something else, the model's `5` could be either.  TIE then takes it as follows:
 
@@ -83,7 +83,7 @@ When Gemma 4 writes a text and then calls, and you send that message back with t
 
 ## How it works
 
-The functions go into the prompt in the words of the model's own chat template, byte for byte what the template writes.  Text from you or a tool can't pass for the template's control tokens.
+The functions go into the prompt in the words of the model's own chat template, byte for byte what the template writes.  With Nemotron 3.5 Lightning there is one exception: an earlier answer that you send back with only one of the tags `<think>` and `</think>` in its `content`.  Send thoughts in `reasoning_content` instead.  Text from you or a tool can't pass for the template's control tokens.
 
 The model's text and thoughts are free.  From the token on that starts a call, the engine allows only what continues that call: the model's own form, then a value of the chosen function's schema.  It's the engine that also takes the answer apart, so nothing is searched for in the text afterwards, and a call that is merely quoted in the text stays text.
 

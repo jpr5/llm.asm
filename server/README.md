@@ -48,7 +48,7 @@ content as a string or an array of `text` parts; the last message must be
 (`text`, `json_object`, or `json_schema` with a schema of the subset in
 [docs/STRUCTURED.md](../docs/STRUCTURED.md): the reply is then a JSON value
 of the schema; a schema outside it is a 400 with code `invalid_schema`),
-`tools`, `tool_choice` and `parallel_tool_calls` (Qwen3, Qwen3.5 to Qwen4, gpt-oss, Muse Glimmer, Gemma 4; any other model answers 400:
+`tools`, `tool_choice` and `parallel_tool_calls` (Qwen3, Qwen3.5 to Qwen4, gpt-oss, Muse Glimmer, Gemma 4, Nemotron 3.5 Lightning; any other model answers 400:
 [docs/TOOLS.md](../docs/TOOLS.md)),
 `receipt` (`true`: a replay receipt with the answer, exact mode only, signed when the server attests,
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss, Muse Glimmer: the date the

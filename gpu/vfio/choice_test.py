@@ -512,7 +512,8 @@ def token_id(path, text):
 
 
 def tool_frames(forms):
-    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>"), "muse": (J.form_muse, b"<|eom|>"), "gemma": (J.form_gemma, b"<|tool_call>")}[forms]
+    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>"), "muse": (J.form_muse, b"<|eom|>"), "gemma": (J.form_gemma, b"<|tool_call>"),
+                 "lightning": (functools.partial(J.form_xml, family="nemotron"), b"<tool_call>")}[forms]
     fs = [(b"f", b'{"type":"object","properties":{"a":{"type":"integer","maximum":9}},"required":["a"]}', 0), (b"g", b'{"type":"object","x":1}', 0)]
     p = form(fs, "required", 1, 0)
     out = [("a token by its name", named(tok, extra=grammar(1), flags=G)), ("two", named(tok, tok, extra=grammar(1), flags=G)), ("a token that isn't there", named(b"<nothing>")),
@@ -624,7 +625,7 @@ def main():
             with open(m, "rb") as f:                                        # (a token of its own, not a text in the template)
                 head24 = f.read(1 << 24)
             calls, gemma = (struct.pack("<Q", len(t)) + t in head24 for t in (b"<tool_call>", b"<|tool_call>"))
-            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else "gemma" if gemma and b"gemma4" in head else None
+            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else "gemma" if gemma and b"gemma4" in head else "lightning" if calls and b"nemotron_h_moe" in head else None
             tooled = forms is not None
             # random weights never end a message of Muse Glimmer's by themselves, and so never get to a call
             ends = {str(token_id(m, b"<|eom|>")): 100} if forms == "muse" and not a.card else {}
@@ -698,6 +699,8 @@ def main():
                             q["receipt"] = True
                         if forms == "gemma" and q.pop("think", None):       # (it can't be turned on there)
                             continue
+                        if forms == "lightning":                            # (it's on there; random weights never end their thoughts)
+                            q.setdefault("think", False)
                         if ends:
                             q["logit_bias"] = {**q.get("logit_bias", {}), **ends}
                             q["max_tokens"] *= 3 if q["max_tokens"] == 300 else 1       # (its small file writes nearly byte by byte)
@@ -769,7 +772,7 @@ def main():
                         off.append((what, c[-1], g[-1]))
                 check("%s: %d frames, whole and damaged%s: the CPU engine's answers" % (os.path.basename(m), len(frames), how), not off, "" if not off else repr(off[:3])[:900])
                 if forms:
-                    pairs = quoted_pairs({"qwen3": b"<tool_call>", "xml": b"<tool_call>", "harmony": b"<|call|>", "muse": b"<|eom|>", "gemma": b'<|"|>'}[forms])
+                    pairs = quoted_pairs({"qwen3": b"<tool_call>", "xml": b"<tool_call>", "harmony": b"<|call|>", "muse": b"<|eom|>", "gemma": b'<|"|>', "lightning": b"<tool_call>"}[forms])
                     good = 0
                     for x, y in pairs:                                      # (greedy, and so in the null GPU's own way: each with itself; the ids are the same on both)
                         ids = []

@@ -53,6 +53,9 @@ func (c *answerCase) engine(t *testing.T) *fakeEngine {
 	case "gemma4":
 		a := gemmaArch
 		f.arch = &a
+	case "lightning":
+		a := lightningArch
+		f.arch = &a
 	case "qwen35":
 		f.tmpl = &qwen35IDs
 	case "qwen4":
@@ -201,7 +204,7 @@ func TestToolAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := all(want); n != 96 {
+	if n := all(want); n != 112 {
 		t.Fatalf("%d cases in %s", n, record)
 	}
 	if _, err := os.Stat("../scripts/jgram_ref.py"); err != nil {
@@ -455,34 +458,53 @@ func TestToolsMuseNames(t *testing.T) {
 	}
 }
 
-// Tools for Gemma 4.  The form is that of the template in files that we serve (its SHA-256 in the test), the same in
-// Unsloth's file of the 26B-A4B and of the 31B.  In both each of <|tool>, <tool|>, <|tool_call>, <tool_call|>, <|tool_response>,
-// <tool_response|> and <|"|> is one token, 46 to 52.  STILL TO DO, on a machine with the files:
+// Tools for Gemma 4 and Nemotron 3.5 Lightning.  The forms are those of the templates in files that we serve (their
+// SHA-256 in the test): Gemma 4's is the same in Unsloth's file of the 26B-A4B and of the 31B.  The tokens in all three files: each
+// of <|tool>, <tool|>, <|tool_call>, <tool_call|>, <|tool_response>, <tool_response|> and <|"|> is one, 46 to 52, and so is each of
+// <tool_call>, </tool_call>, <tool_response> and </tool_response>, 14 to 17.  STILL TO DO, on a machine with the files:
 //
 //  1. ask the models for calls;
-//  2. an answer with a text and calls, then the results: the template closes the model's turn there and opens no other.
-//     See whether the models go on sensibly from it.
-func TestToolsGemma(t *testing.T) {
-	b, err := os.ReadFile("../aarch64/tests/gemma4_chat_template.jinja")
-	if err == nil {
-		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != "845f1ee48e39fc942fe190da9df6a1c5db229e17a96ea08966ad1c9274e73d1b" {
-			t.Errorf("another template: %x", sum)
+//  2. Gemma 4, an answer with a text and calls, then the results: the template closes the model's turn there and opens no
+//     other.  See whether the models go on sensibly from it.
+func TestToolsGemmaLightning(t *testing.T) {
+	for name, want := range map[string]string{
+		"gemma4":    "845f1ee48e39fc942fe190da9df6a1c5db229e17a96ea08966ad1c9274e73d1b",
+		"lightning": "58933db77d3099b4f78c55a38347a72e1ea05b97d6bd8f38775303dc0194e0a9",
+	} {
+		b, err := os.ReadFile("../aarch64/tests/" + name + "_chat_template.jinja")
+		if err == nil {
+			if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != want {
+				t.Errorf("%s: another template: %x", name, sum)
+			}
+		} else if !os.IsNotExist(err) {
+			t.Error(err)
 		}
-	} else if !os.IsNotExist(err) {
-		t.Error(err)
 	}
+	granite := lightningArch // Granite 4.2 has template 16 too, with ids of its own
+	granite.IDs = [6]uint32{100264, 100265, 100267, 100268}
+	nano := ArchTemplate{Kind: tplChatMLBos, IDs: [6]uint32{1, 10, 11, 12, 13}}
 	for _, c := range []struct {
 		arch ArchTemplate
 		want int
-	}{{gemmaArch, 200}, {ArchTemplate{Kind: tplGemma4N, IDs: [6]uint32{2, 105, 106}}, 400}} {
+	}{{gemmaArch, 200}, {lightningArch, 200}, {granite, 400}, {nano, 400}, {ArchTemplate{Kind: tplGemma4N, IDs: [6]uint32{2, 105, 106}}, 400}} {
 		f := newFake("x")
 		f.arch, f.events = &c.arch, [][]CallEvent{callFrame(callText, 1)}
 		_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
 		if resp, m := post(t, ts, `{"messages":[{"role":"user","content":"Q"}],`+oneTool+`}`); resp.StatusCode != c.want {
-			t.Errorf("template %d: %d, %v", c.arch.Kind, resp.StatusCode, m)
+			t.Errorf("template %d, %v: %d, %v", c.arch.Kind, c.arch.IDs, resp.StatusCode, m)
 		}
 	}
-	// results after a text and a call: the prompt ends with the model's turn closed
+	// what Lightning's template would write otherwise: thoughts left in an answer before the last question, with one tag of the two
+	for text, want := range map[string]string{"hm</think>Looking.": "<think></think>Looking.", "x <think>late": "<think></think>x <think>late"} {
+		c := toolsCase{Model: "lightning", Tools: "[]"}
+		if err := json.Unmarshal([]byte(`[{"role":"user","content":"Q"},{"role":"assistant","content":"`+text+`"},{"role":"user","content":"R"}]`), &c.Messages); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.flat(t, c.render(t)); !strings.Contains(got, "<|im_start|>assistant\n"+want+"<|im_end|>\n") {
+			t.Errorf("%q: %q", text, got)
+		}
+	}
+	// results after a text and a call: Gemma 4's prompt ends with the model's turn closed
 	for text, end := range map[string]string{"": "}<tool_response|>", "Wait.": "}<tool_response|>Wait.<turn|>\n"} {
 		c := toolsCase{Model: "gemma4", Tools: "[]"}
 		if err := json.Unmarshal([]byte(`[{"role":"user","content":"Q"},{"role":"assistant","content":"`+text+`","tool_calls":[{"id":"1","function":{"name":"f","arguments":"{}"}}]},`+
@@ -515,7 +537,7 @@ func TestToolsManyFunctions(t *testing.T) {
 	}
 	ask := `{"messages":[{"role":"user","content":"Q"},{"role":"assistant","content":"","tool_calls":[` + strings.Join(calls, ",") + `]},` + strings.Join(results, ",") +
 		`],"tools":[` + strings.Join(tools, ",") + `]}`
-	muse, gemma, effort := museArch, gemmaArch, qwen35IDs
+	muse, gemma, light, effort := museArch, gemmaArch, lightningArch, qwen35IDs
 	effort.KeepThink, effort.SysEffort = true, true
 	for name, set := range map[string]func(*fakeEngine){
 		"qwen3": func(*fakeEngine) {}, "qwen35": func(f *fakeEngine) { f.tmpl = &qwen35IDs }, "qwen38": func(f *fakeEngine) { f.tmpl = &effort },
@@ -526,6 +548,7 @@ func TestToolsManyFunctions(t *testing.T) {
 			f.arch = &ArchTemplate{Kind: tplGptOss, IDs: [6]uint32{200006, 200008, 200007, 200005}}
 		},
 		"muse": func(f *fakeEngine) { f.arch = &muse }, "gemma4": func(f *fakeEngine) { f.arch = &gemma },
+		"lightning": func(f *fakeEngine) { f.arch = &light },
 	} {
 		f := newFake("x")
 		set(f)

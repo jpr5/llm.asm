@@ -88,6 +88,7 @@ CPU engine:
                       the others in its vocabulary (gpu/vfio/choice_test.py)
   synth-q35-tools.gguf  (with --only) synth-q35-g4's shape, the same
   synth-gm-tools.gguf  (with --only) synth-gm-g16's shape, with Gemma 4's own tokens for calls: <|tool_call>, <|"|> and the others
+  synth-nl-tools.gguf  (with --only) synth-nl-g4's shape, with Nemotron 3.5 Lightning's own template and <tool_call> and the others
   synth-gm-a4q.gguf   gemma4 (26B-A4B in Unsloth's UD-Q4_K_M types): attention, dense feed-forward and embedding Q8_0,
                       the experts' gate | up Q4_K, their down matrices Q5_1 (Q8_0 in 2); the rest as a4b.
                       A seed with which the CPU engine's --fast is at most 0.02 off (g8q too)
@@ -357,13 +358,13 @@ def build_nemotron_wide(rng):
                     types=dict({k: q5 for k in ("emb", "q", "k", "v", "in", "up")}, o=q4, out_proj=q4, down=q4, out=g.T_Q8_0))
 
 
-def build_nemotron_moe(rng, q40):
+def build_nemotron_moe(rng, q40, **kw):
     """The same in the shapes of the 30B-A3Bs: q40: Nemotron 3.5 Lightning's Q4_0 file (Q4_0 experts, every other
     matrix Q8_0), else Unsloth's 3 Nano Q4_K_M (Q5_0 rows of dim values but for the shared expert's Q5_1,
     Q4_K and Q8_0 the others). The real files have no expert_gating_func."""
     import nemotron_test as nm
     t = dict.fromkeys(("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh"), g.T_Q8_0) if q40 else dict(up_sh=nm.T_Q5_1, o=g.T_Q4_K, out_proj=g.T_Q4_K)
-    return nm.build(rng, nm.vocabulary(rng), moe=True, dim=384, pattern="MFAF", heads=16, kvh=1, hd=128, H=8, P=64, N=128, G=8, E=16, K=6,
+    return nm.build(rng, kw.pop("vocab", None) or nm.vocabulary(rng), moe=True, **kw, dim=384, pattern="MFAF", heads=16, kvh=1, hd=128, H=8, P=64, N=128, G=8, E=16, K=6,
                     F=192, Fsh=384, drop=("nemotron_h_moe.expert_gating_func",), types=dict(t, up_exps=g.T_Q4_0, down_exps=g.T_Q4_0) if q40 else t)
 
 
@@ -495,6 +496,19 @@ def build_gm_tools(rng):
         gt.USER_DEFINED.difference_update(more)
 
 
+def build_nl_tools(rng):
+    """build_nemotron_moe's file with the template of Nemotron 3.5 Lightning's and its tokens for calls"""
+    import nemotron_test as nm
+    with open(os.path.join(ROOT, "aarch64", "tests", "lightning_chat_template.jinja"), "rb") as f:
+        template = f.read()
+    tokens, types, merges = nm.vocabulary(rng)
+    for i, t in ((14, b"<tool_call>"), (15, b"</tool_call>"), (16, b"<tool_response>"), (17, b"</tool_response>")):
+        tokens.append(tokens[i])                    # (the token that was there goes to the end)
+        types.append(types[i])
+        tokens[i], types[i] = t, 4
+    return build_nemotron_moe(rng, True, vocab=(tokens, types, merges), template=template, extra=[("tokenizer.ggml.add_bos_token", g.BOOL, False)])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -522,7 +536,7 @@ def main():
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
                        ("synth-q3moe-f4.gguf", lambda r: build_moe(r, True, True)), ("synth-q35moe-f4.gguf", lambda r: build_moe(r, False, True)),
                        ("synth-q35moe-f6.gguf", lambda r: build_moe(r, False, True, {"blk.1.ffn_down_exps.weight": g.T_Q6_K})),
-                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools), ("synth-gm-tools.gguf", build_gm_tools),
+                       ("synth-q36moe-f4.gguf", build_moe36), ("synth-q3-tools.gguf", build_q3_tools), ("synth-q35-tools.gguf", build_q35_tools), ("synth-gm-tools.gguf", build_gm_tools), ("synth-nl-tools.gguf", build_nl_tools),
                        ("synth-gm-g16.gguf", lambda r: build_gemma(r, 16, dict(
                            [("emb", g.T_Q4_K)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_v", "0.ffn_down", "2.ffn_down")]))),
@@ -548,7 +562,7 @@ def main():
                        ("synth-nm-f4.gguf", build_nemotron_wide), ("synth-nm-g4.gguf", build_nemotron), ("synth-nl-g4.gguf", lambda r: build_nemotron_moe(r, True)),
                        ("synth-nl-g5.gguf", lambda r: build_nemotron_moe(r, False)), ("synth-gh-g4.gguf", lambda r: build_graniteh(r, 4)),
                        ("synth-gh-g6.gguf", lambda r: build_graniteh(r, 2, v=g.T_Q6_K, down=g.T_Q6_K, **{"in": g.T_Q8_0}))):
-        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf")):
+        if a.only != name and (a.only or name in ("synth-gm-g8a.gguf", "synth-gm-g8b.gguf", "synth-ink-gf.gguf", "synth-q35moe-f6.gguf", "synth-q36moe-f4.gguf", "synth-q3-tools.gguf", "synth-q35-tools.gguf", "synth-gm-tools.gguf", "synth-nl-tools.gguf")):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))
         open(os.path.join(a.out, name), "wb").write(blob)

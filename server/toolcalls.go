@@ -291,6 +291,11 @@ func toolPrompt(info ReadyInfo, set *toolSet, turns []toolTurn, think bool) ([]S
 		case tplGemma4:
 			segs, err := a.gemmaTools(set.defs, turns)
 			return segs, gemmaProgram(set), true, err
+		case tplChatMLTh:
+			if a.lightning() {
+				segs, err := a.lightningTools(set.defs, turns, think)
+				return segs, lightningProgram(set, think), true, err
+			}
 		}
 		return nil, nil, false, nil
 	}
@@ -503,6 +508,20 @@ func xmlProgram(set *toolSet, think bool, between, after string) *toolProgram {
 		thought,                                // 8: after them, in an answer that must call
 		next,                                   // 9
 	}, []string{end, t0, t1, call}, argsXML}
+}
+
+// lightningProgram: Nemotron 3.5 Lightning's calls are Qwen3.5's with one newline before the first, also where the prompt has
+// closed the thoughts, and one after every call.
+func lightningProgram(set *toolSet, think bool) *toolProgram {
+	p := xmlProgram(set, think, "\n", "\n")
+	if set.choice.forced() && !think {
+		p.states[0] = p.states[8]
+	}
+	p.states[4].texts = say("\n", 5)
+	if p.states[5].flags = psEnd1 | psEnd2; !set.parallel || set.choice.word == "" {
+		p.states[5].toks = nil
+	}
+	return p
 }
 
 // harmonyProgram: gpt-oss answers in messages, <|channel|>HEADER<|message|>TEXT.  A call is one to functions.NAME in the

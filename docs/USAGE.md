@@ -375,7 +375,7 @@ Qwen3-0.6B answers (x86-64 engine, numbers rounded):
 
 For field extraction (invoices, claims, forms) `/v1/chat/completions` takes OpenAI's `response_format`: with `{"type": "json_schema", "json_schema": {"schema": {...}}}` the reply is a JSON value of the schema, with `{"type": "json_object"}` a JSON object. The engine allows only tokens that continue a valid value, so a reply that ends with `finish_reason` `"stop"` always parses and matches; a schema outside the supported subset is refused with a 400 that says where. The bare-metal image serves it too, and so do the GPU container and the GPU image for NVIDIA cards ([on a GPU](STRUCTURED.md#on-a-gpu)). Supported keywords, examples, cost and limits: [STRUCTURED.md](STRUCTURED.md).
 
-Agents can use OpenAI's `tools` with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4, gpt-oss, Muse Glimmer 1.5 and Gemma 4: the model answers with calls of your functions, and their arguments fit the schemas ([TOOLS.md](TOOLS.md)).
+Agents can use OpenAI's `tools` with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4, gpt-oss, Muse Glimmer 1.5, Gemma 4 and Nemotron 3.5 Lightning: the model answers with calls of your functions, and their arguments fit the schemas ([TOOLS.md](TOOLS.md)).
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{

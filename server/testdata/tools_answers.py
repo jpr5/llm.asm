@@ -21,11 +21,11 @@ import jgram_ref as R                                                   # noqa: 
 NAMES = ["get_weather", "get", "getw", "search-web", "Add2", "x" * 64]
 TEXTS = ["Let me look.", "One\n\ntwo  ", "caf\u00e9 \u6771\u4eac \U0001f642", "  code:\n\tx = 1", "a", "{\"name\": 1}", "ends in a line\n"]
 VALUES = ["", "Paris", "caf\u00e9 \U0001f642", "a \"quoted\" word", "</tool_call>", "two\nlines", "back\\slash"]
-XML = ["qwen35", "qwen4"]
-WRITTEN = {"qwen35": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "qwen4": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"),
+XML = {"qwen35": "qwen35", "qwen4": "qwen4", "lightning": "nemotron"}        # and what form_xml calls them
+WRITTEN = {"qwen35": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "lightning": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "qwen4": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"),
            "muse": ('<atem:parameter name="%s">%s</atem:parameter>\n', "</atem:invoke>")}      # arguments one by one
 QWEN = ["<tool_call>", "</tool_call>", "<think>", "</think>"]
-CONTROLS = {"qwen3": QWEN, "qwen35": QWEN, "qwen4": QWEN,
+CONTROLS = {"qwen3": QWEN, "qwen35": QWEN, "qwen4": QWEN, "lightning": QWEN,
             "gptoss": ["<|channel|>", "<|message|>", "<|end|>", "<|start|>", "<|constrain|>"],
             "muse": ["<|message|>", "<|start|>", "<|eom|>"],
             "gemma4": ["<tool_call|>", "<|tool_response>", "<tool_response|>", "<|channel>", "<channel|>", "<|tool_call>", "<|turn>", "<|tool>", "<tool|>", "<|\"|>"]}
@@ -91,12 +91,16 @@ def answer(r, model, names, choice, parallel, think):
         if not forced and (not calls or r.random() < 0.6):
             form.append(text + (r.choice(["", "\n\n"]) if calls else ""))
             content.append(text)
+        if calls and model == "lightning":  # (a newline before the first call, and after each)
+            form.append("\n")
         for i, (name, args) in enumerate(calls):
             if i and model == "qwen35":
                 form.append("\n")
             ctl("<tool_call>")
             form.append("\n<function=%s>\n%s\n" % (name, args[0]))
             ctl("</tool_call>")
+            if model == "lightning" and (i < len(calls) - 1 or r.random() < 0.7):
+                form.append("\n")
         flush()
         calls = [(name, args[1]) for name, args in calls]
     elif model == "qwen3":
@@ -219,7 +223,7 @@ def main():
     o = a.parse_args()
     r = random.Random(o.seed)
     for _ in range(o.cases):
-        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=m)) for m in XML), ("muse", R.form_muse), ("gemma4", R.form_gemma)):
+        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=f)) for m, f in XML.items()), ("muse", R.form_muse), ("gemma4", R.form_gemma)):
             names = r.sample(NAMES, r.randint(1, 4))
             tools = [(x, r.choice(['{"type":"object"}', '{"type":"object","additionalProperties":true}']), r.random() < 0.4) for x in names]
             choice = r.choice(["auto", "auto", "auto", "none", "required", r.randrange(len(names))])

@@ -18,6 +18,8 @@ package main
 //   Gemma 4   the functions as declaration:NAME{...} between <|tool> and <tool|> in the system turn, a call as
 //             call:NAME{A:VALUE,...} between <|tool_call> and <tool_call|>, a result as response:NAME{value:TEXT}
 //             right after it, a text between two tokens <|"|>
+//   Nemotron 3.5 Lightning  the functions as XML in the system turn, a call as in Qwen3.5 and a newline after it,
+//             results as in Qwen3
 //
 // A control token without an id in READY goes as segNamed, by its text.  A TEXT segment never becomes one, whatever a
 // client writes into it.
@@ -835,6 +837,172 @@ func (t *ArchTemplate) qwen4Tools(tools []*jsonValue, msgs []toolTurn) ([]Segmen
 	open("assistant")
 	p.tok(th)
 	if t.qwen4Effort() == "off" {
+		p.tok(eth)
+	}
+	return p.done(), nil
+}
+
+// ---- Nemotron 3.5 Lightning ----
+
+// lightning: of the files with template 16, Nemotron 3.5's have these ids.  Granite 4.2's are others, and its calls too.
+func (t *ArchTemplate) lightning() bool {
+	return t.Kind == tplChatMLTh && t.IDs == [6]uint32{10, 11, 12, 13}
+}
+
+// xmlRest writes the members of an object that have no place of their own, each between tags with its name.
+func (p *pieces) xmlRest(v *jsonValue, but ...string) {
+	if v.kind != '{' {
+		return
+	}
+	for i, k := range v.keys {
+		if slices.Contains(but, k) {
+			continue
+		}
+		m := v.items[i]
+		t := m.python()
+		if m.kind == '{' || m.kind == '[' {
+			t = m.String()
+		}
+		p.text("\n<", k, ">", t, "</", k, ">")
+	}
+}
+
+func (p *pieces) xmlFunction(f *jsonValue) {
+	p.text("\n<function>\n<name>", f.get("name").python(), "</name>")
+	if d := f.get("description"); d != absent {
+		p.text("\n<description>", trimmed(d.python()), "</description>")
+	}
+	p.text("\n<parameters>")
+	s := f.get("parameters")
+	if props := s.get("properties"); props.kind == '{' {
+		for i, k := range props.keys {
+			v := props.items[i]
+			p.text("\n<parameter>\n<name>", k, "</name>")
+			if t := v.get("type"); t != absent {
+				p.text("\n<type>", t.python(), "</type>")
+			}
+			if d := v.get("description"); d != absent {
+				p.text("\n<description>", trimmed(d.python()), "</description>")
+			}
+			if e := v.get("enum"); e != absent {
+				p.text("\n<enum>", e.String(), "</enum>")
+			}
+			p.xmlRest(v, "name", "type", "description", "enum")
+			p.text("\n</parameter>")
+		}
+	}
+	p.xmlRest(s, "type", "properties", "required")
+	if r := s.get("required"); r != absent {
+		p.text("\n<required>", r.String(), "</required>")
+	}
+	p.text("\n</parameters>")
+	p.xmlRest(f, "type", "name", "description", "parameters")
+	p.text("\n</function>")
+}
+
+// lightningTools renders a conversation with tools for Nemotron 3.5 Lightning, as its template does.  Two things differ, both
+// in an answer whose thoughts a client left in its text, and as in a conversation without tools (archtmpl.go): a <think>
+// alone is text here, where the template takes it for the start of thoughts; and of an answer before the last question
+// all up to a </think> goes, where the template lets it stand if there is neither a <think> nor a call.
+func (t *ArchTemplate) lightningTools(tools []*jsonValue, msgs []toolTurn, think bool) ([]Segment, error) {
+	var p pieces
+	ims, ime, th, eth := t.IDs[0], t.IDs[1], t.IDs[2], t.IDs[3]
+	open := func(role string) { p.tok(ims); p.text(role, "\n") }
+	shut := func() { p.tok(ime); p.text("\n") }
+	const start, end = "<think>", "</think>"
+	open("system")
+	system := ""
+	if len(msgs) > 0 && msgs[0].Role == "system" {
+		system, msgs = msgs[0].Content, msgs[1:]
+	}
+	p.text(system)
+	if len(tools) > 0 {
+		if system != "" {
+			p.text("\n\n")
+		}
+		p.text("# Tools\n\nYou have access to the following functions:\n\n<tools>")
+		for _, x := range tools {
+			p.xmlFunction(x.get("function"))
+		}
+		p.xmlHowTo()
+	}
+	shut()
+	query := -1 // the last thing the user said: reasoning since then stays
+	for i, m := range msgs {
+		if m.Role == "user" {
+			query = i
+		}
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		switch m.Role {
+		case "assistant":
+			open(m.Role)
+			content, reasoned := m.Content, trimmed(m.Reasoning) != ""
+			head, tail, thought := strings.Cut(content, end)
+			right := func(s string) string { return strings.TrimRightFunc(s, pythonSpace) }
+			switch {
+			case i < query:
+				if j := strings.LastIndex(content, end); j >= 0 {
+					content = content[j+len(end):]
+				}
+				p.tok(th)
+				p.tok(eth)
+				if len(m.Calls) == 0 {
+					content = right(content)
+				}
+				p.text(content)
+			case reasoned:
+				p.tok(th)
+				p.text("\n", m.Reasoning)
+				p.tok(eth)
+				p.text(right(content))
+			case thought: // the client left the thoughts in the answer
+				if h, ok := strings.CutPrefix(strings.TrimLeftFunc(head, pythonSpace), start); ok {
+					p.tok(th)
+					p.text(h)
+				} else {
+					p.text(strings.TrimLeftFunc(head, pythonSpace))
+				}
+				p.tok(eth)
+				p.text(right(tail))
+			default:
+				p.tok(th)
+				p.tok(eth)
+				p.text(right(content))
+			}
+			if len(m.Calls) > 0 {
+				p.text("\n")
+			}
+			for j := range m.Calls {
+				if err := p.xmlCall(&m.Calls[j], true); err != nil {
+					return nil, err
+				}
+				p.text("\n")
+			}
+			shut()
+		case "tool":
+			if i > 0 && msgs[i-1].Role != "tool" {
+				open("user")
+			}
+			p.named("<tool_response>")
+			p.text("\n", m.Content, "\n")
+			p.named("</tool_response>")
+			p.text("\n")
+			if i == len(msgs)-1 || msgs[i+1].Role != "tool" {
+				shut()
+			}
+		default:
+			open(m.Role)
+			p.text(m.Content)
+			shut()
+		}
+	}
+	open("assistant")
+	p.tok(th)
+	if think {
+		p.text("\n")
+	} else {
 		p.tok(eth)
 	}
 	return p.done(), nil

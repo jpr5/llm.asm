@@ -1560,7 +1560,8 @@ def form_qwen3(tools, choice, parallel, think):
 
 def form_xml(tools, choice, parallel, think, family):
     """<tool_call>\\n<function=NAME>\\n ARGUMENTS </function>\\n</tool_call>.  Thinking on: the prompt has left the thoughts open.
-    family: "qwen35" (3.5, 3.6, 3.8), "qwen4", "nemotron" (Nemotron 3.5 Lightning)"""
+    family: "qwen35" (3.5, 3.6, 3.8), "qwen4", "nemotron" (Nemotron 3.5 Lightning: a newline before the first call, also where the
+    prompt has closed the thoughts, and one after every call)"""
     call, end, t0, t1 = b"<tool_call>", b"</tool_call>", b"<think>", b"</think>"
     some, forced = [i for i in range(len(tools)) if choice in ("auto", "required", i)], choice not in ("auto", "none")
     more = parallel and type(choice) is str
@@ -1570,14 +1571,15 @@ def form_xml(tools, choice, parallel, think, family):
     why = (S_FREE | O_WHY | (0 if forced else ENDS), [], [(t1, 8 if forced else 6, 0)])
     go = (0, [], [(call, 1, 0)])
     gap = {"qwen35": b"\n\n", "qwen4": None, "nemotron": b"\n"}[family]
-    states = [why if think else go if forced else text,
+    before = (0, [(gap, 9, None, 0)] if gap else [], [] if gap else [(call, 1, 0)])
+    states = [why if think else text if not forced else before if family == "nemotron" else go,
               (0, [(b"\n<function=" + tools[i][0] + b">\n", 2, i, 1) for i in some], []),
               (0, [(b"\n", 3, None, 0)], []),
               (0, [], [(end, 4, 0)]),
               (ENDS, [(b"\n", 5, None, 0)] if family == "nemotron" or more and family == "qwen35" else [], [(call, 1, 0)] if more and family == "qwen4" else []),
               (ENDS if family == "nemotron" else 0, [], [(call, 1, 0)] if family != "nemotron" or more else []),
               text, why,
-              (0, [(gap, 9, None, 0)] if gap else [], [] if family == "qwen35" else [(call, 1, 0)]),
+              before,
               go]
     return pack_program(states, [(x[1], x[2] | V_XML) for x in tools], [end, t0, t1, call])
 

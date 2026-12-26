@@ -171,6 +171,8 @@ def conversation(r, model):
             m = {"role": "assistant", "content": r.choice(["", "", "Let me look.", "\nI will", "<think>\nhm\n</think>\n\nLooking."])}
             if model == "gemma4":
                 m["content"] = r.choice(["", "", " \n", "Let me look. ", "<|channel>thought\nhm<channel|> Looking.", "a<channel|>b<|channel>c"])
+            if model == "lightning":
+                m["content"] = r.choice(["", " ", "Let me look. ", "\nI will", "<think>\nhm\n</think>\n\nLooking. ", "hm</think>Looking."])
             if r.random() < 0.5:
                 m["reasoning_content"] = r.choice(["They ask.", "\nTwo\nlines\n", "\u6771"])
             if model == "gptoss":           # its template takes one call a message, and either a text or reasoning beside it
@@ -182,7 +184,7 @@ def conversation(r, model):
                 n += 1
                 m["tool_calls"].append({"id": "call_%d" % n, "type": "function", "function": {"name": r.choice(NAMES), "arguments": written(r, {k: value(r) for k in r.sample(["a", "b", "c"], r.randrange(0, 4))})}})
             msgs.append(m)
-            if model == "gemma4" and r.random() < 0.2:      # an answer without a call before it
+            if model in ("gemma4", "lightning") and r.random() < 0.2:      # an answer without a call before it
                 msgs.insert(-1, {"role": "assistant", "content": r.choice(["", "Wait. "]), **({"reasoning_content": "First."} if r.random() < 0.7 else {})})
             for c in r.sample(m["tool_calls"], len(m["tool_calls"])) if model in ("qwen4", "muse", "gemma4") else m["tool_calls"]:
                 if model == "gemma4" and r.random() < 0.15:
@@ -201,7 +203,7 @@ def main():
     ap.add_argument("--cases", type=int, default=6)
     a = ap.parse_args()
     r = random.Random(a.seed)
-    known = {m: template(m + "_chat_template.jinja") for m in ("qwen3", "gptoss", "qwen35", "qwen36", "qwen38", "qwen4", "muse", "gemma4")}
+    known = {m: template(m + "_chat_template.jinja") for m in ("qwen3", "gptoss", "qwen35", "qwen36", "qwen38", "qwen4", "muse", "gemma4", "lightning")}
     for i in range(a.cases):
         for model, t in known.items():
             text = "[" + ", ".join(written(r, for_gemma(r, tool(r)) if model == "gemma4" else tool(r)) for _ in range(r.randrange(0 if i % 6 == 5 else 1, 4))) + "]"

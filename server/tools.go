@@ -1,0 +1,777 @@
+package main
+
+// Tools in the prompt: the functions a request offers, the calls and the results of earlier turns, each in the
+// words of the model's own chat template.  A conversation without any of them is rendered as before (template.go,
+// archtmpl.go).  tools_test.go holds the texts to the templates themselves, run by jinja2
+// (testdata/tools_reference.py).
+//
+//   Qwen3     the functions as JSON between <tools> and </tools> in the system turn, a call as
+//             <tool_call>\n{"name": ..., "arguments": {...}}\n</tool_call>, results between
+//             <tool_response> tags in a user turn
+//   gpt-oss   the functions as TypeScript in the developer message, a call as a message
+//             "to=functions.NAME" in the commentary channel, a result as a message from functions.NAME
+//
+// A request can't reach this yet: POST /v1/chat/completions refuses tools until the engines take segNamed and hold a
+// call to its schema.
+
+import (
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"llm-asm/server/internal/decimal"
+)
+
+// segNamed is a segment that names one token of the vocabulary by its text, such as <tool_call>: READY has no id for
+// it, and a TEXT segment never becomes a control token, whatever a client writes into one.
+const segNamed = 7
+
+// ---- JSON as Python writes it ----
+
+// jsonValue is a JSON value with its members in the order they came in: the templates write a tool with Python's
+// json.dumps, which keeps it.
+type jsonValue struct {
+	kind  byte // '{', '[', '"', 't', 'f', 'n', '0'; 0: absent
+	text  string
+	keys  []string
+	items []*jsonValue
+}
+
+var (
+	errJSON     = errors.New("not valid JSON")
+	errJSONDeep = errors.New("JSON nested too deeply")
+	absent      = &jsonValue{}
+)
+
+type jsonReader struct {
+	s     string
+	i     int
+	depth int
+}
+
+func parseJSON(s string) (*jsonValue, error) {
+	r := &jsonReader{s: s}
+	v, err := r.value()
+	if err != nil {
+		return nil, err
+	}
+	if r.space(); r.i != len(s) {
+		return nil, errJSON
+	}
+	return v, nil
+}
+
+func (r *jsonReader) space() {
+	for r.i < len(r.s) && strings.IndexByte(" \t\r\n", r.s[r.i]) >= 0 {
+		r.i++
+	}
+}
+
+func (r *jsonReader) take(c byte) bool {
+	r.space()
+	if r.i < len(r.s) && r.s[r.i] == c {
+		r.i++
+		return true
+	}
+	return false
+}
+
+func (r *jsonReader) value() (*jsonValue, error) {
+	r.space()
+	if r.i >= len(r.s) {
+		return nil, errJSON
+	}
+	if r.depth++; r.depth > maxJSONDepth {
+		return nil, errJSONDeep
+	}
+	defer func() { r.depth-- }()
+	switch c := r.s[r.i]; c {
+	case '{':
+		r.i++
+		v := &jsonValue{kind: '{'}
+		for first := true; !r.take('}'); first = false {
+			if !first && !r.take(',') {
+				return nil, errJSON
+			}
+			r.space()
+			k, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			if !r.take(':') {
+				return nil, errJSON
+			}
+			m, err := r.value()
+			if err != nil {
+				return nil, err
+			}
+			v.set(k, m)
+		}
+		return v, nil
+	case '[':
+		r.i++
+		v := &jsonValue{kind: '['}
+		for first := true; !r.take(']'); first = false {
+			if !first && !r.take(',') {
+				return nil, errJSON
+			}
+			m, err := r.value()
+			if err != nil {
+				return nil, err
+			}
+			v.items = append(v.items, m)
+		}
+		return v, nil
+	case '"':
+		s, err := r.str()
+		return &jsonValue{kind: '"', text: s}, err
+	}
+	for _, w := range []string{"true", "false", "null"} {
+		if strings.HasPrefix(r.s[r.i:], w) {
+			r.i += len(w)
+			return &jsonValue{kind: w[0]}, nil
+		}
+	}
+	return r.number()
+}
+
+// set: a name that comes twice keeps its first place and its last value, as in a Python dict.
+func (v *jsonValue) set(k string, m *jsonValue) {
+	for i, have := range v.keys {
+		if have == k {
+			v.items[i] = m
+			return
+		}
+	}
+	v.keys, v.items = append(v.keys, k), append(v.items, m)
+}
+
+func (r *jsonReader) str() (string, error) {
+	if r.i >= len(r.s) || r.s[r.i] != '"' {
+		return "", errJSON
+	}
+	var b strings.Builder
+	for r.i++; r.i < len(r.s); {
+		switch c := r.s[r.i]; {
+		case c == '"':
+			r.i++
+			return b.String(), nil
+		case c < 0x20:
+			return "", errJSON
+		case c != '\\':
+			_, n := utf8.DecodeRuneInString(r.s[r.i:])
+			b.WriteString(strings.ToValidUTF8(r.s[r.i:r.i+n], "\ufffd"))
+			r.i += n
+		default:
+			if r.i+1 >= len(r.s) {
+				return "", errJSON
+			}
+			e := r.s[r.i+1]
+			r.i += 2
+			if j := strings.IndexByte(`"\/bfnrt`, e); j >= 0 {
+				b.WriteByte("\"\\/\b\f\n\r\t"[j])
+				continue
+			}
+			if e != 'u' {
+				return "", errJSON
+			}
+			u, ok := r.hex4()
+			if !ok {
+				return "", errJSON
+			}
+			if u >= 0xd800 && u < 0xdc00 && strings.HasPrefix(r.s[r.i:], `\u`) {
+				at := r.i
+				r.i += 2
+				if low, ok := r.hex4(); ok && low >= 0xdc00 && low < 0xe000 {
+					b.WriteRune(0x10000 + (u-0xd800)<<10 + low - 0xdc00)
+					continue
+				}
+				r.i = at
+			}
+			b.WriteRune(u) // half a pair alone: U+FFFD, as in every other string of a request
+		}
+	}
+	return "", errJSON
+}
+
+func (r *jsonReader) hex4() (rune, bool) {
+	if r.i+4 > len(r.s) {
+		return 0, false
+	}
+	u, err := strconv.ParseUint(r.s[r.i:r.i+4], 16, 16)
+	if err != nil {
+		return 0, false
+	}
+	r.i += 4
+	return rune(u), true
+}
+
+func (r *jsonReader) number() (*jsonValue, error) {
+	from, digits := r.i, func() bool {
+		at := r.i
+		for r.i < len(r.s) && r.s[r.i] >= '0' && r.s[r.i] <= '9' {
+			r.i++
+		}
+		return r.i > at
+	}
+	has := func(set string) bool {
+		if r.i < len(r.s) && strings.IndexByte(set, r.s[r.i]) >= 0 {
+			r.i++
+			return true
+		}
+		return false
+	}
+	has("-")
+	if !has("0") && !digits() {
+		return nil, errJSON
+	}
+	whole := true
+	if has(".") {
+		if whole = false; !digits() {
+			return nil, errJSON
+		}
+	}
+	if has("eE") {
+		has("+-")
+		if whole = false; !digits() {
+			return nil, errJSON
+		}
+	}
+	t := r.s[from:r.i]
+	if whole {
+		if t == "-0" {
+			t = "0"
+		}
+		return &jsonValue{kind: '0', text: t}, nil
+	}
+	f, _ := strconv.ParseFloat(t, 64) // (out of range: an infinity, as in Python)
+	return &jsonValue{kind: '0', text: pythonFloat(f)}, nil
+}
+
+// pythonFloat is repr(f): the fewest digits that give f back, with an exponent below 1e-4 and from 1e16 on.
+func pythonFloat(f float64) string {
+	switch {
+	case math.IsInf(f, 1):
+		return "Infinity"
+	case math.IsInf(f, -1):
+		return "-Infinity"
+	case f == 0:
+		if math.Signbit(f) {
+			return "-0.0"
+		}
+		return "0.0"
+	}
+	mant, exp, _ := strings.Cut(decimal.Format(f, 'e', 64), "e")
+	e, _ := strconv.Atoi(exp)
+	if e < -4 || e >= 16 {
+		sign := "+"
+		if e < 0 {
+			sign, e = "-", -e
+		}
+		x := strconv.Itoa(e)
+		if len(x) < 2 {
+			x = "0" + x
+		}
+		return mant + "e" + sign + x
+	}
+	neg := ""
+	if mant[0] == '-' {
+		neg, mant = "-", mant[1:]
+	}
+	d := strings.Replace(mant, ".", "", 1)
+	switch {
+	case e < 0:
+		return neg + "0." + strings.Repeat("0", -e-1) + d
+	case len(d) <= e+1:
+		return neg + d + strings.Repeat("0", e+1-len(d)) + ".0"
+	}
+	return neg + d[:e+1] + "." + d[e+1:]
+}
+
+// dump is json.dumps(v, ensure_ascii=False).
+func (v *jsonValue) dump(b *strings.Builder) {
+	switch v.kind {
+	case '{', '[':
+		b.WriteByte(v.kind)
+		for i, m := range v.items {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			if v.kind == '{' {
+				dumpString(b, v.keys[i])
+				b.WriteString(": ")
+			}
+			m.dump(b)
+		}
+		b.WriteByte(v.kind + 2) // ] and } are two after [ and {
+	case '"':
+		dumpString(b, v.text)
+	case '0':
+		b.WriteString(v.text)
+	case 't':
+		b.WriteString("true")
+	case 'f':
+		b.WriteString("false")
+	default:
+		b.WriteString("null")
+	}
+}
+
+func dumpString(b *strings.Builder, s string) {
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c >= 0x20:
+			b.WriteByte(c)
+		default:
+			if j := strings.IndexByte("\b\f\n\r\t", c); j >= 0 {
+				b.WriteByte('\\')
+				b.WriteByte("bfnrt"[j])
+			} else {
+				b.WriteString(`\u00`)
+				b.WriteByte("0123456789abcdef"[c>>4])
+				b.WriteByte("0123456789abcdef"[c&15])
+			}
+		}
+	}
+	b.WriteByte('"')
+}
+
+func (v *jsonValue) String() string {
+	var b strings.Builder
+	v.dump(&b)
+	return b.String()
+}
+
+// get is a member, or absent.
+func (v *jsonValue) get(k string) *jsonValue {
+	if v.kind == '{' {
+		for i, have := range v.keys {
+			if have == k {
+				return v.items[i]
+			}
+		}
+	}
+	return absent
+}
+
+// truthy: what a template's "if" makes of the value.
+func (v *jsonValue) truthy() bool {
+	switch v.kind {
+	case '{', '[':
+		return len(v.items) > 0
+	case '"':
+		return v.text != ""
+	case '0':
+		return strings.Trim(v.text, "-0.") != ""
+	}
+	return v.kind == 't'
+}
+
+func (v *jsonValue) is(s string) bool { return v.kind == '"' && v.text == s }
+
+// plain is the value as a template joins it to a text: a string without its quotes.
+func (v *jsonValue) plain() string {
+	if v.kind == '"' {
+		return v.text
+	}
+	return v.String()
+}
+
+func (v *jsonValue) has(s string) bool { // s is an element of the array
+	if v.kind == '[' {
+		for _, m := range v.items {
+			if m.is(s) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ---- the conversation ----
+
+// toolCall is a call an earlier answer made; Args is the text of its "arguments", as the client sent it back.
+type toolCall struct{ ID, Name, Args string }
+
+// toolTurn is a message of a conversation that has tools.
+type toolTurn struct {
+	Role      string // system | user | assistant | tool
+	Content   string
+	Reasoning string // an assistant's reasoning_content
+	Calls     []toolCall
+	CallID    string // a tool's: the call it answers
+}
+
+// pieces collects a prompt: everything between two control tokens is one TEXT segment, so the engine encodes it as
+// the reference tokenizer does.
+type pieces struct {
+	segs []Segment
+	open strings.Builder
+}
+
+func (p *pieces) text(s ...string) {
+	for _, x := range s {
+		p.open.WriteString(x)
+	}
+}
+
+func (p *pieces) flush() {
+	if p.open.Len() > 0 {
+		p.segs = append(p.segs, Segment{Kind: segText, Text: []byte(p.open.String())})
+		p.open.Reset()
+	}
+}
+
+func (p *pieces) tok(id uint32) {
+	p.flush()
+	if n := len(p.segs); n > 0 && p.segs[n-1].Kind == segTokens {
+		p.segs[n-1].Tokens = append(p.segs[n-1].Tokens, id)
+		return
+	}
+	p.segs = append(p.segs, Segment{Kind: segTokens, Tokens: []uint32{id}})
+}
+
+func (p *pieces) named(s string) {
+	p.flush()
+	p.segs = append(p.segs, Segment{Kind: segNamed, Text: []byte(s)})
+}
+
+func (p *pieces) done() []Segment {
+	p.flush()
+	return p.segs
+}
+
+// ---- Qwen3 ----
+
+// thinkParts: a Qwen3 assistant message's reasoning and its answer, as the template takes them apart.
+func (m *toolTurn) thinkParts() (reasoning, content string) {
+	content = m.Content
+	if m.Reasoning != "" {
+		return m.Reasoning, content
+	}
+	if i := strings.Index(content, "</think>"); i >= 0 {
+		reasoning = strings.TrimRight(content[:i], "\n")
+		if j := strings.LastIndex(reasoning, "<think>"); j >= 0 {
+			reasoning = reasoning[j+len("<think>"):]
+		}
+		reasoning = strings.TrimLeft(reasoning, "\n")
+		content = strings.TrimLeft(content[strings.LastIndex(content, "</think>")+len("</think>"):], "\n")
+	}
+	return reasoning, content
+}
+
+// qwen3Tools renders a conversation with tools for Qwen3, as its template does.
+func qwen3Tools(ids *TemplateIDs, tools []*jsonValue, msgs []toolTurn, think bool) []Segment {
+	var p pieces
+	open := func(role string) { p.tok(ids.ImStart); p.text(role, "\n") }
+	shut := func() { p.tok(ids.ImEnd); p.text("\n") }
+	system := len(msgs) > 0 && msgs[0].Role == "system"
+	if len(tools) > 0 {
+		open("system")
+		if system {
+			p.text(msgs[0].Content, "\n\n")
+		}
+		p.text("# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" +
+			"You are provided with function signatures within <tools></tools> XML tags:\n<tools>")
+		for _, t := range tools {
+			p.text("\n", t.String())
+		}
+		p.text("\n</tools>\n\nFor each function call, return a json object with function name and arguments within ")
+		p.named("<tool_call>")
+		p.named("</tool_call>")
+		p.text(" XML tags:\n")
+		p.named("<tool_call>")
+		p.text("\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n")
+		p.named("</tool_call>")
+		shut()
+	} else if system {
+		open("system")
+		p.text(msgs[0].Content)
+		shut()
+	}
+	query := len(msgs) - 1 // the last thing the user said: reasoning since then stays
+	for i := len(msgs) - 1; i >= 0; i-- {
+		c := msgs[i].Content
+		if msgs[i].Role == "user" && !(strings.HasPrefix(c, "<tool_response>") && strings.HasSuffix(c, "</tool_response>")) {
+			query = i
+			break
+		}
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		switch m.Role {
+		case "user", "system":
+			if m.Role == "system" && i == 0 {
+				continue
+			}
+			open(m.Role)
+			p.text(m.Content)
+			shut()
+		case "assistant":
+			reasoning, content := m.thinkParts()
+			open(m.Role)
+			if i > query && (i == len(msgs)-1 || reasoning != "") {
+				p.tok(ids.ThinkStart)
+				p.text("\n", strings.Trim(reasoning, "\n"), "\n")
+				p.tok(ids.ThinkEnd)
+				p.text("\n\n", strings.TrimLeft(content, "\n"))
+			} else {
+				p.text(content)
+			}
+			for j, c := range m.Calls {
+				if j > 0 || content != "" {
+					p.text("\n")
+				}
+				p.named("<tool_call>")
+				p.text("\n{\"name\": \"", c.Name, "\", \"arguments\": ", c.Args, "}\n")
+				p.named("</tool_call>")
+			}
+			shut()
+		case "tool":
+			if i == 0 || msgs[i-1].Role != "tool" {
+				p.tok(ids.ImStart)
+				p.text("user")
+			}
+			p.text("\n")
+			p.named("<tool_response>")
+			p.text("\n", m.Content, "\n")
+			p.named("</tool_response>")
+			if i == len(msgs)-1 || msgs[i+1].Role != "tool" {
+				shut()
+			}
+		}
+	}
+	open("assistant")
+	if !think {
+		p.tok(ids.ThinkStart)
+		p.text("\n\n")
+		p.tok(ids.ThinkEnd)
+		p.text("\n\n")
+	}
+	return p.done()
+}
+
+// ---- gpt-oss ----
+
+// typescript is a schema as gpt-oss's template writes a type.
+func typescript(s *jsonValue) string {
+	t := s.get("type")
+	orNull := ""
+	if s.get("nullable").truthy() {
+		orNull = " | null"
+	}
+	oneOf := s.get("oneOf")
+	switch {
+	case t.is("array"):
+		it := s.get("items")
+		if !it.truthy() {
+			return "any[]" + orNull
+		}
+		inner := map[string]string{"string": "string", "number": "number", "integer": "number", "boolean": "boolean"}[it.get("type").text]
+		if inner == "" {
+			if inner = typescript(it); inner == "object | object" || utf8.RuneCountInString(inner) > 50 {
+				inner = "any"
+			}
+		}
+		return inner + "[]" + orNull
+	case t.kind == '[' && len(t.items) > 0:
+		names := make([]string, len(t.items))
+		for i, n := range t.items {
+			names[i] = n.plain()
+		}
+		return strings.Join(names, " | ")
+	case oneOf.kind == '[' && len(oneOf.items) > 0:
+		// (the template means to write "any" for a choice with objects, but sets that inside a loop, where Jinja forgets it)
+		var b strings.Builder
+		for i, v := range oneOf.items {
+			if i > 0 {
+				b.WriteString(" | \n")
+			}
+			b.WriteString(typescript(v))
+			if d := v.get("description"); d.truthy() {
+				b.WriteString("// " + d.plain())
+			}
+			if d := v.get("default"); d != absent {
+				b.WriteString(strings.Repeat(" ", 20) + "// default: " + d.String())
+			}
+		}
+		return b.String()
+	case t.is("string"):
+		if e := s.get("enum"); e.kind == '[' && len(e.items) > 0 {
+			names := make([]string, len(e.items))
+			for i, n := range e.items {
+				names[i] = n.plain()
+			}
+			return `"` + strings.Join(names, `" | "`) + `"`
+		}
+		return "string" + orNull
+	case t.is("number"), t.is("integer"):
+		return "number"
+	case t.is("boolean"):
+		return "boolean"
+	case t.is("object"):
+		props := s.get("properties")
+		if props.kind != '{' || len(props.items) == 0 {
+			return "object"
+		}
+		var b strings.Builder
+		b.WriteString("{\n")
+		for i, k := range props.keys {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(k)
+			if !s.get("required").has(k) {
+				b.WriteByte('?')
+			}
+			b.WriteString(": \n" + strings.Repeat(" ", 16) + typescript(props.items[i]))
+		}
+		return b.String() + "}"
+	}
+	return "any"
+}
+
+// harmonyFunctions is the namespace of functions in gpt-oss's developer message.
+func harmonyFunctions(tools []*jsonValue) string {
+	var b strings.Builder
+	b.WriteString("## functions\n\nnamespace functions {\n\n")
+	for _, t := range tools {
+		f := t.get("function")
+		b.WriteString("// " + f.get("description").textOrNone() + "\ntype " + f.get("name").text + " = ")
+		params := f.get("parameters")
+		props := params.get("properties")
+		if props.kind != '{' || len(props.items) == 0 {
+			b.WriteString("() => any;\n\n")
+			continue
+		}
+		b.WriteString("(_: {\n")
+		for i, k := range props.keys {
+			s := props.items[i]
+			if d := s.get("description"); d.truthy() {
+				b.WriteString("// " + d.plain() + "\n")
+			}
+			b.WriteString(k)
+			if !params.get("required").has(k) {
+				b.WriteByte('?')
+			}
+			b.WriteString(": " + typescript(s))
+			if d := s.get("default"); d != absent {
+				switch {
+				case s.get("enum").truthy():
+					b.WriteString(", // default: " + d.plain())
+				case s.get("oneOf").truthy():
+					b.WriteString("// default: " + d.plain())
+				default:
+					b.WriteString(", // default: " + d.String())
+				}
+			}
+			b.WriteString(",\n")
+		}
+		b.WriteString("}) => any;\n\n")
+	}
+	b.WriteString("} // namespace functions")
+	return b.String()
+}
+
+func (v *jsonValue) textOrNone() string {
+	if v.kind == '"' {
+		return v.text
+	}
+	return ""
+}
+
+// harmonyTools renders a conversation with tools for gpt-oss, as its template does.  Two things the template has no
+// form for are written as OpenAI's harmony describes them: several calls in one message, one after the other, and a
+// text beside a call that has reasoning too, as a message in the commentary channel.
+func (t *ArchTemplate) harmonyTools(tools []*jsonValue, msgs []toolTurn) ([]Segment, error) {
+	var p pieces
+	start, msg, end, ch := t.IDs[0], t.IDs[1], t.IDs[2], t.IDs[3]
+	say := func(from, channel, text string) {
+		p.tok(start)
+		p.text(from)
+		if channel != "" {
+			p.tok(ch)
+			p.text(channel)
+		}
+		p.tok(msg)
+		p.text(text)
+		p.tok(end)
+	}
+	sys := harmonySystem(t.date(), t.Effort)
+	if len(tools) > 0 {
+		sys += "\nCalls to these tools must go to the commentary channel: 'functions'."
+	}
+	say("system", "", sys)
+	dev := ""
+	if len(msgs) > 0 && msgs[0].Role == "system" {
+		if msgs[0].Content != "" {
+			dev = "# Instructions\n\n" + msgs[0].Content + "\n\n"
+		}
+		msgs = msgs[1:]
+	}
+	if len(tools) > 0 {
+		dev += "# Tools\n\n" + harmonyFunctions(tools)
+	}
+	if dev != "" {
+		say("developer", "", dev)
+	}
+	answered := -1 // the last answer without a call: reasoning before it is dropped
+	for i, m := range msgs {
+		if m.Role == "assistant" && len(m.Calls) == 0 {
+			answered = i
+		}
+	}
+	names, last := map[string]string{}, ""
+	for i, m := range msgs {
+		switch m.Role {
+		case "user":
+			say("user", "", m.Content)
+		case "assistant":
+			if len(m.Calls) == 0 {
+				say("assistant", "final", stripThink(m.Content))
+				continue
+			}
+			why, aside := m.Reasoning, m.Content
+			if why == "" {
+				why, aside = aside, ""
+			}
+			if why != "" && answered < i {
+				say("assistant", "analysis", why)
+			}
+			if aside != "" {
+				say("assistant", "commentary", aside)
+			}
+			for _, c := range m.Calls {
+				args, err := parseJSON(c.Args)
+				if err != nil {
+					return nil, err
+				}
+				p.tok(start)
+				p.text("assistant to=functions.", c.Name)
+				p.tok(ch)
+				p.text("commentary json")
+				p.tok(msg)
+				p.text(args.String())
+				p.named("<|call|>")
+				names[c.ID], last = c.Name, c.Name
+			}
+		case "tool":
+			name := names[m.CallID]
+			if name == "" {
+				name = last
+			}
+			var b strings.Builder
+			dumpString(&b, m.Content)
+			say("functions."+name+" to=assistant", "commentary", b.String())
+		}
+	}
+	p.tok(start)
+	p.text("assistant")
+	return p.done(), nil
+}

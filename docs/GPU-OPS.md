@@ -565,12 +565,12 @@ one machine (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver 595.112.07
 | Q4_K_M | A10G | L4 | L40S |
 |---|---|---|---|
 | Qwen3-4B | 5,946 / 5,544 | 4,438 / 4,437 | 14,294 / 13,480 |
-| Qwen3-8B | 3,587 / 3,576 | 2,564 / 2,596 | 8,672 / 9,346 |
-| Llama 3.1 8B | 3,875 / 3,693 | 2,628 / 2,658 | 9,011 / 9,640 |
+| Qwen3-8B | 3,587 / 3,576 | 2,898 / 2,549 | 8,672 / 9,346 |
+| Llama 3.1 8B | 3,875 / 3,693 | 2,953 / 2,615 | 9,011 / 9,640 |
 | Qwen2.5-7B | 4,424 / 4,096 | | |
 | Granite 4.1 8B | 3,357 / 3,152 | | |
 | Phi-4-mini | 7,704 / 6,925 | 5,713 / 5,573 | |
-| Qwen3.5-4B | 6,762 / 6,036 | 4,315 / 4,575 | 14,980 / 14,450 |
+| Qwen3.5-4B | 6,762 / 6,036 | 4,655 / 4,482 | 14,980 / 14,450 |
 | Qwen3.8-27B | | | 2,912 / 2,900 |
 | Muse Glimmer 1.5 30B, Q4_K | 1,324 / 1,283 | 910 / 850 | 3,353 / 3,299 |
 | Qwen3-30B-A3B | 3,421 / 3,699 | 2,497 / 2,759 | 7,247 / 8,993 |
@@ -593,6 +593,11 @@ others of these architectures and widths) fast mode does three things there:
 - the tiles of an uneven last wave are split between the SMs (`kh_sk` and `p_kg` in `kq128_args.inc`), for short prompts too.  That
   rounds the sums in another order;
 - `k_h_attn_q` and `k_h_attn_q256` take a chunk's attention from the prompt's start.
+
+The L4's numbers for these three in the table are with the first of the three alone; with `-ub 2048` llama.cpp read 2,687 tokens/s with
+Llama 3.1 8B, 2,606 with Qwen3-8B and 4,368 with Qwen3.5-4B there. After 600, 2,100, 4,000 and 7,000 made-up tokens the logits
+of the files as they run now had a KL of 1e-4 to 9e-4 from exact mode's and the same first token. A context of 65,536 fits beside
+the larger chunks on this card with each of the three.
 
 `TIE_FAST=t` does the same for dense Llama, Qwen3 and Qwen3.5 files on any card.
 

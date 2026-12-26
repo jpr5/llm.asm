@@ -6,6 +6,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **New**
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
+- **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
 
 **Faster**
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).

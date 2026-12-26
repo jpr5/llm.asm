@@ -316,7 +316,7 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/matmul_q4g.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc $(SHARED_DIR)/matmul_nv.inc $(SHARED_DIR)/matmul_q4x.inc $(SHARED_DIR)/matmul_q4k8.inc $(SHARED_DIR)/matmul_q40.inc $(SHARED_DIR)/q4ksel.inc
 $(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/inkling.inc $(SHARED_DIR)/granite.inc $(SHARED_DIR)/nemoe.inc $(SHARED_DIR)/state.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
@@ -747,7 +747,7 @@ $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 $(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -2063,6 +2063,14 @@ test-qwen4-ready-x86: $(Q35_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/qwen4_ready_test.py --bin $(Q35_TARGET) --run "$(X86_RUN)"
 
+# Qwen4 in exact mode on an x86-64 host: the x86 engine with its AVX-512 VNNI (where the CPU has them) and
+# AVX2 kernels, both ARM64 builds under qemu, the second also as a CPU without i8mm; byte for byte.
+.PHONY: test-qwen4-cross
+test-qwen4-cross: $(Q35_TARGET) $(A64_TARGET) $(A64_EXACT_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/qwen4_same.py --bin $(Q35_TARGET) --bin "$(Q35_TARGET) --kernel avx2" \
+		--bin "$(A64_RUN) $(A64_EXACT_TARGET)" --bin "$(A64_RUN) $(A64_TARGET)" --bin "qemu-aarch64 -cpu neoverse-n1 $(A64_TARGET)"
+
 # SCORE and LOGPROBS frames: the exact A64 build and the x86 build give the same
 # payload bytes (x86_64 host). SCORE_Q35=1 adds the Qwen3.5 fixtures and build.
 .PHONY: test-score-cross
@@ -2524,7 +2532,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/q40.inc $(A64_DIR)/q4g.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/inkling.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2652,6 +2660,7 @@ test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_
 # and Q4_K_M-shaped experts, grouped DeltaNet heads, refusals); moe_test.py runs the exact
 # and fast builds against scripts/gguf_ref.py, across thread counts and prompt modes.
 #   make test-moe-a64
+#   make test-moe-cross            x86-64 host: the x86 engine and the ARM builds, byte for byte
 MOE_DIR ?= $(BUILD)/moe
 .PHONY: test-moe-a64
 $(MOE_DIR)/moe.json: $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py \
@@ -2662,6 +2671,13 @@ $(MOE_DIR)/moe.json: $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.
 test-moe-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(MOE_DIR)/moe.json
 	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(A64_RUN)" \
 		--bin $(A64_EXACT_TARGET) --bin $(A64_FAST_TARGET)
+
+# x86-64 host: the ARM exact build and the x86 engine (AVX-512 VNNI and AVX2 rows), byte for byte
+.PHONY: test-moe-cross
+test-moe-cross: $(A64_TARGET) $(A64_EXACT_TARGET) $(Q35_TARGET) $(MOE_DIR)/moe.json
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/moe_test.py --dir $(MOE_DIR) --run "$(A64_RUN)" --same \
+		--bin $(A64_EXACT_TARGET) --bin $(A64_TARGET) --native $(Q35_TARGET) --native "$(Q35_TARGET) --kernel avx2"
 
 # The ARMv8.0 build (A64_PORTABLE=1, built in its own directory) on Q8_0, Q4_0 and Q4_K models,
 # .asmbin and GGUF, under a CPU model without dotprod and LSE: nothing ends with SIGILL, and
@@ -4648,6 +4664,13 @@ metal:
 .PHONY: test-metal-wide
 test-metal-wide: metal
 	$(PYTHON) gpu/metal/tests/wide_test.py
+# Qwen4's n-gram rows with n-grams of 2, 3 and 4 tokens: exact logits of small files against the
+# CPU engine's md5s, on a Mac; -kernels: the rows alone, from the kernels' own text compiled for the CPU, anywhere
+.PHONY: test-metal-ngram test-metal-ngram-kernels
+test-metal-ngram: metal
+	$(PYTHON) gpu/metal/tests/ngram_test.py
+test-metal-ngram-kernels:
+	$(PYTHON) gpu/metal/tests/ngram_kernels.py
 # gpt-oss in fast mode on small files against its float64 reference
 .PHONY: test-metal-gptoss
 test-metal-gptoss: metal

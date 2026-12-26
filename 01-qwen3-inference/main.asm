@@ -153,6 +153,10 @@ extern g_prompt_cap
 extern msg_err_kv16
 extern msg_err_kvq8
 extern matmul_isa_init
+%if FAST_Q8 && AVX1 == 0
+extern g_q8vnni
+extern g_gg_mxg
+%endif
 extern q4k_kernel_lookup
 extern g_q4k_force
 extern matmul_kernel_name
@@ -884,6 +888,10 @@ _start:
     xor     edi, edi
     call    sys_exit_group
 .no_cpuinfo:
+%if FAST_Q8 && AVX1 == 0
+    mov     eax, [rel g_q8vnni]             ; gpt-oss's experts: the rows of its kernel
+    mov     [rel g_gg_mxg], eax             ; (gguf.asm ET_MXG)
+%endif
     ; KV cache precision: --kv, else 16-bit in fast mode, 32-bit in exact
     ; (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16; model_init settles it)
     mov     eax, [rel opt_kv]

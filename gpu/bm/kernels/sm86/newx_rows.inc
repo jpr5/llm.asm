@@ -32,6 +32,8 @@ EROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY,
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_l_n, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_l_n, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
+; (of 128 k + 64 values: under test)
+XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs_h, 0, k_x_gl_q80h, 254, XGL_SHM_Q80, 256, 1, a_xgw, 0, 26, 0
 EROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l_n, 0, k_x_gl_q4k, 254, XGL_SHM_Q4K, 256, 1, a_x35_glubl, 0, 26, 0
 EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub_l_n, 0, k_x_gl_q80, 254, XGL_SHM_Q80, 256, 1, a_x35_glubq8l, 0, 26, 0
 %endif

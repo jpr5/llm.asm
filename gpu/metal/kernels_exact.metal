@@ -29,6 +29,7 @@ using namespace metal;
 // functions with a barrier that lead to them.
 #define INLINE inline __attribute__((always_inline))
 
+#define WT_F32  0
 #define WT_Q8_0 8
 #define WT_Q4_K 12
 #define WT_Q5_K 13
@@ -1667,6 +1668,7 @@ struct X35bArgs {               // exact mode's ssm_alpha / ssm_beta: y[b][m] = 
     uint  ldw, ldy; float eps; uint wt;    // loader makes: Q8_0 fl(float(q) d), Q4_K
 };                              //   fl(fl(fl(d sc) q) - fl(dmin m))
 static inline float wval(device const uchar *wr, uint wt, uint i) {
+    if (wt == WT_F32) return ((device const float *)wr)[i];
     if (wt == WT_Q4_K) {
         device const uchar *sb = wr + (i >> 8) * 144;
         const int j = int(i >> 5) & 7;

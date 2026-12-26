@@ -6,16 +6,20 @@
 The HTTP server writes the chat turns from the template kind and token ids in READY, so a
 wrong layout gives Qwen4 another family's prompt.  Generates gen_qwen4_gguf.py's files and
 checks the 64-byte payload: kind 18, then the ids of <|im_start|>, <|im_end|>, <think> and
-</think> from the file's own vocabulary, then two zeros.
+</think> from the file's own vocabulary, then two zeros.  Then the n-gram table (--ple):
+once the engine is ready, the file is in the page cache, all of it, when it wasn't before.
 """
 import argparse
+import ctypes
 import glob
+import mmap
 import os
 import shlex
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WANT = ("<|im_start|>", "<|im_end|>", "<think>", "</think>")
@@ -47,6 +51,44 @@ def vocab_ids(path):
     raise SystemExit("no tokenizer.ggml.tokens in " + path)
 
 
+def cached(path):
+    """The share of a file's pages that are in the page cache (mincore)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE) as m:
+        n = (len(m) + mmap.PAGESIZE - 1) // mmap.PAGESIZE
+        vec = (ctypes.c_ubyte * n)()
+        here = (ctypes.c_char * len(m)).from_buffer(m)
+        rc = libc.mincore(ctypes.byref(here), ctypes.c_size_t(len(m)), vec)
+        del here
+        return sum(v & 1 for v in vec) / n if rc == 0 else -1.0
+
+
+def table_test(run, model, ple, tmp):
+    """-> 1 if the engine is ready without its table in the page cache."""
+    big = os.path.join(tmp, "ple-padded.gguf")
+    with open(ple, "rb") as f, open(big, "wb") as g:
+        g.write(f.read())
+        for _ in range(32):
+            g.write(os.urandom(1 << 20))        # (bytes after the table: the file is what is read)
+        g.flush()
+        os.fsync(g.fileno())
+        os.posix_fadvise(g.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    before = cached(big)
+    if not 0 <= before < 0.5:
+        print("skip the table in the page cache: this file system keeps it there (%.2f)" % before)
+        return 0
+    r = subprocess.run(run + ["-m", model, "--ple", big, "-t", "2", "--worker"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+    for _ in range(50):                         # (the disk may still be at the last pages)
+        after = cached(big)
+        if after == 1:
+            break
+        time.sleep(0.1)
+    ok = r.returncode == 0 and after == 1
+    print("%s the table in the page cache: %.2f of it before, %.2f once the engine is ready" % ("ok  " if ok else "FAIL", before, after))
+    return 0 if ok else 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bin", required=True)
@@ -73,6 +115,8 @@ def main():
         print("%s %s: %d-byte READY, kind and ids %s" % ("ok  " if ok else "FAIL", os.path.basename(model), n, got))
         if not ok:
             print("     want 64 bytes, %s; rc %d; %s" % (want, r.returncode, r.stderr.decode(errors="replace")[-300:]))
+    with tempfile.TemporaryDirectory(dir=a.dir) as t:
+        fails += table_test(shlex.split(a.run) + [os.path.abspath(a.bin)], model, ple, t)
     if tmp:
         tmp.cleanup()
     return 1 if fails else 0

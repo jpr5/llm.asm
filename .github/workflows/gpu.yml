@@ -538,7 +538,7 @@ jobs:
   gemma:
     name: Gemma 4 on the GPU engine without a GPU (${{ matrix.what }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

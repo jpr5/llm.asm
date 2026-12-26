@@ -277,6 +277,8 @@ _start:
         .ifndef A64_PORTABLE
         ubfx    x10, x13, #13, #1               // HWCAP2_I8MM
         STQ     x10, g_q40_mm
+        mov     x10, #1
+        STQ     x10, g_xgrp
         tbnz    x13, #13, 4f
         mov     x10, #1
         STQ     x10, g_gb_widen

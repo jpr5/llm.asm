@@ -557,6 +557,58 @@ q4_setup:
         ret
         .size q4_setup, . - q4_setup
 
+// q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE table
+// (--ple) into its page cache, as a prompt's tokens touch it all over and a page that
+// isn't there costs each of them a disk read. Only with twice the file's size of memory
+// left (mem_avail); a file that can't be opened is q4_ple_open's to report. In steps of
+// 128 KB: one advice reads no more than the disk's read-ahead window. Takes as long as
+// the disk does; nothing to do for pages already there. x0 is kept.
+        .type q4_ple_warm, %function
+q4_ple_warm:
+        stp     x29, x30, [sp, #-48 - STAT_SIZE]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x22, x0
+        ADDR    x9, g_q4_on
+        ldr     x9, [x9]
+        cbz     x9, 9f
+        ADDR    x9, g_q4_ple_path
+        ldr     x0, [x9]
+        cbz     x0, 9f
+        bl      sys_openat_ro
+        tbnz    x0, #63, 9f
+        mov     x19, x0
+        add     x1, sp, #48
+        bl      sys_fstat
+        tbnz    x0, #63, 8f
+        ldr     x20, [sp, #48 + STAT_ST_SIZE]
+        bl      mem_avail
+        cmp     x20, x0, lsr #1
+        b.hi    8f
+        mov     x21, #0
+1:
+        cmp     x21, x20
+        b.hs    8f
+        mov     x0, x19
+        mov     x1, x21
+        mov     x2, #(1 << 17)
+        mov     x3, #POSIX_FADV_WILLNEED
+        mov     x8, #SYS_fadvise64
+        svc     #0
+        add     x21, x21, #(1 << 17)
+        cbz     x0, 1b                          // (refused: no other step fares better)
+8:
+        mov     x0, x19
+        bl      sys_close
+9:
+        mov     x0, x22
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48 + STAT_SIZE
+        ret
+        .size q4_ple_warm, . - q4_ple_warm
+
 // q4_need: q4_setup unless done; a failure ends the process with its line.
         .type q4_need, %function
 q4_need:
@@ -1333,6 +1385,61 @@ q4_rcs:
         ret
         .size q4_rcs, . - q4_rcs
 
+// q4_score_rows(x0 i0, x1 i1) (a pool job, packed 6): the scores of blocks [i0, i1)
+// -> Q4B_ISC: sum_h relu(q_h . pooled_j), heads in order. x19 = block, x20 = i1, x21
+// = head, x22 = ikl, x23 = the layer's pooled keys (q4_sck), x24 = heads; d8 = score.
+        .type q4_score_rows, %function
+q4_score_rows:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     d8, [sp, #64]
+        mov     x19, x0
+        mov     x20, x1
+        ADDR    x9, g_q4k
+        ldr     x22, [x9, #(Q4K_IKL * 8)]
+        ldr     x24, [x9, #(Q4K_IH * 8)]
+        ADDR    x9, q4_sck
+        ldr     x23, [x9]
+1:
+        cmp     x19, x20
+        b.hs    4f
+        movi    d8, #0
+        mov     x21, #0
+2:
+        cmp     x21, x24
+        b.hs    3f
+        mul     x10, x21, x22
+        ADDR    x9, q4_buf
+        ldr     x0, [x9, #(Q4B_IQ * 8)]
+        add     x0, x0, x10, lsl #2
+        mul     x10, x19, x22
+        add     x1, x23, x10, lsl #2
+        mov     x2, x22
+        bl      dot_f32_avx2
+        movi    d1, #0
+        fcmp    s0, s1
+        fcsel   s0, s0, s1, gt                  // relu: d > 0 ? d : 0
+        fadd    s8, s8, s0
+        add     x21, x21, #1
+        b       2b
+3:
+        ADDR    x9, q4_buf
+        ldr     x9, [x9, #(Q4B_ISC * 8)]
+        str     s8, [x9, x19, lsl #2]
+        add     x19, x19, #1
+        b       1b
+4:
+        ldr     d8, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size q4_score_rows, . - q4_score_rows
+
 // q4_idx_sel(x0 x [dim], x1 q4_lt entry, x2 attention-layer ordinal, x3 pos) -> x0 =
 // cells attended (Q4B_CELLS, in position order), when more blocks than top_k / CR
 // are complete: q_h = rope(rmsnorm(W_q x per head, q_norm)) at pos; score_j =
@@ -1411,35 +1518,13 @@ q4_idx_sel:
         mul     x11, x11, x22
         mul     x11, x11, x24
         add     x27, x27, x11, lsl #2
-        mov     x20, #0                         // block (x20: x is no longer needed)
-3:
-        cmp     x20, x25
-        b.hs    6f
-        movi    d8, #0
-        mov     x21, #0                         // head (x21: likewise)
-4:
-        ADDR    x9, g_q4k
-        ldr     x9, [x9, #(Q4K_IH * 8)]
-        cmp     x21, x9
-        b.hs    5f
-        mul     x10, x21, x24
-        ADDR    x9, q4_buf
-        ldr     x0, [x9, #(Q4B_IQ * 8)]
-        add     x0, x0, x10, lsl #2
-        mul     x10, x20, x24
-        add     x1, x27, x10, lsl #2
-        mov     x2, x24
-        bl      dot_f32_avx2
-        movi    d1, #0
-        fcmp    s0, s1
-        fcsel   s0, s0, s1, gt                  // relu: d > 0 ? d : 0
-        fadd    s8, s8, s0
-        add     x21, x21, #1
-        b       4b
-5:
-        str     s8, [x28, x20, lsl #2]
-        add     x20, x20, #1
-        b       3b
+        ADDR    x9, q4_sck
+        str     x27, [x9]
+        ADDR    x0, q4_score_rows               // the scores, on the pool (packed 6)
+        mov     x1, #0
+        mov     x2, #6
+        mov     x3, x25
+        bl      tp_gqa_attn
 6:
         // the top x26 blocks: a heap of {score, block} whose root is the worst kept
         ADDR    x9, q4_buf
@@ -1591,9 +1676,69 @@ q4_sift:
         ret
         .size q4_sift, . - q4_sift
 
+// q4_gather_rows(x0 i0, x1 i1) (a pool job, packed 6): items [i0, i1) of
+// q4_gather_att's copy: item = (part * KV heads + KV head) * units + u, part 0 K,
+// 1 V, is the rows of cells [64 u, 64 (u + 1)) of Q4B_CELLS. Leaf; q4_gj: the
+// layer's KV base bytes, cells, units, rows a gathered head has room for.
+        .type q4_gather_rows, %function
+q4_gather_rows:
+        ADDR    x2, g_ctx
+        ldr     x3, [x2, #CTX_HEAD_DIM]
+        lsl     x3, x3, #2
+        KVHALF  x3, x9                          // bytes of a cached row
+        ADDR    x4, q4_gj
+        ldp     x5, x6, [x4]
+        ldp     x7, x8, [x4, #16]
+        ADDR    x4, q4_buf
+        ldr     x12, [x4, #(Q4B_CELLS * 8)]
+1:
+        cmp     x0, x1
+        b.hs    9f
+        udiv    x9, x0, x7
+        msub    x10, x9, x7, x0
+        lsl     x10, x10, #6                    // first cell
+        add     x11, x10, #64
+        cmp     x11, x6
+        csel    x11, x11, x6, lo                // and the end
+        ldr     x13, [x2, #CTX_N_KV_HEADS]
+        udiv    x14, x9, x13                    // part
+        msub    x13, x14, x13, x9               // KV head
+        ldr     x16, [x4, #(Q4B_GK * 8)]
+        ldr     x17, [x2, #CTX_BUF_K_CACHE]
+        cbz     x14, 2f
+        ldr     x16, [x4, #(Q4B_GV * 8)]
+        ldr     x17, [x2, #CTX_BUF_V_CACHE]
+2:
+        add     x17, x17, x5
+        ldr     x9, [x2, #CTX_MAX_SEQ]
+        mul     x9, x9, x3
+        madd    x17, x13, x9, x17               // the head's rows in the cache
+        mul     x9, x8, x3
+        madd    x16, x13, x9, x16               // and gathered
+        madd    x16, x10, x3, x16
+3:
+        cmp     x10, x11
+        b.hs    5f
+        ldr     w9, [x12, x10, lsl #2]
+        madd    x9, x9, x3, x17
+        mov     x14, x3
+4:
+        ldp     q0, q1, [x9], #32
+        stp     q0, q1, [x16], #32
+        subs    x14, x14, #32
+        b.hi    4b
+        add     x10, x10, #1
+        b       3b
+5:
+        add     x0, x0, #1
+        b       1b
+9:
+        ret
+        .size q4_gather_rows, . - q4_gather_rows
+
 // q4_gather_att(x0 the layer's KV base bytes, x1 cells, x2 packed scale | gqa, x3
 // items): attention over Q4B_CELLS only: their K and V rows copied to Q4B_GK / GV in
-// order, then ga_attend over those as positions 0 .. cells - 1 (g_ctx's cache
+// order across the pool (q4_gather_rows), then ga_attend over those as positions 0 .. cells - 1 (g_ctx's cache
 // pointers and CTX_MAX_SEQ stand for them meanwhile).
         .type q4_gather_att, %function
 q4_gather_att:
@@ -1608,56 +1753,22 @@ q4_gather_att:
         ADDR    x19, g_ctx
         mov     x20, x0
         mov     x21, x1
-        ldr     x22, [x19, #CTX_HEAD_DIM]
-        lsl     x22, x22, #2
-        KVHALF  x22, x9                         // bytes of a cached row
         ADDR    x9, g_q4k
         ldr     x10, [x9, #(Q4K_TOPK * 8)]
         ldr     x11, [x9, #(Q4K_CR * 8)]
         add     x23, x10, x11                   // rows a gathered head has room for
-        ADDR    x9, q4_buf
-        ldr     x24, [x9, #(Q4B_CELLS * 8)]
-        mov     x25, #0                         // K, then V
-1:
-        ADDR    x9, q4_buf
-        ldr     x26, [x9, #(Q4B_GK * 8)]
-        ldr     x27, [x19, #CTX_BUF_K_CACHE]
-        cbz     x25, 2f
-        ldr     x26, [x9, #(Q4B_GV * 8)]
-        ldr     x27, [x19, #CTX_BUF_V_CACHE]
-2:
-        add     x27, x27, x20
-        mov     x28, #0                         // KV head
-3:
-        ldr     x9, [x19, #CTX_N_KV_HEADS]
-        cmp     x28, x9
-        b.hs    6f
-        ldr     x9, [x19, #CTX_MAX_SEQ]
-        mul     x9, x9, x22
-        madd    x10, x28, x9, x27               // the head's rows in the cache
-        mul     x11, x23, x22
-        madd    x11, x28, x11, x26              // and gathered
-        mov     x12, #0
-4:
-        cmp     x12, x21
-        b.hs    5f
-        ldr     w13, [x24, x12, lsl #2]
-        madd    x13, x13, x22, x10
-        mov     x14, x22
-41:
-        ldp     q0, q1, [x13], #32
-        stp     q0, q1, [x11], #32
-        subs    x14, x14, #32
-        b.hi    41b
-        add     x12, x12, #1
-        b       4b
-5:
-        add     x28, x28, #1
-        b       3b
-6:
-        add     x25, x25, #1
-        cmp     x25, #2
-        b.lo    1b
+        add     x12, x21, #63
+        lsr     x12, x12, #6                    // items of a head's K or V
+        ADDR    x9, q4_gj
+        stp     x20, x21, [x9]
+        stp     x12, x23, [x9, #16]
+        ldr     x3, [x19, #CTX_N_KV_HEADS]
+        mul     x3, x3, x12
+        lsl     x3, x3, #1                      // K, V
+        ADDR    x0, q4_gather_rows
+        mov     x1, #0
+        mov     x2, #6
+        bl      tp_gqa_attn
         ldr     x9, [x19, #CTX_BUF_K_CACHE]
         ldr     x10, [x19, #CTX_BUF_V_CACHE]
         ldr     x11, [x19, #CTX_MAX_SEQ]
@@ -2699,6 +2810,8 @@ q4_ready:       .skip   8
 q4_ple:         .skip   48                      // the table: data, row bytes, rows, type, alignment
 q4_tokh:        .skip   1024                    // the sequence's tokens by position mod 256
 q4_sub:         .skip   8                       // q4_phase's sub-phase (QS_*)
+q4_gj:          .skip   32                      // q4_gather_rows
+q4_sck:         .skip   8                       // q4_score_rows: the layer's pooled keys
 q4_tbn:         .skip   16                      // q4_tb_mix: the norm, w (1) or none (0)
 q4_tilenn:      .skip   8                       // 1: QS_TILE without the norms
         .global q4_tbtok

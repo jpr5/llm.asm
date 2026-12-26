@@ -160,7 +160,7 @@ global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
-global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq
+global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq, g_ctx_fours
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -3153,6 +3153,12 @@ size_context:
     cmp rax,rdx
     cmova rax,rdx
     mov rbx,rax                         ; the host's, as asked
+    mov rdx,[rel g_ctx_fours]
+    test rdx,rdx
+    jz .pick
+    cmp rbx,rdx                         ; but in whole fours of positions where the pack has it so
+    jbe .pick
+    and rbx,-4
     jmp .pick
 .c0:
     cmp rax,16
@@ -6701,6 +6707,7 @@ g_wts_bytes:    resq 1
 g_wts_va:       resq 1
 g_stage:        resq 1
 g_max_seq:      resq 1
+g_ctx_fours:    resq 1                  ; pack_ctx_max's: a context past so many positions is a multiple of 4 (0: any)
 g_big_va:       resq 1                  ; the largest activation buffer
 g_big_bytes:    resq 1
 g_inpl:         resq 1                  ; derive_weights: the largest in-place tensor

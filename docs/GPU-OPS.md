@@ -983,6 +983,8 @@ which `size_context` rounds down to 2,048.
 
 *Past them:* the A10G and the L4 take contexts of up to 32,768 tokens in both modes (`q4_sms` in `ops_pack.asm`).
 The L40S hasn't run that yet and ends at 2,048, as any other card does; `TIE_FAST=t` and `TIE_EXACT=t` let it try.
+That goes for files of Qwen4-35B-A3B's shapes, for which there are kernels (`q4_long`); any other file with an indexer keeps
+the cap of `top_k + 3`.  A context past the cap is a multiple of four: `size_context` rounds down what `CTX_LEN` asks for.
 Both modes share the indexer (`exact_q4i.inc`), all of it in f32: `k_x_iq` writes
 the queries and keys, `k_x_ipool` the key of each block of four cells, `k_x_iscore` a token's scores and `k_x_isel` the
 512 best blocks in their order.  The attention then reads those blocks and the last, incomplete one as if they

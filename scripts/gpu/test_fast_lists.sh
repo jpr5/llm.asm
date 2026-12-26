@@ -6,7 +6,7 @@
 # 400 different tokens, and Qwen3-30B-A3B's (synth-q3moe-f4.gguf) after both.
 # q4idx: for a small file of Qwen4-35B-A3B's shapes whose indexer keeps 16 cells, past the 19 positions where it keeps
 # every one: a chunk that crosses them, generated tokens that do, chunks of 8, a longer one; and not the logits of the
-# same file with every cell kept.  CASES: others.
+# same file with every cell kept.  CASES: others.  And in a context that isn't a multiple of four (prog.asm size_context).
 # ends: for synth-q35-27b.gguf, chunks that neither begin nor end at a sixteen of positions: the prompt attention takes the
 # whole sixteens and another kernel the rows around them (qwen35_args.inc q_flash_ends), on an L4 and on an A10G.
 # Needs python3 with numpy, and build/asm-llm-qwen35 (CPU_ENGINE=FILE: another).  No GPU.
@@ -42,6 +42,7 @@ sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log";
 CARD=l4 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
 check() { python3 "$top/tests/exact/gpu/fast_prompts.py" --jobs "${JOBS:-4}" "$out/tieops-trace" "$cpu" "$@"; }
 if [ "$fam" = q4idx ]; then
+	python3 -c "print(','.join(str((i * 7919 + 1013) % 150000 + 300) for i in range(18)))" > "$out/odd"
 	c=
 	for k in ${CASES:-20 17+4 24:8+2 40}; do
 		n=${k%%[:+]*}
@@ -49,6 +50,7 @@ if [ "$fam" = q4idx ]; then
 		c="$c $out/ids$k"
 	done
 	TIE_MAX_SEQ=64 check --not "$out/every-cell.gguf" "$out/q4idx.gguf" $c
+	TIE_MAX_SEQ=43 check "$out/q4idx.gguf" "$out/odd+4"
 elif [ "$fam" = ends ]; then
 	for n in 150 90 40; do seq 0 $((n - 1)) | awk '{ printf "%s%d", (NR > 1 ? "," : ""), 30 + 27 * $1 % 1070 }' > "$out/ids$n"; done
 	check "$out/synth-q35-27b.gguf" "$out/ids150:75" "$out/ids40"

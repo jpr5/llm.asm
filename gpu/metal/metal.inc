@@ -162,7 +162,7 @@
 .equ MAXPROMPT,  65536
 .equ ACHUNK,     256     // decode attention: positions per threadgroup
 .equ MAXCHUNKS,  256
-.equ SSQN,       2048
+.equ SSQN,       8192    // partial sums of squares of a row: one a simdgroup of 4 rows, rows up to 32,768 wide
 .ifndef MV_NSG
 .equ MV_NSG,     2       // GEMV simdgroups per threadgroup (kernels.metal MV_NSG)
 .endif

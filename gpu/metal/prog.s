@@ -1767,6 +1767,12 @@ prog_setup:
         mul     x0, x0, x1
         mov     x1, #(132 * 4)
         mul     x0, x0, x1
+        ldr     x1, [x20, #M_VOCAB]             // k_argmax1's pairs lie there as well: 8 bytes for
+        add     x1, x1, #(AM_SPAN - 1)          // every AM_SPAN logits
+        lsr     x1, x1, #11
+        lsl     x1, x1, #3
+        cmp     x0, x1
+        csel    x0, x0, x1, hi
         mov     w1, #1
         bl      ops_alloc
         mov     x21, x0

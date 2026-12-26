@@ -51,17 +51,23 @@ var (
 // Google Cloud with a GPU in confidential mode (google.asm) with Google's virtual TPM.
 const KindBareMetal = "baremetal"
 
-// BareMetalEvents are the bare-metal image's measurements, in order. After them comes
-// tls from an image with HTTPS (x86/baremetal/platform/tls.asm): TLSKeyDigest of the key
-// that it made at this start.
+// BareMetalEvents are the bare-metal image's measurements, in order. After them, and after
+// GPUImageEvents, comes tls from an image with HTTPS (x86/baremetal/platform/tls.asm):
+// TLSKeyDigest of the key that it made at this start.
 var BareMetalEvents = []string{"config", "manifest", "model"}
 
-// CheckBareMetalEvents: exactly these events, in order.
-func CheckBareMetalEvents(events []Event) error {
-	if n := len(BareMetalEvents); len(events) == n+1 && events[n].Name == "tls" && !events[n].Absent {
-		events = events[:n]
+// BeforeTLS leaves out the last event if it is the key of an image's HTTPS: every no-OS image
+// that has it measures it after everything else.
+func BeforeTLS(events []Event) []Event {
+	if n := len(events) - 1; n >= 0 && events[n].Name == "tls" && !events[n].Absent {
+		return events[:n]
 	}
-	return CheckEventsAre(events, BareMetalEvents)
+	return events
+}
+
+// CheckBareMetalEvents: exactly these events, in order, and maybe the key of HTTPS.
+func CheckBareMetalEvents(events []Event) error {
+	return CheckEventsAre(BeforeTLS(events), BareMetalEvents)
 }
 
 // GPUImageEvents are those of a no-OS GPU image on AWS (nitro.asm): the GPU's

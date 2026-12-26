@@ -851,8 +851,12 @@ CFG
 	check "raw-image NOOS_HTTPS=1: a name of its own" out_has "v0.5.0-amd64-attest-https.img"
 	reset; ri RAW_ARCH=amd64 ATTEST=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
 	check "raw-image ATTEST=1: no HTTPS unless asked for" sh -c "[ $_rc -eq 0 ] && grep -q 'baremetal-x86-cvm' '$T/out' && grep -q '^ *port=8080$' '$T/out' && ! grep -q 'tls' '$T/out'"
+	reset; ri RAW_ARCH=amd64 NOOS_HTTPS=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=1, the image for AWS" sh -c "[ $_rc -eq 0 ] && tr '\n' ' ' < '$T/out' | grep -q 'tls-sources.*baremetal-x86-nitro-tls BMX_ENGINE=asmllm' && grep -q '^ *port=8443$' '$T/out' && grep -q 'v0.5.0-amd64-https.img' '$T/out'"
 	reset; ri RAW_ARCH=amd64 NOOS_HTTPS=1 DRY_RUN=1 STEPS=build
-	check "raw-image NOOS_HTTPS=1 without attestation: refused" rc_not0
+	check "raw-image NOOS_HTTPS=1 without a manifest: refused" rc_not0
+	reset; ri RAW_ARCH=arm64 NOOS_HTTPS=1 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
+	check "raw-image NOOS_HTTPS=1 for ARM: refused" rc_not0
 	reset; ri RAW_ARCH=amd64 ATTEST=1 NOOS_HTTPS=1 HTTP_PORT=8080 BUILD_MANIFEST="$T/https.json" DRY_RUN=1 STEPS=build
 	check "raw-image NOOS_HTTPS=1 on another port: refused" rc_not0
 	reset; runs env NOOS_HTTPS=1 sh "$D/licenses.sh" "$ROW" raw "$T/lic-https"

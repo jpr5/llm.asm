@@ -17,6 +17,9 @@
 #   GPU family adapter                gpu/bm/<family>/family.asm: upstream's
 #                                     drivers/<family> sources, unmodified,
 #                                     with TIE-side glue
+# NOOS_HTTPS=1: the image with HTTPS of its own (x86/baremetal/tls), as
+# build/gpu/bm/FAMILY-https/BOOTX64.EFI. In no release yet. Needs an x86-64
+# Linux host with gcc.
 # Upstream's sources are built in a staging tree beside upstream's shared/
 # (gpu/upstream), as build.sh does; nothing here touches the CPU images.
 # Needs nasm, GNU ld / objcopy, python3, make, curl; image: mtools,
@@ -25,6 +28,7 @@ set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 case ${GB20X_CC:-} in "" | 595 | 610) ;; *) echo "bm.sh: GB20X_CC is 595 or 610: which of NVIDIA's releases (gpu/firmware-cc-*.pins)" >&2; exit 2 ;; esac
 pins=$top/gpu/firmware${GB20X_CC:+-cc-$GB20X_CC}.pins
+case ${NOOS_HTTPS:-0} in 0) https= tls= ;; 1) https=-https tls=-tls ;; *) echo "bm.sh: NOOS_HTTPS is 0 or 1" >&2; exit 2 ;; esac
 version=$(awk '$1 == "version" { print $2 }' "$pins")
 fw=$top/build/gpu/firmware/$version
 sha() {
@@ -33,7 +37,7 @@ sha() {
 
 image() { # FAMILY GGUF OUT [CFG]
 	fam=$1 gguf=$2 out=$3 cfg=${4:-}
-	efi=$top/build/gpu/bm/$fam/BOOTX64.EFI
+	efi=$top/build/gpu/bm/$fam$https/BOOTX64.EFI
 	[ -f "$efi" ] || { echo "bm.sh: build $fam first" >&2; exit 1; }
 	tmp=$(mktemp -d)
 	if [ -z "$cfg" ]; then
@@ -71,7 +75,10 @@ nvidia-cc)    dir=cc table=gpu_family_cc isa=sm120 chip= ;;
 amd-v710)     dir=amd table=gpu_family_amd isa=gfx11 chip= ;;
 *) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux, nvidia-cc, amd-v710 for vfio.sh)" >&2; exit 2 ;;
 esac
-out=$top/build/gpu/bm/$fam
+case $https$dir${GB20X_CC:+cc} in
+-httpslinux | -httpscc | -httpsamd | -httpsgb20xcc) echo "bm.sh: NOOS_HTTPS=1 is for an image that attests on AWS, or null: not $fam${GB20X_CC:+ in confidential mode}" >&2; exit 2 ;;
+esac
+out=$top/build/gpu/bm/$fam$https
 src=$top/build/gpu/bm-src
 rm -rf "$src" "$out"
 mkdir -p "$src/scripts" "$out"
@@ -264,17 +271,19 @@ case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0
 cvm= cvmsrc=	# with a card in confidential mode: a confidential VM (the test's: sev_sim.asm)
 [ -z "${GB20X_CC:-}" ] || [ "$dir" != gb20x ] || cvm=-cc cvmsrc="google tis cvm hv_tdcall tdx sev"
 [ -z "$cvm" ] || [ -z "${GB20X_SIM:-}" ] || cvm=-ccsim cvmsrc="$cvmsrc sev_sim"
-make -s -C "$top" baremetal-gpu$cvm-objs > /dev/null
+[ -z "$tls" ] || make -s -C "$top" tls-sources
+make -s -C "$top" baremetal-gpu$cvm$tls-objs > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
 plat="$plat $(sed -n 's/^BMX_GPU_SRC := $(BMX_PLAT_SRC) //p' "$top/Makefile") $cvmsrc"
 [ -z "$cvm" ] || plat=$(echo " $plat " | sed 's/ nitro / /')	# (google in its place)
 objs=
+[ -z "$tls" ] || plat="$plat tls" objs=" $top/build/tls/tls.o"
 for o in $plat; do
 	case $o in
 	main | metadata)
-		nasm -f elf64 -DENGINE_LATE -DBM_NITRO ${cvm:+-DBM_CVM} $([ "$cvm" != -ccsim ] || echo -DBM_SEVSIM -DBM_SIM) -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
+		nasm -f elf64 -DENGINE_LATE -DBM_NITRO ${tls:+-DBM_TLS} ${cvm:+-DBM_CVM} $([ "$cvm" != -ccsim ] || echo -DBM_SEVSIM -DBM_SIM) -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
 		objs="$objs $out/$o.o" ;;
-	*) objs="$objs $top/build/x86/bm/platform-gpu$cvm/$o.o" ;;
+	*) objs="$objs $top/build/x86/bm/platform-gpu$cvm$tls/$o.o" ;;
 	esac
 done
 if [ -n "${GB20X_CC:-}" ] && [ "$dir" = gb20x ]; then
@@ -290,4 +299,4 @@ ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecs
 	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/front_base.o" "$out/front_q35.o" "$out/math.o" "$out/jgram.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"
 truncate -s %4096 "$out/BOOTX64.EFI"
-echo "bm: $out/BOOTX64.EFI ($fam, $(stat -c %s "$out/BOOTX64.EFI") bytes, sha256 $(sha "$out/BOOTX64.EFI"))"
+echo "bm: $out/BOOTX64.EFI ($fam$https, $(stat -c %s "$out/BOOTX64.EFI") bytes, sha256 $(sha "$out/BOOTX64.EFI"))"

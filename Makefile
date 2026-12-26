@@ -3534,10 +3534,10 @@ BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot m
 BMX_NITRO_SRC := tpm evidence nitro
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform-cvm platform-tdxsim platform-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
+$(foreach d,platform-cvm platform-tdxsim platform-tls platform-tdxsim-tls,$(BMX_BUILD)/$(d)/attest.o) $(foreach d,platform platform-gpu platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/nitro.o) $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): $(BMX_DIR)/platform/evidence.inc
 $(foreach d,platform-gpu-cc platform-gpu-ccsim,$(BMX_BUILD)/$(d)/google.o): server/internal/attest/verify/nvidia-gb202.pem
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
-$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim platform-gpu platform-tls platform-tdxsim-tls platform-nitro-tls platform-gpu-tls,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -3665,8 +3665,10 @@ fuzz-tls: tls-sources
 	BUILD=$(TLS_BUILD) sh $(TLS_DIR)/build.sh fuzz $(TLS_BUILD)/tls_fuzz
 	mkdir -p $(TLS_BUILD)/corpus $(TLS_BUILD)/seeds && $(TLS_BUILD)/tls_hostile seeds $(TLS_BUILD)/seeds
 	cd $(TLS_BUILD) && ./tls_fuzz -max_len=20000 -timeout=10 -max_total_time=$(TLS_FUZZ_SECONDS) -print_final_stats=1 corpus seeds
-# The confidential VM image with HTTPS: BM_TLS (tls.asm) and the object above. Not released.
-#   make baremetal-x86-tls [BMX_ENGINE=echo|asmllm]
+# The images with HTTPS: BM_TLS (tls.asm) and the object above. Not released.
+#   make baremetal-x86-tls [BMX_ENGINE=echo|asmllm]        the confidential VM image
+#   make baremetal-x86-nitro-tls [BMX_ENGINE=echo|asmllm]  the ordinary one, which attests on AWS
+#   NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY                  a GPU's (baremetal-gpu-tls-objs)
 BMX_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm hv_tdcall tpm evidence attest tdx sev tls,$(BMX_BUILD)/platform-tls/$(o).o)
 $(BMX_BUILD)/platform-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
@@ -3681,6 +3683,22 @@ $(BMX_BUILD)/tls-$(1)/BOOTX64.EFI: $(BMX_BUILD)/tls-$(1)/image.elf
 	truncate -s %4096 $$@
 endef
 $(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_TLS_RULES,$(t))))
+BMX_NITRO_TLS_OBJS := $(foreach o,$(BMX_PLAT_SRC) $(BMX_NITRO_SRC) tls,$(BMX_BUILD)/platform-nitro-tls/$(o).o)
+$(BMX_BUILD)/platform-nitro-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO_CPU -DBM_TLS $< -o $@
+define BMX_NITRO_TLS_RULES
+$(BMX_BUILD)/nitro-tls-$(1)/image.elf: $$(BMX_NITRO_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_NITRO_TLS_OBJS) $(TLS_BUILD)/tls.o $$(BMX_ENG_$(1)) -o $$@
+$(BMX_BUILD)/nitro-tls-$(1)/BOOTX64.EFI: $(BMX_BUILD)/nitro-tls-$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+endef
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_NITRO_TLS_RULES,$(t))))
+.PHONY: baremetal-x86-nitro-tls
+baremetal-x86-nitro-tls: $(BMX_BUILD)/nitro-tls-$(BMX_ENGINE)/BOOTX64.EFI
 # and one whose connections run out of memory with the first long record
 $(BMX_BUILD)/tls-small/image.elf: $(BMX_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
 	@mkdir -p $(dir $@)
@@ -3742,6 +3760,13 @@ $(BMX_BUILD)/platform-gpu/echo.o: $(BMX_DIR)/engine/echo.asm $(BMX_DIR)/platform
 	$(BMX_NASM) -DBM_NITRO $< -o $@
 .PHONY: baremetal-gpu-objs
 baremetal-gpu-objs: $(BMX_GPU_OBJS)
+# and with HTTPS (NOOS_HTTPS=1 scripts/gpu/bm.sh)
+BMX_GPU_TLS_OBJS := $(foreach o,$(BMX_GPU_SRC) tls,$(BMX_BUILD)/platform-gpu-tls/$(o).o)
+$(BMX_BUILD)/platform-gpu-tls/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_NITRO -DBM_TLS $(BM_GPU_FLAGS) $< -o $@
+.PHONY: baremetal-gpu-tls-objs
+baremetal-gpu-tls-objs: $(BMX_GPU_TLS_OBJS) $(TLS_BUILD)/tls.o
 # The same for a confidential VM with a GPU in confidential mode (docs/GPU-CC.md, being
 # built): with what the confidential VM image has for encrypted and shared memory, and what
 # attests on Google Cloud (google.asm) in nitro.asm's place.
@@ -3765,7 +3790,11 @@ $(BMX_BUILD)/nitro-echo/image.elf: $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/ech
 	@mkdir -p $(dir $@)
 	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
 		-T $(BMX_DIR)/platform/link.ld $(BMX_GPU_OBJS) $(BMX_BUILD)/platform-gpu/echo.o -o $@
-$(BMX_BUILD)/nitro-echo/BOOTX64.EFI: $(BMX_BUILD)/nitro-echo/image.elf
+$(BMX_BUILD)/nitro-echo-tls/image.elf: $(BMX_GPU_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_BUILD)/platform-gpu/echo.o $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_GPU_TLS_OBJS) $(TLS_BUILD)/tls.o $(BMX_BUILD)/platform-gpu/echo.o -o $@
+$(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI: %/BOOTX64.EFI: %/image.elf
 	$(X86_OBJCOPY) -O binary $< $@
 	truncate -s %4096 $@
 
@@ -3826,11 +3855,17 @@ test-baremetal-azure-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 20m -tags tpmsim -run '^TestAzureTDXImage$$' ./internal/attest/verify
 
 # The images' attestation with a stand-in for AWS's NitroTPM (image_nitro_qemu_test.go).
-.PHONY: test-baremetal-nitro-x86
+.PHONY: test-baremetal-nitro-x86 test-baremetal-tls-nitro-x86
 test-baremetal-nitro-x86: $(BMX_BUILD)/nitro-echo/BOOTX64.EFI $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(GGUF_DIR)/gguf.json
 	cd server && TIE_NITRO_IMAGE=$(abspath $<) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/echo/BOOTX64.EFI) \
 		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
 		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 272M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
+# and of the images with HTTPS, over HTTPS
+test-baremetal-tls-nitro-x86: tls-sources $(foreach t,nitro-echo-tls nitro-tls-echo nitro-tls-asmllm,$(BMX_BUILD)/$(t)/BOOTX64.EFI) $(GGUF_DIR)/gguf.json
+	cd server && TIE_IMAGE_TLS=1 TIE_NITRO_IMAGE=$(abspath $(BMX_BUILD)/nitro-echo-tls/BOOTX64.EFI) TIE_NITRO_CPU_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-echo/BOOTX64.EFI) \
+		TIE_NITRO_ENGINE_IMAGE=$(abspath $(BMX_BUILD)/nitro-tls-asmllm/BOOTX64.EFI) TIE_NITRO_GGUF=$(abspath $(firstword $(BMX_LOAD_MODELS))) \
+		TIE_NITRO_LARGE="$(abspath $(GGUF_DIR)/synth-u3-q6k.gguf) 316M" TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
 		CGO_ENABLED=1 $(GO) test -count=1 -v -timeout 40m -tags tpmsim -run '^TestNitro(Image|Engine)$$' ./internal/attest/verify
 
 # No locked instruction of the x86 engine or images may straddle a cache line

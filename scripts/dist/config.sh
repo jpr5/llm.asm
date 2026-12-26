@@ -295,11 +295,12 @@ raw_arch() {
 	   GPU_SUFFIX="-attest" ;;
 	*) die "ATTEST is 0 or 1" ;;
 	esac
-	# NOOS_HTTPS=1: that image with HTTPS of its own (x86/baremetal/tls), on port 8443. In no release yet
+	# NOOS_HTTPS=1: an amd64 image with HTTPS of its own (x86/baremetal/tls), on port 8443: the one
+	# for confidential VMs, a GPU's, or the ordinary one, which attests on AWS. In no release yet
 	case ${NOOS_HTTPS:=0} in
 	0) ;;
-	1) [ "$ATTEST" = 1 ] || die "NOOS_HTTPS=1 is for the raw image with attestation (ATTEST=1): its key is in the evidence"
-	   GPU_SUFFIX="-attest-https"; : "${HTTP_PORT:=8443}" ;;
+	1) [ "$RAW_ARCH" = amd64 ] || die "NOOS_HTTPS=1 is for amd64 images (RAW_ARCH=$RAW_ARCH)"
+	   GPU_SUFFIX="$GPU_SUFFIX-https"; : "${HTTP_PORT:=8443}" ;;
 	*) die "NOOS_HTTPS is 0 or 1" ;;
 	esac
 }

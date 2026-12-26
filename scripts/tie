@@ -1250,11 +1250,12 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine, ple=None)
     goes into the manifest), then the licences with that manifest, then the
     disk (scripts/gpu/image.sh)."""
     made = []
+    https = "-https" if env.get("NOOS_HTTPS", "0") == "1" else ""    # (in no release yet: x86/baremetal/tls)
     for fam in fams:
-        say("+ sh scripts/gpu/bm.sh %s" % fam)
+        say("+ sh scripts/gpu/bm.sh %s%s" % (fam, " (NOOS_HTTPS=1)" if https else ""))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "bm.sh"), fam]).returncode:
             raise Refused("scripts/gpu/bm.sh %s failed" % fam)
-        efi = os.path.join(REPO, "build", "gpu", "bm", fam, "BOOTX64.EFI")
+        efi = os.path.join(REPO, "build", "gpu", "bm", fam + https, "BOOTX64.EFI")
         g = dict(m)
         g["form"] = "gpu-" + fam
         g.pop("attest", None)
@@ -1267,7 +1268,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine, ple=None)
             shutil.rmtree(lic)
         os.makedirs(lic)
         run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
-        img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam))
+        img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam, https))
         e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi,
                  REVISION=m["engine"]["revision"], PLE=os.path.abspath(ple) if ple else "")
         say("+ sh scripts/gpu/image.sh %s %s" % (fam, img))

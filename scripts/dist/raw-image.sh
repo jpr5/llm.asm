@@ -13,8 +13,9 @@
 #   ATTEST=1       amd64: the image for confidential VMs, PROJECT-ROW-vVERSION-amd64-attest.img
 #                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
 #                  it has to prove (tie verify --expect, tie start --no-os). Needs go
-#   NOOS_HTTPS=1   with ATTEST=1: that image with HTTPS of its own, on port 8443
-#                  (make baremetal-x86-tls, x86/baremetal/tls); names end in -attest-https.
+#   NOOS_HTTPS=1   amd64: the image with HTTPS of its own, on port 8443 (x86/baremetal/tls):
+#                  with ATTEST=1 make baremetal-x86-tls, else make baremetal-x86-nitro-tls,
+#                  whose key only AWS vouches for.  Names end in -https.  Needs BUILD_MANIFEST.
 #                  In no release yet. Needs an x86-64 Linux host with gcc
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
@@ -115,6 +116,8 @@ step_build() {
 		[ -n "$DRY_RUN" ] || need_tool go "for IMG.expect.json"
 	fi
 
+	[ "$NOOS_HTTPS" = 0 ] || need_var BUILD_MANIFEST "the build manifest: whoever checks the key of HTTPS checks the rest of the evidence too"
+
 	CFG="$OUT/LLM.CFG"
 	cfg() {
 		say "mode=server"
@@ -155,7 +158,7 @@ step_build() {
 		_cvm=; [ "$ATTEST" = 0 ] || _cvm=cvm-
 		_form=${_cvm:+-cvm}
 		if [ "$NOOS_HTTPS" = 1 ]; then
-			_cvm=tls- _form=-tls
+			if [ "$ATTEST" = 1 ]; then _cvm=tls- _form=-tls; else _cvm=nitro-tls- _form=-nitro-tls; fi
 			run make -C "$REPO" tls-sources
 		fi
 		in_tools make -C "$REPO" "baremetal-x86$_form" "BMX_ENGINE=$BMX" "$@"

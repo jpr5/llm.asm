@@ -180,6 +180,9 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 	if !gpu {
 		right.firmware, measured, events = "", "config, manifest and model", "config, manifest, model"
 	}
+	if os.Getenv("TIE_IMAGE_TLS") != "" {
+		events += ", tls"
+	}
 	start := func(t *testing.T, d disk) (*qemuGuest, *nitrotest.TPM, *sync.Mutex) {
 		t.Helper()
 		dir := t.TempDir()
@@ -197,6 +200,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		m := bootNitro(t, dir, writeFile(t, filepath.Join(dir, "BOOT.EFI"), d.image), d.cfg, d.oem, dev, mu)
 		m.token = "secret"
 		m.says("http: listening on")
+		m.https(t)
 		return m, dev.fake, mu
 	}
 	expect := func(d disk) Expect {
@@ -224,6 +228,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 				t.Error("the model was not read after ExitBootServices")
 			}
 		}
+		m.between(ctx, t, exp)
 		mu.Lock()
 		left := len(fake.NV)
 		mu.Unlock()
@@ -347,7 +352,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		d.cfg += "attest_open=1\n"
 		m, _, _ := start(t, d)
 		m.says("because token= is in LLM.CFG")
-		resp := must(http.Get(m.url + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)))
+		resp := must(m.client.Get(m.url + "/v1/attestation?nonce=" + hex.EncodeToString(nonce)))
 		resp.Body.Close()
 		if resp.StatusCode != 401 || strings.Contains(m.text(), "needs no token") {
 			t.Errorf("%d", resp.StatusCode)
@@ -398,6 +403,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		m.token = "secret"
 		m.says("http: listening on")
 		m.says("attest: no TCG2 protocol")
+		m.https(t)
 		m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
 		m.chat(t)
 	})
@@ -543,6 +549,7 @@ func TestNitroEngine(t *testing.T) {
 		m := bootNitro(t, dir, path, cfg, "AMAZON", dev, new(sync.Mutex), args...)
 		m.token = "secret"
 		m.says("http: listening on")
+		m.https(t)
 		return m, build
 	}
 	t.Run("measured", func(t *testing.T) {
@@ -562,7 +569,7 @@ func TestNitroEngine(t *testing.T) {
 		m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
 		req := must(http.NewRequestWithContext(ctx, "POST", m.url+"/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"a"}],"max_tokens":1}`)))
 		req.Header.Set("Authorization", "Bearer secret")
-		resp := must(http.DefaultClient.Do(req))
+		resp := must(m.client.Do(req))
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
 			t.Errorf("a chat: %s", resp.Status)

@@ -765,9 +765,10 @@ func TestStartNoOSWithHTTPS(t *testing.T) {
 		b, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n" + config, Manifest: "{}", HTTPS: true}).JSON()
 		return string(b)
 	}
-	for _, cloud := range []string{"azure", "google"} {
+	for cloud, kind := range map[string][]string{"azure": {"--no-os"}, "google": {"--no-os"}, "aws": {"--gpu", "g6.xlarge"}} {
 		w := newWorld(t, up)
-		args := []string{cloud, "--no-os", "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", "proj/img", "--expect", w.write("e", image("port=8443\n"))}
+		w.write("tpm", "v2.0")
+		args := append([]string{cloud, "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", "proj/img", "--expect", w.write("e", image("port=8443\n"))}, kind...)
 		ok, out, errs := w.run(cmdStart, "", args...)
 		if !ok || strings.Contains(errs, "NOT ENCRYPTED") {
 			t.Errorf("%s: %v\n%s", cloud, ok, errs)
@@ -781,7 +782,7 @@ func TestStartNoOSWithHTTPS(t *testing.T) {
 		if s.Address = "203.0.113.9"; s.URL() != "https://203.0.113.9:8443" {
 			t.Error(s.URL())
 		}
-		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+"\nTIE_ATTEST_OPEN=1\n" {
+		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+map[bool]string{true: "\nTIE_EXACT=1"}[cloud == "aws"]+"\nTIE_ATTEST_OPEN=1\n" {
 			t.Errorf("%q", b)
 		}
 		os.RemoveAll(filepath.Join(w.home, "tie-n"))

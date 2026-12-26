@@ -31,6 +31,8 @@
 #   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
 #   VERSION, REVISION   the release and the commit (scripts/tie sets both);
 #                       REVISION's default: this checkout's
+#   NOOS_HTTPS=1        the image with HTTPS of its own (bm.sh), on port 8443, where
+#                       tie start looks for it. In no release yet
 #   HTTP_PORT (8080), EXTRA_CFG="key=value ..." (no token= there)
 #   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG
 # Needs what bm.sh needs, and mkfs.fat, mtools, sgdisk; go (tie-crc) or
@@ -44,6 +46,14 @@ case $fam in nvidia-*) ;; *) die "FAMILY is a GPU family (nvidia-ga10x, nvidia-a
 : "${WEIGHTS:?WEIGHTS=the model file (GGUF)}"
 [ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
 case $WEIGHTS in *.gguf|*.GGUF) ;; *) die "the GPU engine reads GGUF files only" ;; esac
+https=
+case ${NOOS_HTTPS:=0} in
+0) ;;
+1) https=-https
+   : "${HTTP_PORT:=8443}"
+   [ "$HTTP_PORT" = 8443 ] || die "NOOS_HTTPS=1: tie start looks for the image at port 8443" ;;
+*) die "NOOS_HTTPS is 0 or 1" ;;
+esac
 : "${HTTP_PORT:=8080}" "${EXTRA_CFG:=}"
 case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
 sha() {
@@ -69,7 +79,7 @@ nparts=$(( (bytes + split - 1) / split ))
 efi=${GPU_EFI:-}
 if [ -z "$efi" ]; then
 	sh "$top/scripts/gpu/bm.sh" "$fam"
-	efi=$top/build/gpu/bm/$fam/BOOTX64.EFI
+	efi=$top/build/gpu/bm/$fam$https/BOOTX64.EFI
 fi
 [ -f "$efi" ] || die "no $efi"
 sh "$top/scripts/gpu/firmware.sh" fetch

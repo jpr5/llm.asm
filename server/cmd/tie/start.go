@@ -247,7 +247,7 @@ func cmdStart(args []string) (bool, error) {
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
 	dry := fs.Bool("dry-run", false, "show the commands, ready to paste, and change nothing in the cloud")
-	plain := fs.Bool("plain-http", false, "for an image without HTTPS (--gpu, and --no-os so far): go on although the connection is not encrypted")
+	plain := fs.Bool("plain-http", false, "for an image without HTTPS, as those of --no-os and --gpu are so far: go on although the connection is not encrypted")
 	wait := fs.Bool("wait", false, "aws: when there is no room for the machine, ask again every 15 seconds until there is")
 	keep := fs.Bool("keep", false, "leave the machine running when a check fails, to look into it")
 	if err := parse(fs, args); err != nil {
@@ -320,7 +320,7 @@ func cmdStart(args []string) (bool, error) {
 		if s.Kind == start.NoOS && !strings.Contains(e.Config, "--exact") {
 			return false, errors.New("this image does not run in exact mode (engine=--exact in its LLM.CFG), so it gives no receipts, and its answers can't be checked")
 		}
-		s.HTTPS = s.Kind == start.NoOS && e.HTTPS
+		s.HTTPS = e.HTTPS
 		if port := fmt.Sprintf("port=%d", s.Port()); s.HTTPS && !slices.Contains(strings.Fields(e.Config), port) {
 			return false, fmt.Errorf("this image doesn't listen where this program looks for it (%s in its LLM.CFG)", port)
 		}
@@ -766,16 +766,21 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 			"It is the VM that was started here: only that one was given a secret, and its evidence ties the secret to the key of this connection.  "+
 			"Somebody who can read that machine's settings in the account could pass for it."
 	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat and the token, and use the server with it.  They can't change an answer that you check"
+	const ownKey = "The connection ends in the image, with a key that is in its evidence and nowhere else.  How long an answer takes, and about how long it is, can be seen on the way."
 	switch {
 	case s.Kind == start.NoOS:
 		proved = "The confidential VM that was started here is genuine, runs this image, with nothing else in it, and this model, and gave this answer."
 		open = noTLS + "."
 		if s.HTTPS {
-			open = "what the image itself does with a chat, which its source shows.  The connection ends in the image, with a key that is in its evidence and nowhere else.  How long an answer takes, and about how long it is, can be seen on the way."
+			open = "what the image itself does with a chat, which its source shows.  " + ownKey
 		}
 	case s.Kind == start.GPU:
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
-		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."
+		const word = "it is AWS's word and no chip maker's, and nobody vouches for the GPU"
+		open = word + ", and " + noTLS + "."
+		if s.HTTPS {
+			open = word + ".  " + ownKey
+		}
 	}
 	if !s.Encrypted() {
 		fmt.Printf("\n%s.\n", notEncrypted)

@@ -880,6 +880,9 @@ sl_part:
     xor edx,edx
     cmp ebx,2
     jae .lies
+%ifdef SL_PLANT_PAIR                    ; (fuzz_slots.py --planted: without this its test has to fail)
+    jmp .lies
+%endif
     cmp dword [r13+OPA_OP],OP_SWIGLU    ; (gate | up: the call says how they lie; its output is often in their place)
     je .pair
     cmp dword [r13+OPA_OP],OP_GEGLU

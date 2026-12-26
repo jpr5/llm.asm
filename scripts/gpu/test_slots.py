@@ -54,27 +54,31 @@ def vocab_of(model):
     return n
 
 
-def run(tie, model, reqs, d, made, fast, ctx, piece=0, turned=False):
-    """{(request, ids read): logits}: reqs [(start, prompt, ids)] through tieops slots and the emulator"""
+def run(tie, model, reqs, d, made, fast, ctx, piece=0, turned=False, more={}, quiet=False, noise=True, whose="", kept=None):
+    """{(request, ids read): logits}: reqs [(start, prompt, ids)] through tieops slots and the emulator.  whose: a letter for each, or -;
+    kept: a list that gets (request, its place, the tokens it didn't have to read) of each that has an owner"""
     os.makedirs(d)
     args, every = [], set()
     for i, (start, p, ids) in enumerate(reqs):
         with open("%s/ids%d" % (d, i), "w") as f:
             f.write(",".join(map(str, ids)))
-        args += [str(start), str(p), "ids%d" % i]
+        args += [str(start), str(p), (whose[i] + ":" if whose else "") + "ids%d" % i]
         every |= set(ids)
     with open(d + "/all", "w") as f:
         f.write(",".join(map(str, every)))
     env = dict(os.environ, TIE_MAX_SEQ=str(ctx), TIE_PIECE=str(piece), TIE_EXACT="0" if fast else os.environ.get("TIE_EXACT", "1"))
+    env.update(more)
     r = r0 = subprocess.run([tie, model, "slots", *args], cwd=d, env=env, capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("test_slots: tieops failed:\n" + r.stderr[-600:])
     said = [tuple(map(int, m.groups())) for m in re.finditer(r"^SLOT (\d+) (\d+) ", r.stdout, re.M)]
+    if kept is not None:
+        kept += [tuple(map(int, m.groups())) for m in re.finditer(r"^KEPT (\d+) (\d+) (\d+)$", r.stdout, re.M)]
     want = sorted((i, k) for i, (_, p, ids) in enumerate(reqs) for k in range(p, len(ids) + 1))
     if sorted(said) != want:
         raise SystemExit("test_slots: tieops answered for %s, not %s" % (said, want))
     r = subprocess.run([sys.executable, TOP + "/scripts/gpu/xemu/replay.py", tie, d + "/trace.bin", "--head-ctas", str(CTAS), "--ids", d + "/all",
-                        "--made", made, "--jobs", JOBS, "--stop-at-argmax", str(len(said)), "--logits", d + "/z"] + turned * ["--last-first"], capture_output=True, text=True)
+                        "--made", made, "--jobs", JOBS, "--stop-at-argmax", str(len(said)), "--logits", d + "/z"] + turned * ["--last-first"] + (not noise) * ["--no-noise"], capture_output=True, text=True)
     if r.returncode or "logits at" not in r.stdout:
         raise SystemExit("test_slots: the replay failed:\n" + (r.stdout + r.stderr)[-600:])
     cut = len(re.findall(r"^replay: launch \d+ .* the first", r.stdout, re.M))
@@ -83,7 +87,7 @@ def run(tie, model, reqs, d, made, fast, ctx, piece=0, turned=False):
     z = [np.fromfile(d + "/z" + ("" if n + 1 == len(said) else ".%d" % (n + 1)), np.float32)[:CTAS * 4] for n in range(len(said))]
     if not all(x.any() for x in z):
         raise SystemExit("test_slots: logits that nothing wrote")
-    if len(reqs) > 1:
+    if len(reqs) > 1 and not quiet:
         print("  " + re.search(r"^slots: (.*), in \d+ us(.*)$", r0.stderr, re.M).expand(r"\1\2"), flush=True)
     return dict(zip(said, z))
 

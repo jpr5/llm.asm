@@ -1488,6 +1488,7 @@ The container asks for one slot, so it still runs one request at a time.
 `make test-gpu-slots` checks the bytes on the emulator against each request alone and against the contract's own model: requests that come and end at different passes, prompts that join in the middle and end
 inside a piece or on a piece of one token, a graph that is run again.  The lanes run in both orders, and a launch that touches what one beside it wrote is an error.  It also builds the runtime with the
 choice of rows made by their number, and has to find that; and it asks for passes that don't fit.
+`make fuzz-gpu-slots` does it at random, for every family: requests that come, write and end at any pass, and take each other's places (`TIE_SLOTS`), with what the last one left there or without (`X:FILE`, whose prompt it is).
 
 `gpu/bm/many.inc` keeps a record for each slot: its prompt, how much of it is read, who chooses its tokens, its counts.  `many_step` sends what each request chose, ends those that are done and runs one pass.
 The worker looks for frames between two passes, so a request comes, or is cancelled, within one pass.  A SCORE or a POINT runs alone, when no slot has a request; else it gets ERROR 13, as a GENERATE for a busy slot does.

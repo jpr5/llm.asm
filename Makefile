@@ -4436,6 +4436,10 @@ test-gpu-slots:
 .PHONY: test-gpu-slots-memory
 test-gpu-slots-memory:
 	sh scripts/gpu/test_slots_memory.sh
+# ... at random, for every family that has such passes: SLOTS_SECONDS=600, JOBS=N at a time (a GB or two each)
+.PHONY: fuzz-gpu-slots
+fuzz-gpu-slots:
+	sh scripts/gpu/fuzz_slots.sh $(or $(SLOTS_SECONDS),600)
 # ... and in the GPU container's worker (tie-gpu --slots N), without a GPU: each request's frames
 .PHONY: test-gpu-slots-worker
 test-gpu-slots-worker:

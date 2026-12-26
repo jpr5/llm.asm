@@ -40,7 +40,13 @@
 ;                                   tokens) alone; the logits after the prompt and every
 ;                                   token to TIE_DUMP_LOGITS, in the order of the
 ;                                   lines "SLOT request ids-read token" on stdout.
-;                                   TIE_MAX_SEQ: the context of each.
+;                                   TIE_MAX_SEQ: the context of each.  TIE_SLOTS=N (2..16):
+;                                   only N places, and a request waits until one is free
+;                                   and takes what the one before it left there; without
+;                                   it each has a place of its own.  X:FILE: X's prompt, a
+;                                   letter: it begins where it parts from X's last one in
+;                                   its place (again), and "KEPT request place kept" on
+;                                   stdout says so; -:FILE, or FILE alone, nobody's.
 ;                                   TIE_SLOTS_UNTRIED=t: for a test, also what the
 ;                                   runtime refuses until its numbers are settled
 ;   tieops MODEL.gguf again FILE N [FILE N ..]   prompts after each other, N
@@ -552,6 +558,22 @@ _start:
     mov [rel sr_piece],eax
     jmp .env
 .piece_no:
+    mov rax,'TIE_SLOT'                  ; TIE_SLOTS=N (slots)
+    cmp [rsi],rax
+    jne .places_no
+    cmp word [rsi+8],'S='
+    jne .places_no                      ; (TIE_SLOTS_UNTRIED)
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    cmp rax,16
+    ja .env
+    cmp eax,2
+    jb .env
+    mov [rel sr_places],eax
+    jmp .env
+.places_no:
 %endif
 %ifdef OPS_DRAFT
 %ifdef OPS_SLOTS
@@ -643,8 +665,11 @@ _start:
     extern sl_n, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
     extern sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
     extern ops_failed
-    mov [rel sl_n],eax
     mov [rel ngot],rax                  ; (the requests)
+    mov ecx,[rel sr_places]
+    cmp eax,ecx
+    cmova eax,ecx
+    mov [rel sl_n],eax
     xor eax,eax
     cmp [rel dump_path],rax
     setne al
@@ -1216,9 +1241,10 @@ slots:
     mov [rcx+r14*4],eax
     push rax
     mov rdi,[rbp+16]
-    lea r9,[rel genbuf]
     push r14
     push r15
+    call slots_whose
+    lea r9,[rel genbuf]
     call read_ids
     pop r15
     pop r14
@@ -1257,9 +1283,90 @@ slots:
     ja .in_n
     cmp dword [rel sr_reader],0
     jne .in_n
-    mov edi,r12d
+    mov ebx,r12d                        ; its place: its own, or the first that no one has any more
+    cmp dword [rel sr_places],16
+    ja .place
+    xor ebx,ebx
+.free:
+    xor eax,eax
+.has:
+    lea rcx,[rel sr_live]
+    movzx edx,byte [rcx+rax]
+    dec edx
+    cmp edx,1                           ; (it writes, or its prompt is read)
+    ja .has_n
+    lea rcx,[rel sr_slot]
+    cmp [rcx+rax*4],ebx
+    jne .has_n
+    lea rcx,[rel sr_at]                 ; (and has a token left)
+    mov ecx,[rcx+rax*4]
+    lea rdx,[rel sr_end]
+    cmp ecx,[rdx+rax*4]
+    jb .taken
+.has_n:
+    inc eax
+    cmp rax,[rel ngot]
+    jb .has
+    jmp .place
+.taken:
+    inc ebx
+    cmp ebx,[rel sl_n]
+    jb .free
+    jmp .in_n
+.place:
+    lea rcx,[rel sr_slot]
+    mov [rcx+r12*4],ebx
+    lea rcx,[rel sr_of]
+    mov [rcx+rbx*4],r12d
+    mov edi,ebx
     call sl_select
+    imul eax,r12d,3                     ; whose prompt it is
+    mov rcx,[rel argv]
+    mov rdi,[rcx+rax*8+24+16]
+    call slots_whose
+    test rdx,rdx
+    jnz .owned
     call [rel ops+LO_RESET]
+    jmp .empty
+.owned:
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
+    lea rdi,[rel idbuf]
+    lea rdi,[rdi+rax*4]
+    lea rcx,[rel sr_p]
+    mov esi,[rcx+r12*4]
+    extern ops_keep
+    call ops_keep
+    lea rcx,[rel sr_p]
+    sub [rcx+r12*4],eax
+    lea rcx,[rel sr_at]
+    add [rcx+r12*4],eax
+    push rax
+    push rbx
+    mov edi,1
+    lea rsi,[rel s_sl_of]
+    call write_cstr
+    mov esi,r12d
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov rsi,[rsp]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov rsi,[rsp+8]
+    mov edi,1
+    call write_u64
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    pop rbx
+    pop rax
+.empty:
     xor eax,eax                         ; does anyone write?
     xor edx,edx
 .any:
@@ -1336,8 +1443,10 @@ slots:
     mov eax,[rcx+rax*4]
     lea rcx,[rel sl_tok]
     mov [rcx+rbx*4],eax
+    lea rcx,[rel sr_slot]
+    mov eax,[rcx+r12*4]
     lea rcx,[rel sl_row]
-    mov [rcx+rbx*4],r12d
+    mov [rcx+rbx*4],eax
     inc ebx
     jmp .row_n
 .ended:
@@ -1354,6 +1463,8 @@ slots:
     jz .no_piece
     dec eax
     mov r12d,eax
+    lea rcx,[rel sr_slot]
+    mov eax,[rcx+rax*4]
     mov [rel sl_pc_slot],eax
     lea rcx,[rel sr_p]
     mov eax,[rcx+r12*4]
@@ -1405,6 +1516,8 @@ slots:
     call sl_show
     lea rcx,[rel sl_row]
     mov edi,[rcx+r12*4]
+    lea rcx,[rel sr_of]
+    mov edi,[rcx+rdi*4]
     call .one
     inc r12d
     jmp .say
@@ -1416,12 +1529,14 @@ slots:
     cmp dword [rel sl_pc_end],0
     je .next
     mov dword [rel sr_reader],0         ; its prompt is read: it writes from the next pass on
-    mov eax,[rel sl_pc_slot]
+    mov ebp,[rel sl_pc_slot]
+    lea rcx,[rel sr_of]
+    mov ebp,[rcx+rbp*4]
     lea rcx,[rel sr_live]
-    mov byte [rcx+rax],1
+    mov byte [rcx+rbp],1
     mov edi,r12d
     call sl_show
-    mov edi,[rel sl_pc_slot]
+    mov edi,ebp
     call .one
 .next:
     inc r13d
@@ -1479,6 +1594,17 @@ slots:
 .fail:
     mov edi,1
     call sys_exit_group
+
+; slots_whose(rdi = FILE or X:FILE) -> rdi = FILE, rdx: whose, 32 bytes; 0: nobody's, FILE alone's too
+slots_whose:
+    xor edx,edx
+    cmp byte [rdi],0
+    je .r
+    cmp byte [rdi+1],':'
+    jne .r
+    call again_owner
+    mov rdx,[rel again_own]
+.r: ret
 
 ; slots_said(edi = request, esi = the token chosen after what it has read): the line, the logits
 slots_said:
@@ -2260,6 +2386,7 @@ s_no_fit2:   db " positions (TIE_MAX_SEQ=N sets it, up to what the model's engin
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R] | slots START P FILE [START P FILE ..]", 10, 0
 %ifdef OPS_SLOTS
 s_sl_slot:   db "SLOT ", 0
+s_sl_of:     db "KEPT ", 0
 s_sl_pass:   db "slots: ", 0
 s_sl_rows:   db " passes, ", 0
 s_sl_read:   db " tokens written and ", 0
@@ -2299,6 +2426,7 @@ s_btg:       db "; decode ", 0
 section .data
 align 4
 sr_piece:       dd 64
+sr_places:      dd 17                   ; (no TIE_SLOTS: each its own)
 %endif
 
 section .bss
@@ -2311,6 +2439,8 @@ sr_start:       resd 16                 ; slots: a request's first pass, prompt 
 sr_p:           resd 16                 ; idbuf (the prompt: what is left of it), where it stands
 sr_at:          resd 16
 sr_end:         resd 16
+sr_slot:        resd 16                 ; the place it has, and who has a place
+sr_of:          resd 16
 sr_live:        resb 16                 ; 0 to come, 2 its prompt is read, 1 it writes, 3 it has ended
 sr_reader:      resd 1                  ; 1 + the request whose prompt is read beside the others
                 resd 1

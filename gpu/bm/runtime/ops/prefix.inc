@@ -29,7 +29,8 @@
 ; hand.
 ; PFX_PLANT, for the test (scripts/gpu/test_prefix.py), leaves a rule out: 1 a
 ; step's positions count too, 2 one position more than is the same, 3 the ring, 4 the
-; answer of a damaged file (finite.inc), 5 the owner, 6 the copy of a state put back.
+; answer of a damaged file (finite.inc), 5 the owner, 6 the copy of a state put back; 7 (fuzz_slots.py)
+; whose record it is among several slots.
 ; ============================================================================
 %define PFX_IDS         65536           ; (the longest context a program has)
 %ifndef PFX_SLOTS
@@ -92,7 +93,9 @@ pfx_drop:
 
 ; pfx_slot(edi = a slot): the one at hand
 pfx_slot:
+%if PFX_PLANT != 7
     mov [rel pfx_cur],edi
+%endif
     ret
 
 ; pfx_at() -> rax: the record of the slot at hand

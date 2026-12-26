@@ -22,7 +22,8 @@ against the CPU engine on a small file.
                       Q8_0); named on a line of its own
   --made FILE         rows made at load (k_x_cv_*kg, k_x_ip_q80) kept from one replay to
                       the next, by kernel and source bytes: each different row
-                      is run once
+                      is run once.  And whole matrices (the other k_x_cv_*, on
+                      a small file most of a replay's time), by those of all rows
   --jobs N            the CTAs of a launch shared among N processes (default 1);
                       a launch with an atomic runs in one
   --last-first        chains of launches that one submit starts side by side (two
@@ -48,6 +49,7 @@ against the CPU engine on a small file.
                       an address in the CPU's state block among their constants
 """
 import bisect
+import hashlib
 import os
 import pickle
 import struct
@@ -539,6 +541,16 @@ def main():
                     else:
                         keys[x] = key
                 rows = list(keys)
+            whole = None
+            if name.startswith("k_x_cv_") and not cv and madef and not lane and grid[2] == 1:
+                d, w, *how = struct.unpack_from("<QQIII", cb, 0x160)    # (exact_args.inc a_x_cv: a row a y; K, the strides)
+                whole = (name, grid, *how, hashlib.sha256(mem.get(w, np.uint8, grid[1] * how[1])).digest())
+                if whole in made:
+                    mem.write(d, made[whole])
+                    nl += 1
+                    if verbose:
+                        print("%5d %-24s g%s made before" % (nl, name, grid), flush=True)
+                    continue
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff
             order = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in rows]
@@ -580,6 +592,8 @@ def main():
                     continue
                 clash += 1
                 print("replay: launch %d %s %s %#x, which %s beside it wrote" % (nl + 1, name, how, va, other), flush=True)
+            if whole:
+                made[whole] = bytes(mem.get(d, np.uint8, grid[1] * how[2]))
             for x, key in keys.items():
                 made[key] = bytes(mem.get(d + x * ds, np.uint8, ds))
             nl += 1

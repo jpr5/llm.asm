@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""choice_test.py --server SERVER --cpu ASM_LLM --cpu35 ASM_LLM_QWEN35 --gpu TIE_GPU [--card [--quick]] MODEL.gguf ...
+
+A schema (response_format), logprobs and logit_bias on the GPU container's engine, without a GPU: TIE's Go server
+in front of TIE_GPU against the same server in front of the CPU engine, the same requests, one after the other.
+
+The programs are a test's (scripts/gpu/test_choice.sh): the CPU engine writes the logits it chooses each token from
+into a file (shared/pick.inc PICK_TEE), and the GPU engine, whose GPU is none, finds them where the GPU would
+have copied its own to (gpu/bm/null/family.asm NULL_LOGITS).  In exact mode a GPU's logits are those bytes.  Per model
+and mode (exact, fast; Gemma 4: fast):
+
+  answers   the whole answer is the CPU's, byte for byte, but for its id and time: text, log-probabilities, counts, and
+            in exact mode the receipt; the GPU engine asked for the logits once a token.  A schema's answer that ended by
+            itself parses and has the schema's members
+  receipts  scripts/tie replay on the GPU server and on the CPU server, of either one's receipt: MATCH
+  plain     a greedy request without any of the three never copies logits to the host
+            (and when they do not come, the answer is an error)
+  refused   the CPU engine's status and words: schemas out of the subset, too deep, too large, that only refer to
+            themselves, that nothing satisfies; a bias or a count out of range.  The next request is answered
+  cancel    a client that leaves a stream; the next request is answered as the CPU engine does
+  frames    the worker protocol itself: damaged bias and grammar blocks get the CPU engine's ERROR frame
+  --card    on a GPU: every program as it ships, exact mode, the GPU's own logits.  Then all of the above but for the copying,
+            greedy answers without any of the three, and requests at once.  --quick: a few answers only, for a model that is slow on the CPU
+"""
+import argparse
+import json
+import os
+import re
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import receipt_test as R                                                # noqa: E402
+
+U = R.U
+
+
+def rf(schema):
+    return {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": schema}}
+
+
+INVOICE = {"type": "object", "properties": {
+    "number": {"type": "string", "maxLength": 8}, "date": {"type": "string", "format": "date"},
+    "currency": {"enum": ["USD", "EUR", "GBP"]},
+    "lines": {"type": "array", "maxItems": 2, "items": {"type": "object", "properties": {
+        "text": {"type": "string", "maxLength": 6}, "amount": {"type": "number", "minimum": 0, "maximum": 1000}},
+        "required": ["text", "amount"], "additionalProperties": False}},
+    "paid": {"type": "boolean"}, "notes": {"type": ["string", "null"], "maxLength": 4}},
+    "required": ["number", "date", "currency", "lines", "paid", "notes"], "additionalProperties": False}
+TREE = {"$defs": {"n": {"type": "object", "properties": {"v": {"type": "integer", "minimum": -5, "maximum": 5},
+                                                         "kids": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/n"}}},
+                        "required": ["v"]}}, "$ref": "#/$defs/n"}
+BIAS = {"65": 7.5, "66": -100, "70": 100, "13": 3.25, "0": -1}
+JSON = {"type": "json_object"}
+
+ANSWERED = [
+    ("schema", {"max_tokens": 400, "response_format": rf(INVOICE)}),
+    ("schema, sampled", {"max_tokens": 400, "temperature": 0.9, "top_p": 0.95, "seed": 5, "response_format": rf(INVOICE)}),
+    ("schema, streamed", {"max_tokens": 400, "stream": True, "stream_options": {"include_usage": True}, "response_format": rf(INVOICE)}),
+    ("schema cut off by max_tokens", {"max_tokens": 9, "response_format": rf(INVOICE)}),
+    ("a definition inside itself", {"max_tokens": 200, "temperature": 1.3, "seed": 11, "response_format": rf(TREE)}),
+    ("json_object", {"max_tokens": 40, "temperature": 0.7, "seed": -3, "response_format": JSON}),
+    ("one value alone", {"max_tokens": 40, "response_format": rf({"const": "yes"})}),
+    ("letters outside ASCII", {"max_tokens": 90, "temperature": 0.8, "seed": 6, "response_format": rf({"type": "object", "properties": {
+        "stra\u00dfe": {"enum": ["S\u00e3o Jo\u00e3o \u2013 7", "\u6f22\u5b57", "\U0001f600"]}, "x": {"type": "string", "minLength": 4, "maxLength": 9}},
+        "required": ["stra\u00dfe", "x"], "additionalProperties": False})}),
+    ("logprobs", {"max_tokens": 6, "logprobs": True}),
+    ("top_logprobs 20", {"max_tokens": 6, "logprobs": True, "top_logprobs": 20}),
+    ("logprobs, sampled, streamed", {"max_tokens": 6, "logprobs": True, "top_logprobs": 3, "temperature": 0.8, "seed": 9, "stream": True}),
+    ("logit_bias", {"max_tokens": 6, "logit_bias": BIAS}),
+    ("logit_bias, sampled", {"max_tokens": 6, "temperature": 1.1, "top_p": 0.8, "seed": 4, "logit_bias": BIAS}),
+    ("all three", {"max_tokens": 60, "logprobs": True, "top_logprobs": 5, "logit_bias": BIAS, "response_format": rf(INVOICE)}),
+    ("all three, sampled", {"max_tokens": 60, "temperature": 0.9, "seed": 21, "logprobs": True, "top_logprobs": 20,
+                            "logit_bias": BIAS, "response_format": rf(INVOICE)}),
+    ("all three, sampled, streamed", {"max_tokens": 60, "temperature": 0.9, "seed": 21, "logprobs": True, "top_logprobs": 2,
+                                      "logit_bias": BIAS, "response_format": rf(INVOICE), "stream": True}),
+    ("sampled, none of the three", {"max_tokens": 8, "temperature": 0.8, "top_p": 0.9, "seed": 7}),
+]
+
+QUICK = ("schema", "schema, sampled", "top_logprobs 20", "logit_bias, sampled", "all three, sampled")
+
+
+def deep(n):
+    s = {"type": "null"}
+    for _ in range(n):
+        s = {"type": "array", "items": s}
+    return s
+
+
+def chain(n):
+    """n definitions, each around the next one"""
+    d = {"d%d" % i: {"type": "array", "items": {"$ref": "#/$defs/d%d" % (i + 1)}} for i in range(n)}
+    d["d%d" % n] = {"type": "null"}
+    return {"$defs": d, "$ref": "#/$defs/d0"}
+
+
+REFUSED = [
+    ("a keyword out of the subset", {"response_format": rf({"type": "object", "patternProperties": {}})}),
+    ("the same, streamed", {"stream": True, "response_format": rf({"type": "object", "patternProperties": {}})}),
+    ("nothing satisfies it: bounds", {"response_format": rf({"type": "integer", "minimum": 5, "maximum": 4})}),
+    ("nothing satisfies it: no choice", {"response_format": rf({"enum": []})}),
+    ("nothing satisfies it: a member it doesn't have", {"response_format": rf({"type": "object", "properties": {}, "required": ["a"]})}),
+    ("choices that only refer to themselves", {"response_format": rf({"$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}, {"type": "null"}]}}, "$ref": "#/$defs/a"})}),
+    ("a circle of references", {"response_format": rf({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"})}),
+    ("40 levels", {"response_format": rf(deep(40))}),
+    ("1,500 levels", '"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":' + '{"items":' * 1500 + "{}" + "}" * 1500 + "}}"),
+    ("100 definitions inside each other", {"response_format": rf(chain(100))}),
+    ("more than 16 KiB", {"response_format": rf({"type": "object", "description": "x" * 17000})}),
+    ("1,100 choices", {"response_format": rf({"enum": list(range(1100))})}),
+    ("a pattern of many groups", {"response_format": rf({"type": "string", "pattern": "(" * 40 + "a" + ")" * 40})}),
+    ("a pattern that counts too far", {"response_format": rf({"type": "string", "pattern": "(a{60}){60}"})}),
+    ("a bias on no token", {"logit_bias": {"9999999": 1}}),
+    ("a bias over 100", {"logit_bias": {"5": 101}}),
+    ("1,025 biases", {"logit_bias": {str(i): 1 for i in range(1025)}}),
+    ("21 top_logprobs", {"logprobs": True, "top_logprobs": 21}),
+    ("top_logprobs alone", {"top_logprobs": 2}),
+]
+
+
+class Rows:
+    """The file of logits between the two engines: {u64 rows, rows from offset 4096}."""
+
+    def __init__(self, path):
+        self.path = path
+        self.clear()
+
+    def clear(self):
+        with open(self.path, "wb") as f:
+            f.truncate(4096)
+
+    def count(self):
+        with open(self.path, "rb") as f:
+            return struct.unpack("<Q", f.read(8))[0]
+
+    def rewind(self):
+        with open(self.path, "r+b") as f:
+            f.write(bytes(8))
+
+
+class NoRows:
+    """on a card: each engine has its own logits"""
+    clear = rewind = lambda self: None
+    count = lambda self: 0
+
+
+def plain(text):
+    return re.sub(r'"id":"chatcmpl-[0-9a-f]+"|"created":\d+', "", text)
+
+
+def follows(text, schema):
+    v = json.loads(text)
+    if schema is INVOICE:
+        return list(v) == INVOICE["required"] and v["currency"] in ("USD", "EUR", "GBP") and re.fullmatch(r"\d{4}-\d\d-\d\d", v["date"]) is not None
+    return True
+
+
+# ---- the worker protocol itself ----
+def frame(typ, payload):
+    return struct.pack("<IBBH", len(payload), 1, typ, 0) + payload
+
+
+def generate(flags, extra=b"", maxtok=4, topn=0, ids=(5, 6, 7), temp=0.0):
+    return frame(1, struct.pack("<IIffQII", flags, maxtok, temp, 0.95, 7, 1, topn) + struct.pack("<II", 1, len(ids)) + struct.pack("<%dI" % len(ids), *ids) + extra)
+
+
+def bias(*entries, n=None):
+    return struct.pack("<I", len(entries) if n is None else n) + b"".join(struct.pack("<If", i, b) for i, b in entries)
+
+
+def grammar(kind, schema=b"", n=None):
+    return struct.pack("<II", kind, len(schema) if n is None else n) + schema
+
+
+class Worker:
+    def __init__(self, engine, model, ctx, mode, **env):
+        ple = ["--ple", model + ".ple"] if os.path.exists(model + ".ple") else []
+        self.p = subprocess.Popen([engine, "-m", model, "-c", str(ctx), "-t", str(os.cpu_count()), mode, *ple, "--worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=dict(os.environ, **env))
+        typ, p = self.read()
+        assert typ == 0x81
+        self.ctx = struct.unpack_from("<I", p, 8)[0]
+
+    def read(self):
+        n, _, typ, _ = struct.unpack("<IBBH", self.p.stdout.read(8))
+        return typ, self.p.stdout.read(n)
+
+    def ask(self, fr):
+        """every frame up to DONE or ERROR; DONE without its times and its cache position (the CPU engine closes the turn
+        there, and the GPU engine, which keeps no conversation, does not)"""
+        self.p.stdin.write(fr)
+        self.p.stdin.flush()
+        out = []
+        while True:
+            typ, p = self.read()
+            if typ == 0x83:
+                p = p[:16]
+            out.append((typ, p))
+            if typ in (0x83, 0x84):
+                return out
+
+    def close(self):
+        self.p.stdin.close()
+        return self.p.wait()
+
+
+RESET, SEED, LP, BI, GR = 1, 4, 8, 16, 32
+B = RESET | SEED | BI
+G = RESET | SEED | GR
+FRAMES = [
+    ("a bias block", generate(B, bias((5, 1.0), (6, -100.0)))),
+    ("no bias block", generate(B)),
+    ("a bias block cut short", generate(B, bias((5, 1.0), n=2))),
+    ("a bias block of no entries", generate(B, bias())),
+    ("a bias block of 1,025", generate(B, bias(*[(5, 1.0)] * 1025))),
+    ("a bias block of 1,024", generate(B, bias(*[(5, 0.01)] * 1024))),
+    ("a count of 4,294,967,295", generate(B, bias((5, 1.0), n=0xFFFFFFFF))),
+    ("a bias that is a NaN", generate(B, bias((5, float("nan"))))),
+    ("a bias that is infinite", generate(B, bias((5, float("-inf"))))),
+    ("a bias on id 4,294,967,295", generate(B, bias((0xFFFFFFFF, 1.0)))),
+    ("bytes after the bias block", generate(B, bias((5, 1.0)) + b"\0")),
+    ("a bias block without its flag", generate(RESET | SEED, bias((5, 1.0)))),
+    ("any object", generate(G, grammar(1))),
+    ("any object with a text", generate(G, grammar(1, b"{}"))),
+    ("a grammar of kind 3", generate(G, grammar(3, b"{}"))),
+    ("a grammar of kind 0", generate(G, grammar(0))),
+    ("a schema longer than its frame", generate(G, grammar(2, b"{}", n=3))),
+    ("a schema of 4,294,967,295 bytes", generate(G, grammar(2, b"{}", n=0xFFFFFFFF))),
+    ("an empty schema", generate(G, grammar(2))),
+    ("a schema with a NUL", generate(G, grammar(2, b'{"type":\0"null"}'))),
+    ("bytes after the schema", generate(G, grammar(2, b"{}") + b"x")),
+    ("bias and schema", generate(B | GR, bias((5, 1.0)) + grammar(2, b'{"type":"null"}'))),
+    ("schema and bias, the wrong way round", generate(B | GR, grammar(2, b'{"type":"null"}') + bias((5, 1.0)))),
+    ("log-probabilities of 0", generate(RESET | SEED | LP)),
+    ("log-probabilities of 20", generate(RESET | SEED | LP, topn=20)),
+    ("log-probabilities of 21", generate(RESET | SEED | LP, topn=21)),
+    ("a count without log-probabilities", generate(RESET | SEED, topn=1)),
+    ("the three, max_tokens 0", generate(B | GR | LP, bias((5, 1.0)) + grammar(1), maxtok=0, topn=2)),
+    ("the three, no prompt", generate(B | GR | LP, bias((5, 1.0)) + grammar(1), ids=())),
+    ("a refused schema and no prompt", generate(G, grammar(2, b'{"x":1}'), ids=())),
+]
+SCHEMA = json.dumps(TREE).encode()
+FRAMES += [
+    ("40 tokens of a schema", generate(G, grammar(2, SCHEMA), maxtok=40)),
+    ("40 tokens of a schema, sampled", generate(G, grammar(2, SCHEMA), maxtok=40, temp=0.9)),
+    ("40 tokens, sampled, with log-probabilities", generate(RESET | SEED | LP, maxtok=40, topn=5, temp=1.1)),
+    ("40 tokens, sampled, with a bias", generate(B, bias((5, 3.0), (300, 20.0)), maxtok=40, temp=1.2)),
+    ("40 tokens with the three, sampled", generate(B | GR | LP, bias((5, 3.0)) + grammar(1), maxtok=40, topn=3, temp=0.8)),
+    ("40 tokens, sampled, none of the three", generate(RESET | SEED, maxtok=40, temp=0.8)),
+]
+
+
+def mutated(rng, n):
+    """frames of the three blocks with bytes changed after the fixed part"""
+    out = []
+    for i in range(n):
+        s = json.dumps(rng.choice([INVOICE, TREE, {"type": "string", "pattern": "a+b?"}, {"enum": [1, "a", None]}])).encode()
+        f = bytearray(generate(B | GR | LP, bias((5, 1.0), (9, -2.0)) + grammar(2, s), maxtok=2, topn=1))
+        for _ in range(rng.randint(1, 4)):
+            f[rng.randrange(40 + 20, len(f))] = rng.choice((0, 0xFF, 34, 123, 125, rng.randrange(256)))
+        out.append(("changed bytes %d" % i, bytes(f)))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for o in ("--server", "--cpu", "--cpu35", "--gpu"):
+        ap.add_argument(o, required=True, type=os.path.abspath)
+    ap.add_argument("--ctx", type=int, default=R.CTX)
+    ap.add_argument("--card", action="store_true")
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--mutations", type=int, default=300)
+    ap.add_argument("models", nargs="+")
+    a = ap.parse_args()
+    R.CTX, bad, done = a.ctx, 0, 0
+
+    def check(what, ok, info=""):
+        nonlocal bad, done
+        bad += not ok
+        done += 1
+        print("%s  %s%s" % ("ok  " if ok else "FAIL", what, "  " + info if info else ""), flush=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        rows, build = NoRows() if a.card else Rows(os.path.join(td, "rows")), os.path.join(td, "BUILD.JSON")
+        with open(build, "w") as f:
+            json.dump({"engine": {"version": "1.2.3", "revision": "abc"}}, f)
+
+        def wrap(name, engine):
+            if a.card:
+                return engine
+            p = os.path.join(td, name)
+            with open(p, "w") as f:
+                f.write('#!/bin/sh\nexec 9<>"%s"\nexec "%s" "$@"\n' % (rows.path, engine))
+            os.chmod(p, 0o755)
+            return p
+
+        for m in a.models:
+            with open(m, "rb") as f:
+                head = f.read(4096)
+            cpu_engine = wrap("cpu", a.cpu35 if b"qwen35" in head or b"qwen4exp" in head else a.cpu)
+            gpu_engine = wrap("gpu", a.gpu)
+            # Gemma 4's small files have rows that no card has run: they start in fast mode with TIE_FAST=t alone
+            untried = b"gemma4" in head and not a.card
+            os.environ.pop("TIE_FAST", None)
+            if untried:
+                os.environ["TIE_FAST"] = "t"
+            first = Worker(gpu_engine, m, a.ctx, "--fast" if untried else "--exact")
+            ctx = first.ctx
+            first.close()
+            # (Qwen4's small file has a context of 64 on a GPU: the server's prompts don't fit, the frames do)
+            for mode in () if ctx < 100 else ("--fast",) if untried else ("--exact",) if a.card else ("--exact", "--fast"):
+                name = "%s %s" % (os.path.basename(m), mode[2:])
+                gpu = R.Server(a.server, gpu_engine, m, mode, build)        # (first: it refuses files that no card has run)
+                cpu = R.Server(a.server, cpu_engine, m, mode, build)
+
+                def both(q):
+                    body = q if isinstance(q, bytes) else json.dumps(q).encode()
+                    rows.clear()
+                    c = cpu.post(body)
+                    made = rows.count()
+                    rows.rewind()
+                    g = gpu.post(body)
+                    return body, c, g, made, rows.count()
+
+                def same(what, q, status=200):
+                    body, c, g, made, read = both(q)
+                    ok = c[0] == g[0] == status and plain(c[1]) == plain(g[1]) and made == read
+                    check("%s: %s" % (name, what), ok, "%d rows" % made if ok else "%d rows, %d read\n CPU %d %s\n GPU %d %s" % (made, read, c[0], c[1][:700], g[0], g[1][:700]))
+                    return ok, body, c, g
+
+                try:
+                    greedy = [("greedy, none of the three", {"max_tokens": 40}), ("greedy, none of the three, streamed", {"max_tokens": 40, "stream": True})]
+                    for what, q in [x for x in ANSWERED if x[0] in QUICK] if a.quick else ANSWERED + (greedy if a.card else []):
+                        q = dict({"seed": 3}, messages=[U("Give me " + what)], **q)
+                        if mode == "--exact":
+                            q["receipt"] = True
+                        ok, body, c, g = same(what, q)
+                        schema = q.get("response_format", {}).get("json_schema", {}).get("schema")
+                        if not ok or q.get("stream"):
+                            continue
+                        d = json.loads(g[1])
+                        if q.get("response_format") and d["choices"][0]["finish_reason"] == "stop":
+                            check("%s: %s: it is the schema's" % (name, what), follows(d["choices"][0]["message"]["content"], schema), repr(d["choices"][0]["message"]["content"][:80]))
+                        # tie replay asks without logprobs: a greedy answer is then a GPU's own argmax, which this one hasn't
+                        if mode == "--exact" and (a.card or not q.get("logprobs") or q.get("temperature") or "response_format" in q):
+                            for made, on, way in ((g[1], gpu, "the GPU's receipt on the GPU"), (g[1], cpu, "the GPU's receipt on the CPU"), (c[1], gpu, "the CPU's receipt on the GPU")):
+                                for n, b in (("answer", made.encode()), ("request", body)):
+                                    with open(os.path.join(td, n), "wb") as f:
+                                        f.write(b)
+                                rows.rewind()
+                                r = subprocess.run([sys.executable, R.TIE, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), "--url", on.url],
+                                                   capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build))
+                                line = (r.stdout + r.stderr).strip().split("\n")[0]
+                                check("%s: %s: %s" % (name, what, way), r.returncode == 0 and line.startswith("MATCH"), line[:70])
+                    if a.quick:
+                        continue
+                    if not a.card:
+                        rows.clear()
+                        s, t = gpu.post(json.dumps({"messages": [U("Hi")], "max_tokens": 5}).encode())
+                        check("%s: greedy, none of the three: no logits come to the host" % name, s == 200 and rows.count() == 0, "%d, %d rows" % (s, rows.count()))
+                        s, t = gpu.post(json.dumps({"messages": [U("Hi")], "max_tokens": 5, "response_format": JSON}).encode())    # (the file has no row for it)
+                        check("%s: logits that do not come out of the card's memory: an error" % name, s >= 500 and "choices" not in t, "%d %s" % (s, t.strip()[:110]))
+                    after = {"messages": [U("and now")], "max_tokens": 12, "temperature": 0.6, "seed": 2, "response_format": rf(TREE)}
+                    for what, q in REFUSED:
+                        msg = {"messages": [U("a")], "max_tokens": 4, "seed": 1}
+                        body = (json.dumps(msg)[:-1] + "," + q + "}").encode() if isinstance(q, str) else dict(q, **msg)
+                        t0 = time.time()
+                        ok, _, _, g = same("refused: " + what, body, 400)
+                        check("%s: refused: %s: at once" % (name, what), time.time() - t0 < 5, json.loads(g[1])["error"]["message"][:110] if g[0] == 400 else "")
+                    same("the request after them", after)
+                    if a.card:                                              # one slot: each waits for its turn, and nobody's request is in another's answer
+                        some = [dict(q, seed=8, max_tokens=24, messages=[U("Give me " + what)]) for what, q in ANSWERED if not q.get("stream")] + [dict(after, seed=i) for i in range(4)]
+                        alone, got = [plain(gpu.post(json.dumps(q).encode())[1]) for q in some], [None] * len(some)
+
+                        def one(k):
+                            while not got[k] or '"queue_full"' in got[k]:
+                                got[k] = plain(gpu.post(json.dumps(some[k]).encode())[1])
+                        ts = [threading.Thread(target=one, args=(k,)) for k in range(len(some))]
+                        [t.start() for t in ts]
+                        [t.join() for t in ts]
+                        check("%s: %d requests at once: each one's answer as alone" % (name, len(some)), got == alone, str([k for k in range(len(some)) if got[k] != alone[k]]))
+                    for q in (dict(after, max_tokens=300, stream=True), {"messages": [U("x")], "max_tokens": 300, "stream": True, "logprobs": True, "top_logprobs": 20, "logit_bias": {"5": 1}}):
+                        for on in (cpu, gpu):                               # the client leaves after the first piece
+                            rows.clear() if on is cpu else rows.rewind()
+                            req = urllib.request.Request(on.url + "/v1/chat/completions", data=json.dumps(q).encode())
+                            r = urllib.request.urlopen(req, timeout=60)
+                            r.read(300)
+                            r.close()
+                            time.sleep(0.5)
+                        same("the request after a client that left", after)
+                finally:
+                    cpu.close()
+                    gpu.close()
+            if a.quick:
+                continue
+            frames = FRAMES + mutated(random.Random(5), a.mutations)
+            for how, env in (("", {}), (", TIE_DRAFT=1", {"TIE_DRAFT": "1"})) if b"qwen4exp" in head else (("", {}),):
+                cw, gw = (Worker(e, m, ctx, "--fast" if untried else "--exact", **env) for e in (cpu_engine, gpu_engine))
+                off = []
+                for what, fr in frames:
+                    rows.clear()
+                    c, made = cw.ask(fr), rows.count()
+                    rows.rewind()
+                    g = gw.ask(fr)
+                    flags, _, temp = struct.unpack_from("<IIf", fr, 8)
+                    # (a greedy answer without any of the three is the null GPU's own)
+                    if (c != g or made != rows.count()) and (a.card or flags & (LP | BI | GR) or temp > 0 or c[-1][0] == 0x84):
+                        off.append((what, c[-1], g[-1]))
+                check("%s: %d frames, whole and damaged%s: the CPU engine's answers" % (os.path.basename(m), len(frames), how), not off, "" if not off else repr(off[:3])[:900])
+                check("%s: both workers end well" % os.path.basename(m), (cw.close(), gw.close()) == (0, 0))
+    print("choice_test: %s" % ("%d of %d FAILED" % (bad, done) if bad else "ok, %d checks" % done))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

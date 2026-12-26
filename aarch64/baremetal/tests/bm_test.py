@@ -931,12 +931,11 @@ REQUESTS = [
     ("no messages", {"messages": []}),
     ("missing messages", {"max_tokens": 5}),
     ("last not user", {"messages": [U("a"), {"role": "assistant", "content": "b"}]}),
-    ("bad role", {"messages": [U("a"), {"role": "tool", "content": "x"}, U("b")]}),
+    ("bad role", {"messages": [U("a"), {"role": "wizard", "content": "x"}, U("b")]}),
     ("content missing", {"messages": [{"role": "user"}]}),
     ("content a number", {"messages": [U("a"), {"role": "user", "content": 5}]}),
     ("n = 2", {"messages": [U("a")], "n": 2}),
     ("stop", {"messages": [U("a")], "stop": ["x"]}),
-    ("tools", {"messages": [U("a")], "tools": [{"type": "function"}]}),
     ("max_tokens 0", {"messages": [U("a")], "max_tokens": 0}),
     ("max_tokens too large", {"messages": [U("a")], "max_tokens": 100000}),
     ("temperature 3", {"messages": [U("a")], "temperature": 3}),
@@ -1124,12 +1123,17 @@ def cmd_server(args):
         fails += vec_compare(args, bport, gport)
         if args.vec_only:
             return fails
-        # logprobs: the Go front end answers them, the image refuses them
-        a = post(bport, "/v1/chat/completions", {"messages": [U("a")], "logprobs": True})
-        da = digest(a[0], a[1], a[2], False)
-        ok = da == (400, "invalid_request_error", "unsupported_parameter", "logprobs")
-        print("%s logprobs refused by the image          %s" % ("ok  " if ok else "FAIL", da))
-        fails += 0 if ok else 1
+        # what the Go front end answers and the image refuses: logprobs, and calls of functions (docs/TOOLS.md)
+        f = [{"type": "function", "function": {"name": "now"}}]
+        for name, body, code, param in (
+                ("logprobs", {"messages": [U("a")], "logprobs": True}, "unsupported_parameter", "logprobs"),
+                ("tools", {"messages": [U("a")], "tools": f}, "unsupported_parameter", "tools"),
+                ("a function's result", {"messages": [U("a"), {"role": "tool", "tool_call_id": "1", "content": "x"}]}, "invalid_value", "messages[1].role")):
+            a = post(bport, "/v1/chat/completions", body)
+            da = digest(a[0], a[1], a[2], False)
+            ok = da == (400, "invalid_request_error", code, param)
+            print("%s %-40s %s" % ("ok  " if ok else "FAIL", name + " refused by the image", da))
+            fails += not ok
         fails += server_only(args, bport)
         # curl, as a client we did not write (sends Expect: 100-continue for large bodies)
         if shutil.which("curl"):

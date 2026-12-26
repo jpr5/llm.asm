@@ -25,6 +25,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - gpt-oss-20b writes much faster on a Mac's GPU ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 
 **Fixed**
+- `tie verify` over plain HTTP now fails when the server's proof names a key of its HTTPS.  Before, somebody in between could pass such a proof on, and only a warning said that the connection wasn't encrypted.
 - On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
@@ -34,6 +35,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
 - A no-OS GPU image is now the same, byte for byte, each time it's built from the same files, and the model lies first on its disk.
 - `scripts/tie build --row qwen4-35b-a3b-ud-iq4_xs --form gpu` builds Qwen4's no-OS GPU image, from both of its files.
+- **HTTPS inside the no-OS image, to try out and review.**  `NOOS_HTTPS=1` builds it into the x86-64 images that prove what they run: a GPU's, the one for AWS, and the one for confidential VMs.  The key is made at each start, and the proof names it.  Nobody outside has audited it, so no released image has it ([docs](x86/baremetal/tls/README.md)).
 
 ## v0.8.7 (December 25, 2026)
 

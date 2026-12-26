@@ -112,7 +112,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 |---|---|---|---|
 | `net` `siphash` | 4 6 7 | Ethernet, ARP, IPv4, DHCP from anybody on the wire | `aarch64/baremetal/tests/sec_test.py: malformed` `aarch64/baremetal/tests/net_test.py: dhcp` `make test-baremetal-net-x86` |
 | `tcp` | 1 4 7 | segments from anybody | `aarch64/baremetal/tests/net_test.py: flood` `aarch64/baremetal/tests/net_test.py: isn` `make test-baremetal-tcp-x86` `make test-baremetal-sec-x86` |
-| `tls` | 1 3 4 7 8 | in the image with HTTPS (in no release yet): TLS records from anybody, for rustls and HACL\* ([x86/baremetal/tls](../x86/baremetal/tls/README.md)).  Four handshakes a round, 32 records without text for each connection, memory of its own for each | `make test-tls` `make fuzz-tls` `make test-baremetal-tls-x86` |
+| `tls` | 1 3 4 7 8 | in the image with HTTPS (in no release yet): TLS records from anybody, for rustls and HACL\* ([x86/baremetal/tls](../x86/baremetal/tls/README.md)).  Published holes in them: `scripts/ci/known-holes-tls.py`, each night.  Four handshakes a round, 32 records without text for each connection, memory of its own for each | `make test-tls` `make fuzz-tls` `make test-baremetal-tls-x86` `make test-baremetal-tls-nitro-x86` |
 | `http` | 1 3 4 5 | requests | `aarch64/baremetal/tests/sec_test.py: slowloris` `aarch64/baremetal/tests/sec_test.py: path_log` |
 | `api` `fmt` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `aarch64/baremetal/tests/sec_test.py: fuzz` `make test-baremetal-server-x86` `make test-fmt-x86` |
 | `vec` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `make test-vec-attack-a64` |
@@ -193,7 +193,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | host | kinds | what for, and how it's checked | tests |
 |---|---|---|---|
 | `github.com` `awscli.amazonaws.com` `dl.k8s.io` `get.helm.sh` | 6 | tools, by a sha256 in the script.  The benchmark scripts take llama.cpp by its tag | `scripts/dist/test.sh: cosign` |
-| `raw.githubusercontent.com` `static.rust-lang.org` | 6 | HACL\* and the Rust compiler for the image with HTTPS, each file by its sha256 (`x86/baremetal/tls/sources.pins`).  Its crates come from crates.io, by the sha256 in `Cargo.lock` | `make test-tls` |
+| `raw.githubusercontent.com` `static.rust-lang.org` `mirrors.edge.kernel.org` | 6 | HACL\*, the Rust compiler and gcc for the image with HTTPS, each file by its sha256 (`x86/baremetal/tls/sources.pins`).  Its crates come from crates.io, by the sha256 in `Cargo.lock` | `make test-tls` |
 | `huggingface.co` | 6 9 | models, by commit and sha256 (`scripts/dist/pins`) | `scripts/dist/test.sh: sha256` |
 | `git.kernel.org` | 6 | GPU firmware, by commit and sha256 | `make test-gpu-firmware` |
 | `codeload.github.com` | 6 | TIE's own source of one commit, on a test machine | none: the commit's hash is in the address, and the machine is deleted after the test |

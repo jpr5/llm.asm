@@ -1,8 +1,12 @@
 # HTTPS for the no-OS image
 
-Being built, and in no release.  It is meant for the image with attestation only.  The other no-OS images stay on plain HTTP behind a load balancer.
+Being built, and in no release.  It is a build option, off by default, for x86-64 images that prove what they run: the evidence names the key.  All others stay on plain HTTP behind a load balancer.  **Nobody outside has audited it.**  [REVIEW.md](REVIEW.md) is for whoever does.
 
-It works under QEMU and on confidential VMs, Azure's AMD SEV-SNP and Intel TDX and Google Cloud's Intel TDX, and the image's evidence names its key.  Nobody outside has audited it.
+| image | build it with | where it ran |
+|---|---|---|
+| for confidential VMs | `NOOS_HTTPS=1 ATTEST=1 scripts/dist/raw-image.sh`, or `make baremetal-x86-tls` | QEMU, Azure's AMD SEV-SNP and Intel TDX, Google Cloud's Intel TDX |
+| for CPUs, attests on AWS | `NOOS_HTTPS=1 scripts/dist/raw-image.sh`, or `make baremetal-x86-nitro-tls` | QEMU |
+| with an NVIDIA GPU (A10G, L4, L40S), attests on AWS | `NOOS_HTTPS=1 scripts/tie build --row ROW --form gpu --gpu FAMILY`, or `NOOS_HTTPS=1 scripts/gpu/bm.sh FAMILY` | QEMU, with a test engine |
 
 | part | whose code | checked how |
 |---|---|---|
@@ -18,13 +22,19 @@ It works under QEMU and on confidential VMs, Azure's AMD SEV-SNP and Intel TDX a
 - **The certificate vouches for nothing else.**  It is no authority, and it lasts 825 days, the most that Apple's clients take.
 - **A panic or no memory ends the connection, not the server.**  Rust can't go on after either.  So the call ends in `tls_abort`, and the caller drops the connection together with all its memory.  A connection takes about 19 kB.
 
+## Clients
+
+- **`tie start` and `tie verify`** hold the key of their connection to the evidence, and `curl.conf` pins it.
+- **Everything else can take the certificate from a file.**  When a server has passed, `tie verify --save DIR` writes `DIR/server.crt`, and `tie start` keeps one beside `curl.conf`.  OpenAI's programs for Python and Node take it from an environment variable ([START.md](../../../docs/START.md#using-the-server)).  The certificate is new at every start, so check again then.  That's wanted: what restarted could be something else.
+- **A certificate of your own isn't possible.**  Its private key would have to come through the user data, which people in your cloud account can read, or lie on the disk.  Then the key in the evidence would no longer be one that only this image has.
+
 ## In the image
 
 [platform/tls.asm](../platform/tls.asm) stands between TCP and HTTP in an image built with `BM_TLS`.  It is not there in the others, whose bytes are the same as before.
 
-- Everything on the port is HTTPS.  Nothing goes out in the clear, and plain HTTP gets no answer.
-- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is measured after the model ([ATTESTATION.md](../../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
-- **Trust the key, not the certificate's name.**  The certificate names the image's own address and `localhost`, and no address that a cloud gives it.
+- Everything on the port is HTTPS, and `tie start` looks for it on 8443.  Nothing goes out in the clear, and plain HTTP gets no answer.
+- The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is the last measurement ([ATTESTATION.md](../../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
+- **Trust the key, not the certificate's name.**  The certificate names the image's own address, the one that the cloud's metadata service says it has on the outside, and `localhost`.
 - Random numbers come from the CPU (RDSEED, or RDRAND).  Without them, or without AES-NI, the image stops and says so.
 - Up to four handshakes go on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.  So a new connection waits for two steps or more while the engine works, and that wait isn't taken off its time.
 - With `TIE_ATTEST_OPEN=1` in the user data, a client can check the server before it sends its token ([ATTESTATION.md](../../../docs/ATTESTATION.md#evidence-without-a-token)).
@@ -40,6 +50,9 @@ make fuzz-tls       # x86-64 Linux with clang: more of those, found by libFuzzer
 make baremetal-x86-tls BMX_ENGINE=asmllm    # build/x86/bm/tls-asmllm/BOOTX64.EFI
 make test-baremetal-tls-x86                 # that image in QEMU: the ordinary images' tests over HTTPS, and more
 make test-baremetal-tls-evidence-x86        # its evidence, with stand-ins for Azure's and Google's hardware
+make baremetal-x86-nitro-tls BMX_ENGINE=asmllm  # build/x86/bm/nitro-tls-asmllm/BOOTX64.EFI, for AWS
+make test-baremetal-tls-nitro-x86           # the evidence of that one and of a GPU's, with a stand-in for NitroTPM
+python3 scripts/ci/known-holes-tls.py       # published holes in all of this. Needs a network
 ```
 
-`sources.pins` and `Cargo.lock` name every file by its sha256.  To move to another version, change them, run `make test-tls`, and read what changed.
+`sources.pins` and `Cargo.lock` name every file by its sha256: HACL\*, the crates, the Rust compiler, and gcc with binutils, as kernel.org builds them.  `include/` stands in for the C library's headers, so nothing of the build machine gets into `tls.o`.  To move to another version, change them, run `make test-tls`, and read what changed.

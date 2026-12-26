@@ -142,6 +142,32 @@ func TestReplaySays(t *testing.T) {
 			t.Errorf("%s: exit %d\n%s", c[0], code, out)
 		}
 	}
+	// a server whose context was full before the answer's end
+	answered := func(ctx, prompt, out int, finish string) string {
+		return strings.NewReplacer(`"context":2048`, fmt.Sprintf(`"context":%d`, ctx), `"tokens":1}`, fmt.Sprintf(`"tokens":%d}`, prompt), `"tokens":2,`, fmt.Sprintf(`"tokens":%d,`, out),
+			`"length"`, `"`+finish+`"`, `"output":{"sha256":"00`, fmt.Sprintf(`"output":{"sha256":"%02d`, out%100)).Replace(receipt)
+	}
+	for _, c := range []struct {
+		what, rec, now string
+		says           bool
+	}{
+		{"full", answered(8192, 2025, 53, "length"), answered(2048, 2025, 24, "length"), true},
+		{"full, one token less", answered(8192, 2025, 53, "stop"), answered(2048, 2025, 23, "length"), true},
+		{"not full", answered(8192, 2025, 53, "length"), answered(2048, 2025, 22, "length"), false},
+		{"as long a context", answered(2048, 2025, 53, "length"), answered(2048, 2025, 24, "length"), false},
+		{"it ended by itself", answered(8192, 2025, 53, "length"), answered(2048, 2025, 24, "stop"), false},
+		{"more tokens there", answered(8192, 2025, 53, "length"), answered(2048, 2025, 54, "length"), false},
+	} {
+		s.answer = `{"receipt":` + c.now + `}`
+		code, out := replayed(t, "", write(t, dir, "receipt.json", c.rec), req, "--url", s.URL)
+		if code != 1 || !strings.Contains(out, "NO MATCH: output.tokens") || strings.Contains(out, "CTX_LEN=8192") != c.says {
+			t.Errorf("%s: exit %d\n%s", c.what, code, out)
+		}
+	}
+	s.answer = `{"receipt":` + answered(2048, 2020, 20, "stop") + `}` // within both contexts: the same answer, and the context isn't compared
+	if code, out := replayed(t, "", write(t, dir, "receipt.json", answered(8192, 2020, 20, "stop")), req, "--url", s.URL); code != 0 {
+		t.Errorf("a longer context: exit %d\n%s", code, out)
+	}
 	// a whole answer with calls: their ids are new each time, their names and arguments are not
 	withCall := func(id, args string) string {
 		return `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"` + id +

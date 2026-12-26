@@ -93,6 +93,27 @@ func corrected(rec, now any) string {
 		"  (docs/EXACT.md, \"Corrections to 0.1\")", at[0], at[1], at[2], arithmetic, on)
 }
 
+// cutShort is what to say when the replay's answer ended because that server's context was full, and the receipt's
+// server had a longer one: then the answer isn't checked to its end, which is no sign of a change.
+func cutShort(rec, now any) string {
+	n := func(r any, f string) float64 {
+		x, ok := number(field(r, f))
+		if !ok {
+			return 0
+		}
+		v, _ := x.Float64()
+		return v
+	}
+	had, has := n(rec, "settings.context"), n(now, "settings.context")
+	if has <= 0 || had <= has || n(now, "prompt.tokens")+n(now, "output.tokens") < has || n(now, "output.tokens") >= n(rec, "output.tokens") ||
+		plain(field(now, "output.finish_reason")) != "length" {
+		return ""
+	}
+	return fmt.Sprintf("  this alone does not mean that the receipt or the answer was changed: the replay's answer ended where that server's\n"+
+		"  context of %.0f tokens was full, and the receipt's server had %.0f. Start the server with CTX_LEN=%.0f. If it still\n"+
+		"  takes fewer, its memory or the model file's own context is the limit (docs/RECEIPTS.md)", has, had, had)
+}
+
 type part struct {
 	name  string
 	value any
@@ -510,6 +531,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 			say("  the output tokens are %s", map[bool]string{true: "the same", false: "different"}[same])
 		}
 		if c := corrected(rec, now); !same && c != "" {
+			say("%s", c)
+		}
+		if c := cutShort(rec, now); !same && c != "" {
 			say("%s", c)
 		}
 		return false, nil

@@ -138,6 +138,15 @@ def main():
         rc, got, t = mode({}, [a.gpu, "-m", f32, "-c", "auto", "-t", "1", "--worker"])
         check("F32 ssm_alpha in a shape that has run: upstream's engine, as before",
               rc == 0 and "upstream's Qwen3.5 engine instead" in t and "tie-gpu: READY" in t, "%d: %s" % (rc, t.rstrip().split("\n")[-1]))
+        with open(f32, "rb") as f:
+            head = f.read(4096)
+        own, ctx = struct.unpack_from("<I", head, head.index(b".context_length") + 19)[0], re.search(r"READY: vocabulary \d+, context (\d+)", t)
+        check("... with a context of the file's own at most", ctx and own < 65536 and int(ctx[1]) == own, "%s of %d" % (ctx and ctx[1], own))
+        for asked, says in ((own + 1, True), (65536, True), (own, False), (own - 1, False)):
+            rc, got, t = mode({}, [a.gpu, "-m", f32, "-c", str(asked), "-t", "1", "--worker"])
+            line = "tie-gpu: -c %d: the context is %d, the model file's own\n" % (asked, own)
+            check("... and says so with -c %d: %s" % (asked, says), rc == 0 and (line in t) == says and ("tie-gpu: -c " in t) == says
+                  and "context %d (the engine's" % min(asked, own) in t, t.rstrip().split("\n")[-1])
         prog = open(a.gpu, "rb").read()
         at = prog.find(b"NULLVRAM") + 8
         small = os.path.join(td, "tie-gpu")

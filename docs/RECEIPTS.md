@@ -54,6 +54,12 @@ NO MATCH: arithmetic: the receipt has "tie-exact/0.1", the replay "tie-exact/0.2
 
 Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt or can't be read, options that don't go together. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. When the tokens differ too, and one of the two releases is from before one that [corrected an error](EXACT.md#corrections-to-01), `tie replay` says that the correction can be the reason: replay such a receipt on the release that made it. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
 
+### The context length
+
+`settings.context` says how many tokens the server had room for.  It isn't compared, because a longer context doesn't change an answer that fits both.  But an answer that needs more room than the replaying server has ends early there, and `tie replay` says "no match" with that reason; a prompt that doesn't fit is refused (exit status 2).  Start the server with the receipt's `CTX_LEN` then.
+
+An engine takes no more than the model file's own `context_length`.  Up to v0.8.7 the GPU engine did for Qwen3.5, 3.6, 3.8 and Qwen4 files that say less than 65,536.  A receipt for an answer past the file's own context replays only on an NVIDIA GPU, with the release that made it.
+
 ## Signed receipts
 
 A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.  The no-OS image does it [another way](#receipts-of-the-no-os-image).

@@ -50,4 +50,5 @@
 %define FI_KIND         16              ; u32 chat template (server/archtmpl.go), 0: Qwen's ChatML
 %define FI_THINK        20              ; u32 what a think switch can do (bm.inc EI_THINK)
 %define FI_DAY          24              ; u32 the date in FE_CHAT's prompt, days since 1970; 0: none
-%define FI_SIZE         28
+%define FI_CTX          28              ; u32 the model file's own context, as the CPU engine takes it
+%define FI_SIZE         32

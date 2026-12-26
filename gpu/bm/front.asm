@@ -97,6 +97,8 @@ fe_init:
     mov [r8+CTX_EOS_2],rax
     mov [r9+FI_EOS2],eax
     mov dword [r9+FI_KIND],0
+    mov eax,[rbx+HDR_MAX_SEQ_LEN]
+    mov [r9+FI_CTX],eax
     mov rax,[rbx+HDR_OFF_TOKENIZER]
     add rax,rbx
     mov rcx,[rax+TOKH_OFF_B2T]

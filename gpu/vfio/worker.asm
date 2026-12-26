@@ -133,6 +133,7 @@
 %define WR_FATAL        3
 
 extern engine_load, engine_init, engine_info, engine_step, engine_cancel
+extern engine_file_ctx                 ; the model file's own context
 extern engine_frame, engine_front, engine_keeps ; a frame's request; the front end's table; a prompt's start is kept
 extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
 extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
@@ -395,6 +396,25 @@ lv_main:
     jz .cap
     cmp rcx,rax
     cmovb rax,rcx
+    jbe .cap
+    push rax
+    push rax
+    KPUTS "tie-gpu: -c "
+    mov rdi,[rel g_ctx_arg]
+    call kputu
+    KPUTS ": the context is "
+    mov rdi,[rel g_engine_ctx]
+    call kputu
+    call engine_file_ctx
+    cmp rax,[rel g_engine_ctx]
+    jne .less
+    KPUTS `, the model file's own\n`
+    jmp .said
+.less:
+    KPUTS `, the most that the engine takes by itself for this model file here\n`
+.said:
+    pop rax
+    pop rax
 .cap:
     mov [rel g_cap],rax
     mov [rel g_ctx],rax                 ; the engine's own checks: that context

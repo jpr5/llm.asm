@@ -615,6 +615,14 @@ def main():
                 first = Worker(gpu_engine, m, R.CTX, "--fast" if untried else "--exact")
                 ctx = first.ctx
                 first.close()
+            if not a.card and ctx >= 100:                                   # (a longer -c than the file's own context: both go down to that)
+                for asked in (a.ctx, 65536, 1000):
+                    got = []
+                    for e in (cpu_engine, gpu_engine):
+                        w = Worker(e, m, asked, "--fast" if untried else "--exact")
+                        got.append(w.ctx)
+                        w.close()
+                    check("%s: -c %d: the CPU engine's context" % (os.path.basename(m), asked), got[0] == got[1], str(got))
             # (Qwen4's small file has a context of 64 on a GPU: the server's prompts don't fit, the frames do)
             for mode in () if ctx < 100 else ("--fast",) if untried else ("--exact",) if a.card else ("--exact", "--fast"):
                 name = "%s %s" % (os.path.basename(m), mode[2:])

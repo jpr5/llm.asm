@@ -195,7 +195,7 @@ extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> ra
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
-global engine_frame, engine_front, engine_keeps
+global engine_frame, engine_front, engine_keeps, engine_file_ctx
 global g_exact_ask, g_ple, g_ctx, g_full
 global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask
 global g_lhost                          ; (gpu/bm/null: a test's logits)
@@ -506,7 +506,17 @@ engine_init:
     lea rdi,[rel g_info]
     mov rax,[rel g_ops+56]              ; get_info
     call call_es
+    ; its context, and never more than the file's own, as on a CPU (the graph programs keep to that by themselves,
+    ; upstream's Qwen3.5 engine doesn't)
     mov rax,[rel g_info+LI_CTX_MAX]
+    mov rcx,[rel g_fe]
+    mov rcx,[rcx+FE_DATA]
+    mov ecx,[rcx+FI_CTX]
+    test ecx,ecx
+    jz .ctx
+    cmp rax,rcx
+    cmova rax,rcx
+.ctx:
     mov [rel g_ctx],rax
     ; the prompt's ids (a frame's at most: one a byte), one group's of a SCORE
     ; or POINT, a CHAT segment's text, a frame of the API's
@@ -1001,6 +1011,13 @@ engine_info:
 
 engine_slots:
     mov eax,[rel g_nslots]
+    ret
+
+; engine_file_ctx() -> rax = the model file's own context (0: it has none)
+engine_file_ctx:
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_DATA]
+    mov eax,[rax+FI_CTX]
     ret
 
 ; engine_beats() -> rax = a number that moves while a step is under way: the

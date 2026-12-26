@@ -402,6 +402,15 @@ These are small random files with the layout of ggml-org's Q4_0 file (`synth-nm3
 | `models_test.py`'s `load-q40`, `nemotron-35`, `ask-nemotron-35` against the reference | the same, both engines | the contract's bytes |
 | Q4_0 blocks decoded by `scripts/gguf_to_asmbin.py` against the `gguf` package | the same | bit for bit |
 
+## Mixtures of experts in groups of 16 rows: real files
+
+The files are those of `scripts/dist/pins`, each checked against its sha256 on the machine.  The machines were an m8g.4xlarge (Graviton4), an m6g.4xlarge (Graviton2, no i8mm), an m7i.4xlarge (Sapphire Rapids, AMX) and an m7a.4xlarge (Zen 4), at 16 threads, on December 25, 2026.
+
+| Check | Result |
+|---|---|
+| The five recorded reference answers in exact mode (`tests/exact/answers.py run`): Nemotron 3 Nano 30B-A3B, gpt-oss-20b, Gemma 4 26B-A4B UD-Q4_K_M, Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Qwen4-35B-A3B UD-IQ4_XS | 5 of 5 for each model on each machine |
+| The 64 tokens written in exact mode after prompts of 512 and 2,048 tokens, three times each: Nemotron 3 Nano 30B-A3B, Gemma 4 26B-A4B and Qwen3-30B-A3B | the same text every time and on all four machines |
+
 ## Mixtures of experts in groups of 16 rows: generated files
 
 How the experts are laid out: [DESIGN.md](../aarch64/DESIGN.md).  These are small random files of each family; ARM64 ran under qemu on an x86-64 machine (Zen 4), December 25, 2026.

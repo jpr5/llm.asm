@@ -1387,25 +1387,42 @@ rows are adjacent in device memory.
 
 ### Several requests in one pass (`tieops slots`)
 
-`runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Only
-`tieops MODEL slots START P FILE [START P FILE ..]` uses it, for Qwen3; the container and the images still run one request at a time.  It hasn't run on a card.
+`runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Two
+programs use it, for the architectures in `s_sl_archs`: `tieops MODEL slots START P FILE [START P FILE ..]`, and the container's worker when it's started with `--slots N` (`gpu/bm/many.inc`, below).
+The container asks for one slot, so it still runs one request at a time.
 
 - The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
 - An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request: on its rows, on its part of the caches (`g_st_bytes` apart), and with a
-  state block of its own, 64 bytes each from 0x400 on (`OPA_STATE`).  A request that writes takes the kernels for one token; RoPE and attention follow each other, so
-  fast mode's fused kernel takes them.  A piece takes a chunk's.  The head runs once a request that has a token to choose.
+  state block of its own, `SL_BLOCK` bytes each from 0x400 on (`OPA_STATE`).  A request that writes takes the kernels for one token; RoPE and attention follow each other, so
+  fast mode's fused kernel takes them.  A piece takes a chunk's.
+- The writers' own calls run side by side (`encoders/qmd3_side.inc`): a lane a request, each lane's launches a chain with a semaphore, and the channel goes on when all have
+  released theirs.  What such a kernel keeps in scratch memory until it is done is a part of its own for each lane.  `TIE_LANES=0` leaves them one after the other.
+- The head runs once, on a row of each request that has a token to choose (`sl_head`).  Each token is then chosen on its own.
+- Matrix products take `exact_gemmf.inc`'s tiles of 64 matrix rows by 16 tokens, for Q4_K, Q6_K and Q8_0: with so few tokens the time goes into reading the matrix, and a tile reads
+  each weight once.  Fast mode takes them too, with exact mode's norm, SwiGLU and int8 rows (`ops_rows_x`).  So only attention is fast mode's own there, and what a request gets from the
+  other ops doesn't depend on who runs beside it.  No card has run these tiles yet: `TIE_EXACT=t` or `TIE_FAST=t` takes them.
+- A matrix that no tile takes, for example the head's when the vocabulary isn't a multiple of 64, is read once a token.
+- How far apart an activation's rows are goes by the op that wrote them last (`sl_now`), not by the size that the program declares: Gemma 4's q | k | v has another width in each kind of layer.
+- A mixture's experts are read by lists from 8 rows on (`TIE_LISTS=N`), an expert's weights once for all the rows that go to it.  With fewer rows each token's own product reads them.
 - Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`, `sl_kind`).  In exact mode a prompt's tokens read the Q8_0 rows of a layer that has Q6_K
-  matrices, a generated one the file's own rows, also beside others.  `newx_rows.inc` has a row for several of the latter: `k_x_gr_q6k`, a workgroup row for each token.
+  matrices, a generated one the file's own rows, also beside others.
   In a pass with both kinds such a matrix is two products (`sl_mat2`).  Its input is made for each when the op before it writes int8 rows alone, as exact mode's SwiGLU does.
-- So a request's logits in exact mode are the bytes that it has alone.  Fast mode uses a prompt's kernels for the matrices, which round differently from a step's.
+- So a request's logits in exact mode are the bytes that it has alone.
 - A prompt that comes while others write is read beside them, `TIE_PIECE` tokens a pass (64; 0: alone, before the others go on), one prompt at a time.  In fast mode a piece has at least 33 tokens:
   attention's kernels for fewer don't write float32 rows.  A shorter prompt is read alone there.
-- While the same requests write and nobody's prompt is read, the graph stays.  Only state blocks and ids change.  `enc_again` first makes one chain of its two segments.  It's recorded again
+- While the same requests write and nobody's prompt is read, the graph stays.  Only state blocks and ids change.  `enc_again` first makes one graph of its two segments.  It's recorded again
   when a request comes or ends, when attention's kernels change (`pack_regime`), or after any other graph recorded per run, which takes its place.
 - A request that is alone in a pass takes the ordinary decode graph.
+- A pass that doesn't fit is refused before anything is written (`sl_fits`): more than 16 requests with the piece's, more than 512 rows, a request twice, one that isn't there, a position past the context.
 
 `make test-gpu-slots` checks the bytes on the emulator against each request alone and against the contract's own model: requests that come and end at different passes, prompts that join in the middle and end
-inside a piece or on a piece of one token, a graph that is run again.  It also builds the runtime with the choice of rows made by their number, and has to find that.
+inside a piece or on a piece of one token, a graph that is run again.  The lanes run in both orders, and a launch that touches what one beside it wrote is an error.  It also builds the runtime with the
+choice of rows made by their number, and has to find that; and it asks for passes that don't fit.
+
+`gpu/bm/many.inc` keeps a record for each slot: its prompt, how much of it is read, who chooses its tokens, its counts.  `many_step` sends what each request chose, ends those that are done and runs one pass.
+The worker looks for frames between two passes, so a request comes, or is cancelled, within one pass.  A SCORE or a POINT runs alone, when no slot has a request; else it gets ERROR 13, as a GENERATE for a busy slot does.
+When a pass fails, each request in it ends with ERROR 16.
+`make test-gpu-slots-worker` checks the frames without a GPU.
 
 ## Kernel packs
 

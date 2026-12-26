@@ -4,3 +4,7 @@
 ; ============================================================================
 %define XGL_SHM_Q4K 0x13000
 %define XGL_SHM_Q80 0xd800
+; exact_gemmf.inc's
+%define XGF_SHM_Q4K 0x8800
+%define XGF_SHM_Q6K 0xb000
+%define XGF_SHM_Q80 0x7000

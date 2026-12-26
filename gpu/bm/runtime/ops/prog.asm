@@ -4453,6 +4453,24 @@ alloc_forms:
     test rax,rax
     jnz .oom
 .fx:
+%ifdef OPS_SLOTS
+    cmp dword [rel sl_n],2              ; several requests: fast mode's rows are read by exact mode's products
+    jb .one                             ; (ops_rows_x)
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .one
+    push qword [rel ops_mode]
+    push rbx
+    mov dword [rel ops_mode],PM_EXACT
+    mov edi,[rel ops_ctx+OC_FAM]
+    mov rsi,[rel g_maxk]
+    call pack_forms_alloc
+    pop rbx
+    pop rcx
+    mov [rel ops_mode],ecx
+    test rax,rax
+    jnz .oom
+.one:
+%endif
     ; argmax scratch, 4 KiB of device memory
     mov edi,4096
     xor esi,esi

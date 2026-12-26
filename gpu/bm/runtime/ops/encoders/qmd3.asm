@@ -111,7 +111,8 @@ default rel
 %define GRA_TAIL        32              ; u64 host address of the last QMD
 %define GRA_ARMED       40              ; u32 1: run by fam_turn (enc_run)
 %define GRA_LANES       44              ; u32 1: two lanes, submitted by ln_submit (qmd3_lanes.inc),
-                                        ; 2: branches, by fk_submit (qmd3_forks.inc)
+                                        ; 2: branches, by fk_submit (qmd3_forks.inc), 3: requests
+                                        ; side by side, by side_submit (qmd3_side.inc)
 
 %define MAX_IMAGES      8
 
@@ -484,6 +485,15 @@ enc_end:
     mov eax,[rbx+GRA_N]
     test eax,eax
     jz .ok
+%ifdef OPS_SLOTS
+    cmp dword [rel enc_side],0          ; requests side by side (qmd3_side.inc)
+    je .no_side
+    cmp dword [rel enc_forks],0
+    je .no_side
+    call enc_end_side
+    jmp .r
+.no_side:
+%endif
     cmp dword [rbx+GRA_DYN],0
     jne .linked
 %ifdef OPS_DRAFT
@@ -736,6 +746,11 @@ enc_submit:
 %ifdef OPS_DRAFT
     cmp dword [rdi+GRA_LANES],1
     je ln_submit
+%ifdef OPS_SLOTS
+    cmp dword [rdi+GRA_LANES],3
+    je side_submit
+%endif
+    cmp dword [rdi+GRA_LANES],1
     ja fk_submit
 %endif
     push rbx
@@ -1058,6 +1073,9 @@ enc_flush:
 %ifdef OPS_DRAFT
 %include "encoders/qmd3_lanes.inc"
 %include "encoders/qmd3_forks.inc"
+%ifdef OPS_SLOTS
+%include "encoders/qmd3_side.inc"
+%endif
 %endif
 
 enc_cur_graph:
@@ -1075,6 +1093,10 @@ global enc_lane, enc_forks
 global dev_of
 enc_lane:       dd 0                    ; the lane of the launches asked for from now on
 enc_forks:      dd 0                    ; 1: the graph being recorded has branches
+%ifdef OPS_SLOTS
+global enc_side
+enc_side:       dd 0                    ; 1: ... which are requests', side by side (slots.inc)
+%endif
 %endif
 align 8
 enc_prof_meta:  dq PROF_META            ; the host's buffer: where its records begin

@@ -17,7 +17,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n')
+                          '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n%include "exact_gemml.inc"\n%include "exact_gemmf.inc"\n')
     return K
 
 
@@ -216,6 +216,9 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
     if typ == "q4k":
         g = XL.q4k_gguf(rng, M, K_)
         refrows, dev, wt, kname = XL.q4k_ref_rows(g, K_), XL.q4k_dev_rows(g, K_), XL.REF_Q4_K, "k_x_mm_q4k"
+    elif typ == "q6k":
+        g = XL.q6k_gguf(rng, M, K_)
+        refrows, dev, wt, kname = g, XL.q6k_dev_rows(g, K_), XL.REF_Q6_K, ""
     else:
         refrows = XL.q8_rows(rng, M, K_)
         pad = (-refrows.shape[1]) % 16
@@ -228,14 +231,17 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0, kern2=""):
             row = np.ascontiguousarray(refrows[r])
             want[b, r] = L.ref_row_dot(wt, xtest.ptr(row), xtest.ptr(qb), xtest.ptr(sb), xtest.ptr(ub), K_)
     ldy = M + ldy_pad
-    mem = Lines() if kern2.startswith("k_x_gl") else xemu.Memory()
+    mem = Lines() if kern2.startswith(("k_x_gl", "k_x_gf")) else xemu.Memory()
     W = mem.put(np.ascontiguousarray(dev))
     Xq, Xs, Xu = mem.put(q), mem.put(s), mem.put(u)
     y0 = rng.standard_normal((B, ldy)).astype(np.float32)
     Y = mem.put(y0) if add else mem.zeros(4 * B * ldy, 0xA5)
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
          .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
-    if kern2:
+    if kern2.startswith("k_x_gf"):
+        shm, regs = {"q4k": (0x8800, 226), "q6k": (0xb000, 194), "q80": (0x7000, 202)}[typ]
+        k.launch(kern2, ((B + 15) // 16, (M + 63) // 64, 1), 128, p.bytes(), mem, shmem=shm, regs=regs)
+    elif kern2:
         wide = kern2.startswith(("k_x_gw", "k_x_gl"))
         k.launch(kern2, ((B + 63) // 64, (M + 127) // 128 if wide else M // 64, 1), 256, p.bytes(), mem, shmem={"k_x_gl_q4k": 0x13000, "k_x_gl_q80": 0xd800, "k_x_gw_q4k": 0x15800}.get(kern2, 0x12000))
     else:
@@ -280,6 +286,19 @@ def t_gemms(rng):
     return ok
 
 
+def t_gemmf(rng):
+    """tiles of 16 tokens (exact_gemmf.inc): one to nine super-blocks, tokens that end in each pair of a lane's, rows that
+    end inside a tile, both ways to give the output"""
+    ok = True
+    for typ in "q4k", "q6k", "q80":
+        for K_, M, B, add, pad in [(256, 64, 5, 0, 0), (512, 64, 16, 1, 0), (768, 80, 2, 0, 48), (1280, 192, 9, 0, 0), (1024, 16, 31, 1, 0),
+                                   (2304, 128, 8, 0, 0), (2560, 64, 1, 0, 0)] + (typ == "q80") * [
+                (32, 64, 5, 0, 0), (64, 48, 16, 1, 0), (96, 64, 3, 0, 0), (128, 64, 9, 0, 0), (2880, 64, 8, 0, 0), (416, 32, 17, 0, 0), (608, 64, 2, 1, 0)]:
+            got, want = gemm_case(rng, typ, K_, M, B, add, pad, "k_x_gf_" + typ)
+            ok &= xtest.report("gemmf %s K=%d M=%d B=%d%s" % (typ, K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
+    return ok
+
+
 def t_tail(rng):
     """the last row and the argmax (exact_tail.inc)"""
     k = xtest.kernels('%include "exact_math.inc"\n%include "exact_tail.inc"\n')
@@ -317,7 +336,7 @@ def t_tail(rng):
     return ok
 
 
-GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm, "gemms": t_gemms, "tail": t_tail}
+GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm, "gemms": t_gemms, "gemmf": t_gemmf, "tail": t_tail}
 
 
 def main():

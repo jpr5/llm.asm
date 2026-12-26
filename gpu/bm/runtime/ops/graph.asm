@@ -56,6 +56,10 @@ global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_re
 ; other: no lanes then.
 %ifdef OPS_LANES
 extern enc_lane, enc_forks, enc_prof_buf, x_q8e_n
+%ifdef OPS_SLOTS
+extern enc_side, hl_lane, hl_lane_bytes
+global ops_lane, ops_side_part, ops_side_q8e
+%endif
 global ops_lanes_off
 %endif
 
@@ -180,6 +184,10 @@ lane_call:
     xor eax,eax
     cmp dword [rel g_lanes_ok],0
     je .r
+%ifdef OPS_SLOTS
+    cmp dword [rel enc_side],0          ; (the lanes are requests': a model's own branches are one after the other)
+    jne .r
+%endif
     mov eax,[rdi+OPA_M]
     mov [rel g_lane],eax
     cmp eax,2
@@ -214,7 +222,12 @@ lane_go:
     test eax,eax
     jz .s
     mov dword [rel enc_forks],1
-.s: cmp eax,2
+.s:
+%ifdef OPS_SLOTS
+    cmp dword [rel enc_side],0          ; (a request's: its part of the scratch)
+    jne .side
+%endif
+    cmp eax,2
     je .swap
     cmp ecx,2
     jne .r
@@ -229,6 +242,19 @@ lane_go:
     LANE_XCHG           rax, ops_ctx+OC_Q8E_XSUM, g_q8e2+16
     LANE_XCHG           eax, g_own_q8e, g_own_q8e2
 .r: ret
+%ifdef OPS_SLOTS
+.side:
+    sub eax,1
+    adc eax,0                           ; (0: the graph's own, from the start)
+    mov ecx,[rel hl_lane_bytes]
+    imul ecx,eax
+    mov [rel hl_lane],ecx
+    mov ecx,[rel ops_side_part]
+    imul rax,rcx
+    add rax,[rel ops_side_q8e]
+    mov [rel ops_ctx+OC_Q8E],rax
+    ret
+%endif
 %endif
 
 ; ---------------------------------------------------------------------------
@@ -889,6 +915,9 @@ conv_row:
     test [rbx+PE_OUT_FMT],r13d
     jz .n
     mov ecx,[rel ops_mode]
+%ifdef OPS_SLOTS
+    or ecx,[rel ops_rows_x]
+%endif
     test [rbx+PE_MODE],ecx
     jz .n
     call bclass_fam_ok
@@ -990,6 +1019,10 @@ select:
     push r15
     push qword [rel ops_ctx+OC_B]       ; B classes go by this call's rows
     mov r12,rdi
+%ifdef OPS_SLOTS
+    push qword [rel ops_mode]           ; (slots.inc: what goes by row, in exact mode's rows)
+    call ops_by_row
+%endif
     mov eax,[r12+OPA_ROWS]
     mov [rel ops_ctx+OC_B],eax
     mov r13d,esi
@@ -1034,6 +1067,10 @@ select:
 .none:
     xor ebx,ebx
 .r: mov rax,rbx
+%ifdef OPS_SLOTS
+    pop rcx
+    mov [rel ops_mode],ecx
+%endif
     pop qword [rel ops_ctx+OC_B]
     pop r15
     pop r14
@@ -1041,6 +1078,31 @@ select:
     pop r12
     pop rbx
     ret
+
+%ifdef OPS_SLOTS
+; ops_by_row(r12 = OPA): ops_mode for the call, where a pass has rows of several requests in fast mode
+; (ops_rows_x): products, norms and activations take exact mode's rows, whose kernels are for any
+; number of tokens and give each the same bytes in any company.  A form that only fast rows read (the
+; attention's) is still theirs.  Keeps the registers but rax, r8
+ops_by_row:
+    mov r8d,[rel ops_rows_x]
+    test r8d,r8d
+    jz .r
+    mov eax,[r12+OPA_OP]
+    cmp eax,OP_QUANT
+    je .both
+    cmp eax,OP_NORM
+    je .x
+    cmp eax,OP_MATMUL
+    je .x
+    cmp eax,OP_SWIGLU
+    jne .r
+.x: mov [rel ops_mode],r8d
+.r: ret
+.both:
+    or [rel ops_mode],r8d
+    ret
+%endif
 
 ; ops_row_in(rdi = OPA, esi = PM_* modes) -> rax: a row for the call in these modes, or
 ; 0 (why ops_mode has none: ops_err stays)
@@ -1576,6 +1638,10 @@ out_slots:
 section .data
 align 4
 ops_mode:       dd PM_FAST
+%ifdef OPS_SLOTS
+global ops_rows_x
+ops_rows_x:     dd 0                    ; slots.inc: PM_* that calls by row take in this pass, 0: ops_mode's
+%endif
 ops_many:       dd 0                    ; 1: B = 1 takes the B > 1 rows (pack_tail_batch)
 ops_share_q81:  dd 0                    ; 1: FMT_Q8_1 is kept in FMT_Q8's storage (pack_forms)
 
@@ -1591,7 +1657,13 @@ alignb 16
 %ifdef OPS_LANES
 ops_lanes_off:  resd 1                  ; 1: in a prompt's chunk every launch after the one before it, 2: always
 g_lanes_ok:     resd 1                  ; the graph being recorded may have lanes
+ops_lane:
 g_lane:         resd 1                  ; the lane of the calls from here on
+%ifdef OPS_SLOTS
+ops_side_part:  resd 1                  ; slots.inc: a request's part of FMT_Q8E's scratch, bytes
+alignb 8
+ops_side_q8e:   resq 1                  ; ... and the first one
+%endif
 g_call_lane:    resd 1                  ; ... of the call whose launches go out
 g_own_q8e2:     resd 1                  ; the other half's g_own_q8e
 alignb 8

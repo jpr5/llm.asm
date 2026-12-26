@@ -504,6 +504,45 @@ a_xgw:                                  ; a_xgm for exact_gemmw.inc's tiles of 1
     GRID eax,r8w,1
     ret
 
+; ---- exact_gemmf.inc's tiles of 64 rows by 16 tokens: one matrix, the pack's rows, any number of tokens
+; (p_x_mm_few: one tile of them; more go to the tiles that take them together)
+p_x_mm_few:
+    cmp dword [rdi+OPA_ROWS],16
+    jbe p_x_mm_f
+    xor eax,eax
+    ret
+p_x_mm_few8:                            ; (Q8_0: K of 32)
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja p_x_mm_f.r
+    cmp dword [rdi+OPA_M1],0
+    jne p_x_mm_f.r
+    test dword [rdi+OPA_M],15
+    jnz p_x_mm_f.r
+    test dword [rdi+OPA_K],31
+    setz al
+    ret
+p_x_mm_f:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],15
+    jnz .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+a_xgf:
+    call a_xgm
+    mov r8d,[rsi+OPA_M]
+    add r8d,63
+    shr r8d,6
+    mov eax,[rsi+OPA_ROWS]
+    add eax,15
+    shr eax,4
+    GRID eax,r8w,1
+    ret
+
 ; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
 ; k_x_cvf_q5kg), then k_x_gm_q80
 p_xgm6:
@@ -852,6 +891,19 @@ P_NEW p_h_gv64
 P_NEW p_go_few
 P_NEW p_go_norm_qf
 
+; p_sl_gr, p_sl_mv: with several requests at a time (hl_lanes, runtime/ops/slots.inc) a matrix that no tile
+; takes (a vocabulary that isn't a multiple of 64, in the head for all of them): a token after the other
+p_sl_gr:
+    cmp dword [rel hl_lanes],2
+    jae p_gr_n
+    xor eax,eax
+    ret
+p_sl_mv:
+    cmp dword [rel hl_lanes],2
+    jae p_x_mv_n
+    xor eax,eax
+    ret
+
 ; p_gw_fit(rdi = OPA) -> ZF clear: a prompt's matrix takes exact_gemmw.inc's tiles of 128 rows
 ; sooner than exact_gemms.inc's of 64, by the rounds in which the SMs, one tile each, are
 ; done: a tile of 128 takes 1.54 of the other's time. Keeps the registers but the flags
@@ -1080,13 +1132,19 @@ p_xmg:
 p_xwv_few:                              ; p_xwv, p_xmg, but no prompt's chunk (p_xgm, p_xmg_grp)
     call p_xwv
     jmp p_xmg_few.few
+section .data
+align 4
+global x_list_rows                      ; the experts' lists from so many tokens on, a GEMV for each token and route below
+x_list_rows:    dd XM_GEMM_ROWS         ; (runtime/ops/slots.inc: fewer, where they are of several requests)
+section .text
 p_xmg_few:
     call p_xmg
 .few:
     test eax,eax
     jz .r
     xor eax,eax
-    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    mov ecx,[rel x_list_rows]
+    cmp [rdi+OPA_ROWS],ecx
     setb al
 .r: ret
 
@@ -1350,7 +1408,8 @@ p_xmg_grp:
     test eax,eax
     jz .r
     xor eax,eax
-    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    mov ecx,[rel x_list_rows]
+    cmp [rdi+OPA_ROWS],ecx
     jb .r
     mov ecx,[rdi+OPA_M]
     or ecx,[rdi+OPA_K]

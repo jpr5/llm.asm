@@ -906,7 +906,8 @@ p_ml_few:
     cmp dword [rdi+OPA_WT2],WT_Q8_0
     jne .r
 .rows:
-    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    mov ecx,[rel x_list_rows]
+    cmp [rdi+OPA_ROWS],ecx
     setb al
 .r: ret
 

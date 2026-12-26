@@ -1535,11 +1535,14 @@ differs from sm86:
   packs as they are built against that, and against the registers that its kernel names.
 - The experts' prompts go in the tiles that have work (`k_x_tiles`, then `k_x_gw_*`, 128 rows by 64 tokens) on an RTX
   PRO 4500.  Elsewhere they are under test (`x_tiled`, `exact_moe_args.inc`).  A DGX Spark's engine doesn't have them.
+- On an RTX PRO 4500 gpt-oss, Gemma 4, Nemotron, Qwen4 and the mixtures of Qwen3.5 and 3.6 read a prompt in chunks of up to 2,048 tokens
+  (`big120`, `prog.asm`), and the experts' rows of the next tiles are on their way into the card's L2 cache while one is computed (`ah_gpu`).  In
+  confidential mode and on a DGX Spark the chunks have 512.
 - `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
   the dense Qwen3 and Qwen3.5 rows here too (`new120_rows.inc`): on a DGX Spark and an RTX PRO 4500, whose GPUs
   have run them, and elsewhere only under test.  `k_x_attn_p`, the prompt attention that
-  reads the keys once ([below](#exact-attention-for-long-prompts)), is under test everywhere.  An RTX PRO 4500 ran it
-  right, but the container doesn't count its memory, up to 256 MB, when it chooses a context.
+  reads the keys once ([below](#exact-attention-for-long-prompts)), serves Qwen3's exact mode on an RTX PRO 4500 where its memory, up to
+  256 MB, fits beside the context.
   `audit_exact.py --int-lat 5` checks their timing
   against SM120's longer integer latency.
 - The doorbell page is class C661's, mapped through BAR1, as NVIDIA's own
@@ -1556,8 +1559,9 @@ differs from sm86:
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
 | Qwen3.5-35B-A3B | runs | ran on a card, doesn't start by itself: `TIE_EXACT=t` |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
+| Nemotron 3.5 Lightning (Q4_0), Gemma 4 26B-A4B (UD-Q4_K_M) | run on an RTX PRO 4500; on another card `TIE_FAST=t` | run on an RTX PRO 4500; on another card `TIE_EXACT=t` |
 | gpt-oss-20b, Qwen3.6-35B-A3B, Qwen4-35B-A3B | ran on a card, doesn't start by itself ([below](#mixtures-on-blackwell)) | the same |
-| Nemotron 3.5 Lightning, Nemotron 3 Nano 4B, Gemma 4 26B-A4B | the same: `TIE_FAST=t` | the same: `TIE_EXACT=t` |
+| Nemotron 3 Nano 4B | the same: `TIE_FAST=t` | the same: `TIE_EXACT=t` |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 512 / 128 decoded tokens, median of three:
@@ -1582,7 +1586,8 @@ the layers that have such experts run them on exact mode's kernels.  They pass o
 modes, under the same two switches ([gpu/arm64](../gpu/arm64/README.md)).
 
 **Nemotron and Gemma 4.** Three files have kernels here in both modes: Nemotron 3.5 Lightning's Q4_0 file, Nemotron 3
-Nano 4B's Q4_K_M (`nemo120_rows.inc`) and Gemma 4 26B-A4B's UD-Q4_K_M from Unsloth (`gemma120_rows.inc`).  They start
+Nano 4B's Q4_K_M (`nemo120_rows.inc`) and Gemma 4 26B-A4B's UD-Q4_K_M from Unsloth (`gemma120_rows.inc`).  Lightning's and Gemma's start by themselves
+on an RTX PRO 4500, the card that has run them (`x_ran120`, `gm_ran120`).  Nano 4B's, and all three on another card, start
 with `TIE_EXACT=t` or `TIE_FAST=t` alone.  Lightning's Q8_0 file and Nemotron 3 Nano
 30B-A3B don't start: their experts are Q8_0 rows.  The engine for a DGX Spark reads the same three files.  The kernels pass on the emulator under Blackwell's distances, and
 `PACK=sm120 sh scripts/gpu/test_exact_prompts.sh nmoe` (or `mamba`; `GEMMA=a4q` with `gemma`) compares this build's
@@ -1591,33 +1596,42 @@ with Q5_0 and Q6_K experts is refused at the start.  Nemotron's fast mode takes 
 (`gpu/arm64/f16p.asm`), because upstream's has no Blackwell form.
 
 **On an RTX PRO 4500 Blackwell** (AWS g7.2xlarge, driver 595.112.07), December 25, 2026, all seven models gave their
-five recorded answers in exact mode, and small files of the same families gave the CPU engine's logits, byte for byte.  Fast
-mode read and wrote with all of them.  Tokens a second, the median of three to five runs; llama.cpp v1.2.0, built for
-this card, as it comes and with 2,048 tokens at once (`-ub 2048`):
+five recorded answers in exact mode, and small files of the same families gave the CPU engine's logits, byte for byte.  In
+exact mode a prompt gave the same logits in chunks of 512 and of 2,048 tokens.  Tokens a second, the median of three or four runs after a first one; llama.cpp v1.2.0,
+built for this card, as it comes and with 2,048 tokens at once (`-ub 2048`):
 
 | model | tokens read | reading: fast | exact | llama.cpp | `-ub 2048` | writing: fast | exact | llama.cpp |
 |---|---|---|---|---|---|---|---|---|
-| gpt-oss-20b, MXFP4 | 512 | 7,702 | 7,393 | 10,406 | 10,458 | 231 | 215 | 211 |
-| | 8,000 | 6,930 | 3,476 | 9,615 | 11,556 | | | |
-| Gemma 4 26B-A4B, UD-Q4_K_M | 512 | 6,598 | 5,721 | 6,495 | 6,551 | 151 | 138 | 151 |
-| | 8,000 | 5,094 | 2,805 | 5,977 | 7,184 | | | |
-| Nemotron 3.5 Lightning, Q4_0 | 512 | 6,613 | 5,976 | 6,539 | 6,605 | 200 | 197 | 196 |
-| | 8,000 | 5,837 | 3,865 | 6,367 | 8,533 | | | |
-| Nemotron 3 Nano 4B, Q4_K_M | 512 | 9,040 | 7,235 | 10,022 | 10,147 | 216 | 208 | 223 |
-| | 8,000 | 8,425 | 3,624 | 9,548 | 9,322 | | | |
-| Qwen3.6-35B-A3B, UD-Q4_K_M | 512 | 6,186 | 3,649 | 7,022 | 7,042 | 186 | 128 | 182 |
-| | 8,000 | 4,630 | 2,414 | 6,427 | 8,564 | | | |
-| Qwen3.5-35B-A3B, Q4_K_M (without the experts' tiles above) | 512 | 6,488 | 3,302 | 6,815 | 6,870 | 193 | 127 | 181 |
+| Nemotron 3.5 Lightning, Q4_0 | 512 | 6,956 | 6,264 | 6,593 | 6,629 | 200 | 197 | 196 |
+| | 2,048 | 8,968 | 7,087 | 6,595 | 8,738 | | | |
+| | 8,000 | 8,358 | 4,957 | 6,402 | 8,578 | | | |
+| Gemma 4 26B-A4B, UD-Q4_K_M | 512 | 6,719 | 5,821 | 6,643 | 6,574 | 151 | 138 | 151 |
+| | 2,048 | 7,824 | 4,823 | 6,321 | 7,582 | | | |
+| | 8,000 | 6,454 | 3,246 | 6,013 | 7,238 | | | |
+| gpt-oss-20b, MXFP4 | 512 | 8,100 | 7,568 | 10,680 | 10,834 | 232 | 216 | 215 |
+| | 2,048 | 9,415 | 7,018 | 10,551 | 12,107 | | | |
+| | 8,000 | 8,722 | 3,967 | 9,910 | 11,821 | | | |
+| Nemotron 3 Nano 4B, Q4_K_M | 512 | 9,270 | 7,581 | 10,265 | 10,196 | 218 | 210 | 223 |
+| | 2,048 | 9,691 | 6,248 | 9,998 | 9,602 | | | |
+| | 8,000 | 8,938 | 3,791 | 9,604 | 9,376 | | | |
+| Qwen3.6-35B-A3B, UD-Q4_K_M | 512 | 6,160 | 3,695 | 6,682 | 6,947 | 187 | 129 | 182 |
+| | 2,048 | 5,716 | 3,310 | 6,715 | 8,756 | | | |
+| | 8,000 | 4,648 | 2,442 | 6,376 | 8,437 | | | |
+| Qwen4-35B-A3B, UD-IQ4_XS | 512 | 4,400 | 2,623 | 4,705 | 5,284 | 142 | 104 | 144 |
+| | 1,920 | 4,969 | 3,356 | 5,205 | 6,284 | | | |
+| Qwen3.5-35B-A3B, Q4_K_M (that morning, without the experts' tiles above) | 512 | 6,488 | 3,302 | 6,815 | 6,870 | 193 | 127 | 181 |
 | | 8,000 | 4,916 | 2,277 | 6,351 | 8,452 | | | |
-| Qwen4-35B-A3B, UD-IQ4_XS | 512 | 4,368 | 2,607 | 4,080 | 5,199 | 141 | 103 | 143 |
-| | 1,920 | 4,113 | 2,402 | 4,753 | 6,242 | | | |
 
-Fast mode reads long prompts more slowly than llama.cpp with each of them.  So only Qwen3.5-35B-A3B's fast mode starts by
-itself; everything else in the table takes `TIE_FAST=t` or `TIE_EXACT=t`.  llama.cpp's readings of 512 tokens of gpt-oss
-spread by 6%.
+So Lightning and Gemma 4 26B-A4B start by themselves on this card, in both modes: they read as fast as llama.cpp as it comes, or faster, and
+write level with it.  With `-ub 2048` llama.cpp reads 8,000 tokens faster than TIE with both.  Qwen3.5-35B-A3B's fast mode starts as before.
+Everything else in the table reads more slowly than llama.cpp and takes `TIE_FAST=t` or `TIE_EXACT=t`.  llama.cpp's readings of 512 tokens
+of gpt-oss and Qwen3.6 spread by 7 to 8%.
+
+Gemma's fast mode against its exact mode, on chat answers and articles, one token at a time: a mean KL divergence of 0.003 and 0.007.  llama.cpp's float
+logits are 0.002 and 0.007 from the exact ones there.
 
 **Exact mode** starts for the architectures that have run in it on such a card,
-`qwen3` (with the embedding and the reranking model) and `qwen35`, and refuses
+`qwen3` (with the embedding and the reranking model) and `qwen35`, on an RTX PRO 4500 also Nemotron 3.5 Lightning and Gemma 4 26B-A4B, and refuses
 every other file (`p_x_k256` in `kernels/sm86/exact_args.inc`; `TIE_EXACT=t`
 takes them all).  tie-exact/0.2 ran on one card, an RTX PRO 6000 Blackwell Server
 Edition in an ordinary Google Cloud g4-standard-48, driver 610.43.02 (the open
@@ -3504,12 +3518,11 @@ which thread holds what:
   its first token's first position to its last token's last, and each token
   takes the positions of its own window from them. Its tiles take turns in two
   places, the next one's rows on the way while the warps read this one.
-- `k_x_attn_p` (`exact_attnp.inc`) is `k_x_attn_b` for prompts of more than one chunk,
-  under test: an A10G and an L40S have run it, with `k_x_attn_bk`'s bytes. At 8,000 tokens it
-  was 5% quicker than that one on the A10G and as quick on the L40S, but its memory ends at about
+- `k_x_attn_p` (`exact_attnp.inc`) is `k_x_attn_b` for prompts of more than one chunk.  An A10G, an L40S
+  and an RTX PRO 4500 have run it, with the bytes of the kernel they had.  Qwen3's exact mode takes it on the A10G and
+  the RTX PRO 4500 (`xatt_fit`, `prog.asm`) where its memory fits beside the context; on the L40S it was no quicker. Its memory ends at about
   14,000 positions with Qwen3-4B, and that is 256 MiB. It reads the keys once. Each chunk's outputs, `M_c` and
-  `S_c` go to GPU memory (`OC_XATT`, up to 256 MiB, taken only with the kernels under
-  test), and the merge comes after the last chunk. Its tiles take turns as
+  `S_c` go to GPU memory (`OC_XATT`, up to 256 MiB), and the merge comes after the last chunk. Its tiles take turns as
   `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
   on its way as well before the warps need it. It takes a context that is a multiple of 32.
 - `k_x_attn35_q` (`exact_attn35q.inc`; an L40S has run it) takes a prompt's

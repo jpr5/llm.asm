@@ -18,7 +18,11 @@ p_nh:
     cmp word [rel g_arch_buf+8],'_h'
     jne .why
     cmp byte [rel g_arch_buf+10],0
+%ifdef SASS_SM120
+    je .why                             ; (nemotron_h ran right on an RTX PRO 4500, but reads and writes more slowly
+%else                                   ; than llama.cpp there: under test)
     je .ran
+%endif
     push rdi                            ; nemotron_h_moe: Q4_0 experts (3.5 Lightning's file)
     call x_experts
     pop rdi

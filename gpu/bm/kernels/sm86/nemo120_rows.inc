@@ -1,9 +1,9 @@
 ; ============================================================================
 ; kernels/sm86/nemo120_rows.inc - Nemotron-H on Blackwell (sm_120): Nemotron 3 Nano 4B
 ; (nemotron_h) and Nemotron 3.5 Lightning 30B-A3B (nemotron_h_moe, its Q4_0 file).
-; Every such file has a mixer, whose rows ask p_nh: they start with TIE_FAST=t or TIE_EXACT=t
-; alone until x_ran120 has a card for them (exact_moe_args.inc).  An RTX PRO 4500 ran both
-; right (docs/GPU-OPS.md).  The rows are the sm86 pack's; what other models share
+; Every such file has a mixer, whose rows ask p_nh: Lightning's starts on the cards of x_ran120
+; (exact_moe_args.inc), an RTX PRO 4500, and else, as Nano 4B's everywhere, with TIE_FAST=t or
+; TIE_EXACT=t alone.  That card ran both right (docs/GPU-OPS.md).  The rows are the sm86 pack's; what other models share
 ; there is for these files alone here (P_NH, mamba_args.inc, moe120_args.inc).
 ; ============================================================================
 ; ---- rows of 128 k values, k odd (30B-A3B: 2,688): heads_rows.inc's

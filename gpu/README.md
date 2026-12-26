@@ -219,12 +219,12 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
 | Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_M), in the container | the same answers, 5 of 5, also on an L4 | how far from exact mode: [GPU-OPS.md](../docs/GPU-OPS.md#mixture-of-experts-ops-14-16) |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
-| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 1 of 5 different |
+| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4, an L40S and an RTX PRO 4500 | sensible answers, 1 of 5 different |
 | Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
 | gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 3 of 3, also on an L4 and an L40S ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
-| Nemotron 3.5 Lightning 30B-A3B (ggml-org's Q4_0), also on an L4 and an L40S | the same answers, 5 of 5 | sensible answers |
+| Nemotron 3.5 Lightning 30B-A3B (ggml-org's Q4_0), also on an L4, an L40S and, exact mode, on an RTX PRO 4500 | the same answers, 5 of 5 | sensible answers |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -306,7 +306,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
-  the A10G, the L4 and the L40S alone.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
+  the A10G, the L4 and the L40S alone, Lightning on an RTX PRO 4500 too.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
   Granite 4.0-H are switched off until a card has run them.  `scripts/tie build --gpu` takes
   no file of yours of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
@@ -360,7 +360,7 @@ refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
 A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`,
-Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B.  Asked for exact mode where it has none, the engine does not
+Gemma 4 26B-A4B, gpt-oss, Nemotron 3.5 Lightning), Muse Glimmer and Nemotron 3 Nano 4B; on an RTX PRO 4500 Gemma 4 26B-A4B and Nemotron 3.5 Lightning.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
@@ -590,7 +590,8 @@ V100 on PCIe.
 
 The image has a third set of kernels, for NVIDIA's
 Blackwell GPUs, and takes them when the driver says that the card is one.  Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
-can't run stops with the reason.  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
+can't run stops with the reason.  On an RTX PRO 4500 Gemma 4 26B-A4B's UD-Q4_K_M file from Unsloth and Nemotron 3.5 Lightning's Q4_0 file start too,
+in both modes ([speeds](../docs/GPU-OPS.md#mixtures-on-blackwell)).  Exact mode starts for Qwen3 and Qwen3.5: 0.2 of
 its arithmetic ran on an RTX PRO 6000, driver 610.43.02, and gave the CPU engines'
 bytes ([what was compared](../docs/GPU-OPS.md#tie-exact02-on-the-cards)).  An RTX PRO 4500 gave Qwen3-4B's recorded answers.  For every
 other file `TIE_EXACT=1` stops the container with the reason.  Give the card to one container

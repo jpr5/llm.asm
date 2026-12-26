@@ -899,10 +899,12 @@ ml_ahead:
     mov [rdi+0x1e4],ecx
     mov dword [rdi+0x1dc],0
     push r8
-    call kh_sm89
+    call ah_gpu
     pop r8
     imul eax,[rel ops_ctx+OC_SMS]
     cmp eax,142
+    je .on
+    cmp eax,82                          ; (Blackwell)
     je .on
     cmp eax,58
     jne .r

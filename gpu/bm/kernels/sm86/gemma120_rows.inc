@@ -1,9 +1,9 @@
 ; ============================================================================
 ; kernels/sm86/gemma120_rows.inc - Gemma 4's mixture (26B-A4B) on Blackwell (sm_120): the sm86
 ; pack's rows for it (gemma_rows.inc, newx_rows.inc, gptoss_rows.inc), for these files alone
-; (P_GM, moe120_args.inc).  RoPE, which every layer has, asks p_gm_ran, so it starts with
-; TIE_FAST=t or TIE_EXACT=t alone until gm_ran120 (gemma_args.inc) has a card.  An RTX PRO 4500
-; ran it right (docs/GPU-OPS.md).  Files with Q8_0 matrices beside the experts, as Unsloth's UD-Q4_K_M; the
+; (P_GM, moe120_args.inc).  RoPE, which every layer has, asks p_gm_ran, so it starts on the cards
+; of gm_ran120 (gemma_args.inc), an RTX PRO 4500, which ran it right (docs/GPU-OPS.md), and else with
+; TIE_FAST=t or TIE_EXACT=t alone.  Files with Q8_0 matrices beside the experts, as Unsloth's UD-Q4_K_M; the
 ; int8 tiles for Q4_K and Q6_K ones (kq128.inc) this build hasn't got.
 ; ============================================================================
 ; ---- both modes

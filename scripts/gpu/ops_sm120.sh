@@ -14,8 +14,9 @@
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified.
 # Needs nasm, GNU ld / objcopy, python3, make.
 # nvrm.asm's doorbell and the Qwen3.5 attention's KV head are changed in the
-# staging tree (scripts/gpu/nvrm_sm120.py, scripts/gpu/kv_group.py).
-# NVRM120_DOORBELL=read or bar0: its other forms, for a test on a card
+# staging tree (scripts/gpu/nvrm_sm120.py, scripts/gpu/kv_group.py), and the prompt GEMMs over a mixture's
+# experts have the next rows come into the L2 cache (scripts/gpu/moe_ahead.py).
+# NVRM120_DOORBELL=read or bar0: its other forms, for a test on a card; PACK_DEFS=-DAH120_OFF: without those rows
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/ops_sm120
@@ -33,6 +34,7 @@ python3 "$top/scripts/gpu/nvrm_sm120.py" "$dense/nvrm.asm" "${NVRM120_DOORBELL:-
 make -s -C "$dense" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
+python3 "$top/scripts/gpu/moe_ahead.py" "$q35"
 make -s -C "$q35" SASS_DEFINES=-DSASS_SM120 build/kernels.o
 ma=$src/00-engine/kernels/sm86/multi-arch
 make -s -C "$ma" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/kernels_moe.o
@@ -48,12 +50,12 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 ops=$top/gpu/bm/runtime/ops
 inc="-I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
-# (STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
-nasm -Werror -f elf64 $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
+# (OPS_BIG: prompts in chunks of up to 2,048 tokens, prog.asm rows_max; STATE_VRAM: the state block in the card's memory, docs/GPU-OPS.md; STATE_HOST=1: in the computer's, to compare)
+nasm -Werror -f elf64 -DOPS_BIG $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)
-nasm -E -DSASS_SM120 $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -E -DSASS_SM120 ${PACK_DEFS:-} $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/ops_pack.o" "$out/ops_pack.i"
 rm "$out/ops_pack.i"
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"

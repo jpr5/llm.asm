@@ -30,7 +30,7 @@ EROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY
 ; ... of 128 rows (exact_gemmw.inc) where the SMs are done sooner with them, under test; and of 64
 XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_w, 0, k_x_gw_q4k, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 ; (attention that reads the keys once: exact_attnp.inc)
-XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_p, 0, k_x_attn_p, 248, 0x18000, 256, 1, a_x_attn_p, 0, 26, 0
+FROW_ OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_p, 0, k_x_attn_p, 248, 0x18000, 256, 1, a_x_attn_p, 0, 26, 0, (PM_XTEST | PM_XATT)
 EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_w, 0, k_x_gw_q4k, 252, 0x15800, 256, 1, a_xgw, 0, 26, 0
 EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm_n, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

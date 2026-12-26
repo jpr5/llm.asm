@@ -3206,7 +3206,7 @@ size_context:
     call alt_bytes
     pop rdx
     add rax,rdx
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
     push rax                            ; and the rows of its larger chunks (the program's reserve
     call rows_bytes                     ; counts MAX_CHUNK of them)
     pop rdx
@@ -3242,13 +3242,16 @@ size_context:
     lea rdi,[rel s_ctx_top_of]
     call say
 .r:
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
     cmp dword [rel g_rows_fit],0
     je .rf
     sub rsp,8
     call rows_fit
     add rsp,8
 .rf:
+    sub rsp,8
+    call xatt_fit
+    add rsp,8
 %endif
     pop r12
     pop rbx
@@ -3386,7 +3389,7 @@ alt_bytes:
     pop rbx
     ret
 
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
 ; rows_bytes(rbx = positions) -> rax: what a chunk's rows past MAX_CHUNK take: the activations'
 ; (alloc_buffers), the pack's int8 rows and the experts' lists (pack_forms_alloc, moe_alloc)
 rows_bytes:
@@ -3462,7 +3465,9 @@ gm_mode:
 .set:
     or [rel ops_mode],eax
 .r: ret
+%endif
 
+%ifdef OPS_BIG
 ; rows_fit(rbx = positions, r12 = the program) -> rbx: OC_MAX_CHUNK and g_chunk_max: BIG_CHUNK, or half
 ; of it, if the buffers for that many rows fit into what the context leaves free, else MAX_CHUNK.
 ; A context that nobody asked for (rbx) gives up to an eighth of itself for them.
@@ -3584,13 +3589,24 @@ rows_fit:
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
 ; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
-; TIE_CHUNK's, fit or not. And for the dense files of dn_ran in fast mode, up to as many as it says
+; TIE_CHUNK's, fit or not. And for the dense files of dn_ran in fast mode, up to as many as it says (sm86). On Blackwell for the
+; same mixtures, Nemotron's files and gpt-oss (big120)
 rows_max:
 %ifdef OPS_DRAFT
     call gm_mode
 %endif
     mov eax,MAX_CHUNK
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
+    cmp dword [rel pack_name],'sm12'
+    jne .nv
+    call big120
+    jz .set
+    mov rcx,[rel g_arch]
+    cmp dword [rcx],'gpt-'
+    je .big
+    cmp dword [rcx],'gemm'
+    je .big
+.nv:
     mov rcx,[rel g_arch]
     mov rdx,'nemotron'
     cmp [rcx],rdx
@@ -3624,9 +3640,11 @@ rows_max:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
+%ifdef OPS_DRAFT                       ; (sm86)
     call dn_chunks
     test edx,edx
     jnz .fit
+%endif
     mov rdx,'inkling2'                  ; (its 128 experts: under test)
     cmp [rcx],rdx
     je .ink
@@ -3649,6 +3667,96 @@ rows_max:
     jb .r
     mov [rel g_chunk_max],rax
 .r: ret
+
+%ifdef OPS_BIG
+; big120() -> ZF clear: a Blackwell card that has run chunks of more than MAX_CHUNK tokens, an RTX PRO 4500 (82
+; SMs), or rows under test were asked for. Never a DGX Spark's 48, whose launches are gpu/arm64's, with
+; chunks of 512, nor confidential mode, where the server copies the chunk's words (gpu/bm/cc). Keeps eax
+big120:
+    cmp dword [rel gpu_sm_count],48
+    je .r
+    cmp qword [rel g_fam_send],0
+    jne .no
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz .r
+    cmp dword [rel gpu_sm_count],82
+    je .yes
+.no:
+    cmp eax,eax
+    ret
+.yes:
+    test esp,esp                        ; (never 0)
+.r: ret
+
+; xatt_fit(rbx = the context's positions, r12 = the program): k_x_attn_p's memory for a Qwen3 file in exact mode: OC_XATT_N,
+; a slot for each 4 query heads, token and chunk of 512 positions, up to XATT_MOST (exact_attnp.inc), and
+; PM_XATT, which takes its row, on a GPU that has run it and gains by it (xatt_sms) and where the context leaves
+; room: no context is smaller for it. With rows under test (TIE_EXACT=t) for any file, fit or not
+xatt_fit:
+    push r13
+    push r14
+    sub rsp,8
+    mov dword [rel ops_ctx+OC_XATT_N],0
+    and dword [rel ops_mode],~PM_XATT
+    test dword [rel ops_mode],PM_EXACT
+    jz .r
+    lea rdi,[rel k_heads]
+    call meta_value
+    jc .r
+    mov r13d,eax
+    shr r13d,2
+    lea rax,[rbx+MAX_CHUNK-1]
+    and rax,-MAX_CHUNK
+    imul r13,rax
+    mov eax,XATT_MOST
+    cmp r13,rax
+    cmova r13,rax
+    test dword [rel ops_mode],PM_XTEST
+    jnz .set
+    mov rcx,[rel g_arch]
+    mov eax,[rcx+4]                     ; "qwen3" and its end
+    and eax,0xffff
+    cmp dword [rcx],'qwen'
+    jne .r
+    cmp eax,'3'
+    jne .r
+    mov edx,[rel gpu_sm_count]
+    mov eax,[rel pack_name]
+    lea rcx,[rel xatt_sms]
+.l: cmp dword [rcx],0
+    je .r
+    cmp eax,[rcx]
+    jne .n
+    cmp edx,[rcx+4]
+    je .fit
+.n: add rcx,8
+    jmp .l
+.fit:
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r14,rax
+    call der_bytes
+    add r14,rax
+    call alt_bytes
+    add r14,rax
+    call rows_bytes
+    add r14,rax
+    call ctx_bytes
+    add r14,rax
+    imul rax,r13,XATT_SLOT
+    add r14,rax
+    mov rcx,[rel g_env]
+    cmp r14,[rcx+QE_VRAM_FREE]
+    ja .r
+    or dword [rel ops_mode],PM_XATT
+.set:
+    mov [rel ops_ctx+OC_XATT_N],r13d
+.r: mov [rel g_max_seq],rbx
+    add rsp,8
+    pop r14
+    pop r13
+    ret
+%endif
 
 %ifdef OPS_DRAFT
 ; dn_chunks(rcx = g_arch) -> edx: the tokens that a chunk of a dense file has at most in fast mode, if the buffers fit, or 0:
@@ -6654,6 +6762,7 @@ s_fast_off:     db "fast mode is switched off for this model: no card has run it
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
+xatt_sms:       dd 'sm86', 80,  'sm12', 82,  0          ; a pack, SMs (A10G, RTX PRO 4500), then 0: xatt_fit
 q36_sms:        dd 58, 80, 142, 0       ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
@@ -6757,7 +6866,7 @@ g_view_h:       resd 64
 inv_freq:       resb MAX_ROPE * 4       ; binary64, dims / 2
 rope_freq:      resd MAX_ROPE           ; (binary64, dims / 2, in exact mode)
 rope_cache:     resd ROPE_CACHE_N * MAX_ROPE
-%ifdef OPS_DRAFT
+%ifdef OPS_BIG
 rope_host:      resd BIG_CHUNK * 256    ; (Qwen4's: at most 256 dims)
 %else
 rope_host:      resd MAX_CHUNK * MAX_ROPE

@@ -26,9 +26,14 @@ typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
-/* bm.inc and vec.asm / vec.s: the same numbers on both */
+/* bm.inc, api.asm / api.s and vec.asm / vec.s: the same numbers on both, but for the job's last fields */
 enum { EI_NAME = 0, EI_MAX_TOKENS = 16, EI_VOCAB = 40, EI_EOS = 48, EI_THINK = 80, T_SIZE = 128, MAX_CONN = 32, VIN_MAX = 2048, VIN_CONN = VIN_MAX * 24, DOC_MAX = 1024,
-       J_FLAGS = 32, J_OUT = 40, J_TEXT = 64, J_GR = 136, J_VKIND = 312, J_V = 320, V_N = 0, V_NEXT = 8, V_END = 16, V_IN = 144,
+       J_FLAGS = 32, J_OUT = 40, J_TEXT = 64, J_GR = 136, V_N = 0, V_NEXT = 8, V_END = 16, V_IN = 144,
+#ifdef __x86_64__ /* (api.asm: its engine request is longer, GR_OWNER and GR_CACHED) */
+       J_VKIND = 352, J_V = 360,
+#else
+       J_VKIND = 312, J_V = 320,
+#endif
        GR_BUILD = 152, GR_RESULT = 160, WT_SCORED = 0, RX = 1114112, FRAME = 1048576, OUT = 4194304, TEXT = 524288, PAGE = 65536 };
 
 _Alignas(64) u8 g_engine_info[256], g_tcbs[MAX_CONN * T_SIZE];

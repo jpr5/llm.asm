@@ -691,9 +691,9 @@ jobs:
           export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
           # (not the tests that start hundreds of programs: they run without -race elsewhere)
           if [ "${{ matrix.what }}" = tie ]; then
-            go test -race -count=1 -timeout 40m -skip AsTheScript ./cmd/tie
+            go test -race -count=1 -timeout 40m -skip '^(TestCheck|TestVerify|TestReplaySays|TestReplayNotes|TestReplayNotRun|TestBuildRefusals)$' ./cmd/tie
           else
-            go test -race -count=1 -timeout 30m -skip AsTheScript $(go list ./... | grep -v '/cmd/tie$')
+            go test -race -count=1 -timeout 30m $(go list ./... | grep -v '/cmd/tie$')
             go test -race -count=1 -timeout 30m -tags attest .
           fi
 

@@ -30,6 +30,21 @@ rm) ;;
 esac
 `
 
+// The server can be anybody's: it can't lead the token on to another one, or to one on this computer.
+func TestVerifyFollowsNoRedirect(t *testing.T) {
+	asked := make(chan string, 9)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked <- r.Header.Get("Authorization") }))
+	defer other.Close()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		s := httptest.NewServer(http.RedirectHandler(other.URL+"/x", status))
+		code, out := runTie(t, "verify", "--url", s.URL, "--token", "secret")
+		s.Close()
+		if code != 2 || !strings.Contains(out, "redirects") || strings.Contains(out, "secret") || len(asked) != 0 {
+			t.Errorf("%d: exit %d, asked elsewhere %d times\n%s", status, code, len(asked), out)
+		}
+	}
+}
+
 func TestVerify(t *testing.T) {
 	dir := t.TempDir()
 	image := filepath.Join(dir, "image")

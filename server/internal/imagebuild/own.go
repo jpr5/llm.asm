@@ -136,7 +136,7 @@ func (b *Build) own(p *Parts) (*Object, error) {
 			return nil, err
 		}
 	}
-	if _, err := p.find(firmwarePart, "linux/amd64", ""); err != nil && len(b.Disks) > 0 {
+	if _, err := p.find(firmwarePart, "linux/amd64", ""); err != nil && len(b.Disks) > 0 && len(b.Engines) > 0 {
 		x, err := checkoutFirmware()
 		if err != nil {
 			return nil, err

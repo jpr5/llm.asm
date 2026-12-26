@@ -56,6 +56,7 @@
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
 ; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
 ; docs/QWEN4.md "Drafting").
+; TIE_KEEP_MB=N: exact mode keeps at most N MiB of the experts' rows on the card (prog.asm keep_rows; 0: none).
 ; TIE_DRAFT_MISS=N: every Nth draft is made another token (a test knob: the
 ; answers stay the same). The rounds and the drafts that were right: a line
 ; on stderr at the end of ids and lbench
@@ -401,6 +402,23 @@ _start:
     mov [rel ops_draft_miss],eax
     jmp .env
 .maxseq14:
+    mov rax,'TIE_KEEP'                  ; TIE_KEEP_MB=N
+    cmp [rsi],rax
+    jne .maxseq15
+    cmp dword [rsi+8],'_MB='
+    jne .env
+    push rcx
+    lea rdi,[rsi+12]
+    call parse_u64
+    pop rcx
+    mov edx,1 << 20
+    cmp rax,rdx
+    cmova rax,rdx
+    inc eax
+    extern ops_keep
+    mov [rel ops_keep],eax
+    jmp .env
+.maxseq15:
 %endif
     mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped

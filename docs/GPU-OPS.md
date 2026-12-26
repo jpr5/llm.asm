@@ -282,7 +282,14 @@ and Q6_K rows first become Q8_0 rows in 64 MB of scratch, `k_x_cvf_q5kg`,
 experts' products run by expert: `k_x_bucket` lists each expert's (token,
 route) pairs, and the GEMM reads an expert's rows once for 32 of them. Every
 kernel takes the contract's float steps block by block for each output, so
-its bytes do not depend on B, the chunking or the tile. The ops:
+its bytes do not depend on B, the chunking or the tile.
+
+An L40S has room for more than the model.  There the experts' Q8_0 rows are made once, at load, and kept beside it: those
+of the Q5_K and Q6_K down matrices, and of Qwen4's IQ4_XS gate and up ones (`keep_rows` in `prog.asm`, `x_keep_on` in
+`exact_moe_args.inc`).  The context, the rows of the larger chunks and the program's reserve come first, and 1 GiB stays
+free.  The matrices that fit into the rest are taken in the file's order; the others' rows are made for each chunk, as
+before.  The engine says how much it keeps: `ops: 10880 MiB of the experts' rows for exact mode are kept beside the model`
+for Qwen3.5-35B-A3B.  If several containers share the card, `TIE_KEEP_MB=N` limits it to N MiB, 0 to none.  A few tokens at a time, and writing, read the file's rows.  The ops:
 
 | op | exact row |
 |---|---|

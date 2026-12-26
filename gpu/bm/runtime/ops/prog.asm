@@ -150,6 +150,9 @@ extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
 extern ops_mode, pack_derive_alt
+%ifdef OPS_DRAFT
+extern pack_keep_of, pack_keep_add
+%endif
 extern prog_table, prog_table_end
 extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs, log_f64
@@ -247,6 +250,11 @@ ops_entry:
     call derive_weights
     test rax,rax
     jnz .bad_graph
+%ifdef OPS_DRAFT
+    call keep_rows
+    test rax,rax
+    jnz .bad_graph
+%endif
     call special_ids
     ; the decode graphs
     xor edi,edi
@@ -3913,6 +3921,159 @@ stream:
     sfence
     ret
 
+%ifdef OPS_DRAFT
+; keep_rows() -> rax 0 | -1: the experts' matrices whose Q8_0 rows exact mode would make anew for every
+; chunk (pack_keep_of), made once and kept beside the model: as many, in the file's order, as fit into what
+; the context, the chunks' rows and the reserve leave of the card, a GiB aside.  Without the room for one:
+; as before
+%define KEEP_SPARE      (1 << 30)
+%define KEEP_XPOS       4096            ; exact mode's more a position (rows_fit)
+keep_rows:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,8
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .ok
+    mov r12,[rel g_prog]
+    mov edi,[r12+PH_RESERVE]
+    call eval
+    mov r13,rax
+    call der_bytes
+    add r13,rax
+    call alt_bytes
+    add r13,rax
+    mov rbx,[rel g_max_seq]
+    call rows_bytes
+    add r13,rax
+    call ctx_bytes
+    add r13,rax
+    imul rax,rbx,KEEP_XPOS
+    lea r13,[r13+rax+KEEP_SPARE]
+    mov rcx,[rel g_env]
+    mov r14,[rcx+QE_VRAM_FREE]
+    sub r14,r13
+    jbe .ok
+    mov eax,[rel ops_keep]              ; the host's limit (TIE_KEEP_MB), + 1
+    test eax,eax
+    jz .room
+    dec eax
+    shl rax,20
+    cmp r14,rax
+    cmova r14,rax
+.room:
+    ; which: its offset + 1 in keep_off
+    xor r15d,r15d                       ; bytes
+    xor ebx,ebx
+.w: cmp rbx,[rel g_nt]
+    jae .w_d
+    imul rdi,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add rdi,rax
+    call pack_keep_of                   ; -> eax 0: none; rdx bytes, ecx stride
+    lea rsi,[rel keep_off]
+    mov qword [rsi+rbx*8],0
+    test eax,eax
+    jz .w_n
+    add rdx,255
+    and rdx,-256
+    add rdx,r15
+    cmp rdx,r14
+    ja .w_n
+    lea rax,[r15+1]
+    mov [rsi+rbx*8],rax
+    mov r15,rdx
+.w_n:
+    inc rbx
+    jmp .w
+.w_d:
+    test r15,r15
+    jz .ok
+    mov rdi,r15
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .ok
+    mov r13,rax
+    lea rdi,[rel s_kept]
+    call say
+    mov rdi,r15
+    shr rdi,20
+    call say_dec
+    lea rdi,[rel s_kept_of]
+    call say
+    mov dword [rel ops_ctx+OC_B],1
+    mov dword [rel g_rows],1
+    lea rdi,[rel g_prep]
+    mov esi,GK_DECODE
+    mov edx,1
+    call ops_begin
+    xor ebx,ebx
+.m: cmp rbx,[rel g_nt]
+    jae .m_d
+    lea rax,[rel keep_off]
+    mov rbp,[rax+rbx*8]
+    test rbp,rbp
+    jz .m_n
+    lea rbp,[r13+rbp-1]                 ; the rows
+    imul r12,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add r12,rax
+    mov rdi,r12
+    call pack_keep_of
+    mov r15d,ecx
+    lea rdi,[rel g_opa]
+    call opa_clear
+    mov dword [rel g_opa+OPA_OP],OP_QUANT
+    mov eax,[r12+TR_TYPE]
+    mov [rel g_opa+OPA_WT],eax
+    mov dword [rel g_opa+OPA_WLAY],LAY_Q8ROWS
+    mov dword [rel g_opa+OPA_M1],1      ; (whole matrices: p_x_keep)
+    mov [rel g_opa+OPA_W],rbp
+    mov rax,[r12+TR_VA]
+    mov [rel g_opa+OPA_W1],rax
+    mov eax,[r12+TR_STRIDE]
+    mov [rel g_opa+OPA_WSTRIDE],eax
+    mov [rel g_opa+OPA_LDY],r15d
+    mov rax,[r12+TR_NE1]
+    mov [rel g_opa+OPA_M],eax
+    mov rax,[r12+TR_NE0]
+    mov [rel g_opa+OPA_K],eax
+    mov dword [rel g_opa+OPA_ROWS],1
+    lea rdi,[rel g_opa]
+    call ops_record
+    test rax,rax
+    jnz .bad
+    mov rdi,[r12+TR_VA]
+    mov rsi,rbp
+    call pack_keep_add
+.m_n:
+    inc rbx
+    jmp .m
+.m_d:
+    call ops_end
+    test rax,rax
+    jnz .bad
+    lea rdi,[rel g_prep]
+    call ops_run
+.ok:
+    xor eax,eax
+    jmp .r
+.bad:
+    mov rax,-1
+.r: add rsp,8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endif
+
 ; derive_weights() -> rax 0 | -1: copies of tensors in a layout the pack
 ; makes on the GPU (pack_derive: layout, bytes, and an OP_QUANT-free relayout
 ; row run once), in file order, in one allocation; a layout the pack makes in
@@ -6568,6 +6729,10 @@ s_no_heads:     db "the GPU's kernels have none for its attention heads (how wid
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
 s_fast_off:     db "fast mode is switched off for this model: no card has run its kernels right yet (the CPU engines run it)", 10, 0
+%ifdef OPS_DRAFT
+s_kept:         db "ops: ", 0
+s_kept_of:      db " MiB of the experts' rows for exact mode are kept beside the model", 10, 0
+%endif
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
@@ -6620,6 +6785,10 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  2, 32, 18,  6, 32, 22,  7, 32, 24,  8, 32
 section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
+%ifdef OPS_DRAFT
+global ops_keep
+ops_keep:       dd 0                    ; the MiB that keep_rows may take, + 1 (0: what is free)
+%endif
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_angles_va
@@ -6649,6 +6818,10 @@ g_dec:          resb 64
 g_fwd:          resb 64
 g_pf:           resb 64
 g_prep:         resb 64
+%ifdef OPS_DRAFT
+alignb 8
+keep_off:       resq MAX_T              ; (keep_rows)
+%endif
 g_sc:           resq MAX_SC
 g_act_va:       resq MAX_ACT            ; each activation's chunk buffer
 g_act_one:      resq MAX_ACT            ; its one-row buffer

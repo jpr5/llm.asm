@@ -456,6 +456,19 @@ x4_gu:
     shr eax,8
     imul eax,eax,136
     mov [rsp+36],eax                    ; the file's row
+    mov qword [rsp+40],0                ; the rows kept (x_rkept): every list in one pass
+%ifdef OPS_DRAFT
+    cmp qword [rsp+16],0
+    jne .nk
+    mov rax,[rsp]
+    call x_rkept
+    mov [rsp+40],rax
+    test rax,rax
+    jz .nk
+    mov eax,[rsp+12]
+    mov [rsp+32],eax
+.nk:
+%endif
     xor r13d,r13d                       ; the pass's first list
     xor r15d,r15d
 .pass:
@@ -466,6 +479,8 @@ x4_gu:
     jbe .n
     mov ebp,[rsp+32]
 .n: ; the rows
+    cmp qword [rsp+40],0
+    jne .mm
     call x_newe                         ; (else the older one)
     jz .cvo
     QNEW k_x_cvg_iq4xs, 120, 0x400, 128, 0, 0
@@ -513,6 +528,7 @@ x4_gu:
     add ecx,15
     shr ecx,4
     QG rax, ecx, edx, 1
+.mm:
     ; the products
     cmp qword [rsp+16],0
     jne .one
@@ -528,7 +544,9 @@ x4_gu:
     jz .r
     mov r15,rax
     lea rdi,[rax+256]
-    mov rcx,[rel xm_cv]
+    mov rcx,[rsp+40]
+    test rcx,rcx
+    cmovz rcx,[rel xm_cv]
     mov [rdi+0x168],rcx
     mov ecx,[rsp+8]
     shl rcx,2

@@ -162,6 +162,9 @@ x_moe_alloc:
     sub rsp,8
     mov qword [rel xm_q8],0
     mov qword [rel xm_cv],0
+%ifdef OPS_DRAFT
+    mov dword [rel x_nkept],0
+%endif
     call x_experts
     test rax,rax
     jz .ok
@@ -685,6 +688,164 @@ p_xgm6:
     setbe al
 .r: ret
 
+%ifdef OPS_DRAFT
+; ---- the experts' Q8_0 rows made once, at load, where the card has the room (prog.asm keep_rows): Q5_K and Q6_K
+; down matrices (x_mg_grp), IQ4_XS gate and up ones (exact_q4_args.inc x4_gu); in a file of Qwen's
+%define KEEP_MAX        160
+global pack_keep_of, pack_keep_add
+; pack_keep_of(rdi = tensor record) -> eax 1, rdx the rows' bytes, ecx a row's; or 0
+pack_keep_of:
+    call x_keep_on
+    jz .no
+    cmp dword [rdi+TR_LAY],LAY_GGUF
+    jne .no
+    mov eax,[rdi+TR_NLEN]
+    cmp eax,24
+    jb .no
+    add rax,[rdi+TR_NAME]
+    cmp dword [rax-12],'_exp'           ; "blk.N.ffn_down_exps.weight"
+    jne .no
+    cmp dword [rdi+TR_TYPE],WT_IQ4_XS
+    je .gu
+    cmp dword [rdi+TR_TYPE],WT_Q5_K
+    je .down
+    cmp dword [rdi+TR_TYPE],WT_Q6_K
+    jne .no
+.down:
+    cmp dword [rax-16],'down'
+    jne .no
+    jmp .k
+.gu:
+    cmp dword [rax-16],'down'
+    je .no
+.k: call x_mtp                          ; (Qwen4's own layer for drafts: a few tokens at a time)
+    jnz .no
+    mov rax,[rdi+TR_NE0]
+    test rax,rax
+    jz .no
+    test eax,255
+    jnz .no
+    call x_q8_stride
+    mov ecx,eax
+    mov rdx,[rdi+TR_NE1]
+    imul rdx,rax
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+; x_mtp(rdi = a tensor record, "blk.N.ffn_*_exps.weight") -> ZF clear: block N is the one after the model's
+; layers (it has a "blk.N.nextn.eh_proj.weight").  Keeps rdi
+x_mtp:
+    push rdi
+    push rbx
+    sub rsp,72
+    mov rsi,[rdi+TR_NAME]
+    mov ecx,[rdi+TR_NLEN]
+    cmp ecx,40
+    ja .no
+    mov rdi,rsp
+    mov eax,4                           ; to the second dot
+.c: movzx edx,byte [rsi+rax]
+    inc eax
+    cmp edx,'.'
+    je .n
+    cmp eax,ecx
+    jb .c
+    jmp .no
+.n: mov ecx,eax
+    mov ebx,eax
+    rep movsb
+    lea rsi,[rel x_eh]
+    mov ecx,x_eh_n
+    rep movsb
+    mov rdi,rsp
+    lea esi,[rbx+x_eh_n]
+    call t_find
+    test rax,rax
+    jmp .r
+.no:
+    xor eax,eax
+.r: lea rsp,[rsp+72]
+    pop rbx
+    pop rdi
+    ret
+x_eh:       db "nextn.eh_proj.weight"
+x_eh_n      equ $ - x_eh
+; pack_keep_add(rdi = a matrix's VA, rsi = its rows')
+pack_keep_add:
+    mov eax,[rel x_nkept]
+    cmp eax,KEEP_MAX
+    jae .r
+    lea rcx,[rel x_kepts]
+    shl eax,4
+    mov [rcx+rax],rdi
+    mov [rcx+rax+8],rsi
+    inc dword [rel x_nkept]
+.r: ret
+; x_keep_on() -> ZF clear: exact mode on a GPU that has read this kind of file so, or rows under test.  Keeps the registers
+x_keep_on:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    test dword [rel ops_mode],PM_EXACT
+    jz .r
+    push rcx
+    lea rcx,[rel x_keep_q4]
+    cmp dword [rel g_arch_buf+4],'4exp'
+    je x_new.in
+    lea rcx,[rel x_keep_q3]
+    cmp dword [rel g_arch_buf+4],'3moe'
+    je x_new.in
+    lea rcx,[rel x_keep_q35]
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je x_new.in
+    pop rcx
+    cmp eax,eax                         ; (ZF: no other kind)
+.r: ret
+; x_rkept(rax = a matrix's VA) -> rax its rows' or 0.  Keeps the others
+x_rkept:
+    push rcx
+    push rdx
+    lea rdx,[rel x_kepts]
+    mov ecx,[rel x_nkept]
+.l: dec ecx
+    js .no
+    cmp [rdx],rax
+    je .y
+    add rdx,16
+    jmp .l
+.y: mov rax,[rdx+8]
+    jmp .r
+.no:
+    xor eax,eax
+.r: pop rdx
+    pop rcx
+    ret
+; the launch that makes them: the experts' kernels, over a whole matrix
+p_x_keep:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],1
+    sete al
+    ret
+a_x_keep:
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W1]
+    mov [rdi+0x168],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x170],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x174],eax
+    mov eax,[rsi+OPA_LDY]
+    mov [rdi+0x178],eax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x17c],eax
+    add eax,15
+    shr eax,4
+    QG rcx, eax, 1, 1
+    ret
+%endif
+
 ; x_q8_stride(eax = K) -> rax: a Q8_0 row's bytes (K codes, K / 32 fp16), 16-aligned
 x_q8_stride:
     push rcx
@@ -1100,6 +1261,11 @@ x_newa_ran:     dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q4:      dd 1, 58,  0, 80,  1, 142,  -1
 x_newe_q3:      dd 1, 58,  1, 142,  -1
 x_newe_q35:     dd 1, 58,  0, 80,  1, 142,  -1
+%ifdef OPS_DRAFT
+x_keep_q4:      dd 1, 142,  -1          ; (the L40S: a card of 24 GB has no room for them)
+x_keep_q3:      dd -1
+x_keep_q35:     dd 1, 142,  -1
+%endif
 %ifdef XM_XT
 x_gl_q4:        dd 1, 58,  0, 80,  1, 142,  -1
 x_gl_q3:        dd 1, 58,  1, 142,  -1
@@ -1617,11 +1783,20 @@ x_mg_grp:
     mov eax,[rbx+MOA_NEXP]
     mov [rsp+12],eax                    ; experts a pass
     mov dword [rsp+16],0                ; the pass's first
+    mov qword [rsp+24],0                ; the rows kept (x_rkept)
     cmp dword [rbx+OPA_WT2],WT_Q4_K
     je .pass
     mov eax,[rbx+OPA_M]
     call x_q8_stride
     mov [rsp+8],eax
+%ifdef OPS_DRAFT
+    mov rax,[rbx+OPA_W2]
+    call x_rkept
+    mov [rsp+24],rax
+    test rax,rax
+    jnz .pass                           ; (every expert in one)
+    mov eax,[rsp+8]
+%endif
     mov ecx,[rbx+OPA_K]
     imul rcx,rax
     mov eax,XM_CV
@@ -1640,6 +1815,8 @@ x_mg_grp:
 .n: mov [rsp+20],eax                    ; the pass's experts
     cmp dword [rbx+OPA_WT2],WT_Q4_K
     je .q4
+    cmp qword [rsp+24],0
+    jne .kept
     cmp dword [rbx+OPA_WT2],WT_Q5_K
     je .cv5
     QNEW k_x_cvf_q6kg, 136, 0x400, 128, 0, 0
@@ -1668,6 +1845,15 @@ x_mg_grp:
     jz .r
     mov r15,rax
     mov rax,[rel xm_cv]
+    jmp .dn
+.kept:
+    call .words
+    jz .r
+    call x_gm_q80l
+    test rax,rax
+    jz .r
+    mov r15,rax
+    mov rax,[rsp+24]
     jmp .dn
 .q4:
     call .words
@@ -1782,6 +1968,10 @@ x_mg_grp:
 
 section .bss
 xm_q8:          resq 1
+%ifdef OPS_DRAFT
+x_kepts:        resq 2 * KEEP_MAX       ; a matrix's VA, its rows'
+x_nkept:        resd 2
+%endif
 xm_gr:          resq 1                  ; x_mgr's
 xm_xs:          resq 1
 xm_xsum:        resq 1

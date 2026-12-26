@@ -324,6 +324,23 @@ func TestAttestOpen(t *testing.T) {
 	}
 }
 
+// TIE_KEEP_MB is a number of MiB, or the start stops; the engine inherits it.
+func TestKeepMB(t *testing.T) {
+	t.Setenv("TIE_KEEP_MB", "")
+	for _, v := range []string{"-1", "1.5", "4g", "all", "0x10", "99999999999999999999"} {
+		os.Setenv("TIE_KEEP_MB", v)
+		if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), "TIE_KEEP_MB=") {
+			t.Errorf("TIE_KEEP_MB=%s: %v", v, err)
+		}
+	}
+	for v, want := range map[string]string{"": "", "0": "0", " 4096 ": "4096", "010": "10"} {
+		os.Setenv("TIE_KEEP_MB", v)
+		if _, _, err := parseConfig(nil, io.Discard); err != nil || os.Getenv("TIE_KEEP_MB") != want {
+			t.Errorf("TIE_KEEP_MB=%q: %v, and the engine gets %q", v, err, os.Getenv("TIE_KEEP_MB"))
+		}
+	}
+}
+
 // A switch set to neither yes nor no stops the start, too.
 func TestSwitchesAreClear(t *testing.T) {
 	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS", "TIE_DRAFT"} {

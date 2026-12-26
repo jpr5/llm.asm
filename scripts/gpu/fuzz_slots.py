@@ -46,6 +46,7 @@ MODELS = {"qwen3": ["synth-g2-q4k", "synth-g3-q6k", "synth-g4-mix", "synth-g4-tu
           "gpt-oss": ["synth-gptoss", "synth-gptoss-e", "synth-gptoss-q8"],
           "gemma4": ["synth-gm-g16", "synth-gm-g8", "synth-gm-g8q", "synth-gm-a4b", "synth-gm-a4q"]}
 LARGE = ["synth-q3moe-f4", "synth-q35moe-f4", "synth-q35moe-f6", "synth-q36moe-f4"]     # (fast mode's shapes: only when --only or --case names one)
+FASTONLY = ["synth-q35-ud"]                             # (exact mode has no rows for its types of matrices: docs/GPU-OPS.md)
 Case = collections.namedtuple("Case", "reqs piece turned more")     # reqs: (start, which of the model's requests, tokens it writes, whose: a letter, or - nobody's)
 LENGTHS = [1, 1, 2, 3, 4, 5, 7, 8, 9, 13, 15, 16, 17, 20, 31, 32, 33, 40, 50, 63, 64, 65, 80, 130]
 ALIKE = [0, 0, 1, 9, 20, 33, 60, 1000]                    # so many tokens at the start are the same for all (1000: the answer too, as a chat's next message has it)
@@ -268,7 +269,7 @@ def main():
     tie, folder = map(os.path.abspath, a)
     make(folder, o["--only"] or o["--case"].partition(":")[0])
     models = ["%s/%s.gguf" % (folder, n) for i in range(max(map(len, MODELS.values()))) for names in MODELS.values() for n in names[i:i + 1]
-              if o["--only"] in n and (o["--only"] or n not in LARGE)]     # (a family after the other)
+              if o["--only"] in n and (o["--only"] or n not in LARGE) and (FAST or n not in FASTONLY)]     # (a family after the other)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))       # (its folder goes then, too)
     with tempfile.TemporaryDirectory() as WORK:
         if o["--case"]:

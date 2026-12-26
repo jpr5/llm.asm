@@ -4435,6 +4435,10 @@ test-exact-gpu-prompts-q35: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35-27b
 test-exact-gpu-prompts-q35-27b: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35-27b
+# (a Qwen3.5 file's own LM head: Q5_K as the CPU's, Q4_K refused in exact mode)
+.PHONY: test-exact-gpu-prompts-heads
+test-exact-gpu-prompts-heads: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh heads
 # The same for YaRN scaling, and for layers whose q, k and v are of mixed types
 .PHONY: test-exact-gpu-prompts-groups
 test-exact-gpu-prompts-groups: $(TARGET)

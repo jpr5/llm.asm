@@ -466,7 +466,10 @@ Weight rows, as the CPU loader chooses them ([EXACT.md](EXACT.md),
 `aarch64/gguf.s`): generating reads the file's Q4_K and Q6_K rows; a
 prompt reads a layer's Q6_K matrices as their Q8_0 rows (integer route) and
 the Q4_K `attn_q` / `attn_k` of a layer whose `attn_v` is Q6_K as theirs
-(float route); the head reads the file's rows always. The Q8_0 rows are
+(float route); the head reads the file's rows always. In a Qwen3.5 or Qwen4
+file every Q6_K matrix, the head too, and a head of its own in Q4_K read as
+Q8_0 rows, in prompts and while generating (the `head-*` cases of
+`tests/exact/models_test.py`). The Q8_0 rows are
 made in the kernels from the file's blocks, a block at a time
 (`q6k_block_q8`, `q4k_block_q8`): no converted copy is stored
 (`prog.s` marks a call's rows in `OPA_XCV`).

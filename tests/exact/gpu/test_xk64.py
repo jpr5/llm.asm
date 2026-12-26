@@ -125,19 +125,9 @@ def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400, rtile=64, r
         p.q(0x1c8, places(K, mem, np.asarray(cnt, np.uint32), c.B, n)[0])
         grid = (1, grid[1], n)
         p.d(0x1d4, later % grid[1]).d(0x1d8, later // grid[1]).d(0x1dc, n).d(0x1e0, grid[1]).d(0x1e4, rows)      # (moe_ahead.inc: the CTA so many later)
-    ok = True
-    if kname == "k_x_gl_nv":                                    # (it reads the inputs' scales a token after another)
-        n, nb = c.s.shape
-        st = (nb + 3) & -4
-        T = mem.zeros(4 * (n + 1) * st, 0xA5)
-        q = xemu.Params().q(0x160, T).q(0x168, mem.put(np.ascontiguousarray(np.pad(c.s.T, ((0, 0), (0, c.ldb - n)))))).d(0x170, n).d(0x174, c.ldb).d(0x178, nb).d(0x17c, st)
-        K.launch("k_x_xst", ((nb + 15) // 16, (n + 127) // 128, 1), 128, q.bytes(), mem)
-        ok = xtest.report("xst rows=%d blocks=%d" % (n, nb), mem.get(T, np.float32, n * st), np.pad(c.s, ((0, 0), (0, st - nb))).ravel())
-        ok &= bool((mem.get(T + 4 * n * st, np.uint8, 4 * st) == 0xA5).all())
-        p.q(0x178, T).d(0x1d0, st)
     K.launch(kname, grid, block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
-    ok &= xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d groups of rows a CTA" % rows if rows > 1 else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
+    ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag + (", %d groups of rows a CTA" % rows if rows > 1 else ""), c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
                       got[:, :c.M].ravel(), (c.y0 + c.want if add else c.want).ravel())
     if not (got[:, c.M:] == 7.5).all():
         print("FAIL %s: wrote past a row" % tag)

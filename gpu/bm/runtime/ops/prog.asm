@@ -160,7 +160,7 @@ global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
-global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq
+global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq, g_ctx_fours
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -566,7 +566,7 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
-    cmp dword [rel pack_name],'sm12'    ; (no Blackwell card has, however many SMs it has)
+    cmp dword [rel pack_name],'sm12'    ; (on Blackwell only for a test, however many SMs it has)
     je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
@@ -3153,6 +3153,12 @@ size_context:
     cmp rax,rdx
     cmova rax,rdx
     mov rbx,rax                         ; the host's, as asked
+    mov rdx,[rel g_ctx_fours]
+    test rdx,rdx
+    jz .pick
+    cmp rbx,rdx                         ; but in whole fours of positions where the pack has it so
+    jbe .pick
+    and rbx,-4
     jmp .pick
 .c0:
     cmp rax,16
@@ -3506,6 +3512,8 @@ rows_fit:
     jbe .ok
     cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
     jbe .ok
+    cmp qword [rsp],0                   ; (a file whose layers keep nothing a position: a shorter context
+    je .half                            ; makes no room)
     xor edx,edx                         ; that many positions fewer, in steps of 512
     div qword [rsp]
     mov rcx,rbx
@@ -3548,7 +3556,7 @@ rows_fit:
 ; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode,
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
-; Qwen3.5's mixtures too, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
 %ifdef OPS_DRAFT
@@ -3563,7 +3571,8 @@ rows_max:
     mov rcx,[rel g_arch]
     mov rdx,'qwen35mo'
     cmp [rcx],rdx
-    jne .q4
+    jne .q3
+.fit:
     cmp dword [rel g_rows_fit],0        ; (a second start: g_chunk_max is the first's)
     jne .set
     mov rcx,[rel g_chunk_max]
@@ -3576,6 +3585,13 @@ rows_max:
     jbe .set
     lea eax,[rcx+63]
     and eax,-64
+    jmp .set
+.q3:                                    ; (Qwen3-30B-A3B in fast mode)
+    mov rdx,'qwen3moe'
+    cmp [rcx],rdx
+    jne .q4
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .fit
     jmp .set
 .q4:
     mov rdx,'qwen4exp'
@@ -4301,15 +4317,17 @@ alloc_forms:
     mov r12,[rel g_maxk]
     lea rbx,[rel ops_ctx]
     ; the state block and ids: coherent system memory; STATE_VRAM (ops.sh,
-    ; ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
+    ; ops_sm120.sh, ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
     ; engine mirrors its state there (GMOD_VA_VRAM_STATE): a prompt chunk's
     ; kernels read it from every CTA, over PCIe from system memory (a V100's
     ; 512-token prefill: 286 ms there, 92 ms in VRAM)
     mov edi,16384
-%ifdef STATE_VRAM
-    mov esi,ALLOC_BARVRAM & ~8
-%else
     mov esi,ALLOC_SYS
+%ifdef STATE_VRAM
+    cmp qword [rel g_fam_send],0        ; (a card in confidential mode: the CPU can't write its
+    jne .state                          ; memory, and the server copies the block, gpu/bm/cc)
+    mov esi,ALLOC_BARVRAM & ~8
+.state:
 %endif
     call fam_alloc
     test rax,rax
@@ -6689,6 +6707,7 @@ g_wts_bytes:    resq 1
 g_wts_va:       resq 1
 g_stage:        resq 1
 g_max_seq:      resq 1
+g_ctx_fours:    resq 1                  ; pack_ctx_max's: a context past so many positions is a multiple of 4 (0: any)
 g_big_va:       resq 1                  ; the largest activation buffer
 g_big_bytes:    resq 1
 g_inpl:         resq 1                  ; derive_weights: the largest in-place tensor

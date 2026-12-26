@@ -180,13 +180,45 @@ def rewrite_ma(text, name, steps, shift):
     return text[:a] + body + text[b:]
 
 
+# k_grouped_q6k after Qwen3.5's gate and up (moe_args.inc q_mg6_lists): with an address at 0x188, the experts' offsets, an
+# expert's slots lie at its offset in 0x190's list, not 512 an expert, and the rows of X in the same order.  The setup's
+# steps after which others come: (step, how often it's there, those)
+COMPACT = (
+    ("    S_SHL_I R127,R2,9,CTRL_ALU(6) ; each expert has 512 slot indices\n", """    S_MOV_C0            R8, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x18c, CTRL_ALU(6)
+    S_LOP3_R            R10, R8, R9, LOP3_OR, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R2, 4, R8, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P5, R10, 0, CTRL_YLD(13)
+    S_LDG_E             R127, R8, 0, CTRL_WR(4, 2), PRED_P5
+"""),
+    ("    S_IADD3_R           R18, R127, R18, RZ, CTRL_ALU(6)     ; idx = off + t_loc\n",
+     "    S_MOV_R             R11, R18, CTRL_ALU(1)\n"),
+    ("    S_SHF_R_U32_I R19,R19,3,CTRL_ALU(6),PRED_P3 ; gate/up read the token, down reads its route\n",
+     "    S_MOV_R             R19, R11, CTRL_ALU(6), PRED_P5\n"))
+
+
+def compact(text):
+    """GROUPED_SETUP with those steps where GROUPED_COMPACT is defined, which k_grouped_q6k does"""
+    a = text.index("%macro GROUPED_SETUP 0\n")
+    b = text.index("%endmacro\n", a)
+    setup = text[a:b]
+    if "P5" in setup or any(r in setup for r in ("R8,", "R9,", "R10,", "R11,")):
+        fail("GROUPED_SETUP's registers")
+    for step, more in COMPACT:
+        if setup.count(step) != 1:
+            fail("GROUPED_SETUP's steps")
+        setup = setup.replace(step, step + "%ifdef GROUPED_COMPACT\n" + more + "%endif\n")
+    return text[:a] + setup + text[b:]
+
+
 def multi_arch(d):
     texts = [open("%s/%s" % (d, n), encoding="utf-8").read() for n in ("grouped_prefill.inc", "grouped_q6.inc")]
     at = "%macro GROUPED_SETUP 0\n"
     if texts[0].count(at) != 1:
         fail("GROUPED_SETUP")
-    texts[0] = rewrite_ma(texts[0], "k_grouped_q4k", (2,), 6).replace(at, MACROS_MA + at)
-    texts[1] = rewrite_ma(texts[1], "k_grouped_q6k", (1, 2, 3, 4), 7)
+    texts[0] = compact(rewrite_ma(texts[0], "k_grouped_q4k", (2,), 6)).replace(at, MACROS_MA + at)
+    head = "KERNEL k_grouped_q6k\n"
+    texts[1] = rewrite_ma(texts[1], "k_grouped_q6k", (1, 2, 3, 4), 7).replace(head, "%define GROUPED_COMPACT\n" + head)
     for n, t in zip(("grouped_prefill.inc", "grouped_q6.inc"), texts):
         with open("%s/%s" % (d, n), "w", encoding="utf-8") as f:
             f.write(t)

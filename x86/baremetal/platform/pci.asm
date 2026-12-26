@@ -9,7 +9,7 @@
 ; the ENA function's BARs at 0 behind a bridge whose windows it did set.
 ; A machine without an MCFG table (the i440FX-style machine of Google Cloud's
 ; x86 VMs, for one) has configuration through ports 0xCF8 / 0xCFC only. Then
-; bus 0 is read through the ports into pages of RAM laid out as an ECAM
+; the buses are read through the ports into pages of RAM laid out as an ECAM
 ; window (pci_shadow), so a function is still named by the address of its
 ; page and read the same way; pci_enable and pci_enable_io write the command
 ; register through the ports as well. Writes elsewhere (the BAR placement of
@@ -88,51 +88,97 @@ pci_ecam:
     xor     eax, eax
     ret
 
-; pci_shadow() -> rax = the first page of a copy of bus 0's configuration
-; spaces read through ports 0xCF8 / 0xCFC (256 functions, 256 bytes each in
-; a 4 KiB page; absent functions read all ones), or 0 if nothing answers
-; there (no host bridge at 0:0.0) or there is no memory for it. Once.
-pci_shadow:
-    cmp     qword [rel g_pci_tried], 0
-    jne     .none
-    mov     qword [rel g_pci_tried], 1
-    mov     eax, 0x80000000
-    mov     edx, 0xCF8
-    OUTD
-    mov     edx, 0xCFC
-    IND
-    cmp     ax, 0xFFFF
-    je      .none
-    push    rbx
-    mov     edi, 256 * 4096
-    call    plat_alloc
-    test    rax, rax
-    jz      .nomem
-    mov     rbx, rax
-    xor     esi, esi                    ; devfn << 8 | register
-.d: mov     eax, esi
+; pci_in(esi = bus << 16 | devfn << 8 | register) -> eax, through the ports. Clobbers rdx.
+pci_in:
+    mov     eax, esi
     or      eax, 0x80000000
     mov     edx, 0xCF8
     OUTD
     mov     edx, 0xCFC
     IND
-    mov     ecx, esi
-    shr     ecx, 8
-    shl     rcx, 12                     ; the function's page
-    movzx   edx, sil
-    add     rcx, rdx
-    mov     [rbx + rcx], eax
-    add     esi, 4
-    cmp     esi, 0x10000
-    jb      .d
+    ret
+
+; pci_shadow() -> rax = the first page of a copy of the configuration spaces
+; read through ports 0xCF8 / 0xCFC, bus 0 to the last one below PORT_BUSES with
+; a device on it (256 functions of 256 bytes each, in a 4 KiB page; an absent
+; function has all ones for its vendor), or 0 if nothing answers there (no host
+; bridge at 0:0.0) or there is no memory for it. Once. Buses behind a second
+; root bridge are found too: a confidential VM with a GPU at Google has it there.
+%define PORT_BUSES      64
+pci_shadow:
+    cmp     qword [rel g_pci_tried], 0
+    jne     .none
+    mov     qword [rel g_pci_tried], 1
+    xor     esi, esi
+    call    pci_in
+    cmp     ax, 0xFFFF
+    je      .none
+    push    rbx
+    push    r12
+    push    r13
+    xor     r12d, r12d                  ; the last bus with a device
+    mov     esi, 1 << 16
+.b: call    pci_in
+    cmp     ax, 0xFFFF
+    je      .bn
+    mov     r12d, esi
+    shr     r12d, 16
+    or      esi, 31 << 11               ; the next bus
+.bn:
+    add     esi, 1 << 11                ; function 0 of the next device
+    cmp     esi, PORT_BUSES << 16
+    jb      .b
+    lea     edi, [r12 + 1]
+    shl     rdi, 20
+    call    plat_alloc
+    test    rax, rax
+    jz      .nomem
+    mov     rbx, rax
+    lea     r13d, [r12 + 1]
+    shl     r13d, 16                    ; end
+    xor     esi, esi
+.f: mov     ecx, esi                    ; a function
+    shl     rcx, 4
+    add     rcx, rbx                    ; its page
+    call    pci_in
+    mov     [rcx], eax
+    cmp     ax, 0xFFFF
+    je      .absent
+.d: add     esi, 4
+    test    esi, 0xFF
+    jz      .fn
+    add     rcx, 4
+    call    pci_in
+    mov     [rcx], eax
+    jmp     .d
+.absent:
+    add     esi, 0x100
+    test    esi, 0x700                  ; no function 0: no device, and the others aren't asked
+    jz      .fn
+    lea     eax, [rsi - 0x100]
+    test    eax, 0x700
+    jnz     .fn
+.rest:
+    add     rcx, 4096
+    mov     dword [rcx], -1
+    add     esi, 0x100
+    test    esi, 0x700
+    jnz     .rest
+.fn:
+    cmp     esi, r13d
+    jb      .f
     mov     qword [rel g_pci_bus0], 0
-    mov     qword [rel g_pci_busn], 0
+    mov     [rel g_pci_busn], r12
     mov     qword [rel g_pci_ports], 1
     mov     [rel g_pci_ecam], rbx
     mov     rax, rbx
+    pop     r13
+    pop     r12
     pop     rbx
     ret
 .nomem:
+    pop     r13
+    pop     r12
     pop     rbx
 .none:
     xor     eax, eax
@@ -149,7 +195,7 @@ pci_cmd_out:
     je      .r
     mov     rax, rdi
     sub     rax, [rel g_pci_ecam]
-    shr     rax, 12                     ; devfn on bus 0
+    shr     rax, 12                     ; bus << 8 | devfn
 .out:
     shl     eax, 8
     or      eax, 0x80000004
@@ -266,7 +312,7 @@ pci_at:
 .r: pop     rbx
     ret
 .ports:
-    cmp     qword [rel g_pci_ports], 0  ; (no table at all: only bus 0 is known)
+    cmp     qword [rel g_pci_ports], 0  ; (no table at all: these are all there are)
     jne     .no
     xor     esi, esi                    ; register
 .d: mov     eax, ebx
@@ -472,7 +518,7 @@ pci_write16:
     mov     r8d, edx
     mov     rcx, rdi
     sub     rcx, [rel g_pci_ecam]
-    shr     rcx, 12                     ; devfn on bus 0
+    shr     rcx, 12                     ; bus << 8 | devfn
     shl     ecx, 8
     mov     eax, esi
     and     eax, 0xFC

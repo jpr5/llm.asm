@@ -1,0 +1,240 @@
+//go:build tpmsim && ccimage
+
+package verify
+
+// The attestation of the no-OS image with a GPU in confidential mode
+// (x86/baremetal/platform/google.asm), under QEMU (make test-gpu-gb20x-cc). NOT GOOGLE'S, AND
+// NO GPU: the TPM behind QEMU's device is the TCG reference TPM with a key template and a
+// certificate as Google's in it, the card is gpucctest's, and the test's own certificates stand
+// where Google's and NVIDIA's do. The firmware is OVMF, and the test image writes Google's word
+// on the memory's encryption into its log. The rest is what runs on a card.
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
+
+	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/gpucc/gpucctest"
+	"llm-asm/server/internal/modelcrc"
+)
+
+func TestGPUCCImage(t *testing.T) {
+	top := must(filepath.Abs("../../../.."))
+	dir := t.TempDir()
+	g := newFakeGoogle(t)
+
+	// the card: the chip's certificate, then the one that signs, as SPDM has them
+	certs := pemBlocks(g.gpu.chain)
+	chain := append(append(make([]byte, 52), certs[1].Raw...), certs[0].Raw...)
+	binary.LittleEndian.PutUint16(chain, uint16(len(chain)))
+	card := &gpucctest.ImageCard{Release: gpucctest.ReleaseOf(t), Did: map[byte]int{}, S: &gpucctest.Session{Key: g.gpu.key, Chain: chain,
+		Opaque: append([]byte{gpuFWID, 0, 48, 0}, g.gpu.firmware...)}}
+	defer card.Free()
+	anchor := writeFile(t, filepath.Join(dir, "anchor.der"), certs[2].Raw)
+	build := exec.Command("sh", "scripts/gpu/bm.sh", "nvidia-gb20x")
+	build.Dir, build.Env = top, append(os.Environ(), "GB20X_SIM=1", "GB20X_CC_ANCHOR="+anchor)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out[max(0, len(out)-3000):])
+	}
+
+	// Google's TPM
+	tpm := openSim(t)
+	template := akTemplate()
+	k, err := tpm2.CreatePrimary{PrimaryHandle: tpm2.TPMRHEndorsement, InPublic: tpm2.New2B(template)}.Execute(tpm)
+	do(t, 0, err)
+	key := must(tpm2.Pub(*must(k.OutPublic.Contents())))
+	tpm2.FlushContext{FlushHandle: k.ObjectHandle}.Execute(tpm)
+	nvPut(t, tpm, attest.GoogleAKCertIndex, append(g.certify(key.(*ecdsa.PublicKey), nil), make([]byte, 9)...))
+	nvPut(t, tpm, attest.GoogleAKTemplateIndex, tpm2.Marshal(&template))
+	short := must(os.MkdirTemp("/tmp", "tie")) // (a socket's name has 107 bytes at most)
+	defer os.RemoveAll(short)
+	mu := new(sync.Mutex)
+	hostile := &changedTPM{TPM: tpm}
+	emulator(t, hostile, mu, filepath.Join(short, "tpm"))
+
+	// the disk
+	bm := filepath.Join(top, "build/gpu/bm/nvidia-gb20x")
+	model, efi := filepath.Join(top, "build/gguf/synth-g4-mix.gguf"), filepath.Join(bm, "BOOTX64.EFI")
+	weights, gsp := must(os.ReadFile(model)), must(os.ReadFile(filepath.Join(bm, "GSP.DAT")))
+	w := modelcrc.NewWriter(modelcrc.DefaultBlock)
+	w.Write(weights)
+	crc := w.Sidecar().Marshal()
+	manifest := []byte(fmt.Sprintf(`{"model":{"sha256":"%s"},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`, hexSHA(string(weights)), hexSHA(string(gsp))))
+	cfg := fmt.Sprintf("mode=server\nmodel=MODEL.GGUF\nname=synth\nmetadata=off\nengine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\nengine_version=1.2.3\nengine_commit=abc\n",
+		hexSHA(string(weights)), binary.LittleEndian.Uint32(crc[28:]))
+	m := gpucctest.Start(t, dir, card, map[string]string{"EFI/BOOT/BOOTX64.EFI": efi, "GSP.DAT": filepath.Join(bm, "GSP.DAT"), "MODEL.GGUF": model,
+		"MODEL.CRC": writeFile(t, filepath.Join(dir, "crc"), crc), "LICENSES/BUILD.JSON": writeFile(t, filepath.Join(dir, "BUILD.JSON"), manifest)}, cfg,
+		"-machine", "x-oem-id=GOOGLE", "-chardev", "socket,id=tpm,path="+filepath.Join(short, "tpm"), "-tpmdev", "emulator,id=tpm0,chardev=tpm", "-device", "tpm-tis,tpmdev=tpm0")
+	ended := m.Until("http: listening on", 20*time.Minute)
+	t.Cleanup(func() {
+		if t.Failed() {
+			s := m.Text()
+			t.Logf("console:\n%s\nthe card: %s", s[max(0, len(s)-6000):], card.S.Refused)
+		}
+	})
+	if ended {
+		t.Fatal("it ended")
+	}
+	defer m.Stop()
+	for _, s := range []string{"attest: PCR 15: config, manifest, model and GPU firmware", "attest: the GPU's session is in PCR 15 too, and Google's key is there"} {
+		if !strings.Contains(m.Text(), s) {
+			t.Fatalf("no line %q", s)
+		}
+	}
+	ask := func(method, path, body string, status int) []byte {
+		t.Helper()
+		c := http.Client{Timeout: 15 * time.Minute}
+		r, err := c.Do(must(http.NewRequest(method, m.URL+path, strings.NewReader(body))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b := must(io.ReadAll(r.Body))
+		if r.StatusCode != status {
+			t.Fatalf("%s: %d, not %d: %.300s", path, r.StatusCode, status, b)
+		}
+		return b
+	}
+	get := func(query string) *attest.Evidence {
+		t.Helper()
+		var ev attest.Evidence
+		if err := json.Unmarshal(ask("GET", "/v1/attestation?"+query, "", 200), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Platform.Chain != "" {
+			t.Error("the image has Google's certificates")
+		}
+		must(0, FillGoogleCA(&ev, g.fetch))
+		return &ev
+	}
+
+	exp := g.expect()
+	exp.Manifest, exp.ImageDigests, exp.ConfigSHA256, exp.MachineID = manifest, must(ImageDigestsFile(efi)), hexSHA(cfg), "12/us-test1-a/34"
+	nonce := hex.EncodeToString(exp.Nonce)
+	ev := get("nonce=" + nonce)
+	r := Verify(ev, exp)
+	wantNone(t, r)
+	for _, l := range []string{"Google's firmware says AMD SEV", "events: config, manifest, model, firmware, gpu", "events replay to the quoted PCR 15", "event log replays to the quoted PCR 4",
+		"boot image is the expected BOOTX64.EFI", "measured LLM.CFG is the expected one", "measured model", "measured GPU firmware", "GPU report made for this nonce",
+		"it signed the key exchange that is measured in the VM's PCR 15", "it names 12/us-test1-a/34"} {
+		if !hasLine(r, "ok", l) {
+			t.Errorf("no line %q in %q", l, r.Checks)
+		}
+	}
+	// the chain has NVIDIA's two for this chip, as the report of a real one
+	if c := pemBlocks(ev.GPU.Chain); len(c) != 4 || !bytes.Equal(c[0].Raw, certs[0].Raw) || !bytes.Equal(c[1].Raw, certs[1].Raw) ||
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c[2].Raw}))+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c[3].Raw})) != nvidiaGB202 {
+		t.Errorf("%d certificates: %s", len(c), ev.GPU.Chain)
+	}
+	// each request has the card and the TPM sign anew
+	other := exp
+	other.Nonce = bytes.Repeat([]byte{7}, 64)
+	second := get("nonce=" + hex.EncodeToString(other.Nonce))
+	wantNone(t, Verify(second, other))
+	second.GPU, second.Nonce = ev.GPU, hex.EncodeToString(other.Nonce)
+	onlyFail(t, Verify(second, other), "GPU report made for this nonce and these measurements")
+	for query, status := range map[string]int{"": 400, "nonce=abcd": 400, "nonce=" + nonce + "&receipt=" + strings.Repeat("ab", 32): 404} {
+		ask("GET", "/v1/attestation?"+query, "", status)
+	}
+
+	// an answer, with its receipt, and the evidence for that one
+	const request = `{"model":"synth","messages":[{"role":"user","content":"one two"}],"max_tokens":2,"receipt":true}`
+	answer := ask("POST", "/v1/chat/completions", request, 200)
+	of := "&receipt=" + hexSHA(string(must(attest.ReceiptBytes(answer))))
+	bound := get("nonce=" + nonce + of)
+	r = VerifyReceipt(answer, []byte(request), bound, exp)
+	wantNone(t, r)
+	if !hasLine(r, "ok", "GPU report made for this nonce and receipt, and these measurements") {
+		t.Errorf("%q", r.Checks)
+	}
+	mustFail(t, VerifyReceipt(answer, []byte(request), ev, exp), "made for a nonce alone")
+	wantNone(t, Verify(get("nonce="+nonce), exp)) // nothing of the receipt stays
+	ask("POST", "/v1/chat/completions", request, 200)
+
+	// a TPM whose lengths are wrong, the host's, in the answers that evidence takes: an error, or
+	// evidence for tie verify to judge (it may be right: not every byte of an answer goes into it). The server goes on
+	for _, command := range []tpm2.TPMCC{tpm2.TPMCCPCRRead, tpm2.TPMCCQuote} {
+		for name, change := range map[string]func(r []byte) []byte{
+			"a length of 65535":           func(r []byte) []byte { return put16(r, 14, 0xFFFF) },
+			"a length of 65535, later on": func(r []byte) []byte { return put16(r, 18, 0xFFFF) },
+			"parameters of 4 GB":          func(r []byte) []byte { return put16(put16(r, 10, 0xFFFF), 12, 0xFFFF) },
+			"nothing after the code":      func(r []byte) []byte { return put16(r[:10:10], 4, 10) },
+			"one byte after the code":     func(r []byte) []byte { return put16(append(r[:10:10], 0xFF), 4, 11) },
+			"cut in the middle":           func(r []byte) []byte { n := max(10, len(r)/2); return put16(r[:n:n], 4, uint16(n)) },
+			"all ones":                    func(r []byte) []byte { return append(r[:10:10], bytes.Repeat([]byte{0xFF}, len(r)-10)...) },
+		} {
+			mu.Lock()
+			hostile.command, hostile.change, hostile.did = command, change, 0
+			mu.Unlock()
+			r, err := (&http.Client{Timeout: 5 * time.Minute}).Get(m.URL + "/v1/attestation?nonce=" + nonce)
+			if err != nil {
+				t.Fatalf("%v, %s: %v", command, name, err)
+			}
+			io.Copy(io.Discard, r.Body)
+			r.Body.Close()
+			if r.StatusCode != 200 && r.StatusCode != 500 {
+				t.Errorf("%v, %s: %s", command, name, r.Status)
+			}
+			mu.Lock()
+			if hostile.did == 0 {
+				t.Errorf("%v, %s: never asked", command, name)
+			}
+			t.Logf("%v, %s: %s", command, name, r.Status)
+			mu.Unlock()
+		}
+		ask("POST", "/v1/chat/completions", request, 200)
+	}
+	mu.Lock()
+	hostile.change = nil
+	mu.Unlock()
+	wantNone(t, Verify(get("nonce="+nonce), exp)) // and an honest one gives evidence again
+
+	// a card that no longer answers: an error, no evidence after it either (the counts on both sides may
+	// differ by then), and the server goes on
+	card.S.Refused = "the test says so"
+	ask("GET", "/v1/attestation?nonce="+nonce, "", 500)
+	ask("POST", "/v1/chat/completions", request, 200)
+	card.S.Refused = ""
+	ask("GET", "/v1/attestation?nonce="+nonce, "", 500)
+}
+
+// changedTPM changes a TPM's good answers to one command.
+type changedTPM struct {
+	transport.TPM
+	command tpm2.TPMCC
+	change  func([]byte) []byte
+	did     int
+}
+
+func (c *changedTPM) Send(b []byte) ([]byte, error) {
+	r, err := c.TPM.Send(b)
+	if err == nil && c.change != nil && len(r) > 10 && binary.BigEndian.Uint32(r[6:]) == 0 && tpm2.TPMCC(binary.BigEndian.Uint32(b[6:])) == c.command {
+		r = c.change(bytes.Clone(r))
+		c.did++
+	}
+	return r, err
+}
+
+func put16(b []byte, at int, v uint16) []byte {
+	if at+2 <= len(b) {
+		binary.BigEndian.PutUint16(b[at:], v)
+	}
+	return b
+}

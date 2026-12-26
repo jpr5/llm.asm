@@ -407,13 +407,6 @@ x_ml_glu:
 .down:                                  ; A4[n][0 .. K)
     test r14d,r14d
     jnz .down1
-    mov rax,[rel xm_xs]
-    mov rcx,[rel xm_xsum]
-    mov edx,[rbx+OPA_ROWS]
-    imul edx,[rbx+MOA_USED]
-    mov r8d,[rbx+OPA_WT2]
-    mov r9d,[rbx+OPA_M]
-    call .xst
     mov rax,[rbx+OPA_W2]
     xor ecx,ecx
     mov esi,[rbx+OPA_K]                 ; rows
@@ -432,9 +425,6 @@ x_ml_glu:
     mov [rdi+0x198],eax                 ; slots K apart
     mov [rdi+0x1a0],ebp
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
-    mov r8d,[rbx+OPA_WT2]
-    mov r9d,[rbx+OPA_M]
-    call .xsb
     ; the sum: in ascending expert id, or by rank
 .sum:
     mov rax,r15
@@ -472,62 +462,6 @@ x_ml_glu:
     pop r13
     pop r12
     pop rbx
-    ret
-; .xst(rax = xs, rcx = where a token's come together, edx = rows, r8d = the matrix's type, r9d = its K): k_x_gl_nv's tokens'
-; scales. .xsb(rdi = its bank, r8d, r9d): ... there
-.xst:
-    cmp r8d,WT_NVFP4
-    jne .xsr
-    test dword [rel ops_mode],PM_FTEST
-    jnz .xsr
-    push rax
-    push rcx
-    push rdx
-    push r9
-    sub rsp,8
-    QNEW k_x_xst, 68, 0x400, 128, 0, 0
-    add rsp,8
-    pop r9
-    pop rdx
-    pop rcx
-    pop r8
-    test rax,rax
-    jz .xsr
-    mov [rax+256+0x160],rcx
-    mov [rax+256+0x168],r8
-    mov [rax+256+0x170],edx
-    push rax
-    push rdx
-    mov eax,edx
-    XLDB
-    mov ecx,eax
-    pop rdx
-    pop rax
-    mov [rax+256+0x174],ecx
-    shr r9d,5
-    mov [rax+256+0x178],r9d
-    lea ecx,[r9+3]
-    and ecx,-4
-    mov [rax+256+0x17c],ecx
-    mov r8,rax
-    lea ecx,[r9+15]
-    shr ecx,4
-    add edx,127
-    shr edx,7
-    QG r8, ecx, edx, 1
-.xsr:
-    ret
-.xsb:
-    cmp r8d,WT_NVFP4
-    jne .xsr
-    test dword [rel ops_mode],PM_FTEST
-    jnz .xsr
-    mov rax,[rdi+0x180]
-    mov [rdi+0x178],rax
-    shr r9d,5
-    add r9d,3
-    and r9d,-4
-    mov [rdi+0x1d0],r9d
     ret
 ; .slot: r13d = a slot's floats, ebp = h's ldb
 .slot:
@@ -668,18 +602,6 @@ x_ml_glu:
 ; .gu(rax = the matrix, ecx = its place in a slot of A4, esi = an expert's rows) ->
 ; rax the launch or 0: the tokens' FMT_Q8E rows in
 .gu:
-    push rax
-    push rcx
-    push rsi
-    mov rax,[r12+OC_Q8E_XS]
-    mov rcx,[r12+OC_Q8E_XSUM]
-    mov edx,[rbx+OPA_ROWS]
-    mov r8d,[rbx+OPA_WT]
-    mov r9d,[rbx+OPA_K]
-    call .xst
-    pop rsi
-    pop rcx
-    pop rax
     mov r9d,[rbx+OPA_K]
     mov r8d,[rbx+OPA_WT]
     call .gm
@@ -698,9 +620,6 @@ x_ml_glu:
     mov [rdi+0x1a0],eax
     pop rax
     mov dword [rdi+0x1bc],1             ; the input row is the token's
-    mov r8d,[rbx+OPA_WT]
-    mov r9d,[rbx+OPA_K]
-    call .xsb
 .gr:
     ret
 ; .gm(rax = the matrix, ecx = Y's first float in a slot, esi = an expert's rows, r9d
@@ -718,7 +637,7 @@ x_ml_glu:
     je .q40
     cmp r8d,WT_NVFP4
     je .nv
-    test dword [rel ops_mode],PM_TILES
+    X_TILES
     jnz .words
 %ifndef SASS_SM120
     cmp r8d,WT_MXFP4                    ; (fast mode's tiles, gemma_tile.inc: Q8_0 and Q4_K rows)

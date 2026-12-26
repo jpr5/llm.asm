@@ -12,7 +12,7 @@
 ; norm_add's rows, which every layer has, are for the models that cards have run
 ; (p_gm_ran), and TIE_FAST=t and TIE_EXACT=t take them for the others
 ; ---- fast: Muse Glimmer's rows of 6,656 values, a chunk's (muse_kernels.inc)
-TROW OP_NORM_ADD, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_norm_add, 0, k_g_norm_add13, 224, 0x400, 128, 1, a_gm_norm_add, 0, 0, 0
+ROW OP_NORM_ADD, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mu_norm_add, 0, k_g_norm_add13, 224, 0x400, 128, 1, a_gm_norm_add, 0, 0, 0
 ; ---- both modes: one kernel each
 BROW OP_NORM_ADD, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_few_r, 0, k_x_norm_add, 72, 0x400, 512, 1, a_gm_norm_add, 0, 0, 0
 BROW OP_NORM_ADD, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_k32_r, 0, k_x_norm_add_b, 72, 0x400, 128, 1, a_gm_norm_add, 0, 0, 0

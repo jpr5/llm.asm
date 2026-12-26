@@ -71,6 +71,7 @@ set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/xprompts
 gg=${GGUF_DIR:-$top/build/gguf}
+[ "${PACK:-}" != sm120 ] || export EMU_LOGITS=${EMU_LOGITS:-256}         # (its Q8_0 heads: 4 rows a CTA, 64 CTAs)
 case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}

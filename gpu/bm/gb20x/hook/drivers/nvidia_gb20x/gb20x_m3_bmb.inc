@@ -17,6 +17,9 @@
 %define ST_TIE_READY    120             ; family.asm EFI table: (rcx = tie_hal)
 
 %include "drivers/nvidia_gb20x/gb20x_eh.inc"
+%ifdef ST_TIE_CC                        ; a card in confidential mode: the calls go through other channels
+%include "gb20x_cc_work.inc"
+%endif
 
 bm_engine_fetch:
     mov eax,1
@@ -29,6 +32,11 @@ bm_engine_run:
     cmp byte [m2_ok],0
     je .skip
     call tie_boost
+%ifdef ST_TIE_CC
+    call cc_work_init
+    test eax,eax
+    jz .no_hal
+%else
     call eh_init
     test eax,eax
     jz .no_hal
@@ -39,6 +47,7 @@ bm_engine_run:
     jne .no_hal
     cmp eax,1
     jne .no_hal
+%endif
 %endif
     call tie_sms
     lea rdi,[tie_hal]                   ; (addresses: the image is loaded anywhere)
@@ -51,7 +60,11 @@ bm_engine_run:
 %rotate 1
 %endrep
 %endmacro
+%ifdef ST_TIE_CC
+    TIE_HAL w_alloc, w_dma, w_submit, w_wait, w_vram, tie_sm_count, w_send, w_back, w_report, w_arm, w_turn
+%else
     TIE_HAL tie_alloc, tie_dma, tie_submit, tie_wait, tie_vram_free, tie_sm_count
+%endif
     mov rax,[sys_table]
     mov rax,[rax+ST_TIE_READY]
     call efi_call
@@ -159,6 +172,9 @@ tie_sm_count:
     ret
 
 %macro M3B_DATA 0
+%ifdef ST_TIE_CC
+CC_WORK_DATA
+%endif
 tie_k_no_hal: db 'TIE: the engine HAL did not start, why ',0
 tie_k_nl: db 13,10,0
 %endmacro
@@ -167,5 +183,5 @@ tie_k_nl: db 13,10,0
 EH_BSS
 alignb 8
 tie_n_sms: resq 1
-tie_hal: resq 6
+tie_hal: resq 8
 %endmacro

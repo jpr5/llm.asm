@@ -3139,11 +3139,16 @@ gg_parse:
         b.ne    2f
         cmp     x11, #MOE_MAX_F
         b.hi    2f
+        ldr     x13, [x20, #GG_EMB]             // (moe.inc's buffers are that wide; x86-64
+        cmp     x13, #MOE_MAX_DIM               // takes wider models, one token at a time)
+        b.hi    3f
         ldr     x13, [x20, #GG_Q3M]             // (qwen3moe: no shared expert; hidden_dim is
         cmp     x13, #0                         // the experts' width)
         csel    x12, x11, x12, ne
         str     x12, [x20, #GG_FF]
         b       1f
+3:
+        FAIL    gg_e_moew
 2:
         FAIL    gg_e_moe
 1:
@@ -4762,6 +4767,41 @@ gg_tname:
         PLAN_Q6 1, 1
 .endm
 
+// gg_tokflags(): the file's pre-tokenizer (tokenizer.ggml.pre) -> pretok.s's
+// g_tok_num3, g_tok_gpt2 and g_tok_gpt4o; flags eq for tekken. Clobbers x9-x11.
+// The Apple GPU engine calls it too (gpu/metal/cpuglue.s).
+        .global gg_tokflags
+        .type gg_tokflags, %function
+gg_tokflags:
+        ADDR    x9, g_gg
+        ldr     x9, [x9, #GG_PRE]               // llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
+        cmp     x9, #9                          // (inkling2: gpt-4o's)
+        mov     x10, #5
+        csel    x9, x10, x9, eq
+        cmp     x9, #1
+        ccmp    x9, #5, #4, ne
+        cset    x10, eq
+        cmp     x9, #6
+        csinc   x10, x10, xzr, ne
+        ADDR    x11, g_tok_num3
+        str     x10, [x11]
+        cmp     x9, #4                          // smollm, refact: digits alone, GPT-2's expression
+        cset    x10, eq
+        cmp     x9, #7                          // granite-docling: GPT-2's expression (2)
+        mov     x11, #2
+        csel    x10, x11, x10, eq
+        ADDR    x11, g_tok_gpt2
+        str     x10, [x11]
+        cmp     x9, #5                          // gpt-4o: its own expression (pretok.s); tekken:
+        cset    x10, eq                         // without contractions, single digits (2)
+        cmp     x9, #8
+        mov     x11, #2
+        csel    x10, x11, x10, eq
+        ADDR    x11, g_tok_gpt4o
+        str     x10, [x11]
+        ret
+        .size gg_tokflags, . - gg_tokflags
+
         .type gg_plan, %function
 gg_plan:
         GG_ENTER
@@ -5035,31 +5075,7 @@ gg_plan:
         FAIL    gg_e_gscale
 25:
 .Lgp_tokflags:
-        ldr     x9, [x20, #GG_PRE]              // llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
-        cmp     x9, #9                          // (inkling2: gpt-4o's)
-        mov     x10, #5
-        csel    x9, x10, x9, eq
-        cmp     x9, #1
-        ccmp    x9, #5, #4, ne
-        cset    x10, eq
-        cmp     x9, #6
-        csinc   x10, x10, xzr, ne
-        ADDR    x11, g_tok_num3
-        str     x10, [x11]
-        cmp     x9, #4                          // smollm, refact: digits alone, GPT-2's expression
-        cset    x10, eq
-        cmp     x9, #7                          // granite-docling: GPT-2's expression (2)
-        mov     x11, #2
-        csel    x10, x11, x10, eq
-        ADDR    x11, g_tok_gpt2
-        str     x10, [x11]
-        cmp     x9, #5                          // gpt-4o: its own expression (pretok.s); tekken:
-        cset    x10, eq                         // without contractions, single digits (2)
-        cmp     x9, #8
-        mov     x11, #2
-        csel    x10, x11, x10, eq
-        ADDR    x11, g_tok_gpt4o
-        str     x10, [x11]
+        bl      gg_tokflags                     // (eq: tekken)
         ldr     x10, [x20, #GG_HAVE]
         ldr     x11, [x20, #GG_MUSE]            // tekken: a BOS before --raw text too (llama.cpp's
         cbnz    x11, 263f                       // add_bos for tekken, unless the file says no)
@@ -9052,6 +9068,7 @@ gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
 gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
+gg_e_moew:      .asciz  "error: unsupported mixture of experts (on ARM64 the model can be up to 8192 wide)\n"
 gg_e_gh:        .asciz  "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)\n"
 gg_e_nmmoe:     .asciz  "error: unsupported nemotron_h_moe file (needs up to 512 experts, up to 16 per token, expert and shared expert widths a multiple of 32)\n"
 gg_e_nm:        .asciz  "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)\n"

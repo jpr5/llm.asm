@@ -1,0 +1,8 @@
+# As firmware-cc-610.pins, GB20X_CC=595: another release that NVIDIA publishes reference values
+# for. The report of a card with this one names the version of its boot code, which NVIDIA's
+# values ask for (docs/GPU-CC.md, "The one check that fails").
+version 595.112.07
+run https://download.nvidia.com/XFree86/Linux-x86_64/595.112.07/NVIDIA-Linux-x86_64-595.112.07.run 423351953 1a38ecd538a2da6232a7330184063af59e9fc946c908cca555bd07909848b9f0
+file firmware/gsp_ga10x.bin 72849392 310b65a49442dacf42b6820246c321d948f1e74a21ec7d73eccb7ed164920373
+file LICENSE 22653 c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad
+source https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/595.112.07 24848669 6bf8f19b9d7fa6ca0029100fe09f8a72d413df67e08ad4428b1b358ec10d28c0

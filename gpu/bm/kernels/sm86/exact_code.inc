@@ -41,6 +41,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "heads_long.inc"
 %include "heads_long256.inc"
+%include "q4_attn.inc"
 %include "heads_wide.inc"
 %ifndef SASS_SM120
 %include "exact_scanp.inc"             ; ... its scan of a chunk, in stages
@@ -74,6 +75,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "exact_gptoss.inc"
 %include "exact_gemms.inc"
+%include "exact_gemmw.inc"              ; ... in tiles of 128 rows
 %include "exact_q5r.inc"                ; Nemotron (nemo120_rows.inc)
 %include "exact_scanp.inc"
 %include "exact_mamba.inc"

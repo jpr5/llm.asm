@@ -1,0 +1,1 @@
+{"file":"synth-gm-k2.gguf","ops":[["num","gemma4.embedding_length",10240],["num","gemma4.feed_forward_length",256],["fit"],["again"]],"options":["-t","1","-n","2","-c","256","--exact","-p","a b"]}

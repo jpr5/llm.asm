@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,21 @@ func googleRoots() (*x509.CertPool, error) {
 	return p, nil
 }
 
+// FillGoogleCA: the no-OS image doesn't fetch the certificates between its VM's key and
+// Google's root, so they are fetched here, from the addresses that the certificates name, and
+// put in the evidence. Nothing fetched is trusted: the root is ours.
+func FillGoogleCA(ev *attest.Evidence, get func(url string) ([]byte, error)) error {
+	if ev.Platform == nil || ev.Platform.Type != attest.PlatformGoogleVTPM || ev.Platform.Chain != "" || ev.AK == nil {
+		return nil
+	}
+	c, err := x509.ParseCertificate(ev.AK.Cert)
+	if err != nil {
+		return fmt.Errorf("the certificate of the VM's key: %v", err)
+	}
+	ev.Platform.Chain, err = attest.CAChain(c, get)
+	return err
+}
+
 // googleKey: the certificate is Google's, for a key that signs.
 func googleKey(ev *attest.Evidence, exp Expect) (*x509.Certificate, error) {
 	if len(ev.AK.Cert) == 0 {
@@ -80,6 +96,9 @@ func googleKey(ev *attest.Evidence, exp Expect) (*x509.Certificate, error) {
 	}
 	if _, err := c.Verify(x509.VerifyOptions{Roots: roots, Intermediates: mid, CurrentTime: exp.Now,
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+		if ev.Platform.Chain == "" {
+			err = errors.New("the evidence has none of the certificates above it (--fetch-certs gets them from Google)")
+		}
 		return nil, err
 	}
 	// the same CA certifies the TPM's encryption key
@@ -91,7 +110,7 @@ func googleKey(ev *attest.Evidence, exp Expect) (*x509.Certificate, error) {
 
 // quoted: the PCRs that the quote covers. A value of another one, served beside
 // it, is nobody's word.
-func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted []int, exp Expect) {
+func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted []int, bare bool, exp Expect) {
 	if slices.Contains(exp.Platforms, attest.PlatformGoogleVTPM) { // else checkPlatform has failed it
 		r.note("warn", "platform google-vtpm: Google says that this VM booted this, and NVIDIA says that this GPU is genuine. "+
 			"No CPU vendor signs, so it does not protect against Google")
@@ -107,6 +126,7 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 		r.add(attest.SameKey(akPub, cert), "that certificate is for the key that signed the quote")
 		vm, err := attest.GoogleVMOf(cert)
 		if r.add(err == nil && vm.Security.Production, "the certificate is for a Compute Engine VM, in production%s", errSuffix(err)) {
+			r.machine = fmt.Sprintf("%d/%s/%d", vm.ProjectNumber, vm.Zone, vm.InstanceID)
 			r.note("info", "VM: %q in project %q, %s (Google's certificate says so to everyone who has this evidence)", vm.Instance, vm.ProjectID, vm.Zone)
 		}
 	}
@@ -135,6 +155,9 @@ func verifyGoogle(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, quoted
 		r.add(false, "memory encryption: %s", err)
 	} else {
 		r.add(true, "memory encryption: Google's firmware says %s", kind)
+	}
+	if bare { // our own program, and no Linux: PCR 4 is held to it (verifyBareMetal)
+		return
 	}
 	if on, found := attest.SecureBoot(log); !found || !replays(log, 7) {
 		r.note("warn", "Secure Boot: the boot log does not say")

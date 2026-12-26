@@ -10,7 +10,7 @@ TIE on the GPU of Apple M-series Macs, as a native macOS program: a
 | Qwen3.5 | yes | yes |
 | Qwen3.5 / 3.6 mixture of experts | yes | yes |
 | Qwen4 | yes | yes |
-| gpt-oss | small files so far ([below](#gpt-oss-the-gptoss-program)) | small files so far |
+| gpt-oss | yes, but it writes more slowly than llama.cpp so far ([below](#gpt-oss-the-gptoss-program)) | yes |
 
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core
@@ -848,7 +848,43 @@ Metal (`-DMETAL`) it names two more scratch rows, for the grouped experts and fo
 | a router with a bias | `k_moe_route`; a prompt's rows and up to 64 experts: `k_moe_route_t`, one product for 32 rows | `xm_route` |
 | MXFP4 experts with biases, gpt-oss's gate | `ko_gu`, `ko_down` for one token; a prompt's grouped as [above](#qwen35-moe-the-qwen35moe-program) (`k_moe_mgu_mx`, `k_moe_mdown_mx`) | `xm_gu`, `xm_h`, `xm_down`, `xm_comb`; an MXFP4 row by `xrow_mx`, again in integers where a scale is so small that a sum could be subnormal |
 
-Checked on the M5 Max on December 25, 2026, with small files of random weights. No published gpt-oss file has run on Metal yet.
+The prompt's ids: the CPU engine's tokenizer takes the file's own word split (`tokenizer.ggml.pre`: gpt-4o's here,
+up to three digits a token), set by `gg_tokflags` on both engines.
+
+Checked on the M5 Max on December 25, 2026, with ggml-org's `gpt-oss-20b-MXFP4.gguf` (12,109,566,624 B, sha256
+`27cd6c43`...; the file `scripts/dist/pins/gpt-oss-20b-mxfp4.tsv` names):
+
+| check | result |
+|---|---|
+| exact mode against the recorded answers (`tests/exact/answers.py run`), prompts of 79 to 1,514 tokens | 5 of 5, the CPU engines' tokens |
+| fast mode against exact mode: 48 tokens after three chat prompts (77, 84 and 1,522 tokens) | the same tokens |
+| the same, the first two prompts: the logits after 12 to 44 written tokens | KL at most 1.8e-3 |
+| `tie-serve` with `reasoning_effort` low, a sum and a capital | right in both modes, the same text |
+| memory beside the mapped file, with a context of 8,192 tokens | 0.65 GB in fast mode, 1.05 GB in exact mode |
+
+Speed, beside llama.cpp's Metal backend (1.1.1, build 12977, Homebrew's) on the same file, `gpu/metal/tests/bench.sh`:
+three rounds, the engines in turns, medians in tok/s. The Mac was in use meanwhile, with a load of 40 to 90 on its 18
+cores, so these aren't the speeds of a quiet one (exact mode ran afterwards, by itself):
+
+| test | tie-metal, fast | llama.cpp Metal | tie-metal, exact |
+|---|---:|---:|---:|
+| reading 512 tokens | 3,516 (3,466-3,560) | 3,270 (3,191-3,319) | 148 |
+| reading 2,048 tokens | 1,312 (1,302-1,336) | 1,267 (1,255-1,273) | 144 |
+| writing 128 tokens | 59.6 (59.1-59.7) | 92.0 (82.5-95.4) | 48.0 |
+
+TIE writes more slowly there, and why isn't known yet. What has been found so far:
+
+- A Mac with busy CPUs gives the GPU full power for some tenths of a second only: the system's counters showed 42 W at
+  first and about 10 W, at much lower clock steps, from then on. `tie-metal --bench` wrote 128 tokens to warm up before
+  the 128 it timed, `llama-bench` one. Now both warm up with one token.
+- The router leaves a written token's normed row as half values for the experts (`MR_XH`), which had each read the row
+  and the norm's weights in 32 bits, and the experts' products within a block are in half precision (`ko_gu`, `ko_down`).
+- With both, on the real file, two rounds: 67 and 69 tok/s against llama.cpp's 102 and 113, and about twice its GPU
+  energy. The kernels as they were: 61 and 60.
+- With a file of 12 layers of the 20B's sizes and random weights TIE isn't behind: 281 tok/s against 252 for the first
+  128 tokens. So it's something that the real file has and that one doesn't.
+
+And with small files of random weights:
 
 | check | result |
 |---|---|

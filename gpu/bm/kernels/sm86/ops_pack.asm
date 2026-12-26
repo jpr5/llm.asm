@@ -1565,12 +1565,16 @@ pack_tail_batch:
     ret
 
 ; pack_ctx_max() -> rax: the positions its rows serve at most (0: any): with
-; an indexer (Qwen4), those where every cell is attended (p_qsa), top_k +
+; an indexer (Qwen4), 32,768 on the GPUs that have run it past those where every cell
+; is attended, for a file of a shape that has kernels there (q4_long), else those where every cell is attended (p_qsa), top_k +
 ; kpool - 1 (exact mode: whole tiles of 32, as k_x_attn35_c's cache has them: top_k);
 ; in exact mode a qwen35moe file, whose groups of 8 query heads only
 ; k_x_attn35_b and k_x_attn35_c read: the largest context whose logits were
 ; compared with the CPU engine's (p_x35_att_c has room for 127 chunks of 512)
 extern prog_gguf_meta
+%ifndef SASS_SM120
+extern g_ctx_fours
+%endif
 pack_ctx_max:
     lea rdi,[rel k_qsa_top]
     call prog_gguf_meta
@@ -1579,7 +1583,17 @@ pack_ctx_max:
     add rax,3                           ; kpool 4 (families/qwen4.asm)
 %ifndef SASS_SM120
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
-    jnz .past                           ; past them: exact_q4i.inc, heads_long256.inc, which no card has run
+    jnz .past                           ; past them (exact_q4i.inc, heads_long256.inc): the GPUs that have run it
+    lea rdx,[rel q4_sms]
+.sms:
+    cmp dword [rdx],0
+    je .dense
+    mov ecx,[rel ops_ctx+OC_SMS]
+    cmp ecx,[rdx]
+    je .past
+    add rdx,4
+    jmp .sms
+.dense:
 %endif
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
@@ -1587,6 +1601,9 @@ pack_ctx_max:
     ret
 %ifndef SASS_SM120
 .past:
+    call q4_long
+    jc .dense
+    mov [rel g_ctx_fours],rax           ; (past them the blocks of four cells are whole: prog.asm size_context)
     mov eax,32768
     ret
 %endif
@@ -1598,6 +1615,80 @@ pack_ctx_max:
     jne .r
     mov eax,32768
 .r: ret
+%ifndef SASS_SM120
+; q4_long(rax = top_k + 3) -> CF clear: rows for longer contexts, in the mode asked for (exact_q4_args.inc p_x4_idx, p_x4_att,
+; p_q4_att have the same conditions); rax kept
+q4_long:
+    push rbx
+    push r12
+    push r13
+    mov r12,rax
+    lea ecx,[rax-3]
+    test ecx,3
+    jnz .no
+    cmp rax,32768
+    jae .no
+    lea rbx,[rel q4_shape]
+.k: mov rdi,[rbx]
+    test rdi,rdi
+    jz .heads
+    call prog_gguf_meta
+    jc .no
+    cmp eax,[rbx+8]
+    jne .no
+    add rbx,16
+    jmp .k
+.heads:
+    lea rdi,[rel k_q4_nkv]
+    call prog_gguf_meta
+    jc .no
+    mov r13d,eax
+    lea rdi,[rel k_q4_nh]
+    call prog_gguf_meta
+    jc .no
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .exact
+    cmp r13d,2                          ; fast: groups of 2 to 4, 6 or 8 on two KV heads
+    jne .no
+    test eax,1
+    jnz .no
+    shr eax,1
+    lea ecx,[rax-2]
+    cmp ecx,6
+    ja .no
+    cmp eax,4
+    jbe .yes
+    test eax,1
+    jnz .no
+    jmp .yes
+.exact:
+    test r13d,r13d                      ; exact: groups of eight
+    jz .no
+    shl r13,3
+    cmp r13,rax
+    jne .no
+.yes:
+    mov rax,r12
+    clc
+    jmp .r
+.no:
+    mov rax,r12
+    stc
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+align 8
+q4_shape:   dq k_q4_ih, 4, k_q4_ihd, 128, k_q4_rot, 64, k_q4_hd, 256, 0
+k_q4_ih:    db "@attention.indexer.head_count", 0
+k_q4_ihd:   db "@attention.indexer.key_length", 0
+k_q4_rot:   db "@rope.dimension_count", 0
+k_q4_hd:    db "@attention.key_length", 0
+k_q4_nh:    db "@attention.head_count", 0
+k_q4_nkv:   db "@attention.head_count_kv", 0
+%endif
+align 4
+q4_sms:     dd 58, 80, 0                ; SMs (L4 58, A10G 80, L40S 142), then 0
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the

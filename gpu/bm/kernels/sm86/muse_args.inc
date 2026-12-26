@@ -111,13 +111,8 @@ p_mu_attf:                              ; any group: the dense rows have one tok
     mov ecx,128                         ; with RoPE alone, which this RoPE is not, and a
     jmp p_gm_attf                       ; chunk's output as Q8 alone, which the gate can't read
 
-p_hw_w:                                 ; k_h_attn_qw: a window over a ring, a group of up to 16 (a power of two);
-    test dword [rel ops_mode],PM_FTEST  ; an A10G has run it, no Ada GPU has
-    jnz .t
-    call kh_sm89
-    xor eax,1
-    jz .r
-.t: xor eax,eax
+p_hw_w:                                 ; k_h_attn_qw: a window over a ring, a group of up to 16 (a power of two)
+    xor eax,eax
     cmp dword [rdi+OPA_ROWS],33
     jb .r
     test dword [rdi+ATA_FLAGS],ATF_VISK

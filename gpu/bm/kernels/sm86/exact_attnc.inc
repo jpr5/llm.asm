@@ -1304,7 +1304,6 @@ align 256
     S_END_KERNEL
 %endmacro
 
-XGATC k_x_attn_gc128, 128, 0
 XGATC k_x_attn_ic, 128, 2
 XGATC k_x_attn_gc256, 256, 0
 XGATC k_x_attn_gc512, 512, 0

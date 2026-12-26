@@ -95,6 +95,8 @@ def cases(g):
         for n in (32, 96):                                                                 # that no 64 divides
             if any(x == a + k and v[:4] == b"\4\0\0\0" for x, v in g.kv):
                 yield "%s = %d, the tensors too" % (k, n), [["num", a + k, n], ["fit"], ["again"]], None
+    for n in (1, 2):                                    # a hybrid's first layers have no cache; wide: little room is left
+        yield "%d layers, embedding_length = 2048" % n, [["num", a + "block_count", n], ["num", a + "embedding_length", 2048], ["fit"], ["again"]], None
     yield "a context of 0", [["num", a + "context_length", 0]], None
     if g.arch == "qwen4exp":
         voc = next(v for k, v in g.kv if k == a + "ple.head_vocab_sizes")

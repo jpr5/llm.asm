@@ -105,7 +105,7 @@ class Machine:
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
                  pci_serial=False, qmp=False, netdev=None, reboot=False, cpu=None, tcp_peer_conns=32,
-                 crc=None, tweak=()):
+                 crc=None, tweak=(), drive=None):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
         # more connections at once than one peer gets by default (16): a cap of
@@ -158,14 +158,14 @@ class Machine:
             if "CODE" not in os.path.basename(fw):      # Homebrew's names
                 vf = os.path.join(os.path.dirname(fw), "edk2-i386-vars.fd")
             shutil.copy(vf, vars_fd)
-            boot = ["-M", "q35"] + ([] if reboot else ["-no-reboot"]) + [
+            boot = ["-M", "q35" + (",x-oem-id=" + args.oem if getattr(args, "oem", None) else "")] + ([] if reboot else ["-no-reboot"]) + [
                     "-drive", "if=pflash,format=raw,readonly=on,file=" + fw,
                     "-drive", "if=pflash,format=raw,file=" + vars_fd]
         else:
             boot = ["-M", machine, "-bios", firmware()]
         q = shlex.split(args.qemu) + boot + ["-cpu", cpu, "-smp", str(smp), "-m", args.mem,
                                   "-display", "none", "-monitor", "none",
-                                  "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
+                                  "-drive", "if=none,id=d0," + (drive(self.img) if drive else "file=%s,format=raw" % self.img),
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
                                   "-serial", "file:" + self.log]
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
@@ -1259,6 +1259,8 @@ def cmd_receipt(args):
         json.dump({"engine": {"version": "1.2.3", "revision": "abc-dirty"}}, f)
     cfg = ("mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\nmodel_sha256=%s\nengine_version=1.2.3\n"
            "engine_commit=abc-dirty\n" % (smp, sha))
+    if args.oem:                # (no metadata service here, and on a cloud no answers without a token otherwise)
+        cfg += "metadata=off\n"
     second, ple = (), ()
     if args.ple:                # a Qwen4 model's second file, on the disk in the same parts (x86/baremetal/platform/ple.asm)
         pcrc = os.path.join(tmp, "p.crc")
@@ -1291,6 +1293,9 @@ def cmd_receipt(args):
     go = None
     try:
         m.wait_for(b"http: listening")
+        if args.oem == "AMAZON":
+            result(m.serial().count(b"model: read, compared and hashed in ") == 1 and m.serial().count(b"model check: verified against ") == (2 if ple else 1),
+                   "read after ExitBootServices")
         gpu = "/gpu/" in str(args.efi)              # (the image's GPU engine sizes its own context, as with auto)
         go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")) + (("-ctx", "auto") if gpu else ()) + ple)
         full = ("max_tokens past the context", {"messages": [U("hello")], "max_tokens": 8192, "seed": 2, "receipt": True})
@@ -1301,6 +1306,7 @@ def cmd_receipt(args):
             same = digest(a[0], a[1], a[2], stream) == digest(b[0], b[1], b[2], stream) and ra == rb
             same = same or a[0] == b[0] == 400 and all(b"not supported by the GPU engine" in x[2] for x in (a, b))
             want = a[0] == 200 and "receipt false" != name
+            same = same and a[0] < 500                      # (both sides failing is no answer either)
             result(same and (ra is not None) == want, name, "%d, %s" % (a[0], "%d bytes" % len(ra) if ra else "no receipt"))
             if not same:
                 print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
@@ -1319,7 +1325,7 @@ def cmd_receipt(args):
                            ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),) if args.arch == "x86" else ():
             a, b = (post(p, "/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "seed": 5, "receipt": True, **more}) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
-            result(a[0] == b[0] and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
+            result(a[0] == b[0] < 500 and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
             if ra != rb:
                 print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
         if b"*** " in m.serial():
@@ -2212,6 +2218,8 @@ def main():
     ap.add_argument("--go-server", default="build/server/server")
     ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
     ap.add_argument("--ple", help="receipt: a Qwen4 model's PLE table, the image's second file")
+    ap.add_argument("--oem", help="receipt: the machine's ACPI tables are of this maker. AMAZON: a GPU image reads the model after "
+                    "ExitBootServices (x86/baremetal/platform/late.asm), which is checked too")
     ap.add_argument("--part", type=int, default=0, help="receipt: the model in parts of this many bytes (whole 64 KiB blocks)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",

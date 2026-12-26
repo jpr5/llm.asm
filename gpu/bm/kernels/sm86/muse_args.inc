@@ -90,6 +90,14 @@ p_mu_norm_q:                            ; thirteen blocks of 32 for each of sixt
     je p_x_norm_q
     ret
 
+p_mu_norm_add:                          ; thirteen times 4 values for each of 128 threads, and no scale
+    xor eax,eax
+    cmp dword [rdi+OPA_K],6656
+    jne .r
+    cmp qword [rdi+NAA_SCALE],0
+    sete al
+.r: ret
+
 p_mu_att1:                              ; (the kernel's warps: a group of 16)
     call p_mu_wide
     test eax,eax

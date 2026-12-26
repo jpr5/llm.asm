@@ -321,12 +321,30 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
     GRID eax,r8w,1
     ret
 
+%ifdef SASS_SM120
+; x_tiled() -> ZF clear: rows under test were asked for, or an RTX PRO 4500 (82 SMs), which has run
+; them (docs/GPU-OPS.md). Never for a DGX Spark's 48: this engine's launches there are those of
+; gpu/arm64, which hasn't got the tiles
+x_tiled:
+    cmp dword [rel ops_ctx+OC_SMS],48
+    je .r
+    test dword [rel ops_mode],PM_XTEST | PM_FTEST
+    jnz .r
+    push rax
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],82
+    sete al
+    test eax,eax
+    pop rax
+.r: ret
+%endif
+
 ; x_gm_q80, x_gm_q4kg -> rax a launch or 0: the GEMM of a list's tokens or all on Q8_0 rows, on
 ; the file's Q4_K rows: k_x_gm_*, exact_gemms.inc's where x_newe says so, or exact_gemmw.inc's in the
 ; modes of PM_NEW; a_xgn: a_xgm for either
 x_gm_q80:
     sub rsp,8
-    test dword [rel ops_mode],PM_TILES
+    X_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -339,7 +357,7 @@ x_gm_q80:
     ret
 x_gm_q4kg:
     sub rsp,8
-    test dword [rel ops_mode],PM_TILES
+    X_TILES
     jnz .w
     call x_newe
     jnz .n
@@ -356,7 +374,7 @@ x_gm_q4kg:
 ; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
 x_gm_words:
     mov eax,1
-    test dword [rel ops_mode],PM_TILES
+    X_TILES
     jnz x_tiles
     ret
 x_gm_lists:
@@ -368,7 +386,7 @@ x_gm_lists:
     imul rax,rcx
     add rax,[rel xm_list]
     mov [rdi+0x1a8],rax
-    test dword [rel ops_mode],PM_TILES
+    X_TILES
     jnz .n
     mov eax,r13d
     shl rax,2
@@ -434,7 +452,7 @@ x_tiles:
 .r: add rsp,8
     ret
 a_xgn:
-    test dword [rel ops_mode],PM_TILES
+    X_TILES
     jnz a_xgw
     call x_newe
     jnz a_xgs
@@ -660,7 +678,7 @@ x_newn:
 %ifdef SASS_SM120
 x_newe:
 ; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
-; its traces), or a card that has run this file's mixture of experts with them (x_ran120): its
+; its traces), an RTX PRO 4500 (82), or a card that has run this file's mixture of experts with them (x_ran120): its
 ; build has no older kernels for those
 x_new:
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
@@ -668,6 +686,8 @@ x_new:
     push rax
     mov eax,1
     cmp dword [rel ops_ctx+OC_SMS],48
+    je .t
+    cmp dword [rel ops_ctx+OC_SMS],82
     je .t
     push rcx
     push rdx
@@ -836,6 +856,23 @@ p_gw_fit:
     pop rcx
     pop rax
     ret
+; p_l: exact_gemml.inc's tiles of 128 rows, whose time is about that of a tile of 64: rows of whole
+; chunks of %2 values; p_l_n: on the GPUs that have run them (x_new)
+%macro P_GL 2
+%1_l:
+    test dword [rdi+OPA_K],%2 - 1
+    jz %1
+    xor eax,eax
+    ret
+%endmacro
+P_GL p_x_mm, 256
+P_GL p_x35_mm, 256
+P_GL p_x35_glub, 256
+P_GL p_h_gs, 128
+P_NEW p_x_mm_l
+P_NEW p_x35_mm_l
+P_NEW p_x35_glub_l
+P_NEW p_h_gs_l
 %macro P_GW 1
 %1_w:
     call p_gw_fit

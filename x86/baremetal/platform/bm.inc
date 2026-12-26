@@ -22,7 +22,9 @@ default rel
 %endif
 %ifdef BM_CVM
 %define BM_ATTEST
+%ifndef BM_PAGER                        ; (a GPU's image reads the model by its parts)
 %define BM_COPY
+%endif
 %elifdef BM_NITRO
 %define BM_ATTEST
 %endif
@@ -81,6 +83,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
     in      eax, dx
 %endmacro
 %endif
+
+%define VF_CTX_SIZE     224             ; verify.asm: what one file's check keeps
 
 ; --- exception frame (kernel.asm): pushed by the stubs and the CPU ---
 %define FR_RAX          0
@@ -308,6 +312,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define RC_TEXT         (RC_OUTPUT + SHA_SIZE) ; and the answer's text
 %define RC_SIZE         (RC_TEXT + SHA_SIZE)
 %define VF_ON           3               ; g_vf_state: checking; after vf_end: verified (verify.asm)
+%define VF_FAILED       4
 
 ; --- local APIC (smp.asm) ---
 %define LAPIC_ID        0x20

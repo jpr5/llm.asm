@@ -1206,7 +1206,6 @@ XGSM k_x_gd_q80, 0, XGS_DEEP
 XGSM k_x_gs_q80, 0, 0
 XGSM k_x_gs_q4k, 2, 0
 
-%ifndef SASS_SM120
 ; ----------------------------------------------------------------------------
 ; k_x_tiles: the lists' tiles of 64 tokens one after another, for the GEMMs that take one a CTA:
 ; an expert has as many as its tokens fill, most of them one or two, and a grid of every
@@ -1309,4 +1308,3 @@ k_x_tiles:
     S_BRA               .fill, PRED_P2, CTRL_ALU(5)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
-%endif

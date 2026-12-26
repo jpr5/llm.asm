@@ -97,7 +97,10 @@
 %error "BLOB_DUMP, BLOB_IMEND, BLOB_PLE and BLOB_PLE_SIZE (the op runtime's) come from scripts/gpu/bm.sh"
 %endif
 %ifdef BLOB_FAM_SEND                    ; a card in confidential mode (gpu/bm/cc): the
-extern cc_send, cc_back, cc_arm, cc_turn ; op runtime alone, whose calls these are
+extern cc_send, cc_back                 ; op runtime alone, whose calls these are
+%ifdef BLOB_FAM_ARM
+extern cc_arm, cc_turn                  ; and under Linux a token's short way
+%endif
 %elifdef NO_BLOB2                       ; (scripts/gpu/bm.sh amd-v710)
 %elifndef BLOB2_FILE
 %error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"
@@ -389,10 +392,12 @@ engine_init:
     mov [r13+BLOB_FAM_SEND],rax
     lea rax,[rel cc_back]
     mov [r13+BLOB_FAM_BACK],rax
+%ifdef BLOB_FAM_ARM
     lea rax,[rel cc_arm]
     mov [r13+BLOB_FAM_ARM],rax
     lea rax,[rel cc_turn]
     mov [r13+BLOB_FAM_TURN],rax
+%endif
 %endif
     call fill_env
     mov rax,r13

@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/kq128_args.inc - predicates and argument writers of the
-; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles; for Gemma 4 kh_tiles),
+; 128 x 128 prompt GEMMs (kq128.inc, kq128_rows.inc): Ada only (kh_sm89; f35_tiles), or an A10G too (kh_tiles),
 ; the dense IMMA GEMMs' conditions (p_kqd) with M a multiple of 128.
 ;
 ; The gate|up product with its SwiGLU (p_kh_glu, q_kh_glu) writes the down
@@ -24,7 +24,11 @@ kh_isa:         dd 0                    ; 0 not asked yet, 1 another GPU, 2 Ada
 kh_glu_act:     dd NO_ACT               ; the activation holding a fused pair's rows
 kh_glu_off:     dd 0                    ; 1: a ffn_down these rows do not take
 k80_glu_off:    dd 0                    ; 1: a ffn_down that p_k80 does not take
-kh_whole:       dd 0                    ; 1: q_kh writes a grid of whole tiles
+kh_whole:       dd 0                    ; 1: q_kh writes a grid of whole tiles, or
+kh_ctas:        dd 0                    ; splits them between so many CTAs
+align 8
+kg_opa:         times OPA_SIZE db 0     ; q_sgu80's two products
+kg_ctas:        dd 0                    ; the CTAs that q_kg splits a product between, 0: as many as SMs
 align 8
 kh_scan_last:   dq 0
 
@@ -88,17 +92,42 @@ p_kh:
     jmp kh_tiles
 .r: ret
 
-; kh_tiles() -> eax 1: a GPU that takes these tiles for Q4_K and Q6_K: Ada, and for Gemma 4 an A10G too
+; kh_tiles() -> eax 1: a GPU that takes these tiles for Q4_K and Q6_K: Ada, and an A10G for the families that were
+; faster with them there: Muse Glimmer, Qwen3, Qwen2.5, Llama, Granite, Phi and Gemma 4
 ; (gm_mode; the 12B's file has run there with them). Keeps rdi, rsi, rdx
 kh_tiles:
     call kh_sm89
     test eax,eax
     jnz .r
-    cmp dword [rel g_arch_buf+4],'a4'
+    test dword [rel ops_mode],PM_FTEST  ; (under test there for every dense model)
+    setnz al
+    jnz .r
+    mov eax,[rel g_arch_buf]
+    mov ecx,[rel g_arch_buf+4]
+    cmp eax,'muse'
+    je .y
+    cmp eax,'llam'
+    je .y
+    cmp eax,'phi3'
+    je .y
+    cmp eax,'gran'                      ; ("granite" and its end)
+    jne .q
+    cmp ecx,'ite'
+    je .y
+.q: cmp eax,'qwen'
+    jne .g
+    cmp cx,'3'                          ; ("qwen3" and "qwen2", and their ends)
+    je .y
+    cmp cx,'2'
+    je .y
+.g: xor eax,eax
+    cmp ecx,'a4'
     jne .r
-    test dword [rel ops_mode],PM_FTEST | PM_GMF
+    test dword [rel ops_mode],PM_GMF
     setnz al
 .r: ret
+.y: mov eax,1
+    ret
 
 ; p_kh_whole: any other dense product whose 64 x 128 launch (q_kq) is a grid
 ; of whole tiles: a whole tile's values are the same to the bit on 64 and on
@@ -352,6 +381,40 @@ p_k80_any:
     jnz .r
     jmp kh_sm89                         ; (an A10G read 26B-A4B's prompts 1.6% slower on them)
 .r: ret
+; Nemotron-H's (q5r_rows.inc): the same shapes, 256 tokens or more, by kg80_ctas
+p_nh80:
+    call p_nh
+    test eax,eax
+    jz .r
+    xor eax,eax
+    mov ecx,[rdi+OPA_LDY]
+    test ecx,ecx
+    jz .m
+    cmp ecx,[rdi+OPA_M]
+    jne .r
+.m: cmp dword [rdi+OPA_M1],0
+    jne .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,63
+    jnz .r
+    cmp ecx,32768
+    jbe kg80_ok
+.r: ret
+q_nh80:
+    push rdi
+    push rcx
+    mov rdi,rsi
+    call kg80_ctas
+    mov [rel kh_ctas],ecx
+    pop rcx
+    pop rdi
+    mov dword [rel kh_whole],1
+    sub rsp,8
+    call q_kh
+    add rsp,8
+    mov dword [rel kh_whole],0
+    mov dword [rel kh_ctas],0
+    ret
 ; the gate|up product with gelu (p_kh_glu's conditions; ff a multiple of 64)
 p_k80_gelu:
     xor eax,eax
@@ -440,8 +503,8 @@ q_kh:
     shr edx,7                           ; tiles in B
     mov esi,r8d
     imul esi,edx                        ; tiles
-    ; stream-K CTAs (0: tiles): one an SM, at most 128 (FX: 128 tiles)
-    xor r14d,r14d
+    ; stream-K CTAs (0: tiles): one an SM, at most 128
+    mov r14d,[rel kh_ctas]
     cmp dword [rel kh_whole],0
     jne .grid
     mov ecx,[r12+OC_SMS]
@@ -491,9 +554,20 @@ q_kh:
     mov [r13+12*4],edx
     mov [r13+13*4],r8d
     mov dword [r13+14*4],1
+%ifndef SASS_SM120
+    cmp dword [rel kh_whole],0          ; (whole tiles leave nothing to add)
+    jne .ret
+%endif
 .launched:
     lea rsi,[rel k_kq_fixup_128]
     mov edx,56
+%ifndef SASS_SM120
+    cmp dword [rel kh_ctas],0
+    je .fx
+    lea rsi,[rel k_kq_fixup_128w]
+    mov edx,128
+.fx:
+%endif
     mov ecx,0x400
     mov r8d,512
     mov r9d,KQ_CFG
@@ -657,6 +731,96 @@ q_kg_whole:
     mov dword [rcx+14*4],1
     ret
 
+; p_kg80: a Q8_0 product (the planar copies: K int8, K / 32 fp16) on tiles of 128 rows by 128 tokens,
+; an SM one: whole ones that leave few SMs idle, or split between CTAs (kg80_ctas)
+p_kg80:
+    call p_q8g
+    test eax,eax
+    jnz kg80_ok
+    ret
+kg80_ok:                                ; (rdi = OPA: K, M, the rows and W) -> eax
+    xor eax,eax
+    test dword [rdi+OPA_M],127
+    jnz .r
+    cmp dword [rdi+OPA_K],1024
+    jb .r
+    cmp dword [rdi+OPA_ROWS],256
+    jb .r
+    test dword [rdi+OPA_W],15
+    jnz .r
+    call kh_sm89
+    test eax,eax
+    jz .r
+    call kg80_ctas
+    xor eax,eax
+    test ecx,ecx
+    setns al
+.r: ret
+
+; kg80_ctas(rdi = OPA) -> ecx: 0 whole tiles (their rounds fill 88% of the SMs' places), as many CTAs
+; as SMs (kg_split), or for fewer tiles than SMs as many a tile as fit in a round, of four steps or more
+; each, if they fill 80% of it; else -1. Keeps rdi, rsi, rdx
+kg80_ctas:
+    push rdx
+    push rbx
+    mov ebx,[rel ops_ctx+OC_SMS]
+    test ebx,ebx
+    jz .no
+    mov r8d,[rdi+OPA_ROWS]
+    add r8d,127
+    shr r8d,7
+    mov eax,[rdi+OPA_M]
+    shr eax,7
+    imul r8d,eax                        ; tiles
+    lea eax,[r8+rbx-1]
+    xor edx,edx
+    div ebx
+    imul eax,ebx                        ; the places of their rounds
+    imul eax,eax,88
+    imul ecx,r8d,100
+    cmp ecx,eax
+    mov ecx,0
+    jae .r
+    call kg_split
+    mov ecx,ebx
+    test eax,eax
+    jnz .r
+    mov eax,ebx
+    xor edx,edx
+    div r8d                             ; CTAs a tile
+    mov ecx,[rdi+OPA_K]
+    shr ecx,8
+    cmp ecx,eax
+    cmova ecx,eax
+    cmp ecx,2
+    jb .no
+    imul ecx,r8d
+    imul eax,ecx,100
+    imul edx,ebx,80
+    cmp eax,edx
+    jae .r
+.no:
+    mov ecx,-1
+.r: pop rbx
+    pop rdx
+    ret
+q_kg80:
+    push rdi
+    push rcx
+    mov rdi,rsi
+    call kg80_ctas
+    mov eax,ecx
+    pop rcx
+    pop rdi
+    test eax,eax
+    jz q_kg_whole
+    mov [rel kg_ctas],eax
+    sub rsp,8
+    call q_kg
+    add rsp,8
+    mov dword [rel kg_ctas],0
+    ret
+
 ; kg_split(rdi = OPA) -> eax 1: tiles of 128 rows by 128 tokens, one or more an SM, that
 ; would leave 7% or more of the last round's SMs idle, and enough steps to split the
 ; tiles past the whole rounds over all SMs (two each, or more). Keeps rdi, rsi, rdx
@@ -746,7 +910,11 @@ q_kg:
     mov r12,rdx
     mov r13,rcx
     call q_kg_whole
+    mov r14d,[rel kg_ctas]
+    test r14d,r14d
+    jnz .n
     mov r14d,[r12+OC_SMS]
+.n:
     mov [rdi+QA(0x40)],r14d
     A64 0x48, [r12+OC_KQ_FX]
     mov [r13+12*4],r14d

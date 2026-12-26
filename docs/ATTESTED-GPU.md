@@ -2,11 +2,11 @@
 
 You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS signs what the machine started: which image, model and settings.  For each answer you can get AWS's signature that this machine gave it.  Later, anyone with the model can compute the answer again on a CPU, without AWS or us.
 
-**This works from the next release on.**  The images up to v0.8.6 have no TPM, so they can't prove anything.  Until then, use [an image of your own](START.md#an-image-of-your-own).
+**This works from v0.8.7 on.**  The images up to v0.8.6 have no TPM, so they can't prove anything.
 
 ## What you need
 
-- `tie`, attached to each release from the next one on, or built with `make tie`.
+- `tie`, attached to each release from v0.8.7 on.
 - An AWS account, and its tool `aws`, signed in, from May 2025 or later.
 - Room for 4 vCPUs of "Running On-Demand G and VT instances" in us-west-2.  A new account often has none.  `tie` looks first, and says where to ask.
 - `jq` and `curl`.  For the last check also Docker.
@@ -31,9 +31,9 @@ AWS vouches that this machine started this image, with nothing else in it, and t
 
 | `--gpu` | card | price | image |
 |---|---|---|---|
-| `g6.xlarge` | L4 | $0.82 an hour | `tie-ROW-vVERSION-amd64-nvidia-ad10x` |
-| `g6e.xlarge` | L40S | $1.88 an hour | the same |
-| `g5.xlarge` | A10G | $1.02 an hour | `tie-ROW-vVERSION-amd64-nvidia-ga10x` |
+| `g6.xlarge` | L4 | $0.84 an hour | `tie-ROW-vVERSION-amd64-nvidia-ad10x` |
+| `g6e.xlarge` | L40S | $1.89 an hour | the same |
+| `g5.xlarge` | A10G | $1.03 an hour | `tie-ROW-vVERSION-amd64-nvidia-ga10x` |
 
 ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the image: `tie` knows its release's images, and what each has to prove.
 

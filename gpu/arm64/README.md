@@ -10,13 +10,14 @@ its probability as recorded.
 
 It reads mixtures of experts, too: gpt-oss (experts in MXFP4 or Q8_0, the rest in Q8_0) and
 Qwen3.5's and Qwen3.6's (experts in Q4_K, Q5_K and Q6_K), and Qwen4 (its experts' gates and
-ups in Q4_K or IQ4_XS), all in both modes.  No Blackwell GPU has run them yet: so far there are the
+ups in Q4_K or IQ4_XS), all in both modes.  An RTX PRO 4500 gave their recorded answers in exact mode,
+with the x86-64 engine and the same kernels.  No DGX Spark has run them yet: for this engine there are the
 tests below, on small files of their kinds.  Until a chip has its row for them in
 [gpu/chips.tsv](../chips.tsv), they start only with `TIE_EXACT=t` in the environment, and in
 fast mode only with `TIE_FAST=t`.  The Spark's jobs (`gpu/spark`) set both.
 
 The same goes for three more, in both modes: Nemotron 3.5 Lightning 30B-A3B (its Q4_0 file), Nemotron 3
-Nano 4B (its Q4_K_M file) and Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M).  No Blackwell GPU has run them either.  In fast
+Nano 4B (its Q4_K_M file) and Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M).  The RTX PRO 4500 ran them too, and no DGX Spark.  In fast
 mode their Q8_0 and Q5_0 matrices, the mixer and the experts stay on exact mode's kernels, whose products are of 8-bit
 numbers already.
 
@@ -58,7 +59,7 @@ It asks for memory in pages of 2 MiB that the GPU's L2 cache holds, and what the
 CPU leaves alone once the GPU works is the GPU's own.  HOW says
 otherwise (`HOW_*` in `gpu/spark/spark.inc`; without it, 35): 3 is memory for both
 only, 0 pages of 64 KiB, not in that cache.  8 more, so 43, takes the kernels under test: for Qwen3 a prompt attention that
-reads the keys once (`new120_rows.inc`).  No Blackwell card has run it.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
+reads the keys once (`new120_rows.inc`).  An RTX PRO 4500 has run it, and no DGX Spark.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
 16 more, so 51, is fast mode, under test.  Its kernels are
 upstream's for Blackwell, as the x86-64 engine's Blackwell build has them.  For a Spark
 it takes smaller tiles of a prompt's matrices, and Qwen3's kernels for Qwen3.5's Q6_K

@@ -109,7 +109,7 @@ def t_gemm(K, L, rng):
             wd = words(cnt, 2)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(wd)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * rs)
             nt = len(wd)
-        K.launch({"q4": "k_gm_tile_q4kg", "q8": "k_gm_tile_q80", "q51": "k_gm_tile_q51"}[typ], (nt, (M + 127) // 128, 1), 256, p.bytes(), mem, shmem=0xf000)
+        K.launch({"q4": "k_gm_tile_q4kg", "q8": "k_gm_tile_q80", "q51": "k_gm_tile_q51"}[typ], ((M + 127) // 128, nt, 1), 256, p.d(0x1d4, 3 % ((M + 127) // 128)).d(0x1d8, 3 // ((M + 127) // 128)).d(0x1dc, nt if E > 1 else 0).d(0x1e0, (M + 127) // 128).d(0x1e4, 2).bytes(), mem, shmem=0xf000)
         got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
         good, err = near(got, want, M)
         print("%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d: %.1e" % ("PASS" if good else "FAIL", typ, M, Kd, B, E, used, xmode, add, err), flush=True)

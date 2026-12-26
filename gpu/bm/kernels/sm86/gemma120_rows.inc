@@ -1,9 +1,9 @@
 ; ============================================================================
 ; kernels/sm86/gemma120_rows.inc - Gemma 4's mixture (26B-A4B) on Blackwell (sm_120): the sm86
 ; pack's rows for it (gemma_rows.inc, newx_rows.inc, gptoss_rows.inc), for these files alone
-; (P_GM, moe120_args.inc).  No Blackwell card has run it: RoPE, which every layer has, asks
-; p_gm_ran, so it starts with TIE_FAST=t or TIE_EXACT=t alone until gm_ran120 (gemma_args.inc)
-; has a card.  Files with Q8_0 matrices beside the experts, as Unsloth's UD-Q4_K_M; the
+; (P_GM, moe120_args.inc).  RoPE, which every layer has, asks p_gm_ran, so it starts with
+; TIE_FAST=t or TIE_EXACT=t alone until gm_ran120 (gemma_args.inc) has a card.  An RTX PRO 4500
+; ran it right (docs/GPU-OPS.md).  Files with Q8_0 matrices beside the experts, as Unsloth's UD-Q4_K_M; the
 ; int8 tiles for Q4_K and Q6_K ones (kq128.inc) this build hasn't got.
 ; ============================================================================
 ; ---- both modes
@@ -45,9 +45,9 @@ EROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_ro
 EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att1_256, 0, k_x_attn_gd256, 200, 0x6000, 64, 1, a_gm_attn1, 0, 26, 0, PM_WINDOW
 EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att1_512_8, 0, k_x_attn_gd512_8, 128, 0xD800, 256, 1, a_gm_attn1, 0, 26, 0, PM_WINDOW
 EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attb_256, 0, k_x_attn_gb256, 248, 0x14000, 128, 1, a_gm_attnb, 0, 26, 0, PM_WINDOW
-EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att_256, 0, k_x_attn_g256, 128, 0x18000, 512, 1, a_gm_attn, 0, 26, 0, PM_WINDOW
+EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att_256, 0, k_x_attn_g256, 126, 0x18000, 512, 1, a_gm_attn, 0, 26, 0, PM_WINDOW
 EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attb_512, 0, k_x_attn_gb512, 248, 0x18000, 128, 1, a_gm_attnb, 0, 26, 0, PM_WINDOW
-EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att_512, 0, k_x_attn_g512, 128, 0x18000, 512, 1, a_gm_attn, 0, 26, 0, PM_WINDOW
+EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att_512, 0, k_x_attn_g512, 126, 0x18000, 512, 1, a_gm_attn, 0, 26, 0, PM_WINDOW
 ; ---- fast mode's, on the FP16 cache
 ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_rope_256_r, 0, k_g_rope_256, 136, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW
 ROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_rope_512_r, 0, k_g_rope_512, 136, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW

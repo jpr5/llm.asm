@@ -160,7 +160,7 @@ global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids, ops_failed
-global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq
+global g_arch_buf, g_q35_mtp, ops_why, s_untested, s_fast_off, g_max_seq, g_ctx_fours
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -566,7 +566,7 @@ q36_ran:
     mov rcx,[rel g_arch]
     cmp byte [rcx+6],'m'
     jne .r
-    cmp dword [rel pack_name],'sm12'    ; (no Blackwell card has, however many SMs it has)
+    cmp dword [rel pack_name],'sm12'    ; (on Blackwell only for a test, however many SMs it has)
     je .r
     mov edx,[rel gpu_sm_count]
     lea rcx,[rel q36_sms]
@@ -3153,6 +3153,12 @@ size_context:
     cmp rax,rdx
     cmova rax,rdx
     mov rbx,rax                         ; the host's, as asked
+    mov rdx,[rel g_ctx_fours]
+    test rdx,rdx
+    jz .pick
+    cmp rbx,rdx                         ; but in whole fours of positions where the pack has it so
+    jbe .pick
+    and rbx,-4
     jmp .pick
 .c0:
     cmp rax,16
@@ -3506,6 +3512,8 @@ rows_fit:
     jbe .ok
     cmp dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
     jbe .ok
+    cmp qword [rsp],0                   ; (a file whose layers keep nothing a position: a shorter context
+    je .half                            ; makes no room)
     xor edx,edx                         ; that many positions fewer, in steps of 512
     div qword [rsp]
     mov rcx,rbx
@@ -3548,7 +3556,7 @@ rows_fit:
 ; experts (128), and for Gemma 4's, with experts (128) or without, on the GPUs of gm_mode,
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
-; Qwen3.5's mixtures too, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
+; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
 ; TIE_CHUNK's, fit or not
 rows_max:
 %ifdef OPS_DRAFT
@@ -3563,7 +3571,8 @@ rows_max:
     mov rcx,[rel g_arch]
     mov rdx,'qwen35mo'
     cmp [rcx],rdx
-    jne .q4
+    jne .q3
+.fit:
     cmp dword [rel g_rows_fit],0        ; (a second start: g_chunk_max is the first's)
     jne .set
     mov rcx,[rel g_chunk_max]
@@ -3576,6 +3585,13 @@ rows_max:
     jbe .set
     lea eax,[rcx+63]
     and eax,-64
+    jmp .set
+.q3:                                    ; (Qwen3-30B-A3B in fast mode)
+    mov rdx,'qwen3moe'
+    cmp [rcx],rdx
+    jne .q4
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .fit
     jmp .set
 .q4:
     mov rdx,'qwen4exp'
@@ -4300,16 +4316,18 @@ alloc_forms:
 .mk:
     mov r12,[rel g_maxk]
     lea rbx,[rel ops_ctx]
-    ; the state block and ids: coherent system memory; STATE_VRAM
-    ; (ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
+    ; the state block and ids: coherent system memory; STATE_VRAM (ops.sh,
+    ; ops_sm120.sh, ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
     ; engine mirrors its state there (GMOD_VA_VRAM_STATE): a prompt chunk's
     ; kernels read it from every CTA, over PCIe from system memory (a V100's
     ; 512-token prefill: 286 ms there, 92 ms in VRAM)
     mov edi,16384
-%ifdef STATE_VRAM
-    mov esi,ALLOC_BARVRAM & ~8
-%else
     mov esi,ALLOC_SYS
+%ifdef STATE_VRAM
+    cmp qword [rel g_fam_send],0        ; (a card in confidential mode: the CPU can't write its
+    jne .state                          ; memory, and the server copies the block, gpu/bm/cc)
+    mov esi,ALLOC_BARVRAM & ~8
+.state:
 %endif
     call fam_alloc
     test rax,rax
@@ -4386,6 +4404,10 @@ alloc_forms:
     jz .oom
     mov [rbx+OC_Q8B_SS],rax
     mov edi,KQ_FX_BYTES                 ; stream-K partial tiles of its GEMMs
+    mov eax,[rel ops_ctx+OC_SMS]        ; (a tile of 128 x 128 for each SM: q_nh80)
+    shl eax,16
+    cmp eax,edi
+    cmova edi,eax
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -4992,6 +5014,7 @@ rope_angles_init:
     push rbx
     mov edi,[rel ops_ctx+OC_MAX_CHUNK]
     shl edi,10
+    add edi,4096                        ; (the indexer's rows after them)
     mov esi,ALLOC_BARVRAM & ~8
     call fam_alloc
     test rax,rax
@@ -5068,7 +5091,9 @@ rope_angles_init:
     pop rbx
     ret
 
-; rope_angles(edi = start, esi = rows): the rows' angles into the table
+; rope_angles(edi = start, esi = rows): the rows' angles into the table. For Qwen4's indexer one row more, the
+; first position's of the block that the rows find begun; and after two rows, which can be two tokens side by side
+; (draft.inc), each one's two as a call of its own has them: rows 3 and 4, 5 and 6 (exact_q4_args.inc q4_angles)
 rope_angles:
     cmp qword [rel g_angles_va],0
     je .r
@@ -5107,21 +5132,32 @@ rope_angles:
     sub rdx,rsi
     mov rdi,[rel g_angles_va]
     call stream
-.d: call rope_begun                      ; Qwen4's indexer: after them the first position's of the block
-    jne .sent                           ; that the rows find begun
-    mov eax,r12d
-    and eax,-4
+.d: call rope_begun
+    jne .sent
     lea rdi,[rel rope_host]
+    xor ebx,ebx
+.more:
+    call .index
     call rope_live
-    mov rdx,[rel g_rope_dims]
-    shl rdx,2
-    mov eax,r13d
-    imul rax,rdx
+    inc ebx
+    cmp ebx,1
+    je .two
+    cmp ebx,5
+    jb .more
+    jmp .put
+.two:
+    cmp r13d,2
+    je .more
+.put:
+    mov rdx,rdi
     lea rsi,[rel rope_host]
+    sub rdx,rsi
+    mov eax,r13d
+    imul rax,[rel g_rope_dims]
     mov rdi,[rel g_angles_va]
-    add rdi,rax
+    lea rdi,[rdi+rax*4]
     call stream
-    inc r13d
+    add r13d,ebx
 .sent:
     mov rdi,[rel g_angles_va]
     mov esi,r13d
@@ -5132,6 +5168,19 @@ rope_angles:
     pop r12
     pop rbx
 .r: ret
+.index:                                 ; ebx = the row after the call's -> eax: its position
+    lea eax,[rbx-1]
+    shr eax,1                           ; (1, 2: the first token's own and its block's; 3, 4 the second's)
+    test ebx,ebx
+    jnz .i1
+    xor eax,eax
+.i1:
+    add eax,r12d
+    test ebx,1
+    jnz .i2
+    and eax,-4
+.i2:
+    ret
 .exact:                                 ; cos and sin as the CPU engines' tables
     xor ebx,ebx
 .xp:
@@ -5148,20 +5197,32 @@ rope_angles:
     inc ebx
     cmp ebx,r13d
     jb .xp
-    call rope_begun                     ; (the block's, as above)
+    call rope_begun                     ; (the indexer's, as above)
     jne .all
+    xor ebx,ebx
+.xm:
     mov rcx,[rel g_rope_dims]
-    mov eax,r13d
-    inc r13d
+    lea eax,[r13+rbx]
     imul rax,rcx
     shr rcx,1
     lea rdi,[rel rope_host]
     lea rdi,[rdi+rax*4]
     lea rsi,[rdi+rcx*4]
     lea rdx,[rel rope_freq]
-    mov r8d,r12d
-    and r8d,-4
+    call .index
+    mov r8d,eax
     call compute_rope_cs
+    inc ebx
+    cmp ebx,1
+    je .x2
+    cmp ebx,5
+    jb .xm
+    jmp .x5
+.x2:
+    cmp r13d,2
+    je .xm
+.x5:
+    add r13d,ebx
 .all:
     mov eax,r13d
     imul rax,[rel g_rope_dims]
@@ -6028,7 +6089,8 @@ out_token:
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok                   ; -> eax offset in the state block
     mov rcx,[rel ops_ctx+OC_STATE]
-    mov eax,[rcx+rax]
+    lfence                              ; (write-combined memory with STATE_VRAM: a read
+    mov eax,[rcx+rax]                   ; there may run ahead of the wait before it)
     ret
 
 gpu_timeout:
@@ -6197,8 +6259,8 @@ lo_prefill:
     call fam_send
     ; the state block and RoPE rows first: the encoder may start the
     ; graph's first segment while it records the rest (enc_maybe_split)
-    mov rax,[rel ops_ctx+OC_IDS]
-    mov [rel ops_run_ids],rax           ; the run's tokens (pack_state may read them)
+    mov [rel ops_run_ids],r12           ; the run's tokens (pack_state may read them: the
+                                        ; caller's, OC_IDS may be the card's memory)
     xor edi,edi
     mov esi,[rel g_pos]
     mov edx,r14d
@@ -6509,7 +6571,7 @@ s_fast_off:     db "fast mode is switched off for this model: no card has run it
 s_chunks:       db "ops: prompts go in chunks of up to ", 0
 s_chunks_of:    db " tokens", 10, 0
 align 4
-q36_sms:        dd 58, 80, 0            ; SMs (A10G 80, L4 58, L40S 142), then 0
+q36_sms:        dd 58, 80, 142, 0       ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
 s_k_nextn:      db "@nextn_predict_layers", 0
@@ -6645,6 +6707,7 @@ g_wts_bytes:    resq 1
 g_wts_va:       resq 1
 g_stage:        resq 1
 g_max_seq:      resq 1
+g_ctx_fours:    resq 1                  ; pack_ctx_max's: a context past so many positions is a multiple of 4 (0: any)
 g_big_va:       resq 1                  ; the largest activation buffer
 g_big_bytes:    resq 1
 g_inpl:         resq 1                  ; derive_weights: the largest in-place tensor

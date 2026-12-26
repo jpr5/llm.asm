@@ -45,10 +45,17 @@ import (
 type nitroDevice struct {
 	sim  transport.TPM
 	fake *nitrotest.TPM
+	pcr  func(cmd []byte) []byte // an answer in place of the TPM's to what the GPU image asks about PCR 15, or nil
 }
 
 func (d nitroDevice) Send(cmd []byte) ([]byte, error) {
 	to := d.sim
+	if d.pcr != nil && (bytes.HasPrefix(cmd[6:], []byte{0, 0, 1, 0x3C, 0, 0, 0, 15}) || // PCR_Event
+		bytes.HasSuffix(cmd, []byte{0, 0, 1, 0x7E, 0, 0, 0, 1, 0, 0xC, 3, 0, 0x80, 0})) { // PCR_Read, SHA-384
+		if r := d.pcr(cmd); r != nil {
+			return r, nil
+		}
+	}
 	switch cc := tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:])); cc {
 	case 0x20000001, tpm2.TPMCCNVDefineSpace, tpm2.TPMCCNVUndefineSpace:
 		to = d.fake.RM()
@@ -157,10 +164,15 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		image           []byte
 		cfg             string
 		model, firmware string
+		ple             string
 		oem             string
 		build           []byte
+		pcr             func([]byte) []byte
 	}
-	right := disk{image, cfg, "weights", "firmware", "AMAZON", manifest("weights", "firmware")}
+	right := disk{image: image, cfg: cfg, model: "weights", firmware: "firmware", oem: "AMAZON", build: manifest("weights", "firmware")}
+	if gpu { // clusters of 8 KiB, as on a real disk: the image reads the model after ExitBootServices
+		t.Setenv("IMAGE_MIB", "600")
+	}
 	measured, events := "config, manifest, model and GPU firmware", "config, manifest, model, firmware"
 	if !gpu {
 		right.firmware, measured, events = "", "config, manifest and model", "config, manifest, model"
@@ -168,13 +180,16 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 	start := func(t *testing.T, d disk) (*qemuGuest, *nitrotest.TPM, *sync.Mutex) {
 		t.Helper()
 		dir := t.TempDir()
-		dev := nitroDevice{sim: openSim(t), fake: &nitrotest.TPM{Signer: signer, Now: time.Now()}}
+		dev := nitroDevice{sim: openSim(t), fake: &nitrotest.TPM{Signer: signer, Now: time.Now()}, pcr: d.pcr}
 		dev.fake.Real = dev.sim
 		mu := new(sync.Mutex)
 		writeFile(t, filepath.Join(dir, "LICENSES", "BUILD.JSON"), d.build)
 		writeFile(t, filepath.Join(dir, "weights"), []byte(d.model))
 		if d.firmware != "" {
 			writeFile(t, filepath.Join(dir, "ROOT", "GSP.DAT"), []byte(d.firmware))
+		}
+		if d.ple != "" {
+			writeFile(t, filepath.Join(dir, "ROOT", "PLE.BIN"), []byte(d.ple))
 		}
 		m := bootNitro(t, dir, writeFile(t, filepath.Join(dir, "BOOT.EFI"), d.image), d.cfg, d.oem, dev, mu)
 		m.token = "secret"
@@ -202,6 +217,9 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		}
 		if gpu {
 			hasCheck(t, r, "ok", "measured GPU firmware")
+			if !strings.Contains(m.text(), "model: read, compared and hashed in") {
+				t.Error("the model was not read after ExitBootServices")
+			}
 		}
 		mu.Lock()
 		left := len(fake.NV)
@@ -355,6 +373,116 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
 		m.chat(t)
 	})
+	if !gpu {
+		return
+	}
+	// a volume that our own driver doesn't read: the firmware does, and the evidence is the same
+	t.Run("read by the firmware", func(t *testing.T) {
+		t.Setenv("IMAGE_MIB", "40")
+		m, _, _ := start(t, right)
+		m.says("attest: PCR 15: " + measured)
+		wantNone(t, verifyBody(t, m.fetch(ctx, t, hex.EncodeToString(nonce), 200), expect(right)))
+		if strings.Contains(m.text(), "model: reading") {
+			t.Error("the model was read after ExitBootServices")
+		}
+	})
+	// a second file is the fifth event, by both ways
+	for name, mib := range map[string]string{"second file": "600", "second file read by the firmware": "40"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("IMAGE_MIB", mib)
+			d := right
+			d.cfg += "ple=PLE.BIN\n"
+			d.ple = "table"
+			d.build = []byte(fmt.Sprintf(`{"model":{"sha256":"%s","ple":{"sha256":"%s"}},"gpu":{"firmware":{"file":"GSP.DAT","sha256":"%s"}}}`,
+				hexSHA("weights"), hexSHA("table"), hexSHA("firmware")))
+			m, _, _ := start(t, d)
+			e := expect(d)
+			e.Manifest = d.build
+			body := m.fetch(ctx, t, hex.EncodeToString(nonce), 200)
+			r := verifyBody(t, body, e)
+			wantNone(t, r)
+			hasCheck(t, r, "ok", "measured PLE table")
+			var ev attest.Evidence
+			if err := json.Unmarshal(body, &ev); err != nil {
+				t.Fatal(err)
+			}
+			ev.Events = ev.Events[:4]
+			mustFail(t, Verify(&ev, e), "events replay to the signed PCR 15")
+		})
+	}
+	// a TPM that does something else with PCR 15: no evidence, and it serves all the same
+	answer := func(rc uint32, body ...byte) []byte {
+		return append(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32([]byte{0x80, 1}, uint32(10+len(body))), rc), body...)
+	}
+	read := func(cmd []byte) bool { return cmd[9] == 0x7E }
+	value := append([]byte{0, 0, 0, 1, 0, 0, 0, 1, 0, 0xC, 3, 0, 0x80, 0, 0, 0, 0, 1, 0, 48}, bytes.Repeat([]byte{0}, 48)...)
+	for name, c := range map[string]struct {
+		pcr  func(n int, cmd []byte) []byte // n: how many came before
+		says string
+	}{
+		"the first event refused": {func(n int, cmd []byte) []byte {
+			if !read(cmd) {
+				return answer(0x101)
+			}
+			return nil
+		}, "attest: PCR_Event (NitroTPM): rc"},
+		"the third event refused": {func(n int, cmd []byte) []byte {
+			if n == 3 {
+				return answer(0x101)
+			}
+			return nil
+		}, "attest: PCR_Event (NitroTPM): rc"},
+		"an answer without a value": {func(n int, cmd []byte) []byte {
+			if read(cmd) {
+				return answer(0)
+			}
+			return nil
+		}, "attest: PCR_Read (NitroTPM): rc"},
+		"a value cut short": {func(n int, cmd []byte) []byte {
+			if read(cmd) {
+				return answer(0, value[:len(value)-1]...)
+			}
+			return nil
+		}, "attest: PCR_Read (NitroTPM): rc"},
+		"a value of another length": {func(n int, cmd []byte) []byte {
+			if read(cmd) {
+				v := bytes.Clone(value)
+				v[19] = 32
+				return answer(0, v...)
+			}
+			return nil
+		}, "attest: PCR_Read (NitroTPM): rc"},
+		"an answer longer than asked for": {func(n int, cmd []byte) []byte {
+			if read(cmd) {
+				return answer(0, append(bytes.Clone(value), make([]byte, 3000)...)...)
+			}
+			return nil
+		}, "attest: PCR_Read (NitroTPM): rc"},
+		"something in it before": {func(n int, cmd []byte) []byte {
+			if n == 0 {
+				v := bytes.Clone(value)
+				v[len(v)-1] = 1
+				return answer(0, v...)
+			}
+			return nil
+		}, "attest: something is in PCR 15 already"},
+		"a bank that stays empty": {func(n int, cmd []byte) []byte {
+			if read(cmd) {
+				return answer(0, value...)
+			}
+			return nil
+		}, "attest: PCR 15 has not changed"},
+	} {
+		t.Run("TPM: "+name, func(t *testing.T) {
+			d, n := right, 0
+			d.pcr = func(cmd []byte) []byte { n++; return c.pcr(n-1, cmd) }
+			m, _, _ := start(t, d)
+			m.says(c.says)
+			m.says("attest: this start gives no evidence")
+			m.fetch(ctx, t, hex.EncodeToString(nonce), 404)
+			m.chat(t)
+		})
+	}
 }
 
 // The CPU's image with its engine and a GGUF file, of which the engine makes an image of

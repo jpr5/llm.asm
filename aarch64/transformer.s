@@ -7432,7 +7432,7 @@ g_ssm_job:                                      // mamba2_layer -> mamba_heads_r
         .skip   24                              // layer-table entry, ssm_ord, tokens (0: one)
         .balign 64
 emb_q6:                                         // emb_row: a Q6_K row widened to Q8_0
-        .skip   8192 + 512
+        .skip   MODEL_MAX_K + MODEL_MAX_K / 16  // the widest that the loaders take: its codes and scales
         .balign 8
         .global g_q6w, g_q6nq8, g_q4mw, g_q6split, g_q6pf
 g_q6pf: .skip   8                               // 1: a prompt is being read (mm_prompt_q6)

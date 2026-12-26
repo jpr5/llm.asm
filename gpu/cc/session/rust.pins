@@ -1,0 +1,13 @@
+# The compiler for this crate (MIT or Apache 2.0). Not in the image, but for its core library.
+# The crates are in Cargo.lock, by sha256 too.
+#
+# rust  VERSION
+# r     HOST SHA256 NAME    a package of that version for a build on HOST
+rust 1.99.1
+r x86_64 2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f rustc-1.99.1-x86_64-unknown-linux-gnu
+r x86_64 53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a cargo-1.99.1-x86_64-unknown-linux-gnu
+r x86_64 109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958 rust-std-1.99.1-x86_64-unknown-linux-gnu
+r aarch64 acdcdfe09ae1f103aa9a2b7f88903a9588bc2e99288af10e6fbf5514e2e49f25 rustc-1.99.1-aarch64-unknown-linux-gnu
+r aarch64 5156832e0c1254e9b49a79edabdc6d4c35f32f8fc1cf3ca700f268ff96087ab0 cargo-1.99.1-aarch64-unknown-linux-gnu
+r aarch64 e25668477083d6a9ddb87b9beb9c00742225f38233ccb4bfba3afa7a07427f52 rust-std-1.99.1-aarch64-unknown-linux-gnu
+r aarch64 109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958 rust-std-1.99.1-x86_64-unknown-linux-gnu

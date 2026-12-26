@@ -61,7 +61,7 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | Any EC2 instance with a NitroTPM, with the no-OS image | AWS | AWS |
 | Google Cloud's g4-standard-48, with an NVIDIA GPU | Google for the VM, NVIDIA for the GPU | Google Cloud |
 
-Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
+Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: on a card its evidence passes every check with NVIDIA's firmware 595.112.07, and the recorded answers came out right with 610.57.04; both with one firmware is still to be shown ([docs](docs/GPU-CC.md#what-was-shown-and-where)).  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
@@ -83,7 +83,7 @@ tie verify --receipt answer.json --evidence evidence/
 
 `tie` comes from `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
 
-More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).  Step by step, from the next release on: [an NVIDIA GPU server that proves its answers](docs/ATTESTED-GPU.md).
+More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).  Step by step: [an NVIDIA GPU server that proves its answers](docs/ATTESTED-GPU.md).
 
 ## Quick start
 
@@ -147,8 +147,8 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 | | |
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
-| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  With a release later than v0.8.6 also gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Other models with `scripts/tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
-| **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Build it yourself, or, with a release later than v0.8.6, take Qwen3-4B's ready-made: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
+| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Other models with `scripts/tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Qwen3-4B's is ready-made from v0.8.7 on, Qwen3-8B's you build yourself: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |
 | **Your own fine-tuned model** | `scripts/tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |

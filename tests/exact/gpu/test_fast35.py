@@ -2,7 +2,8 @@
 """test_fast35.py -- fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc)
 on the emulator, under the scoreboard / latency audit and the static pass, against upstream's
 that they replace (without it), bit for bit: a chunk's delta rule
-(k_delta128_prefill), an f32 chunk times a few Q4_K rows (k_gemv_q4k_1w), one token's Q6_K product (k_matvec_q6_k_q8_1),
+(k_delta128_prefill), an f32 chunk times a few Q4_K rows (k_gemv_q4k_1w) or
+f32 ones (k_gemv_f32_4w), one token's Q6_K product (k_matvec_q6_k_q8_1),
 a chunk's int8 rows (k_quant_q8_xs_batch).  And the lists of tokens by expert (qwen4_kernels.inc
 k_q4_bucket_slots), whole however many an expert gets.  Nothing written past the results.  Run scripts/gpu/ops.sh first: it
 builds upstream's.  test_fast35.py [GROUP ...]"""
@@ -67,6 +68,21 @@ def t_dot(up, own, rng):
             kk.launch(name, ((M + 3) // 4, B, 1) if kk is up else ((M + 15) // 16, (B + 3) // 4, 1), 128, p.bytes(), mem, shmem=0x400, audit=kk is own)
             res.append(mem.get(y, np.uint8, (B + 1) * M * 4))
         ok &= same("dot M=%d K=%d B=%d" % (M, K, B), res[0], res[1], B * M * 4)
+    return ok
+
+
+def t_dotf(up, own, rng):
+    ok = True
+    for M, B in ((32, 5), (4, 8), (256, 17), (12, 4)):
+        w, x = rng.standard_normal((M, 2048)).astype(F), rng.standard_normal((B, 2048)).astype(F)
+        res = []
+        for kk, name in ((up, "k_gemv_f32_4w"), (own, "k_dot_f32_4")):
+            mem = xemu.Memory()
+            y = mem.zeros((B + 1) * M * 4, 0xA5)
+            p = xemu.Params().q(0x160, mem.put(w)).q(0x168, mem.put(x)).q(0x170, y).d(0x178, M).d(0x17c, 2048).d(0x180, 8192).d(0x188, B)
+            kk.launch(name, (M, B, 1) if kk is up else (M // 4, (B + 7) // 8, 1), 128, p.bytes(), mem, shmem=0x400, audit=kk is own)
+            res.append(mem.get(y, np.uint8, (B + 1) * M * 4))
+        ok &= same("f32 dots M=%d B=%d" % (M, B), res[0], res[1], B * M * 4)
     return ok
 
 
@@ -152,7 +168,7 @@ def static():
     return not bad
 
 
-GROUPS = {"delta": t_delta, "dot": t_dot, "mv6": t_mv6, "quant": t_quant, "lists": t_lists}
+GROUPS = {"delta": t_delta, "dot": t_dot, "dotf": t_dotf, "mv6": t_mv6, "quant": t_quant, "lists": t_lists}
 
 
 def main(names):

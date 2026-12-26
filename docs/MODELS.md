@@ -9,7 +9,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build` |
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `scripts/tie build`; 27B, and Qwen3.8-27B, in fast mode on the A10G, L4 and L40S, in exact mode on the L40S only.  Qwen3.8-27B: ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)) |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`; exact mode on the A10G, L4 and L40S |
-| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G and the L4, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
+| Qwen3.6-35B-A3B | ARM64, x86-64 | container with `scripts/tie build`, Unsloth's UD-Q4_K_M, on the A10G, the L4 and the L40S, in exact and fast mode ([more](GPU-OPS.md#mixture-of-experts-ops-14-16)) |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | ready-made container, which downloads the model ([more](../gpu/README.md#images-that-download-their-model)), or with `scripts/tie build --ple`, Unsloth's UD-IQ4_XS; exact mode on the A10G, L4 and L40S |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `scripts/tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `scripts/tie build` |
@@ -266,7 +266,7 @@ The official file, Unsloth's UD-Q4_K_M with its table, on 8-vCPU, 64 GB machines
 
 wikitext-2, 4 chunks of 512 (1,020 scored tokens): perplexity 5.391 on both machines against llama.cpp's 5.383 (Graviton4) and 5.365 (Sapphire Rapids); the same top token as llama.cpp at 94.2% of positions, mean KL 0.024. Past 2,050 tokens a prompt is read one token at a time: 3,186 tokens in exact mode took 63 s on Graviton4 and 119 s on Sapphire Rapids (8 threads). Exact mode, the float reference and the greedy answers: [QWEN4.md](QWEN4.md#checked).
 
-Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS with a context of 2,048 tokens, in fast mode and on the A10G, the L4 and the L40S in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
+Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS, with a context of up to 32,768 tokens on the A10G and the L4 and of 2,048 on the others, in fast mode and on the A10G, the L4 and the L40S in exact mode too ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 

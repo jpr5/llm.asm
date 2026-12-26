@@ -121,10 +121,11 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
 | `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
 | `cvm` `cvmprobe` `tdx` `sev` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` `make test-baremetal-sev-x86` |
+| `google` `tis` | 4 6 10 | on Google's machines with a GPU in confidential mode: the virtual TPM's answers and the GPU's report, wrong lengths in the TPM's among them | `TestGPUCCImage` |
 | `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
 | `watchdog` | 1 4 | a request that hangs the engine; the UEFI variable of the last start, which the host can write: its size, mark and count are checked, and it decides only whether one more restart is allowed | `make test-baremetal-wd-x86` `make test-baremetal-wd-a64` `make test-baremetal-wd-gpu` |
 | `verify` `parts` `ple` | 4 9 | `MODEL.CRC`, `PLE.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
-| `nvme` `pager` | 4 9 | the disk's controller, and a model read from the disk a second time: only bytes with the SHA-256 of the first reading get on | `gpu/vfio/pager_test.py` |
+| `nvme` `pager` `late` | 4 9 | the disk's controller and the volume's FAT32: the model's first reading, before it is measured, so a mistake here could change what is measured; and a second reading of a model that doesn't fit in memory: only bytes with the SHA-256 of the first one get on | `gpu/vfio/pager_test.py` `gpu/vfio/host_test.py` `make test-nvme-attack-x86` `make test-gpu-receipt` `make test-baremetal-nitro-x86` |
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
 | `smmu` `selftest` `sha256` `util` | 4 | nothing directly | `make test-sha256-a64` `make test-baremetal-wx-a64` |
@@ -164,8 +165,9 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 |---|---|---|---|
 | `server/main.go` `server/tls.go` `server/connlimit.go` | 1 3 | the server's port, and its own health check | `TestConnectionFlood` `TestConnectionLimitKeepsWork` `TestProbeTLS` |
 | `server/engine.go` | 4 5 | runs the engine and reads its frames | `FuzzEngineFrames` `TestSupervisorRestartsCrashedWorker` |
-| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchRefusesWrongSizeAnd404` `TestFetchLeavesPlainHTTPAlone` `TestFetchURLNotLogged` |
-| `server/attest_google.go` `server/internal/attest/azure.go` | 6 10 | ask the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` `TestAttestGoogleConfig` |
+| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchRefusesWrongSizeAnd404` `TestFetchLeavesPlainHTTPAlone` `TestFetchURLNotLogged` `TestFetchTwoStartsOnOneVolume` `TestFetchChecksTheDisk` `TestFetchWritesThroughNoLink` `TestFetchNoFiles` `TestFetchTellsTheHostNothing` |
+| `server/internal/attest/azure.go` | 6 10 | asks the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` |
+| `server/internal/attest/google_ca.go` | 5 6 10 | asks Google for the certificates between a VM's key and Google's root, at an address out of a certificate that isn't checked yet: only Google's hosts, no redirects; the root is TIE's own copy | `TestFetchGoogleCARefuses` `TestGoogleImage` |
 | `server/cmd/tie/main.go` | 5 6 10 | asks a server for evidence; no redirects | `TestClientFollowsNoRedirect` `TestPrintable` |
 | `server/cmd/tie/replay.go` | 5 10 | asks a server, or starts one on a loopback port | `TestReplayStartsAServer` `TestReplayHTTPS` |
 | `server/cmd/tie/build.go` `server/internal/imagebuild/build.go` `server/internal/imagebuild/registry.go` | 4 5 6 9 | read a model file, fetch the published engine from a registry by its digest, write an image folder, push it when asked.  A registry can lead a login or a layer only to https, and not to this machine; an address goes into the image without its login and signature | `TestBuildPartsHeldToTheirDigests` `TestBuildRefusalsAsTheScript` `TestBuildFromURL` `TestBuildPush` `TestRegistryLeadsNowhereElse` `TestBuildKeepsTheAddressSecret` `TestSparseHeader` `FuzzModelFile` |
@@ -176,6 +178,7 @@ What reads a file that somebody else made.  This table is kept by hand: a new mo
 | `server/internal/nvrim/fetch.go` | 6 10 | asks NVIDIA for reference values and revoked certificates, which are signed | `TestFetch` `TestRefused` |
 | `server/cmd/tie-boot/main_linux.go` `server/cmd/tie-boot/gpu_linux.go` | 3 5 6 | the parked Linux image for GPUs: settings from the metadata service, NVIDIA's tools | `TestParseSettings` `TestServerEnv` `TestDHCP` |
 | `server/cmd/gpucc-engine/main_linux.go` `server/cmd/tie-gpu-cc/main_linux.go` `server/internal/gpucc/card/host.go` `server/internal/gpucc/card/probe.go` | 4 5 | the GPU's secure channel: run the engine, or themselves in a child | `TestChangedMessage` `TestWorkerDies` `TestOneProcess` |
+| `server/internal/gpucc/gpucctest/image.go` | 5 | starts QEMU for the simulated card, a test tool | none: it isn't shipped |
 | `server/cmd/loadgen/main.go` | 5 | the load generator, a test tool | none: it isn't shipped, and asks only the server it's told to |
 
 ## Building and publishing

@@ -218,6 +218,10 @@ ops_entry:
     dec eax                             ; 1 or 2
     cmp eax,2
     jb .file
+    call q35_head
+    lea rdi,[rel s_q35_head]
+    test eax,eax
+    jnz .file
 %ifdef OPS_DRAFT
     call gm_mode                        ; (the experts' rows depend on it)
 %endif
@@ -556,6 +560,25 @@ q35_untried:
     pop r12
     pop rbx
     ret
+
+; q35_head() -> eax 1: exact mode was asked for, and the file's LM head is a Q4_K matrix of its own. The CPU
+; engines read that as Q8_0 rows (docs/EXACT.md, "Load-time conversions"), and no kernel makes those of this
+; family's blocks: with the file's own rows the answers would be others. Fast mode has no such promise
+q35_head:
+    xor eax,eax
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    jne .r
+    lea rdi,[rel s_output]
+    mov esi,s_output_n
+    call t_find
+    test rax,rax
+    jz .r
+    cmp dword [rax+TR_TYPE],WT_Q4_K
+    sete al
+    movzx eax,al
+.r: ret
 
 ; q36_ran(r13d = ssm_alpha's type) -> eax 1: a mixture of experts with F32 ssm_alpha, on a GPU
 ; that has run Qwen3.6-35B-A3B
@@ -6634,6 +6657,10 @@ align 4
 q36_sms:        dd 58, 80, 142, 0       ; SMs (A10G 80, L4 58, L40S 142), then 0
 s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on this GPU yet, so it does not start "
                 db "(a 27B file with a quantized ssm_alpha starts in fast mode on an A10G, L4 or L40S, in exact mode on an L40S; for a test: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+s_q35_head:     db "ops: this file's output matrix (output.weight) is in Q4_K, and in exact mode the GPU's kernels would not give the CPU engines' answers with it, "
+                db "so it does not start (fast mode runs it, and the CPU engines run it in exact mode)", 10, 0
+s_output:       db "output.weight"
+s_output_n:     equ $ - s_output
 s_k_nextn:      db "@nextn_predict_layers", 0
 s_k_nh:         db "@attention.head_count", 0
 s_k_nkv:        db "@attention.head_count_kv", 0

@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | q4 | gptoss | muse | mamba | nmoe | ink] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | heads | q4 | gptoss | muse | mamba | nmoe | ink] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -31,6 +31,8 @@
 # on, the GEMMs by expert.
 # q35moe: synth-q35moe-g4.gguf (Qwen3.5-35B-A3B's types: Q8_0 projections and a
 # shared expert, Q5_K and Q6_K down rows), the same prompts.
+# heads: a Qwen3.5 file with a Q5_K output.weight (tests/exact/models_test.py): as the CPU engine; one with
+# Q4_K: refused in exact mode, with a line that says why, and not in fast mode. Needs cc too.
 # gemma: Gemma 4's layers (heads of 256 with a sliding window, of 512 without),
 # synth-gm-g16.gguf (the 12B's grouping of heads) and synth-gm-g8.gguf (the
 # 31B's): one token, generated tokens, a tail, nine tokens, past the window,
@@ -85,6 +87,9 @@ q3moe)
 q35moe)
 	out=$out-q35moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
+heads)
+	out=$out-heads; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/head-q5k-qwen35.gguf; export EMU_LOGITS=256 ;;
 q4)
 	out=$out-q4; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/qwen4-ud.gguf; cases=${CASES:-3+1 20:16+1}; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=${EMU_LOGITS:-512} ;;
@@ -128,6 +133,9 @@ mkdir -p "$out"
 if [ "${1:-}" = groups ]; then
 	mkdir -p "$out/lib"
 	for m in yarn load-groups; do python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only $m; done > "$out/gguf.log"
+elif [ "${1:-}" = heads ]; then
+	mkdir -p "$out/lib"
+	for m in head-q4k-qwen35 head-q5k-qwen35; do python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only $m; done > "$out/gguf.log"
 elif [ "${1:-}" = q4 ]; then
 	mkdir -p "$out/lib"
 	python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only qwen4-ud > "$out/gguf.log"
@@ -198,6 +206,15 @@ elif [ "${1:-}" = mamba ] || [ "${1:-}" = nmoe ]; then
 		case $m in *gh-g6*) three=$out/ids3 ;; esac   # (Q6_K matrices: a generated token reads other rows than a prompt's)
 		prompts "$out/${m##*/}" "$out/ids1" "$three" "$out/ids5:4" "$out/ids9" "$out/ids20" || rc=1
 	done
+	[ $rc = 0 ]
+elif [ "${1:-}" = heads ]; then
+	rc=0
+	prompts "$model" "$out/ids3+1" "$out/ids9" || rc=1
+	for x in 1 0; do
+		(cd "$out" && TIE_MAX_SEQ=64 TIE_EXACT=$x ./tieops-trace head-q4k-qwen35.gguf ids ids3 1) > "$out/q4k.$x" 2>&1 || :
+	done
+	grep -q "(output.weight) is in Q4_K, and in exact mode" "$out/q4k.1" || { echo "test_exact_prompts: a Q4_K head is not refused in exact mode"; rc=1; }
+	grep -q "^ops: ready" "$out/q4k.0" || { echo "test_exact_prompts: a Q4_K head does not start in fast mode"; tail -3 "$out/q4k.0"; rc=1; }
 	[ $rc = 0 ]
 elif [ "${1:-}" = groups ]; then
 	rc=0

@@ -1033,10 +1033,17 @@ do_op:
         cmp     w0, #OP_MATMUL
         b.ne    3f
         bl      xcv_flag                        // exact prompts: a layer's Q6_K rows as Q8_0
-        ldr     w1, [x20, #OPA_WT]
-        cmp     w1, #WT_Q6_K
-        csel    w0, w0, wzr, eq
-        and     w0, w0, #2
+        ldr     w1, [x20, #OPA_WT]              // (integer route); a Qwen3.5 file's head of Q4_K too
+        mov     w2, #2                          // (float route: its loader leaves no head in Q4_K,
+        cmp     w1, #WT_Q6_K                    // a layer's Q4_K matrix stays as it is)
+        b.eq    21f
+        mov     w2, #0
+        cmp     w1, #WT_Q4_K
+        b.ne    21f
+        LDRG    x1, g_head
+        cbz     x1, 21f
+        mov     w2, #4
+21:     and     w0, w0, w2
         str     w0, [x20, #OPA_XCV]
 3:      mov     x0, x20
         bl      ops_rec

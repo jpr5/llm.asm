@@ -22,6 +22,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
+- Exact mode's answers weren't the CPU engines' for a Qwen3.5 or Qwen4 file, or a Qwen mixture of experts, whose output matrix (`output.weight`) is in Q4_K.  On a Mac's GPU they are now.  On NVIDIA exact mode refuses such a file and says why; fast mode runs it.  None of the Qwen files in [MODELS.md](docs/MODELS.md) has one.
 
 **If you build it yourself**
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.

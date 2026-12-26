@@ -156,6 +156,8 @@ Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is
 
 Some matrices are one to the engine and have one row format for prompts: `ffn_gate` with `ffn_up`, and, except in the Qwen3.5 layouts (each its own type there), `attn_q`, `attn_k` and `attn_v` of a layer. Where all of such a group are Q4_K they run as Q4_K; otherwise each becomes Q8_0 rows, a Q4_K one among them by the float route. (While generating, the table at the top applies: a Q4_K `q` and `k` beside a Q6_K `v` are then read as Q4_K.)
 
+An LM head of its own in Q4_K (`output.weight`) becomes Q8_0 rows by the float route in Qwen3.5, the Qwen mixtures of experts and Qwen4, for prompts and while generating. The CPU engines refuse a dense file of another family with such a head, Muse Glimmer's excepted.  A Mac's GPU makes those rows too.  On NVIDIA there is no kernel that makes them for these families, so exact mode refuses the file there (`make test-exact-gpu-prompts-heads`); up to v0.8.7 it read the head as Q4_K and gave other bytes.
+
 ### MXFP4 (gpt-oss's experts)
 
 Row: `K/2` bytes of codes, then `K/32` scale bytes `e`. Byte `j` of a block of 32 holds weight `j` in its low nibble and weight `16 + j` in its high one. The code's three low bits stand for `V = 0, 1, 2, 3, 4, 6, 8, 12`, the high bit for the sign, and the block's scale is `ws = 2^(e - 128)` (half the format's `2^(e - 127)`, since `V` is twice its values; subnormal for `e < 2`). With the integers `V` as codes and `ws` as the scales the steps are Q8_0's.

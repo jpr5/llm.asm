@@ -907,10 +907,12 @@ Kernels of the contract's steps are in `exact_ink.inc`:
   activation `k_x_ink_act`.
 - `res_ctl` is two launches, u and then the rest: `k_x_ink_dn1` and `_up1` for one token, `_dn8` and `_up8` in tiles of
   eight tokens.
-- `attn_rel` is `k_x_attn_i` (`exact_attn.inc`) for one token and `k_x_attn_iq` (`muse_attn.inc`), which takes eight tokens
-  and up to four query heads a workgroup, for a chunk.
-- A token's experts take `k_x_ge_nv`, a chunk's `k_x_gs_nv`, with a workgroup for each tile of 64 tokens that the lists fill
-  (`k_x_nm_tiles`).
+- `attn_rel` is `k_x_attn_i` (`exact_attn.inc`) for one token.  For a chunk it is `k_x_attn_ic` (`exact_attnc.inc`), which
+  takes 32 queries a workgroup and reads K and V once for all of them.  Caches of more than 32,768 positions keep `k_x_attn_i`.
+- A token's experts take `k_x_ge_nv`, a chunk's `k_x_gl_nv` (`exact_gemmn.inc`): 64 rows by 64 tokens a workgroup, and a
+  workgroup for each tile of 64 tokens that the lists fill (`k_x_nm_tiles`).  NVFP4 rows have a scale for 16 weights and
+  eight chains.  So two warps share a piece of 32 rows by 32 tokens, each has four of the chains, and at the end one takes
+  the other's over.
 
 Fast mode has kernels of its own, in `ink_fast.inc` but for the first:
 
@@ -941,9 +943,9 @@ contexts of 4,096 and 32,768.
 On an L4, an A10G and an L40S (AWS g6, g5 and g6e.xlarge, driver 595.112.07, December 25, 2026) with Unsloth's UD-Q4_K_M
 file ([MODELS.md](MODELS.md#inkling-2-gguf)), the same on all three:
 
-- Exact mode: the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 1,520 tokens, after 8 and 16
-  tokens more, and at 1,536 places of six other chats, one token at a time and 96 places 16 at a time.  Three greedy
-  answers are the CPU's.
+- Exact mode: the CPU engine's logits, byte for byte, after chat prompts of 1,536 and 3,000 tokens and of 16 fewer, and
+  after 8 and 16 tokens more.  On the L4 also at 1,536 places of six other chats, one token at a time, and at 96 places 16
+  at a time, and three greedy answers are the CPU's; on the A10G at 768 and 48 places of three of the chats.
 - Fast mode, mean KL from llama.cpp v1.2.0's logits (its CPU backend, F32 cache, flash attention off), one token at a time:
   0.0021 at 3,840 places of the model's own answers, exact mode 0.0021.  At 1,536 places of documents in a question: 0.068
   and 0.079.  With the prompt's tiles, 16 tokens at a time, at 240 places of the answers: 0.0026 and 0.0023.
@@ -951,22 +953,24 @@ file ([MODELS.md](MODELS.md#inkling-2-gguf)), the same on all three:
 Seven questions through the server in fast mode: two answers are the CPU's, two have its text after other thinking, and three
 are worded another way.  All seven are right.
 
-| Tokens a second | prompt of 512 | prompt of 2,048 | writing |
-| --- | --- | --- | --- |
-| L4, fast mode | 1,831 | 2,087 | 49.6 |
-| L4, exact mode | 1,207 | 1,095 | 44.9 |
-| L4, llama.cpp v1.2.0 | 1,306 | 1,346 | 49.0 |
-| A10G, fast mode | 2,552 | 3,067 | 80.1 |
-| A10G, exact mode | 1,695 | 1,628 | 66.7 |
-| A10G, llama.cpp v1.2.0 | 1,709 | 1,870 | 71.2 |
-| L40S, fast mode | 5,726 | 7,330 | 113.6 |
-| L40S, exact mode | 4,078 | 3,907 | 95.2 |
-| L40S, llama.cpp v1.2.0 | 5,046 | 4,588 | 106.7 |
+| Tokens a second | prompt of 512 | 2,048 | 4,096 | 8,192 | writing |
+| --- | --- | --- | --- | --- | --- |
+| L4, fast mode | 1,852 | 2,091 | 2,008 | 1,934 | 49.9 |
+| L4, exact mode | 1,353 | 1,442 | 1,333 | 1,235 | 45.2 |
+| L4, llama.cpp v1.2.0 | 1,306 | 1,346 | 1,306 | 1,244 | 49.0 |
+| A10G, fast mode | 2,569 | 3,081 | 2,977 | 2,838 | 81.9 |
+| A10G, exact mode | 1,872 | 2,028 | 1,915 | 1,776 | 67.8 |
+| A10G, llama.cpp v1.2.0 | 1,709 | 1,870 | 1,831 | 1,774 | 71.2 |
+| L40S, fast mode | 5,961 | 7,377 | 7,099 | 6,835 | 116.3 |
+| L40S, exact mode | 4,596 | 5,138 | 4,818 | 4,467 | 96.9 |
+| L40S, llama.cpp v1.2.0 | 5,046 | 4,588 | 4,517 | 4,345 | 106.7 |
 
-In a prompt of 2,048 tokens on the L40S `k_g_ink_tile8` takes 34% of fast mode's time.  In exact mode `k_x_gs_nv` takes 36%
-and `k_x_attn_iq` 28%.
+TIE's numbers are medians of four or six runs, from the evening of that day; llama.cpp's are from sessions earlier that day.
 
-Not run on a card: prompts past 2,048 tokens and exact mode through the server.
+In a prompt of 2,048 tokens on the L40S `k_g_ink_tile8` takes 34% of fast mode's time.  In exact mode, on the L4,
+`k_x_gl_nv` takes 39% and `k_x_attn_ic` 22%.
+
+Not run on a card: exact mode through the server.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 
@@ -3452,8 +3456,7 @@ A10G and an L40S for Qwen4 (`x_newe_q4`) and for Qwen3.5-35B-A3B and Qwen3.6-35B
 
 `exact_gemms.inc` has the exact prompt GEMMs of every family in tiles of 64 rows by 64
 tokens (`k_x_gs_q80`, `_q4k`, `_q4kg`, `_mx`), with the bytes of `k_x_mm_*`, `k_x_gm_*`
-and `k_x_gt_*`.  `k_x_gs_nv`, for NVFP4 rows, has 32 rows instead: they have a scale for 16 weights,
-so a second place in the tile holds the other half of each block.  A workgroup fills an SM.  Its eight warps each load and unpack a share
+and `k_x_gt_*`.  A workgroup fills an SM.  Its eight warps each load and unpack a share
 of a chunk of 256 weights into one half of shared memory while they compute on the
 other, so a weight is loaded and unpacked once for 64 tokens and no warp waits for
 global memory.  Q4_K's second chains, the ones with the block minimums, run in a second

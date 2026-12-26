@@ -18,8 +18,8 @@ MROW OP_HEADS, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_head
 ; (fast mode, ink_fast.inc: a token's in sixteen warps a head, a prompt's chunk in tiles on HMMA)
 TROW OP_ATTN_REL, WT_F32, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_att, 0, k_g_attn1_i, 120, 0x2100, 512, 1, a_ink_attn1, 0, 0, 0
 TROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_attf, 0, k_g_attn_i, 232, 0xb000, 192, 1, a_ink_attnf, 0, 26, 0
-; (a chunk's exact attention, four query heads a warp: muse_attn.inc)
-MROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_attq, 0, k_x_attn_iq, 252, 0x16400, 256, 1, a_ink_attq, 0, 26, 0
+; (a chunk's exact attention, 32 queries a workgroup: exact_attnc.inc)
+MROW OP_ATTN_REL, WT_F32, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_attc, 0, k_x_attn_ic, 254, 0x18000, 128, 1, a_ink_attc, 0, 26, 0
 MROW OP_ATTN_REL, WT_F32, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_att, 0, k_x_attn_i, 136, 0x8000, 128, 1, a_ink_attn, 0, 0, 0
 MROW OP_MATMUL, WT_F32, LP, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_ink_dots, 0, k_x_nm_rdots, 136, 0x400, 128, 1, a_ink_dots, 0, 0, 0
 ; fast mode's one token on exact mode's GEMV for the Q8_0 matrices, as Gemma 4's

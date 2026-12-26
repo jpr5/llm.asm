@@ -58,6 +58,7 @@ pack_code_start:
 %include "exact_gemmw.inc"              ; ... in tiles of 128 rows
 %include "exact_delta35.inc"            ; (exact_q35_args.inc, exact_q4_args.inc)
 %include "exact_gemml.inc"              ; ... that load whole cache lines
+%include "exact_gemmn.inc"              ; ... of NVFP4 rows
 %include "gemma_tile.inc"               ; ... in one pass, for fast mode
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)

@@ -643,18 +643,25 @@ q4_setup:
     pop     rbx
     ret
 
+%define Q4_WARM_BLOCK (1 << 22)          ; q4_ple_warm's: mapped at a time
 ; q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE
 ; table (--ple) into its page cache, as a prompt's tokens touch it all over and a
 ; page that isn't there costs each of them a disk read. Only with twice the file's
 ; size of memory left (mem_avail); a file that can't be opened is q4_ple_open's to
 ; report. In steps of 128 KB: one advice reads no more than the disk's read-ahead
 ; window. Takes as long as the disk does; nothing to do for pages already there.
-; rbx = fd, r12 = size, r13 = offset.
+; Pages only read are the first that the kernel drops when it needs room, and the
+; model file's own pages, read just before, fill the rest of the memory: so each
+; block is mapped as well (MADV_POPULATE_READ, Linux 5.14; refused before), once the
+; one after it has been asked for, and the mapping stays.
+; rbx = fd, r12 = size, r13 = offset, r14 = the mapping or 0.
 q4_ple_warm:
     push    rbx
     push    r12
     push    r13
-    sub     rsp, STAT_SIZE              ; 3 pushes + 144 + ret = 176
+    push    r14
+    push    r15
+    sub     rsp, STAT_SIZE              ; 5 pushes + 144 + ret = 192
     cmp     qword [rel g_q4_on], 0
     je      .ret
     mov     rdi, [rel g_q4_ple_path]
@@ -674,10 +681,16 @@ q4_ple_warm:
     shr     rax, 1
     cmp     rax, r12
     jb      .close
+    mov     rdi, r12
+    mov     esi, ebx
+    call    sys_mmap_file
+    xor     r14d, r14d
+    test    rax, rax
+    cmovns  r14, rax
     xor     r13d, r13d
 .step:
     cmp     r13, r12
-    jae     .close
+    jae     .last
     mov     edi, ebx
     mov     rsi, r13
     mov     edx, 1 << 17
@@ -686,15 +699,50 @@ q4_ple_warm:
     syscall
     add     r13, 1 << 17
     test    rax, rax                    ; (refused: no other step fares better)
-    jz      .step
+    jnz     .close
+    test    r13d, Q4_WARM_BLOCK - 1
+    jnz     .step
+    mov     r15, r13                    ; the block before the one just asked for
+    sub     r15, 2 * Q4_WARM_BLOCK
+    js      .step
+    call    .map
+    jmp     .step
+.last:                                  ; the last two, the second perhaps a part
+    lea     r15, [r12 - 1]
+    and     r15, -Q4_WARM_BLOCK
+    sub     r15, Q4_WARM_BLOCK
+    js      .one
+    call    .map
+.one:
+    add     r15, Q4_WARM_BLOCK
+    call    .map
 .close:
     mov     edi, ebx
     call    sys_close
 .ret:
     add     rsp, STAT_SIZE
+    pop     r15
+    pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    ret
+.map:                                   ; the block at r15, at most to the file's end
+    test    r14, r14
+    jz      .mapped
+    lea     rdi, [r14 + r15]
+    mov     rsi, r12
+    sub     rsi, r15
+    mov     eax, Q4_WARM_BLOCK
+    cmp     rsi, rax
+    cmova   rsi, rax
+    mov     edx, 22                     ; MADV_POPULATE_READ
+    mov     eax, SYS_madvise
+    syscall
+    test    rax, rax
+    jz      .mapped
+    xor     r14d, r14d                  ; (refused: not again)
+.mapped:
     ret
 
 ; q4_need: q4_setup unless done; a failure ends the process with its line.

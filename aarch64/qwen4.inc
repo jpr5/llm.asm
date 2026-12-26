@@ -557,18 +557,24 @@ q4_setup:
         ret
         .size q4_setup, . - q4_setup
 
+        .equ    Q4_WARM_BLOCK, 1 << 22          // q4_ple_warm's: mapped at a time
 // q4_ple_warm: model_init's last step for a Qwen4 file: the kernel reads the PLE table
 // (--ple) into its page cache, as a prompt's tokens touch it all over and a page that
 // isn't there costs each of them a disk read. Only with twice the file's size of memory
 // left (mem_avail); a file that can't be opened is q4_ple_open's to report. In steps of
 // 128 KB: one advice reads no more than the disk's read-ahead window. Takes as long as
 // the disk does; nothing to do for pages already there. x0 is kept.
+// Pages only read are the first that the kernel drops when it needs room, and the model
+// file's own pages, read just before, fill the rest of the memory: so each block is
+// mapped as well (MADV_POPULATE_READ, Linux 5.14; refused before), once the one after it
+// has been asked for, and the mapping stays.
         .type q4_ple_warm, %function
 q4_ple_warm:
-        stp     x29, x30, [sp, #-48 - STAT_SIZE]!
+        stp     x29, x30, [sp, #-64 - STAT_SIZE]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
         mov     x22, x0
         ADDR    x9, g_q4_on
         ldr     x9, [x9]
@@ -579,17 +585,22 @@ q4_ple_warm:
         bl      sys_openat_ro
         tbnz    x0, #63, 9f
         mov     x19, x0
-        add     x1, sp, #48
+        add     x1, sp, #64
         bl      sys_fstat
         tbnz    x0, #63, 8f
-        ldr     x20, [sp, #48 + STAT_ST_SIZE]
+        ldr     x20, [sp, #64 + STAT_ST_SIZE]
         bl      mem_avail
         cmp     x20, x0, lsr #1
         b.hi    8f
+        mov     x0, x20
+        mov     x1, x19
+        bl      sys_mmap_file
+        cmp     x0, #0
+        csel    x23, x0, xzr, gt
         mov     x21, #0
 1:
         cmp     x21, x20
-        b.hs    8f
+        b.hs    2f
         mov     x0, x19
         mov     x1, x21
         mov     x2, #(1 << 17)
@@ -597,15 +608,46 @@ q4_ple_warm:
         mov     x8, #SYS_fadvise64
         svc     #0
         add     x21, x21, #(1 << 17)
-        cbz     x0, 1b                          // (refused: no other step fares better)
+        cbnz    x0, 8f                          // (refused: no other step fares better)
+        tst     x21, #(Q4_WARM_BLOCK - 1)
+        b.ne    1b
+        subs    x24, x21, #(2 * Q4_WARM_BLOCK)  // the block before the one just asked for
+        b.mi    1b
+        bl      5f
+        b       1b
+2:                                              // the last two, the second perhaps a part
+        sub     x24, x20, #1
+        and     x24, x24, #~(Q4_WARM_BLOCK - 1)
+        subs    x24, x24, #Q4_WARM_BLOCK
+        b.mi    3f
+        bl      5f
+3:
+        add     x24, x24, #Q4_WARM_BLOCK
+        bl      5f
+        b       8f
+5:                                              // the block at x24, at most to the file's end
+        cbz     x23, 6f
+        add     x0, x23, x24
+        sub     x1, x20, x24
+        mov     x2, #Q4_WARM_BLOCK
+        cmp     x1, x2
+        csel    x1, x1, x2, lo
+        mov     x2, #22                         // MADV_POPULATE_READ
+        mov     x8, #SYS_madvise
+        svc     #0
+        cmp     x0, #0
+        csel    x23, x23, xzr, eq               // (refused: not again)
+6:
+        ret
 8:
         mov     x0, x19
         bl      sys_close
 9:
         mov     x0, x22
+        ldp     x23, x24, [sp, #48]
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #48 + STAT_SIZE
+        ldp     x29, x30, [sp], #64 + STAT_SIZE
         ret
         .size q4_ple_warm, . - q4_ple_warm
 

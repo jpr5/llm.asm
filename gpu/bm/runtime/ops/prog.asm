@@ -3651,7 +3651,6 @@ dn_chunks:
     jne .r
     cmp byte [rcx+6],0
     jne .r
-    mov ebx,1024
 .k: push r8
     lea rdi,[rel s_k_dim]
     call meta_value
@@ -6645,9 +6644,10 @@ align 4
 ; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
 gm_sms:         dd 2816, 58, PM_GMF | PM_GMQ,  2816, 80, PM_GMF | PM_GMQ,  2816, 142, PM_GMF | PM_GMQ,  5376, 142, PM_GMF
                 dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
-; dense files whose larger chunks a card read faster in fast mode (dn_chunks): the architecture ("llama": its first four letters, else
+; dense files that a card read faster in larger chunks, and with an uneven last wave of tiles split between its SMs, in fast mode
+; (dn_chunks; kq128_args.inc kh_sk, p_kg): the architecture ("llama": its first four letters, else
 ; what follows "qwen"), the width, SMs, tokens at most: Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B on the L4
-dn_ran:         dd 'llam', 4096, 58, 2048,  '3', 4096, 58, 2048,  '35', 2560, 58, 1024,  0
+dn_ran:         dd 'llam', 4096, 58, 2048,  '3', 4096, 58, 2048,  '35', 2560, 58, 2048,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha

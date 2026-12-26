@@ -617,9 +617,12 @@ q_kh_whole:
 %ifndef SASS_SM120
 ; kh_sk(rdi = OPA) -> eax 1: two waves of tiles or more, whose last leaves 7% or more of the SMs idle: stream-K over a CTA an SM
 ; (kg_split). q_kh splits fewer than two waves itself. On an L4 (58 SMs) the 4,096 rows of an 8B file's matrices and 512 tokens are 128
-; tiles: a third wave for twelve of them. Under test. Keeps rdi, rsi, rdx
+; tiles: a third wave for twelve of them. The files of prog.asm's dn_ran, others under test. Keeps rdi, rsi, rdx
+extern g_dn_big
 kh_sk:
     xor eax,eax
+    cmp dword [rel g_dn_big],0
+    jne kg_split
     test dword [rel ops_mode],PM_FTEST
     jz .r
     cmp dword [rel g_arch_buf],'gemm'   ; (Gemma's keep theirs)
@@ -923,6 +926,8 @@ p_kg:
     jz .r
     test dword [rel ops_mode],PM_FTEST
     jnz .any
+    cmp dword [rel g_dn_big],0          ; (Qwen3.5-4B on the L4: prog.asm dn_ran)
+    jne .any
     xor eax,eax
     cmp dword [rel ops_ctx+OC_SMS],58
     sete al

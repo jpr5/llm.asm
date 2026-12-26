@@ -557,7 +557,7 @@ memory there: with 16 rows of one or two heads in a workgroup, a chunk of 512 re
 The next tile of keys and values is on its way while the warps compute. `k_h_attn_q` and `_q16` write f32 rows; where
 the next product reads int8 rows, `k_quant_q8_batch` follows in a second launch. That costs an L4 more than it gains
 while there are few positions, so on Ada the first 512 tokens of a prompt stay with `k_atk_q8`, and Qwen3.5's with
-`k_flash256_half_4w` (`hw_early`). Qwen3-30B-A3B's products read f32 rows, so it takes the new kernel from the start.
+`k_flash256_half_4w` (`hw_early`), but for the files under "Prompts on an L4" below. Qwen3-30B-A3B's products read f32 rows, so it takes the new kernel from the start.
 
 Reading 8,000 tokens (Phi-4-mini: 4,000), tokens/s, TIE's fast mode / llama.cpp v1.2.0 with `-ngl 99 -fa 1`, each pair on
 one machine (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver 595.112.07, December 25, 2026):
@@ -585,13 +585,16 @@ Glimmer and Gemma 4 (`kh_tiles`), as Ada does for every dense model. Its numbers
 After prompts of 300, 1,020, 4,000 and 7,000 made-up tokens the logits were as near to exact mode's as with the kernels before,
 KL 1e-4 to 9e-4, for Phi-4-mini up to 3e-3 and for the mixtures up to 7e-3. After 1,500 and 6,000 tokens of text Qwen3.5-4B's was below 1e-4.
 
-*Larger chunks on an L4.*  Its 58 SMs take 512 tokens of a product with 4,096 rows, 128 tiles of 128 x 128, in three waves, and the
-third has twelve tiles.  So the dense files in `dn_ran` (`prog.asm`, by architecture, width and GPU) get larger chunks in fast mode, if
-the buffers fit beside the model and the context (`rows_fit`): Llama 3.1 8B and Qwen3-8B up to 2,048 tokens, Qwen3.5-4B up to 1,024.
-A chunk of more than 512 tokens takes `k_h_attn_q` or `k_h_attn_q256` from the prompt's start.
+*Prompts on an L4.*  Its 58 SMs take 512 tokens of a product with 4,096 rows, 128 tiles of 128 x 128, in three waves, and the third has
+twelve tiles.  For the dense files in `dn_ran` (`prog.asm`, by architecture, width and GPU: Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B, and
+others of these architectures and widths) fast mode does three things there:
 
-`TIE_FAST=t` gives dense Llama, Qwen3 and Qwen3.5 files larger chunks on any card, and splits the tiles of an uneven last wave between the
-SMs (`kh_sk` in `kq128_args.inc`), as `kg_split` does for Qwen3.5's 27B files.  That rounds the sums in another order.  No card has run it.
+- a chunk has up to 2,048 tokens, if the buffers fit beside the model and the context (`rows_fit`), else fewer;
+- the tiles of an uneven last wave are split between the SMs (`kh_sk` and `p_kg` in `kq128_args.inc`), for short prompts too.  That
+  rounds the sums in another order;
+- `k_h_attn_q` and `k_h_attn_q256` take a chunk's attention from the prompt's start.
+
+`TIE_FAST=t` does the same for dense Llama, Qwen3 and Qwen3.5 files on any card.
 
 Without a GPU: `test_xheads.py attnq attnq256 attnqw` runs the kernels against binary64, with chunks of up to 2,048 rows, and
 `test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` whole small models.

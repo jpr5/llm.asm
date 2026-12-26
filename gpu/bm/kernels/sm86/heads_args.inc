@@ -301,8 +301,8 @@ p_hw_q8:                                ; ... whose output rows are whole blocks
     xor eax,eax
     ret
 ; hw_early() -> ZF 0: a prompt's first 512 tokens on Ada, where k_atk_q8 (it writes the int8 rows itself) and
-; k_flash256_half_4w are as fast or faster. Not in a dense file's larger chunk (prog.asm dn_chunks), whose later rows
-; have more positions before them. Keeps rdi, rdx
+; k_flash256_half_4w are as fast or faster. Not for the files of prog.asm's dn_ran: measured with the new ones throughout.
+; Keeps rdi, rdx
 extern g_dn_big
 hw_early:
     xor eax,eax
@@ -311,10 +311,8 @@ hw_early:
     test dword [rel ops_mode],PM_FTEST
     jnz .n
     cmp dword [rel g_dn_big],0
-    je .g
-    cmp dword [rel ops_ctx+OC_B],512
-    ja .n
-.g: call kh_sm89
+    jne .n
+    call kh_sm89
 .r: test eax,eax
     ret
 .n: xor eax,eax

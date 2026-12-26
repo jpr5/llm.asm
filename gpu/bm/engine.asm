@@ -135,7 +135,7 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define QE_OS_RUN       216
 %define QE_PLE_BASE     224
 %define QE_PLE_SIZE     232
-%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own)
+%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own); bit 62: CTX_LEN's, as far as it fits
 %define QE_HOST_ALLOC   248             ; the op runtime's: (rdi = bytes) -> zeroed host
                                         ; memory or 0, every register but rax kept
 %define QE_SIZE         256
@@ -197,7 +197,7 @@ global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 global engine_frame, engine_front, engine_keeps, engine_file_ctx
 global g_exact_ask, g_ple, g_ctx, g_full
-global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask
+global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask, g_ctx_ask
 global g_lhost                          ; (gpu/bm/null: a test's logits)
 
 %include "frames.inc"
@@ -764,7 +764,8 @@ fill_env:
     mov [rdi+QE_PLE_BASE],rax
     mov rax,[rel g_ple+8]
     mov [rdi+QE_PLE_SIZE],rax
-    mov qword [rdi+QE_MAX_SEQ],0
+    mov rax,[rel g_ctx_ask]
+    mov [rdi+QE_MAX_SEQ],rax
     lea rax,[rel hook_host_alloc]
     mov [rdi+QE_HOST_ALLOC],rax
     ret
@@ -1638,6 +1639,7 @@ g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 
 global g_draft_ask, g_keep_ask
 g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1)
 g_keep_ask:     resd 1                  ; the host's TIE_KEEP_MB, + 1; 0: it has none
+g_ctx_ask:      resq 1                  ; the context that the host asked for, with bit 62 (the container's worker: -c); 0: it has no such setting
 g_slots_ask:    resd 1                  ; the requests at a time that it asked for (many.inc)
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens

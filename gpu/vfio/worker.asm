@@ -138,6 +138,7 @@ extern engine_frame, engine_front, engine_keeps ; a frame's request; the front e
 extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
 extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
 extern g_keep_ask                      ; how much exact mode may keep on the card
+extern g_ctx_ask                       ; the context asked for (gpu/bm/engine.asm)
 extern g_slots_ask, engine_slots       ; requests at a time: asked for, and there are
 extern many_open, many_cancel, many_prompt, many_full, many_step
 extern g_ctx                           ; the context the engine checks a prompt against
@@ -385,6 +386,9 @@ lv_main:
     KPUTS `: the GPU engine drives the GPU from one CPU thread\n`
 .t_ok:
     call map_ple
+    mov rax,[rel g_ctx_arg]             ; -c: the engine makes a context for as many, if they fit (0: its own choice)
+    bts rax,62
+    mov [rel g_ctx_ask],rax
     call load_model
     ; the engine's context and the largest answer; -c caps the context
     lea rdi,[rel g_info]
@@ -411,7 +415,7 @@ lv_main:
     KPUTS `, the model file's own\n`
     jmp .said
 .less:
-    KPUTS `, the most that the engine takes by itself for this model file here\n`
+    KPUTS `, the most that the engine has for this model file here\n`
 .said:
     pop rax
     pop rax

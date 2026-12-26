@@ -167,6 +167,24 @@ def main():
                     n = max(n + 1, int(m.group(1)) + int(m.group(2)) - 1) if m else n + 1
                 check("too little GPU memory, %s: said at every allocation" % mode_[2:], up and last and not wrong,
                       "; ".join(wrong[:3]) or "%s; starts with %d MiB" % (last, n - 1))
+            # -c N (CTX_LEN) reaches the engine: a context for as many, longer than its own choice too; without room for them, what fits
+            long = os.path.join(td, "long.gguf")
+            q = b.index(b".context_length") + len(b".context_length")
+            with open(long, "wb") as f:
+                f.write(b[:q + 4] + struct.pack("<I", 262144) + b[q + 8:])
+            for mib, asked, want, line in (
+                    (9000, "auto", 40960, "ops: context 40960; CTX_LEN can ask for up to 262144, at a lower speed\n"),
+                    (9000, "100000", 100000, None), (9000, "262144", 262144, None), (9000, "3001", 3001, None),
+                    (9000, "300000", 262144, "tie-gpu: -c 300000: the context is 262144, the model file's own\n"),
+                    (1400, "262144", None, ", the most that fits into the GPU's free memory (262144 asked for)\n")):
+                with open(small, "wb") as f:
+                    f.write(prog[:at] + struct.pack("<Q", mib << 20) + prog[at + 8:])
+                rc, got, t = mode({}, [small, "-m", long, "-c", asked, "-t", "1", "--exact", "--worker"])
+                ctx = re.search(r"READY: vocabulary \d+, context (\d+)", t)
+                ctx = ctx and int(ctx[1])
+                check("-c %s with %d MiB free: %s" % (asked, mib, want or "less"), rc == 0 and (ctx == want if want else ctx and 2048 <= ctx < 262144)
+                      and (line in t if line else "the most" not in t and "tie-gpu: -c" not in t),
+                      "%s: %s" % (ctx, " / ".join(l for l in t.split("\n") if "context" in l)))
         env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
                    CTX_LEN="auto", SLOTS="1", WORKERS="1")
         with open(os.path.join(td, "log"), "w+") as log:

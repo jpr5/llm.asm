@@ -40,6 +40,7 @@ default rel
 %define QE_NET_POLL     160
 %define QE_LLM_OPS      208
 %define QE_MAX_SEQ      240             ; u64: a context the host asks for (0: sized here)
+%define QE_SEQ_FIT      62              ; its bit: the number (0: none) comes from the host's user: as much of it as fits
 ; hal/llm_ops.inc
 %define LO_RESET        0
 %define LO_ENCODE       8
@@ -3178,6 +3179,7 @@ mark_muse:
 %define FIT_OVER_F      ((610 - 240) << 20)
 %define FIT_OVER_X      ((610 - 350) << 20)
 %define FIT_XPOS        4096
+%define FIT_SLOTS       (64 << 20)
 %define CTX_SHIFT       9
 %define CTX_STEP        (1 << CTX_SHIFT)
 %define CTX_OWN         262144          ; the most a file gets of its own context
@@ -3187,7 +3189,8 @@ mark_muse:
 %define CTX_WANT        16384
 %define CTX_LEAST       8192
 ; size_context: positions for the KV cache. A host's context (bm_env
-; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
+; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked, fit or not;
+; the containers' (QE_SEQ_FIT, the server's CTX_LEN) in whole steps of CTX_STEP, 2,048 at least, as far as it fits;
 ; else the largest that fits, g_ctx_auto at most (ctx_best)
 size_context:
     push rbx
@@ -3216,6 +3219,9 @@ size_context:
     mov [rel g_ctx_most],rax
     mov rcx,[rel g_env]
     mov rdx,[rcx+QE_MAX_SEQ]
+    mov qword [rel g_ctx_ask],0
+    btr rdx,QE_SEQ_FIT
+    jc .ask
     test rdx,rdx
     jz .c0
     cmp rax,rdx
@@ -3228,6 +3234,20 @@ size_context:
     jbe .pick
     and rbx,-4
     jmp .pick
+.ask:                                   ; its user's number: that many at most
+    test rdx,rdx
+    jz .c0
+    mov [rel g_ctx_ask],rdx
+    add rdx,CTX_STEP-1
+    and rdx,-CTX_STEP
+    mov ecx,2048
+    cmp rdx,rcx
+    cmovb rdx,rcx
+    cmp rax,rdx
+    jbe .c1
+    mov rax,rdx
+    mov qword [rel g_ctx_top],0
+    jmp .c1
 .c0:                                    ; its own choice: g_ctx_auto at most
     cmp rax,[rel g_ctx_auto]
     jbe .c1
@@ -3243,6 +3263,7 @@ size_context:
     je .rv
     mov [rel g_ctx_top],rbx
 .rv:
+    mov [rel g_ctx_lim],rbx
 %ifdef OPS_SLOTS
     push qword [rel sl_n]
     call ctx_best
@@ -3253,11 +3274,36 @@ size_context:
 %endif
 .pick:
     mov [rel g_max_seq],rbx
+    cmp qword [rel g_ctx_ask],0
+    jne .asked
     cmp rbx,[rel g_ctx_top]
     je .say
     mov rcx,[rel g_env]                 ; its own choice: said too
-    cmp qword [rcx+QE_MAX_SEQ],0
+    mov rdx,[rcx+QE_MAX_SEQ]
+    btr rdx,QE_SEQ_FIT
+    test rdx,rdx
     jne .r
+    jmp .say
+.asked:                                 ; as many as asked for: the host says so (READY)
+    cmp rbx,[rel g_ctx_ask]
+    jae .r
+    cmp rbx,[rel g_ctx_lim]
+    jb .short
+    cmp rbx,[rel g_ctx_top]
+    je .say
+    jmp .r                              ; (the model's own: the host's to say)
+.short:
+    lea rdi,[rel s_ctx_top]
+    call say
+    mov rdi,rbx
+    call say_dec
+    lea rdi,[rel s_ctx_short]
+    call say
+    mov rdi,[rel g_ctx_ask]
+    call say_dec
+    lea rdi,[rel s_ctx_short2]
+    call say
+    jmp .r
 .say:
     lea rdi,[rel s_ctx_top]
     call say
@@ -3272,6 +3318,9 @@ size_context:
     jne .nl
     cmp rbx,[rel g_ctx_most]
     jae .nl
+    mov rcx,[rel g_env]                 ; (a host that has CTX_LEN)
+    bt qword [rcx+QE_MAX_SEQ],QE_SEQ_FIT
+    jnc .nl
     lea rdi,[rel s_ctx_more]
     call say
     mov rdi,[rel g_ctx_most]
@@ -3304,16 +3353,21 @@ size_context:
 ; ctx_best(rbx = positions at most, r12 = the program) -> rbx: as many of them, in steps of CTX_STEP, as fit beside
 ; the program's reserve and what the pack makes at load; 2,048 at least.  A file whose chunks may be larger (rows_fit)
 ; has the largest that leave seven eighths of the power of two that fits beside the whole reserve with small ones, so
-; that a longer context makes no chunk smaller; exact mode's leave CTX_WANT positions too, or CTX_LEAST below the largest
+; that a longer context makes no chunk smaller; exact mode's leave CTX_WANT positions too, or CTX_LEAST below the largest.
+; A number that was asked for (g_ctx_ask) gives up nothing for larger chunks, whatever the file
 ctx_best:
     push r13
     push r14
     push r15
     push rbp
-    sub rsp,40                          ; [rsp] a chunk's tokens, [rsp+8] the largest, [rsp+16] the positions at most,
+    sub rsp,40                          ; [rsp] a chunk's tokens, [rsp+4] rows_max's, [rsp+8] the largest, [rsp+16] the positions at most,
     mov [rsp+16],rbx                    ; [rsp+24] those with small chunks, [rsp+32] those that a larger chunk must leave
     cmp rbx,2048
-    jbe .r
+    jb .r
+%ifdef OPS_BIG
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rsp+4],eax
+%endif
 .again:
     mov edi,[r12+PH_RESERVE]
     call eval
@@ -3328,6 +3382,8 @@ ctx_best:
     mov r15d,FIT_XPOS
 .res:
 %ifdef OPS_BIG
+    mov eax,[rsp+4]
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
     cmp dword [rel g_rows_fit],0
     je .one
     mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
@@ -3358,10 +3414,28 @@ ctx_best:
     call ctx_at
 %ifdef OPS_BIG
     cmp dword [rel g_rows_fit],0
+    jne .larger
+    cmp qword [rel g_ctx_ask],0         ; a number asked for that large chunks leave no room for: smaller ones
     je .min
+    cmp rbx,[rsp+16]
+    jae .min
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    cmp eax,MAX_CHUNK
+    jbe .min
+    shr eax,1
+    mov ecx,MAX_CHUNK
+    cmp eax,ecx
+    cmovb eax,ecx
+    mov [rel ops_ctx+OC_MAX_CHUNK],eax
+    jmp .one
+.larger:
     cmp rbx,2048
     jb .min
     mov [rsp+24],rbx
+    cmp qword [rel g_ctx_ask],0
+    je .own
+    mov [rsp+32],rbx
+.own:
     mov eax,[rel g_dn_big]
     mov ecx,BIG_CHUNK
     test eax,eax
@@ -3406,7 +3480,25 @@ ctx_best:
     jnc .again
 %endif
     mov ebx,2048
-.r: add rsp,40
+.r:
+%ifdef OPS_BIG
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]  ; smaller ones than rows_max's: said
+    cmp dword [rel g_rows_fit],0
+    jne .x
+    cmp qword [rel g_ctx_ask],0
+    je .x
+    cmp [rel g_chunk_max],rax
+    jbe .x
+    mov [rel g_chunk_max],rax
+    lea rdi,[rel s_chunks]
+    call say
+    mov rdi,[rel g_chunk_max]
+    call say_dec
+    lea rdi,[rel s_chunks_of]
+    call say
+.x:
+%endif
+    add rsp,40
     pop rbp
     pop r15
     pop r14
@@ -3475,7 +3567,14 @@ fit_over:
     test dword [rel ops_mode],PM_EXACT
     jz .r
     mov eax,FIT_OVER_X
-.r: ret
+.r:
+%ifdef OPS_SLOTS
+    cmp dword [rel sl_n],2              ; (several requests: a few MiB more, scripts/gpu/test_slots_memory.py)
+    jb .one
+    sub eax,FIT_SLOTS
+.one:
+%endif
+    ret
 .no:
     xor eax,eax
     ret
@@ -3765,20 +3864,13 @@ rows_fit:
     call alt_bytes
     add r13,rax
     xor r15d,r15d                       ; exact mode's more a position
-    lea rdi,[rel s_k_dim]
-    call meta_value
-    jc .avail
-    cmp rax,2048
-    ja .avail
-    cmp dword [rel g_nlayers],40
-    ja .avail
-    mov eax,FIT_OVER_F
-    test dword [rel ops_mode],PM_EXACT
-    jz .over
-    mov eax,FIT_OVER_X
-    mov r15d,FIT_XPOS
-.over:
+    call fit_over
+    test eax,eax
+    jz .avail
     sub r13,rax
+    test dword [rel ops_mode],PM_EXACT
+    jz .avail
+    mov r15d,FIT_XPOS
 .avail:
     mov rcx,[rel g_env]
     mov r14,[rcx+QE_VRAM_FREE]
@@ -7250,6 +7342,8 @@ s_oom_free:     db " it counted on", 0
 s_mib:          db " MiB", 0
 s_ctx_top:      db "ops: context ", 0
 s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
+s_ctx_short:    db ", the most that fits into the GPU's free memory (", 0
+s_ctx_short2:   db " asked for)", 10, 0
 s_ctx_more:     db "; CTX_LEN can ask for up to ", 0
 s_ctx_slow:     db ", at a lower speed", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
@@ -7427,6 +7521,8 @@ g_wts_va:       resq 1
 g_stage:        resq 1
 g_max_seq:      resq 1
 g_ctx_most:     resq 1                  ; the most a host can ask for
+g_ctx_ask:      resq 1                  ; the host's user's number (QE_SEQ_FIT), 0: none
+g_ctx_lim:      resq 1                  ; the most that ctx_best looked for
 g_ctx_cap:      resq 1                  ; the program's cap
 g_ctx_auto:     resq 1                  ; the positions that the engine takes by itself at most
 g_ctx_fours:    resq 1                  ; pack_ctx_max's: a context past so many positions is a multiple of 4 (0: any)

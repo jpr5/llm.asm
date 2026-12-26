@@ -57,7 +57,8 @@
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
 ;                                   upstream qwen35 --bench's measure)
-; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
+; Environment: TIE_MAX_SEQ=N sizes the context to N positions, fit or not; TIE_CTX_LEN=N as the container's CTX_LEN
+; does, as far as they fit; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
 ; TIE_STEP=N (again): exact mode goes on from a multiple of N, a power of two (default
 ; 128; a test knob);
@@ -392,6 +393,19 @@ _start:
     mov [rel env+QE_MAX_SEQ],rax
     jmp .env
 .maxseq9:
+    mov rax,'TIE_CTX_'                  ; TIE_CTX_LEN=N: as the container asks for one (0: the engine's choice)
+    cmp [rsi],rax
+    jne .maxseq9b
+    cmp dword [rsi+8],'LEN='
+    jne .env
+    push rcx
+    lea rdi,[rsi+12]
+    call parse_u64
+    pop rcx
+    bts rax,62
+    mov [rel env+QE_MAX_SEQ],rax
+    jmp .env
+.maxseq9b:
     mov rax,'TIE_EMBE'                  ; TIE_EMBED=PATH: as TIE_DUMP_LOGITS,
     cmp [rsi],rax                       ; the head's output L2-normalised
     jne .maxseq10                       ; first (an embedding program's)

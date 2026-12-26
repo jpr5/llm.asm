@@ -638,7 +638,8 @@ stdout, started as `tie-gpu -m MODEL.gguf -c CTX -t N --fast --worker`.
 The image sets `ENGINE_PATH=/tie-gpu`, `ENGINE_DEFAULT_MODE=fast` (the mode
 when the user names none; `TIE_EXACT=1` or a mode flag in `ENGINE_ARGS` wins,
 and `TIE_EXACT=1` beside `ENGINE_ARGS=--fast` stops the container with a line
-that says so), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
+that says so), `CTX_LEN=auto` (as long a context as fits, [how](../docs/GPU-OPS.md#the-context-by-itself);
+a number asks for that many tokens), `SLOTS=1`, `WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.
 

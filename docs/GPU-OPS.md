@@ -1505,7 +1505,7 @@ least, and says how many (`ops: context N`).  It takes no more than
 - the model's own context, and 262,144 (`CTX_OWN`).  Phi's stays at 4,096: the engine doesn't read its factors for longer ones;
 - in exact mode what the kernels for shorter caches read: 40,960 (`CTX_X`), 32,768 for Gemma 4, 48,128 for Muse Glimmer and
   Nemotron 3.5 Lightning, which have none past it.  gpt-oss, Inkling 2, Qwen3.5-4B and Qwen3.8-27B have 65,536, which older kernels
-  read.  `CTX_LEN` may ask for more, up to `pack_ctx_max`, and the engine's line says how many;
+  read.  `CTX_LEN` can ask for more, up to `pack_ctx_max`, and the engine's line says how many;
 - 32,768 for Qwen4, and for Qwen3.5's and 3.6's mixtures in exact mode.
 
 Fast mode's kernels are the same at every length.  A file that can have larger chunks (`g_rows_fit`) gets the largest
@@ -1514,9 +1514,16 @@ context makes no chunk of fast mode's smaller.  In exact mode they also have to 
 positions, or 8,192 with chunks below the largest (`CTX_WANT`, `CTX_LEAST`).  Exact mode's kept experts'
 rows take what's free after the context.  `make test-gpu-contexts` records the graphs.
 
+*A number of your own.*  The container's `CTX_LEN=N` goes to `size_context` as `QE_MAX_SEQ` with bit 62 (`QE_SEQ_FIT`; `tieops`: `TIE_CTX_LEN=N`).
+The engine makes a context for N tokens, in whole steps of 512, if it fits, and no longer one: what a short context leaves goes to larger
+chunks and to exact mode's kept rows.  A long one gives up nothing for large chunks.  Where it doesn't fit beside them, they get
+shorter, down to 512 tokens, for Qwen4, Gemma 4 and Nemotron too.  If it still doesn't fit, the engine takes the longest that does and says
+so: `ops: context 23040, the most that fits into the GPU's free memory (60000 asked for)`.  It goes by the estimate that its own choice goes by, which
+is more than what it allocates, so a number that just fits can be refused.  `tieops`' `TIE_MAX_SEQ` doesn't ask whether it fits.
+
 With several requests at a time (`sl_n`) it's the most positions that each of them can have: `ctx_bytes` counts everybody's caches and
 recurrent states, and the copies of what has no rows (`sl_states`).  When not all have room for 2,048, there are fewer slots, and the engine
-says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both.
+says how many (`sl_fewer`).  `make test-gpu-slots-memory` checks both, and a number that was asked for.
 
 ## Kernel packs
 

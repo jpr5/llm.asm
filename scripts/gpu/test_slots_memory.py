@@ -7,7 +7,11 @@ expert or feed-forward weights and zeros for all of them: tieops with no GPU beh
 memory (TIE_FREE_MB), runs a pass of 1, 4, 8 and 16 requests.  What it allocates, start to end, has to fit, also what the first
 pass adds; and little of the card may stay unused while the context is shorter than it could be.  When not all of them fit with 2,048
 tokens each, the engine has fewer slots and says how many.
+
+A context that was asked for (TIE_CTX_LEN, as the container passes CTX_LEN on) is made if it fits, with shorter prompt chunks if it has
+to be, and else the longest that does, never shorter than the engine's own choice, with a line that says so.
 """
+import json
 import os
 import re
 import struct
@@ -130,6 +134,8 @@ def main():
         for i in range(16):
             with open(os.path.join(d, "%d" % i), "w") as f:
                 f.write(",".join(str(300 + i + j) for j in range(44)))
+        with open(os.path.join(d, "3001"), "w") as f:
+            f.write(",".join(str(300 + i % 900) for i in range(2990)))
         # (the small file whose metadata it has, its shape, whether exact mode has rows for that shape)
         for name, src, shape, modes in (("qwen3", "synth-g4-turns", qwen3, "0t"), ("qwen35moe", "synth-q35moe-g4", qwen35moe, "0"), ("gpt-oss", "synth-gptoss", gptoss, "0t")):
             model = os.path.join(d, "m.gguf")
@@ -139,9 +145,9 @@ def main():
                     for k in (1, 4, 8, 16):
                         env = dict(os.environ, TIE_FREE_MB=str(free), TIE_ALLOC_LOG="1", TIE_PIECE="0", TIE_EXACT=exact, TIE_FAST="t")
 
-                        def run(k):
-                            cmd = ["nullslots"] + [x for i in range(k) for x in ("0", "40", "%d" % i)] if k > 1 else ["nullids", "0", "3"]
-                            r = subprocess.run([tieops, model] + cmd, env=env, capture_output=True, cwd=d, timeout=600)
+                        def run(k, ids="0", **more):
+                            cmd = ["nullslots"] + [x for i in range(k) for x in ("0", "40", "%d" % i)] if k > 1 else ["nullids", ids, "3"]
+                            r = subprocess.run([tieops, model] + cmd, env=dict(env, **more), capture_output=True, cwd=d, timeout=600)
                             return r.returncode, r.stderr.decode("utf-8", "replace")
                         rc, t = run(k)
                         few = re.search(r"^ops: requests at a time: (\d+), as many as fit", t, re.M)
@@ -157,6 +163,31 @@ def main():
                         print("%s  %-10s %s %5d MiB free, %2d requests%s: context %6d, %5d MiB%s" % (
                             "ok  " if ok else "FAIL", name, "exact" if exact == "t" else "fast ", free, k, ", but %d fit" % few if few else "", ctx, took,
                             "" if rc == 0 else "  " + t[-300:].replace("\n", " ")), flush=True)
+                        for ask in (3001, 60000, OWN) if k < 8 else (OWN,):
+                            rc, t = run(few or k, "%d" % ask if k == 1 and ask < 60000 else "0", TIE_CTX_LEN="%d" % ask)
+                            took = sum(int(n) for n, f in re.findall(r"alloc (\d+) (\d+) ", t) if not int(f) & 1) >> 20
+                            less = re.search(r"^ops: context (\d+), the most that fits into the GPU's free memory \(%d asked for\)$" % ask, t, re.M)
+                            top = re.search(r"^ops: context (\d+), the most this model runs with", t, re.M)
+                            got = int((less or top)[1]) if less or top else ask     # (nothing said: all of it)
+                            ok = rc == 0 and "ops: ready" in t and took <= free and got >= min(ask, ctx) and (less is None or got < ask)
+                            bad += not ok
+                            print("%s  %-10s %s %5d MiB free, %2d requests: %d asked for, %6d, %5d MiB%s%s" % (
+                                "ok  " if ok else "FAIL", name, "exact" if exact == "t" else "fast ", free, k, ask, got, took,
+                                ", chunks of " + c[1] if (c := re.search(r"chunks of up to (\d+)", t)) else "", "" if rc == 0 else "  " + t[-300:].replace("\n", " ")), flush=True)
+        # a file whose chunks have 2,048 tokens whatever the context: a longer one that was asked for has them shorter
+        with open(os.path.join(R.HERE, "real_files.json")) as f:
+            x = json.load(f)["gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"]
+        R.write(model, x["keys"], x["tensors"])
+        free = (os.path.getsize(model) >> 20) + 1200
+        for ask, chunk in ((0, None), (3001, None), (60000, 1024), (OWN, 512)):
+            env = dict(os.environ, TIE_FREE_MB=str(free), TIE_ALLOC_LOG="1", TIE_EXACT="0", TIE_FAST="t", TIE_CTX_LEN=str(ask))
+            r = subprocess.run([tieops, model, "nullids", "0", "3"], env=env, capture_output=True, cwd=d, timeout=600)
+            t = r.stderr.decode("utf-8", "replace")
+            c, took = re.search(r"chunks of up to (\d+)", t), sum(int(n) for n, f in re.findall(r"alloc (\d+) (\d+) ", t) if not int(f) & 1) >> 20
+            ok = r.returncode == 0 and took <= free and (int(c[1]) if c else None) == chunk
+            bad += not ok
+            print("%s  gemma4     fast  %5d MiB free: %d asked for, %5d MiB, %s" % ("ok  " if ok else "FAIL", free, ask, took,
+                                                                                "; ".join(l for l in t.split("\n") if l.startswith("ops: ") and ("context" in l or "chunks" in l))), flush=True)
     print("test_slots_memory: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 

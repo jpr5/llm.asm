@@ -1,5 +1,6 @@
 Model weights: @MODEL_UPSTREAM@ (Meta)
   Source: https://huggingface.co/@MODEL_UPSTREAM@
   License: Apache License 2.0 (APACHE-2.0.TXT)
-  Usage policy: the USAGE_POLICY.md file in the model repository applies to
-  anyone who uses the model.
+  Usage policy: Meta's Muse Glimmer Usage Policy applies to anyone who uses
+  the model or lets others use it:
+  https://huggingface.co/@MODEL_UPSTREAM@/blob/main/USAGE_POLICY.md

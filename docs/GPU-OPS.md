@@ -4290,7 +4290,9 @@ Exact mode's kernels for this model:
 - `k_x_norm_q13`: sixteen warps hold the whole row in registers from one round of loads.
   `k_x_norm_q`'s warps each read the whole row for its sum of squares.
 
-Not run on a card: more than 5,000 tokens; the image itself under Docker.
+The container that downloads the model ran on the three cards as well, on December 25 ([what was checked](../gpu/README.md#images-that-download-their-model)).
+
+Not run on a card: more than 5,000 tokens.
 
 Checked without a GPU:
 

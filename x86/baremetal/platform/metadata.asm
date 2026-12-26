@@ -113,6 +113,12 @@ md_token:
     push    r15
     sub     rsp, 8
     lea     rbx, [rel g_cfg]
+    mov     rdi, [rbx + CFG_TOKEN]      ; does LLM.CFG have one? (http.asm)
+    test    rdi, rdi
+    jz      .no_disk
+    movzx   eax, byte [rdi]
+    mov     [rel g_md_disk_token], rax
+.no_disk:
     xor     r12d, r12d
     mov     rdi, [rbx + CFG_METADATA]
     test    rdi, rdi
@@ -2017,7 +2023,8 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 
 section .bss
 alignb 8
-global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_token
+global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
+g_md_disk_token: resq 1                 ; not 0: LLM.CFG has a token= with something in it
 g_md_attest_open: resq 1                ; TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        resq 1                  ; TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    resq 1

@@ -217,18 +217,19 @@ else still answers 401. All such requests together get five at once and then one
 request with the token isn't counted.
 
 **The images without an operating system** do the same with a line `TIE_ATTEST_OPEN=1` in the user data, or
-`attest_open=1` in `LLM.CFG`.  The user data wins.  Two things differ:
+`attest_open=1` in `LLM.CFG`.  The user data wins.  This differs:
 
 - **The owner's requests come first.**  While a chat request runs or waits, there's no evidence without the token:
   the answer is a 429 with `Retry-After: 1`.  One stranger is served at a time.  A request that arrives while
   the TPM works for a stranger waits until that's done.
 - **Not with `token=` in `LLM.CFG`.**  The evidence has that file's hash, so a stranger could try out tokens against it at home.
-  The console says so, and the evidence stays closed.  Give the token in the user data.
+  That goes for a token there that isn't in force, too.  The console says so, and the evidence stays closed.  Give the token in the user data.
+- **Evidence [for a receipt](#evidence-for-a-receipt) needs the token.**  Whether an image wrote a certain receipt can tell what somebody asked, and when.
+- **Strangers can tell when a chat request runs,** by the 429 they get.
 
 **What it shows to anybody who reaches the port:** the build manifest, the digests of what runs, the
 settings `mode` and `arch`, the chip's certificate, which names the one chip, on Azure the VM's id, on `google-vtpm` your
-project and the VM's name, on AWS (`nitrotpm`) the instance's id. Not the token, no request, no answer. A no-OS image also says there whether it wrote a receipt
-with a given SHA-256.  It is off unless you turn it on;
+project and the VM's name, on AWS (`nitrotpm`) the instance's id. Not the token, no request, no answer. It is off unless you turn it on;
 [`tie start`](START.md) turns it on for its servers, whose port is open to one address only.
 
 ## Verifying

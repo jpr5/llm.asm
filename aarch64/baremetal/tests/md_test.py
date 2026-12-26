@@ -244,6 +244,8 @@ TCP_CASES = [
      ["(bearer token required)"], "16", b"ready\n", "closed"),
     ("open_disk_token", "metadata=gcp\ntoken=disk-tok\n", b"TIE_ATTEST_OPEN=1\n",
      ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
+    ("open_both_tokens", "metadata=aws\ntoken=disk-tok\n", b"TIE_TOKEN=tok-1\nTIE_ATTEST_OPEN=1\n",
+     ["because token= is in LLM.CFG"], "16", b"ready\n", "closed"),
     ("open_cfg", "metadata=gcp\nattest_open=1\n", b"TIE_TOKEN=tok-1\n",
      ["http: GET /v1/attestation needs no token"], "16", b"ready\n", None),
     ("tcp_cfg_invalid", "tcp_peer_conns=0\n", None,

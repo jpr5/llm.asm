@@ -57,7 +57,7 @@ extern power_poll, power_json, power_off, power_request, power_expired
 extern g_unprot, g_tcp_cap_off, g_tcp_hdr, wd_start, g_wd_beat
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 %ifdef BM_ATTEST
-extern attest_http, g_md_attest_open, g_md_token
+extern attest_http, asks_receipt, g_md_attest_open, g_md_disk_token
 global attest_take
 %endif
 
@@ -125,12 +125,8 @@ http_serve:
 .open:
     cmp     rax, 1
     jne     .said
-    mov     rcx, [rel g_cfg + CFG_TOKEN] ; the evidence has LLM.CFG's hash: with it a
-    cmp     byte [rcx], 0               ; stranger could try out tokens at home
-    je      .open_ok
-    lea     rdx, [rel g_md_token]
-    cmp     rcx, rdx
-    je      .open_ok
+    cmp     qword [rel g_md_disk_token], 0 ; the evidence has LLM.CFG's hash: with it a stranger
+    je      .open_ok                    ; could try out tokens at home, also one that isn't in force
     KPUTS   `\nhttp: GET /v1/attestation needs the token all the same, because token= is in LLM.CFG, whose hash the evidence has`
     jmp     .said
 .open_ok:
@@ -523,6 +519,11 @@ http_conn:
     call    is_get
     test    rax, rax
     jz      .e401
+    mov     rdi, r12                    ; for a receipt only with the token: that the image wrote
+    mov     rsi, r14                    ; it can tell what somebody asked, and when
+    call    asks_receipt
+    test    rax, rax
+    jnz     .e401
     or      qword [rsp + HC_FLAGS], 4
     mov     rdi, rbx
     call    open_other                  ; one of them at a time: whoever has the token

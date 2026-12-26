@@ -65,7 +65,8 @@ func (h *qemuGuest) openEvidence(ctx context.Context, t *testing.T, exp Expect, 
 	n := signed()
 	for range 6 { // these are refused for what they ask, and take no place
 		for path, want := range map[string]int{"/v1/attestation": 400, "/v1/attestation?nonce=abcd": 400,
-			evidence + "&receipt=00": 400, evidence + "&receipt=" + strings.Repeat("77", 32): 404} {
+			evidence + "&receipt=00": 401, evidence + "&receipt=" + strings.Repeat("77", 32): 401, evidence + "&receipt=": 401,
+			"/v1/attestation?receipt=" + strings.Repeat("77", 32) + "&" + evidence[len("/v1/attestation?"):]: 401} {
 			if code, b, _ := ask("GET", path); code != want {
 				t.Fatalf("%s: %d: %.300s", path, code, b)
 			}

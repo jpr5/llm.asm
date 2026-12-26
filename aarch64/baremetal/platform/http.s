@@ -107,12 +107,8 @@ http_serve:
         bl      k_streq                         // 1 or 0
 11:     cmp     x0, #1
         b.ne    1f
-        ldr     x9, [x19, #CFG_TOKEN]           // the evidence has LLM.CFG's hash: with it a
-        ldrb    w10, [x9]                       // stranger could try out tokens at home
-        cbz     w10, 12f
-        ADRL    x10, g_md_token
-        cmp     x9, x10
-        b.eq    12f
+        LDG     x9, g_md_disk_token             // the evidence has LLM.CFG's hash: with it a stranger
+        cbz     x9, 12f                         // could try out tokens at home, also one that isn't in force
         KPUTS   "\nhttp: GET /v1/attestation needs the token all the same, because token= is in LLM.CFG, whose hash the evidence has"
         b       1f
 12:     STG     x0, g_open
@@ -449,6 +445,10 @@ http_conn:
         cbz     x0, 151f
         bl      is_get
         cbz     x0, 151f
+        mov     x0, x20                         // for a receipt only with the token: that the image
+        mov     x1, x22                         // wrote it can tell what somebody asked, and when
+        bl      asks_receipt
+        cbnz    x0, 151f
         mov     x9, #3                          // (nitro.s answers at once: never two of them)
         str     x9, [x19, #H_STATE]
         b       .Lhc_evidence

@@ -75,7 +75,11 @@
 md_token:
         ENTER
         ADRL    x19, g_cfg
-        mov     w20, #0                         // cloud
+        ldr     x9, [x19, #CFG_TOKEN]           // does LLM.CFG have one? (http.s)
+        cbz     x9, 1f
+        ldrb    w9, [x9]
+        STG     x9, g_md_disk_token
+1:      mov     w20, #0                         // cloud
         ldr     x21, [x19, #CFG_METADATA]
         cbz     x21, .Lauto
         mov     x0, x21
@@ -1390,7 +1394,8 @@ why_text:       .quad s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
         .bss
         .balign 8
 g_md_cloud:     .quad 0
-        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_token
+        .global g_md_tcp_cap, g_md_tcp_off, g_md_wd, g_md_wd_set, g_md_attest_open, g_md_disk_token
+g_md_disk_token: .quad 0                        // not 0: LLM.CFG has a token= with something in it
 g_md_attest_open: .quad 0                       // TIE_ATTEST_OPEN: 1 open, 2 not, 0 no line (md_tcp)
 g_md_wd:        .quad 0                         // TIE_WATCHDOG (md_tcp)
 g_md_wd_set:    .quad 0

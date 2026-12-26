@@ -135,6 +135,9 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 	# (drafting's switch: the sm86 runtime alone has it, scripts/gpu/ops.sh)
 	_o=$(sym "$2" ops_entry ops_draft 2> /dev/null) || _o=0
 	printf ' -D%s_DRAFT=%s' "$1" "${_o:-0}"
+	# (and the limit on what exact mode keeps on the card)
+	_o=$(sym "$2" ops_entry ops_keep 2> /dev/null) || _o=0
+	printf ' -D%s_KEEP=%s' "$1" "${_o:-0}"
 }
 blobsyms=$(opsyms BLOB "$ops/tops.elf")
 if [ "$dir" = cc ] || [ -n "$ccimg" ]; then

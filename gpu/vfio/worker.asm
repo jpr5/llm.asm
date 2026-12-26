@@ -119,6 +119,7 @@ extern engine_load, engine_init, engine_info, engine_step, engine_cancel
 extern engine_frame, engine_front      ; a frame's request; the front end's table
 extern g_exact_ask                     ; 1: exact mode, 2: fast, 3: with rows under test (gpu/bm/engine.asm)
 extern g_draft_ask                     ; 1: drafting (gpu/bm/engine.asm)
+extern g_keep_ask                      ; how much exact mode may keep on the card
 extern g_ctx                           ; the context the engine checks a prompt against
 extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
 extern g_ple                           ; Qwen4's second file: address, bytes
@@ -320,6 +321,24 @@ lv_main:
     jne .draft_ok
     mov dword [rel g_draft_ask],1
 .draft_ok:
+    ; TIE_KEEP_MB=N: exact mode keeps at most N MiB of converted weights on the card, for people who share it
+    ; between containers (docs/GPU-OPS.md; the answers are the same); what is no number: none
+    lea rdi,[rel s_env_keep]
+    call lv_env_get
+    test rax,rax
+    jz .keep_ok
+    cmp byte [rax],0
+    je .keep_ok
+    mov rdi,rax
+    call atou
+    mov ecx,1 << 20
+    test rax,rax
+    cmovs rax,[rel k_zero]
+    cmp rax,rcx
+    cmova rax,rcx
+    inc eax
+    mov [rel g_keep_ask],eax
+.keep_ok:
     cmp byte [rel g_worker],0
     jne .have_worker
     lea rdi,[rel s_usage]
@@ -1307,6 +1326,8 @@ s_e_num:        db "not a number in range", 0
 s_env_exact:    db "TIE_EXACT=", 0
 s_env_fast:     db "TIE_FAST=", 0
 s_env_draft:    db "TIE_DRAFT=", 0
+s_env_keep:     db "TIE_KEEP_MB=", 0
+k_zero:         dq 0
 s_e_exact:      db "tie-gpu: not starting: TIE_EXACT=1 asks for exact mode and ENGINE_ARGS names a fast one: leave one of them out", 10, 0
 s_e_memshare:   db "one worker drives one GPU: more than one worker (WORKERS above 1) is not supported", 0
 s_e_nomodel:    db "no model: -m FILE.gguf", 0

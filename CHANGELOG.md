@@ -14,6 +14,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Faster**
 - Exact mode reads long prompts faster with Qwen3 on an RTX PRO 4500 Blackwell and an A10G.
 - Exact mode reads prompts faster with Gemma 4 and Qwen3.5 on NVIDIA's A10G, L4 and L40S, and with Qwen3.8-27B and Qwen4-35B-A3B on the L40S.  Its answers stay the same, byte for byte ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
+- On the L40S, exact mode reads prompts faster again with Qwen3.5-35B-A3B, Qwen3.6-35B-A3B and Qwen4-35B-A3B.  It keeps converted weights in the card's free memory for that, after the model and the context, and leaves 1 GiB ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
 - Sampled answers with a JSON Schema, and those with a schema and `logprobs`, are written faster once a text in them has a character outside plain English, such as "é" or "–".  That goes for CPUs as well as GPUs.
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G, fast mode reads prompts faster with the Q4_K_M files of Qwen2.5, Granite and Phi too.

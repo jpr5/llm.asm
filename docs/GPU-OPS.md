@@ -579,6 +579,14 @@ Glimmer and Gemma 4 (`kh_tiles`), as Ada does for every dense model. Its numbers
 After prompts of 300, 1,020, 4,000 and 7,000 made-up tokens the logits were as near to exact mode's as with the kernels before,
 KL 1e-4 to 9e-4, for Phi-4-mini up to 3e-3 and for the mixtures up to 7e-3. After 1,500 and 6,000 tokens of text Qwen3.5-4B's was below 1e-4.
 
+*Larger chunks on an L4.*  Its 58 SMs take 512 tokens of a product with 4,096 rows, 128 tiles of 128 x 128, in three waves, and the
+third has twelve tiles.  So the dense files in `dn_ran` (`prog.asm`, by architecture, width and GPU) get larger chunks in fast mode, if
+the buffers fit beside the model and the context (`rows_fit`): Llama 3.1 8B and Qwen3-8B up to 2,048 tokens, Qwen3.5-4B up to 1,024.
+A chunk of more than 512 tokens takes `k_h_attn_q` or `k_h_attn_q256` from the prompt's start.
+
+`TIE_FAST=t` gives dense Llama, Qwen3 and Qwen3.5 files larger chunks on any card, and splits the tiles of an uneven last wave between the
+SMs (`kh_sk` in `kq128_args.inc`), as `kg_split` does for Qwen3.5's 27B files.  That rounds the sums in another order.  No card has run it.
+
 Without a GPU: `test_xheads.py attnq attnq256 attnqw` runs the kernels against binary64, with chunks of up to 2,048 rows, and
 `test-gpu-prompts-long`, `-long35`, `-dense` and `test-gpu-muse-fast` whole small models.
 

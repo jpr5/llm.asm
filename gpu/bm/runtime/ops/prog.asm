@@ -3500,7 +3500,11 @@ rows_fit:
     mov eax,2048
 .least:
     mov [rsp+8],rax
-    mov dword [rel ops_ctx+OC_MAX_CHUNK],BIG_CHUNK
+    mov ecx,[rel g_dn_big]
+    mov edx,BIG_CHUNK
+    test ecx,ecx
+    cmovz ecx,edx
+    mov [rel ops_ctx+OC_MAX_CHUNK],ecx
 .t: call rows_bytes                     ; (0 for MAX_CHUNK)
     mov rbp,rax
     call ctx_bytes
@@ -3557,7 +3561,7 @@ rows_fit:
 ; and for Inkling 2's under test. Nemotron's without experts have it for the SMs that a matrix's
 ; last tiles leave idle: 512 tokens make 1.4 tiles for each of an L40S's, 2,048 make 5.5. For
 ; Qwen3.5's mixtures too, and Qwen3's in fast mode, if they fit (rows_fit: such a file fills a card of 24 GB, and the context goes first), or
-; TIE_CHUNK's, fit or not
+; TIE_CHUNK's, fit or not. And for the dense files of dn_ran in fast mode, up to as many as it says
 rows_max:
 %ifdef OPS_DRAFT
     call gm_mode
@@ -3597,6 +3601,9 @@ rows_max:
     mov rdx,'qwen4exp'
     cmp [rcx],rdx
     je .big
+    call dn_chunks
+    test edx,edx
+    jnz .fit
     mov rdx,'inkling2'                  ; (its 128 experts: under test)
     cmp [rcx],rdx
     je .ink
@@ -3619,6 +3626,60 @@ rows_max:
     jb .r
     mov [rel g_chunk_max],rax
 .r: ret
+
+%ifdef OPS_DRAFT
+; dn_chunks(rcx = g_arch) -> edx: the tokens that a chunk of a dense file has at most in fast mode, if the buffers fit, or 0:
+; MAX_CHUNK.  By dn_ran, on other cards and for other widths with the rows under test.  g_dn_big: the same.  Keeps rax, rcx
+dn_chunks:
+    push rax
+    push rcx
+    push rbx
+    xor edx,edx
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .r
+    mov ebx,BIG_CHUNK
+    mov r8d,'llam'
+    cmp [rcx],r8d
+    je .k
+    cmp dword [rcx],'qwen'
+    jne .r
+    mov r8d,'3'                         ; ("qwen3" and its end)
+    cmp word [rcx+4],r8w
+    je .k
+    mov r8d,'35'
+    cmp [rcx+4],r8w
+    jne .r
+    cmp byte [rcx+6],0
+    jne .r
+    mov ebx,1024
+.k: push r8
+    lea rdi,[rel s_k_dim]
+    call meta_value
+    pop r8
+    mov edx,0                           ; (the flags stay)
+    jc .r
+    mov edi,[rel gpu_sm_count]
+    lea rcx,[rel dn_ran]
+.l: cmp dword [rcx],0
+    je .t
+    cmp r8d,[rcx]
+    jne .n
+    cmp eax,[rcx+4]
+    jne .n
+    cmp edi,[rcx+8]
+    jne .n
+    mov edx,[rcx+12]
+    jmp .r
+.n: add rcx,16
+    jmp .l
+.t: test dword [rel ops_mode],PM_FTEST
+    cmovnz edx,ebx
+.r: mov [rel g_dn_big],edx
+    pop rbx
+    pop rcx
+    pop rax
+    ret
+%endif
 
 ; alloc_runtime() -> rax 0 | -1: staging, the op runtime and its code
 alloc_runtime:
@@ -6584,6 +6645,9 @@ align 4
 ; the width of a Gemma model (26B-A4B, 31B, 12B), SMs (L4 58, A10G 80, L40S 142), what fast mode has there
 gm_sms:         dd 2816, 58, PM_GMF | PM_GMQ,  2816, 80, PM_GMF | PM_GMQ,  2816, 142, PM_GMF | PM_GMQ,  5376, 142, PM_GMF
                 dd 3840, 58, PM_GMF,  3840, 80, PM_GMF,  3840, 142, PM_GMF,  0
+; dense files whose larger chunks a card read faster in fast mode (dn_chunks): the architecture ("llama": its first four letters, else
+; what follows "qwen"), the width, SMs, tokens at most: Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B on the L4
+dn_ran:         dd 'llam', 4096, 58, 2048,  '3', 4096, 58, 2048,  '35', 2560, 58, 1024,  0
 s_k_hk:         db "@ssm.group_count", 0
 s_alpha:        db "blk.0.ssm_alpha.weight"
 s_alpha_n:      equ $ - s_alpha
@@ -6621,6 +6685,8 @@ section .data
 align 8
 g_chunk_max:    dq 0                    ; a prompt chunk's tokens at most (rows_max)
 g_rows_fit:     dd 0                    ; 1: more of them if they fit (rows_fit)
+global g_dn_big
+g_dn_big:       dd 0                    ; a dense file's chunks have so many tokens at most, 0: MAX_CHUNK (dn_chunks)
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_angles_va
 global g_xstop

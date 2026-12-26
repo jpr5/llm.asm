@@ -335,12 +335,27 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 				io.WriteString(w, "session")
 			case "GET /latest/user-data":
 				io.WriteString(w, "TIE_TOKEN=secret\nTIE_ATTEST_OPEN=1\n")
+			case "GET /latest/meta-data/public-ipv4":
+				if r.Header.Get("X-aws-ec2-metadata-token") != "session" {
+					t.Error("asked for outside the session")
+				}
+				io.WriteString(w, "203.0.113.77")
 			}
 		}))
 		defer meta.Close()
 		d.cfg = strings.Replace(cfg, "metadata=off\ntoken=secret\n", fmt.Sprintf("metadata=aws\nmetadata_addr=10.0.2.2:%d\n",
 			meta.Listener.Addr().(*net.TCPAddr).Port), 1)
 		m, fake, mu := start(t, d)
+		if m.cert != nil { // the certificate names both of its addresses
+			for _, host := range []string{"localhost", "10.0.2.15", "203.0.113.77"} {
+				if err := m.cert.VerifyHostname(host); err != nil {
+					t.Error(err)
+				}
+			}
+			if len(m.cert.IPAddresses) != 2 || m.cert.IsCA {
+				t.Errorf("%v, CA %v", m.cert.IPAddresses, m.cert.IsCA)
+			}
+		}
 		m.openEvidence(ctx, t, expect(d), func() int {
 			mu.Lock()
 			defer mu.Unlock()

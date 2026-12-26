@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -52,6 +53,7 @@ type qemuGuest struct {
 	url    string
 	client *http.Client
 	key    string // TLSKeyDigest of an image with HTTPS (TIE_IMAGE_TLS), as our connections see it
+	cert   *x509.Certificate
 	token  string
 	serial string
 	exited chan struct{}
@@ -178,7 +180,8 @@ func (h *qemuGuest) https(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.key = hex.EncodeToString(attest.TLSKeyDigest(c.ConnectionState().PeerCertificates[0]))
+	h.cert = c.ConnectionState().PeerCertificates[0]
+	h.key = hex.EncodeToString(attest.TLSKeyDigest(h.cert))
 	c.Close()
 	h.client = pinned(h.key)
 }

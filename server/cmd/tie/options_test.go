@@ -5,6 +5,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -262,6 +263,35 @@ func TestSave(t *testing.T) {
 	}
 	if exists(filepath.Join(dir, "tls-key.hex")) {
 		t.Error("the TLS key of an earlier run is still there")
+	}
+
+	// the certificate, for other programs: of a server that has passed, and no authority's
+	leaf, authority := &x509.Certificate{Raw: []byte("leaf")}, &x509.Certificate{Raw: []byte("ca"), IsCA: true}
+	for _, c := range []struct {
+		cert *x509.Certificate
+		ok   bool
+		want bool
+	}{{leaf, true, true}, {leaf, false, false}, {leaf, true, true}, {authority, true, false}, {nil, true, false}} {
+		if err := saveCertificate(dir, c.cert, c.ok); err != nil {
+			t.Fatal(err)
+		}
+		if exists(filepath.Join(dir, certificate)) != c.want {
+			t.Errorf("%+v, passed %v: written %v", c.cert, c.ok, !c.want)
+		}
+	}
+}
+
+// Evidence that names a key of HTTPS doesn't pass over plain HTTP: whoever is in between has fetched it.
+func TestPlainHTTPToAServerWithHTTPS(t *testing.T) {
+	for name, fails := range map[string]bool{"tls": true, "model": false} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(attest.Evidence{Schema: attest.Schema, Nonce: r.URL.Query().Get("nonce"), Events: []attest.Event{{Name: name}}})
+		}))
+		code, out := runWith(t, os.Args[0], "verify", "--attest", ts.URL)
+		ts.Close()
+		if code != 1 || strings.Contains(out, "this connection is plain HTTP: somebody in between") != fails {
+			t.Errorf("%s: exit %d\n%s", name, code, out)
+		}
 	}
 }
 

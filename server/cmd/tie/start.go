@@ -761,6 +761,15 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		return false, err
 	}
+	// and for programs that take a certificate to trust, if it names the address
+	others := ""
+	pinned, named := cl.cert, filepath.Join(dir, certificate)
+	if err := saveCertificate(dir, pinned, pinned != nil && pinned.VerifyHostname(s.Address) == nil); err != nil {
+		return false, err
+	}
+	if exists(named) {
+		others = fmt.Sprintf("Others  OpenAI's programs: base URL %s/v1, SSL_CERT_FILE=%s, and the token in %s\n", serverURL(s), named, filepath.Join(dir, "server.json"))
+	}
 	proved, open := "A genuine AMD confidential VM signed this answer, and says that it runs this engine, this server and this model.",
 		"whoever has root in the VM can make it say so, and that is "+printable(c.Admins(s))+".  "+
 			"It is the VM that was started here: only that one was given a secret, and its evidence ties the secret to the key of this connection.  "+
@@ -791,9 +800,9 @@ What the proof leaves open: %s
 
 Saved   %s
 Ask it  %s
-Check   tie verify %s
+%sCheck   tie verify %s
 Delete  tie stop %s   (%s)
-`, proved, open, kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), s.Name, s.Name, cost(s))
+`, proved, open, kept, start.Line([]string{"curl", "-K", conf, serverURL(s) + "/v1/chat/completions", "--data-binary", "@" + request}), others, s.Name, s.Name, cost(s))
 	return true, nil
 }
 
@@ -817,7 +826,7 @@ func cost(s *start.Server) string {
 func stopped(s *start.Server) error {
 	s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
 	if dir, err := dirOf(s.Name); err == nil {
-		for _, f := range []string{"curl.conf", "cloud-init.yaml", "user-data.txt"} {
+		for _, f := range []string{"curl.conf", certificate, "cloud-init.yaml", "user-data.txt"} {
 			os.Remove(filepath.Join(dir, f))
 		}
 	}

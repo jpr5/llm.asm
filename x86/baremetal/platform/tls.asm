@@ -74,7 +74,7 @@
 
 extern tls_start, tls_certificate, tls_accept, tls_step, tls_write
 extern plat_alloc, plat_fatal, plat_unix_time, kputs, kputu
-extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip, plat_clock_ns
+extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip, g_md_public, plat_clock_ns
 
 section .text
 global tls_key, tls_init, g_tls_info, tls_new, tls_turn, tls_pump, tls_text, tls_tx, tls_bye, tls_forget
@@ -151,8 +151,18 @@ tls_init:
     mov     [rel g_tls_pool], rax
     mov     rdi, [rel g_tls_server]
     lea     rax, [rel tls_certificate]
-    lea     rsi, [rel g_net_ip]
+    lea     rsi, [rel g_tls_ips]        ; its own address, and the one that the cloud gives it
+    mov     ecx, [rel g_net_ip]         ; on the outside
+    mov     [rsi], ecx
     mov     edx, 1
+    mov     r8d, [rel g_md_public]
+    test    r8d, r8d
+    jz      .one
+    cmp     r8d, ecx
+    je      .one
+    mov     [rsi + 4], r8d
+    inc     edx
+.one:
     lea     rcx, [rel g_tls_cert]
     mov     r8d, CERT_MAX
     call    tls_guard
@@ -691,6 +701,7 @@ g_tls_back:     resq 1                  ; tls_guard's stack, 0 outside
 g_tls_rdseed:   resq 1
 g_tls_rdrand:   resq 1
 g_tls_info:     resb TLS_INFO + 5
+g_tls_ips:      resd 2
 g_tls_cert:     resb CERT_MAX
 alignb 16
 g_tls_out:      resb TLS_OUT

@@ -96,7 +96,17 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
 
-**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
+**OpenAI's own programs, and others,** can take the server's certificate from a file.  So far that's for an image [with HTTPS of its own](ATTESTATION.md#on-aws-with-https), which is in no release: its certificate names the machine's address, inside the cloud's network and outside.  `start` and `verify` write it as `server.crt` once the machine has passed the check, and print a line that starts with `Others`:
+
+```bash
+export SSL_CERT_FILE=~/.tie/NAME/server.crt          # Python (openai, httpx), Go on Linux, curl
+export NODE_EXTRA_CA_CERTS=~/.tie/NAME/server.crt    # Node
+export OPENAI_BASE_URL=https://ADDRESS:8443/v1 OPENAI_API_KEY=$(jq -r .token ~/.tie/NAME/server.json)
+```
+
+The program then talks to this server alone.  With `SSL_CERT_FILE` it trusts no other certificate, so set it for this program and not for your whole shell.
+
+**After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` and `server.crt` no longer fit, and `verify` writes new ones once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
 
 ## An image of your own
 

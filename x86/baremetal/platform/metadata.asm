@@ -242,6 +242,9 @@ md_token:
     mov     rsi, rbp
     call    md_userdata
     mov     r14d, eax
+%ifdef BM_TLS
+    call    md_public
+%endif
     mov     rdi, [rel g_md_buf]         ; nothing of the answer stays in memory
     xor     esi, esi
     mov     edx, BUF_SIZE
@@ -323,6 +326,60 @@ md_token:
     pop     rbp
     pop     rbx
     ret
+
+%ifdef BM_TLS
+; md_public(): the address that the cloud gives this machine on the outside, for its certificate
+; (tls.asm): a client that takes the certificate as a file also wants to find there the address
+; that it connects to. One try, and without an answer g_md_public stays 0. A wrong one
+; opens nothing: whose the certificate is shows its key, which is in the evidence.
+md_public:
+    push    rbx
+    sub     rsp, 16
+    call    rq_reset
+    mov     rbx, [rel g_md_cloud]
+    lea     rdi, [rel s_az_pub]
+    cmp     rbx, C_AZURE
+    je      .ask
+    lea     rdi, [rel s_gcp_pub]
+    cmp     rbx, C_GCP
+    je      .ask
+    lea     rdi, [rel s_aws_pub]
+    call    rq_s
+    cmp     qword [rel g_md_v1], 0      ; as for the user data: in the same session
+    jne     .close
+    lea     rdi, [rel s_aws_hdr]
+    call    rq_s
+    lea     rdi, [rel g_md_sess]
+    call    rq_s
+    lea     rdi, [rel s_crlf]
+    call    rq_s
+.close:
+    lea     rdi, [rel s_close]
+.ask:
+    call    rq_s
+    call    md_get
+    cmp     rax, 200
+    jne     .r
+    lea     rax, [rcx - 7]              ; from 1.2.3.4 to 255.255.255.255, and nothing behind it
+    cmp     rax, 15 - 7
+    ja      .r
+    xor     eax, eax
+    mov     [rsp], rax
+    mov     [rsp + 8], rax
+.copy:
+    mov     al, [rdx + rcx - 1]
+    mov     [rsp + rcx - 1], al
+    dec     ecx
+    jnz     .copy
+    mov     rdi, rsp
+    call    parse_ip
+    cmp     byte [rdx], 0
+    jne     .r
+    mov     [rel g_md_public], eax
+.r: add     rsp, 16
+    pop     rbx
+    ret
+%endif
 
 put_cloud:
     lea     rax, [rel cloud_text]
@@ -1992,6 +2049,13 @@ s_aws_get:      db `GET /latest/user-data HTTP/1.1\r\nHost: 169.254.169.254\r\n`
 s_aws_hdr:      db "X-aws-ec2-metadata-token: ", 0
 s_az_get:       db `GET /metadata/instance/compute/userData?api-version=2021-01-01&format=text HTTP/1.1\r\n`
                 db `Host: 169.254.169.254\r\nMetadata: true\r\nConnection: close\r\n\r\n`, 0
+%ifdef BM_TLS
+s_aws_pub:      db `GET /latest/meta-data/public-ipv4 HTTP/1.1\r\nHost: 169.254.169.254\r\n`, 0
+s_az_pub:       db `GET /metadata/instance/network/interface/0/ipv4/ipAddress/0/publicIpAddress?api-version=2021-01-01&format=text HTTP/1.1\r\n`
+                db `Host: 169.254.169.254\r\nMetadata: true\r\nConnection: close\r\n\r\n`, 0
+s_gcp_pub:      db `GET /computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip HTTP/1.1\r\n`
+                db `Host: 169.254.169.254\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n`, 0
+%endif
 s_gcp_get:      db `GET /computeMetadata/v1/instance/attributes/user-data HTTP/1.1\r\n`
                 db `Host: metadata.google.internal\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n`, 0
 
@@ -2029,6 +2093,10 @@ g_md_exact:     resq 1                  ; TIE_EXACT (md_gpu)
 g_md_tcp_cap:   resq 1                  ; TIE_TCP_PEER_CONNS (md_tcp)
 g_md_tcp_off:   resq 1                  ; TIE_ALLOW_UNPROTECTED_TCP (md_tcp)
 g_md_cloud:     resq 1
+%ifdef BM_TLS
+global g_md_public
+g_md_public:    resq 1                  ; md_public: an IPv4 address, or 0
+%endif
 g_md_ip:        resq 1                  ; raw, as net.asm keeps addresses
 g_md_port:      resq 1                  ; network order
 g_md_lport:     resq 1                  ; our port, network order; 0: none

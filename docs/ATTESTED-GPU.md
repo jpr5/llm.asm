@@ -6,10 +6,11 @@ You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS sign
 
 ## What you need
 
-- `tie`, attached to each release from v0.8.7 on.
+- `tie`, from v0.8.7 on: [get it, and check its signature](START.md#get-tie).
 - An AWS account, and its tool `aws`, signed in, from May 2025 or later.
-- Room for 4 vCPUs of "Running On-Demand G and VT instances" in us-west-2.  A new account often has none.  `tie` looks first, and says where to ask.
-- `jq` and `curl`.  For the last check also Docker.
+- Room for 4 vCPUs of "Running On-Demand G and VT instances" in us-west-2.  AWS's default is 0, and it decides about more, so ask first.  `tie` looks before it creates anything, and says where to ask.
+- The region's default VPC, and [the rights](START.md#in-a-companys-aws-account).
+- `jq` and `curl`.  For the last check also Docker, with 5 GB of room on the disk.
 
 ## 1. Start it
 
@@ -17,7 +18,7 @@ You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS sign
 tie start aws --gpu g6.xlarge --plain-http --model qwen3-4b --name tie-proof
 ```
 
-It shows what it will create and the price, and waits for your `yes`.  If AWS has no such machine free just now, add `--wait`.  A minute later it has checked the machine, asked it a question and checked the answer.  Shortened:
+It shows what it will create and the price, and waits for your `yes`.  To see the commands first, add `--dry-run`.  If you've used the name `tie-proof` for a server before, take another one, on the rest of this page too.  If AWS has no such machine free just now, add `--wait`.  A minute later it has checked the machine, asked it a question and checked the answer.  Shortened:
 
 ```
 The server is up, after 31s.
@@ -53,6 +54,18 @@ ROW is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  You don't have to look for the
 - **It doesn't say that the answer is right,** only where it comes from.
 
 The check prints three warnings about this.  [All the details](ATTESTATION.md#on-awss-gpu-instances).
+
+**You don't have to take `tie`'s word for what the image has to prove.**  The release has that as a signed file of its own.  Here it's for an L4 or L40S; for an A10G write `ga10x`:
+
+```bash
+V=v0.8.7                                              # as "tie version" says it
+N=tie-qwen3-4b-q4_k_m-$V-amd64-nvidia-ad10x.img.expect.json
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$N{,.sigstore.json}
+cosign verify-blob --bundle $N.sigstore.json $N \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+diff <(jq -S . $N) <(jq -S . ~/.tie/tie-proof/image.expect.json) && echo the same
+```
 
 ## 3. Ask your own question, and check the answer
 
@@ -108,8 +121,8 @@ MATCH: 16 output tokens, sha256 c60365d3e88a30b03f96850b88bc2d11e4d3918cb166d731
 tie stop tie-proof
 ```
 
-It asks, deletes the machine, its disk and its firewall rule, looks again, and says that nothing is left.  AWS takes some minutes to end a machine with a GPU.  Your answers and proofs stay.
+It asks, deletes the machine, its disk and its firewall rule, looks again, and says that nothing is left.  AWS takes some minutes to end a machine with a GPU, almost seven when we last tried.  Its list shows the machine as terminated for a while longer, which costs nothing.  Your answers and proofs stay.
 
 ## Run
 
-Every command on this page ran as printed, on December 24, 2026: `tie` and Docker on an Apple silicon Mac, a g6.xlarge in us-west-2.  An answer that we changed got `NOT verified`, and after `tie stop` the check of section 3 still passed.  The images were private ones, built from the main branch, and `tie` was built to know them as a release's knows its own.
+Every command on this page ran as printed, on December 24, 2026: `tie` and Docker on an Apple silicon Mac, a g6.xlarge in us-west-2.  An answer that we changed got `NOT verified`, and after `tie stop` the check of section 3 still passed.  The images were private ones, built from the main branch, and `tie` was built to know them as a release's knows its own.  On December 25, 2026, they ran again with `tie`, the image and the server of the v0.8.7 release: 26 and 50 seconds from the command to the checked answer, and the same answer again on the Mac's CPU.

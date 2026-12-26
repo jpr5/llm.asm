@@ -11,5 +11,5 @@ mkdir -p "$out"
 for m in plat worker; do
 	nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
 done
-ld -static -nostdlib -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$b/engine.o" "$b/front_base.o" "$b/front_q35.o" "$b/math.o" "$b/family.o"
+ld -static -nostdlib -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$b/engine.o" "$b/front_base.o" "$b/front_q35.o" "$b/math.o" "$b/jgram.o" "$b/family.o"
 echo "null_linux: $out/tie-gpu"

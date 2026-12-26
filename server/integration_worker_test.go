@@ -94,10 +94,6 @@ func TestIntegrationWorker(t *testing.T) {
 
 	// 6. what the worker does not serve: 400 with the reason, never ignored
 	for _, c := range []struct{ path, body, says string }{
-		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"Hi"}],"max_tokens":4,"logprobs":true}`, "logprobs"},
-		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"Hi"}],"max_tokens":4,"logprobs":true,"top_logprobs":2}`, "logprobs"},
-		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"Hi"}],"max_tokens":4,"logit_bias":{"15":5}}`, "logit_bias"},
-		{"/v1/chat/completions", `{"messages":[{"role":"user","content":"Hi"}],"max_tokens":4,"response_format":{"type":"json_object"}}`, "response_format"},
 		{"/v1/decide", `{"input":"The sky is blue.","questions":[{"id":"q","type":"bool","prompt":"Is it about the sky?"}]}`, "not supported"},
 		{"/v1/embeddings", `{"input":"hello"}`, "not supported"},
 		{"/v1/rerank", `{"query":"a","documents":["b"]}`, "not supported"},
@@ -114,6 +110,18 @@ func TestIntegrationWorker(t *testing.T) {
 			t.Fatalf("%s %s: %d %v", c.path, c.body, r.StatusCode, em)
 		}
 		t.Logf("%s refused: %d %s", c.path, r.StatusCode, msg)
+	}
+
+	// logprobs, logit_bias, response_format
+	_, m = post(t, ts, `{"messages":[{"role":"user","content":"Hello!"}],"max_tokens":4,"logprobs":true,"top_logprobs":2,"logit_bias":{"4242":100}}`)
+	if be := chatLogprobs(t, m); len(be) != 4 {
+		t.Fatalf("logprobs with logit_bias: %v", m)
+	}
+	_, m = post(t, ts, `{"messages":[{"role":"user","content":"Name a city."}],"max_tokens":60,"response_format":{"type":"json_schema","json_schema":{"name":"x","schema":
+		{"type":"object","properties":{"city":{"type":"string","maxLength":20}},"required":["city"],"additionalProperties":false}}}}`)
+	var v map[string]string
+	if err := json.Unmarshal([]byte(content(m)), &v); err != nil || len(v) != 1 {
+		t.Fatalf("response_format: %v: %v", err, m)
 	}
 
 	// 7. sampling: the same seed gives the same text; or a clear refusal

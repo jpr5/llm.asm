@@ -394,6 +394,14 @@ attestation should be read before anything is made public
 
 ## What a user runs to verify
 
+For what we release, `OWNER/PROJECT` in the commands below is `jpr5/llm.asm`, and an image is `ghcr.io/jpr5/tie:TAG`.  Ready to paste:
+
+    cosign verify ghcr.io/jpr5/tie:server-qwen3-0.6b \
+      --certificate-identity-regexp '^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+The program `tie`: [START.md](START.md#get-tie).  The same for any project:
+
     cosign verify REGISTRY/OWNER/IMAGE_NAME:server-qwen3-0.6b \
       --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/release\.yml@refs/tags/v' \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -1402,7 +1410,7 @@ runtime.
 
 ## Images with attestation, and the program tie
 
-**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  No release has had it.  It has run in dry runs of the release workflow only.
+**Off until `DIST_ATTEST_ROWS` is set.**  That repository variable names rows of `models.tsv`, space separated.  v0.8.7 is the first release that had it.
 
 With it, a tag does two more things:
 

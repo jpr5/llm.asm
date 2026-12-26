@@ -12,10 +12,30 @@ tie verify NAME                      # check it again
 tie stop NAME                        # delete it
 ```
 
+## Get `tie`
+
+Each release has it, from v0.8.7 on: `tie-macos-arm64`, `tie-macos-amd64`, `tie-linux-amd64`, `tie-linux-arm64` and `tie-windows-amd64.exe`.  In `zsh` or `bash`:
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+F=tie-macos-arm64                                                                                             # your system's
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F{,.sigstore.json}
+cosign verify-blob --bundle $F.sigstore.json $F \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  && chmod +x $F && mv $F tie && ./tie version
+```
+
+`Verified OK` says that this repository's release workflow made the file, for that version.  Without it, don't use the file.  It takes [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.1.3 or newer, or 2.6.5 or newer of the 2.x line.  Then move `tie` to a folder in your `PATH`.  On a Mac use `curl`, not the browser: macOS stops programs that a browser downloaded.
+
+**Trust in `tie` is where all the rest starts.**  What each image has to prove is built into it, so you need no other file.
+
 ## What you need
 
 - An account on Azure, Google Cloud or AWS, and that cloud's own command-line tool, signed in: `az login`, `gcloud auth login` or `aws login`.  `tie` runs that tool.  It never sees your password or a key, and it uses no shell.
 - Room in your quota for 2 vCPUs.  Azure often starts at 0 for its confidential machines, and a new AWS account can start low too.  `start` looks before it creates anything, and says where to ask for more.
+- For `--gpu` on AWS: 4 vCPUs of "Running On-Demand G and VT instances".  AWS's default is 0, and it decides about more, so ask first.
+- [In a company's AWS account](#in-a-companys-aws-account): a default VPC, and the rights below.
 
 ## What start does
 
@@ -46,7 +66,7 @@ These are list prices of December 2026, with the disk and the address.  On Azure
 
 **`tie verify NAME` works on the computer that ran `start`.**  The secret is there, in `~/.tie/NAME/server.json`.  From another computer, `tie verify --attest URL` checks what the server runs, but not whose machine it is, and a warning says so.
 
-**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.
+**Anybody who reaches the port can see the proof,** which has no secrets in it ([what it shows](ATTESTATION.md#evidence-without-a-token)).  `start` opens the port to one address.  The images without an operating system show it only to who has the token.
 
 [All limits](ATTESTATION.md#limits-and-unknowns).
 
@@ -124,13 +144,44 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |
 
-`~/.tie` is only for you to read: `server.json` in it holds the server's access token and its secret.  `stop` forgets the token, and keeps the secret, so that saved answers can still be checked.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.
+`~/.tie` is only for you to read: `server.json` in it holds the server's access token and its secret.  `stop` forgets the token, and keeps the secret, so that saved answers can still be checked.  `TIE_HOME` puts it elsewhere.  To learn your address, `start` asks `checkip.amazonaws.com`, unless you give `--allow`.  `verify` asks it too, when the server doesn't answer.
 
 ## Using the server
 
 `start` and `verify` print a `curl` command.  Its file, `curl.conf`, holds the token and the key of the server that was checked, so curl talks to no other.  The API is [OpenAI's](USAGE.md).
 
 **After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` no longer fits, and `verify` writes a new one once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
+
+**When your own address has changed,** the server doesn't let you in any more.  `tie verify NAME` says so, and on AWS it prints the command that lets the new address in.  A company's network can have several addresses and use another one each time: give their range with `--allow`.
+
+**A name is for one server.**  After `tie stop` its directory keeps the proofs, so `start` doesn't take the name again, unless it was only for a `--dry-run`.
+
+## In a company's AWS account
+
+- **It uses the region's default VPC,** and the machine gets a public address.  Many companies delete the default VPC, or forbid public addresses.  `start` says when there's no default VPC.  It can't take another one yet.
+- **If your account allows only approved images,** allow the owner of ours, `035136508051`.  With `--gpu` they're only in us-west-2.  Without it the machine starts from Canonical's Ubuntu 24.04.
+- **The rights.**  With these and no others, `tie start aws --gpu` and `tie stop` ran, on December 25, 2026.  `start` without `--gpu` also reads one public parameter, for Ubuntu's newest image (`ssm:GetParameters`); that wasn't tried with so few rights.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Look", "Effect": "Allow", "Resource": "*",
+     "Action": ["ec2:DescribeVpcs", "ec2:DescribeImages", "ec2:DescribeInstances", "ec2:DescribeVolumes",
+                "ec2:DescribeSecurityGroups", "servicequotas:GetServiceQuota"]},
+    {"Sid": "Create", "Effect": "Allow", "Resource": "*",
+     "Action": ["ec2:CreateSecurityGroup", "ec2:RunInstances"]},
+    {"Sid": "Mark", "Effect": "Allow", "Resource": "*", "Action": "ec2:CreateTags",
+     "Condition": {"StringEquals": {"ec2:CreateAction": ["CreateSecurityGroup", "RunInstances"]}}},
+    {"Sid": "OnlyWhatStartMade", "Effect": "Allow", "Resource": "*",
+     "Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:GetConsoleOutput", "ec2:TerminateInstances",
+                "ec2:DeleteVolume", "ec2:DeleteSecurityGroup"],
+     "Condition": {"Null": {"aws:ResourceTag/tie-start": "false"}}}
+  ]
+}
+```
+
+The last part covers only what has the mark `tie-start`.  `Create` lets its holder start any machine; your administrator may want to narrow it to a region and to machine types.
 
 ## An image of your own
 

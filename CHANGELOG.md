@@ -7,19 +7,27 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **New**
 - **`tie start aws` starts the larger models on an NVIDIA GPU:** gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B and Qwen3.8-27B, with `--no-proof` on a machine with HTTPS that proves nothing about what it runs.  It picks the card that suits the model, says what an hour costs before it creates anything, and refuses a card that hasn't run the model.  `--gpu auto` picks the machine for the images that prove what they run ([docs](docs/START.md#with-an-nvidia-gpu-without-a-proof)).
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
+- **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
 
 **Faster**
 - Exact mode reads prompts faster with Gemma 4 and Qwen3.5 on NVIDIA's A10G, L4 and L40S, and with Qwen3.8-27B and Qwen4-35B-A3B on the L40S.  Its answers stay the same, byte for byte ([docs](docs/GPU-OPS.md#exact-attention-for-long-prompts)).
+- Sampled answers with a JSON Schema, and those with a schema and `logprobs`, are written faster once a text in them has a character outside plain English, such as "é" or "–".  That goes for CPUs as well as GPUs.
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G, fast mode reads prompts faster with the Q4_K_M files of Qwen2.5, Granite and Phi too.
+- On the L4, fast mode reads prompts faster with the Q4_K_M files of Llama 3.1 8B, Qwen3-8B and Qwen3.5-4B, long ones most ([docs](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
 - Nemotron 3.5 Lightning and Qwen3-30B-A3B write faster on the L4 in fast mode, and Lightning in exact mode too ([docs](docs/GPU-OPS.md#mixture-of-experts-ops-14-16)).
-- gpt-oss-20b writes faster on a Mac's GPU.  It still writes more slowly than llama.cpp there ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
+- gpt-oss-20b writes much faster on a Mac's GPU ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 
 **Fixed**
 - On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
+- `tie start` takes the name of a `--dry-run` for the real start now.  It used to say that the name was taken.
+- `tie verify NAME` says when your own address has changed, so that the server's firewall doesn't let you in, and on AWS how to let it in.  It used to wait for 25 minutes without a reason.
+
+**Docs**
+- How to [get `tie` and check its signature](docs/START.md#get-tie), and [what it needs in a company's AWS account](docs/START.md#in-a-companys-aws-account), down to the rights.
 
 **If you build it yourself**
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.

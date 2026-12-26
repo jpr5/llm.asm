@@ -531,7 +531,7 @@ func (c *client) requestContext(ctx context.Context, method, url, token string, 
 	return b, nil
 }
 
-var errUnauthorized = errors.New("the server wants its token")
+var errUnauthorized = errors.New("the server wants its token (--token, or TIE_TOKEN)")
 
 // cmdVerify: a server (--attest), or a receipt against saved evidence (--evidence).
 func cmdVerify(args []string) (bool, error) {

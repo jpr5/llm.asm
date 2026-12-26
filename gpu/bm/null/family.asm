@@ -133,10 +133,55 @@ null_alloc:
     ret
 ; (dst, src, bytes) -> 1
 null_dma_copy:
+%ifdef NULL_LOGITS                      ; a test under Linux (gpu/vfio/choice_test.py): the logits that the
+    cmp rdi,[rel g_lhost]               ; engine asks for are the CPU engine's, the next row of file
+    je .logits                          ; descriptor 9 (shared/pick.inc pick_tee writes it)
+.copy:
+%endif
     mov rcx,rdx
     rep movsb
     mov eax,1
     ret
+%ifdef NULL_LOGITS
+extern g_lhost
+.logits:
+    test rdi,rdi
+    jz .copy
+    push rbx
+    push r12
+    sub rsp,24
+    mov rbx,rdi
+    mov r12,rdx
+    mov edi,9
+    mov rsi,rsp
+    mov edx,8
+    xor r10d,r10d
+    mov eax,17                          ; pread64
+    syscall
+    mov edi,9
+    mov rsi,rbx
+    mov rdx,r12
+    mov r10,[rsp]
+    imul r10,r12
+    add r10,4096
+    mov eax,17
+    syscall
+    mov rbx,rax
+    inc qword [rsp]
+    mov edi,9
+    mov rsi,rsp
+    mov edx,8
+    xor r10d,r10d
+    mov eax,18                          ; pwrite64
+    syscall
+    xor eax,eax                         ; no such row: the engine says that the copy failed
+    cmp rbx,r12
+    sete al
+    add rsp,24
+    pop r12
+    pop rbx
+    ret
+%endif
 null_submit:
     ret
 null_wait:

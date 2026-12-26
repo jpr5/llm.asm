@@ -179,7 +179,7 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"}),
                "gemma4": ("gemma4.asm", GPU_MOE | {"Q5_0", "Q5_1"}), "muse-glimmer": ("muse.asm", {"F32", "Q4_K"}),
                "gpt-oss": ("gptoss.asm", {"F32", "Q8_0", "MXFP4"})}
-# what only a row of our own releases brings to a GPU container: of these families one file has run,
+# what only a row of our own releases brings to a GPU image: of these families one file has run,
 # the row's, and the engine starts with no other
 GPU_ROWS_ONLY = {"nemotron_h_moe": ("nemotronmoe.asm, nemotronh.asm", {"F32", "Q4_0", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q6_K"})}
 # the widths of attention head the dense families' kernels read (gpu/README.md);
@@ -1121,7 +1121,10 @@ def gpu_check(report, disk=True, fams=(), row=False):
     disk's limit (99 FAT32 files); the container maps one file whole. row: the
     pinned file of one of our own rows."""
     arch = report["architecture"]
-    if row and not disk and arch in GPU_ROWS_ONLY:
+    if disk and report["bytes"] > GPU_MAX:
+        raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
+                      % (report["bytes"], GPU_MAX))
+    if row and arch in GPU_ROWS_ONLY:
         prog, types = GPU_ROWS_ONLY[arch]
         bad = sorted(set(report["tensor_types"]) - types)
         if bad:
@@ -1173,9 +1176,6 @@ def gpu_check(report, disk=True, fams=(), row=False):
         if dim % step:
             raise Refused("the GPU kernels read rows of a multiple of %d values, this model's have %d: "
                           "the CPU images run it" % (step, dim))
-    if disk and report["bytes"] > GPU_MAX:
-        raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
-                      % (report["bytes"], GPU_MAX))
     return engine
 
 

@@ -17,6 +17,9 @@ func (aws) ID() string    { return "aws" }
 func (aws) Title() string { return "AWS" }
 
 func (aws) Defaults(s *Server) error {
+	if s.Subnet != "" && s.Zone != "" {
+		return errors.New("--subnet is in one zone already: leave out --zone")
+	}
 	if s.Kind == NoOS {
 		return errors.New("--no-os is for azure and google; on aws there is --gpu")
 	}
@@ -55,6 +58,10 @@ func (aws) Machine(s *Server) string {
 	return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk"
 }
 
+func (aws) Ends(s *Server) string {
+	return fmt.Sprintf("it switches itself off %s after its start, and AWS then deletes it with its disk.  tie stop %s then removes its firewall rule, which costs nothing", s.Off(), s.Name)
+}
+
 func (aws) with(s *Server, a ...string) []string {
 	a = append(append([]string{"aws"}, a...), "--region", s.Region)
 	if p := os.Getenv("AWS_PROFILE"); p != "" {
@@ -82,32 +89,103 @@ func (w aws) SignedIn(ctx context.Context, r *Runner, s *Server) error {
 	return nil
 }
 
+// Ready looks at the account's limit first: with a new account that is what takes days.
 func (w aws) Ready(ctx context.Context, r *Runner, s *Server) error {
-	var v struct{ Vpcs []struct{ VpcID string } }
-	if err := r.JSON(ctx, &v, w.with(s, "ec2", "describe-vpcs", "--filters", "Name=is-default,Values=true", "--output", "json")...); err != nil {
+	code, kind, name, need := "L-1216C47A", "standard", "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", 2
+	if s.HasGPU() {
+		code, kind, name, need = "L-DB2E81BA", "G", "Running On-Demand G and VT instances", vCPUs(s.Size)
+	}
+	if err := w.quota(ctx, r, s, code, kind, name, need); err != nil {
 		return err
 	}
-	if len(v.Vpcs) == 0 {
-		return fmt.Errorf("the account %s has no default VPC in %s.  Make one with \"aws ec2 create-default-vpc --region %s\", then try again", s.Account, s.Region, s.Region)
+	if err := w.network(ctx, r, s); err != nil {
+		return err
 	}
 	if s.Kind == GPU {
 		return w.image(ctx, r, s)
-	} else if s.Kind == GPULinux {
-		return w.quotaGPU(ctx, r, s)
 	}
-	return w.quota(ctx, r, s, "L-1216C47A", "standard", "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", 2)
+	return nil
+}
+
+// vCPUs of the machine types that Family takes.
+func vCPUs(size string) int {
+	_, n, _ := strings.Cut(size, ".")
+	return map[string]int{"xlarge": 4, "2xlarge": 8, "4xlarge": 16, "8xlarge": 32, "16xlarge": 64}[n]
 }
 
 // quota says when the account may not have a machine of need vCPUs at all: a new account
-// can start with very few. Who may not read quotas finds out from AWS later, and so does
+// can start with none. Who may not read quotas finds out from AWS later, and so does
 // who has used them up.
-func (w aws) quota(ctx context.Context, r *Runner, s *Server, code, kind, name string, need float64) error {
+func (w aws) quota(ctx context.Context, r *Runner, s *Server, code, kind, name string, need int) error {
 	var q struct{ Quota struct{ Value *float64 } }
-	if err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", code, "--output", "json")...); err != nil || q.Quota.Value == nil || *q.Quota.Value >= need {
+	err := r.JSON(ctx, &q, w.with(s, "service-quotas", "get-service-quota", "--service-code", "ec2", "--quota-code", code, "--output", "json")...)
+	if said(err, "NoSuchResource") { // never changed for this account: AWS's default counts
+		err = r.JSON(ctx, &q, w.with(s, "service-quotas", "get-aws-default-service-quota", "--service-code", "ec2", "--quota-code", code, "--output", "json")...)
+	}
+	if err != nil || q.Quota.Value == nil || *q.Quota.Value >= float64(need) {
 		return nil
 	}
-	return fmt.Errorf("the account %s may have %.0f vCPUs of %s machines in %s, and this needs at least %.0f.  Ask AWS for more: Service Quotas, Amazon EC2, "+
-		"%q, in that region", s.Account, *q.Quota.Value, kind, s.Region, need, name)
+	return fmt.Errorf("the account %s may have %.0f vCPUs of %s machines in %s, and this needs %d.  Ask AWS for %d or more of %q, and wait for its answer: "+
+		"https://%s.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/%s , or with: aws service-quotas request-service-quota-increase --service-code ec2 --quota-code %s --desired-value %d --region %s",
+		s.Account, *q.Quota.Value, kind, s.Region, need, need, name, s.Region, code, code, need, s.Region)
+}
+
+// network finds where the machine goes: the subnet of --subnet, or the default network.
+func (w aws) network(ctx context.Context, r *Runner, s *Server) error {
+	if s.Subnet == "" {
+		var v struct{ Vpcs []struct{ VpcID string } }
+		if err := r.JSON(ctx, &v, w.with(s, "ec2", "describe-vpcs", "--filters", "Name=is-default,Values=true", "--output", "json")...); err != nil {
+			return err
+		}
+		if len(v.Vpcs) == 0 {
+			return fmt.Errorf("the account %s has no default network (VPC) in %s.  Name a subnet of yours that has a way to the internet: --subnet subnet-...  "+
+				"\"aws ec2 describe-subnets --region %s\" lists them.  Or make a default network: \"aws ec2 create-default-vpc --region %s\"", s.Account, s.Region, s.Region, s.Region)
+		}
+		return nil
+	}
+	var n struct{ Subnets []struct{ VpcID string } }
+	if err := r.JSON(ctx, &n, w.with(s, "ec2", "describe-subnets", "--subnet-ids", s.Subnet, "--output", "json")...); said(err, "InvalidSubnetID") || err == nil && len(n.Subnets) != 1 {
+		return fmt.Errorf("the account %s has no subnet %s in %s", s.Account, s.Subnet, s.Region)
+	} else if err != nil {
+		return err
+	}
+	s.VPC = n.Subnets[0].VpcID
+	// The machine has to be reached from here, and fetches its image. A subnet without a table of its
+	// own has the network's main one. Who may not read them finds out later
+	var t struct {
+		RouteTables []struct {
+			Associations []struct {
+				Main     bool
+				SubnetID string
+			}
+			Routes []struct{ DestinationCidrBlock, GatewayID, State string }
+		}
+	}
+	if r.JSON(ctx, &t, w.with(s, "ec2", "describe-route-tables", "--filters", "Name=vpc-id,Values="+s.VPC, "--output", "json")...) != nil {
+		return nil
+	}
+	own, main := -1, -1
+	for i, x := range t.RouteTables {
+		for _, a := range x.Associations {
+			if a.SubnetID == s.Subnet {
+				own = i
+			} else if a.Main {
+				main = i
+			}
+		}
+	}
+	if own < 0 {
+		own = main
+	}
+	if own < 0 {
+		return nil
+	}
+	for _, x := range t.RouteTables[own].Routes {
+		if x.DestinationCidrBlock == "0.0.0.0/0" && strings.HasPrefix(x.GatewayID, "igw-") && x.State != "blackhole" {
+			return nil
+		}
+	}
+	return fmt.Errorf("the subnet %s has no internet gateway (no route from 0.0.0.0/0 to an igw-...), so this computer couldn't reach a machine in it: name another --subnet", s.Subnet)
 }
 
 // image finds the AMI and holds it to what it needs: a TPM, which an AMI has from its
@@ -150,11 +228,7 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	if s.Disk == "" || s.DiskGB == 0 {
 		return fmt.Errorf("AWS doesn't say what the root disk of the image %s is", s.Image)
 	}
-	return w.quotaGPU(ctx, r, s)
-}
-
-func (w aws) quotaGPU(ctx context.Context, r *Runner, s *Server) error {
-	return w.quota(ctx, r, s, "L-DB2E81BA", "G", "Running On-Demand G and VT instances", 4)
+	return nil
 }
 
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
@@ -179,9 +253,16 @@ func (s *Server) Once() float64 {
 
 func (w aws) Create(s *Server, init string) ([][]string, error) {
 	tags := "Tags=[{Key=" + Tag + ",Value=" + s.Name + "},{Key=Name,Value=" + s.Name + "}]"
-	vm := []string{"ec2", "run-instances", "--instance-type", s.Size, "--security-groups", s.Name, "--user-data", "file://" + init,
+	group := []string{"ec2", "create-security-group", "--group-name", s.Name, "--description", "made by tie start", "--tag-specifications", "ResourceType=security-group," + tags}
+	in, there := []string{"--group-name", s.Name}, []string{"--security-groups", s.Name}
+	if s.VPC != "" { // outside the default network a group has to be named by its id
+		group = append(group, "--vpc-id", s.VPC, "--query", "GroupId", "--output", "text")
+		in, there = []string{"--group-id", newGroup}, []string{"--security-group-ids", newGroup, "--subnet-id", s.Subnet, "--associate-public-ip-address"}
+	}
+	vm := []string{"ec2", "run-instances", "--instance-type", s.Size, "--user-data", "file://" + init,
 		"--instance-initiated-shutdown-behavior", "terminate", "--metadata-options", "HttpTokens=required,HttpPutResponseHopLimit=1",
 		"--tag-specifications", "ResourceType=instance," + tags, "ResourceType=volume," + tags}
+	vm = append(vm, there...)
 	if s.Kind == GPU {
 		// A disk made from an image fetches each block from S3 when it is first read, at a
 		// few MB a second. At this rate AWS fetches all of it by itself, for a price (Once).
@@ -201,8 +282,8 @@ func (w aws) Create(s *Server, init string) ([][]string, error) {
 		vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
 	}
 	return [][]string{
-		w.with(s, "ec2", "create-security-group", "--group-name", s.Name, "--description", "made by tie start", "--tag-specifications", "ResourceType=security-group,"+tags),
-		w.with(s, "ec2", "authorize-security-group-ingress", "--group-name", s.Name, "--protocol", "tcp", "--port", fmt.Sprint(s.Port()), "--cidr", s.Allow),
+		w.with(s, group...),
+		w.with(s, append(append([]string{"ec2", "authorize-security-group-ingress"}, in...), "--protocol", "tcp", "--port", fmt.Sprint(s.Port()), "--cidr", s.Allow)...),
 		w.with(s, vm...),
 	}, nil
 }
@@ -211,6 +292,7 @@ type ec2Instance struct {
 	InstanceID, PublicIPAddress string
 	State                       struct{ Name string }
 	Tags                        []struct{ Key, Value string }
+	SecurityGroups              []struct{ GroupID string }
 }
 
 func (w aws) machines(ctx context.Context, r *Runner, s *Server, filter string) ([]ec2Instance, error) {
@@ -237,6 +319,9 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 		if i.PublicIPAddress != "" {
 			if s.Kind == GPU { // AWS's document names it, and AMD's report doesn't
 				s.Machine = i.InstanceID
+			}
+			if s.VPC != "" && s.Group == "" && len(i.SecurityGroups) == 1 { // started by hand, from --dry-run
+				s.Group = i.SecurityGroups[0].GroupID
 			}
 			return i.PublicIPAddress, nil
 		}

@@ -6,6 +6,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **New**
 - **`tie start aws` starts the larger models on an NVIDIA GPU:** gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B and Qwen3.8-27B, with `--no-proof` on a machine with HTTPS that proves nothing about what it runs.  It picks the card that suits the model, says what an hour costs before it creates anything, and refuses a card that hasn't run the model.  `--gpu auto` picks the machine for the images that prove what they run ([docs](docs/START.md#with-an-nvidia-gpu-without-a-proof)).
+- **`tie start --off-after 2h` starts a machine that ends by itself,** on all three clouds, also when your computer is off.  Without it `start` says what a day costs ([docs](docs/START.md#a-machine-that-ends-by-itself)).
+- `tie start aws --subnet ID` takes a subnet of yours, for accounts without a default network.
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 - **Answers that follow a JSON Schema, on NVIDIA GPUs too.**  The GPU container takes `response_format`, `logprobs` and `logit_bias` now, and the no-OS GPU image takes `response_format`.  The schemas, limits and errors are the CPU engine's, and in exact mode the answers and receipts are too.  A Mac's GPU still refuses all three ([docs](docs/STRUCTURED.md#on-a-gpu)).
 
@@ -24,6 +26,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
 - `tie start` takes the name of a `--dry-run` for the real start now.  It used to say that the name was taken.
+- `tie start aws` looks at your account's limit for such machines before anything else, for the size that you chose, and prints the number to ask for, the page and the command.
 - `tie verify NAME` says when your own address has changed, so that the server's firewall doesn't let you in, and on AWS how to let it in.  It used to wait for 25 minutes without a reason.
 
 **Docs**

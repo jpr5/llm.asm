@@ -33,6 +33,10 @@ func (azure) Defaults(s *Server) error {
 	if s.Kind == GPU {
 		return errors.New("--gpu is for aws")
 	}
+	// Azure's own switch is a time of day, and one that is too near counts for the next day
+	if s.OffAfter > 0 && (s.OffAfter < 60 || s.OffAfter > 23*60) {
+		return errors.New("--off-after on azure: from 1h to 23h")
+	}
 	s.Size = "Standard_DC2as_v5"
 	return nil
 }
@@ -42,6 +46,15 @@ func (azure) Machine(s *Server) string {
 		return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, no operating system"
 	}
 	return s.Size + ", a confidential VM on AMD SEV-SNP, 2 vCPUs, 8 GB, Ubuntu 24.04, 30 GB of disk"
+}
+
+// offAt is the time of day, in UTC, at which Azure switches the machine off.
+func offAt(s *Server) time.Time { return now().Add(time.Duration(s.OffAfter) * time.Minute) }
+
+// A machine that switches itself off still costs the full price on Azure, so Azure has to do it.
+func (azure) Ends(s *Server) string {
+	return fmt.Sprintf("Azure switches it off at %s, and each day at that time.  Its disk and address go on costing about $0.20 a day, until you run: tie stop %s",
+		offAt(s).Local().Format("3:04 pm"), s.Name)
 }
 
 func (azure) SignedIn(ctx context.Context, r *Runner, s *Server) error {
@@ -151,14 +164,17 @@ func (azure) Create(s *Server, init string) ([][]string, error) {
 	} else {
 		vm = append(vm, "--enable-secure-boot", "true", "--image", "Canonical:ubuntu-24_04-lts:cvm:latest", "--custom-data", init, "--admin-username", "tie")
 	}
-	return [][]string{
+	cmds := [][]string{
 		cmd("group", "create", "-n", s.Name, "-l", s.Region, "--tags", Tag+"="+s.Name),
 		cmd("network", "nsg", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region),
 		cmd("network", "nsg", "rule", "create", "-g", s.Name, "--nsg-name", s.Name, "-n", "tie", "--priority", "1000", "--direction", "Inbound", "--access", "Allow",
 			"--protocol", "Tcp", "--source-address-prefixes", s.Allow, "--destination-port-ranges", strconv.Itoa(s.Port())),
 		cmd(vm...),
-		cmd("vm", "boot-diagnostics", "enable", "-g", s.Name, "-n", s.Name),
-	}, nil
+	}
+	if s.OffAfter > 0 {
+		cmds = append(cmds, cmd("vm", "auto-shutdown", "-g", s.Name, "-n", s.Name, "--time", offAt(s).UTC().Format("1504")))
+	}
+	return append(cmds, cmd("vm", "boot-diagnostics", "enable", "-g", s.Name, "-n", s.Name)), nil
 }
 
 // throwaway is the public half of a new ssh key whose private half is not kept.

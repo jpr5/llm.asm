@@ -258,6 +258,8 @@ func cmdStart(args []string) (bool, error) {
 	oneVar(fs, &s.ServerSHA256, "server-sha256", "with --image: the sha256 of its /server for x86-64")
 	oneVar(fs, &s.SNP, "snp-measurement", "azure: the launch measurement to accept, where the region's firmware is one TIE has not seen")
 	oneVar(fs, &s.TDX, "tdx-measurement", "google with --no-os: the same")
+	off := oneOf(fs, "off-after", "end the machine so long after its start, for example 90m, 2h or 3d, also when this computer is off; default: it runs until tie stop")
+	oneVar(fs, &s.Subnet, "subnet", "aws: a subnet of yours, for an account without a default network")
 	allow := oneOf(fs, "allow", "the IPv4 address or range that may connect; default: this computer's address")
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
@@ -277,6 +279,11 @@ func cmdStart(args []string) (bool, error) {
 	}
 	if *yes && !*dry && s.Account == "" {
 		return false, errors.New("--yes needs --account: nobody would see which account it is")
+	}
+	if *off != "" {
+		if s.OffAfter, err = start.Minutes(*off); err != nil {
+			return false, err
+		}
 	}
 	if *wait && id != "aws" {
 		return false, errors.New("--wait is for aws")
@@ -404,7 +411,10 @@ func cmdStart(args []string) (bool, error) {
 	}
 	price := "not known to this program for " + place + "; see the cloud's price list for " + s.Size
 	if s.Price > 0 {
-		price = fmt.Sprintf("about $%.2f an hour (%s)", s.Price, source)
+		price = fmt.Sprintf("about $%.2f an hour, $%.0f a day (%s)", s.Price, s.Price*24, source)
+		if s.Price*24 < 10 {
+			price = fmt.Sprintf("about $%.2f an hour, $%.2f a day (%s)", s.Price, s.Price*24, source)
+		}
 	}
 	say("To create on %s:", c.Title())
 	say("  account  %s", who(s))
@@ -421,10 +431,15 @@ func cmdStart(args []string) (bool, error) {
 		say("  proves   nothing about what runs on it")
 	}
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
-		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
+		"aws": map[bool]string{true: "your default network", false: "your subnet " + s.Subnet}[s.Subnet == ""] + ", with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
+	if s.OffAfter > 0 {
+		say("  ends     %s", c.Ends(s))
+	} else {
+		say("           To have it end by itself, for example after 2 hours: --off-after 2h")
+	}
 	if p := s.Once(); p > 0 {
-		say("           and once about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
+		say("  once     about $%.2f, for AWS to fetch the image's disk quickly (%d GB)", math.Ceil(p*100)/100, s.DiskGB)
 	}
 	if l := verify.Seen(platform(s), s.NoSystem()); s.Kind != start.GPULinux && len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
 		option := "--snp-measurement"
@@ -475,8 +490,11 @@ func cmdStart(args []string) (bool, error) {
 	}
 	if *dry {
 		say("\nNothing was changed in the cloud.  The commands, which use %s, written just now:\n", init)
-		for _, a := range cmds {
-			fmt.Println(start.Line(a))
+		for _, l := range start.Lines(cmds) {
+			fmt.Println(l)
+		}
+		if id == "azure" && s.OffAfter > 0 {
+			say("\nThe time of day in \"az vm auto-shutdown\" is %s from now, in UTC: paste them soon.", s.Off())
 		}
 		say("\nThen wait some minutes, and check it: tie verify %s\nIn the end delete it: tie stop %s", s.Name, s.Name)
 		return true, nil
@@ -512,10 +530,11 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 	say("")
 	for _, a := range cmds {
 		t := time.Now()
-		_, err := runner.Run(ctx, a...)
+		a = start.Fill(a, s)
+		out, err := runner.Run(ctx, a...)
 		for i := 0; i < 6 && start.Later(err) && ctx.Err() == nil; i++ {
 			pause(ctx, pollEvery)
-			_, err = runner.Run(ctx, a...)
+			out, err = runner.Run(ctx, a...)
 		}
 		if why := start.Full(err); why != "" && ctx.Err() == nil {
 			if !wait {
@@ -540,6 +559,9 @@ func create(ctx context.Context, c start.Cloud, s *start.Server, cmds [][]string
 			return false, start.Explain(err)
 		}
 		say("  done  %-52s %s", brief(a), time.Since(t).Round(time.Second))
+		if err := start.Made(a, out, s); err != nil {
+			return false, err
+		}
 	}
 	var err error
 	for i := 0; ; i++ {
@@ -696,7 +718,8 @@ func find(ctx context.Context, c start.Cloud, s *start.Server) error {
 	}
 	a, err := c.Address(ctx, runner, s)
 	if err != nil {
-		return fmt.Errorf("%s doesn't answer at %s, and on %s: %w.  It may be turned off, or gone: tie list", s.Name, s.Address, c.Title(), err)
+		return fmt.Errorf("%s doesn't answer at %s, and on %s: %w.  It may be turned off, or gone: tie list%s", s.Name, s.Address, c.Title(), err,
+			map[bool]string{true: ".  It was started with --off-after, to end after " + s.Off()}[s.OffAfter > 0])
 	}
 	if a != s.Address {
 		say("It has another address now, %s.", a)
@@ -737,7 +760,7 @@ func letIn(c start.Cloud, s *start.Server, address string) string {
 		cmds, err := c.Create(&o, "user-data.txt")
 		for _, a := range cmds {
 			if err == nil && slices.Contains(a, "authorize-security-group-ingress") {
-				return start.Line(a)
+				return start.Line(start.Fill(a, &o))
 			}
 		}
 	}

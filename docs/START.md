@@ -35,7 +35,7 @@ cosign verify-blob --bundle $F.sigstore.json $F \
 - An account on Azure, Google Cloud or AWS, and that cloud's own command-line tool, signed in: `az login`, `gcloud auth login` or `aws login`.  `tie` runs that tool.  It never sees your password or a key, and it uses no shell.
 - Room in your quota for 2 vCPUs.  Azure often starts at 0 for its confidential machines, and a new AWS account can start low too.  `start` looks before it creates anything, and says where to ask for more.
 - For `--gpu` on AWS: 4 vCPUs of "Running On-Demand G and VT instances".  AWS's default is 0, and it decides about more, so ask first.
-- [In a company's AWS account](#in-a-companys-aws-account): a default VPC, and the rights below.
+- [In a company's AWS account](#in-a-companys-aws-account): a default VPC or a subnet of yours, and the rights below.
 
 ## What start does
 
@@ -48,7 +48,7 @@ cosign verify-blob --bundle $F.sigstore.json $F \
 
 If anything fails on the way, `start` deletes what it created.  If it can't, it names what is still there.  With `--keep` the machine stays when a check fails, so that you can look into it.
 
-**It costs money until you run `tie stop`.**  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
+**It costs money until you run `tie stop`,** or until [the time that you give it](#a-machine-that-ends-by-itself) is over.  `start` says what an hour and a day cost.  `stop` deletes everything with the server's mark, looks again, and says that nothing is left, or what is.  AWS can take several minutes to end a machine with a GPU, and `stop` waits for it.  It never touches anything without that mark.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -57,6 +57,22 @@ If anything fails on the way, `start` deletes what it created.  If it can't, it 
 | aws | m6a.large | $0.10 an hour | us-east-2 |
 
 These are list prices of December 2026, with the disk and the address.  On Azure `start` asks for the price of the day.
+
+## A machine that ends by itself
+
+```bash
+tie start aws --model qwen3-4b --off-after 2h
+```
+
+Without `--off-after` a machine runs until you stop it.  With it the machine ends that long after its start, also when your computer is off or somewhere else.  It takes 10 minutes to 6 days, such as `90m`, `2h` or `3d`.
+
+| cloud | who ends it | what's left |
+|---|---|---|
+| aws | the machine switches itself off, and AWS then deletes it with its disk | its firewall rule, which costs nothing |
+| google | Google Cloud deletes the machine and its disk, whatever runs on it | its network, which costs nothing |
+| azure | Azure switches it off.  From 1 hour to 23 hours only, because Azure's own switch is a time of day | everything but the running machine: about $0.20 a day for the disk and the address |
+
+`tie stop NAME` removes what's left.  The answers and proofs in `~/.tie/NAME` stay either way.  A machine that you turn off and on again on AWS counts from its last start.
 
 ## What the proof leaves open
 
@@ -134,6 +150,8 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 | `--dry-run` | `start` and `stop`: show the commands and change nothing in the cloud.  The commands go to standard output and nothing else does, so they can be pasted into sh, bash, zsh or, on Windows, PowerShell.  `start --dry-run` writes the machine's setup file, which they use, and remembers the server: after pasting, `tie verify NAME` and `tie stop NAME` work |
 | `--account NAME` | the Azure subscription, Google project or AWS account.  Without it, `start` takes the one your tool is set to, shows it and asks |
 | `--yes` | don't ask.  For `start` it needs `--account` |
+| `--off-after TIME` | [end the machine by itself](#a-machine-that-ends-by-itself), for example after `2h` |
+| `--subnet ID` | aws: a subnet of yours, [for an account without a default network](#in-a-companys-aws-account) |
 | `--region`, `--zone` | where.  `--zone` is for google, and for aws with `--gpu` |
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
@@ -158,9 +176,10 @@ Run on December 25, 2026 in us-west-2, from a Mac, with v0.8.7's containers and 
 
 ## In a company's AWS account
 
-- **It uses the region's default VPC,** and the machine gets a public address.  Many companies delete the default VPC, or forbid public addresses.  `start` says when there's no default VPC.  It can't take another one yet.
+- **It uses the region's default VPC,** and the machine gets a public address.  When there's no default VPC, name a subnet of yours: `--subnet subnet-0123456789abcdef0`.  It needs an internet gateway, which `start` checks.  Where a company forbids public addresses, `start` doesn't work.  Azure and Google Cloud need no such option: there `start` makes a network of its own.
+- **The limit for machines with a GPU is 0 in a new account.**  `start` looks at it first, and prints the number to ask for, the page to ask on and the command.
 - **If your account allows only approved images,** allow the owner of ours, `035136508051`.  With `--gpu` they're only in us-west-2.  Without it the machine starts from Canonical's Ubuntu 24.04.
-- **The rights.**  With these and no others, `tie start aws --gpu` and `tie stop` ran, on December 25, 2026.  `start` without `--gpu` also reads one public parameter, for Ubuntu's newest image (`ssm:GetParameters`); that wasn't tried with so few rights.
+- **The rights.**  With these and no others, `tie start aws --gpu` and `tie stop` ran, on December 25, 2026.  With `--subnet` it also needs `ec2:DescribeSubnets`, and reads `ec2:DescribeRouteTables` if it may.  `start` without `--gpu` also reads one public parameter, for Ubuntu's newest image (`ssm:GetParameters`); that wasn't tried with so few rights.
 
 ```json
 {

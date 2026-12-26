@@ -24,6 +24,7 @@ type file struct {
 type cloudConfig struct {
 	Users         []string   `json:"users"`
 	SSHPwauth     bool       `json:"ssh_pwauth"`
+	Bootcmd       [][]string `json:"bootcmd,omitempty"`
 	PackageUpdate bool       `json:"package_update"`
 	Packages      []string   `json:"packages"`
 	WriteFiles    []file     `json:"write_files"`
@@ -62,6 +63,7 @@ func CloudInit(s *Server) ([]byte, error) {
 		device: " " + device,
 		run:    run,
 	}, file{"/etc/tie/token", "0400", s.Token + "\n"}, file{"/etc/tie/machine", "0400", s.Secret + "\n"})
+	c.Bootcmd = offAfter(s)
 	if err := prepare(&c); err != nil {
 		return nil, err
 	}
@@ -70,6 +72,16 @@ func CloudInit(s *Server) ([]byte, error) {
 		return nil, err
 	}
 	return append([]byte("#cloud-config\n"), append(b, '\n')...), nil
+}
+
+// offAfter switches the machine off by itself on AWS, which then deletes it (aws.Create). The other
+// clouds do it from outside. It is the first thing at each start, before anything that could hang;
+// nothing may wait for it there, since systemd starts the timer only when the system is up.
+func offAfter(s *Server) [][]string {
+	if s.Cloud != "aws" || s.OffAfter == 0 {
+		return nil
+	}
+	return [][]string{{"systemd-run", "--no-block", "--unit=tie-off", fmt.Sprintf("--on-boot=%dmin", s.OffAfter), "/usr/bin/systemctl", "poweroff"}}
 }
 
 // service is what differs between the containers' units.

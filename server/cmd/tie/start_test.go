@@ -137,7 +137,7 @@ func fakeTool() {
 		say(out)
 	case is("network nsg create"):
 		put("nsg", g, "")
-	case is("network nsg rule create"), is("vm boot-diagnostics enable"):
+	case is("network nsg rule create"), is("vm boot-diagnostics enable"), is("vm auto-shutdown"):
 	case is("vm boot-diagnostics get-boot-log"):
 		say("starting\r\ntie: the image was \x1b[31mnot found\r\n\x00\x00")
 	case is("vm create"):
@@ -223,13 +223,38 @@ func fakeTool() {
 	case is("service-quotas get-service-quota"):
 		b, _ := os.ReadFile(filepath.Join(dir, "quota"))
 		say(m{"Quota": m{"Value": len(b) * 8}})
+	case is("service-quotas get-aws-default-service-quota"):
+		say(m{"Quota": m{"Value": 0}})
 	case is("ec2 describe-vpcs"):
+		if _, err := os.Stat(filepath.Join(dir, "novpc")); err == nil {
+			say(m{"Vpcs": []m{}})
+			return
+		}
 		say(m{"Vpcs": []m{{"VpcId": "vpc-1"}}})
+	case is("ec2 describe-subnets"):
+		if opt("--subnet-ids") != "subnet-0a0a0a0a" && opt("--subnet-ids") != "subnet-0b0b0b0b" {
+			die("An error occurred (InvalidSubnetID.NotFound) when calling the DescribeSubnets operation")
+		}
+		say(m{"Subnets": []m{{"SubnetId": opt("--subnet-ids"), "VpcId": "vpc-2"}}})
+	case is("ec2 describe-route-tables"): // the first subnet has the network's main table, the second a private one of its own
+		say(m{"RouteTables": []m{
+			{"Associations": []m{{"Main": false, "SubnetId": "subnet-0b0b0b0b"}}, "Routes": []m{{"DestinationCidrBlock": "0.0.0.0/0", "NatGatewayId": "nat-1", "State": "active"}}},
+			{"Associations": []m{{"Main": true}}, "Routes": []m{{"DestinationCidrBlock": "10.0.0.0/16", "GatewayId": "local"}, {"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-1", "State": "active"}}}}})
 	case is("ec2 create-security-group"):
 		put("sg", opt("--group-name"), "")
+		if opt("--vpc-id") != "" {
+			fmt.Println("sg-0c0c0c0c")
+		}
 	case is("ec2 authorize-security-group-ingress"):
 	case is("ec2 run-instances"):
 		needFile(strings.TrimPrefix(opt("--user-data"), "file://"))
+		if g := opt("--security-group-ids"); g != "" {
+			if g != "sg-0c0c0c0c" || opt("--subnet-id") == "" {
+				die("InvalidGroup.NotFound: " + g)
+			}
+			put("ec2", list("sg")[0][0], "")
+			return
+		}
 		put("ec2", opt("--security-groups"), "")
 	case is("ec2 describe-instances"):
 		in := []m{}
@@ -766,7 +791,7 @@ func TestStartNoOS(t *testing.T) {
 		{"google", "google", e, []string{"--no-os", "--dry-run"}, true, []string{"Intel TDX", "c3-standard-4", "$0.23"},
 			[]string{"--confidential-compute-type=TDX", "nic-type=GVNIC", "--image=img", "--image-project=proj", "--rules=tcp:8080"}},
 		{"aws", "aws", e, []string{"--no-os", "--dry-run"}, false, []string{"on aws there is --gpu"}, nil},
-		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "about $0.84 an hour (AWS's list price of December 2026, with the address and the disk at 600 MB/s)", "once about $0.05, for AWS to fetch the image's disk quickly (13 GB)"},
+		{"g6.xlarge", "aws", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, true, []string{"NVIDIA L4", "not a confidential VM", "us-west-2", "about $0.84 an hour, $20 a day (AWS's list price of December 2026, with the address and the disk at 600 MB/s)", "  once     about $0.05, for AWS to fetch the image's disk quickly (13 GB)"},
 			[]string{"--image-id ami-77", "DeviceName=/dev/xvda,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}", "--instance-type g6.xlarge", "HttpTokens=required"}},
 		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G, 24 GB, no operating system.  It is not a confidential VM\n", "$1.03"}, []string{"g5.xlarge", "Throughput=437"}},
 		{"g6e.xlarge", "aws", fast, []string{"--gpu", "g6e.xlarge", "--dry-run"}, true, []string{"NVIDIA L40S, 48 GB, no operating system.  It is not a confidential VM\n", "$1.89"}, []string{"g6e.xlarge", "Throughput=600"}},
@@ -1041,6 +1066,82 @@ func TestErrorsOnOneLine(t *testing.T) {
 	}
 }
 
+// --off-after: who ends the machine, and what it is told.
+func TestOffAfter(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		args []string
+		ok   bool
+		want []string
+		run  []string
+	}{
+		{"aws", []string{"aws", "--off-after", "2h"}, true, []string{"  ends     it switches itself off 2 hours after its start, and AWS then deletes it", ", $2.48 a day"}, []string{"--instance-initiated-shutdown-behavior terminate"}},
+		{"google", []string{"google", "--off-after", "3d"}, true, []string{"Google Cloud deletes it 3 days after its start"}, []string{"--max-run-duration=4320m --instance-termination-action=DELETE"}},
+		{"azure", []string{"azure", "--off-after", "90m"}, true, []string{"Azure switches it off at ", "in UTC: paste them soon"}, []string{"az vm auto-shutdown -g tie-o -n tie-o --time "}},
+		{"azure, a time that would be the next day's", []string{"azure", "--off-after", "30m"}, false, []string{"from 1h to 23h"}, nil},
+		{"azure, more than a day", []string{"azure", "--off-after", "2d"}, false, []string{"from 1h to 23h"}, nil},
+		{"no time", []string{"aws", "--off-after", "2"}, false, []string{"a time from 10m to 6d"}, nil},
+		{"without", []string{"aws"}, true, []string{"To have it end by itself, for example after 2 hours: --off-after 2h"}, nil},
+	} {
+		w := newWorld(t, up)
+		ok, out, errs := w.run(cmdStart, "", append(w.own(c.args[0], c.args[1:]...), "--dry-run", "--name", "tie-o")...)
+		if ok != c.ok {
+			t.Errorf("%s: %v\n%s", c.what, ok, errs)
+		}
+		wants(t, c.what, errs, c.want...)
+		wants(t, c.what, out, c.run...)
+		if len(c.args) == 1 && strings.Contains(errs, "  ends ") {
+			t.Errorf("a limit that nobody asked for:\n%s", errs)
+		}
+		b, _ := os.ReadFile(filepath.Join(w.home, "tie-o", "cloud-init.yaml"))
+		if strings.Contains(string(b), "--on-boot=120min") != (c.what == "aws") {
+			t.Errorf("%s: the machine's own timer:\n%s", c.what, b)
+		}
+	}
+}
+
+// An account without a default network: say so, and take a subnet of the user's.
+func TestSubnet(t *testing.T) {
+	w := newWorld(t, up)
+	w.write("novpc", "")
+	args := w.own("aws", "--yes", "--account", accounts["aws"], "--name", "tie-u")
+	if ok, _, errs := w.run(cmdStart, "", args...); ok || strings.Contains(w.log(), "create-") {
+		t.Errorf("%v\n%s", ok, errs)
+	} else {
+		wants(t, "no default network", errs, "has no default network (VPC) in us-east-2", "--subnet subnet-...", "aws ec2 create-default-vpc --region us-east-2")
+	}
+	// ("up" is no TIE server, so in the end all of it goes again)
+	_, _, errs := w.run(cmdStart, "", append(args, "--subnet", "subnet-0a0a0a0a")...)
+	wants(t, "start", errs, "your subnet subnet-0a0a0a0a", "The server is up", "404", "Nothing of it is left")
+	wants(t, "run", w.log(), "--vpc-id vpc-2 --query GroupId --output text", "authorize-security-group-ingress --group-id sg-0c0c0c0c --protocol tcp",
+		"--security-group-ids sg-0c0c0c0c --subnet-id subnet-0a0a0a0a --associate-public-ip-address")
+	if s, err := load("tie-u"); err != nil || s.Group != "sg-0c0c0c0c" || w.things() != "" {
+		t.Errorf("%+v %v, left %q", s, err, w.things())
+	}
+	ok, out, errs := w.run(cmdStart, "", w.own("aws", "--subnet", "subnet-0a0a0a0a", "--dry-run", "--name", "tie-v")...)
+	if !ok {
+		t.Error(errs)
+	}
+	if runtime.GOOS != "windows" {
+		wants(t, "dry run", out, "TIE_GROUP=$(aws ec2 create-security-group", "--group-id $TIE_GROUP ", "--security-group-ids $TIE_GROUP ")
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--subnet", "subnet-0b0b0b0b"}, "subnet-0b0b0b0b has no internet gateway"},
+		{[]string{"--subnet", "subnet-0c0c0c0c"}, "has no subnet subnet-0c0c0c0c in us-east-2"},
+		{[]string{"--subnet", "vpc-1"}, "a subnet's id on aws"},
+	} {
+		if ok, _, errs := w.run(cmdStart, "", w.own("aws", append(c.args, "--yes", "--account", accounts["aws"])...)...); ok || !strings.Contains(errs, c.want) || strings.Contains(w.log(), "create-") {
+			t.Errorf("%q: %v\n%s", c.args, ok, errs)
+		}
+	}
+	if ok, _, errs := w.run(cmdStart, "", w.own("google", "--subnet", "subnet-0a0a0a0a")...); ok || !strings.Contains(errs, "start makes a network of its own") {
+		t.Errorf("google: %v\n%s", ok, errs)
+	}
+}
+
 func TestQuotaOnAWS(t *testing.T) {
 	w := newWorld(t, up)
 	w.write("quota", "") // the stand-in says 0
@@ -1048,4 +1149,15 @@ func TestQuotaOnAWS(t *testing.T) {
 	if ok || w.things() != "" || !strings.Contains(errs, "may have 0 vCPUs") || !strings.Contains(errs, "On-Demand Standard") || strings.Contains(w.log(), "create") {
 		t.Errorf("%v %q\n%s", ok, w.things(), errs)
 	}
+	// the limit comes first, with the number and where to ask, also when nobody has ever changed it
+	w = newWorld(t, up)
+	w.write("novpc", "")
+	w.write("fail", "service-quotas get-service-quota|An error occurred (NoSuchResourceException)")
+	const image = "ghcr.io/x/y@sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+	ok, _, errs = w.run(cmdStart, "", "aws", "--no-proof", "--gpu", "g6.2xlarge", "--image", image, "--allow", "203.0.113.5", "--dry-run")
+	if ok {
+		t.Errorf("no limit at all:\n%s", errs)
+	}
+	wants(t, "a new account", errs, "may have 0 vCPUs of G machines in us-west-2, and this needs 8", "https://us-west-2.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-DB2E81BA ",
+		"request-service-quota-increase --service-code ec2 --quota-code L-DB2E81BA --desired-value 8 --region us-west-2")
 }

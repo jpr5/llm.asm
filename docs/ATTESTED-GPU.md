@@ -9,7 +9,7 @@ You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS sign
 - `tie`, from v0.8.7 on: [get it, and check its signature](START.md#get-tie).
 - An AWS account, and its tool `aws`, signed in, from May 2025 or later.
 - Room for 4 vCPUs of "Running On-Demand G and VT instances" in us-west-2.  AWS's default is 0, and it decides about more, so ask first.  `tie` looks before it creates anything, and says where to ask.
-- The region's default VPC, and [the rights](START.md#in-a-companys-aws-account).
+- The region's default VPC, or [a subnet of yours](START.md#in-a-companys-aws-account), and [the rights](START.md#in-a-companys-aws-account).
 - `jq` and `curl`.  For the last check also Docker, with 5 GB of room on the disk.
 
 ## 1. Start it

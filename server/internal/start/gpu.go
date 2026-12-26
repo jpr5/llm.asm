@@ -226,6 +226,7 @@ func gpuCloudInit(s *Server) ([]byte, error) {
 	}, file{"/etc/tie/token", "0400", s.Token + "\n"},
 		file{"/usr/local/sbin/tie-gpu", "0755", gpuDriver},
 		file{"/usr/local/sbin/" + keyProgram, "0755", sayKey})
+	c.Bootcmd = offAfter(s)
 	if err := prepare(&c); err != nil {
 		return nil, err
 	}

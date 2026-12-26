@@ -247,6 +247,55 @@ func TestGPUCloudInit(t *testing.T) {
 	}
 }
 
+func TestMinutes(t *testing.T) {
+	for v, want := range map[string]int{"10m": 10, "90m": 90, "2h": 120, "1h30m": 90, "3d": 4320, "6d": 8640,
+		"": 0, "2": 0, "9m": 0, "7d": 0, "145h": 0, "-2h": 0, "90s": 0, "2h30s": 0, "1.5d": 0, "d": 0, "2 h": 0} {
+		if got, err := Minutes(v); got != want || (err == nil) != (want > 0) {
+			t.Errorf("%q: %d %v", v, got, err)
+		}
+	}
+	for m, want := range map[int]string{10: "10 minutes", 60: "1 hour", 90: "1 hour 30 minutes", 1501: "1 day 1 hour 1 minute"} {
+		if got := (&Server{OffAfter: m}).Off(); got != want {
+			t.Errorf("%d: %q", m, got)
+		}
+	}
+}
+
+// Who ends a machine: on AWS itself, and nothing else gets a limit there.
+func TestOffAfterUserData(t *testing.T) {
+	for _, c := range []struct {
+		cloud, kind string
+		want        string
+	}{{"aws", Container, `"--on-boot=90min"`}, {"aws", GPULinux, `"--on-boot=90min"`}, {"aws", GPU, "\nTIE_OFF_AFTER=90\n"}, {"google", Container, ""}, {"google", NoOS, ""}, {"azure", Container, ""}} {
+		for _, off := range []int{90, 0} {
+			_, b, err := (&Server{Cloud: c.cloud, Kind: c.kind, OffAfter: off, Image: "x/y:1"}).UserData()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if has := strings.Contains(string(b), "90"); has != (off > 0 && c.want != "") || has && !strings.Contains(string(b), c.want) {
+				t.Errorf("%s %q, %d minutes:\n%s", c.cloud, c.kind, off, b)
+			}
+		}
+	}
+}
+
+func TestLinesWithGroup(t *testing.T) {
+	cmds := [][]string{{"aws", "ec2", "create-security-group", "--group-name", "a b"}, {"aws", "x", "--group-id", newGroup}}
+	if l := lines(cmds, "linux"); l[0] != "TIE_GROUP=$(aws ec2 create-security-group --group-name 'a b')" || l[1] != "aws x --group-id $TIE_GROUP" {
+		t.Errorf("%q", l)
+	}
+	if l := lines(cmds, "windows"); l[0] != "$TIE_GROUP = aws ec2 create-security-group --group-name 'a b'" || l[1] != "aws x --group-id $TIE_GROUP" {
+		t.Errorf("%q", l)
+	}
+	if l := lines(cmds[:1], "linux"); strings.Contains(l[0], "TIE_GROUP") {
+		t.Errorf("%q", l)
+	}
+	s := &Server{VPC: "vpc-1"}
+	if Made(cmds[0], []byte("None\n"), s) == nil || Made(cmds[0], []byte("sg-0a0a0a0a\n"), s) != nil || Fill(cmds[1], s)[3] != "sg-0a0a0a0a" || cmds[1][3] != newGroup {
+		t.Errorf("%+v %q", s, cmds)
+	}
+}
+
 // Only a line of the program that says the key counts, and the last one.
 func TestKeyOnConsole(t *testing.T) {
 	a, b := strings.Repeat("0a", 32), strings.Repeat("1b", 32)

@@ -80,7 +80,7 @@ Build the image if you need to, on x86-64 Linux with nasm, binutils, make, pytho
 WEIGHTS=Qwen3-4B-Q4_K_M.gguf MODEL_NAME=qwen3-4b sh scripts/gpu/container.sh amd-v710 IMAGE
 ```
 
-`scripts/tie build ... --form container --gpu amd-v710` adds the licences and the
+`tie build ... --form container --gpu amd-v710` adds the licences and the
 build manifest.
 
 Prepare the machine (Ubuntu, as root, at every boot).  This takes the card from

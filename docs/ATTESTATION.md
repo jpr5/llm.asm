@@ -13,7 +13,7 @@ Not in the default images: the server links the TPM and SEV-SNP code only
 when built with `-tags attest` ([Building](#building-an-image-that-attests)). The
 published images, and anything built without `--attest`, have none; there
 `TIE_ATTEST=1` stops the server at start ("this image
-was built without attestation; build with scripts/tie build --attest") and
+was built without attestation; build with tie build --attest") and
 `GET /v1/attestation` answers 404. Off at run time too until asked for;
 exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
@@ -115,8 +115,8 @@ image, where nothing else runs, removes this layer
 ## Building an image that attests
 
 ```bash
-scripts/tie build FILE.gguf --name NAME ... --attest          # a model of your own
-scripts/tie build --row ROW --form server --attest            # a row of models.tsv, into a file (--push: a registry)
+tie build FILE.gguf --name NAME ... --attest                  # a model of your own
+tie build --row ROW --form server --attest                    # a row of models.tsv, into a file (--push: a registry)
 make image-server ATTEST=1 ...                                # the Dockerfile directly
 make build/server/server-attest-linux-amd64                   # the server binary alone
 ```
@@ -274,8 +274,8 @@ none); `--efi`, `--image-digest` and `--config` need evidence from the
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
 on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
 `tie verify` takes `--attest`, `--receipt` or both (the receipt against evidence it asks for
-now), and refuses an option that nothing in the command would check.  `scripts/tie verify` takes them too, but
-not with `--url` or `--image`, which are checks of its own. `--model FILE` beside them is the model you expect.
+now), and refuses an option that nothing in the command would check.  They don't go
+with `--url` or `--image`, which are checks of their own. `--model FILE` beside them is the model you expect.
 
 ### Whose machine it is
 
@@ -1263,7 +1263,7 @@ tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm
     [--receipt answer.json --request request.json]
 ```
 
-`scripts/tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
+`tie build ... --form raw` writes `IMAGE.img.expect.json` beside the image.  Take it from whoever built the image, not from
 the server you check.
 
 - **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  `publish-aws.sh` and the import image do that now.  An AMI that exists
@@ -1696,7 +1696,7 @@ mixes parts of two starts, two GPUs and two VMs, and each fails on its own line.
   the entry on Secure Boot or on the command line, and then it no longer shows that entry. It never showed a false one.
   Secure Boot was off, as on every stock image. The evidence is not in the repository, as Google's certificate in it names our
   project and VM; its boot log is (`testdata/google-g4-ubuntu.eventlog`, checked by `TestGoogleG4Log`).
-- Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
+- Not tested: `tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
   two pinned checks; AWS eu-west-1, r6a and larger sizes

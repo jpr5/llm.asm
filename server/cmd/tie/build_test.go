@@ -816,8 +816,8 @@ func runTie2(args ...string) (int, string) {
 	return c.ProcessState.ExitCode(), string(out)
 }
 
-// What is wrong with the options is the script's words, and its exit status.
-func TestBuildRefusalsAsTheScript(t *testing.T) {
+// What is wrong with the options is said in words, with exit status 2.
+func TestBuildRefusals(t *testing.T) {
 	s := newFakeRegistry(t)
 	b := newBuilder(t, s)
 	model := write(t, b.dir, "model.gguf", string(smallModel("llama", "<|start_header_id|>", []string{"a", "b"}, []int32{1, 1}).bytes()))
@@ -841,32 +841,12 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 		{append([]string{model, "--platforms", "linux/s390x"}, base...), "--platforms: linux/arm64 and/or linux/amd64"},
 		{append([]string{model, "--push", "ghcr.io/me"}, base...), "--push REGISTRY/OWNER/NAME"},
 	} {
-		var said [2]string
-		for i, name := range []string{os.Args[0], "python3"} {
-			if _, err := exec.LookPath(name); err != nil {
-				continue
-			}
-			args := append([]string{"build", "--out", filepath.Join(b.dir, fmt.Sprint("out", i))}, c.args...)
-			if i == 0 {
-				args = append(args, "--parts", b.parts)
-			} else {
-				args = append([]string{"../../../scripts/tie"}, args...)
-			}
-			x := exec.Command(name, args...)
-			x.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
-			var stderr bytes.Buffer
-			x.Stderr = &stderr
-			x.Run()
-			said[i] = stderr.String()
-			if x.ProcessState.ExitCode() != 2 || !strings.Contains(said[i], c.want) {
-				t.Errorf("%q, %s: exit %d, want %q\n%s", c.args, name, x.ProcessState.ExitCode(), c.want, said[i])
-			}
-		}
-		if said[1] != "" && said[0] != said[1] {
-			t.Errorf("%q\nthis program: %s\nscripts/tie: %s", c.args, said[0], said[1])
+		code, out := runTie(t, append([]string{"build", "--out", filepath.Join(b.dir, "out"), "--parts", b.parts}, c.args...)...)
+		if code != 2 || !strings.Contains(out, c.want) {
+			t.Errorf("%q: exit %d, want 2 and %q\n%s", c.args, code, c.want, out)
 		}
 	}
-	// what only this program refuses, before it reaches a label, a notice or a command
+	// refused before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
 		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--dry-run"}, {"--push"}, {"--form", "eval"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {

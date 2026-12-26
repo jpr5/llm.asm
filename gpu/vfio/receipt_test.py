@@ -7,7 +7,7 @@ Replay receipts (docs/RECEIPTS.md) of the GPU container: TIE's Go server in fron
 same server in front of the CPU engine. Per model:
 
   bytes    the receipt of every request is the CPU's, byte for byte, but for "created" and "output"
-  replay   scripts/tie replay: a GPU receipt on the GPU server matches; on the CPU server, and a CPU
+  replay   tie replay: a GPU receipt on the GPU server matches; on the CPU server, and a CPU
            receipt on the GPU server, nothing but the output differs
   refused  in fast mode, in the CPU server's words; a field the GPU engine refuses, with its reason
 
@@ -17,7 +17,7 @@ the replays match in both directions. The no-OS image has the same test: bm_test
 
 The Mac's engine and the CPU engines run on different systems: --record writes one engine's answers to
 DIR/MODEL.json, and --recorded holds another one to those, on another machine, and replays their receipts on
-it (scripts/metal/test_receipt.sh). --tie: the compiled tie too, which has to say what scripts/tie says; both
+it (scripts/metal/test_receipt.sh). --tie: the compiled tie too, which has to say what tie says; both
 also start the server themselves (tie replay --engine).
 
 MODEL.gguf.ple beside a model is its second file (Qwen4's PLE table).
@@ -35,7 +35,7 @@ import time
 import urllib.error
 import urllib.request
 
-TIE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "tie")
+TIE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "build", "tie")
 U = lambda t: {"role": "user", "content": t}
 REQUESTS = [
     ("greedy", {"messages": [U("Name three rivers.")], "max_tokens": 12, "seed": 5}),
@@ -147,7 +147,7 @@ def main():
     ap.add_argument("--recorded", metavar="DIR")
     ap.add_argument("--ctx", type=int, default=CTX)
     ap.add_argument("--same", action="store_true")
-    ap.add_argument("--tie", type=os.path.abspath)
+    ap.add_argument("--tie", type=os.path.abspath, default=os.path.abspath(TIE))
     ap.add_argument("models", nargs="+")
     a = ap.parse_args()
     if a.record and a.recorded or (bool(a.cpu) == bool(a.gpu)) == bool(a.record or a.recorded) or not (a.cpu or a.gpu):
@@ -169,14 +169,9 @@ def main():
             for name, b in (("answer", answer.encode()), ("request", body)):
                 with open(os.path.join(td, name), "wb") as f:
                     f.write(b)
-            said = []
-            for cmd in [[sys.executable, TIE]] + ([[a.tie]] if a.tie else []):
-                r = subprocess.run(cmd + ["replay", os.path.join(td, "answer"), os.path.join(td, "request"), *on],
-                                   capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build))
-                said.append((r.returncode, (r.stdout + r.stderr).strip()))
-            if said[0] != said[-1]:
-                check("the compiled tie says what scripts/tie says", False, "%r, %r" % (said[-1], said[0]))
-            return said[0][0], said[0][1].split("\n")[0]
+            r = subprocess.run([a.tie, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), *on],
+                               capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build))
+            return r.returncode, (r.stdout + r.stderr).strip().split("\n")[0]
 
         for m in a.models:
             name = os.path.basename(m)

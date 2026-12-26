@@ -41,7 +41,7 @@ memory, hang, or let the file's text control a terminal. What the model then
 answers is up to whoever made the file: nothing here tells a good model from a
 bad one.
 
-Attestation (container, optional: an image built with `scripts/tie build
+Attestation (container, optional: an image built with `tie build
 --attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM,
 verified on Azure, AWS and Google Cloud, or an Intel TDX one, verified on
 Azure and Google Cloud) takes the
@@ -214,7 +214,7 @@ Container (`server/`):
   Go's standard library is linked (CI checks `go version -m` and the
   symbol table). The attestation code (go-tpm, go-sev-guest,
   `server/internal/attest`) is linked
-  only into a server built with `-tags attest` (`scripts/tie build
+  only into a server built with `-tags attest` (`tie build
   --attest`); the default build refuses `TIE_ATTEST` at start. The published images are default builds.
 - Attestation (images built with `--attest`; `TIE_ATTEST=1`, off by default): the engine, the server,
   the build manifest, the model and, with TLS, the certificate's public key
@@ -256,7 +256,7 @@ match stops the start ([server/README.md](../server/README.md#model-check-at-sta
 
 Chat templates: neither engine nor server interprets one. The engine
 renders its own built-in templates and refuses a Qwen file whose template
-is not on its list of hashes. `scripts/tie build` may put a known
+is not on its list of hashes. `tie build` may put a known
 template's text into a user's file in place of an unknown one that renders
 the same; that rendering runs once, at build time, on the builder's own
 machine, in jinja2's sandbox (a version with a known hole is refused) and in a process
@@ -315,7 +315,7 @@ of its own with a limit on time and, on Linux, memory, never in an image
   its check file too. Against that stand the sha256 and the signature of
   the release, to be checked when the file is copied; `GET /v1/build` and
   `/licenses/BUILD.JSON` record the sha256 and an exact-mode reference
-  answer (`scripts/tie verify`). A file without a check file is served
+  answer (`tie verify`). A file without a check file is served
   and reported as unverified, and `TIE_VERIFY=0` (container) or
   `verify=0` (`LLM.CFG`) turns the check off. A container built with
   `--attest` and run with `TIE_ATTEST=1` hashes the file at start and

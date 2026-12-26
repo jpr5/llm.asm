@@ -30,7 +30,7 @@ rm) ;;
 esac
 `
 
-func TestVerifyAsTheScript(t *testing.T) {
+func TestVerify(t *testing.T) {
 	dir := t.TempDir()
 	image := filepath.Join(dir, "image")
 	os.Mkdir(image, 0o755)
@@ -97,7 +97,7 @@ func TestVerifyAsTheScript(t *testing.T) {
 		{"no labels", func() { put("labels", "null") }, []string{"--image", "x"}, 1, "FAIL label build.manifest.sha256"},
 		{"another chat", func() { put("chat", "Hi\n") }, []string{"--image", "x", "--rerun"}, 1, "FAIL re-run on linux/amd64: chat text identical"},
 		{"no manifest inside", func() { os.Remove(image + "/BUILD.JSON") }, []string{"--image", "x", "--manifest", good}, 0, "note: x has no build manifest; checking it against"},
-		{"no manifest at all", func() { os.Remove(image + "/BUILD.JSON") }, []string{"--image", "x"}, 2, "x has no /licenses/BUILD.JSON (built before scripts/tie): give --manifest"},
+		{"no manifest at all", func() { os.Remove(image + "/BUILD.JSON") }, []string{"--image", "x"}, 2, "x has no /licenses/BUILD.JSON: give --manifest"},
 		{"no model inside", func() {
 			m := strings.Replace(manifest, `"model":{`, `"model":{"url":"https://x",`, 1)
 			put("BUILD.JSON", m)
@@ -117,19 +117,19 @@ func TestVerifyAsTheScript(t *testing.T) {
 		}
 		asked = ""
 		mu.Unlock()
-		code, out := checkBoth(t, append([]string{"verify", "--token", "secret"}, c.args...)...)
+		code, out := runTie(t, append([]string{"verify", "--token", "secret"}, c.args...)...)
 		if code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q\n%s", c.what, code, c.code, c.want, out)
 		}
 		mu.Lock()
 		asked := asked
 		mu.Unlock()
-		if l := strings.SplitAfter(asked, "\n"); asked != "" && len(l) > 4 && (l[0] != l[2] || l[1] != l[3] || !strings.HasPrefix(asked, "GET /v1/build Bearer secret ")) {
+		if asked != "" && !strings.HasPrefix(asked, "GET /v1/build Bearer secret ") {
 			t.Errorf("%s: asked\n%s", c.what, asked)
 		}
 	}
 
-	// what only this program says with a line
+	// what stops it
 	for _, c := range []struct {
 		what   string
 		change func()

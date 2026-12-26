@@ -472,7 +472,7 @@ ops_probe:
 ; 27B files); in exact mode also more than four, a number of value heads that is no
 ; power of two, or ssm_alpha not Q8_0. 3: such a file that has run on this GPU
 ; (q35_ran), so ours or no engine's. 2: F32 ssm_alpha alone, in fast mode. 0: none of
-; these. scripts/tie's gpu_check has the same rules, but for the GPU, which it can't know.
+; these. tie's gpu_check has the same rules, but for the GPU, which it can't know.
 ; A mixture of experts with F32 ssm_alpha is Qwen3.6-35B-A3B's kind: 0 on the GPUs that have
 ; run it (q36_sms), in either mode
 q35_untried:

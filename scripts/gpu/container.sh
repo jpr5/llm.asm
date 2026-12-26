@@ -1,5 +1,5 @@
 #!/bin/sh
-# container.sh FAMILY TAG -- TIE's GPU container form (scripts/tie build
+# container.sh FAMILY TAG -- TIE's GPU container form (tie build
 # --form container --gpu FAMILY): an image FROM scratch that drives the GPU
 # itself, through VFIO, with no NVIDIA kernel driver on the host or in it,
 # behind the same front end as the CPU images:
@@ -41,7 +41,7 @@
 #   GPU_PROGRAM=FILE    a tie-gpu built already by vfio.sh FAMILY
 #   HTTP_PORT (8080)    the port the server listens on (LISTEN)
 #   OCI_OUT=FILE        also docker save the image there
-#   LABELS_FILE=FILE    more labels, one KEY=VALUE a line (scripts/tie build)
+#   LABELS_FILE=FILE    more labels, one KEY=VALUE a line (tie build)
 #   ATTESTED=FILE       push it to TAG with buildx's SBOM and provenance beside it,
 #                       and write buildx's metadata (the digest) to FILE: for a
 #                       release (gpu-container.yml), whose TAG is in a registry

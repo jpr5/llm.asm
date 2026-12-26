@@ -2,17 +2,18 @@
 # Status badges: tested = we ran that command as written; untested = not yet.
 summary: Turn a fine-tune of a supported model into the same container, AMI and bare-metal images TIE ships, with tie build, on your own machine.
 
+# (what ran as written before tie took the place of the script: all of them; the outputs below are from then)
 status:
-  setup: tested
+  setup: untested
   merge: tested
   convert: tested
-  check: tested
-  build: tested
-  run: tested
-  verify: tested
-  fidelity: tested
+  check: untested
+  build: untested
+  run: untested
+  verify: untested
+  fidelity: untested
 
-# One per architecture scripts/tie builds (ARCH_BUILD); models.rb stops if they differ.
+# One per architecture tie builds (archBuild in server/internal/imagebuild/rules.go); models.rb stops if they differ.
 archs:
   - id: qwen3
     status: tested

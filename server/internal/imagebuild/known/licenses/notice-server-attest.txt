@@ -1,4 +1,4 @@
-  Built with attestation (scripts/tie build --attest), it also links:
+  Built with attestation (tie build --attest), it also links:
   github.com/google/go-tpm: License: Apache-2.0 (APACHE-2.0.TXT).
   Copyright (c) 2018, Google LLC. No NOTICE file.
   github.com/fxamacker/cbor: License: MIT (the text in MIT-LLMASM.TXT).

@@ -24,7 +24,7 @@
 #                 HTTP API on the cards the platform drives (virtio-net, ENA,
 #                 gVNIC, netvsc), else the serial console prompt.
 #   arm64         the same for ARM64 (aarch64/baremetal, BOOTAA64.EFI).
-#   ga10x, ad10x, gb20x  the no-OS GPU image (scripts/gpu/image.sh, scripts/tie build
+#   ga10x, ad10x, gb20x  the no-OS GPU image (scripts/gpu/image.sh, tie build
 #                 --gpu): TIE's x86 platform with the GPU engine and NVIDIA's GSP
 #                 firmware, fetched and checked by scripts/gpu/firmware.sh.
 #                 ga10x: GA102 (A10G, RTX 30xx); ad10x: AD102 / AD104 (L4,

@@ -28,7 +28,7 @@
 #   DEBS=DIR        where the packages are kept (default: build/gpu/cc-image-debs)
 #   VERSION=, REVISION=  the release without the v and the commit, for
 #                   BUILD.JSON: receipts name them (default: this checkout's, as
-#                   scripts/tie takes them)
+#                   tie takes them)
 #   NAME=NAME       default: tie-g4, with -test for the two settings below
 #   GPU=none        for tests: an image that starts without a card. It gives no
 #                   evidence. The setting is in the signed command line

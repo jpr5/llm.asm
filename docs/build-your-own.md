@@ -14,41 +14,20 @@ It does four things, in order:
 3. **Writes a build manifest**: the model file's sha256, where it came from, its licence, the build recipe and that reference answer.
 4. **Writes the images**, with the manifest inside every one of them.
 
-## tie and scripts/tie
+## What it's made of
 
-There are two programs, and they build the same image from the same model.
+[The program `tie`](START.md) is one file for Mac, Linux and Windows.  It puts your model beside the engine and the server that its release published.  Their digests are built into it, and nothing is compiled.
 
-| | `tie build` | `scripts/tie build` |
-|---|---|---|
-| What it is | [the program `tie`](START.md), one file for Mac, Linux and Windows | a Python script in this repository |
-| The engine and the server | the ones that the release published.  Their digests are built into the program | compiled from the checkout |
-| Needs | nothing but the file.  For the reference answer Linux, or Docker or Podman | a checkout, Docker with buildx, Python 3, git |
-| Container for CPUs, `--eval`, `--attest`, `--push` | yes | yes |
-| Without an operating system, `--raw` | yes, if the release published its boot files on their own | yes |
-| The disk for confidential VMs, `--raw amd64-attest` | yes, if the release published its boot files on their own | our own rows only |
-| Container for NVIDIA GPUs, `--gpu nvidia-linux --form container` | yes | yes |
-| Without an operating system for NVIDIA GPUs, `--gpu FAMILY` | yes, if the release published its boot files on their own | yes |
-| Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | yes, in a checkout | yes |
-| An AMI, `--ami` | yes, also of the disks for NVIDIA GPUs | yes, of the raw images |
-| Rows of our own releases, `--row` | yes, in a checkout | yes |
-| An engine or a server that you changed | yes, the files that you compiled ([below](#an-engine-that-you-changed)) | yes |
+**It is attached to each release from v0.8.7 on.**  Built from source with `make tie`, it knows no published engine, so its `build` refuses and says so, unless you give it [programs of your own](#an-engine-that-you-changed).  `check`, `raw-memory`, `chip` and `verify` work.
 
-**The program `tie` is attached to each release from v0.8.7 on.**  For an earlier one, use `scripts/tie build` in a checkout of its tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so, unless you give it [programs of your own](#an-engine-that-you-changed).  `check`, `raw-memory`, `chip` and `verify` work.
+**The disks without an operating system need boot files** (`--raw`, and `--gpu` but for `nvidia-linux`).  A release that publishes them does so in an image of its own, `parts-vVERSION`.  If yours has none, `build` says so.
 
 ## Before you start
-
-For `tie build`:
 
 - The program.
 - For the reference answer: on Linux nothing more, though it uses Docker or Podman when they are there.  On a Mac or on Windows Docker or Podman.  Without them `--skip-reference` builds without that answer, and `verify` then has nothing to compare an answer with.
 - For a Qwen file with a chat template that the engine doesn't know: Python 3 with `jinja2` ([Chat templates](#chat-templates)).
-
-For `scripts/tie build`:
-
-- A clone of this repository at a release tag (the engine version is taken from the tag).
-- Docker with buildx. Both platforms build on either kind of host without emulation.
-- Python 3, and `jinja2` as above.
-- For `--raw`: nothing more. A Linux host with `nasm`, `mtools`, `dosfstools`, `gdisk` and binutils for the image's architecture uses its own; elsewhere the boot file and the disk are made in a container (`scripts/dist/raw-tools.Dockerfile`). For `--ami`: the AWS CLI and an S3 bucket (`BUCKET`), as in [DISTRIBUTION.md](DISTRIBUTION.md#your-own-ami).
+- For `--ami`: the AWS CLI, signed in to your account, and an S3 bucket (`BUCKET`), as in [DISTRIBUTION.md](DISTRIBUTION.md#your-own-ami).
 
 ## From a fine-tune to a GGUF file
 
@@ -82,8 +61,6 @@ Q4_K_M or Q8_0 are the types to pick. Others load, see [Weight types](#weight-ty
 tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [options]
 ```
 
-The options are the same for `scripts/tie build`, but where the table names one of the two.
-
 | Option | |
 |---|---|
 | `FILE.gguf` or a URL | the model; a URL needs `--sha256` |
@@ -95,13 +72,13 @@ The options are the same for `scripts/tie build`, but where the table names one 
 | `--platforms` | default `linux/arm64,linux/amd64` |
 | `--eval` | also the `eval` image (engine and model, no server) |
 | `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)).  Beside each is `IMAGE.img.expect.json`, what the image has to prove where it can (`tie verify --expect`) |
-| `--raw amd64-attest` | `tie` only: the disk for confidential VMs, AMD SEV-SNP and Intel TDX ([ATTESTATION.md](ATTESTATION.md)) |
-| `--form raw` | `tie` only: the disks alone, without the container images |
+| `--raw amd64-attest` | the disk for confidential VMs, AMD SEV-SNP and Intel TDX ([ATTESTATION.md](ATTESTATION.md)) |
+| `--form raw` | the disks alone, without the container images |
 | `--ami` | also a private AMI of each disk in your account, by the AWS CLI (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`).  The disk passes through the bucket, and is deleted there afterwards.  For `arm64`, `amd64`, `nvidia-ga10x` and `nvidia-ad10x` |
 | `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--out DIR` | another folder than `build/tie/NAME/` |
 | `--skip-reference` | no reference answer |
-| `--engine FILE`, `--server FILE` | `tie` only: programs that you compiled, in place of the release's ([below](#an-engine-that-you-changed)) |
+| `--engine FILE`, `--server FILE` | programs that you compiled, in place of the release's ([below](#an-engine-that-you-changed)) |
 | `--attest` | the server image can attest on an AMD SEV-SNP or Intel TDX confidential VM, or on AWS Graviton, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
 | `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. In a checkout with Docker also `amd-v710`, for AMD's Radeon PRO V710 ([docs](GPU-AMD.md)), and `nvidia-ga10x` and `nvidia-ad10x`, which run without NVIDIA's driver: no release publishes their programs, so they are compiled |
 | `--gpu FAMILY` | also the disk without an operating system for an NVIDIA GPU: `nvidia-ga10x` (A10G), `nvidia-ad10x` (L4, L40S), `nvidia-gb20x` (Blackwell), or several with commas.  With `--form gpu` the disks alone.  They carry NVIDIA's firmware for the GPU, unmodified, with NVIDIA's licence beside it: whoever you give a disk to has to get both |
@@ -116,11 +93,11 @@ docker load -i build/tie/NAME/NAME-server.oci.tar     # needs Docker's container
 docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 <the tag it printed>
 ```
 
-The same input gives the same image from `tie build`, bit for bit: the times in it are the release's, and nothing is drawn at random.  An image of `scripts/tie build` has the same files, settings and labels, but Docker writes the time of the build into it, and an SBOM and a build record beside it, which `tie build` doesn't make.
+The same input gives the same image, bit for bit: the times in it are the release's, and nothing is drawn at random.
 
 `tie build` holds the engine and the server that it downloads against the digests built into it, and the registry can't hand out others.  They are kept in `~/.cache/tie` (`TIE_CACHE`).
 
-`scripts/tie build` with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
+The Python script that `tie build` replaced, with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
 
 Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAME server` with your own key, or keyless from your CI.
 
@@ -157,7 +134,7 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
 
-`tie check FILE.gguf` runs the checks alone (`scripts/tie check` prints the same); with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused), about how much memory the machine needs on each architecture and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk.
+`tie check FILE.gguf` runs the checks alone; with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused), about how much memory the machine needs on each architecture and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk.
 
 ## Chat templates
 
@@ -223,8 +200,6 @@ tie verify --image IMAGE --platform linux/arm64 --rerun
 tie verify --model my-model-Q4_K_M.gguf --manifest BUILD.JSON
 ```
 
-`scripts/tie verify` prints the same.
-
 Exit status 0: everything you asked for was checked and passed.  1: a check failed.  2: it could not run, or an option does not apply.  3: `--rerun` had nothing to run, because the image has no model in it or the manifest no reference (`--skip-reference`), and the rest passed.
 
 `TIE_EXACT=1`: the server otherwise picks faster modes on some CPUs (ARM, AMX and AVX-512 x86), which are not exact.
@@ -250,10 +225,10 @@ They start from Qwen3-1.7B's measured figures ([MODELS.md](MODELS.md#quality): Q
 
 ## How our releases use it
 
-The release workflow builds every published image with `scripts/tie build --row ROW --form server|eval|raw` (a row of [models.tsv](../scripts/dist/models.tsv)): the same checks, reference answer and manifest, then the same scripts. A dry run (`workflow_dispatch` with `dry_run`) builds and tests all of it without pushing, signing or publishing; with `compare_ref` it also builds each artifact the way that ref did and lists what differs, file by file ([DISTRIBUTION.md](DISTRIBUTION.md#scripts)).
+The release workflow builds every published image with `tie build --row ROW --form server|eval|raw|gpu|container` (a row of [models.tsv](../scripts/dist/models.tsv)): the same checks, reference answer and manifest.  With `--row`, in a checkout, the programs are compiled there with Docker. A dry run (`workflow_dispatch` with `dry_run`) builds and tests all of it without pushing, signing or publishing; with `compare_ref` it also builds each artifact the way that ref did and lists what differs, file by file ([DISTRIBUTION.md](DISTRIBUTION.md#scripts)).
 
 ## Tested and not tested
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container of `tie build` on a GPU (its files are the ones of `scripts/tie build`); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end; `--push` to a registry other than a local one; signing a user build with a user key; a GPU container or GPU disk on a GPU (their files are the ones that the release's scripts make); `tie build` on Windows; with Podman; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

@@ -1151,7 +1151,7 @@ Server chips without a row, which take `r2pf512` + `q4r1`: Arm's Neoverse N3
 (0x41/0xd8e, Google's N4A), Ampere's AmpereOne (0xc0/0xac3 and 0xac4),
 NVIDIA's Olympus (0x4e/0x010), HiSilicon's Kunpeng (0x48/0xd01, 0xd02, 0xd06)
 and Fujitsu's A64FX (0x46/0x001). None of them was measured.
-`scripts/tie chip --bench` times the kernels on such a machine.
+`tie chip --bench` times the kernels on such a machine.
 
 CLI (fast default build only): `--kernel <name>` forces a kernel (unknown
 name: message listing the names, exit 1); `--midr <hex>` replaces the sysfs

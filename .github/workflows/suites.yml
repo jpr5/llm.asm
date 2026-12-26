@@ -126,10 +126,10 @@ jobs:
           path: build/ci-logs/
           if-no-files-found: ignore
 
-  # tie build puts a model beside a release's engine and server, scripts/tie build compiles
+  # tie build puts a model beside a release's engine and server, the release's scripts compile
   # them: the images have the same files, settings and labels (scripts/dist/test_tie_build.py)
   tie-build:
-    name: tie build = scripts/tie build
+    name: tie build = the release's scripts
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

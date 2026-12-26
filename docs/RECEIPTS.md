@@ -31,13 +31,13 @@ A request that cannot have a receipt is refused with a 400 and the code `receipt
 ## Replaying
 
 ```bash
-scripts/tie replay answer.json request.json --url http://localhost:8080 --model model.gguf
-scripts/tie replay answer.json request.json --engine build/asm-llm --model model.gguf
+tie replay answer.json request.json --url http://localhost:8080 --model model.gguf
+tie replay answer.json request.json --engine build/asm-llm --model model.gguf
 ```
 
 The compiled `tie` (`make tie`) has the same command, `tie replay`: the same options, output and exit status, without Python.
 
-The first asks a running server, a container or a bare-metal image. `--model` is your copy of the model file: its SHA-256 has to be the receipt's. Without it, that the server ran this file is the server's word, and a note says so. Qwen4 has a second file, its PLE table: `--ple FILE`, in both forms. The second starts the server on this machine with that engine and model, in exact mode, and stops it afterwards: on Linux `build/asm-llm`, on a Mac `build/metal/tie-metal`. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it, `tie` doesn't). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. Where the file is an answer with no text in it, a note says so; one that has a name twice, or its text under another name than `choices`, is refused. `scripts/tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
+The first asks a running server, a container or a bare-metal image. `--model` is your copy of the model file: its SHA-256 has to be the receipt's. Without it, that the server ran this file is the server's word, and a note says so. Qwen4 has a second file, its PLE table: `--ple FILE`, in both forms. The second starts the server on this machine with that engine and model, in exact mode, and stops it afterwards: on Linux `build/asm-llm`, on a Mac `build/metal/tie-metal`. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it, `tie` doesn't). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. Where the file is an answer with no text in it, a note says so; one that has a name twice, or its text under another name than `choices`, is refused. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
 
 ```
 MATCH: 24 output tokens, sha256 e0ccaf5d2fa07558637034efdb5b19d68671775f5ca427c268c1d34b96df1c9b, and the same text
@@ -52,7 +52,7 @@ NO MATCH: arithmetic: the receipt has "tie-exact/0.1", the replay "tie-exact/0.2
   the output tokens are the same
 ```
 
-Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt or can't be read, options that don't go together. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. When the tokens differ too, and one of the two releases is from before one that [corrected an error](EXACT.md#corrections-to-01), `scripts/tie replay` says that the correction can be the reason: replay such a receipt on the release that made it. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
+Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt or can't be read, options that don't go together. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. When the tokens differ too, and one of the two releases is from before one that [corrected an error](EXACT.md#corrections-to-01), `tie replay` says that the correction can be the reason: replay such a receipt on the release that made it. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
 
 ## Signed receipts
 
@@ -108,9 +108,9 @@ The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`
 - **That nobody with root in the VM interfered.** Root can read the key from the server's memory, or run another program that has the right digests measured with a key of its own. Someone who rents a confidential VM can do that too, so evidence is worth what you know of the VM it came from: save it yourself, from a server you or someone you trust runs. [ATTESTATION.md](ATTESTATION.md#limits-and-unknowns) has the whole list.
 - **When the answer was given.** `created` is signed, but it is still the server's clock. The key puts the answer after that start of the server, no more.
 - **That the answer is right.**
-- **For a receipt from v0.8.6 or earlier, that the text you hold is the answer.**  It has the fingerprint of the tokens, not of the text, and the check says so.  `scripts/tie replay` with the whole answer compares the text.
+- **For a receipt from v0.8.6 or earlier, that the text you hold is the answer.**  It has the fingerprint of the tokens, not of the text, and the check says so.  `tie replay` with the whole answer compares the text.
 
-A replay and a signature answer different questions. `scripts/tie replay` shows that the answer follows from the model and the request, and trusts nobody. The signature shows which server gave it. `scripts/tie replay` reads signed receipts and leaves the signature alone.
+A replay and a signature answer different questions. `tie replay` shows that the answer follows from the model and the request, and trusts nobody. The signature shows which server gave it. `tie replay` reads signed receipts and leaves the signature alone.
 
 ### The signature
 
@@ -155,7 +155,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `spec` | the version of this format |
 | `model.name` | the name the server gives the model |
 | `model.sha256` | SHA-256 of the model file. `model.ple_sha256`: of its second file (Qwen4's PLE table), only for models that have one |
-| `engine` | `tie`, the release and the source commit. A build that was not made by `scripts/tie build` says `unknown` for the version |
+| `engine` | `tie`, the release and the source commit. A build that was not made by `tie build` says `unknown` for the version |
 | `arithmetic` | the version of exact mode's definition, `tie-exact/` and a number ([EXACT.md](EXACT.md#version)). `0.N`: before the final release, where any release can change it and an answer replays only on the same `0.N`; `N` is a count, so 0.10 comes after 0.9. `1`, `2`, ...: from the final release on, where a version is kept |
 | `mode` | always `exact` |
 | `input.sha256` | SHA-256 of the request body as received, before anything is parsed |
@@ -165,7 +165,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `settings.max_tokens`, `thinking`, `context` | as used, defaults filled in (`thinking` is true for a model that thinks by default); `context` is the server's context length |
 | `settings.kv` | the KV cache's number format (`--kv`): `f32` unless the server was started otherwise |
 | `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen3.8 when it thinks, Qwen4, Muse Glimmer, Inkling 2) |
-| `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `scripts/tie replay` gets the same prompt on another day |
+| `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss, Muse Glimmer), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |
 | `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop` or `length`) |
 | `output.text_sha256` | SHA-256 of the answer's text ([which bytes](#the-text)).  Receipts from v0.8.6 and earlier don't have it |
 | `created` | the answer's `created`: Unix time in seconds |
@@ -232,12 +232,12 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 |---|---|
 | `make test-server` (`receipt_test.go`) | the receipt's exact bytes, streamed and not; off by default; refused in fast mode, by an engine that cannot give the prompt's tokens and after the model file changed; gpt-oss's date; the arithmetic version against the golden suite |
 | `make test-attest` | signed receipts against the TPM simulator, go-sev-guest's test signer and the recorded evidence, through the server's API and `tie verify --receipt`: a good one, streamed and not; a changed one, field by field; one from another start; one whose model, PLE table, engine version or request is another; an unsigned one; evidence with the key written in; an expired certificate; receipts and evidence recorded on confidential VMs on AWS, Azure and Google Cloud (SEV-SNP, and Intel TDX on the last two) and on AWS Graviton, each over two starts of the server ([what was run where](ATTESTATION.md#tested)) |
-| `make test-attest` (`replay_test.go`, `replay_script_test.go`) | `tie replay` and `scripts/tie replay` side by side, against stand-ins for the server: the same exit status and the same output, byte for byte, for each field, setting and refusal, and the same receipt saved |
+| `make test-attest` (`replay_test.go`, `replay_script_test.go`) | `tie replay` against stand-ins for the server: the exit status and the words for each field, setting and refusal, and the receipt saved |
 | `make test-receipt-text-x86`, `test-receipt-text-a64` | the text and its fingerprint in the bare-metal images, whole and in pieces, on the cases of `tests/receipt/text.json`; `make test-server` runs the same cases through the server |
-| `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `scripts/tie replay` matching, and naming each changed field and a changed text, and the compiled `tie` saying the same |
+| `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `tie replay` matching, and naming each changed field and a changed text |
 | `make test-sha256-x86`, `test-sha256-a64` | the bare-metal SHA-256: the official vectors, and Python's `hashlib` on 361 random messages, with the CPU's SHA instructions and without |
 | `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, replays in both directions, the refusals |
 | `make test-gpu-receipt` | the NVIDIA forms without a GPU (root, one 1 GiB hugepage): the container's receipts byte for byte the CPU container's except the output, replays, the refusals; the bare-metal GPU image under QEMU against the container, its model in one file and in parts |
-| `scripts/metal/test_receipt.sh` | the Mac's engine and the CPU engine, each on its own system, each with the other's answers: the same receipts byte for byte, for Qwen3, Qwen3.5, its mixture of experts and Qwen4 with its second file; replays in both directions, by `scripts/tie` and `tie`, on a server and with `--engine`; the refusals.  `make test-metal-receipt-null` does the Mac's part without a GPU, as CI does: everything but the output's fingerprint |
+| `scripts/metal/test_receipt.sh` | the Mac's engine and the CPU engine, each on its own system, each with the other's answers: the same receipts byte for byte, for Qwen3, Qwen3.5, its mixture of experts and Qwen4 with its second file; replays in both directions, on a server and with `--engine`; the refusals.  `make test-metal-receipt-null` does the Mac's part without a GPU, as CI does: everything but the output's fingerprint |
 | `gpu/metal/tests/frames_test.py` | how the Mac's engine reports the prompt's tokens: in order, complete, before anything else, and none for a request it refuses; broken frames at random |
 | `gpu/vfio/receipt_test.py --same` | on a GPU: the container's receipts byte for byte the CPU container's, replays in both directions |

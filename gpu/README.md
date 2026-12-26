@@ -71,7 +71,7 @@ engine linked in place of the CPU one: `build/gpu/bm/FAMILY/BOOTX64.EFI`
 (`nvidia-ga10x`: A10G, AWS g5; `nvidia-ad10x`: L4 and L40S, AWS g6 and g6e,
 GCP G2; `nvidia-gb20x`: RTX PRO 6000 Blackwell, GCP G4 and AWS g7e, below; or
 `null` for testing without a GPU).
-`scripts/tie build MODEL.gguf ... --gpu FAMILY[,FAMILY]` (or `--row ROW
+`tie build MODEL.gguf ... --gpu FAMILY[,FAMILY]` (or `--row ROW
 --form gpu --gpu FAMILY`) makes the product image: `scripts/gpu/image.sh`
 puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
 user data), the model with its `MODEL.CRC`, the licences with `BUILD.JSON`
@@ -80,8 +80,7 @@ on one GPT disk. It takes the GGUFs of the families with a graph program
 ("What the images serve", below); the manifest's `gpu` object names the
 program. They run on TIE's op runtime; a Qwen3.5 file its program does not
 serve (projections of types the sm86 pack has no layout for) runs on
-upstream's Qwen3.5 engine, which the image carries too. Nothing GPU is built without `--gpu`, and a checkout
-without the GPU paths refuses it. `bm.sh image FAMILY
+upstream's Qwen3.5 engine, which the image carries too. Nothing GPU is built without `--gpu`. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
 (`firmware.sh install`). On a USB stick: `buildusb-writeusb.sh MODEL.gguf
@@ -245,7 +244,7 @@ over 24 (`tests/exact/gpu/gen_test.py`): the CPU engine's bytes.  Fast mode
 there: one or two questions to each of these files, to Qwen3.5-4B and, on the
 L40S, to the mixtures; sensible answers.
 
-`docker run --gpus all` with the image `scripts/tie build` makes: Qwen2.5-3B,
+`docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
 Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
 answers.  Both mixtures of experts ran there in fast mode with the file mounted,
 not copied into an image: the same answers as without Docker.
@@ -270,7 +269,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
-  widths do not start, and `scripts/tie build --gpu` refuses them.
+  widths do not start, and `tie build --gpu` refuses them.
 - Qwen3.5 files have 1, 2, 4 or 8 query heads a key and value head.
 - Qwen3.8-27B runs in fast mode on the A10G, L4 and L40S, and in exact mode on the
   L40S: LM Studio's Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).
@@ -287,11 +286,11 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   Q8_0 experts are refused.  Use an L40S for the 31B.
   Of the 12B and the 31B, Q4_K_M files have run ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G, the L4 and the L40S, from ggml-org's MXFP4 file, in both
-  modes.  Any other GPU refuses it.  `scripts/tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
+  modes.  Any other GPU refuses it.  `tie build` also makes a no-OS image of it ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
 - Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,
   in both modes.  Any other GPU refuses it, and so do these with a file whose
   matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
-  `scripts/tie build` also makes a no-OS image of it
+  `tie build` also makes a no-OS image of it
   ([more](../docs/GPU-OPS.md#muse-glimmer)).
 - On AWS the no-OS image reads the model with its own disk driver, 16 requests at a time, after the firmware's
   services have ended (`x86/baremetal/platform/late.asm`).  Elsewhere, and on a volume that isn't FAT32 with clusters of
@@ -307,7 +306,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B and Nemotron 3.5 Lightning (ggml-org's Q4_0 file) run in exact mode on
   the A10G, the L4 and the L40S alone.  Nemotron 3 Nano 30B-A3B, other files of 3.5 Lightning and
-  Granite 4.0-H are switched off until a card has run them.  `scripts/tie build --gpu` takes
+  Granite 4.0-H are switched off until a card has run them.  `tie build --gpu` takes
   no file of yours of these ([more](../docs/GPU-OPS.md#mamba-2-on-sm86-nemotron-3-nemotron-35-granite-40-h)).
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
   which the GPU engine does not read.
@@ -332,7 +331,7 @@ evidence for every receipt, and the CPU engine's receipts replayed on the image.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
-- Qwen4 needs its PLE table, a second file (`scripts/tie build ... --ple FILE`).  The no-OS
+- Qwen4 needs its PLE table, a second file (`tie build ... --ple FILE`).  The no-OS
   image keeps the table in memory, 11.5 GB, and reads the model in pieces where it has to.
   Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
@@ -399,7 +398,7 @@ So a disk of more than 437 MB/s is money lost on a g5.xlarge, and one of more th
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
 parts of 4000 MiB, `MODEL.GGUF`, `MODEL.GGUF.2` ... (`scripts/gpu/image.sh`,
-so `scripts/tie build --gpu`, and `bm.sh image`). The platform reads them as one
+so `tie build --gpu`, and `bm.sh image`). The platform reads them as one
 file and checks all of them against `MODEL.CRC`
 ([docs/BAREMETAL.md](../docs/BAREMETAL.md#models-of-4-gib-and-more)): a part
 that is missing, short or damaged stops the start with its name. Run under
@@ -425,7 +424,7 @@ Not yet: more than one request at a time on the GPU, structured output,
 Qwen4 (docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
-for as forms `gpu-FAMILY` (as `scripts/tie build` writes them for a model of your
+for as forms `gpu-FAMILY` (as `tie build` writes them for a model of your
 own); the release builds, signs and registers those images for the rows of
 `DIST_GPU_ROWS`, and `gpu-amis.yml` makes their AMIs public once each has
 booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU images").
@@ -463,7 +462,7 @@ token, which every request needs.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
-`scripts/tie build ... --form container --gpu nvidia-linux` adds the licences and
+`tie build ... --form container --gpu nvidia-linux` adds the licences and
 the build manifest. One image serves an A10G, an L4, an L40S and, for some
 files, a V100 or an RTX PRO 6000 Blackwell (below). It is
 built FROM scratch: the Go server, `tie-gpu` and the model, no libcuda and no
@@ -545,7 +544,7 @@ docker logs -f tie                                             # how far the dow
   in exact mode and says why.  Those were the images that the release's workflow builds, before a release had them.
 
 Muse Glimmer 1.5 30B, Gemma 4 31B and Qwen3.6-35B-A3B can be built the same way, and no
-release has them: `scripts/tie build --row muse-glimmer-1.5-30b-q4_k --form container --gpu nvidia-linux`,
+release has them: `tie build --row muse-glimmer-1.5-30b-q4_k --form container --gpu nvidia-linux`,
 or the row `gemma-4-31b-it-q4_k_m` or `qwen3.6-35b-a3b-ud-q4_k_m`.
 
 ### Tesla V100
@@ -562,7 +561,7 @@ V100 runs is less than what an A10G runs:
 | Llama 3.x, Mistral Q4_K_M | fast mode |
 | anything else (Qwen3.5, Qwen2.5, Granite, Phi-4-mini, Q8_0 files, mixtures of experts), or exact mode for Llama | the container stops and says why |
 
-`scripts/tie build` prints which of these your file is.
+`tie build` prints which of these your file is.
 
 Run on December 23, 2026 on a Tesla V100-SXM2-16GB (Google Cloud), NVIDIA's
 driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`,
@@ -630,8 +629,8 @@ that says so), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.
 
-`scripts/tie build --row ROW --form container --gpu FAMILY` (or a model of
-your own: `scripts/tie build MODEL.gguf ... --gpu FAMILY --form container`)
+`tie build --row ROW --form container --gpu FAMILY` (or a model of
+your own: `tie build MODEL.gguf ... --gpu FAMILY --form container`)
 makes the image with `scripts/gpu/container.sh`: FROM scratch, `/server`
 (built from `server/` with the CPU images' Go version and flags: the same
 bytes as their `/server`), `/tie-gpu`, `/model/model.gguf` with its check
@@ -640,11 +639,11 @@ every start), `/licenses` (with `BUILD.JSON`, whose `gpu` object names the
 family, the program's sha256, the firmware pin and the front end). Nothing
 GPU is built without `--gpu`.
 
-It takes the GGUFs the disk takes (`scripts/tie build` checks them the same
+It takes the GGUFs the disk takes (`tie build` checks them the same
 way). The model is one file in the image, mapped whole: no parts and no FAT32
 limit, and its check file covers all of it. A file larger than half the
 host's memory is read as it is uploaded instead of ahead. A Qwen4 model's
-second file (its PLE table) goes in with `scripts/tie build ... --ple FILE`:
+second file (its PLE table) goes in with `tie build ... --ple FILE`:
 `/model/ple.gguf`, `PLE_PATH`, the worker's `--ple`.
 
 **The worker** (`gpu/vfio/worker.asm`) sits on the engine interface

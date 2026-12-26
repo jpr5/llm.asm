@@ -1,8 +1,7 @@
 package main
 
 // tie replay RECEIPT REQUEST: run a request again with its receipt's settings and
-// say match or no match (docs/RECEIPTS.md). It prints what scripts/tie replay
-// prints; TestReplayAsTheScript holds one to the other.
+// say match or no match (docs/RECEIPTS.md).
 
 import (
 	"bytes"

@@ -8,7 +8,7 @@ import (
 )
 
 // The memory a bare-metal machine needs, from the file's header: the loaders' layout
-// (shared/gguf.asm, aarch64/gguf.s) in outline, as raw_memory in scripts/tie has it.
+// (shared/gguf.asm, aarch64/gguf.s) in outline.
 
 // rawRow: bytes per weight of the rows the kernels read; a type that is not kept
 // becomes Q8_0.

@@ -5,7 +5,7 @@
 #                  more goes on the volume in parts of 4000 MiB, MODEL.BIN,
 #                  MODEL.BIN.2 ... (FAT32 holds no larger file)
 #   PART_BYTES=N   tests: parts of N bytes, whatever the model's size
-#   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: on the FAT
+#   BUILD_MANIFEST=FILE  the build manifest of tie build: on the FAT
 #                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json.  With
 #                  go and no baked token IMG.expect.json comes beside the image,
 #                  as with ATTEST=1: on AWS the image proves that with NitroTPM
@@ -16,7 +16,7 @@
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
-#                  scripts/tie build --row ROW --form gpu --gpu FAMILY builds
+#                  tie build --row ROW --form gpu --gpu FAMILY builds
 #                  it as build/dist/ROW/gpu/PROJECT-ROW-vVERSION-amd64-FAMILY.img
 #                  (the build step here refuses); pack, sign and upload as
 #                  below, and upload refuses it unless it carries NVIDIA's
@@ -82,7 +82,7 @@ for S in $STEPS; do
 done
 
 step_build() {
-	[ -z "${GPU_FAMILY:-}" ] || die "a GPU image is built by scripts/tie build --row $ROW --form gpu --gpu $GPU_FAMILY"
+	[ -z "${GPU_FAMILY:-}" ] || die "a GPU image is built by tie build --row $ROW --form gpu --gpu $GPU_FAMILY"
 	dist_revision
 	need_var WEIGHTS "the model file of row $ROW (.asmbin or .gguf)"
 	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
@@ -102,7 +102,7 @@ step_build() {
 	case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: use BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
 	if [ "$ATTEST" = 1 ]; then
 		[ "${BAKE_TOKEN:-}" != yes ] || die "ATTEST=1: LLM.CFG is measured, and the image refuses a token in it (TIE_TOKEN in the user data)"
-		need_var BUILD_MANIFEST "the build manifest, which the image measures (scripts/tie build --row $ROW --form raw --attest)"
+		need_var BUILD_MANIFEST "the build manifest, which the image measures (tie build --row $ROW --form raw --attest)"
 		[ -n "$DRY_RUN" ] || need_tool go "for IMG.expect.json"
 	fi
 

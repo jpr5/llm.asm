@@ -74,7 +74,7 @@ type Config struct {
 	APIKeyFile         string
 	NoAPIKey           bool   // NO_API_KEY: no bearer token, on purpose
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
-	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
+	BuildManifest      string // build manifest of the image (tie build): served at GET /v1/build
 	Attest             bool   // TIE_ATTEST: measure at start, serve GET /v1/attestation (attest.go)
 	AttestTPM          string // TPM device
 	AttestPlatform     string // auto, azure (vTPM + HCL report), sev-snp (/dev/sev-guest), tdx (configfs-tsm), nitrotpm (AWS), google-vtpm (Google, NVIDIA)
@@ -94,7 +94,7 @@ func env(name, def string) string {
 }
 
 // errNoAttest: TIE_ATTEST on a server built without -tags attest.
-var errNoAttest = errors.New("this image was built without attestation; build with scripts/tie build --attest")
+var errNoAttest = errors.New("this image was built without attestation; build with tie build --attest")
 
 // errNoReceipts: TIE_RECEIPTS, a setting of old builds.
 var errNoReceipts = errors.New(`TIE_RECEIPTS is no longer a setting: a request asks for its receipt ("receipt": true), and a server with TIE_ATTEST=1 signs it (docs/RECEIPTS.md)`)
@@ -184,7 +184,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.TLSClientCA, "tls-client-ca", "TLS_CLIENT_CA", "", "CA file (PEM): require a client certificate signed by it (needs -tls-cert and -tls-key)")
 	str(&c.APIKeyFile, "api-key-file", "API_KEY_FILE", "", "file with the bearer token (its first line); not together with -api-key")
 	str(&c.KevHead, "kev-head", "KEV_HEAD", "", "head file of a Kev decision model (written by export_weights.py --kev as MODEL.kev): enables POST /v1/systemone")
-	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by scripts/tie build, served at GET /v1/build; a missing file: 404")
+	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by tie build, served at GET /v1/build; a missing file: 404")
 	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model at start, serve GET /v1/attestation and sign replay receipts (an SEV-SNP or Intel TDX confidential VM: Azure's vTPM, or SNP reports and TD quotes on AWS and Google Cloud; or an AWS instance's NitroTPM; or a Google Cloud VM with an NVIDIA GPU; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
 	str(&c.AttestTPM, "attest-tpm", "ATTEST_TPM", "/dev/tpmrm0", "TPM device for -attest")
 	str(&c.AttestPlatform, "attest-platform", "ATTEST_PLATFORM", "auto", "-attest evidence: auto (on arm64 nitrotpm; on x86-64 tdx or sev-snp when the guest gives such reports, else azure), azure (the vTPM of an Azure confidential VM, AMD or Intel), sev-snp (SNP reports from /dev/sev-guest: AWS, Google Cloud), tdx (Intel TDX quotes from configfs-tsm: Google Cloud), nitrotpm (an AWS instance's NitroTPM: signed by AWS, not a confidential VM), google-vtpm (a Google Cloud VM with an NVIDIA GPU in confidential mode: Google says that this VM booted this, and NVIDIA says that this GPU is genuine; never chosen by auto. PRIVACY: Google's certificate names the project and the VM in clear text, to everyone who gets the evidence)")

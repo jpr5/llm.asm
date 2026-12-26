@@ -2888,7 +2888,7 @@ has run a row, it becomes a `ROW` or an `EROW`. Today these are the Mamba-2 mode
 fast rows but Nemotron 3 Nano 4B's. `GROW` and `GXROW` are such rows too, which some GPUs
 take with some of Gemma 4's models ([there](#gemma-4-12b-31b-26b-a4b)). Gemma 4's other rows have run, but not with every
 model of the family: `gm_ran` (`gemma_args.inc`) lists the ones that start,
-`GPU_RAN` in `scripts/tie` the ones that it builds.
+`gpuRan` in `server/internal/imagebuild/gpu.go` the ones that it builds.
 A model that ran on some GPUs only is kept to them by `x_ran`
 (`exact_moe_args.inc`): the mixtures of experts and Nemotron 3 Nano 4B in exact
 mode, Muse Glimmer and gpt-oss in both.
@@ -3135,7 +3135,7 @@ of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
 shape, `synth-q35-27b.gguf`, with the CPU engine.  The engine starts with a 27B
 file where one has run, fast mode on the A10G, L4 and L40S and exact mode on the
 L40S, and only if its `ssm_alpha` is quantized (`q35_untried` and `q35_ran` in
-`runtime/ops/prog.asm`).  It refuses other files with an MTP block everywhere, and `scripts/tie build --gpu` refuses what no card starts with.  For a
+`runtime/ops/prog.asm`).  It refuses other files with an MTP block everywhere, and `tie build --gpu` refuses what no card starts with.  For a
 test, `TIE_FAST=t` starts fast mode (tieops, tie-gpu) and `TIE_EXACT=t` exact mode
 (tieops).  F32 `ssm_alpha` and
 `ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without

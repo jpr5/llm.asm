@@ -1,8 +1,7 @@
 package main
 
 // tie check MODEL and tie raw-memory MODEL ARCH: what can be said of a model file before
-// anything is built of it. They print what scripts/tie prints; TestCheckAsTheScript holds
-// one to the other.
+// anything is built of it.
 
 import (
 	"errors"

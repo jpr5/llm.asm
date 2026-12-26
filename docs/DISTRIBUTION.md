@@ -1202,7 +1202,7 @@ text from before the limit is also kept verbatim in
 
 A row whose model runs on TIE's no-OS GPU engine lists one form
 `gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
-g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `scripts/tie
+g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `tie
 build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
 `qwen3.5-4b-q4_k_m`, both on TIE's op runtime. What the image is:
 [gpu/README.md](../gpu/README.md).
@@ -1222,7 +1222,7 @@ family:
    the two files it keeps (`gsp_ga10x.bin`, NVIDIA's licence) against
    `gpu/firmware.pins` (`scripts/gpu/firmware.sh fetch`; nothing of
    NVIDIA's is in git);
-2. builds the image (`scripts/tie build --row ROW --form gpu --gpu
+2. builds the image (`tie build --row ROW --form gpu --gpu
    FAMILY`): `build/dist/ROW/gpu/PROJECT-ROW-vVERSION-amd64-FAMILY.img`,
    with `/GSP.DAT` (the firmware, unmodified), `/NVIDIA/LICENSE.txt`
    (NVIDIA's licence, unmodified) and `/NVIDIA/README.txt` on its EFI
@@ -1288,7 +1288,7 @@ the newest ten releases stay, the newest public one, and those that
 **Rows whose container downloads the model.**  ghcr.io takes at most 10 GB in a layer.  A larger model is a
 [fetch row](#fetch-rows) with the form `container-nvidia-linux`: the image has the pinned address, size and
 SHA-256, and the server downloads the file into `/models` on first start and checks it.  Before the build,
-`scripts/tie build` reads the header of the real file and holds it against what the GPU engine reads.  To publish them,
+`tie build` reads the header of the real file and holds it against what the GPU engine reads.  To publish them,
 the variable is
 
     gh variable set DIST_GPU_ROWS --body "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m gpt-oss-20b-mxfp4 gemma-4-26b-a4b-it-ud-q4_k_m qwen3.8-27b-q4_k_m qwen4-35b-a3b-ud-iq4_xs nemotron-3.5-lightning-30b-a3b-q4_0"
@@ -1297,7 +1297,7 @@ A row that is on `hold` in `models.tsv` (Muse Glimmer, Gemma 4 31B) is built and
 
 For each it
 
-1. builds the image with `scripts/tie build` into a registry on the runner, with
+1. builds the image with `tie build` into a registry on the runner, with
    buildx's SBOM and provenance;
 2. reads the finished image back and checks it
    (`scripts/gpu/check_container.py`): its files and no other, the model
@@ -1406,7 +1406,7 @@ runtime.
 
 With it, a tag does two more things:
 
-1. The `image` job builds each row's server image a second time, with `scripts/tie build --attest`, as `server-ROW-vVERSION-attest`.  It is mirrored, signed and promoted like the ordinary one, which still has no attestation code.
+1. The `image` job builds each row's server image a second time, with `tie build --attest`, as `server-ROW-vVERSION-attest`.  It is mirrored, signed and promoted like the ordinary one, which still has no attestation code.
 2. The `tie` job builds [the program `tie`](START.md) for five systems, signs the files and attaches them:
 
 ```
@@ -1430,7 +1430,7 @@ The no-OS GPU images of the release go in as well, by the names of their AMIs.  
 
 With it, `tie start azure --no-os` and `tie start google --no-os` find images.  A tag does this besides:
 
-1. The `raw` job builds each row's image a second time with `scripts/tie build --form raw --attest`: `PROJECT-ROW-vVERSION-amd64-attest.img`.  It is signed and attached like the ordinary one, with `IMG.expect.json`, which says what the image has to prove, and that file's signature.  The ordinary image stays as it is, and AWS gets no AMI of this one.
+1. The `raw` job builds each row's image a second time with `tie build --form raw --attest`: `PROJECT-ROW-vVERSION-amd64-attest.img`.  It is signed and attached like the ordinary one, with `IMG.expect.json`, which says what the image has to prove, and that file's signature.  The ordinary image stays as it is, and AWS gets no AMI of this one.
 2. `azure` and `gcp` publish it under a name of its own that ends in `-attest`, for confidential VMs only.  On Azure it goes to `westus` too, where `tie start` makes its machines.
 3. `boot-azure` starts one for each boot file on AMD SEV-SNP (Standard_DC2as_v5 in `westus`), and `boot-gcp` on Intel TDX (c3-standard-4).  Each has to answer, and to pass `tie verify` against its `IMG.expect.json`.
 4. The `tie` job waits for both clouds, and `machines.sh` puts the images' names there into the program.
@@ -1449,7 +1449,7 @@ A row that holds more than 7000 MiB in memory is refused, because `tie start`'s 
 
 Tried by hand on December 24, 2026, with Qwen3-0.6B in a private gallery: `publish-azure.sh` made the image, and `boot-azure.sh` started it on Standard_DC2as_v5 (AMD SEV-SNP) and Standard_DC2es_v6 (Intel TDX) in `westus`.  It answered on both, and `tie verify` passed.  Nobody has tried it from a community gallery yet.
 
-By hand: `RAW_ARCH=amd64 scripts/tie build --row ROW --form raw --attest`, then `publish-azure.sh` and `publish-gcp.sh` with `ATTEST=1`, and `start-images.py --machine`.
+By hand: `RAW_ARCH=amd64 tie build --row ROW --form raw --attest`, then `publish-azure.sh` and `publish-gcp.sh` with `ATTEST=1`, and `start-images.py --machine`.
 
 ### The Mac programs
 
@@ -1634,9 +1634,9 @@ the image; the load balancer or a sidecar would have to do it), and
 
 ## Scripts
 
-Every artifact is built through `scripts/tie build` ([build-your-own.md](build-your-own.md)): `--row ROW --form server|eval|raw` for a row of `models.tsv`, a GGUF file for a model of a user's own. It checks the model file, records its reference answer in exact mode with the engine of the image, writes the build manifest (`BUILD.JSON`: `/licenses/BUILD.JSON` in the images, `\LICENSES\BUILD.JSON` on the raw image's boot partition, served at `GET /v1/build`), then runs `build-push.sh` or `raw-image.sh` below with `BUILD_MANIFEST` set. Those scripts are unchanged otherwise and still run alone.
+Every artifact is built through `tie build` ([build-your-own.md](build-your-own.md)): `--row ROW --form server|eval|raw|gpu|container` for a row of `models.tsv`, in a checkout, with the `tie` that `make tie` builds, a GGUF file for a model of a user's own. It checks the model file, records its reference answer in exact mode with the engine of the image, writes the build manifest (`BUILD.JSON`: `/licenses/BUILD.JSON` in the images, `\LICENSES\BUILD.JSON` on the raw image's boot partition, served at `GET /v1/build`), then for a row runs `build-push.sh` or `raw-image.sh` below with `BUILD_MANIFEST` set. Those scripts still run alone.
 
-**Nothing is pushed unless you say `--push`.**  Without it `build-push.sh`, and so `scripts/tie build --row ROW --form server|eval`, writes the image to `build/dist/ROW/KIND.oci.tar` (or `OCI_OUT=FILE`), which `docker load -i` takes.  The release workflow passes `--push`.  `make image-server-multi` and `image-eval-multi` need `PUSH=1` or `OCI_OUT=FILE`.
+**Nothing is pushed unless you say `--push`.**  Without it `build-push.sh`, and so `tie build --row ROW --form server|eval`, writes the image to `build/dist/ROW/KIND.oci.tar` (or `OCI_OUT=FILE`), which `docker load -i` takes.  The release workflow passes `--push`.  `make image-server-multi` and `image-eval-multi` need `PUSH=1` or `OCI_OUT=FILE`.
 
 All in `scripts/dist/`; each has its usage in its header.
 
@@ -1682,11 +1682,12 @@ One row by hand, in order:
     export PROJECT=... OWNER=... COPYRIGHT_NOTICE='Copyright (c) ...' VERSION=0.1.0
     export MIRRORS="public.ecr.aws/ALIAS/NAME docker.io/ACCOUNT/NAME"
     export WEIGHTS=models/qwen3-0.6b-q8_0.asmbin
-    python3 scripts/tie build --row qwen3-0.6b-q8_0 --form server --push   # check, reference, manifest, build-push.sh
+    make tie
+    build/tie build --row qwen3-0.6b-q8_0 --form server --push   # check, reference, manifest, build-push.sh
     sh scripts/dist/mirror.sh     qwen3-0.6b-q8_0 server
     sh scripts/dist/sign.sh       qwen3-0.6b-q8_0 server      # COSIGN_KEY=... outside CI
     sh scripts/dist/promote.sh    qwen3-0.6b-q8_0 server      # verifies first
-    STEPS="build pack" python3 scripts/tie build --row qwen3-0.6b-q8_0 --form raw
+    STEPS="build pack" build/tie build --row qwen3-0.6b-q8_0 --form raw
     STEPS="sign upload" sh scripts/dist/raw-image.sh qwen3-0.6b-q8_0
     PUBLISH=yes sh scripts/dist/publish-aws.sh qwen3-0.6b-q8_0
 
@@ -1710,10 +1711,10 @@ registry (each job pushes to `registry:2` on its own runner), no mirror,
 signature, promotion, site update, release asset or AMI. With `tag_jobs` it
 also makes what only a tag makes otherwise: the import image, the Helm chart
 and the parts image. Each smoke job
-builds its own architecture's image with `scripts/tie build`, so its
+builds its own architecture's image with `tie build`, so its
 reference answer is recorded natively, serves it, runs `smoke.sh`, then
 restarts it with `TIE_EXACT=1` and checks the served manifest and chat
-answer (`scripts/tie verify --url`). With `compare_ref` (a branch or tag)
+answer (`tie verify --url`). With `compare_ref` (a branch or tag)
 each image and raw image is also built by that ref's `build-push.sh` /
 `raw-image.sh`, and `image-diff.py` lists what differs (the engine and the
 model file must not), and the reference answer is re-run with that build's

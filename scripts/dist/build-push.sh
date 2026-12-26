@@ -12,10 +12,10 @@
 #                  takes none: its server image (target server-fetch) carries
 #                  the URL, size and sha256 of its pin file and downloads the
 #                  file on first start.
-#   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: copied into
+#   BUILD_MANIFEST=FILE  the build manifest of tie build: copied into
 #                  /licenses as BUILD.JSON (licenses.sh), its sha256 in the label
 #                  LABEL_NS.build.manifest.sha256 and in the model attestation.
-#                  scripts/tie build is the way in: it checks the model file,
+#                  tie build is the way in: it checks the model file,
 #                  records the reference answer and calls this script.
 #   ATTEST=1       a server image whose front end is built with -tags attest
 #                  (TPM attestation, docs/ATTESTATION.md); label
@@ -134,7 +134,7 @@ else
 	sh "$DIST/licenses.sh" "$ROW" "$KIND" "$LIC"
 fi
 
-# the build manifest of scripts/tie build, if any
+# the build manifest of tie build, if any
 MANIFEST_SHA=""
 if [ -n "${BUILD_MANIFEST:-}" ]; then
 	[ -f "$BUILD_MANIFEST" ] || die "BUILD_MANIFEST=$BUILD_MANIFEST is not a file"

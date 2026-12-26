@@ -79,6 +79,7 @@ if [ -f "$RUN" ]; then cp "$RUN" "$D/kit.tgz"; else
 	mv "$D/dl/kit.tgz" "$D/kit.tgz"
 fi
 python3 "$top/scripts/gpu/image_kit.py" about "$D/kit.tgz" > "$D/about.json"
+(cd "$top/server" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$D/tie" ./cmd/tie) || die "tie does not build here (Go)"
 python3 - "$D/about.json" "$COMMIT" "$top/scripts/dist/pins/$ROW.tsv" "$D/url" <<'PY' || die "not the image to check"
 import json, sys
 a, commit = json.load(open(sys.argv[1])), sys.argv[2]
@@ -174,7 +175,7 @@ while :; do
 		sleep 3
 	done
 	say "it answers after $(($(date +%s) - MADE)) s"
-	tar -cf - -C "$D" kit.tgz -C "$top/scripts/gpu" image_kit.py v710-card.sh v710-host.sh | on 'tar -xmf - -C /w'
+	tar -cf - -C "$D" kit.tgz tie -C "$top/scripts/gpu" image_kit.py v710-card.sh v710-host.sh | on 'tar -xmf - -C /w'
 	on "sudo systemd-run --quiet --unit=tie-setup sh /w/v710-card.sh setup '$URL'"
 	on 'sudo sh /w/v710-card.sh probe' > "$D/probe" 2>&1 || true
 	tee -a "$LOG" < "$D/probe"

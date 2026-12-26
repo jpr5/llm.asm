@@ -1,7 +1,7 @@
 #!/bin/sh
 # v710-card.sh STEP -- the part of scripts/gpu/v710-check.sh that runs on the
 # V710 machine (Ubuntu, as root), in the directory it is in. Beside it:
-# kit.tgz (image_kit.py), image_kit.py, v710-host.sh.
+# kit.tgz (image_kit.py), image_kit.py, v710-host.sh, tie.
 #   setup URL   (in the background, from the first boot on) Docker and the
 #               assembler; the model from URL. Everything big stays in memory
 #   probe       does this host let the card load AMD's firmware? The image's
@@ -136,7 +136,7 @@ PY
 		TIE_EXACT=1 files/server > cpu.log 2>&1 &
 	cpu=$!
 	ok "the CPU server is ready" ready http://127.0.0.1:8090
-	ok "the V710's receipt replays on the CPU" python3 src/scripts/tie replay answer.json request.json --url http://127.0.0.1:8090
+	ok "the V710's receipt replays on the CPU" ./tie replay answer.json request.json --url http://127.0.0.1:8090
 	cat step.log
 	kill "$cpu"
 	ok "docker stop" docker stop tie

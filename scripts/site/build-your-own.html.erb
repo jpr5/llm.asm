@@ -60,7 +60,7 @@
     <div><dt>What you get</dt><dd>A container image for arm64 and x86-64; on request an engine-only image, bare-metal images and a private AMI</dd></div>
     <div><dt>Where it runs</dt><dd>Your machine, your CI or your AWS account. Your weights don't go anywhere</dd></div>
     <div><dt>Inside every image</dt><dd>A build manifest: the model's hash, its licence and a reference answer that any deployment must reproduce</dd></div>
-    <div><dt>Needs</dt><dd>Docker with buildx, Python 3, git. Both architectures build on either kind of machine</dd></div>
+    <div><dt>Needs</dt><dd>The program <code>tie</code>, and Docker or Podman on a Mac or Windows. Both architectures build on any of them</dd></div>
   </dl>
 
   <h2 id="what">What it is</h2>
@@ -70,7 +70,7 @@
     <div><dt>1. Checks it</dt><dd>Against the rules the engine applies when it loads a model. It stops with one plain line per problem.</dd></div>
     <div><dt>2. Runs it once</dt><dd>In exact mode (the mode that gives the same bytes on every chip), with the engine that goes into the image, and records the answer.</dd></div>
     <div><dt>3. Writes a manifest</dt><dd>The model file's hash, where it came from, its licence, how it was built and that reference answer.</dd></div>
-    <div><dt>4. Builds the images</dt><dd>With our release scripts, with the manifest inside every one.</dd></div>
+    <div><dt>4. Builds the images</dt><dd>Your model beside the engine and the server of the release, with the manifest inside every one.</dd></div>
   </dl>
   <p>Every image we publish goes through the same four steps.</p>
 
@@ -101,7 +101,7 @@
   <p class="note">Steps marked <span class="badge warn">needs verification</span> follow the scripts and the tools' flags, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
 
   <h3 id="setup">Get the tools <%= badge(byo['status']['setup']) %></h3>
-  <p>A Python environment for training and conversion, llama.cpp for its converter and quantizer, and TIE at its newest release (the release's version number goes into the images).</p>
+  <p>A Python environment for training and conversion, llama.cpp for its converter and quantizer, and TIE at its newest release: the program <code>tie</code>, and the source for the last step.</p>
   <%= cmd(<<~SH)
     python3 -m venv .venv && . .venv/bin/activate
     pip install torch transformers peft safetensors sentencepiece jinja2 numpy
@@ -109,11 +109,13 @@
     cmake -S llama.cpp -B llama.cpp/build && cmake --build llama.cpp/build --target llama-quantize -j 8
     V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)")   # newest release
     git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git
+    OS=$(uname -s | sed 's/Darwin/macos/; s/Linux/linux/') CPU=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+    curl -fL -o .venv/bin/tie #{r['release_url']}/download/$V/tie-$OS-$CPU && chmod +x .venv/bin/tie
   SH
   %>
   <ul class="gotchas">
     <li>llama.cpp <code><%= BYO_LLAMA_CPP %></code> is the version our benchmarks pin. A newer one should work; record whichever you use with <code>--llama-cpp</code>.</li>
-    <li>Docker needs buildx (Docker Desktop has it). To load the images without a registry, Docker must use the containerd image store (the default in current Docker Desktop).</li>
+    <li>To load the images without a registry, Docker must use the containerd image store (the default in current Docker Desktop).</li>
   </ul>
 
   <h3 id="train">1. Train</h3>
@@ -148,8 +150,8 @@
   %>
 
   <h3 id="check">4. Check it <%= badge(byo['status']['check']) %></h3>
-  <p>The engine's load-time rules, written out in Python so a problem is named before anything is built. It lists any tokens you added and says what it will do with the chat template.</p>
-  <%= cmd('llm.asm/scripts/tie check my-model-Q4_K_M.gguf') %>
+  <p>The engine's load-time rules, written out so a problem is named before anything is built. It lists any tokens you added and says what it will do with the chat template.</p>
+  <%= cmd('tie check my-model-Q4_K_M.gguf') %>
 <% if byo['check_output'] -%>
   <p class="cmd-label">What our test fine-tune printed:</p>
   <pre class="snippet out"><code><%= h byo['check_output'].chomp %></code></pre>
@@ -159,7 +161,7 @@
   <p>The container image for both architectures, written as files on disk (nothing is pushed). <code>--license</code> is required: it goes into every image, as the licence of the weights. Give the base model's licence, and your own terms if you add any.</p>
   <%= cmd(<<~SH)
     curl -L -o LICENSE-weights.txt https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/LICENSE
-    llm.asm/scripts/tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \\
+    tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \\
       --license LICENSE-weights.txt --llama-cpp #{BYO_LLAMA_CPP}
   SH
   %>
@@ -168,7 +170,7 @@
   <pre class="snippet out"><code><%= h byo['build_output'].chomp %></code></pre>
 <% end -%>
   <ul class="gotchas">
-    <li>The images land in <code>llm.asm/build/tie/my-model/</code> as OCI archives, with <code>BUILD-server.json</code>, the manifest that went into them.</li>
+    <li>The images land in <code>build/tie/my-model/</code> as OCI archives, with <code>BUILD-server.json</code>, the manifest that went into them.</li>
     <li><code>--base</code> is recorded, not downloaded. Add the commit you trained from: <code>--base Qwen/Qwen3-0.6B@c1899de</code>.</li>
   </ul>
   <h4 id="build-options">More to build</h4>
@@ -185,7 +187,7 @@
   <h3 id="run">6. Run it <%= badge(byo['status']['run']) %></h3>
   <p>Load the server image and start it with a bearer token. <code>TIE_EXACT=1</code> keeps it in exact mode, so its answers can be checked against the reference in the next step; without it the server picks faster modes on some CPUs, whose answers differ slightly.</p>
   <%= cmd(<<~SH)
-    IMAGE=$(docker load -i llm.asm/build/tie/my-model/my-model-server.oci.tar | sed -n 's/^Loaded image: //p')
+    IMAGE=$(docker load -i build/tie/my-model/my-model-server.oci.tar | sed -n 's/^Loaded image: //p')
     TOKEN=$(openssl rand -hex 24)
     docker run -d --name my-model -p 8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
     until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
@@ -205,12 +207,12 @@
   <p>Three checks, each against the build manifest: the running server, the image itself, and a model file.</p>
   <%= cmd(<<~SH)
     # the running server: its manifest, and its answer against the reference, byte for byte
-    llm.asm/scripts/tie verify --url http://localhost:8080 --token $TOKEN
+    tie verify --url http://localhost:8080 --token $TOKEN
     # the image: the model file and engine inside it, and the reference run again with its own engine
-    llm.asm/scripts/tie verify --image $IMAGE --platform linux/$(docker version -f '{{.Server.Arch}}') --rerun
+    tie verify --image $IMAGE --platform linux/$(docker version -f '{{.Server.Arch}}') --rerun
     # a model file: is this the one that went into the image?
-    llm.asm/scripts/tie verify --model llm.asm/build/tie/my-model/my-model.gguf \\
-      --manifest llm.asm/build/tie/my-model/BUILD-server.json
+    tie verify --model build/tie/my-model/my-model.gguf \\
+      --manifest build/tie/my-model/BUILD-server.json
   SH
   %>
 <% if byo['verify_output'] -%>
@@ -223,7 +225,7 @@
 
   <h3 id="fidelity">8. Is it still your model? <%= badge(byo['status']['fidelity']) %></h3>
   <p>The reference answer proves the image runs your file. Whether the file is still your model, after conversion and quantization, is a separate question. This feeds the same text to your merged checkpoint (in full 32-bit precision, with Hugging Face's own code) and to the engine, and compares what each predicts next at every position.</p>
-  <%= cmd('python3 llm.asm/scripts/tie_fidelity.py --hf merged --gguf llm.asm/build/tie/my-model/my-model.gguf --json fidelity.json') %>
+  <%= cmd('TIE=.venv/bin/tie python3 llm.asm/scripts/tie_fidelity.py --hf merged --gguf build/tie/my-model/my-model.gguf --json fidelity.json') %>
 <% if byo['fidelity_output'] -%>
   <p class="cmd-label">Our test fine-tune, Q4_K_M (shortened):</p>
   <pre class="snippet out"><code><%= h byo['fidelity_output'].chomp %></code></pre>

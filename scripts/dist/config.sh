@@ -105,7 +105,7 @@ dist_revision() {
 
 # row ROW: the fields of scripts/dist/models.tsv as R_MODEL R_QUANT R_KIND
 # R_ARCH R_UPSTREAM R_REVISION R_EXTRA R_PLATFORMS R_FORMS R_SHIP.
-# MODELS_TSV names another file of the same columns: scripts/tie build writes
+# MODELS_TSV names another file of the same columns: tie build writes
 # one row there for a model of the user's own (kind user).
 row() {
 	ROW=${1:?the model row (first column of scripts/dist/models.tsv)}
@@ -298,7 +298,7 @@ raw_arch() {
 }
 
 # gpu_family: GPU_FAMILY (unset: a CPU raw image), the GPU family of a no-OS
-# GPU image (scripts/tie build --row ROW --form gpu --gpu FAMILY): the row
+# GPU image (tie build --row ROW --form gpu --gpu FAMILY): the row
 # must list the form gpu-FAMILY in models.tsv. Such an image is x86-64 only
 # (RAW_ARCH=amd64); GPU_SUFFIX is -FAMILY, the end of its file and AMI names
 # (PROJECT-ROW-vVERSION-amd64-FAMILY), and RAW_DIR the folder tie puts it in.
@@ -324,7 +324,7 @@ gpu_gate() {
 
 # raw_tools: is what makes a raw image of RAW_ARCH here? If not, RAW_TOOLS is the
 # container image that has it (raw-tools.Dockerfile, built when first needed):
-# Docker, which scripts/tie build needs anyway, is then enough, also on a Mac.
+# Docker, which tie build needs anyway, is then enough, also on a Mac.
 # RAW_TOOLS=host: use this host's, whatever is missing.
 raw_tools() {
 	: "${RAW_TOOLS:=}"
@@ -356,11 +356,11 @@ in_tools() {
 }
 
 # ram_note FILE: the memory a machine needs for a raw image with that model:
-# from a GGUF file's header (raw_memory in scripts/tie, which knows how each
+# from a GGUF file's header (tie raw-memory, make tie, which knows how each
 # family is laid out in memory); for another file, 1.5 times its size and
 # 2 GiB. An estimate: the row's measured figure belongs in raw-sizes.tsv.
 ram_note() {
-	if _g=$(python3 "$REPO/scripts/tie" raw-memory "$1" "$RAW_ARCH" 2>/dev/null); then _from="the file's header"; else
+	if _g=$("$REPO/build/tie" raw-memory "$1" "$RAW_ARCH" 2>/dev/null); then _from="the file's header"; else
 		_g=$(( ($(wc -c < "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
 	fi
 	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from $_from)"

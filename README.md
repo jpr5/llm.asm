@@ -41,7 +41,7 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 - An OpenAI-compatible server, plus decisions, embeddings and reranking ([server/README.md](server/README.md))
 - Standard GGUF files, loaded as they are, on CPUs too
 - Apple GPUs, through a native macOS program ([docs/METAL.md](docs/METAL.md))
-- `scripts/tie build`, which turns your own fine-tuned model into the same images we ship
+- `tie build`, which turns your own fine-tuned model into the same images we ship
 
 **What's still llm.asm:** the original x86-64 engine, the NVIDIA drivers and many of the GPU kernels, and the idea of booting straight into a model.  Details and credits: [Upstream and license](#upstream-and-license).
 
@@ -64,14 +64,14 @@ Whoever approves an AI system wants to know what's really running, and whether a
 Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: on a card it gave Qwen3-4B's recorded answers, and evidence that passes every check, in two starts ([docs](docs/GPU-CC.md#what-was-shown-and-where)).  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
 
 ```bash
-scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
+tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
 tie verify --attest https://your-server
 ```
 
 **Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on CPUs, on NVIDIA GPUs and on the Radeon PRO V710, and one made on any of them replays on the others.
 
 ```bash
-scripts/tie replay answer.json request.json --url http://localhost:8080
+tie replay answer.json request.json --url http://localhost:8080
 ```
 
 A receipt shows that an answer follows from its input.  On a server that attests, it's also signed with a key that the evidence names, so saved evidence shows later which engine and model gave the answer.  Neither shows when.
@@ -147,11 +147,11 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 | | |
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
-| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Other models with `scripts/tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  From v0.8.7 on those two also run on [NVIDIA's Blackwell cards](gpu/README.md#rtx-pro-6000-blackwell), and there are containers for gpt-oss-20b, Gemma 4 26B-A4B, Qwen3.8-27B, Qwen4-35B-A3B and Nemotron 3.5 Lightning, [which download their model at the first start](gpu/README.md#images-that-download-their-model).  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
 | **AMD Radeon PRO V710**, on Azure | A container for Qwen3-4B and Qwen3-8B.  Qwen3-4B's is ready-made from v0.8.7 on, Qwen3-8B's you build yourself: [docs/GPU-AMD.md](docs/GPU-AMD.md#the-container) |
 | **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |
-| **Your own fine-tuned model** | `scripts/tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |
+| **Your own fine-tuned model** | `tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |
 
 ### From source
 
@@ -187,7 +187,7 @@ Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/is
 | `gpu/` | The GPU engine: NVIDIA, AMD and Apple ([gpu/README.md](gpu/README.md)) |
 | `server/` | The Go server ([server/README.md](server/README.md)) |
 | `docker/`, `deploy/` | Container images, Helm chart, AWS templates |
-| `scripts/tie` | Build, verify and replay |
+| `server/cmd/tie/` | The program `tie`: start, build, verify and replay |
 | `00-engine/`, `02-` to `06-` | llm.asm's own work |
 
 ## Upstream and license

@@ -51,6 +51,7 @@ rc=0
 
 plain() {
 	sh scripts/gpu/vfio.sh null
+	make -s tie
 	python3 gpu/vfio/refuse_test.py --server build/server/server --gpu $gpu --moe "$m/synth-q35moe-g4.gguf" || rc=1
 	python3 gpu/vfio/receipt_test.py --server build/server/server --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 --gpu $gpu \
 		"$m/synth-phi3-g4.gguf" "$m/synth-gr-g4.gguf" "$m/synth-ll-g4.gguf" "$m/synth-q35-g4.gguf" || rc=1

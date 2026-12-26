@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """cpu_line_test.py -- the engines' startup line (docs/USAGE.md "The cpu
-line") and scripts/tie chip. Python 3 stdlib only.
+line") and tie chip. Python 3 stdlib only.
 
   cpu_line_test.py line [--a64 BIN --a64-rt BIN --a64-exact BIN --run R
                          --run-noi8mm R] [--x86 BIN --x86-q35 BIN --x86-run R
                          --x86-run-novnni R] --model M --q4-model M4
-      Every line must follow the one grammar (scripts/tie parse_cpu_line).
+      Every line must follow the one grammar (parse, below).
       ARM64: the chips of the selection table and unknown ones through --midr
       (Graviton2-5, Apple, Qualcomm Oryon, an Arm part without a row, another
       maker), the kernels each one gets at several thread counts, why
@@ -19,15 +19,13 @@ line") and scripts/tie chip. Python 3 stdlib only.
       exits 0 without a model; a model run writes it once, first, on stderr,
       naming the kernels of the statistics line.
 
-  cpu_line_test.py bench --tie scripts/tie --engine BIN [--run R] --model M
+  cpu_line_test.py bench --tie build/tie --engine BIN [--run R] --model M
       tie chip and tie chip --bench on a small model: the issue body has the
       chip line, the timings of the engine's pick and of every forced
       combination (refused ones marked), all checksums equal.
 """
 
 import argparse
-import importlib.machinery
-import importlib.util
 import os
 import re
 import shlex
@@ -36,19 +34,34 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-TIE = os.path.join(REPO, "scripts", "tie")
+TIE = os.path.join(REPO, "build", "tie")
 
 
-def load_tie(path):
-    loader = importlib.machinery.SourceFileLoader("tie_mod", path)
-    spec = importlib.util.spec_from_loader("tie_mod", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+# The engine's startup line (docs/USAGE.md, "The cpu line"): the one grammar.
+CPU_LINE_RE = re.compile(
+    r"^cpu: (?P<arch>arm64|x86-64) · (?P<chip>[A-Za-z0-9 ]+) "
+    r"\((?P<id>0x[0-9a-f]{2}/0x[0-9a-f]{3}|fam [0-9]+ model [0-9]+)\) · "
+    r"(?P<features>[a-z0-9]+(?: [a-z0-9]+)*) · "
+    r"(?P<kw>kernels?) (?P<kernels>[a-z0-9-]+(?: \+ [a-z0-9-]+)?) "
+    r"\((?P<why>table|features|forced|build|fallback: [A-Za-z0-9 ]+)\)$")
+STATS_DECODE_RE = re.compile(r"\[asm-llm\] decode : ([0-9]+) tok in [0-9.]+ ms \(([0-9.]+) tok/s, threads=([0-9]+)"
+                             r"(?:, kernel=([a-z0-9-]+))?(?:, q4=([a-z0-9]+))?")
 
 
-tie = load_tie(TIE)
-parse = tie.parse_cpu_line
+def parse(line):
+    """The fields of a cpu line, or None if it does not follow the grammar."""
+    m = CPU_LINE_RE.match(line.rstrip("\n"))
+    if not m:
+        return None
+    d = m.groupdict()
+    if (d["arch"] == "arm64") != d["id"].startswith("0x"):
+        return None
+    d["kernels"] = d["kernels"].split(" + ")
+    if (d["kw"] == "kernels") != (len(d["kernels"]) == 2):
+        return None
+    d["features"] = [] if d["features"] == "none" else d["features"].split()
+    return d
+
 
 # q8sel.inc q8_sel_tab: impl, part, T, q8 <= T, q8 > T, T4, q4 <= T4, q4 > T4
 ANY = 0xFFFF
@@ -131,7 +144,7 @@ def model_run(runner, binary, model, extra, label):
     if rc or len(lines) != 1 or not parse(lines[0]):
         return None
     d = parse(lines[0])
-    m = tie.STATS_DECODE_RE.search(se)
+    m = STATS_DECODE_RE.search(se)
     stats = [k for k in (m.group(4), m.group(5)) if k] if m else None
     if d["kernels"] == ["fixed"]:
         check(stats == [], "%s: no kernel on the statistics line, as the line says" % label)
@@ -288,8 +301,7 @@ def cmd_bench(a):
     env = dict(os.environ)
     if a.run:
         env["TIE_ENGINE_RUN"] = a.run
-    with open(a.tie, "rb") as f:            # scripts/tie, or the compiled one
-        base = ([sys.executable] if f.read(2) == b"#!" else []) + [os.path.abspath(a.tie), "chip", "--engine", a.engine]
+    base = [os.path.abspath(a.tie), "chip", "--engine", a.engine]
     p = subprocess.run(base, capture_output=True, text=True, env=env, timeout=600)
     d = parse(p.stdout.rstrip("\n")) if p.stdout.count("\n") == 1 else None
     check(p.returncode == 0 and d is not None, "tie chip: the line (%r)" % (p.stdout + p.stderr)[-300:])

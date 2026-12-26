@@ -4,6 +4,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## Unreleased
 
+**Before you upgrade**
+- **`scripts/tie` is gone: use the program [`tie`](docs/START.md).**  It takes the same commands: `build`, `check`, `verify`, `replay`, `chip` and `raw-memory`.  `tie build` compiles nothing.  It takes the engine and the server that its release published, or [files that you compiled](docs/build-your-own.md#an-engine-that-you-changed), and writes into `build/tie/NAME/`, the disks too.  A disk without an operating system needs a release that has published its boot files.
+
 **New**
 - **`tie build --gpu` makes disk images without an operating system for NVIDIA GPUs,** for the A10G (`nvidia-ga10x`), the L4 and L40S (`nvidia-ad10x`) and Blackwell cards (`nvidia-gb20x`), if the release has published its boot files on their own.  Until now that took a checkout ([docs](docs/build-your-own.md#building)).
 - **`tie build --raw amd64-attest` makes the disk image for confidential VMs,** AMD SEV-SNP and Intel TDX, which proves there what it runs ([docs](docs/build-your-own.md#building)).  Beside every disk image there's an `.expect.json` now, for `tie verify --expect`.  `--form raw` makes the disks without the container images.

@@ -18,8 +18,8 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
-// Build makes the container images of a model file: what `scripts/tie build FILE` makes,
-// from the engine and the server that a release published instead of from their sources.
+// Build makes the images of a model file, from the engine and the server that a release
+// published, or that the user compiled.
 type Build struct {
 	Model, Name, Base, License string // as given
 	SHA256, Notice, TemplateAs string
@@ -50,7 +50,7 @@ const (
 	// Schema is that of BUILD.JSON.
 	Schema       = "tie-build/v1"
 	engineSource = "https://github.com/jpr5/llm.asm"
-	verifyText   = "scripts/tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode " +
+	verifyText   = "tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode " +
 		"(TIE_EXACT=1 for a server) every chip and thread count must give the reference's bytes"
 )
 

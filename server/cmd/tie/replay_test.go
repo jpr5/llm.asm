@@ -1,7 +1,6 @@
 package main
 
 // tie replay against a stand-in for the server: what of an answer is compared.
-// Each case runs in this program and in scripts/tie, and both have to say the same.
 // The replay with a real engine is scripts/test_receipt.py.
 
 import (
@@ -32,7 +31,7 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 	replay := func(a string, more ...string) (int, string) {
 		f := filepath.Join(dir, "answer.json")
 		os.WriteFile(f, []byte(a), 0o644)
-		return replayBoth(t, "", append([]string{f, req, "--url", ts.URL}, more...)...)
+		return replayed(t, "", append([]string{f, req, "--url", ts.URL}, more...)...)
 	}
 	for _, c := range []struct {
 		what, old, new string

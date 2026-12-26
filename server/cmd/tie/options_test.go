@@ -1,7 +1,6 @@
 package main
 
-// Every option given is applied, or the command fails: through scripts/tie and
-// without it.
+// Every option given is applied, or the command fails.
 
 import (
 	"crypto/sha256"
@@ -19,7 +18,7 @@ import (
 	"llm-asm/server/internal/attest/verify"
 )
 
-// The test binary stands in for tie when a test, or scripts/tie, runs it.
+// The test binary stands in for tie when a test runs it.
 func TestMain(m *testing.M) {
 	if isFakeTool() { // start_test.go
 		fakeTool()
@@ -37,7 +36,7 @@ const testdata = "../../internal/attest/verify/testdata/"
 func runWith(t *testing.T, name string, args ...string) (int, string) {
 	t.Helper()
 	c := exec.Command(name, args...)
-	c.Env = append(os.Environ(), "TIE_BIN="+os.Args[0], "TIE_TEST_MAIN=1", "TIE_TOKEN=")
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_TOKEN=")
 	out, _ := c.CombinedOutput()
 	return c.ProcessState.ExitCode(), string(out)
 }
@@ -117,10 +116,6 @@ func TestOptionsNeverDropped(t *testing.T) {
 }
 
 func TestTieOptionsNeverDropped(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
 	model := filepath.Join(t.TempDir(), "model")
 	os.WriteFile(model, []byte("not the model"), 0o644)
 	rec := []string{"--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json"}
@@ -135,11 +130,11 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(rec, "--at", "2026-12-23"), 0, "\nverified\n"},
 		{append(rec, "--at", "2026-12-23", "--server-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured server is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--engine-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured engine is the expected one"},
-		{append(rec, "--at", "2026-12-23", "--manifest", ""), 2, "--manifest is empty"},
-		{append(rec, "--at", "2026-12-23", "--pcr", ""), 2, "--pcr is empty"},
+		{append(rec, "--at", "2026-12-23", "--manifest", ""), 2, "for flag -manifest: it is empty"},
+		{append(rec, "--at", "2026-12-23", "--pcr", ""), 2, "for flag -pcr: it is empty"},
 		{append(rec, "--at", "2026-12-23", "--model", model), 1, "FAIL measured model is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--model", model, "--model-sha256", strings.Repeat("5a", 32)), 2, "give --model or --model-sha256, one of them"},
-		{append(rec, "--at", "2026-12-23", "--model", model+"x"), 2, "not found"},
+		{append(rec, "--at", "2026-12-23", "--model", model+"x"), 2, "modelx: no such file"},
 		{append(rec, "--at", "2026-12-23", "--model-sha256", "14dc92c18dfd4182be6627558f716b9e7c5ebf9bc657b0ff700304e5a6502796"), 0, "ok   measured model is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--ple", model), 1, "FAIL measured PLE table (there is none) is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--draft-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured draft model (there is none)"},
@@ -150,46 +145,23 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(nitro, "--config", testdata+"gcp-bm-LLM.CFG"), 1, "FAIL measured LLM.CFG is the expected one"},
 		{append(nitro, "--efi", model), 2, model},
 		{append(nitro[:2:2], "--evidence", testdata+"nitrotpm-bm-evidence.json", "--attest-platform", "nitrotpm", "--at", "2026-12-23"), 1, "made for a nonce alone"},
-		{append(rec, "--save", "x"), 2, "--save needs --attest URL"},
-		{append(rec, "--insecure-tls"), 2, "--insecure-tls needs --attest URL"},
-		{append(rec, "--attest", "http://x"), 2, "--evidence needs --receipt FILE"},
-		{append(rec[:2:2], "--attest", "http://x", "--at", "2026-12-23"), 2, "--at needs --receipt FILE"},
+		{append(rec, "--save", "x"), 2, "--save and --insecure-tls need --attest URL"},
+		{append(rec, "--insecure-tls"), 2, "--save and --insecure-tls need --attest URL"},
+		{append(rec, "--attest", "http://x"), 2, "--evidence and --at go with --receipt alone"},
+		{append(rec[:2:2], "--attest", "http://x", "--at", "2026-12-23"), 2, "--evidence and --at go with --receipt alone"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--model", model, "--url", "http://127.0.0.1:1"}, 2, "give --attest alone: it does not check --url"},
 		{[]string{"--model", model, "--manifest", model, "--ple", model}, 2, "--ple needs --attest URL or --receipt FILE"},
 		{[]string{"--attest", "http://127.0.0.1:1", "--url", "http://127.0.0.1:1", "--image", "x"}, 2, "it does not check --url or --image"},
-		{[]string{"--attest", "http://127.0.0.1:1", "--request", model}, 2, "--request needs --receipt FILE"},
-		{[]string{"--attest", "http://127.0.0.1:1", "--at", "2026-12-23"}, 2, "--at needs --receipt FILE"},
-		{[]string{"--attest", ""}, 2, "--attest is empty"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--request", model}, 2, "--request goes with --receipt"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--at", "2026-12-23"}, 2, "--evidence and --at go with --receipt alone"},
+		{[]string{"--attest", ""}, 2, "for flag -attest: it is empty"},
 		{[]string{"--model", model, "--manifest", model, "--rerun"}, 2, "--rerun needs --image"},
 		{[]string{"--model", model, "--pcr", "4=aa"}, 2, "--pcr needs --attest URL or --receipt FILE"},
-		{[]string{"--manifest", model}, 2, "nothing to check"},
-		{nil, 2, "nothing to check"},
+		{[]string{"--manifest", model}, 2, "what to check: "},
+		{nil, 2, "what to check: "},
 	} {
-		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
+		if code, out := runWith(t, os.Args[0], append([]string{"verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%q: exit %d, want %d and %q:\n%s", c.args, code, c.code, c.want, out)
-		}
-	}
-}
-
-// scripts/tie runs the tie of its own release only: an older one, found on
-// PATH or in build/, would pass what this one refuses.
-func TestTieRefusesAnotherTieAttest(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
-	for what, script := range map[string]string{
-		"before there was a number": "echo usage >&2; exit 2",
-		"another number":            "echo 1",
-		"one that takes anything":   "exit 0",
-	} {
-		old := filepath.Join(t.TempDir(), "tie")
-		os.WriteFile(old, []byte("#!/bin/sh\n"+script+"\n"), 0o755)
-		c := exec.Command(python, "../../../scripts/tie", "verify", "--attest", "http://127.0.0.1:1")
-		c.Env = append(os.Environ(), "TIE_BIN="+old)
-		out, _ := c.CombinedOutput()
-		if c.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "make tie") {
-			t.Errorf("%s: exit %d\n%s", what, c.ProcessState.ExitCode(), out)
 		}
 	}
 }
@@ -197,10 +169,6 @@ func TestTieRefusesAnotherTieAttest(t *testing.T) {
 // --rerun with nothing to run is no pass: it has an exit status of its own.
 // docker is a stand-in that serves one image from a directory.
 func TestTieRerunNotRun(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("no python3")
-	}
 	dir := t.TempDir()
 	write := func(name, s string, mode os.FileMode) string {
 		p := filepath.Join(dir, name)
@@ -235,7 +203,7 @@ esac
 		{"another check failed", inside, "", "another engine", []string{"--rerun"}, 1, "FAIL engine binary"},
 	} {
 		write("BUILD.JSON", `{"model":{`+c.model+`},"reference":{`+c.raw+`"platform":"linux/amd64","engine_sha256":"`+sum(c.engine)+`"}}`, 0o644)
-		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify", "--image", "x"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
+		if code, out := runWith(t, os.Args[0], append([]string{"verify", "--image", "x"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
 		}
 	}
@@ -320,9 +288,6 @@ func TestExpectFile(t *testing.T) {
 		"tie": {os.Args[0], "offline", "--evidence", testdata + "nitrotpm-bm-evidence.json", "--nonce", nonceOf(t, "nitrotpm-bm"), "--attest-platform", "nitrotpm", "--at", "2026-12-24T04:21:00Z"},
 		"tie, a receipt": {os.Args[0], "verify", "--receipt", testdata + "nitrotpm-bm-capital-answer.json", "--evidence", testdata + "nitrotpm-bm-capital-evidence.json",
 			"--attest-platform", "nitrotpm"},
-	}
-	if python, err := exec.LookPath("python3"); err == nil {
-		commands["scripts/tie"] = append([]string{python, "../../../scripts/tie"}, commands["tie, a receipt"][1:]...)
 	}
 	for name, cmd := range commands {
 		for _, c := range []struct {

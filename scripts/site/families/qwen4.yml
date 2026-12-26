@@ -62,7 +62,7 @@ source:
         U=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad
         curl -L --create-dirs -o models/qwen4-gpu.gguf $U/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
         curl -L -o models/qwen4-gpu-table.gguf $U/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
-        scripts/tie build models/qwen4-gpu.gguf --ple models/qwen4-gpu-table.gguf --name qwen4-gpu \
+        tie build models/qwen4-gpu.gguf --ple models/qwen4-gpu-table.gguf --name qwen4-gpu \
           --base REPO@COMMIT --license FILE --form container --gpu nvidia-linux
 recipes:
   - id: docker

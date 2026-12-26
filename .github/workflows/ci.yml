@@ -246,7 +246,7 @@ jobs:
         run: make test-hostile-files
       - name: Quality check and calibration tools (make test-eval)
         run: make test-eval
-      - name: scripts/tie check and the template rewrite (make test-tie)
+      - name: tie check and the template rewrite (make test-tie)
         run: |
           sudo apt-get install -y --no-install-recommends python3-jinja2
           make test-tie
@@ -689,7 +689,7 @@ jobs:
         run: |
           cd server
           export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
-          # (not the comparisons with scripts/tie: they start hundreds of programs, and run without -race elsewhere)
+          # (not the tests that start hundreds of programs: they run without -race elsewhere)
           if [ "${{ matrix.what }}" = tie ]; then
             go test -race -count=1 -timeout 40m -skip AsTheScript ./cmd/tie
           else

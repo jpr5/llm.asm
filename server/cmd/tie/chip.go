@@ -1,8 +1,8 @@
 package main
 
 // tie chip: the engine's cpu line (docs/USAGE.md "The cpu line"), and with --bench the
-// timings of every kernel the CPU runs, as the body of a GitHub issue. It prints what
-// scripts/tie chip prints; aarch64/tests/cpu_line_test.py bench runs either.
+// timings of every kernel the CPU runs, as the body of a GitHub issue.
+// (aarch64/tests/cpu_line_test.py bench).
 
 import (
 	"bytes"
@@ -26,7 +26,7 @@ import (
 	"llm-asm/server/internal/imagebuild"
 )
 
-// cpuLineRE is the one grammar of the line (CPU_LINE_RE in scripts/tie).
+// cpuLineRE is the one grammar of the line (CPU_LINE_RE in aarch64/tests/cpu_line_test.py).
 var cpuLineRE = regexp.MustCompile(`^cpu: (?P<arch>arm64|x86-64) · (?P<chip>[A-Za-z0-9 ]+) ` +
 	`\((?P<id>0x[0-9a-f]{2}/0x[0-9a-f]{3}|fam [0-9]+ model [0-9]+)\) · ` +
 	`(?P<features>[a-z0-9]+(?: [a-z0-9]+)*) · ` +

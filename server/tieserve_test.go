@@ -17,13 +17,13 @@ import (
 // Each family is asked for, so one that gets a second file later is looked at too: in
 // v0.8.6 the script and the server named that file differently, and Qwen4 didn't start.
 func TestTieServeSecondFile(t *testing.T) {
-	src, err := os.ReadFile("../scripts/tie")
+	src, err := os.ReadFile("internal/imagebuild/rules.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := regexp.MustCompile(`(?s)\nARCH_BUILD = \{(.*?)\}`).FindSubmatch(src)
+	table := regexp.MustCompile(`(?s)\nvar archBuild = map\[string\]string\{(.*?)\}`).FindSubmatch(src)
 	if table == nil {
-		t.Fatal("scripts/tie has no ARCH_BUILD: where are the families now?")
+		t.Fatal("no archBuild in internal/imagebuild/rules.go: where are the families now?")
 	}
 	d := t.TempDir()
 	write := func(name, text string, mode os.FileMode) string {

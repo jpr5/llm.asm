@@ -14,7 +14,7 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
-// The GPU container on NVIDIA's own kernel driver, as scripts/tie build --gpu nvidia-linux
+// The GPU container on NVIDIA's own kernel driver, as tie build --gpu nvidia-linux
 // --form container makes it: the server, the GPU program as its engine, the model.
 
 // GPULinux is the one GPU family that this program builds for.
@@ -22,7 +22,7 @@ const GPULinux = "nvidia-linux"
 
 // The graph programs of TIE's op runtime: for each GGUF architecture the tensor types the
 // program reads, and of each tensor it declares (gpu/bm/runtime/ops/families/*.asm).
-// TestGPURules compares them with scripts/tie, which reads those files.
+// TestGPUPrograms compares them with those files.
 //
 //go:embed known/gpu.json
 var gpuJSON []byte

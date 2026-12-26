@@ -132,28 +132,18 @@ func qwen3Model(t *testing.T) *ggufFile {
 	return smallModel("qwen3", jinja(t, "qwen3_chat_template.jinja"), tokens, kinds)
 }
 
-// checkBoth runs tie check (or another command) here and in scripts/tie, which have to
-// exit alike and print the same, byte for byte.
-func checkBoth(t *testing.T, args ...string) (int, string) {
+// runTie gives the exit status and what tie printed.
+func runTie(t *testing.T, args ...string) (int, string) {
 	t.Helper()
-	run := func(name string, a ...string) (int, string) {
-		c := exec.Command(name, a...)
-		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_SCRIPT_ONLY=1")
-		out, _ := c.CombinedOutput()
-		return c.ProcessState.ExitCode(), string(out)
-	}
-	code, out := run(os.Args[0], args...)
-	if _, err := exec.LookPath("python3"); err == nil {
-		if c, o := run("python3", append([]string{"../../../scripts/tie"}, args...)...); c != code || o != out {
-			t.Errorf("%q\nscripts/tie: exit %d\n%s\nthis program: exit %d\n%s", args, c, o, code, out)
-		}
-	}
-	return code, out
+	c := exec.Command(os.Args[0], args...)
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
+	out, _ := c.CombinedOutput()
+	return c.ProcessState.ExitCode(), string(out)
 }
 
 func hasJinja() bool { return exec.Command("python3", "-c", "import jinja2.sandbox").Run() == nil }
 
-func TestCheckAsTheScript(t *testing.T) {
+func TestCheck(t *testing.T) {
 	dir := t.TempDir()
 	q3 := qwen3Model(t)
 	few, kinds := []string{"a", "b", "<|x|>", "[PAD3]"}, []int32{1, 1, 3, 1}
@@ -234,7 +224,7 @@ func TestCheckAsTheScript(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, how := range [][]string{nil, {"--raw"}, {"--json", "--raw"}} {
-			code, out := checkBoth(t, slices.Concat([]string{"check"}, args, how, []string{f})...)
+			code, out := runTie(t, slices.Concat([]string{"check"}, args, how, []string{f})...)
 			if code != c.code || how == nil && !strings.Contains(out, c.want) {
 				t.Errorf("%s %q: exit %d, want %d and %q:\n%s", c.what, how, code, c.code, c.want, out)
 			}
@@ -247,38 +237,24 @@ func TestCheckAsTheScript(t *testing.T) {
 		}
 		if c.code == 0 {
 			for _, m := range []string{"arm64", "amd64"} {
-				if code, out := checkBoth(t, "raw-memory", f, m); code != 0 {
+				if code, out := runTie(t, "raw-memory", f, m); code != 0 {
 					t.Errorf("%s: raw-memory: exit %d\n%s", c.what, code, out)
 				}
 			}
 		}
 	}
 
-	// the file with the known template, the same from both, and what is in it
+	// the file with the known template, and what is in it
 	if !hasJinja() {
 		t.Skip("no jinja2")
 	}
 	f, fixed := filepath.Join(dir, "model.gguf"), filepath.Join(dir, "fixed.gguf")
 	for _, aligned := range []*ggufFile{q3, q3.set("general.alignment", 4, uint32(64))} {
 		os.WriteFile(f, aligned.set("tokenizer.chat_template", 8, equivalent).set("general.name", 8, "after it").bytes(), 0o644)
-		var made [][]byte
-		for _, name := range []string{"this program", "scripts/tie"} {
-			os.Remove(fixed)
-			c := exec.Command(os.Args[0], "check", "--write", fixed, f)
-			if name != "this program" {
-				c = exec.Command("python3", "../../../scripts/tie", "check", "--write", fixed, f)
-			}
-			c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "TIE_SCRIPT_ONLY=1")
-			if out, err := c.CombinedOutput(); err != nil || !strings.HasSuffix(string(out), "wrote "+fixed+"\n") {
-				t.Fatalf("%s: %v\n%s", name, err, out)
-			}
-			b, _ := os.ReadFile(fixed)
-			made = append(made, b)
+		if code, out := runTie(t, "check", "--write", fixed, f); code != 0 || !strings.HasSuffix(out, "wrote "+fixed+"\n") {
+			t.Fatalf("exit %d\n%s", code, out)
 		}
-		if !bytes.Equal(made[0], made[1]) {
-			t.Error("--write: the two programs wrote different files")
-		}
-		if code, out := checkBoth(t, "check", fixed); code != 0 || !strings.Contains(out, "template qwen3_chat_template.jinja\n") {
+		if code, out := runTie(t, "check", fixed); code != 0 || !strings.Contains(out, "template qwen3_chat_template.jinja\n") {
 			t.Errorf("the file written: exit %d\n%s", code, out)
 		}
 	}

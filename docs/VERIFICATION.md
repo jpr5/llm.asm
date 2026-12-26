@@ -577,6 +577,8 @@ Greedy generation with a draft model must give the target's own tokens: every ch
 
 ## Build your own model (`scripts/tie`)
 
+`scripts/tie` was a Python script that compiled the engine and the server.  The program `tie` has taken its place.
+
 The release path through `scripts/tie build`, dry run of `release.yml` on a branch (run 47968874884, December 2026; every row of `DIST_ROWS` in every form, `compare_ref` main), against each artifact built by main's `build-push.sh` and `raw-image.sh` on the same runner:
 
 | Artifact | Same bytes | Differs |

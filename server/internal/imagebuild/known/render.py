@@ -1,5 +1,5 @@
 # Renders a chat template as Hugging Face does, in jinja2's sandbox, on every test case
-# of scripts/tie (render_all), and says where it differs from the known ones.
+# below, and says where it differs from the known ones.
 # Standard input: {"template": BASE64, "known": [BASE64, ...]}; standard output:
 # {"cases": N, "differences": [null or a sentence, ...]}. Exit status 3: no jinja2.
 import base64

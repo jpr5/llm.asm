@@ -567,7 +567,7 @@ It proves that this server signed this output for this request with this model. 
 
 - `REQUEST.json` has to be the bytes that were sent. `curl -d @FILE` leaves out the line end; `--data-binary @FILE` does not.
 - **The receipt covers the answer's tokens, not its text.** Change a word in the saved answer and this check still passes.
-  `scripts/tie replay` finds that: it computes the answer again, on any machine with the model, a CPU too, and compares the text.
+  `tie replay` finds that: it computes the answer again, on any machine with the model, a CPU too, and compares the text.
 
 On our G4 the receipt named the same output, by its SHA-256, as the CPU engine's 80 tokens for that prompt on another machine.
 That is the strongest check here, as it needs nobody's word. It shows that the answer is right, not where it was computed.

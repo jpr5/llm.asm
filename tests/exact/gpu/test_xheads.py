@@ -22,7 +22,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "heads_wide.inc"\n')
+                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n%include "heads_long.inc"\n%include "heads_long256.inc"\n%include "q4_attn.inc"\n%include "heads_wide.inc"\n')
     return K
 
 
@@ -446,6 +446,15 @@ def t_list256(rng):
             got = np.frombuffer(mem.read(O, B * nh * hd * 4 + 256), np.float32)
             ok &= close("q4_attn group=%d start=%d B=%d keep=%d S=%d" % (group, start, B, keep, S), got[:B * nh * hd], want, 2e-5)
             ok &= (got[B * nh * hd:].view(np.uint32) == 0xA5A5A5A5).all()
+        if group == 8:                       # a prompt's (q4_attn.inc): the weights and q's as FP16
+            mem.write(O, np.full(B * nh * hd + 64, 0xA5A5A5A5, np.uint32).tobytes())
+            k.launch("k_q4_attn_p", (nkv, B, 1), 32, p.bytes(), mem, shmem=0x400, regs=252)
+            got = np.frombuffer(mem.read(O, B * nh * hd * 4 + 256), np.float32)
+            q16 = (q * scale).astype(np.float16).astype(np.float32) / scale
+            want = np.array([[attend(q16[b, h], kc[cells[b], h // group], vc[cells[b], h // group], scale) / (1 + np.exp(-x[b, h, 1].astype(np.float64)))
+                              for h in range(nh)] for b in range(B)])
+            ok &= close("q4_attn_p start=%d B=%d keep=%d" % (start, B, keep), got[:B * nh * hd], want, 2e-3)
+            ok &= bool((got[B * nh * hd:].view(np.uint32) == 0xA5A5A5A5).all())
     return ok
 
 

@@ -1306,6 +1306,7 @@ def cmd_receipt(args):
             same = digest(a[0], a[1], a[2], stream) == digest(b[0], b[1], b[2], stream) and ra == rb
             same = same or a[0] == b[0] == 400 and all(b"not supported by the GPU engine" in x[2] for x in (a, b))
             want = a[0] == 200 and "receipt false" != name
+            same = same and a[0] < 500                      # (both sides failing is no answer either)
             result(same and (ra is not None) == want, name, "%d, %s" % (a[0], "%d bytes" % len(ra) if ra else "no receipt"))
             if not same:
                 print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
@@ -1324,7 +1325,7 @@ def cmd_receipt(args):
                            ("the prompt's own effort", {"reasoning_effort": "xhigh" if b'"xhigh"' in d else "medium"})) if dated else (("a date", {"prompt_date": "2024-02-29"}),) if args.arch == "x86" else ():
             a, b = (post(p, "/v1/chat/completions", {"messages": [U("hello")], "max_tokens": 4, "seed": 5, "receipt": True, **more}) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
-            result(a[0] == b[0] and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
+            result(a[0] == b[0] < 500 and ra == rb and (ra is not None) == (a[0] == 200), name, "%d, %s" % (a[0], (ra or a[2])[-170:] if ra else a[2][:120]))
             if ra != rb:
                 print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
         if b"*** " in m.serial():

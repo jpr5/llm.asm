@@ -1,6 +1,7 @@
 ; ============================================================================
 ; tpm.asm -- a TPM 2.0 through its CRB interface, our own driver: what the
-; attesting images share (attest.asm on Azure, nitro.asm on AWS). After
+; attesting images share (attest.asm on Azure, nitro.asm on AWS; google.asm has other
+; registers below it, tis.asm). After
 ; ExitBootServices, boot core only (the HTTP loop).
 ;
 ; The commands use a password session with empty auth and nothing else: the TPM is
@@ -40,7 +41,11 @@
 %define RC_YIELDED      0x908
 %define RC_TESTING      0x90A
 
+%ifdef BM_TIS                          ; the registers are tis.asm's
+extern tis_cmd
+%else
 extern g_map_top
+%endif
 %ifndef BM_CVM
 extern acpi_find
 %endif
@@ -54,6 +59,7 @@ global tpm_pcr_event, tpm_pcr_read
 %endif
 global g_tpm_rsp, g_tpm_rsplen
 
+%ifndef BM_TIS
 ; crb_open() -> rax = 0, or -1: the command and response buffers the CRB
 ; registers name (Azure: the firmware's, which stay usable), locality 0
 crb_open:
@@ -228,6 +234,8 @@ crb_cmd:
     pop     rbx
     ret
 
+%endif
+
 ; ---- command builder: g_cb is the next byte of g_tpm_cmd. Each clobbers
 ; rax, rcx, rdx only. ----
 cb_u8:
@@ -295,7 +303,11 @@ cb_send:
     mov     eax, esi
     bswap   eax
     mov     [rdi + 2], eax
+%ifdef BM_TIS
+    call    tis_cmd
+%else
     call    crb_cmd
+%endif
     cmp     rax, RC_RETRY
     je      .again
     cmp     rax, RC_YIELDED

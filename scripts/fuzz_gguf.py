@@ -12,7 +12,8 @@ An engine may refuse a file with one line on stderr and status 1 or 2, or run it
 hangs, ends with another status, or prints a control character that came out of the file. With --guard (scripts/guard_run.c)
 a read or write behind a memory block is a signal too.
 
---keep DIR gets a small JSON file per failure: the base file's name, the changes and the command line; --replay runs it."""
+--keep DIR gets a small JSON file per failure: the base file's name, the changes and the command line; --replay runs it.
+A kept case can say what has to happen, for a fault that an engine can survive: "must": {"a64": "refuse", "x86": "run"}."""
 import argparse, concurrent.futures as cf, json, os, random, re, resource, shlex, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +23,7 @@ IN_35 = ("qwen35", "qwen35moe", "qwen3next", "qwen3moe", "qwen4exp")
 TYPES = {0: (32, 128), 1: (32, 64), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24), 8: (32, 34), 10: (256, 84), 11: (256, 110), 12: (256, 144),
          13: (256, 176), 14: (256, 210), 20: (32, 18), 21: (256, 110), 23: (256, 136), 30: (32, 64), 39: (32, 17), 40: (64, 36)}
 INTS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 16, 17, 24, 31, 32, 33, 48, 63, 64, 65, 96, 127, 128, 129, 160, 192, 255, 256, 257, 320, 384, 511, 512, 513,
-        1023, 1024, 2048, 4096, 8192, 32768, 65535, 65536, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF)
+        1023, 1024, 2048, 4096, 8192, 10240, 20480, 32768, 65535, 65536, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF)
 FLOATS = (0x7FC00000, 0xFFC00000, 0x7F800000, 0xFF800000, 0, 0x80000000, 1, 0x00800000, 0x7F7FFFFF, 0xBF800000, 0x3F800000, 0x358637BD, 0x49742400)
 PROMPTS = ("Hello world, this is it", "", " ", "a", "\n\n  12345 \u00e9\u4e2d\U0001F600 don't", "<|im_start|>user <think> </s> [INST]", "x" * 700, "\u200b\u0301" * 40, "ab " * 150)
 
@@ -568,8 +569,11 @@ def main():
                 need = [x for x in (c["file"], c.get("table")) if x and x not in by]
                 if need:
                     print("FAIL  %s: its file %s is not given" % (f, need[0])); bad += 1; continue
-                rc, out, err, why = one(tmp, by[c["file"]], c["ops"], c["options"], "r", by.get(c.get("table")), c.get("table_ops", ())); bad += why is not None
-                line = [x for x in err.decode("latin1").split("\n") if x.startswith("error")]
+                rc, out, err, why = one(tmp, by[c["file"]], c["ops"], c["options"], "r", by.get(c.get("table")), c.get("table_ops", ()))
+                line = [x for x in err.decode("latin1").split("\n") if x.startswith("error")]; must = c.get("must", {}).get("a64" if args.a64 else "x86")
+                if not why and must and must != ("run" if rc == 0 else "refuse"):
+                    why = "has to %s: %s" % (must, line[0] if line else "it runs")
+                bad += why is not None
                 print("%s %s: %s" % ("FAIL " if why else "ok   ", os.path.basename(f), why or (line[0] if line else "it runs")))
             print("fuzz_gguf: %d failure(s) in %d kept cases" % (bad, len(cases))); return bad != 0
         t0 = time.time(); n = [0]

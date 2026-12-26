@@ -47,8 +47,11 @@ default rel
 %endif
 
 extern kputc, kputs, kputu, kputx, plat_alloc, plat_alloc_low, plat_map_mmio, pci_find, pci_bar
-extern pci_bdf, acpi_find, pci_assign_bars, pci_write16, clock_delay_us, pt_set
+extern pci_bdf, pci_bridge_of, acpi_find, pci_assign_bars, pci_write16, clock_delay_us, pt_set
 extern efi_open, efi_pages_alloc, efi_puts
+%ifdef BM_CC
+extern g_sev, g_dma_low, tdx_dma_alloc
+%endif
 global gpu_family_gb20x
 
 %define EFI_NOT_READY   0x8000000000000006
@@ -65,7 +68,19 @@ global gpu_family_gb20x
 %define HAL_WAIT        24
 %define HAL_FREE        32
 %define HAL_SMS         40
+%ifdef BM_CC                            ; a card in confidential mode: what of its own memory the
+%define HAL_SEND        48              ; engine wants there, and back
+%define HAL_BACK        56
+%define HAL_REPORT      64              ; the card's signed report
+%define HAL_ARM         72              ; a token's short way
+%define HAL_TURN        80
+%define HAL_ENTRIES     11
+extern attest_gpu                       ; x86/baremetal/platform/google.asm
+global gpu_report
+global cc_send, cc_back, cc_arm, cc_turn
+%else
 %define HAL_ENTRIES     6
+%endif
 %ifdef BMB_SIM
 %define GPU_VENDOR      0x1234          ; QEMU's edu device: upstream's simulated GPU
 %else
@@ -133,6 +148,23 @@ gb20x_boot:
     mov rdi,r12
     mov esi,4
     call pci_write16
+    ; the bridges above it pass memory on, both ways
+    mov rbx,r12
+    mov r13d,8                          ; (one that isn't set up could be above itself)
+.up_one:
+    mov rdi,rbx
+    call pci_bridge_of
+    test rax,rax
+    jz .bridged
+    mov rbx,rax
+    movzx edx,word [rbx+4]
+    or edx,6
+    mov rdi,rbx
+    mov esi,4
+    call pci_write16
+    dec r13d
+    jnz .up_one
+.bridged:
     ; a handle for pci_cfg.inc, as gpu/bm/nvidia/gsp.inc makes it
     mov edi,'MCFG'
     call acpi_find
@@ -230,6 +262,9 @@ gb20x_boot:
     call kputu
     lea rdi,[k_mib]
     call kputs
+%ifdef BM_CC
+    call attest_gpu                     ; what this session is, into the TPM
+%endif
     xor eax,eax
 .r: add rsp,8
     pop r15
@@ -354,14 +389,25 @@ ms_pages:
     MS_IN
     mov rdi,r9
     shl rdi,12
+%ifdef BM_CC
+    cmp qword [g_sev],0                 ; encrypted memory: a part of it that the card can read
+    je .low
+    call tdx_dma_alloc
+    jmp .got
+.low:
+%endif
     call plat_alloc_low
+.got:
     mov r8,[MS_A5]
     jmp ms_given
 ; PciIo Map(this, operation, host, *bytes, *device, **mapping)
 ms_map:
-    mov rax,[rsp+40]
-    mov [rax],r8
     mov rax,[rsp+48]
+    mov [rax],r8
+%ifdef BM_CC
+    and r8,[g_dma_low]                  ; (we have shared memory at another address than the card)
+%endif
+    mov rax,[rsp+40]
     mov [rax],r8
     xor eax,eax
     ret
@@ -656,6 +702,18 @@ gb20x_vram_free:
     jmp [g_hal+HAL_FREE]
 gb20x_sm_count:
     jmp [g_hal+HAL_SMS]
+%ifdef BM_CC
+cc_send:
+    jmp [g_hal+HAL_SEND]
+cc_back:
+    jmp [g_hal+HAL_BACK]
+cc_arm:
+    jmp [g_hal+HAL_ARM]
+cc_turn:
+    jmp [g_hal+HAL_TURN]
+gpu_report:                             ; (32 bytes, room, its bytes) -> bytes, or less than 0
+    jmp [g_hal+HAL_REPORT]
+%endif
 
 ; (rdi = descriptor, rsi = program, rdx = its bytes, rcx = constant bank 0,
 ; r8d = registers, r9d = shared bytes, r10 = the bank's CPU address): upstream's
@@ -799,6 +857,10 @@ efi_table:                              ; EFI_SYSTEM_TABLE
     dq h_none, con_in_table, h_none, con_out_table, h_none, con_out_table
     dq runtime_table, boot_table, 0, 0
     dq ms_ready                         ; 120: TIE's (hook: ST_TIE_READY)
+%ifdef BM_CC
+extern cc_table
+    dq cc_table                         ; 128: the session with a card in confidential mode (cc/)
+%endif
 boot_table:
     TABLE_TO boot_table, 64
     dq ms_pool, ms_ok                   ; AllocatePool, FreePool

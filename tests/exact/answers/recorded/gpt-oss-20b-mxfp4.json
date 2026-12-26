@@ -101,6 +101,14 @@
    "date": "2026-12-24",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "metal",
+   "where": "Apple M5 Max (40-core GPU)",
+   "commit": "b3ee460d",
+   "date": "2026-12-25",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

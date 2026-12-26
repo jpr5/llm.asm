@@ -144,7 +144,7 @@ int main(int argc, char **argv)
                     long over = (long)(at - blocks[k].told - blocks[k].asked);
                     fprintf(stderr, ", %ld bytes %s a block of %lu", over < 0 ? -over : over, over < 0 ? "before the end of" : "behind", blocks[k].asked);
                 }
-            fprintf(stderr, "\n"); kill(first, SIGKILL); waitpid(first, &st, __WALL); return 128 + sig;
+            fprintf(stderr, "\n"); kill(first, SIGKILL); return 128 + sig;     /* (waiting for it alone would never end while other threads are traced) */
         } else pass = sig;
         ptrace(PTRACE_SYSCALL, p, 0, pass);
     }

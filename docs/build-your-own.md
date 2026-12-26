@@ -31,7 +31,7 @@ There are two programs, and they build the same image from the same model.
 | Rows of our own releases, `--row` | not yet | yes |
 | An engine or a server that you changed | no | yes |
 
-**No release has the program `tie` yet.**  The next one can, and until then use `scripts/tie build` in a checkout of a release tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so.  `check`, `raw-memory`, `chip` and `verify` work.
+**The program `tie` is attached to each release from v0.8.7 on.**  For an earlier one, use `scripts/tie build` in a checkout of its tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so.  `check`, `raw-memory`, `chip` and `verify` work.
 
 `tie build --from-source`, in the folder of a checkout, runs `scripts/tie build` with the same options.
 

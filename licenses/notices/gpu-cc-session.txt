@@ -1,0 +1,28 @@
+  Built with the session for a GPU in confidential mode (gpu/cc/session), the
+  no-OS image also links:
+  ring 0.17.14 (https://github.com/briansmith/ring), but for the source of its
+  random numbers: ECDH and ECDSA on P-384, SHA-384, HMAC, HKDF, AES-256-GCM.
+  License: ISC for its new files (the text below).
+  Copyright 2015-2025 Brian Smith.
+  License: Apache-2.0 for what it has from BoringSSL and once_cell
+  (APACHE-2.0.TXT). No NOTICE file.
+  rustls-webpki 0.103.17 and untrusted 0.9.0: License: ISC.
+  Copyright 2015 Brian Smith. Copyright 2015-2016 Brian Smith.
+    Permission to use, copy, modify, and/or distribute this software for any
+    purpose with or without fee is hereby granted, provided that the above
+    copyright notice and this permission notice appear in all copies.
+    THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+    WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+    ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+    WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+    ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+    OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  rustls-pki-types 1.16.0: License: MIT, or Apache-2.0.
+  Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>.
+  zeroize 1.9.2: License: MIT, or Apache-2.0.
+  Copyright (c) 2018-2026 The RustCrypto Project Developers.
+  cfg-if 1.0.5: License: MIT, or Apache-2.0.
+  Copyright (c) 2014 Alex Crichton.
+  The core library of Rust 1.99.1: License: Apache-2.0, or MIT
+  (APACHE-2.0.TXT).

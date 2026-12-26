@@ -58,13 +58,15 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends binutils make python3-numpy
+          sudo apt-get install -y --no-install-recommends binutils make gcc libc6-dev python3-numpy
       - name: make test-worker-a64
         run: make test-worker-a64
       - name: make test-qwen4-ready-a64
         run: make test-qwen4-ready-a64
       - name: make test-receipt-a64
         run: make test-receipt-a64
+      - name: Model files made to do harm, those that once crashed an engine (tests/hostile)
+        run: make test-hostile-files
       - name: The CPU engine's answers and receipts, for the Mac
         env:
           MODELS: synth-qwen3 synth-q35-g4

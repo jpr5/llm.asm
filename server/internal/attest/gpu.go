@@ -14,6 +14,10 @@ type GPUReport struct {
 	// as the driver returns them. The verifier trusts its own copy of
 	// NVIDIA's root, not the one in here.
 	Chain string `json:"chain"`
+	// Session: from the no-OS image, which opens the session with the GPU itself: the
+	// messages that opened it, up to the GPU's half of the key exchange, and the
+	// GPU's signature over them, 96 bytes. It is measured (GPUSessionEvent).
+	Session []byte `json:"session,omitempty"`
 }
 
 const gpuNonceLabel = "TIE GPU nonce v1\x00"
@@ -22,10 +26,14 @@ const gpuNonceLabel = "TIE GPU nonce v1\x00"
 // it and the measurements (replayed from zero, so the TLS and receipt keys
 // among them). A report made for another request, or for a server that
 // measured something else, does not carry it.
-func GPUNonce(nonce, value []byte) []byte {
+func GPUNonce(nonce, value []byte) []byte { return GPUNonceOver(QualifyingData(nonce), value) }
+
+// GPUNonceOver is the same for what the TPM signs in place of a nonce alone
+// (ReceiptBinding).
+func GPUNonceOver(signed, value []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte(gpuNonceLabel))
-	h.Write(QualifyingData(nonce))
+	h.Write(signed)
 	h.Write(value)
 	return h.Sum(nil)
 }

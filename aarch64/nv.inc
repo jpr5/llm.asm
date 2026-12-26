@@ -193,10 +193,16 @@ nvf4_tiles:
         add     x5, x5, x3, lsr #4              // bytes of a row
         add     x6, x3, x3, lsr #2              // of a decoded one
         mov     x24, #0                         // rows done * 4
-        sub     x9, sp, x6, lsl #3              // NVT_ROWS
+        mov     x9, #NVT_ROWS
+        mov     x10, #(NVT_ROWS / 2)            // long rows: eight of 32,768 values would be a
+        cmp     x3, #16384                      // worker's whole stack (WORKER_STACK_SIZE)
+        csel    x9, x10, x9, hi
+        str     x9, [sp, #72]
+        mul     x9, x9, x6
+        sub     x9, sp, x9
         and     sp, x9, #~63
 1:
-        mov     x23, #NVT_ROWS                  // the tile's
+        ldr     x23, [x29, #72]                 // the tile's
         cmp     x23, x22
         csel    x23, x22, x23, hi
         NVCONST

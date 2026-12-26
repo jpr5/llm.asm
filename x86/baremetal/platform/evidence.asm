@@ -3,7 +3,7 @@
 ; metal image"), as far as every platform makes it alike: the firmware's TPM
 ; protocol and event log before ExitBootServices, then the request
 ; (?nonce=HEX&receipt=HEX) and the parts of the answer. attest.asm (Azure, Intel
-; TDX) and nitro.asm (AWS) do the rest; an image has one of the two.
+; TDX), nitro.asm (AWS) and google.asm (a GPU in confidential mode) do the rest; an image has one of them.
 ; ============================================================================
 
 %include "bm.inc"
@@ -52,7 +52,7 @@ extern sha256_init, sha256_update, sha256_final, rc_known
 %endmacro
 
 section .text
-global tcg2_locate, tcg2_extend, log_copy, ob_hex, ob_b64, ob_events, ob_receipt, ob_end, sha_of, parse_nonce, which_receipt, att_bind
+global tcg2_locate, tcg2_extend, log_copy, ob_hex, ob_b64, ob_events, ob_receipt, ob_end, sha_of, parse_nonce, which_receipt, att_bind, der_len
 global ev_config, ev_manifest, ev_model, ev_firmware, ev_ple, hexdig, s_c_failed, s_m_failed, s_c_nonce, s_m_nonce, s_c_notfound, s_m_off
 global g_att_fail, g_att_cfg_absent, g_att_build, g_att_build_len, g_att_build_absent, g_att_model_absent, g_att_fw_absent
 global g_att_log, g_att_log_len, g_att_log_events, g_att_ndig, g_att_dig, g_att_dummy, g_att_nonce, g_att_zero
@@ -433,6 +433,37 @@ sha_of:
     pop     r12
     pop     rbx
     ret
+
+; der_len(rdi = DER, rsi = bytes available) -> rax = the first element's
+; length (rsi if it does not parse or does not fit)
+der_len:
+    mov     rax, rsi
+    cmp     rsi, 4
+    jb      .r
+    cmp     byte [rdi], 0x30
+    jne     .r
+    movzx   ecx, byte [rdi + 1]
+    cmp     ecx, 0x80
+    jb      .short
+    cmp     ecx, 0x81
+    je      .one
+    cmp     ecx, 0x82
+    jne     .r
+    movzx   ecx, word [rdi + 2]
+    xchg    cl, ch
+    add     ecx, 4
+    jmp     .fit
+.one:
+    movzx   ecx, byte [rdi + 2]
+    add     ecx, 3
+    jmp     .fit
+.short:
+    add     ecx, 2
+.fit:
+    cmp     rcx, rsi
+    ja      .r
+    mov     rax, rcx
+.r: ret
 
 ; parse_nonce(rdi = request, rsi = header length) -> rax = nonce bytes in
 ; g_att_nonce (16 to 64), or 0: "nonce=HEX" in the request line's query. The

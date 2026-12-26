@@ -341,10 +341,17 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	r.PCRValue = value
 	base, err := hex.DecodeString(ev.PCRBase)
 	if bare {
-		// measured by the firmware into a PCR that is zero at boot: no
-		// base to take on trust
+		// measured into a PCR that is zero at boot: no base to take on trust
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
-		r.events(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents), ev.Events)
+		want := attest.BareMetalEvents
+		if ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM { // with a GPU in confidential mode
+			want = slices.Clone(attest.GPUImageEvents)
+			if len(ev.Events) == len(want)+2 { // a Qwen4 model has its PLE table measured too; the replay below holds the number to the PCR
+				want = append(want, "ple")
+			}
+			want = append(want, attest.GPUSessionEvent)
+		}
+		r.events(attest.CheckEventsAre(ev.Events, want), ev.Events)
 	} else {
 		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
 		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
@@ -360,8 +367,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 
 	// 3. The platform: AMD's or Intel's signature over a report that covers the AK.
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM {
-		r.add(!bare, "evidence of the server")
-		verifyGoogle(r, ev, akPub, sel, exp)
+		verifyGoogle(r, ev, akPub, sel, bare, exp)
 	} else {
 		verifyPlatform(r, ev, akPub, exp)
 	}

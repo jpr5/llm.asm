@@ -226,7 +226,7 @@ func (d *Device) openGoogleAK() error {
 	if !SameKey(pub, cert) {
 		return errors.New("the attestation key is not the one Google's certificate is for")
 	}
-	d.google.chain, err = caChain(cert, d.opt.CACert)
+	d.google.chain, err = CAChain(cert, d.opt.CACert)
 	return err
 }
 
@@ -240,10 +240,10 @@ func SameKey(pub *tpm2.TPMTPublic, c *x509.Certificate) bool {
 	return ok && k.Equal(key)
 }
 
-// caChain follows the addresses that certificates name for their issuers, up
+// CAChain follows the addresses that certificates name for their issuers, up
 // to one that is its own issuer, and returns what lies between as PEM. Nothing
 // fetched is trusted: the verifier has its own copy of the root.
-func caChain(c *x509.Certificate, get func(url string) ([]byte, error)) (string, error) {
+func CAChain(c *x509.Certificate, get func(url string) ([]byte, error)) (string, error) {
 	var out strings.Builder
 	for range 4 {
 		if len(c.IssuingCertificateURL) == 0 || get == nil {

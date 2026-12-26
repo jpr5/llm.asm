@@ -2,11 +2,11 @@
 
 You start TIE on a machine with an NVIDIA GPU in your own AWS account.  AWS signs what the machine started: which image, model and settings.  For each answer you can get AWS's signature that this machine gave it.  Later, anyone with the model can compute the answer again on a CPU, without AWS or us.
 
-**This works from the next release on.**  The images up to v0.8.6 have no TPM, so they can't prove anything.  Until then, use [an image of your own](START.md#an-image-of-your-own).
+**This works from v0.8.7 on.**  The images up to v0.8.6 have no TPM, so they can't prove anything.
 
 ## What you need
 
-- `tie`, attached to each release from the next one on, or built with `make tie`.
+- `tie`, attached to each release from v0.8.7 on.
 - An AWS account, and its tool `aws`, signed in, from May 2025 or later.
 - Room for 4 vCPUs of "Running On-Demand G and VT instances" in us-west-2.  A new account often has none.  `tie` looks first, and says where to ask.
 - `jq` and `curl`.  For the last check also Docker.

@@ -159,30 +159,37 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 	if !r.add(err == nil && len(log) > 0, "event log parses (%d events)%s", len(log), errSuffix(err)) {
 		return
 	}
-	for _, p := range []uint32{4, bareMetalPCR} {
+	google := ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM
+	logged := []uint32{4, bareMetalPCR}
+	if google {
+		logged = logged[:1] // that image extends PCR 15 itself, without the firmware's log: the events replay to it (Verify)
+	}
+	for _, p := range logged {
 		want, _ := hex.DecodeString(ev.PCRs[strconv.Itoa(int(p))])
 		r.add(bytes.Equal(ReplayLog(log, p), want), "event log replays to the quoted PCR %d", p)
 	}
 
-	// PCR 15: the image's three EV_IPL events, and nothing else
-	var ipl []LogEvent
-	other := 0
-	for _, e := range log {
-		if e.PCR != uint32(ev.PCR) || e.Type == evNoAction {
-			continue
+	if !google {
+		// PCR 15: the image's three EV_IPL events, and nothing else
+		var ipl []LogEvent
+		other := 0
+		for _, e := range log {
+			if e.PCR != uint32(ev.PCR) || e.Type == evNoAction {
+				continue
+			}
+			if e.Type == evIPL && strings.HasPrefix(string(e.Data), "tie:") {
+				ipl = append(ipl, e)
+			} else {
+				other++
+			}
 		}
-		if e.Type == evIPL && strings.HasPrefix(string(e.Data), "tie:") {
-			ipl = append(ipl, e)
-		} else {
-			other++
+		match := len(ipl) == len(ev.Events) && other == 0
+		for i := 0; match && i < len(ipl); i++ {
+			match = string(ipl[i].Data) == "tie:"+ev.Events[i].Name && hex.EncodeToString(ipl[i].Digest) == ev.Events[i].SHA256
 		}
+		r.add(match, "event log's PCR %d events are the measurements, in order (tie:%s)", ev.PCR,
+			strings.Join(attest.BareMetalEvents, ", tie:"))
 	}
-	match := len(ipl) == len(ev.Events) && other == 0
-	for i := 0; match && i < len(ipl); i++ {
-		match = string(ipl[i].Data) == "tie:"+ev.Events[i].Name && hex.EncodeToString(ipl[i].Digest) == ev.Events[i].SHA256
-	}
-	r.add(match, "event log's PCR %d events are the measurements, in order (tie:%s)", ev.PCR,
-		strings.Join(attest.BareMetalEvents, ", tie:"))
 
 	// PCR 4: what the firmware booted
 	checkBooted(r, ev, "PCR 4", "sha256", booted(log, crypto.SHA256), exp)

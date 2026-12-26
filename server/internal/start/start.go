@@ -26,9 +26,10 @@ const Tag = "tie-start"
 
 // The kinds of server.
 const (
-	Container = ""      // Ubuntu, Docker and the attesting container
-	NoOS      = "no-os" // the no-OS image, on a confidential VM
-	GPU       = "gpu"   // the no-OS GPU image, on AWS with NitroTPM
+	Container = ""              // Ubuntu, Docker and the attesting container
+	NoOS      = "no-os"         // the no-OS image, on a confidential VM
+	GPU       = "gpu"           // the no-OS GPU image, on AWS with NitroTPM
+	GPULinux  = "gpu-container" // Ubuntu, NVIDIA's driver, Docker and the GPU container, on AWS: it proves nothing
 )
 
 // Server is one that start made, or is about to. It is kept in server.json.
@@ -52,7 +53,9 @@ type Server struct {
 	TDX     string `json:"tdx_measurement,omitempty"`
 	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
 	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
-	// Disk is that AMI's root disk, and DiskGB its size
+	// TLSKey is the key of a GPULinux server's certificate, as the machine's console has it (KeyOnConsole)
+	TLSKey string `json:"tls_key,omitempty"`
+	// Disk is that AMI's root disk, and DiskGB its size, or that of the disk to order
 	Disk   string `json:"disk,omitempty"`
 	DiskGB int    `json:"disk_gb,omitempty"`
 	// Machine is the cloud's name for the machine, as its evidence has it (verify.Expect.MachineID):
@@ -70,17 +73,23 @@ type Server struct {
 	Stopped time.Time `json:"stopped,omitzero"`
 }
 
+// NoSystem: the image has no operating system, and so no TLS.
+func (s *Server) NoSystem() bool { return s.Kind == NoOS || s.Kind == GPU }
+
+// HasGPU: a machine with an NVIDIA card.
+func (s *Server) HasGPU() bool { return s.Kind == GPU || s.Kind == GPULinux }
+
 // Port is where the server listens, the only port opened, and only to Allow.
 func (s *Server) Port() int {
-	if s.Kind == Container {
+	if !s.NoSystem() {
 		return 8443
 	}
 	return 8080
 }
 
-// URL: https for the container. The no-OS images have no TLS.
+// URL: https for the containers. The no-OS images have no TLS.
 func (s *Server) URL() string {
-	if s.Kind == Container {
+	if !s.NoSystem() {
 		return fmt.Sprintf("https://%s:%d", s.Address, s.Port())
 	}
 	return fmt.Sprintf("http://%s:%d", s.Address, s.Port())
@@ -88,7 +97,7 @@ func (s *Server) URL() string {
 
 // UpPath answers 200, without a token, once the server takes requests.
 func (s *Server) UpPath() string {
-	if s.Kind == Container {
+	if !s.NoSystem() {
 		return "/readyz"
 	}
 	return "/healthz"
@@ -101,6 +110,9 @@ func (s *Server) UserData() (string, []byte, error) {
 		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\n"), nil
 	case GPU:
 		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\n"), nil
+	case GPULinux:
+		b, err := gpuCloudInit(s)
+		return "cloud-init.yaml", b, err
 	}
 	b, err := CloudInit(s)
 	return "cloud-init.yaml", b, err
@@ -339,9 +351,11 @@ func (s *Server) Check() error {
 			return fmt.Errorf("%s %q: that is no region or zone", f.what, f.v)
 		}
 	}
-	if s.Kind == Container && !imageRE.MatchString(s.Image) {
+	if !s.NoSystem() && !imageRE.MatchString(s.Image) {
 		return fmt.Errorf("--image %q: that is no container image", s.Image)
-	} else if !diskRE.MatchString(s.Image) && s.Kind != Container {
+	} else if s.Kind == GPULinux && !strings.Contains(s.Image, "@sha256:") {
+		return fmt.Errorf("--image %s: with --no-proof give it with its digest, NAME@sha256:...: nothing else would show that the registry has another image under that name by now", s.Image)
+	} else if !diskRE.MatchString(s.Image) && s.NoSystem() {
 		return fmt.Errorf("--image %q: that is no machine image", s.Image)
 	}
 	return nil

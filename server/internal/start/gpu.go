@@ -1,0 +1,237 @@
+package start
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// card is an NVIDIA card as AWS has it: one kind of machine, taken with one card.
+type card struct {
+	kind   string // the first half of a machine type
+	name   string
+	gb     int
+	family string  // of the image without an operating system
+	price  float64 // of KIND.xlarge: dollars an hour in us-west-2, us-east-1 and us-east-2, on demand, December 2026
+}
+
+var cards = []card{
+	{"g5", "NVIDIA A10G", 24, "nvidia-ga10x", 1.006},
+	{"g6", "NVIDIA L4", 24, "nvidia-ad10x", 0.8048},
+	{"g6e", "NVIDIA L40S", 48, "nvidia-ad10x", 1.861},
+}
+
+func cardOf(kind string) (card, bool) {
+	i := slices.IndexFunc(cards, func(c card) bool { return c.kind == kind })
+	if i < 0 {
+		return card{}, false
+	}
+	return cards[i], true
+}
+
+func (c card) String() string { return fmt.Sprintf("%s.xlarge (%s)", c.kind, c.name) }
+
+// Auto as a machine type: the one that suits the model best (Image.Cards).
+const Auto = "auto"
+
+// Family is the GPU image's for a machine type: one GPU, of a kind it has a driver
+// for. tested: tie start has run on it.
+func Family(size string) (family, name string, tested bool, err error) {
+	kind, n, _ := strings.Cut(size, ".")
+	switch n {
+	case "xlarge", "2xlarge", "4xlarge", "8xlarge", "16xlarge":
+	default:
+		return "", "", false, fmt.Errorf("--gpu %q: a machine type with one GPU, for example g6.xlarge, or auto", size)
+	}
+	if c, ok := cardOf(kind); ok {
+		return c.family, fmt.Sprintf("%s, %d GB", c.name, c.gb), n == "xlarge", nil
+	}
+	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
+}
+
+// gpuImage finds the image of a model for a machine with a GPU, and the machine when
+// s.Size is Auto. A model runs only on the cards that have run it.
+func gpuImage(l []Image, s *Server) (Image, error) {
+	kind := ""
+	if s.Size != Auto {
+		if _, _, _, err := Family(s.Size); err != nil {
+			return Image{}, err
+		}
+		kind, _, _ = strings.Cut(s.Size, ".")
+	}
+	var models, ran []string // the models there are, and the cards of this one
+	var found []Image
+	for _, i := range l {
+		if i.Kind != s.Kind || i.Cloud != s.Cloud {
+			continue
+		}
+		if !slices.Contains(models, i.Model) {
+			models = append(models, i.Model)
+		}
+		if i.Model == s.Model {
+			found = append(found, i)
+		}
+	}
+	if len(models) == 0 {
+		return Image{}, noImage(s)
+	}
+	if len(found) == 0 {
+		slices.Sort(models)
+		return Image{}, fmt.Errorf("--model %q: for this, start has %s", s.Model, strings.Join(models, ", "))
+	}
+	for _, k := range found[0].Cards { // the same list in each image of a model, the best one first
+		c, ok := cardOf(k)
+		if !ok {
+			continue
+		}
+		for _, i := range found {
+			if i.Family != "" && i.Family != c.family {
+				continue
+			}
+			if kind == k {
+				return i, nil
+			} else if kind == "" {
+				s.Size = k + ".xlarge"
+				return i, nil
+			}
+			ran = append(ran, c.String())
+			break
+		}
+	}
+	if len(ran) == 0 {
+		return Image{}, noImage(s)
+	}
+	c, _ := cardOf(kind)
+	return Image{}, fmt.Errorf("%s has not run on an %s this way, so start doesn't take it.  It has on %s", s.Model, c.name, strings.Join(ran, " and "))
+}
+
+// WithGPU says how a model that needs a GPU can be started: the machine for each of the two
+// ways, empty where there is none. A model that start doesn't know has neither.
+func WithGPU(cloud, model string) (proves, plain string) {
+	l, _ := Images()
+	size := func(kind string) string {
+		s := &Server{Cloud: cloud, Model: model, Kind: kind, Size: Auto}
+		if _, err := gpuImage(l, s); err != nil {
+			return ""
+		}
+		return s.Size
+	}
+	return size(GPU), size(GPULinux)
+}
+
+// Others are the other machines for the same model and kind of image, when AWS has none of s.Size free.
+func Others(s *Server) (out []string) {
+	l, _ := Images()
+	for _, i := range l {
+		if i.Kind != s.Kind || i.Cloud != s.Cloud || i.Model != s.Model || !s.HasGPU() {
+			continue
+		}
+		for _, k := range i.Cards {
+			o := &Server{Kind: s.Kind, Cloud: s.Cloud, Model: s.Model, Size: k + ".xlarge"}
+			if _, err := gpuImage(l, o); err == nil && !strings.HasPrefix(s.Size, k+".") {
+				out = append(out, o.Size)
+			}
+		}
+		break
+	}
+	return out
+}
+
+// diskMBs is how fast the disk of a machine with a GPU reads that s orders, in MB/s. A start is mostly reading the model.
+// On December 25, 2026 more than 600 brought nothing: AWS hands a new disk its image no faster. And no more than
+// the machine reads: a g5.xlarge or g5.2xlarge up to 437 (EbsOptimizedInfo), the small g6 and g6e up to 625, both in
+// bursts of half an hour.
+func diskMBs(s *Server) int {
+	if s.Size == "g5.xlarge" || s.Size == "g5.2xlarge" {
+		return 437
+	}
+	return 600
+}
+
+// OwnDiskGB is the disk for a GPU container of the user's own, whose size start doesn't know.
+const OwnDiskGB = 100
+
+func gpuPrice(s *Server) (float64, string) {
+	kind, n, _ := strings.Cut(s.Size, ".")
+	c, ok := cardOf(kind)
+	if !ok || n != "xlarge" || !slices.Contains([]string{"us-west-2", "us-east-1", "us-east-2"}, s.Region) {
+		return 0, ""
+	}
+	disk := (float64(s.DiskGB)*0.08 + math.Max(0, float64(diskMBs(s)-125))*0.04) / 730 // gp3: 125 MB/s are free, each one more is $0.04 a month
+	return c.price + 0.005 + disk, fmt.Sprintf("AWS's list price of December 2026, with the address and the disk at %d MB/s", diskMBs(s))
+}
+
+// gpuDriver gets NVIDIA's driver from Ubuntu for the kernel that runs, also after an update
+// brought another one, and makes the card's device files. Ubuntu's nouveau may have the card first.
+const gpuDriver = `#!/bin/sh
+export DEBIAN_FRONTEND=noninteractive
+K=$(uname -r)
+for i in 1 2 3 4 5; do
+	! modinfo nvidia > /dev/null 2>&1 || break
+	echo "installing NVIDIA's driver"
+	apt-get -qq -o DPkg::Lock::Timeout=300 update
+	apt-get -qq -o DPkg::Lock::Timeout=300 -o Dpkg::Use-Pty=0 install -y --no-install-recommends linux-modules-nvidia-595-server-open-$K \
+		nvidia-utils-595-server nvidia-compute-utils-595-server libnvidia-compute-595-server libnvidia-cfg1-595-server nvidia-modprobe > /var/log/tie-gpu.log 2>&1 && break
+	tail -n 3 /var/log/tie-gpu.log
+	sleep 10
+done
+for d in /sys/bus/pci/drivers/nouveau/0000:*; do
+	[ ! -e "$d" ] || echo "${d##*/}" > /sys/bus/pci/drivers/nouveau/unbind
+done
+rmmod nouveau 2> /dev/null
+modprobe nvidia && modprobe nvidia-uvm && nvidia-modprobe -u -c 0 || exit 1
+systemctl restart nvidia-persistenced
+exec nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+`
+
+// The key of the server's certificate goes to the machine's console. Only AWS writes that and
+// only the account reads it, so it shows whose machine answers. journald puts the program's name in
+// front of each line, and what the container writes stands under docker's.
+const (
+	keyProgram = "tie-tls-key"
+	sayKey     = `#!/bin/sh
+openssl x509 -in /run/tie/tls.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -c 1-64
+`
+)
+
+var keyLine = regexp.MustCompile(`(?m)^(?:\[[ 0-9.]*\] )?` + keyProgram + `\[[0-9]+\]: ([0-9a-f]{64})\r?$`)
+
+// KeyOnConsole is the last key that the machine's console names: the sha256 of the
+// certificate's public key, in hex. Empty: none so far.
+func KeyOnConsole(console string) string {
+	m := keyLine.FindAllStringSubmatch(console, -1)
+	if len(m) == 0 {
+		return ""
+	}
+	return m[len(m)-1][1]
+}
+
+// gpuCloudInit is the user data for the GPU container on Ubuntu: NVIDIA's driver, Docker, and
+// one service. The container gets the card's three device files and needs nothing of
+// NVIDIA's (gpu/README.md, "The GPU container"). A model that it downloads stays on the disk.
+func gpuCloudInit(s *Server) ([]byte, error) {
+	run := []string{"/usr/bin/docker", "run", "--rm", "--name", "tie", "--read-only", "--cap-drop=ALL",
+		"--security-opt=no-new-privileges", "--log-driver=none", "-p", fmt.Sprintf("%d:%d", s.Port(), s.Port()),
+		"-v", "/run/tie:/run/tie:ro", "-v", "/var/lib/tie:/models", "--device", "/dev/nvidiactl", "--device", "/dev/nvidia-uvm", "--device", "/dev/nvidia0",
+		"-e", fmt.Sprintf("LISTEN=:%d", s.Port()), "-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token", s.Image}
+	c := config(service{
+		before: "ExecStartPre=/usr/local/sbin/tie-gpu\nExecStartPre=/usr/bin/install -d -o 65532 -g 65532 /var/lib/tie\n",
+		copied: "/etc/tie/token",
+		owned:  "/run/tie/token",
+		after:  "ExecStartPre=/usr/local/sbin/" + keyProgram + "\n",
+		run:    run,
+	}, file{"/etc/tie/token", "0400", s.Token + "\n"},
+		file{"/usr/local/sbin/tie-gpu", "0755", gpuDriver},
+		file{"/usr/local/sbin/" + keyProgram, "0755", sayKey})
+	if err := prepare(&c); err != nil {
+		return nil, err
+	}
+	b, err := json.MarshalIndent(c, "", " ")
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte("#cloud-config\n"), append(b, '\n')...), nil
+}

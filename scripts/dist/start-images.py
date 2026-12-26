@@ -15,11 +15,19 @@ cloud, and the file that its build wrote beside it (scripts/gpu/image.sh):
   --machine qwen3-4b:gpu:aws:nvidia-ad10x:tie-qwen3-4b-q4_k_m-v1.2.3-amd64-nvidia-ad10x:035136508051=IMAGE.img.expect.json
   --machine qwen3-4b:no-os:azure::/CommunityGalleries/G/Images/I/Versions/V=IMAGE.img.expect.json
 
+A GPU container, which proves nothing (tie start aws --no-proof), goes in by its row of models.tsv:
+
+  --container gpt-oss-20b-mxfp4=ghcr.io/jpr5/tie:gpu-gpt-oss-20b-mxfp4-v1.2.3
+
+What needs a GPU gets the cards that have run it, from gpu-instances.tsv.  A container whose row names
+none is left out.
+
 It reads the containers from the registry, without a login, as the VM will. An image that was
 not built with --attest is refused. The model's layer is not downloaded: its sha256
 is in the manifest, and the server measures the file when it starts.
 """
 import argparse
+import csv
 import hashlib
 import io
 import json
@@ -35,6 +43,8 @@ TYPES = "application/vnd.oci.image.index.v1+json,application/vnd.docker.distribu
 MANIFEST = "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"
 WANT = {"server": "server_sha256", "asm-llm": "engine_sha256", "licenses/BUILD.JSON": "manifest"}
 LAYER_MAX = 64 << 20        # the model's layer is larger; the others are a few MB
+HERE = os.path.dirname(os.path.abspath(__file__))
+UBUNTU_GB = 20              # of a machine for a GPU container: Ubuntu, NVIDIA's driver, Docker, and room
 
 
 class Refused(Exception):
@@ -73,7 +83,8 @@ class Registry:
         return b
 
 
-def image(model, ref):
+def amd64(ref):
+    """The registry, the digest of the index, and the image for linux/amd64."""
     m = re.fullmatch(r"([^/]+)/(.+?)(?::([^:/@]+))?(?:@(sha256:[0-9a-f]{64}))?", ref)
     if not m or not (m[3] or m[4]):
         raise Refused("%s: want REGISTRY/NAME:TAG or REGISTRY/NAME@sha256:..." % ref)
@@ -89,8 +100,48 @@ def image(model, ref):
     b = reg.get("manifests/" + amd[0]["digest"], MANIFEST)
     if "sha256:" + sha256(b) != amd[0]["digest"]:
         raise Refused("%s: other bytes than its digest says" % amd[0]["digest"])
-    out = {"model": model, "image": "%s/%s@%s" % (host, name, got)}
-    for layer in json.loads(b)["layers"]:          # a later layer's file is the one that counts
+    return reg, "%s/%s@%s" % (host, name, got), json.loads(b)
+
+
+def rows():
+    with open(os.path.join(HERE, "models.tsv"), encoding="utf-8") as f:
+        return {r["row"]: r["model"] for r in csv.DictReader(f, delimiter="\t")}
+
+
+def cards(row, form):
+    """The kinds of machine for a row, the first choice first: form 1 without an operating system, 2 the container."""
+    with open(os.path.join(HERE, "gpu-instances.tsv"), encoding="utf-8") as f:
+        for l in f:
+            c = l.rstrip("\n").split("\t")
+            if c[0] == row:
+                got = c[form].split()
+                if got != ["-"] and (not got or set(got) - {"g5", "g6", "g6e"}):
+                    raise Refused("gpu-instances.tsv, %s: %r" % (row, c[form]))
+                return [] if got == ["-"] else got
+    return []
+
+
+def container(spec):
+    """ROW=REF"""
+    row, eq, ref = spec.partition("=")
+    if not eq or row not in rows():
+        raise Refused("--container %s: want ROW=REGISTRY/NAME:TAG, a row of models.tsv" % spec)
+    on = cards(row, 2)
+    if not on:
+        return None
+    reg, digest, d = amd64(ref)
+    env = dict(e.split("=", 1) for e in json.loads(reg.blob(d["config"]))["config"].get("Env", []))
+    if env.get("ENGINE_PATH") != "/tie-gpu":
+        raise Refused("%s is no GPU container" % ref)
+    # Docker keeps a layer twice while it unpacks it; what the server downloads is there once
+    need = 2 * sum(l["size"] for l in d["layers"]) + int(env.get("MODEL_SIZE", 0)) + int(env.get("PLE_SIZE", 0))
+    return {"model": rows()[row], "kind": "gpu-container", "cloud": "aws", "image": digest, "cards": on, "disk_gb": UBUNTU_GB + -(-need // 10**9)}
+
+
+def image(model, ref):
+    reg, digest, d = amd64(ref)
+    out = {"model": model, "image": digest}
+    for layer in d["layers"]:          # a later layer's file is the one that counts
         if layer["size"] > LAYER_MAX:
             continue
         with tarfile.open(fileobj=io.BytesIO(reg.blob(layer))) as t:
@@ -127,6 +178,9 @@ def machine(spec):
     out = {"model": f[0], "kind": f[1], "cloud": f[2], "image": f[4], "expect": e}
     if f[3]:
         out["family"] = f[3]
+        out["cards"] = next((cards(row, 1) for row, m in rows().items() if m == f[0] and "-%s-v" % row in f[4]), [])
+        if not out["cards"]:
+            raise Refused("--machine %s: gpu-instances.tsv names no card for it" % spec)
     if len(f) == 6:
         out["owner"] = f[5]
     return out
@@ -136,6 +190,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--out", default=OUT)
     p.add_argument("--machine", action="append", default=[], metavar="MODEL:KIND:CLOUD:FAMILY:IMAGE[:OWNER]=FILE")
+    p.add_argument("--container", action="append", default=[], metavar="ROW=REF")
     p.add_argument("images", nargs="*", metavar="MODEL=REF")
     a = p.parse_args()
     try:
@@ -149,6 +204,13 @@ def main():
         for m in a.machine:
             l.append(machine(m))
             print("%s, %s on %s: %s" % tuple(l[-1][k] for k in ("model", "kind", "cloud", "image")))
+        for c in a.container:
+            i = container(c)
+            if i:
+                l.append(i)
+                print("%s, a GPU container on %s, %d GB of disk: %s" % (i["model"], " ".join(i["cards"]), i["disk_gb"], i["image"]))
+            else:
+                print("%s: no card in gpu-instances.tsv, left out" % c)
         if not l:
             raise Refused("no image given")
     except (Refused, urllib.error.URLError, OSError, KeyError, ValueError, tarfile.TarError) as e:

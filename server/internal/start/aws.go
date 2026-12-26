@@ -16,31 +16,11 @@ type aws struct{}
 func (aws) ID() string    { return "aws" }
 func (aws) Title() string { return "AWS" }
 
-// Family is the GPU image's for a machine type: one GPU, of a kind it has a driver
-// for. tested: tie start has run on it.
-func Family(size string) (family, card string, tested bool, err error) {
-	kind, n, _ := strings.Cut(size, ".")
-	switch n {
-	case "xlarge", "2xlarge", "4xlarge", "8xlarge", "16xlarge":
-	default:
-		return "", "", false, fmt.Errorf("--gpu %q: a machine type with one GPU, for example g6.xlarge", size)
-	}
-	switch kind {
-	case "g5":
-		return "nvidia-ga10x", "NVIDIA A10G, 24 GB", n == "xlarge", nil
-	case "g6":
-		return "nvidia-ad10x", "NVIDIA L4, 24 GB", n == "xlarge", nil
-	case "g6e":
-		return "nvidia-ad10x", "NVIDIA L40S, 48 GB", n == "xlarge", nil
-	}
-	return "", "", false, fmt.Errorf("--gpu %q: g5, g6 or g6e", size)
-}
-
 func (aws) Defaults(s *Server) error {
 	if s.Kind == NoOS {
 		return errors.New("--no-os is for azure and google; on aws there is --gpu")
 	}
-	if s.Kind == GPU { // no confidential VM, so any region that has the machine and the image
+	if s.HasGPU() { // no confidential VM, so any region that has the machine and the image
 		if s.Region == "" {
 			s.Region = "us-west-2"
 		}
@@ -61,9 +41,12 @@ func (aws) Defaults(s *Server) error {
 }
 
 func (aws) Machine(s *Server) string {
-	if s.Kind == GPU {
+	if s.HasGPU() {
 		_, card, tested, _ := Family(s.Size)
 		m := s.Size + ", with one " + card + ", no operating system.  It is not a confidential VM"
+		if s.Kind == GPULinux {
+			m = fmt.Sprintf("%s, with one %s, Ubuntu 24.04 with NVIDIA's driver, %d GB of disk", s.Size, card, s.DiskGB)
+		}
 		if !tested {
 			m += ".  NOT TESTED YET with tie start"
 		}
@@ -109,6 +92,8 @@ func (w aws) Ready(ctx context.Context, r *Runner, s *Server) error {
 	}
 	if s.Kind == GPU {
 		return w.image(ctx, r, s)
+	} else if s.Kind == GPULinux {
+		return w.quotaGPU(ctx, r, s)
 	}
 	return w.quota(ctx, r, s, "L-1216C47A", "standard", "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", 2)
 }
@@ -165,28 +150,16 @@ func (w aws) image(ctx context.Context, r *Runner, s *Server) error {
 	if s.Disk == "" || s.DiskGB == 0 {
 		return fmt.Errorf("AWS doesn't say what the root disk of the image %s is", s.Image)
 	}
+	return w.quotaGPU(ctx, r, s)
+}
+
+func (w aws) quotaGPU(ctx context.Context, r *Runner, s *Server) error {
 	return w.quota(ctx, r, s, "L-DB2E81BA", "G", "Running On-Demand G and VT instances", 4)
 }
 
-// diskMBs is how fast the disk of a GPU image reads that s orders, in MB/s. A start is mostly reading the model.
-// On December 25, 2026 more than 600 brought nothing: AWS hands a new disk its image no faster. And no more than
-// the machine reads: a g5.xlarge or g5.2xlarge up to 437 (EbsOptimizedInfo), the small g6 and g6e up to 625, both in
-// bursts of half an hour.
-func diskMBs(s *Server) int {
-	if s.Size == "g5.xlarge" || s.Size == "g5.2xlarge" {
-		return 437
-	}
-	return 600
-}
-
 func (aws) Price(_ context.Context, s *Server) (float64, string) {
-	if s.Kind == GPU {
-		p := map[string]float64{"g5.xlarge": 1.006, "g6.xlarge": 0.8048, "g6e.xlarge": 1.861}[s.Size]
-		if p > 0 && (s.Region == "us-west-2" || s.Region == "us-east-1" || s.Region == "us-east-2") {
-			disk := (float64(s.DiskGB)*0.08 + float64(diskMBs(s)-125)*0.04) / 730 // gp3: 125 MB/s are free, each one more is $0.04 a month
-			return p + 0.005 + disk, fmt.Sprintf("AWS's list price of December 2026, with the address and the disk at %d MB/s", diskMBs(s))
-		}
-		return 0, ""
+	if s.HasGPU() {
+		return gpuPrice(s)
 	}
 	if s.Region != "us-east-2" {
 		return 0, ""
@@ -214,12 +187,18 @@ func (w aws) Create(s *Server, init string) ([][]string, error) {
 		// few MB a second. At this rate AWS fetches all of it by itself, for a price (Once).
 		vm = append(vm, "--image-id", s.ImageID, "--block-device-mappings",
 			fmt.Sprintf("DeviceName=%s,Ebs={VolumeInitializationRate=300,VolumeType=gp3,Throughput=%d,DeleteOnTermination=true}", s.Disk, diskMBs(s)))
-		if s.Zone != "" {
-			vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
-		}
 	} else {
-		vm = append(vm, "--image-id", "resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id", "--cpu-options", "AmdSevSnp=enabled",
-			"--block-device-mappings", "DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3,DeleteOnTermination=true}")
+		disk, throughput := 30, ""
+		if s.Kind == GPULinux {
+			disk, throughput = s.DiskGB, fmt.Sprintf(",Throughput=%d", diskMBs(s))
+		} else {
+			vm = append(vm, "--cpu-options", "AmdSevSnp=enabled")
+		}
+		vm = append(vm, "--image-id", "resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id",
+			"--block-device-mappings", fmt.Sprintf("DeviceName=/dev/sda1,Ebs={VolumeSize=%d,VolumeType=gp3%s,DeleteOnTermination=true}", disk, throughput))
+	}
+	if s.Zone != "" { // (Defaults: only with a GPU)
+		vm = append(vm, "--placement", "AvailabilityZone="+s.Zone)
 	}
 	return [][]string{
 		w.with(s, "ec2", "create-security-group", "--group-name", s.Name, "--description", "made by tie start", "--tag-specifications", "ResourceType=security-group,"+tags),

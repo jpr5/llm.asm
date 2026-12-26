@@ -6,6 +6,7 @@
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws
+tie start aws --model gpt-oss-20b    # a model that needs an NVIDIA GPU: shows the two ways
 tie list                             # what is still there
 tie verify NAME                      # check it again
 tie stop NAME                        # delete it
@@ -63,7 +64,7 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 - **They have no TLS yet,** so `start` goes on only with `--plain-http`.  Others between you and the machine can read the chat and the access token, and use the server with it.  They can't change an answer that you check, and another machine in place of yours is refused.
 - **With `--gpu` it is AWS's word.**  The machine isn't a confidential VM, no chip maker vouches for it, and nobody vouches for the GPU ([what it shows](ATTESTATION.md#on-awss-gpu-instances)).
 - `--gpu` takes g5, g6 and g6e machines with one GPU.  `start` says which it has not been tested on.  An image from v0.8.6 or earlier has no TPM, so it can't prove anything, and `start` refuses it.
-- **It starts only images that prove what they run.**  The [GPU container](../gpu/README.md#the-gpu-container) runs more models, and can't do that, so `start` doesn't start it.
+- **`--gpu auto` takes the machine that suits the model:** the cheapest one whose card writes 20 tokens a second or more with it.  A card that hasn't run the model is refused, and `start` says which have.
 
 | cloud | machine | about | default place |
 |---|---|---|---|
@@ -74,6 +75,35 @@ These start [the image in which only TIE runs](BAREMETAL-X86.md).  Nobody can lo
 | aws `--gpu g6e.xlarge` | g6e.xlarge, one NVIDIA L40S | $1.89 an hour | us-west-2 |
 
 With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for each GB of the image, so that it fetches the image quickly.  Without that, a large model loads very slowly on a new machine.  `start` says how much it is.  The disk is ordered with 600 MB/s, for about $0.03 an hour, which is in the price above.  A g5.xlarge or g5.2xlarge can't read more than 437 MB/s, so it gets that, for $0.02.  The small machines (`xlarge`, and `2xlarge` of g5, g6 and g6e) read that fast only in bursts, half an hour a day by AWS's word, and then 87 to 250 MB/s.  That's enough for a start; a machine that you restart many times a day may start slower ([AWS's table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ebs-optimized.html)).  It needs an `aws` tool from May 2025 or later.
+
+## With an NVIDIA GPU, without a proof
+
+```bash
+tie start aws --no-proof --model gpt-oss-20b
+```
+
+This starts [the GPU container](../gpu/README.md#images-that-download-their-model) on Ubuntu with NVIDIA's driver, for models whose image without an operating system isn't there yet, and for whoever needs HTTPS more than a proof.  From the next release on, on AWS.
+
+| | `--gpu auto --plain-http` | `--no-proof` |
+|---|---|---|
+| What runs | [the image in which only TIE runs](ATTESTED-GPU.md) | Ubuntu, NVIDIA's driver, Docker, the GPU container |
+| It proves what it runs, and which answers are its own | yes, by AWS's word | **no** |
+| Others on the way can read the chats and the token | **yes** | no, it has HTTPS |
+| Mode | exact | fast |
+| Start | about a minute | 5 to 15 minutes, most of it the model's download |
+
+- **You still know whose machine answers.**  The machine makes its TLS key itself and shows its fingerprint on its console, which only your AWS account can read.  `start` compares it with the connection before it sends the token, and `curl.conf` holds it.  `tie verify NAME` does the same again, says `NOT verified` and ends with status 1: status 0 is for a proof that passed.
+- **You trust your account and the image.**  `start` names the image by its digest, so nobody can swap it in the registry.  Nothing shows what runs on the machine later.
+- There is no ssh and no login here either.  The model stays on the machine's disk, so a restart doesn't download it again.
+- Without `--gpu TYPE` it takes these machines:
+
+| model | machine | about |
+|---|---|---|
+| qwen3-4b, qwen3.5-4b, gpt-oss-20b, gemma-4-26b-a4b-it, nemotron-3.5-lightning-30b-a3b, qwen4-35b-a3b | g6.xlarge (L4) | $0.84 an hour |
+| qwen3.8-27b | g5.xlarge (A10G) | $1.03 an hour |
+
+  With `--gpu g6e.xlarge` they all run on an L40S, faster, for $1.89 an hour.
+- A GPU container of your own: `--image REGISTRY/NAME@sha256:… --gpu g6.xlarge`.
 
 ## Options
 
@@ -86,6 +116,8 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 | `--allow ADDRESS` | who may connect, instead of this computer: an IPv4 address, or a range such as `203.0.113.0/24` |
 | `--ask TEXT` | the question |
 | `--wait` | aws: when your account's limit is used up, or AWS has no such machine free, ask again every 15 seconds until there is room.  Ctrl-C stops it and deletes what was made.  The machine costs money as soon as it starts, also if you have gone away by then |
+| `--gpu TYPE` | aws: the machine, for example `g6.xlarge`, or `auto` |
+| `--no-proof` | aws: a machine with an NVIDIA GPU that has HTTPS and [proves nothing](#with-an-nvidia-gpu-without-a-proof) |
 | `--plain-http` | with `--no-os` or `--gpu`: go on although the token and the chats can be read on the way |
 | `--name tie-NAME` | the name, instead of one made from the model's |
 | `stop NAME --cloud CLOUD --account NAME` | delete a server that was started from another computer.  On AWS also `--region`, if it isn't us-east-2 |

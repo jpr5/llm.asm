@@ -4,18 +4,26 @@ package start
 
 import "os"
 
-// A build for a run on a real cloud before the image it needs is published
-// (-tags tielive, never a release's): the VM first makes the image itself, from the
-// Dockerfile that TIE_LIVE_DOCKERFILE names, as tie-live:test. It turns itself off after two
-// hours, whatever happens to the computer that started it (on AWS that deletes it).
+// A build for a run on a real cloud (-tags tielive, never a release's). The machine turns itself
+// off after two hours, or TIE_LIVE_MINUTES, whatever happens to the computer that started it (on
+// AWS that deletes it). Before the image it needs is published, the VM first makes it itself, from
+// the Dockerfile that TIE_LIVE_DOCKERFILE names, as tie-live:test.
 func init() {
 	prepare = func(c *cloudConfig) error {
-		b, err := os.ReadFile(os.Getenv("TIE_LIVE_DOCKERFILE"))
-		if err != nil {
-			return err
+		minutes := os.Getenv("TIE_LIVE_MINUTES")
+		if minutes == "" {
+			minutes = "120"
 		}
-		c.WriteFiles = append(c.WriteFiles, file{"/opt/tie-live/Dockerfile", "0644", string(b)})
-		c.Runcmd = append([][]string{{"shutdown", "-h", "+120"}, {"docker", "build", "-t", "tie-live:test", "/opt/tie-live"}}, c.Runcmd...)
+		first := [][]string{{"shutdown", "-h", "+" + minutes}}
+		if f := os.Getenv("TIE_LIVE_DOCKERFILE"); f != "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return err
+			}
+			c.WriteFiles = append(c.WriteFiles, file{"/opt/tie-live/Dockerfile", "0644", string(b)})
+			first = append(first, []string{"docker", "build", "-t", "tie-live:test", "/opt/tie-live"})
+		}
+		c.Runcmd = append(first, c.Runcmd...)
 		return nil
 	}
 }

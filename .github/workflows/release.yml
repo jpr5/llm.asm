@@ -2252,7 +2252,12 @@ jobs:
             set -- "$@" "${A%%=*}=$REF"
           done
           MACHINES=$(AMI_OWNER=$(printf '%s' "$AMI_ROLE" | cut -d : -f 5) sh scripts/dist/machines.sh expect named)
-          export MACHINES
+          CONTAINERS=
+          for R in $GPU_ROWS; do
+            REF=$(signed "$REGISTRY/$OWNER/$IMAGE_NAME:gpu-$R-v$VERSION")
+            CONTAINERS="$CONTAINERS $R=$REF"
+          done
+          export MACHINES CONTAINERS
           # what tie build puts a model beside: the parts image, else the layers of the server images
           if [ -f parts/parts.json ]; then PARTS=parts/parts.json
           elif [ "$GITHUB_REF_TYPE" = tag ]; then

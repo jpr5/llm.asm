@@ -5,6 +5,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Unreleased
 
 **New**
+- **`tie start aws` starts the larger models on an NVIDIA GPU:** gpt-oss-20b, Gemma 4 26B-A4B, Nemotron 3.5 Lightning, Qwen4-35B-A3B and Qwen3.8-27B, with `--no-proof` on a machine with HTTPS that proves nothing about what it runs.  It picks the card that suits the model, says what an hour costs before it creates anything, and refuses a card that hasn't run the model.  `--gpu auto` picks the machine for the images that prove what they run ([docs](docs/START.md#with-an-nvidia-gpu-without-a-proof)).
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 
 **Faster**

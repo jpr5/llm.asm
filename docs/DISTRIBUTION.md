@@ -1422,6 +1422,8 @@ With the variable `DIST_PARTS` set to `yes`, the `parts` job also publishes them
 
 The no-OS GPU images of the release go in as well, by the names of their AMIs.  Those AMIs are private until `gpu-amis.yml` makes them public, and until then `tie start aws --gpu` finds none.
 
+So do the release's GPU containers, by digest and with the size of disk they need, for [`tie start aws --no-proof`](START.md#with-an-nvidia-gpu-without-a-proof).  Both get the cards on which the model has run from [`gpu-instances.tsv`](../scripts/dist/gpu-instances.tsv): a card that isn't in it is refused, and the first one is what `start` takes by itself.  A new card goes into that file once the model has run on it.
+
 `publish` waits for the `tie` job.  A dry run (`attest_rows`) does the same with its own images.  Each job of a dry run has a registry of its own, so the image jobs keep their images without the models as artifacts of the run, and the later jobs serve them again (`rehearse.py`).  With `tag_jobs` the dry run also makes the parts image, and then `tie build` builds a container and both disk images from it.
 
 ### No-OS images for confidential VMs
@@ -1653,6 +1655,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest, unless a newer release is out |
 | `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
+| `gpu-instances.tsv` | on which cards at AWS each GPU row has run, for `start-images.py` |
 | `start-images.py MODEL=REF ...` | what `tie start` may run and each image has to prove, read from the registry into `images.json` |
 | `parts.py REF ...` | the engine and the server that `tie build` takes, read from the registry into `parts.json`; `--layout DIR` and `--boot NAME=FILE`: an image of them and the boot files |
 | `rehearse.py keep REF DIR`, `serve PORT DIR ...` | a dry run's images, without their models, from the job that built them to the jobs that read them |

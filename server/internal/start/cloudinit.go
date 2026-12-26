@@ -55,6 +55,33 @@ func CloudInit(s *Server) ([]byte, error) {
 		"-e", "TLS_CERT=/run/tie/tls.crt", "-e", "TLS_KEY=/run/tie/tls.key", "-e", "API_KEY_FILE=/run/tie/token",
 		// the evidence goes to whoever asks, so that tie sends the token only after it has checked it
 		"-e", "ATTEST_OPEN=1", "-e", "ATTEST_MACHINE_SECRET_FILE=/run/tie/machine", s.Image}
+	c := config(service{
+		before: driver,
+		copied: "/etc/tie/token /etc/tie/machine",
+		owned:  "/run/tie/token /run/tie/machine",
+		device: " " + device,
+		run:    run,
+	}, file{"/etc/tie/token", "0400", s.Token + "\n"}, file{"/etc/tie/machine", "0400", s.Secret + "\n"})
+	if err := prepare(&c); err != nil {
+		return nil, err
+	}
+	b, err := json.MarshalIndent(c, "", " ")
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte("#cloud-config\n"), append(b, '\n')...), nil
+}
+
+// service is what differs between the containers' units.
+type service struct {
+	before, after string // commands before the TLS key is made, and before the container starts
+	copied, owned string // the files that go to /run/tie, and as they are called there
+	device        string // what else the server's user gets
+	run           []string
+}
+
+// config is the machine's configuration with files and the unit of one container.
+func config(v service, files ...file) cloudConfig {
 	unit := `[Unit]
 Description=TIE server
 Requires=docker.service
@@ -66,11 +93,11 @@ OnFailure=tie-gave-up.service
 
 [Service]
 RuntimeDirectory=tie
-` + driver + `ExecStartPre=/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=tie -addext subjectAltName=DNS:tie -keyout /run/tie/tls.key -out /run/tie/tls.crt
-ExecStartPre=/usr/bin/cp /etc/tie/token /etc/tie/machine /run/tie/
-ExecStartPre=/usr/bin/chown 65532:65532 /run/tie/token /run/tie/machine /run/tie/tls.key /run/tie/tls.crt ` + device + `
-ExecStartPre=-/usr/bin/docker rm -f tie
-ExecStart=` + strings.Join(run, " ") + `
+` + v.before + `ExecStartPre=/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=tie -addext subjectAltName=DNS:tie -keyout /run/tie/tls.key -out /run/tie/tls.crt
+ExecStartPre=/usr/bin/cp ` + v.copied + ` /run/tie/
+ExecStartPre=/usr/bin/chown 65532:65532 ` + v.owned + ` /run/tie/tls.key /run/tie/tls.crt` + v.device + `
+` + v.after + `ExecStartPre=-/usr/bin/docker rm -f tie
+ExecStart=` + strings.Join(v.run, " ") + `
 ExecStop=/usr/bin/docker stop tie
 Restart=always
 RestartMode=direct
@@ -82,35 +109,24 @@ StandardError=journal+console
 [Install]
 WantedBy=multi-user.target
 `
-	c := cloudConfig{
+	return cloudConfig{
 		Users:         []string{},
 		PackageUpdate: true,
 		Packages:      []string{"docker.io"},
-		WriteFiles: []file{
-			{"/etc/tie/token", "0400", s.Token + "\n"},
-			{"/etc/tie/machine", "0400", s.Secret + "\n"},
-			{"/etc/systemd/system/tie.service", "0644", unit},
-			{"/etc/systemd/system/tie-gave-up.service", "0644", `[Unit]
+		WriteFiles: append(files,
+			file{"/etc/systemd/system/tie.service", "0644", unit},
+			file{"/etc/systemd/system/tie-gave-up.service", "0644", `[Unit]
 Description=TIE server did not start
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/echo ` + GaveUp + `
 StandardOutput=journal+console
-`},
-		},
+`}),
 		Runcmd: [][]string{
 			{"systemctl", "disable", "--now", "ssh.socket", "ssh.service"},
 			{"systemctl", "daemon-reload"},
 			{"systemctl", "enable", "--now", "--no-block", "tie.service"},
 		},
 	}
-	if err := prepare(&c); err != nil {
-		return nil, err
-	}
-	b, err := json.MarshalIndent(c, "", " ")
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte("#cloud-config\n"), append(b, '\n')...), nil
 }

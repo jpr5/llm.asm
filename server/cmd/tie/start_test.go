@@ -241,6 +241,9 @@ func fakeTool() {
 			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": address, "State": m{"Name": "running"}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
 		}
 		say(m{"Reservations": []m{{"Instances": in}}})
+	case is("ec2 get-console-output"):
+		b, _ := os.ReadFile(filepath.Join(dir, "console"))
+		os.Stdout.Write(b)
 	case is("ec2 describe-volumes"):
 		say(m{"Volumes": []m{}})
 	case is("ec2 describe-security-groups"):
@@ -316,7 +319,7 @@ func newWorld(t *testing.T, h http.Handler) *world {
 	old, oldPoll, oldUp, oldLook, oldFull := serverURL, pollEvery, upWithin, lookAfter, fullEvery
 	fullEvery = time.Millisecond
 	serverURL, pollEvery, upWithin, lookAfter = func(s *start.Server) string {
-		if s != nil && s.Kind != start.Container {
+		if s != nil && s.NoSystem() {
 			return plain.URL
 		}
 		return ts.URL
@@ -710,6 +713,7 @@ func TestStartNoOS(t *testing.T) {
 		{"g5.xlarge", "aws", fast, []string{"--gpu", "g5.xlarge", "--dry-run"}, true, []string{"NVIDIA A10G, 24 GB, no operating system.  It is not a confidential VM\n", "$1.03"}, []string{"g5.xlarge", "Throughput=437"}},
 		{"g6e.xlarge", "aws", fast, []string{"--gpu", "g6e.xlarge", "--dry-run"}, true, []string{"NVIDIA L40S, 48 GB, no operating system.  It is not a confidential VM\n", "$1.89"}, []string{"g6e.xlarge", "Throughput=600"}},
 		{"g5.2xlarge", "aws", fast, []string{"--gpu", "g5.2xlarge", "--dry-run"}, true, []string{"NVIDIA A10G", "NOT TESTED YET", "price    not known"}, []string{"g5.2xlarge"}},
+		{"any", "aws", fast, []string{"--gpu", "auto", "--dry-run"}, false, []string{"--image needs --gpu with a machine type"}, nil},
 		{"four GPUs", "aws", fast, []string{"--gpu", "g6.12xlarge", "--dry-run"}, false, []string{"with one GPU"}, nil},
 		{"on azure", "azure", fast, []string{"--gpu", "g6.xlarge", "--dry-run"}, false, []string{"--gpu is for aws"}, nil},
 		{"both", "aws", fast, []string{"--gpu", "g6.xlarge", "--no-os"}, false, []string{"leave out --no-os"}, nil},
@@ -756,6 +760,105 @@ func TestStartNoOS(t *testing.T) {
 	if ok, _, errs := w.run(cmdStart, "", "azure", "--no-os", "--plain-http", "--image", "x", "--dry-run"); ok || !strings.Contains(errs, "--image needs --expect") {
 		t.Errorf("no expectation: %v\n%s", ok, errs)
 	}
+}
+
+// The GPU container on Linux: HTTPS and no proof. The token goes only to the machine whose
+// console names the connection's key.
+func TestStartNoProof(t *testing.T) {
+	defer func(b []byte) { start.ImagesJSON = b }(start.ImagesJSON)
+	const digest = "@sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+	start.ImagesJSON = []byte(`{"images":[{"model":"small","image":"ghcr.io/x/small` + digest + `","manifest":"{}"},
+{"model":"big","kind":"gpu","cloud":"aws","family":"nvidia-ad10x","image":"tie-big","owner":"111122223333","expect":{"config":"c"},"cards":["g6e"]},
+{"model":"big","kind":"gpu-container","cloud":"aws","image":"ghcr.io/x/big` + digest + `","cards":["g6","g6e"],"disk_gb":50},
+{"model":"box","kind":"gpu-container","cloud":"aws","image":"ghcr.io/x/box` + digest + `","cards":["g5"],"disk_gb":50}]}`)
+	tokens, loading := 0, 0
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a := r.Header.Get("Authorization"); a != "" {
+			tokens++
+			if s, _ := load("tie-n"); s == nil || a != "Bearer "+s.Token {
+				t.Errorf("another token: %q", a)
+			}
+		}
+		switch r.URL.Path {
+		case "/readyz":
+			if loading++; loading < 20 { // some answers before it is ready
+				w.WriteHeader(http.StatusServiceUnavailable)
+				io.WriteString(w, `{"error":{"message":"downloading the model file: 1 of 2 GB\u001b[2J"}}`)
+			}
+		case "/v1/chat/completions":
+			io.WriteString(w, `{"choices":[{"message":{"content":"A VM."}}]}`)
+		}
+	})
+	aws := func(more ...string) []string {
+		return append([]string{"aws", "--allow", "203.0.113.5", "--yes", "--account", "111122223333", "--name", "tie-n"}, more...)
+	}
+	w := newWorld(t, h)
+	upWithin, lookAfter = 20*time.Second, 20*time.Millisecond
+	cl := newClient(true)
+	cl.request("GET", serverURL(nil)+"/readyz", "", nil)
+	w.write("console", fmt.Sprintf("[   40.1] tie-gpu[90]: NVIDIA L4\r\n[   51.2] tie-tls-key[99]: %x\r\n", cl.peer))
+	ok, out, errs := w.run(cmdStart, "", aws("--model", "big", "--no-proof")...)
+	if !ok || !strings.Contains(w.things(), "ec2~tie-n") || tokens != 1 {
+		t.Fatalf("%v, there is %q, the token was sent %d times\n%s%s", ok, w.things(), tokens, out, errs)
+	}
+	wants(t, "said", errs, "g6.xlarge, with one NVIDIA L4, 24 GB, Ubuntu 24.04 with NVIDIA's driver, 50 GB of disk", "port 8443 (https)", "proves   nothing", "about $0.84 an hour", "\n  the server says: downloading the model file: 1 of 2 GB\\x1b[2J")
+	wants(t, "the answer", out, "A: A VM.", "Nothing proves what runs on it", "tie stop tie-n")
+	wants(t, "run", w.log(), "--instance-type g6.xlarge", "ubuntu/server/24.04", "Ebs={VolumeSize=50,VolumeType=gp3,Throughput=600,DeleteOnTermination=true}", "--port 8443")
+	if b, _ := os.ReadFile(filepath.Join(w.home, "tie-n", "curl.conf")); !strings.Contains(string(b), "pinnedpubkey") {
+		t.Errorf("curl.conf: %s", b)
+	}
+
+	// again: the key is known, and the console isn't asked. After a restart it is
+	verify := func(args []string) (bool, error) { return verifyNamed("tie-n", args) }
+	if ok, out, errs := w.run(verify, ""); ok || !strings.Contains(out, "A: A VM.") || !strings.Contains(out, "NOT verified") || strings.Contains(w.log(), "get-console-output") {
+		t.Errorf("verify: %v\n%s%s", ok, out, errs)
+	}
+	for _, c := range []struct{ console, want string }{
+		{"[  1.0] tie-tls-key[9]: " + strings.Repeat("0a", 32) + "\n", "another server answers at this address"},
+		{"", "shows no key on the machine's console"},
+	} {
+		s, err := load("tie-n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.TLSKey = strings.Repeat("0b", 32)
+		save(s)
+		w.write("console", c.console)
+		before := tokens
+		if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, c.want) || tokens != before {
+			t.Errorf("%q: %v, the token was sent %d times\n%s", c.console, ok, tokens-before, errs)
+		}
+	}
+	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-n"); !ok || w.things() != "" {
+		t.Errorf("stop: %v %q\n%s", ok, w.things(), errs)
+	}
+
+	for _, c := range []struct {
+		what string
+		args []string
+		want []string
+	}{
+		{"which way", aws("--model", "big"), []string{"tie start aws --model big --gpu auto --plain-http\n      on g6e.xlarge", "tie start aws --model big --no-proof\n      on g6.xlarge"}},
+		{"one way", aws("--model", "box"), []string{"tie start aws --model box --no-proof\n      on g5.xlarge"}},
+		{"no proof of this one", aws("--model", "box", "--gpu", "auto", "--plain-http"), []string{"box runs with --no-proof in place of --plain-http, on g5.xlarge"}},
+		{"another card", aws("--model", "box", "--gpu", "g6.xlarge", "--no-proof"), []string{"box has not run on an NVIDIA L4 this way", "g5.xlarge (NVIDIA A10G)"}},
+		{"a proof all the same", aws("--model", "box", "--no-proof", "--expect", "x"), []string{"it proves nothing"}},
+		{"plain", aws("--model", "box", "--no-proof", "--plain-http"), []string{"this server has HTTPS"}},
+		{"a name that can move", aws("--image", "x/y:1", "--no-proof", "--gpu", "g6.xlarge"), []string{"give it with its digest"}},
+		{"on google", []string{"google", "--model", "box", "--no-proof"}, []string{"--no-proof is for aws"}},
+		{"its own", aws("--image", "x/y", "--no-proof"), []string{"--image needs --gpu with a machine type"}},
+	} {
+		w := newWorld(t, h)
+		ok, _, errs := w.run(cmdStart, "", c.args...)
+		if ok || w.things() != "" || strings.Contains(w.log(), "run-instances") {
+			t.Errorf("%s: %v %q", c.what, ok, w.things())
+		}
+		wants(t, c.what, errs, c.want...)
+	}
+	w = newWorld(t, h)
+	w.write("fail", "ec2 run-instances|InsufficientInstanceCapacity")
+	_, _, errs = w.run(cmdStart, "", aws("--model", "big", "--no-proof")...)
+	wants(t, "no such machine free", errs, "It can also run on another machine: --gpu g6e.xlarge", "Nothing of it is left")
 }
 
 // A place whose firmware TIE has not seen is named before the question, not after the check.

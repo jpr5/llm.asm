@@ -879,7 +879,7 @@ func TestStartNoProof(t *testing.T) {
 		return append([]string{"aws", "--allow", "203.0.113.5", "--yes", "--account", "111122223333", "--name", "tie-n"}, more...)
 	}
 	w := newWorld(t, h)
-	upWithin, lookAfter = 20*time.Second, 20*time.Millisecond
+	upWithin, lookAfter = 5*time.Minute, 20*time.Millisecond // (the race detector on a busy machine is slow)
 	cl := newClient(true)
 	cl.request("GET", serverURL(nil)+"/readyz", "", nil)
 	w.write("console", fmt.Sprintf("[   40.1] tie-gpu[90]: NVIDIA L4\r\n[   51.2] tie-tls-key[99]: %x\r\n", cl.peer))

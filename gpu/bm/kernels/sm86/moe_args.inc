@@ -20,6 +20,9 @@ extern q35_k_gemm_imma_64x128_q8_0, q35_k_gemm_imma_q8_0, q35_k_gemm_imma_16x16_
 extern q35_k_router_gemv2048, q35_k_gemv_f32_4w, q35_k_gemm_f32_hmma_sm86, q35_k_moe_router_topk_256
 extern q35_k_moe_gate_up_dp4a, q35_k_moe_gate_up_swiglu_q4k, q35_k_moe_gate_up_swiglu_iq4xs
 extern q35_k_moe_down_q5k_accum, q35_k_moe_down_q4k_accum
+%ifndef SASS_SM120
+extern q35_k_moe_gate_up_dp4a_a       ; (scripts/gpu/row_ahead.py)
+%endif
 extern q35_k_moe_bucket_p1_cnt, q35_k_moe_bucket_p2_scan, q35_k_moe_bucket_p3_scatter
 extern q35_k_moe_grouped_q4k_hmma, q35_k_moe_grouped_q5k_gu_hmma, q35_k_moe_grouped_iq4xs_hmma
 extern q35_k_moe_grouped_q5k_hmma, q35_k_moe_grouped_q4k_down_hmma, q35_k_moe_scatter_add
@@ -709,6 +712,18 @@ p_mg1:                                  ; one token: K >= 1024 (the DP4A rows)
     cmp dword [rdi+OPA_K],1024
     setae al
 .r: ret
+%ifndef SASS_SM120
+p_mg1_a:                                ; .. with their rows whole before they compute (scripts/gpu/row_ahead.py)
+    call xge_ahead
+    test eax,eax
+    jnz p_mg1
+    ret
+p_mg6_1a:
+    call xge_ahead
+    test eax,eax
+    jnz p_mg6_1
+    ret
+%endif
 p_mg_grp:                               ; a chunk of 16 or more, <= 256 experts
     call p_mg
     test eax,eax
@@ -1175,6 +1190,9 @@ q_ga:
 extern ma_k_fused_qk_rope_gqa_f16, ma_k_qk_norm_rope_kv_batch_f16
 extern ma_k_causal_gqa_batch_f16_outf32, ma_k_causal_gqa_hmma_batch_f16_outf32
 extern ma_k_moe_down_q6k, ma_k_moe_scatter_add, ma_k_bucket_slots
+%ifndef SASS_SM120
+extern ma_k_moe_down_q6k_a
+%endif
 extern ma_k_grouped_q4k, ma_k_grouped_q6k
 
 ; head 128, every dim rotated, FP16 KV, none of the gate / bias / pair flags
@@ -1400,7 +1418,16 @@ p_mg6_grp:
 ; the indexed Q6_K down (grid: rows / 4, rank, token) and the scatter:
 ; rbx = OPA, r13 = ids, r14 = weights -> rax 0 when out of slots
 mg6_down:
+%ifndef SASS_SM120
+    call xge_ahead
+    test eax,eax
+    jz .plain
+    QNEW ma_k_moe_down_q6k_a, 64, 0x400, 128, 9, 4096
+    jmp .new
+.plain:
+%endif
     QNEW ma_k_moe_down_q6k, 64, 0x400, 128, 9, 4096
+.new:
     test rax,rax
     jz mg6_scatter.r
     push rax

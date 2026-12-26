@@ -13,6 +13,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.
 - gpt-oss-20b writes faster on a Mac's GPU.  It still writes more slowly than llama.cpp there ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 
+**Fixed**
+- On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
+
 **If you build it yourself**
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
 

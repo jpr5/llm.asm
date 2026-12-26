@@ -698,7 +698,9 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	ok := res.OK()
 	if *save != "" {
-		if err := saveCertificate(*save, cl.cert, ok); err != nil {
+		// (a machine of somebody else's that runs the same passes too: then the file isn't written)
+		known := exp.MachineID != "" || len(exp.MachineSecret) > 0
+		if err := saveCertificate(*save, cl.cert, ok && known); err != nil {
 			return false, fmt.Errorf("--save: %v", err)
 		}
 	}

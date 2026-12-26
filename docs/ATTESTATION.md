@@ -1317,7 +1317,7 @@ tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platfor
     --expect IMAGE.img.expect.json --machine-id i-… --save proof
 ```
 
-`--insecure-tls` because no CA signed the certificate: the evidence names its key.  When everything passes, `proof/server.crt` is the certificate, [for other programs](START.md#using-the-server).
+`--insecure-tls` because no CA signed the certificate: the evidence names its key.  When everything passes, `proof/server.crt` is the certificate, [for other programs](START.md#using-the-server).  Without `--machine-id` it isn't written.
 
 **Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.
 

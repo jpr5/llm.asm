@@ -768,7 +768,7 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, err
 	}
 	if exists(named) {
-		others = fmt.Sprintf("Others  OpenAI's programs: base URL %s/v1, SSL_CERT_FILE=%s, and the token in %s\n", serverURL(s), named, filepath.Join(dir, "server.json"))
+		others = fmt.Sprintf("Others  base URL %s/v1, the certificate %s, the token in %s.  How: docs/START.md, \"Using the server\"\n", serverURL(s), named, filepath.Join(dir, "server.json"))
 	}
 	proved, open := "A genuine AMD confidential VM signed this answer, and says that it runs this engine, this server and this model.",
 		"whoever has root in the VM can make it say so, and that is "+printable(c.Admins(s))+".  "+

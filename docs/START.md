@@ -99,12 +99,14 @@ With `--gpu`, AWS also charges once, when it makes the disk: about $0.0036 for e
 **OpenAI's own programs, and others,** can take the server's certificate from a file.  So far that's for an image [with HTTPS of its own](ATTESTATION.md#on-aws-with-https), which is in no release: its certificate names the machine's address, inside the cloud's network and outside.  `start` and `verify` write it as `server.crt` once the machine has passed the check, and print a line that starts with `Others`:
 
 ```bash
-export SSL_CERT_FILE=~/.tie/NAME/server.crt          # Python (openai, httpx), Go on Linux, curl
-export NODE_EXTRA_CA_CERTS=~/.tie/NAME/server.crt    # Node
+export SSL_CERT_FILE=~/.tie/NAME/server.crt SSL_CERT_DIR=/nonexistent
+export NODE_OPTIONS=--use-openssl-ca       # Node only
 export OPENAI_BASE_URL=https://ADDRESS:8443/v1 OPENAI_API_KEY=$(jq -r .token ~/.tie/NAME/server.json)
 ```
 
-The program then talks to this server alone.  With `SSL_CERT_FILE` it trusts no other certificate, so set it for this program and not for your whole shell.
+**Set all of them, and only for this program.**  It then trusts this certificate and no other.  Many programs read the system's certificates too when `SSL_CERT_DIR` or `--use-openssl-ca` is missing.  Then somebody in between gets the token and the chat if an authority that your computer trusts, such as your company's proxy, gives them a certificate for this address.  Node's `NODE_EXTRA_CA_CERTS` has the same hole: it only adds a certificate.
+
+Tried on Ubuntu 24.04, with ours accepted and another site's refused: OpenAI's Python client 3.76, Node 22's `fetch`, Python's `urllib`, Go and curl 8.5.  OpenAI's Node client accepted ours.  On a Mac, Go and curl use Apple's certificates, so these settings may not hold there.  **To try yours,** let it open any public https address with these settings: it has to refuse.  With curl, take `curl.conf`, which names the key itself.
 
 **After a restart, run `tie verify NAME`.**  The server has a new TLS key then, so the old `curl.conf` and `server.crt` no longer fit, and `verify` writes new ones once the machine has passed the check.  On AWS a machine that was off and on again also has a new address, and `verify` asks AWS for it.  A machine with a GPU gives its place back while it's off: AWS can refuse to start it again when your account's limit is used up by others.
 

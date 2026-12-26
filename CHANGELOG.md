@@ -22,6 +22,11 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On a Mac's GPU, exact mode refused every prompt of a Qwen3.5 or Qwen3.6 mixture whose `ssm_alpha` and `ssm_beta` are in F32, after loading the file.  It runs such a file now ([docs](docs/METAL.md#exact-mode-dec-19)).
 - A Mac's GPU no longer runs at full clock while the system maps a large model file for it ([docs](docs/METAL.md#gpt-oss-the-gptoss-program)).
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
+- `tie start` takes the name of a `--dry-run` for the real start now.  It used to say that the name was taken.
+- `tie verify NAME` says when your own address has changed, so that the server's firewall doesn't let you in, and on AWS how to let it in.  It used to wait for 25 minutes without a reason.
+
+**Docs**
+- How to [get `tie` and check its signature](docs/START.md#get-tie), and [what it needs in a company's AWS account](docs/START.md#in-a-companys-aws-account), down to the rights.
 
 **If you build it yourself**
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.

@@ -61,7 +61,7 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | Any EC2 instance with a NitroTPM, with the no-OS image | AWS | AWS |
 | Google Cloud's g4-standard-48, with an NVIDIA GPU | Google for the VM, NVIDIA for the GPU | Google Cloud |
 
-Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: on a card it gave Qwen3-4B's recorded answers, and evidence that passes every check, in two starts ([docs](docs/GPU-CC.md#what-was-shown-and-where)).  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
+Where AWS vouches it isn't a confidential VM: the memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  The g4-standard-48 needs `--attest-platform google-vtpm`, and TIE answers there from the CPU so far.  Our no-OS image for its GPU isn't released yet: on a card it gave Qwen3-4B's recorded answers, and evidence that passes every check, in two starts ([docs](docs/GPU-CC.md#what-was-shown-and-where)).  Attestation is off by default.  `tie start` uses our images that have it: Qwen3-4B, and on an NVIDIA GPU at AWS Qwen3.5-4B too.  For another model you build one, and start it with `TIE_ATTEST=1`.
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
@@ -81,7 +81,7 @@ tie verify --attest https://your-server --save evidence/
 tie verify --receipt answer.json --evidence evidence/
 ```
 
-`tie` comes from `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
+`tie` is attached to each release ([get it and check it](docs/START.md#get-tie)), or build it with `make tie`.  `tie start` creates such a server in your own cloud account and checks it ([docs/START.md](docs/START.md)).
 
 More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).  Step by step: [an NVIDIA GPU server that proves its answers](docs/ATTESTED-GPU.md).
 

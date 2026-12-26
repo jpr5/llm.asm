@@ -226,6 +226,20 @@ func allowed(ctx context.Context, given string) (string, error) {
 	return a.String() + "/32", nil
 }
 
+// inUse says why a new server can't have the name of old, one that this computer knows. It can
+// when old never had a machine (--dry-run, or a start that didn't get that far) and would
+// have had it at the same place: there start looks before it creates anything.
+func inUse(old, s *start.Server) error {
+	switch {
+	case old.Address == "" && old.Cloud == s.Cloud && old.Region == s.Region && old.Zone == s.Zone:
+		return nil
+	case !old.Stopped.IsZero():
+		dir, _ := dirOf(old.Name)
+		return fmt.Errorf("there was a %s, stopped on %s, and its proofs and answers are in %s: give another --name, or move that directory away", old.Name, old.Stopped.Local().Format("January 2"), dir)
+	}
+	return fmt.Errorf("there is a %s already: give another --name", old.Name)
+}
+
 func cmdStart(args []string) (bool, error) {
 	id, args := first(args)
 	fs := flag.NewFlagSet("start azure|google|aws", flag.ExitOnError)
@@ -337,8 +351,11 @@ func cmdStart(args []string) (bool, error) {
 	if err := c.Defaults(s); err != nil {
 		return false, err
 	}
-	if _, err := load(s.Name); err == nil {
-		return false, fmt.Errorf("there is a %s already: give another --name", s.Name)
+	old, err := load(s.Name)
+	if err != nil {
+		old = nil
+	} else if err := inUse(old, s); err != nil {
+		return false, err
 	}
 
 	ctx, cancel := interruptible()
@@ -346,6 +363,9 @@ func cmdStart(args []string) (bool, error) {
 	// from here to the question, everything only reads
 	if err := c.SignedIn(ctx, runner, s); err != nil {
 		return false, err
+	}
+	if old != nil && old.Account != s.Account {
+		return false, fmt.Errorf("there is a %s already, for the account %s: give another --name", s.Name, old.Account)
 	}
 	if s.Allow, err = allowed(ctx, *allow); err != nil {
 		return false, err
@@ -618,8 +638,43 @@ func find(ctx context.Context, c start.Cloud, s *start.Server) error {
 			return err
 		}
 	}
+	if now := outside(ctx, s); now != "" {
+		say("\nThis computer's address on the internet is %s now, and the port is open to %s only.  Let the new one in from another window, then this goes on:\n\n  %s\n", now, s.Allow, letIn(c, s, now))
+	}
 	say("Waiting for the server, up to %.0f minutes.", upWithin.Minutes())
 	return nil
+}
+
+// outside is this computer's address when the server's firewall doesn't let it in, else
+// nothing; nothing too when the address can't be found out.
+func outside(ctx context.Context, s *start.Server) string {
+	open, err := netip.ParsePrefix(s.Allow)
+	if err != nil {
+		return ""
+	}
+	now, err := allowed(ctx, "")
+	if err != nil {
+		return ""
+	}
+	if p, err := netip.ParsePrefix(now); err != nil || open.Contains(p.Addr()) {
+		return ""
+	}
+	return now
+}
+
+// letIn is how to open the server's port to one more address: on AWS the command that opened it.
+func letIn(c start.Cloud, s *start.Server, address string) string {
+	if s.Cloud == "aws" {
+		o := *s
+		o.Allow = address
+		cmds, err := c.Create(&o, "user-data.txt")
+		for _, a := range cmds {
+			if err == nil && slices.Contains(a, "authorize-security-group-ingress") {
+				return start.Line(a)
+			}
+		}
+	}
+	return fmt.Sprintf("in %s's console, in the firewall rule for port %d of %s", c.Title(), s.Port(), s.Name)
 }
 
 // check does what tie verify --attest and --receipt do, and asks a question in

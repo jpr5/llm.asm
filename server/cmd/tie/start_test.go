@@ -308,6 +308,17 @@ func newWorld(t *testing.T, h http.Handler) *world {
 	}))
 	t.Cleanup(prices.Close)
 	start.AzurePrices = prices.URL
+	address := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { // checkip's
+		if b, err := os.ReadFile(filepath.Join(w.dir, "myaddress")); err == nil {
+			rw.Write(b)
+			return
+		}
+		io.WriteString(rw, "203.0.113.5\n")
+	}))
+	t.Cleanup(address.Close)
+	oldAddress := myAddressURL
+	myAddressURL = address.URL
+	t.Cleanup(func() { myAddressURL = oldAddress })
 
 	ts := httptest.NewTLSServer(h)
 	t.Cleanup(ts.Close)
@@ -417,6 +428,53 @@ func TestStartDryRun(t *testing.T) {
 		s, err := load("tie-a")
 		if err != nil || s.Token == "" || s.Allow != "203.0.113.5/32" {
 			t.Errorf("%s: %+v %v", id, s, err)
+		}
+	}
+}
+
+// Whoever looks at a dry run first can start the same server then. The name of one that ran stays
+// with its proofs, and start says where they are.
+func TestStartAfterDryRun(t *testing.T) {
+	for id := range accounts {
+		w := newWorld(t, up)
+		args := w.own(id, "--name", "tie-a")
+		if ok, _, errs := w.run(cmdStart, "", append(args, "--dry-run")...); !ok {
+			t.Fatalf("%s: %s", id, errs)
+		}
+		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "nothing was created") {
+			t.Errorf("%s: after a dry run start doesn't ask: %v\n%s", id, ok, errs)
+		}
+		if ok, _, errs := w.run(cmdStop, "", "tie-a"); !ok { // nothing there: still no machine's name
+			t.Errorf("%s: %s", id, errs)
+		}
+		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "nothing was created") {
+			t.Errorf("%s: after stop: %v\n%s", id, ok, errs)
+		}
+		s, err := load("tie-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := *s
+		other.Account = "another"
+		if err := save(&other); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "already, for the account another") {
+			t.Errorf("%s: another account's: %v\n%s", id, ok, errs)
+		}
+		s.Address, s.Stopped = "192.0.2.7", time.Time{}
+		if err := save(s); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "there is a tie-a already") {
+			t.Errorf("%s: one that runs: %v\n%s", id, ok, errs)
+		}
+		s.Stopped = time.Now()
+		if err := save(s); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _, errs := w.run(cmdStart, "no\n", args...); ok || !strings.Contains(errs, "proofs and answers are in "+filepath.Join(w.home, "tie-a")) {
+			t.Errorf("%s: one that ran: %v\n%s", id, ok, errs)
 		}
 	}
 }
@@ -829,6 +887,24 @@ func TestVerifyFindsTheAddress(t *testing.T) {
 	if s, err := load("tie-i"); err != nil || s.Address != "192.0.2.9" {
 		t.Errorf("kept: %+v %v", s, err)
 	}
+	if strings.Contains(errs, "This computer's address") {
+		t.Errorf("the address is the one that the port is open to:\n%s", errs)
+	}
+	// the machine is where it was, and this computer isn't: say so, and how to let it in
+	s.Address = "192.0.2.8"
+	save(s)
+	w.write("myaddress", "198.51.100.7\n")
+	_, _, errs = w.run(verify, "")
+	wants(t, "a computer that has moved", errs, "is 198.51.100.7/32 now, and the port is open to 203.0.113.5/32 only",
+		"aws ec2 authorize-security-group-ingress --group-name tie-i --protocol tcp --port 8443 --cidr 198.51.100.7/32")
+	s.Address = "192.0.2.8"
+	s.Allow = "198.51.0.0/16"
+	save(s)
+	if _, _, errs = w.run(verify, ""); strings.Contains(errs, "This computer's address") {
+		t.Errorf("an address in the range:\n%s", errs)
+	}
+	s.Address = "192.0.2.9"
+	save(s)
 	// where it answers, nobody is asked
 	w.log()
 	if _, _, errs := w.run(verify, ""); strings.Contains(errs, "No answer") || w.log() != "" {

@@ -5268,8 +5268,8 @@ g_order:
 .w: dec     ecx
     mov     esi, ecx
     shl     esi, 4
-    xor     edx, edx
-    xchg    edx, [r14 + rsi + 12]
+    mov     edx, [r14 + rsi + 12]
+    mov     dword [r14 + rsi + 12], 0
     lea     rax, [rax * 2 + rdx]
     test    ecx, ecx
     jnz     .w

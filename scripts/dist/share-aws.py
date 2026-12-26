@@ -26,8 +26,9 @@ What is checked before a base is used (docs/DISTRIBUTION.md, "A model stored onc
   - the snapshot is the account's own, complete, not encrypted, not larger than the image, and its tags name the row and the model
   - it has every block that is taken from it, and some of them, chosen at random, are read back and compared.
     (All of them were when the base was made.)
-A snapshot can't be changed once it is complete. Everything outside the model is written from IMG,
-zeros too where the base has something, and AWS checks a sum over all that was written.
+A snapshot can't be changed once it is complete. Of everything outside the model, each block of the base is read and
+compared, and written from IMG where it differs or the base has none. That goes for zeros too: a block that nobody
+wrote doesn't read as zeros on an EBS volume. AWS checks a sum over all that was written.
 The image itself doesn't know of any of this: it is built before, and its sha256 and what it proves are the same.
 
 Needs the AWS CLI and ebs:StartSnapshot, PutSnapshotBlock, CompleteSnapshot, ListSnapshotBlocks and GetSnapshotBlock.
@@ -252,8 +253,8 @@ def inner(where):
     return {i for at, n, _ in where for i in range((at + BLOCK - 1) // BLOCK, (at + n) // BLOCK)}
 
 
-def same_blocks(region, snap, tokens, img, which, tmp):
-    """Does the snapshot have the image's bytes in all these blocks?"""
+def other_blocks(region, snap, tokens, img, which, tmp):
+    """Those of the blocks in which the snapshot has other bytes than the image."""
     def same(i):
         f = os.path.join(tmp, "get-%d" % i)
         aws("ebs", "get-snapshot-block", "--region", region, "--snapshot-id", snap, "--block-index", str(i), "--block-token", tokens[i], f, tries=4)
@@ -261,8 +262,9 @@ def same_blocks(region, snap, tokens, img, which, tmp):
             b = g.read()
         os.remove(f)
         return b == img.block(i)
+    which = sorted(which)
     with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-        return all(pool.map(same, sorted(which)))
+        return [i for i, ok in zip(which, pool.map(same, which)) if not ok]
 
 
 def child(a):
@@ -297,12 +299,13 @@ def child(a):
         raise No("the model is too small to share a block")
     sample = {there[0], there[-1], *random.SystemRandom().sample(there, min(SAMPLES, len(there)))}
     with tempfile.TemporaryDirectory() as tmp:
-        if not same_blocks(a.region, base, has, img, sample, tmp):
+        if other_blocks(a.region, base, has, img, sample, tmp):
             raise No("the base %s has other bytes than the image where the model is" % base)
-        write = [i for i in range(max(img.count(), max(has) + 1)) if i not in taken and (i in has or img.block(i) != zero)]
-        if len(write) > MOST:
-            raise No("%d blocks differ beside the model" % len(write))
-        say("on top of %s: %d blocks of the model taken from it, %d compared, %d written" % (base, len(there), len(sample), len(write)))
+        rest = [i for i in range(max(img.count(), max(has) + 1)) if i not in taken]
+        if len(rest) > MOST:
+            raise No("%d blocks beside the model" % len(rest))
+        write = sorted([i for i in rest + lack if i not in has] + other_blocks(a.region, base, has, img, [i for i in rest if i in has], tmp))
+        say("on top of %s: %d blocks of the model taken from it, %d of them compared; of %d others %d written" % (base, len(there), len(sample), len(rest), len(write)))
         snap = jaws("ebs", "start-snapshot", "--region", a.region, "--volume-size", str(gib), "--parent-snapshot-id", base, "--description", a.name,
                     "--timeout", "60", "--tags", tags([("tie:share", "yes"), *(x.split("=", 1) for x in a.tag)]))["SnapshotId"]
         try:
@@ -319,7 +322,7 @@ def child(a):
             with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
                 total = hashlib.sha256(b"".join(pool.map(put, write))).digest()
             aws("ebs", "complete-snapshot", "--region", a.region, "--snapshot-id", snap, "--changed-blocks-count", str(len(write)),
-                "--checksum", base64.b64encode(total).decode(), "--checksum-algorithm", "SHA256", "--checksum-aggregation-method", "LINEAR", tries=4)
+                *(("--checksum", base64.b64encode(total).decode(), "--checksum-algorithm", "SHA256", "--checksum-aggregation-method", "LINEAR") if write else ()), tries=4)
             complete(a.region, snap)
         except BaseException:
             try:
@@ -354,7 +357,7 @@ def base(a):
             raise No("%s lacks blocks of the model" % a.snapshot)
         say("reading %d blocks of the model in %s" % (len(all_of - lack), a.snapshot))
         with tempfile.TemporaryDirectory() as tmp:
-            if not same_blocks(a.region, a.snapshot, has, img, all_of - lack, tmp):
+            if other_blocks(a.region, a.snapshot, has, img, all_of - lack, tmp):
                 raise No("%s has other bytes than the image where the model is" % a.snapshot)
     snap = jaws("ebs", "start-snapshot", "--region", a.region, "--volume-size", str(s["VolumeSize"]), "--parent-snapshot-id", a.snapshot,
                 "--description", "the model of %s, for the images of every release" % a.row, "--timeout", "10",

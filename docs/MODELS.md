@@ -833,7 +833,7 @@ Through the server, the real 12B Q8_0 file on the M5 Max gives the CLI's answer.
 
 ## Muse Glimmer (GGUF)
 
-`general.architecture` = `muse-glimmer`: Meta's Muse Glimmer 1.5 30B (dim 6656, 52 layers, 32 query heads and 2 KV heads of 128, feed-forward 19968, 202,048 tokens, untied LM head). Both engines (the x86 engine's default build), GGUF only, text only: the vision tower and the draft model are separate files and are not read. Apache 2.0. How the engines read it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#muse-glimmer-muse-glimmer).
+`general.architecture` = `muse-glimmer`: Meta's Muse Glimmer 1.5 30B (dim 6656, 52 layers, 32 query heads and 2 KV heads of 128, feed-forward 19968, 202,048 tokens, untied LM head). Both engines (the x86 engine's default build), GGUF only, text only: the vision tower and the draft model are separate files and are not read. The weights are under Apache 2.0, and Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) says what the model may not be used for. How the engines read it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#muse-glimmer-muse-glimmer).
 
 | | Muse Glimmer (`muse-glimmer`) |
 |---|---|

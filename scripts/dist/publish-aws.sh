@@ -118,7 +118,9 @@ case ${GPU_FAMILY:-} in
 nvidia-ga10x) GPU_DESC=", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 nvidia-ad10x) GPU_DESC=", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
 esac
-DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA"
+case $R_MODEL in muse-glimmer-*) POLICY=", under Meta's usage policy" ;; *) POLICY="" ;; esac
+DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC$POLICY, raw image sha256 $ISHA"
+[ ${#DESC} -le 255 ] || [ ! -f "$IMG.sha256" ] || die "the description has ${#DESC} characters, AWS takes 255: $DESC"
 case " $PUBLISH_REGIONS " in *" $AWS_REGION "*) ;; *) PUBLISH_REGIONS="$AWS_REGION $PUBLISH_REGIONS" ;; esac
 # shellcheck disable=SC2086
 NREG=$(printf '%s\n' $PUBLISH_REGIONS | wc -l | tr -d ' ')

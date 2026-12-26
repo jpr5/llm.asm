@@ -546,6 +546,8 @@ docker logs -f tie                                             # how far the dow
 - It needs `https://huggingface.co` once.  Without a way there, put the file into the volume
   yourself, under the name that the log gives.
 - A card that hasn't run the model refuses it, as with every image.
+- Muse Glimmer comes with Meta's [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md).
+  It applies to you, and to those you let use the model.  The weights are under Apache 2.0.
 - Run on December 25, 2026 on an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's
   driver 595.112.07, Docker 29.1.3, container toolkit 1.20.3), with `--gpus all` and one volume for the first five: each
   downloaded its model, one of them cut off on the way, and served in fast mode.  Started again from the volume with

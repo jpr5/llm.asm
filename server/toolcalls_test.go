@@ -418,6 +418,29 @@ func TestToolsOneReading(t *testing.T) {
 	}
 }
 
+// With tool_choice none the model reads nothing of the functions, in any model's form: one that did would try to call them.
+func TestToolsNone(t *testing.T) {
+	const tool = `"tools":[{"type":"function","function":{"name":"get_weather"}}]`
+	for _, model := range []string{"qwen3", "qwen35", "qwen4", "gptoss", "muse", "gemma4", "lightning"} {
+		for choice, want := range map[string]bool{"none": false, "auto": true} {
+			f := (&answerCase{Model: model}).engine(t)
+			f.tokens, f.events = [][]byte{[]byte("x")}, [][]CallEvent{callFrame(callText, 1)}
+			_, ts := newTestServer(t, f, nil)
+			resp, m := post(t, ts, `{"messages":[{"role":"user","content":"Q"}],`+tool+`,"tool_choice":"`+choice+`"}`)
+			if resp.StatusCode != 200 {
+				t.Fatalf("%s, %s: %v", model, choice, m)
+			}
+			var prompt []byte
+			for _, s := range f.last.Segments {
+				prompt = append(prompt, s.Text...)
+			}
+			if bytes.Contains(prompt, []byte("get_weather")) != want || !bytes.Contains(prompt, []byte("Q")) {
+				t.Errorf("%s, %s: the prompt says %q", model, choice, prompt)
+			}
+		}
+	}
+}
+
 // Many names cost what they are long, wherever they stand.
 func TestToolsManyNames(t *testing.T) {
 	var names, props, required strings.Builder

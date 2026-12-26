@@ -162,6 +162,9 @@ func parseTools(req *chatRequest) (*toolSet, *apiError) {
 	}
 	var e *apiError
 	set.choice, e = parseToolChoice(req.ToolChoice, set.funcs)
+	if set.choice.word == "none" { // (a model that reads of functions it can't call tries to, and then its answer is empty)
+		set.defs = nil
+	}
 	return set, e
 }
 

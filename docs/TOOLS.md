@@ -30,7 +30,7 @@ Send that message back as it is, and after it one message for each call: `{"role
 | Field | |
 |---|---|
 | `tools` | up to 128 functions.  A name has at most 64 letters, digits, `_` and `-`.  A function without `parameters` takes none |
-| `tool_choice` | `auto` (the default): the model decides.  `required`: at least one call.  `{"type": "function", "function": {"name": …}}`: one call of this function.  `none`: no call |
+| `tool_choice` | `auto` (the default): the model decides.  `required`: at least one call.  `{"type": "function", "function": {"name": …}}`: one call of this function.  `none`: no call, and the model doesn't read the functions either |
 | `parallel_tool_calls` | `false`: at most one call in an answer.  gpt-oss never makes more than one |
 | `strict`, in a function | `true`: a schema with a part that TIE [can't enforce](#the-schema) is refused |
 | `messages` | an assistant message may have `tool_calls`, and `reasoning_content`.  A `tool` message must follow the message whose call it answers |

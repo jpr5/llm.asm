@@ -835,6 +835,10 @@ class Compiler:
             n.cls = C_OBJ
             return n
         if t == b"array":
+            mn = self.nonneg(kw[b"minItems"], "minItems") if b"minItems" in kw else 0
+            mx = self.nonneg(kw[b"maxItems"], "maxItems") if b"maxItems" in kw else NOLIMIT
+            if mn > mx:
+                self.err("minItems is greater than maxItems")
             it = kw.get(b"items")
             if it is None:
                 item = self.any_node()
@@ -844,10 +848,6 @@ class Compiler:
                 self.path.append(b"items")
                 item = self.compile(it)
                 self.path.pop()
-            mn = self.nonneg(kw[b"minItems"], "minItems") if b"minItems" in kw else 0
-            mx = self.nonneg(kw[b"maxItems"], "maxItems") if b"maxItems" in kw else NOLIMIT
-            if mn > mx:
-                self.err("minItems is greater than maxItems")
             u = kw.get(b"uniqueItems")
             if u is not None and u.t != D_FALSE:
                 self.err('"uniqueItems" is not supported')

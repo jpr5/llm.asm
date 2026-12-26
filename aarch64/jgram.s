@@ -3381,13 +3381,18 @@ lit_sort:
         add     x9, x19, x0
         ldr     w10, [x9, #T_N]
         add     x9, x9, #T_ENT
-        mov     w11, #1                         // i
-1:      cmp     w11, w10
-        b.hs    9f
+        ADDR    x8, sort_gaps                   // (Shell's: each pass sorts those so many places apart)
+0:      ldrh    w17, [x8], #2
+        cbz     w17, 9f
+        mov     w11, w17                        // i
+1:      TICK
+        cmp     w11, w10
+        b.hs    0b
         ldr     x12, [x9, x11, lsl #3]          // the entry to place
         mov     w13, w11                        // j
-2:      cbz     w13, 5f
-        sub     w14, w13, #1
+2:      cmp     w13, w17
+        b.lo    5f
+        sub     w14, w13, w17
         ldr     x15, [x9, x14, lsl #3]          // the one before: greater than x12?
         mov     w0, w15                         // its offset
         lsr     x1, x15, #32                    // its length
@@ -4472,25 +4477,7 @@ cs_typed:
         b       .Lty_ret
 
 .Lty_arr:
-        ldr     w21, [x25, #KW_ITEMS * 4]
-        cbnz    w21, 1f
-        bl      any_node
-        mov     w22, w0
-        b       2f
-1:      ldrb    w9, [x19, x21]
-        cmp     w9, #DT_OBJ
-        b.eq    11f
-        ADDR    x0, s_e_items
-        mov     x2, #0
-        b       fail_path
-11:     ADDR    x0, s_k_items
-        mov     x1, #5
-        bl      path_push
-        mov     w0, w21
-        bl      cs_compile
-        mov     w22, w0
-        bl      path_pop
-2:      mov     w23, #0                         // minItems
+        mov     w23, #0                         // minItems (first: the items may be a lot of work)
         ldr     w0, [x25, #KW_MINI * 4]
         cbz     w0, 3f
         ADDR    x1, s_k_mini
@@ -4505,10 +4492,28 @@ cs_typed:
         bl      nonneg
         mov     w24, w0
 4:      cmp     w23, w24
-        b.ls    5f
+        b.ls    0f
         ADDR    x0, s_e_minmaxi
         mov     x2, #0
         b       fail_path
+0:      ldr     w21, [x25, #KW_ITEMS * 4]
+        cbnz    w21, 1f
+        bl      any_node
+        mov     w22, w0
+        b       5f
+1:      ldrb    w9, [x19, x21]
+        cmp     w9, #DT_OBJ
+        b.eq    11f
+        ADDR    x0, s_e_items
+        mov     x2, #0
+        b       fail_path
+11:     ADDR    x0, s_k_items
+        mov     x1, #5
+        bl      path_push
+        mov     w0, w21
+        bl      cs_compile
+        mov     w22, w0
+        bl      path_pop
 5:      ldr     w9, [x25, #KW_UNIQ * 4]
         cbz     w9, 6f
         ldrb    w9, [x19, x9]
@@ -5668,6 +5673,8 @@ s_e_refform:    .asciz  "\"$ref\" must be \"#\", \"#/$defs/NAME\" or \"#/definit
 s_e_refunk:     .asciz  "unknown \"$ref\": %"
 s_e_defsobj:    .asciz  "\"%\" must be an object"
 s_e_defs:       .asciz  "too many definitions (at most 127)"
+        .balign 2
+sort_gaps:      .hword  701, 301, 132, 57, 23, 10, 4, 1, 0
 s_e_noend:      .asciz  "no value of it ends within 64 levels"
 s_e_cycle:      .asciz  "\"$ref\" cycle"
 s_e_rxsyn:      .asciz  "pattern: unsupported syntax at offset %"

@@ -3510,16 +3510,26 @@ lit_cls:
 lit_sort:
     push    r12
     push    r13
+    push    r14
+    push    rbp
     lea     r8, [rbx + rdi + T_ENT]
     mov     r9d, [rbx + rdi + T_N]
-    mov     r10d, 1                         ; i
-.i: cmp     r10d, r9d
-    jae     .r
+    lea     r14, [sort_gaps]                ; (Shell's: each pass sorts those so many places apart)
+.g: movzx   ebp, word [r14]
+    add     r14, 2
+    test    ebp, ebp
+    jz      .r
+    mov     r10d, ebp                       ; i
+.i: TICK
+    cmp     r10d, r9d
+    jae     .g
     mov     r11, [r8 + r10 * 8]             ; the entry to place
     mov     ecx, r10d                       ; j
-.j: test    ecx, ecx
-    jz      .put
-    mov     rdx, [r8 + rcx * 8 - 8]         ; the one before: greater than r11?
+.j: cmp     ecx, ebp
+    jb      .put
+    mov     edx, ecx
+    sub     edx, ebp
+    mov     rdx, [r8 + rdx * 8]             ; the one before: greater than r11?
     mov     r12, rdx
     shr     r12, 32                         ; its length
     mov     r13, r11
@@ -3547,13 +3557,15 @@ lit_sort:
     jbe     .put
 .shift:
     mov     [r8 + rcx * 8], rdx
-    dec     ecx
+    sub     ecx, ebp
     jmp     .j
 .put:
     mov     [r8 + rcx * 8], r11
     inc     r10d
     jmp     .i
-.r: pop     r13
+.r: pop     rbp
+    pop     r14
+    pop     r13
     pop     r12
     ret
 
@@ -4716,28 +4728,7 @@ cs_typed:
     call    link_node
     jmp     .ret
 
-.arr:
-    mov     r12d, [rsi + KW_ITEMS * 4]
-    test    r12d, r12d
-    jnz     .a1
-    call    any_node
-    mov     r13d, eax
-    jmp     .a2
-.a1:
-    cmp     byte [rbx + r12], DT_OBJ
-    je      .a11
-    lea     rdi, [s_e_items]
-    xor     edx, edx
-    jmp     fail_path
-.a11:
-    lea     rdi, [s_k_items]
-    mov     esi, 5
-    call    path_push
-    mov     edi, r12d
-    call    cs_compile
-    mov     r13d, eax
-    call    path_pop
-.a2:
+.arr:                                       ; (minItems and maxItems first: the items may be a lot of work)
     xor     r14d, r14d                      ; minItems
     mov     rsi, [rsp]
     mov     edi, [rsi + KW_MINI * 4]
@@ -4759,10 +4750,32 @@ cs_typed:
     mov     ebp, eax
 .a4:
     cmp     r14d, ebp
-    jbe     .a5
+    jbe     .a0
     lea     rdi, [s_e_minmaxi]
     xor     edx, edx
     jmp     fail_path
+.a0:
+    mov     rsi, [rsp]
+    mov     r12d, [rsi + KW_ITEMS * 4]
+    test    r12d, r12d
+    jnz     .a1
+    call    any_node
+    mov     r13d, eax
+    jmp     .a5
+.a1:
+    cmp     byte [rbx + r12], DT_OBJ
+    je      .a11
+    lea     rdi, [s_e_items]
+    xor     edx, edx
+    jmp     fail_path
+.a11:
+    lea     rdi, [s_k_items]
+    mov     esi, 5
+    call    path_push
+    mov     edi, r12d
+    call    cs_compile
+    mov     r13d, eax
+    call    path_pop
 .a5:
     mov     rsi, [rsp]
     mov     eax, [rsi + KW_UNIQ * 4]
@@ -5979,6 +5992,7 @@ s_e_refform:    db '"$ref" must be "#", "#/$defs/NAME" or "#/definitions/NAME"',
 s_e_refunk:     db 'unknown "$ref": %', 0
 s_e_defsobj:    db '"%" must be an object', 0
 s_e_defs:       db 'too many definitions (at most 127)', 0
+sort_gaps:      dw 701, 301, 132, 57, 23, 10, 4, 1, 0
 s_e_noend:      db 'no value of it ends within 64 levels', 0
 s_e_cycle:      db '"$ref" cycle', 0
 s_e_rxsyn:      db 'pattern: unsupported syntax at offset %', 0

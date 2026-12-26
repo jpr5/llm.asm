@@ -1195,6 +1195,7 @@ struct MoeRArgs {               // routing: rt[b] = k expert ids (u32 bits) | k 
     ulong br;                   // the router's bias, f32 [E] in W (0: none)
     MoeIn in;
     ulong xh;                   // one row with a deferred norm: x written here as half values, for the experts (0: not)
+    ulong lg;                   // ... and the logits' place between k_moe_route_l and _k, f32 [E]
 };
 kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                         constant MoeRArgs &a [[buffer(2)]],
@@ -1233,6 +1234,52 @@ kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[b
         const float den = (a.flags & 1) ? sum : all;
         for (uint j = 0; j < a.used; j++) wt[j] = wt[j] / den;
     }
+}
+
+// the same for one row with xh, in two launches: one core reads the router's weights far too slowly.  First a
+// threadgroup that writes xh and one for every four experts, 4 simdgroups each ...
+kernel void k_moe_route_l(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                          constant MoeRArgs &a [[buffer(2)]],
+                          uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                          ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const float rs = moe_rs(A, a.in, lane);
+    if (tg == 0) {
+        for (uint i = 4 * tid; i < a.in.K; i += 512) *(device half4 *)((device half *)(A + a.xh) + i) = half4(moe_x4(W, A, a.in, 0, i, rs));
+        return;
+    }
+    const uint e = 4 * (tg - 1) + sg;
+    if (e >= a.E) return;
+    device const float *w = (device const float *)(W + a.wr) + (ulong)e * a.in.K;
+    float acc = 0.0f;
+    for (uint i = 4 * lane; i + 4 <= a.in.K; i += 128) acc += dot(*(device const float4 *)(w + i), moe_x4(W, A, a.in, 0, i, rs));
+    acc = simd_sum(acc);
+    if (lane == 0) ((device float *)(A + a.lg))[e] = a.br ? acc + ((device const float *)(W + a.br))[e] : acc;
+}
+// ... then the largest of them, by one simdgroup, a lane for every 32nd expert (the first of equals, as k_moe_route)
+kernel void k_moe_route_k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                          constant MoeRArgs &a [[buffer(2)]], uint lane [[thread_index_in_simdgroup]]) {
+    device const float *lg = (device const float *)(A + a.lg);
+    device uint *ids = (device uint *)(A + a.rt);
+    device float *wt = (device float *)ids + a.used;
+    float v[16], top = 0.0f, sum = 0.0f, all = 0.0f, p[16];
+    const uint n = (a.E + 31) / 32;
+    for (uint i = 0; i < n; i++) v[i] = 32 * i + lane < a.E ? lg[32 * i + lane] : -INFINITY;
+    for (uint j = 0; j < a.used; j++) {
+        float m = -INFINITY;
+        uint at = 0;
+        for (uint i = 0; i < n; i++) if (v[i] > m) { m = v[i]; at = i; }
+        const float best = simd_max(m);
+        const uint e = simd_min(m == best ? 32 * at + lane : 0xFFFFFFFFu);
+        if (j == 0) {
+            top = best;
+            if (!(a.flags & 1)) { for (uint i = 0; i < n; i++) all += exp(v[i] - top); all = simd_sum(all); }
+        }
+        if (e % 32 == lane) v[e / 32] = -INFINITY;
+        p[j] = exp(best - top);
+        sum += p[j];
+        if (lane == 0) ids[j] = e;
+    }
+    if (lane == 0) for (uint j = 0; j < a.used; j++) wt[j] = p[j] / ((a.flags & 1) ? sum : all);
 }
 
 // the same for a prompt's half rows and up to 64 experts: 32 rows a threadgroup, the logits by one product

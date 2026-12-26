@@ -1801,6 +1801,39 @@ args_moeroute:
         str     x0, [x23, #MR_XH]
         mov     w0, #FMT_MH
         str     w0, [x24, #AR_FMT]
+        ldp     w0, w1, [x23, #MR_E]            // experts, taken
+        cmp     w1, #16
+        b.hi    2f
+        ldr     x1, [x20, #OC_SCRATCH]
+        str     x1, [x23, #MR_LG]
+        add     w0, w0, #7                      // a threadgroup for x, one every four experts
+        lsr     w0, w0, #2
+        str     w0, [x22, #LD_GX]
+        mov     w0, #K_ROUTEL
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #MR_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        add     x9, x22, #LD_SIZE
+        add     x10, x9, #LD_ARGS
+        mov     x11, #0
+21:     ldr     x12, [x23, x11]
+        str     x12, [x10, x11]
+        add     x11, x11, #8
+        cmp     x11, #MR_SIZE
+        b.lo    21b
+        mov     w0, #K_ROUTEK
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        mov     w0, #MR_SIZE
+        str     w0, [x9, #LD_BYTES]
+        mov     w0, #1
+        str     w0, [x9, #LD_GX]
+        str     w0, [x9, #LD_GY]
+        mov     w0, #32
+        str     w0, [x9, #LD_TPT]
+        AW_LEAVE 2
 2:
         mov     w0, #MR_SIZE
         str     w0, [x22, #LD_BYTES]

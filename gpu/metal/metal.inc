@@ -135,7 +135,9 @@
 .equ K_MOE_ROUTET, 126  // a prompt's router, up to 64 experts
 .equ K_OBIAS1,   127    // ADD_BIAS of one row, fast mode, with its sums of squares
 .equ K_MV_Q80H,  128     // one token's Q8_0 product of a half row
-.equ NKERNELS,   129
+.equ K_ROUTEL,   129     // gpt-oss's router, one token: the logits, the choice
+.equ K_ROUTEK,   130
+.equ NKERNELS,   131
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -579,7 +581,8 @@
 .equ MR_BR, 40
 .equ MR_IN, 48
 .equ MR_XH, 104
-.equ MR_SIZE, 112
+.equ MR_LG, 112
+.equ MR_SIZE, 120
 .equ MG_WG, 0
 .equ MG_WU, 8
 .equ MG_WD, 16

@@ -1269,7 +1269,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine, ple=None)
         run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
         img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam))
         e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi,
-                 REVISION=m["engine"]["revision"], **({"PLE": os.path.abspath(ple)} if ple else {}))
+                 REVISION=m["engine"]["revision"], PLE=os.path.abspath(ple) if ple else "")
         say("+ sh scripts/gpu/image.sh %s %s" % (fam, img))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "image.sh"), fam, img], env=e).returncode:
             raise Refused("scripts/gpu/image.sh %s failed" % fam)
@@ -1445,7 +1445,7 @@ def build_row(a):
     os.makedirs(work, exist_ok=True)
     weights = os.environ.get("WEIGHTS") or None
     dry = a.dry_run or os.environ.get("DRY_RUN")
-    report, ref, pin, engine = None, None, None, None
+    report, ref, pin, engine, ple = None, None, None, None, None
     if row["kind"] == "fetch" and form == "gpu":
         pin = read_pin(row["row"])
         if not pin or not pin["bytes"]:
@@ -1464,6 +1464,12 @@ def build_row(a):
             ref = {"skipped": "fetch row: the image carries no model; the server downloads the pinned file on first start"}
         elif not weights:
             raise Refused("set WEIGHTS to the model file of row %s: this image carries it (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)" % (row["row"], row["row"]))
+        elif "ple" in pin:
+            ple = os.environ.get("PLE") or None
+            if not ple:
+                raise Refused("set PLE to the PLE table of row %s: this image carries it (FETCH_HERE=1 scripts/dist/fetch-weights.sh %s)" % (row["row"], row["row"]))
+            if sha256_of(ple) != pin["ple"]["sha256"]:
+                raise Refused("%s is not the PLE table that scripts/dist/pins/%s.tsv pins" % (ple, row["row"]))
     elif row["kind"] == "fetch":
         pin = read_pin(row["row"])
         weights = None
@@ -1503,7 +1509,7 @@ def build_row(a):
                           bytes=pin["bytes"], format="gguf")
         if "ple" in pin:
             t = pin["ple"]
-            m["model"]["ple"] = {"url": pin_url(t), "file": os.path.basename(t["file"]), "sha256": t["sha256"], "bytes": t["bytes"]}
+            m["model"]["ple"] = {**({} if weights else {"url": pin_url(t)}), "file": os.path.basename(t["file"]), "sha256": t["sha256"], "bytes": t["bytes"]}
     if form == "gpu":
         if a.dry_run:
             say("# dry run: would build the GPU %s of %s for %s"
@@ -1513,7 +1519,7 @@ def build_row(a):
             for fam, tag in build_gpu_container(row["row"], fams, weights, m, work, env, row["model"], engine):
                 say("  GPU container (%s): %s" % (fam, tag))
             return 0
-        for fam, img in build_gpu(row["row"], fams, weights, m, work, env, row["model"], engine):
+        for fam, img in build_gpu(row["row"], fams, weights, m, work, env, row["model"], engine, ple):
             say("  GPU image (%s): %s" % (fam, img))
         return 0
     m["form"] = form

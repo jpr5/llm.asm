@@ -1,0 +1,5 @@
+# The AWS cards that a row's no-OS GPU image is started and checked on (gpu-amis.yml): g5 (A10G), g6 (L4), g6e (L40S),
+# only those where the row has run in exact mode, which the image proves.  ROW and the cards, tab-separated, the cards by
+# spaces, or - for none: such an image stays private.  A row without a line is started on every card of its GPU families.
+qwen3.8-27b-q4_k_m	g6e
+gemma-4-31b-it-q4_k_m	g6e

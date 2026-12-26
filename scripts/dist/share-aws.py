@@ -12,15 +12,20 @@ model and only the rest is written: the boot file, the settings, the firmware, t
       a snapshot of IMG on top of the row's base in scripts/dist/bases.tsv, its id on stdout.
       Status 3: there is no base that can be used, or it didn't work out; nothing is left behind, and the
       whole image has to be written (publish-aws.sh does). Why is on stderr
-  share-aws.py base SNAPSHOT IMG ROW --region R [--yes]
+  share-aws.py base SNAPSHOT IMG ROW --region R [--read SHA256] [--yes]
       by hand: a base from the snapshot of IMG that a release made whole, and its line for
-      bases.tsv. It holds the same blocks, so it costs nothing beside them, and stays when the release goes
+      bases.tsv. It holds the same blocks, so it costs nothing beside them, and stays when the release goes.
+      Before that, every block of the models in SNAPSHOT is read and compared with IMG (at AWS: it's all their bytes).
+      --read: that was done on a machine at AWS that has no login: the sha256 of the first bytes, as many as IMG
+      has, of a volume made from SNAPSHOT. It has to be IMG's, and the base gets the tag tie:compared=read
+      instead of tie:compared=blocks: whoever gave it stands for it
 
 What is checked before a base is used (docs/DISTRIBUTION.md, "A model stored once"):
   - the model in IMG, read from the image itself, has the sha256 of the row's pin file, and so has the line of bases.tsv
   - it lies at the same place in both
   - the snapshot is the account's own, complete, not encrypted, not larger than the image, and its tags name the row and the model
-  - it has every block that is taken from it, and some of them, chosen at random, are read back and compared
+  - it has every block that is taken from it, and some of them, chosen at random, are read back and compared.
+    (All of them were when the base was made.)
 A snapshot can't be changed once it is complete. Everything outside the model is written from IMG,
 zeros too where the base has something, and AWS checks a sum over all that was written.
 The image itself doesn't know of any of this: it is built before, and its sha256 and what it proves are the same.
@@ -231,9 +236,33 @@ class Image:
     def count(self):
         return (self.bytes + BLOCK - 1) // BLOCK
 
+    def sha256(self):
+        h = hashlib.sha256()
+        for at in range(0, self.bytes, 1 << 22):
+            h.update(os.pread(self.fd, 1 << 22, at))
+        return h.hexdigest()
+
     def block(self, i):
         b = os.pread(self.fd, BLOCK, i * BLOCK)
         return b + bytes(BLOCK - len(b))
+
+
+def inner(where):
+    """The blocks that are the models' alone."""
+    return {i for at, n, _ in where for i in range((at + BLOCK - 1) // BLOCK, (at + n) // BLOCK)}
+
+
+def same_blocks(region, snap, tokens, img, which, tmp):
+    """Does the snapshot have the image's bytes in all these blocks?"""
+    def same(i):
+        f = os.path.join(tmp, "get-%d" % i)
+        aws("ebs", "get-snapshot-block", "--region", region, "--snapshot-id", snap, "--block-index", str(i), "--block-token", tokens[i], f, tries=4)
+        with open(f, "rb") as g:
+            b = g.read()
+        os.remove(f)
+        return b == img.block(i)
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+        return all(pool.map(same, sorted(which)))
 
 
 def child(a):
@@ -258,9 +287,7 @@ def child(a):
         raise No("the base %s has the tags of another model: %s" % (base, t))
     has = blocks_of(a.region, base)
     # taken from the base: the blocks that are the model's alone
-    taken = set()
-    for at, n, _ in mine:
-        taken.update(range((at + BLOCK - 1) // BLOCK, (at + n) // BLOCK))
+    taken = inner(mine)
     zero = bytes(BLOCK)
     lack = [i for i in taken if i not in has]
     if any(img.block(i) != zero for i in lack):
@@ -270,16 +297,8 @@ def child(a):
         raise No("the model is too small to share a block")
     sample = {there[0], there[-1], *random.SystemRandom().sample(there, min(SAMPLES, len(there)))}
     with tempfile.TemporaryDirectory() as tmp:
-        def same(i):
-            f = os.path.join(tmp, "get-%d" % i)
-            aws("ebs", "get-snapshot-block", "--region", a.region, "--snapshot-id", base, "--block-index", str(i), "--block-token", has[i], f, tries=4)
-            with open(f, "rb") as g:
-                b = g.read()
-            os.remove(f)
-            return b == img.block(i)
-        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-            if not all(pool.map(same, sorted(sample))):
-                raise No("the base %s has other bytes than the image where the model is" % base)
+        if not same_blocks(a.region, base, has, img, sample, tmp):
+            raise No("the base %s has other bytes than the image where the model is" % base)
         write = [i for i in range(max(img.count(), max(has) + 1)) if i not in taken and (i in has or img.block(i) != zero)]
         if len(write) > MOST:
             raise No("%d blocks differ beside the model" % len(write))
@@ -323,9 +342,24 @@ def base(a):
     if not a.yes:
         say("nothing done: --yes makes it")
         return
+    img = Image(a.img)
+    if a.read:
+        if a.read != img.sha256():
+            raise No("the volume of %s was read as %s, the image has the sha256 %s" % (a.snapshot, a.read, img.sha256()))
+        say("NOT compared here: that %s was read whole, with this sha256, is your word. The base says so: tie:compared=read" % a.snapshot)
+    else:
+        has, all_of = blocks_of(a.region, a.snapshot), inner(mine)
+        lack = {i for i in all_of if i not in has}
+        if any(img.block(i) != bytes(BLOCK) for i in lack):
+            raise No("%s lacks blocks of the model" % a.snapshot)
+        say("reading %d blocks of the model in %s" % (len(all_of - lack), a.snapshot))
+        with tempfile.TemporaryDirectory() as tmp:
+            if not same_blocks(a.region, a.snapshot, has, img, all_of - lack, tmp):
+                raise No("%s has other bytes than the image where the model is" % a.snapshot)
     snap = jaws("ebs", "start-snapshot", "--region", a.region, "--volume-size", str(s["VolumeSize"]), "--parent-snapshot-id", a.snapshot,
                 "--description", "the model of %s, for the images of every release" % a.row, "--timeout", "10",
-                "--tags", tags([("Name", "tie-base-" + a.row), ("tie:base", a.row), ("tie:model-sha256", mine[0][2])]))["SnapshotId"]
+                "--tags", tags([("Name", "tie-base-" + a.row), ("tie:base", a.row), ("tie:model-sha256", mine[0][2]),
+                                    ("tie:compared", "read" if a.read else "blocks")]))["SnapshotId"]
     aws("ebs", "complete-snapshot", "--region", a.region, "--snapshot-id", snap, "--changed-blocks-count", "0")
     complete(a.region, snap)
     print("\t".join((a.row, a.region, snap, text(mine))))
@@ -347,6 +381,7 @@ def main():
     x.add_argument("img")
     x.add_argument("row")
     x.add_argument("--region", required=True)
+    x.add_argument("--read", metavar="SHA256")
     x.add_argument("--yes", action="store_true")
     a = p.parse_args()
     try:

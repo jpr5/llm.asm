@@ -161,11 +161,20 @@ class Publish(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
-    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", fails=False):
+    def plan(self, rows, kinds="server eval raw", gpu="", attest="", cvm="", disks="", fails=False, forms=None):
         with open(WORKFLOW, encoding="utf-8") as f:
             prog = re.search(r"<<'PY'\n(          import csv, json, sys\n.*?)\n          PY\n", f.read(), re.S).group(1)
         with tempfile.TemporaryDirectory() as d:
-            os.symlink(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.join(d, "scripts"))
+            dist = os.path.dirname(os.path.abspath(__file__))
+            os.makedirs(os.path.join(d, "scripts", "dist"))
+            for x in os.listdir(dist):
+                os.symlink(os.path.join(dist, x), os.path.join(d, "scripts", "dist", x))
+            if forms:                               # {row: its forms in models.tsv, for this plan}
+                with open(os.path.join(dist, "models.tsv"), encoding="utf-8") as f:
+                    table = [x.split("\t") for x in f.read().split("\n")]
+                os.remove(os.path.join(d, "scripts", "dist", "models.tsv"))
+                with open(os.path.join(d, "scripts", "dist", "models.tsv"), "w", encoding="utf-8") as f:
+                    f.write("\n".join("\t".join(x[:9] + [forms.get(x[0], x[9])] + x[10:]) if len(x) > 10 else "\t".join(x) for x in table))
             p = subprocess.run([sys.executable, "-c", textwrap.dedent(prog), rows, kinds, gpu, attest, cvm, disks], cwd=d, capture_output=True, text=True)
             self.assertEqual(p.returncode != 0, fails, p.stderr)
             if fails:
@@ -203,9 +212,40 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan(self.R, gpu=large)["gpu"], [])
         self.assertEqual(self.plan(self.R, gpu=small + " " + large, disks=large)["gpu"], both(small, large))
         self.assertIn("not in DIST_GPU_ROWS", self.plan(self.R, gpu=small, disks=large, fails=True))
-        self.assertIn("lists no form gpu-FAMILY", self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m", fails=True))
+        self.assertIn("lists no form gpu-FAMILY", self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m", fails=True,
+                                                               forms={"qwen3.8-27b-q4_k_m": "container-nvidia-linux"}))
+        self.assertEqual(self.plan(self.R, gpu="qwen3.8-27b-q4_k_m", disks="qwen3.8-27b-q4_k_m")["gpu"], [{"row": "qwen3.8-27b-q4_k_m", "family": "nvidia-ad10x"}])
         self.assertIn("lists no GPU", self.plan(self.R, gpu="qwen3-0.6b-q8_0", fails=True))
         self.assertIn("on hold", self.plan(self.R, gpu="muse-glimmer-1.5-30b-q4_k", fails=True))
+
+    def test_gpu_instances(self):
+        """gpu-amis.yml starts a row on the types that scripts/dist/gpu-instances.tsv leaves it"""
+        with open(os.path.join(os.path.dirname(WORKFLOW), "gpu-amis.yml"), encoding="utf-8") as f:
+            y = f.read()
+        prog = textwrap.dedent(re.search(r"<<'PY'\n(          import csv, json, os, re, sys\n.*?)\n          PY\n", y, re.S).group(1))
+        usual = re.search(r'default: "(nvidia-[^"]*)"', y).group(1)
+
+        def boots(rows, types=usual, fails=False, table=None):
+            with tempfile.TemporaryDirectory() as d:
+                dist = os.path.dirname(os.path.abspath(__file__))
+                os.makedirs(os.path.join(d, "scripts", "dist"))
+                os.symlink(os.path.join(dist, "models.tsv"), os.path.join(d, "scripts", "dist", "models.tsv"))
+                with open(os.path.join(dist, "gpu-instances.tsv"), encoding="utf-8") as f:
+                    table = f.read() if table is None else table
+                with open(os.path.join(d, "scripts", "dist", "gpu-instances.tsv"), "w", encoding="utf-8") as f:
+                    f.write(table)
+                p = subprocess.run([sys.executable, "-c", prog, rows, types], cwd=d, capture_output=True, text=True, env=dict(os.environ, DISK_ROWS=rows))
+                self.assertEqual(p.returncode != 0, fails, p.stderr)
+                if fails:
+                    return p.stderr
+                with open(os.path.join(d, "boot.json"), encoding="utf-8") as f:
+                    return [x["instance"] for x in json.load(f)]
+        self.assertEqual(boots("gpt-oss-20b-mxfp4"), ["g5.xlarge", "g6.xlarge", "g6e.xlarge"])
+        self.assertEqual(boots("qwen3.8-27b-q4_k_m"), ["g6e.xlarge"])
+        self.assertEqual(boots("qwen3.8-27b-q4_k_m", ""), [])
+        self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\t-\tg5 g6\n"), [])
+        self.assertEqual(boots("gpt-oss-20b-mxfp4", table="gpt-oss-20b-mxfp4\tg6\n"), ["g6.xlarge"])
+        self.assertIn("gpu-instances.tsv", boots("qwen3.8-27b-q4_k_m", "nvidia-ad10x=g6.xlarge", fails=True))
 
     def test_without_raw_images(self):
         self.assertEqual(self.plan(self.R, kinds="server", attest="qwen3-4b-q4_k_m", cvm="yes")["raw"], [])

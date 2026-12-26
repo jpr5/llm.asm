@@ -31,10 +31,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **If you build it yourself**
 - `tie build --engine FILE` and `--server FILE` build an image with an engine or a server that you compiled ([docs](docs/build-your-own.md#an-engine-that-you-changed)).  They take the place of `--from-source`.
-- `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, in a checkout, as `scripts/tie build --row` does ([docs](docs/build-your-own.md#how-our-releases-use-it)).  There `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver.
+- `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, in a checkout ([docs](docs/build-your-own.md#how-our-releases-use-it)).  There `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver.
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
 - A no-OS GPU image is now the same, byte for byte, each time it's built from the same files, and the model lies first on its disk.
-- `scripts/tie build --row qwen4-35b-a3b-ud-iq4_xs --form gpu` builds Qwen4's no-OS GPU image, from both of its files.
+- `tie build --row qwen4-35b-a3b-ud-iq4_xs --form gpu` builds Qwen4's no-OS GPU image, from both of its files.
 
 ## v0.8.7 (December 25, 2026)
 

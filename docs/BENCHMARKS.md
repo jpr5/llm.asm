@@ -1062,7 +1062,7 @@ In fast mode TIE reads 1.2 to 4.1 times as fast as llama.cpp.  It writes up to 1
 
 Exact mode mostly reads and writes about as fast as fast mode.  It falls behind most with Gemma 4 on Sapphire Rapids, where it reads the long prompt at 0.8 times fast mode's speed, and with Qwen3-30B-A3B on Graviton2, where it writes at 0.8 times after the long prompt.
 
-The machines are shared.  Single runs strayed from the median by 14% at most, with one exception: on both x86 machines, the first time Qwen4 read the 2,048-token prompt it took about twice as long as later (94 tok/s on Zen 4 and 93 on Sapphire Rapids).  The two later rounds agree with each other.  Why the first one is slower hasn't been looked into yet.
+The machines are shared.  Single runs strayed from the median by 14% at most, with one exception: on both x86 machines, the first time Qwen4 read the 2,048-token prompt it took about twice as long as later (94 tok/s on Zen 4 and 93 on Sapphire Rapids).  The two later rounds agree with each other.  In a later session on Zen 4 the first one was as fast as the others.  We don't know why it was slow here.
 
 Peak memory with these prompts: 12.2 GB for gpt-oss-20b, 19.6 GB for Gemma 4 26B-A4B, 20.1 GB for Qwen3-30B-A3B, 25.1 GB on x86 and 33.5 GB on ARM for Nemotron 3 Nano 30B-A3B, 26.3 GB for Qwen3.5 and Qwen3.6, and 32.6 GB for Qwen4.
 

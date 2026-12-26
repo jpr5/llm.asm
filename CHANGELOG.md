@@ -9,6 +9,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **New**
 - **Tools for agents, with Qwen3, Qwen3.5, 3.6 and 3.8, Qwen4 and gpt-oss.**  `/v1/chat/completions` takes OpenAI's `tools`, `tool_choice` and `parallel_tool_calls`, on CPUs and in the NVIDIA container.  Every finished call names one of your functions, and its arguments parse and fit that function's schema.  With `strict`, a schema that TIE can't enforce in full is refused; without, a header names the parts that aren't held.  Receipts cover the calls.  Other models still refuse `tools` ([docs](docs/TOOLS.md)).
+- **Tools with Muse Glimmer 1.5 too,** on CPUs and in the NVIDIA container.  Its calls hold to your functions' schemas in the same way.  A function can't be named `self`, `commentary` or `user` there ([docs](docs/TOOLS.md#qwen35-to-qwen4-and-muse-glimmer-give-every-parameter-a-type)).
 - **Gemma 4 26B-A4B and Nemotron 3.5 Lightning run on NVIDIA's RTX PRO 4500 Blackwell,** in fast mode and exact mode, with the same container as on the other
   cards.  They haven't run on an RTX PRO 6000 and don't start there ([speeds](docs/GPU-OPS.md#mixtures-on-blackwell)).
 - **`tie build --gpu` makes disk images without an operating system for NVIDIA GPUs,** for the A10G (`nvidia-ga10x`), the L4 and L40S (`nvidia-ad10x`) and Blackwell cards (`nvidia-gb20x`), if the release has published its boot files on their own.  Until now that took a checkout ([docs](docs/build-your-own.md#building)).

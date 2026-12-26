@@ -562,7 +562,7 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 		b.tok(bos, start)
 		b.text("system")
 		b.tok(msg)
-		b.text(museSystem(t.date(), t.Effort, instr))
+		b.text(museSystem(t.date(), t.Effort, instr, nil))
 		b.tok(eot)
 		for i, m := range msgs {
 			b.tok(start)
@@ -852,12 +852,18 @@ var inklingEfforts = map[string]string{"none": "0", "minimal": "0.1", "low": "0.
 // museSystem: Muse Glimmer's system message as its template writes it with no
 // tools: model identity, knowledge cutoff, the date, the instructions, the
 // reasoning strength (unless the instructions name one), the recipients.
-func museSystem(date, effort, instr string) string {
+func museSystem(date, effort, instr string, tools []*jsonValue) string {
 	s := "You are an open source large language model trained by Meta Superintelligence Labs\n\n" +
 		"Knowledge cutoff: 2026-02-28.\n\nCurrent date: " + date + "."
 	instr = museStrength.Replace(museEsc.Replace(instr))
 	if instr != "" {
 		s += "\n\n" + instr
+	}
+	toTool, names := "", ""
+	if len(tools) > 0 {
+		s += "\n\n" + museFunctions(tools)
+		toTool = "- \"tool\" or \"[tool name]\": the name of the tool to call.\n"
+		names = "\"[func_name] (e.g., " + tools[0].get("function").get("name").text + ")\", "
 	}
 	if !strings.Contains(asciiLower(instr), "reasoning strength:") {
 		s += "\n\nReasoning strength: " + museEfforts[effort] + "."
@@ -865,10 +871,10 @@ func museSystem(date, effort, instr string) string {
 	return s + "\n\nUse the appropriate recipient for each message:\n\n" +
 		"- \"self\": private reasoning and tool planning.\n" +
 		"- \"commentary\": user-visible intermediate updates while the assistant will continue working, " +
-		"including messages sent to the user before or between tool calls.\n" +
+		"including messages sent to the user before or between tool calls.\n" + toTool +
 		"- \"user\": messages that end the assistant turn, such as a completed response or clarification question " +
 		"that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n" +
-		"# Valid recipients: \"self\", \"commentary\", \"user\"."
+		"# Valid recipients: \"self\", \"commentary\", " + names + "\"user\"."
 }
 
 // asciiLower: s with A-Z in lower case, every other byte as it is

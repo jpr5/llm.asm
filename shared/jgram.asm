@@ -94,6 +94,7 @@ default rel
 %define H_XML           160     ; the tool being compiled has its arguments written as XML
 %define H_NLIST         168     ; the nodes that values lie inside of (link_node), those inside first
 %define H_NTAIL         172
+%define H_WORDS         176     ; u64: which words the arguments as XML are written in (s_words + 0 or W_SZ)
 %define H_DEFER         1152
 %define H_ERR           JG_ERR
 %define H_ERRMAX        500
@@ -107,9 +108,9 @@ default rel
 %define MAX_NOTES       1000
 
 ; a tools program
-%define P_STATES        64
+%define P_STATES        384
 %define P_TEXTS         1024
-%define P_NAMED         64
+%define P_NAMED         256     ; (Muse Glimmer: one for each function's name)
 %define P_VALUES        128
 %define P_TEXTLEN       1024
 %define P_START         0x80000000
@@ -166,7 +167,20 @@ default rel
 %define X_ANYNAME       7
 %define X_DONE          8
 %define MAX_XTEXT       1024    ; bytes of a name or a value of "enum" there, as the schema has it
-%define END_PARLEN      13
+; the words of arguments as XML (s_words)
+%define W_OPEN          0       ; before a name
+%define W_END           24      ; END_PAR
+%define W_CLOSE         48      ; CLOSE_FN
+%define W_OLAST         72      ; the place of each one's last byte
+%define W_ELAST         73
+%define W_CLAST         74
+%define W_NAMED         75      ; the two bytes after a name
+%define W_NO            77      ; what a name can't have, and 0
+%define W_SZ            88
+%macro WORDS 1                  ; %1 = the words
+    lea     %1, [s_words]
+    add     %1, [rbx + H_WORDS]
+%endmacro
 %define N_KIND          0
 %define N_FLAGS         1
 %define N_CLS           2
@@ -699,7 +713,8 @@ st_xml:
     mov     edi, [r13 + F_A]
     cmp     r12b, '/'
     je      .st2
-    cmp     r12b, 'p'
+    WORDS   rsi
+    cmp     r12b, [rsi + W_OPEN + 1]
     jne     step_rej
     test    byte [r14 + N_FLAGS], 1
     jz      .stn
@@ -724,11 +739,11 @@ st_xml:
     mov     qword [r13 + F_D], 2
     jmp     step_ok
 .open:
-    lea     rsi, [s_x_open]
-    cmp     [rsi + rdx], r12b
+    WORDS   rsi
+    cmp     [rsi + rdx + W_OPEN], r12b
     jne     step_rej
     inc     qword [r13 + F_D]
-    cmp     edx, 10
+    cmp     dl, [rsi + W_OLAST]
     jne     step_ok
     mov     qword [r13 + F_D], 0
     mov     word [r13 + F_ST], X_ANYNAME
@@ -740,6 +755,7 @@ st_xml:
     mov     [r13 + F_C], rax
     jmp     step_ok
 .name:
+    WORDS   r9
     mov     rsi, [r13 + F_C]
     xor     r8d, r8d                        ; those that go on
 .n1:
@@ -755,7 +771,7 @@ st_xml:
     cmp     rdx, rax
     jb      .n2
     ja      .n1
-    cmp     r12b, '>'
+    cmp     r12b, [r9 + W_NAMED]
     jne     .n1
     mov     [r13 + F_B], ecx                ; the whole name
 .nm:
@@ -778,7 +794,8 @@ st_xml:
 .any:
     test    dword [r13 + F_B], 0x30
     jnz     st_str.s1                       ; (the rest of a character)
-    cmp     r12b, '>'
+    WORDS   rsi
+    cmp     r12b, [rsi + W_NAMED]
     jne     .a1
     test    rdx, rdx
     jnz     .nm
@@ -786,6 +803,9 @@ st_xml:
 .a1:
     cmp     r12d, 0x20
     jb      step_rej
+    mov     edi, r12d
+    call    x_barred
+    je      step_rej
     mov     qword [r13 + F_D], 1
     cmp     r12d, 0x80
     jb      step_ok
@@ -796,7 +816,8 @@ st_xml:
     mov     [r13 + F_B], eax
     jmp     step_ok
 .nl:
-    cmp     r12d, 10
+    WORDS   rsi
+    cmp     r12b, [rsi + W_NAMED + 1]
     jne     step_rej
     test    byte [r14 + N_FLAGS], 1
     jnz     .v1
@@ -821,11 +842,11 @@ st_xml:
     jnz     step_rej
     jmp     step_ok
 .end:
-    lea     rsi, [s_x_end]
-    cmp     [rsi + rdx], r12b
+    WORDS   rsi
+    cmp     [rsi + rdx + W_END], r12b
     jne     step_rej
     inc     qword [r13 + F_D]
-    cmp     edx, END_PARLEN - 1
+    cmp     dl, [rsi + W_ELAST]
     jne     step_ok
     mov     qword [r13 + F_D], 0
     mov     word [r13 + F_ST], X_AFTER
@@ -836,11 +857,11 @@ st_xml:
     mov     word [r13 + F_ST], X_START
     jmp     step_ok
 .close:
-    lea     rsi, [s_x_close]
-    cmp     [rsi + rdx], r12b
+    WORDS   rsi
+    cmp     [rsi + rdx + W_CLOSE], r12b
     jne     step_rej
     inc     qword [r13 + F_D]
-    cmp     edx, 10
+    cmp     dl, [rsi + W_CLAST]
     jne     step_ok
     jmp     step_pdone
 .lit:
@@ -865,6 +886,18 @@ st_xml:
     jz      step_push
     mov     word [r13 - 32 + F_ST], X_END   ; JSON: END_PAR is the object's to read
     jmp     step_push
+
+; x_barred(dil, rsi = the words) -> ZF: a name can't have it.  Clobbers rsi, al.
+x_barred:
+    add     rsi, W_NO
+.l: mov     al, [rsi]
+    inc     rsi
+    cmp     al, dil
+    je      .r
+    test    al, al
+    jnz     .l
+    inc     al                              ; (not barred: ZF off)
+.r: ret
 
 ; x_choose(r12b = the first byte, r14 = K_XANY node) -> eax = the node it chooses, ecx = 0: the text's
 x_choose:
@@ -923,10 +956,10 @@ x_text:
     mov     ebp, 1
 .e2:
     movzx   ecx, word [r13 + F_WS]
-    lea     rsi, [s_x_end]
-    cmp     [rsi + rcx], r12b
+    WORDS   rsi
+    cmp     [rsi + rcx + W_END], r12b
     jne     .content
-    cmp     ecx, END_PARLEN - 1
+    cmp     cl, [rsi + W_ELAST]
     je      .last
     test    ebp, ebp
     jnz     .t
@@ -968,7 +1001,8 @@ x_text:
 .c1:
     cmp     edx, [r14 + S_MAX]
     ja      step_rej
-    cmp     r12d, 10
+    WORDS   rsi
+    cmp     r12b, [rsi + W_END]             ; what END_PAR begins with
     jne     .c2
     cmp     edx, [r14 + S_MIN]
     jae     .c11
@@ -983,6 +1017,8 @@ x_text:
     cmp     r12d, 0x20
     jae     .c3
     cmp     r12d, 9
+    je      .c3
+    cmp     r12d, 10
     je      .c3
     cmp     r12d, 13
     jne     step_rej
@@ -1115,7 +1151,8 @@ x_piece:
 .any:
     test    dword [r13 + F_B], 0x30
     jnz     .same
-    cmp     r12b, '>'
+    WORDS   rsi
+    cmp     r12b, [rsi + W_NAMED]
     je      .quote
     cmp     qword [r13 + F_D], 0
     jne     .esc
@@ -1152,8 +1189,8 @@ x_piece:
     cmp     word [r15 + F_ST], 1
     jne     .r                              ; it may be null yet
     movzx   ebp, word [r13 + F_WS]
-    lea     rsi, [s_x_end]
-    cmp     [rsi + rbp], r12b
+    WORDS   rsi
+    cmp     [rsi + rbp + W_END], r12b
     je      .r                              ; or END_PAR
     cmp     word [r13 + F_ST], 1
     je      .s2
@@ -1163,13 +1200,14 @@ x_piece:
 .s3:
     cmp     r15d, ebp
     jae     .s4
-    lea     rsi, [s_x_end]
-    movzx   edi, byte [rsi + r15]
+    WORDS   rsi
+    movzx   edi, byte [rsi + r15 + W_END]
     call    x_escaped
     inc     r15d
     jmp     .s3
 .s4:
-    cmp     r12d, 10
+    WORDS   rsi
+    cmp     r12b, [rsi + W_END]
     jne     .esc
 .r: pop     r15
     pop     r14
@@ -2722,6 +2760,8 @@ jg_vocab:
     cmp     ecx, '"'
     je      .unsafe
     cmp     ecx, '\'
+    je      .unsafe
+    cmp     ecx, '<'                        ; (it may be END_PAR's first, in s_words' second row)
     je      .unsafe
     inc     r9
     inc     r8
@@ -4648,6 +4688,21 @@ prog_compile:
     add     rbp, rax
     mov     edi, [rbp]
     mov     esi, [rbp + 4]
+    mov     ecx, r12d                       ; one that came before has the same id: the vocabulary is long
+    mov     rdx, rbp
+    mov     r8d, r13d
+.i1:
+    dec     ecx
+    js      .i2
+    sub     rdx, 16
+    sub     r8d, TK_SZ
+    cmp     [rdx], edi
+    jne     .i1
+    cmp     [rdx + 4], esi
+    jne     .i1
+    mov     eax, [rbx + r8 + TK_ID]
+    jmp     .i3
+.i2:
     call    .string
     mov     rcx, rdi
     mov     r8, rsi
@@ -4658,6 +4713,7 @@ prog_compile:
     call    jg_find_token
     test    rax, rax
     js      .notok
+.i3:
     mov     [rbx + r13 + TK_ID], eax
     inc     r12d
     jmp     .i
@@ -4676,11 +4732,23 @@ prog_compile:
     add     rax, r15
     add     rbp, rax
     mov     eax, [rbp + 8]                  ; 1 strict, 2 arguments as XML
-    cmp     eax, 3
+    cmp     eax, 7                          ; (4: in the other words, and all the tools alike)
     ja      .bad
     mov     ecx, eax
     shr     ecx, 1
+    cmp     ecx, 2
+    je      .bad
+    test    r12d, r12d
+    jz      .vf
+    cmp     ecx, [rbx + H_XML]
+    jne     .bad
+.vf:
     mov     [rbx + H_XML], ecx
+    xor     edx, edx
+    cmp     ecx, 3
+    mov     ecx, W_SZ
+    cmove   edx, ecx
+    mov     [rbx + H_WORDS], rdx
     not     eax
     and     eax, 1
     mov     [rbx + H_LOOSE], eax
@@ -4838,9 +4906,11 @@ x_object:
     mov     [r14 + O_ENT], eax
     mov     [r14 + O_ENT + 4], edx
     lea     rcx, [rbx + rax]
-.c: cmp     byte [rcx], 0x20                ; no control character, no '>'
+.c: cmp     byte [rcx], 0x20                ; no control character, and nothing that the words bar
     jb      .bad
-    cmp     byte [rcx], '>'
+    movzx   edi, byte [rcx]
+    WORDS   rsi
+    call    x_barred
     je      .bad
     inc     rcx
     dec     edx
@@ -4884,7 +4954,7 @@ x_unquoted:
     mov     edx, -1
     cmp     esi, MAX_XTEXT
     ja      .r
-    lea     edi, [rsi + END_PARLEN]
+    lea     edi, [rsi + W_CLOSE - W_END]
     call    node_alloc
     mov     r14d, eax
     lea     rdi, [rbx + rax]                ; out
@@ -4989,8 +5059,10 @@ x_unquoted:
 .d: lea     rdx, [rbx + r14]
     neg     rdx
     add     rdx, rdi                        ; its length
-    lea     rsi, [s_x_end]
-    mov     ecx, END_PARLEN
+    WORDS   rsi
+    movzx   ecx, byte [rsi + W_ELAST]
+    inc     ecx
+    add     rsi, W_END
 .p: mov     al, [rsi]
     mov     [rdi], al
     inc     rsi
@@ -5003,14 +5075,14 @@ x_unquoted:
     cmp     r8d, edx
     jae     .ok
     xor     ecx, ecx
-    lea     rsi, [s_x_end]
+    WORDS   rsi
 .f1:
-    mov     al, [rsi + rcx]
+    mov     al, [rsi + rcx + W_END]
     cmp     [rdi + rcx], al
     jne     .f2
     inc     ecx
-    cmp     ecx, END_PARLEN
-    jb      .f1
+    cmp     cl, [rsi + W_ELAST]
+    jbe     .f1
     jmp     .no
 .f2:
     inc     rdi
@@ -5080,6 +5152,33 @@ x_value:
     setnz   bpl                             ; or null
     cmp     byte [rbx + r13 + N_KIND], K_STR
     jne     .lit
+    mov     edi, [rbx + r13 + S_RX]         ; a text with a pattern never has the byte that END_PAR begins with: a pattern
+    test    edi, edi                        ; that can only go on with it has no way out
+    jz      .sx
+    add     rdi, rbx
+    WORDS   rsi
+    movzx   ecx, byte [rsi + W_END]
+    xor     eax, eax                        ; (it is one of the first 64)
+    bts     rax, rcx
+    mov     ecx, [rdi + X_NPOS]
+    mov     r8, [rdi + X_NONA]
+    lea     rsi, [rdi + X_CLS]
+.sp: TICK
+    test    ecx, ecx
+    jz      .sx
+    dec     ecx
+    shr     r8, 1
+    jc      .sn
+    cmp     [rsi], rax
+    jne     .sn
+    cmp     qword [rsi + 8], 0
+    jne     .sn
+    lea     rdi, [s_e_xpat]
+    jmp     fail_raw
+.sn:
+    add     rsi, 16
+    jmp     .sp
+.sx:
     mov     edi, 24
     call    node_alloc
     lea     rdi, [rbx + rax]
@@ -5185,7 +5284,7 @@ x_enum:
     je      .str
     cmp     esi, MAX_XTEXT
     ja      .bad
-    lea     edi, [rsi + END_PARLEN]
+    lea     edi, [rsi + W_CLOSE - W_END]
     call    node_alloc
     mov     ecx, [rsp + 8 + 12]
     mov     edx, ecx
@@ -5194,8 +5293,10 @@ x_enum:
     add     rsi, rbx
     cld
     rep movsb
-    lea     rsi, [s_x_end]
-    mov     ecx, END_PARLEN
+    WORDS   rsi
+    movzx   ecx, byte [rsi + W_ELAST]
+    inc     ecx
+    add     rsi, W_END
     rep movsb
     jmp     .have
 .str:
@@ -5203,7 +5304,9 @@ x_enum:
     test    edx, edx
     js      .bad
 .have:
-    lea     r15d, [rdx + END_PARLEN]        ; eax, r15d = the text and END_PAR
+    WORDS   rcx                             ; eax, r15d = the text and END_PAR
+    movzx   ecx, byte [rcx + W_ELAST]
+    lea     r15d, [rdx + rcx + 1]
     mov     ebp, eax
     mov     edx, [rbx + r14 + XL_N]
     mov     ecx, edx
@@ -8707,9 +8810,22 @@ s_e_prog:       db 'tools: not a program', 0
 s_e_notok:      db 'tools: no token ', 0
 s_e_xname:      db "schema: a name in ", '"properties"', " doesn't fit this model's calls", 0
 s_e_xenum:      db 'schema: a value of "enum" or "const"', " doesn't fit this model's calls", 0
-s_x_open:       db '<parameter='
-s_x_end:        db 10, '</parameter>'
-s_x_close:      db '</function>'
+s_e_xpat:       db 'schema: a "pattern"', " doesn't fit this model's calls", 0
+%macro WORD24 1+
+%%a:db      %1
+    times 24 - ($ - %%a) db 0
+%endmacro
+s_words:                                                ; W_*: Qwen3.5's and those after it, then Muse Glimmer's
+    WORD24  '<parameter='
+    WORD24  10, '</parameter>'
+    WORD24  '</function>'
+    db      10, 12, 10, '>', 10, '>', 0
+    times W_SZ - ($ - s_words) db 0
+    WORD24  '<atem:parameter name="'
+    WORD24  '</atem:parameter>'
+    WORD24  '</atem:invoke>'
+    db      21, 16, 13, '">', '"&', "'<>", 0
+    times 2 * W_SZ - ($ - s_words) db 0
 s_x_empty:      db '{}'
 s_x_comma:      db ', '
 s_x_colon:      db ': '

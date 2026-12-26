@@ -447,7 +447,9 @@ def validate_t(v, t, s, root):
 TOOL_TOKENS = ["<tool_call>", "</tool_call>", "<|channel|>", "<|message|>", "<|start|>", "<|end|>", "<|constrain|>", "get_weather", "get", " to", "=functions", ".",
                "commentary", "analysis", "final", "assistant", "json", " to=functions.", '\n{"name": "', '{"name', '": "', '", "arguments": ', '", "arguments": {"', "}}\n", '"}}\n', "}}",
                "\n\n", "}\n\n", "<function=", "\n<function=", "\n<function=get", ">\n", "<parameter=", "</parameter>", "\n</parameter>\n", "\n</", "parameter", "</function>",
-               "</function>\n", "</", "null\n", "\n</parameter>\n<parameter=", "\n</parameter>\n</function>\n"]
+               "</function>\n", "</", "null\n", "\n</parameter>\n<parameter=", "\n</parameter>\n</function>\n",
+               "<|eom|>", " to=get", " to=self", " to=user", "to=commentary", "<atem:", "atem", ":function_calls", ">\n<", "invoke", " name=\"", "\">", "\">\n", "</atem:parameter>", "</atem:parameter>\n",
+               "</atem:", "\n</atem:function_calls>", "</atem:parameter>\n</atem:invoke>\n", "a</atem"]
 
 
 def tools_vocab(voc):
@@ -458,7 +460,7 @@ def tools_vocab(voc):
     return R.Vocab(toks, n, n - 1, n - 2, [n - 1] * 4), [n - 1] * 4
 
 
-FORMS = [R.form_qwen3, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")]
+FORMS = [R.form_qwen3, R.form_harmony] + [functools.partial(R.form_xml, family=f) for f in ("qwen35", "qwen4", "nemotron")] + [R.form_muse]
 # values that arguments written as XML have to tell apart (R.form_xml)
 XML_VALUES = [{}, {"type": "string"}, {"type": ["string", "null"]}, {"type": ["string", "null"], "maxLength": 3}, {"type": ["null", "string"], "minLength": 6, "maxLength": 9},
               {"type": ["string", "null"], "pattern": "^nu[^l]*l?$"}, {"type": ["string", "null"], "pattern": "^x{2,3}$", "maxLength": 2}, {"type": ["string", "object", "array"], "maxLength": 4},
@@ -467,7 +469,9 @@ XML_VALUES = [{}, {"type": "string"}, {"type": ["string", "null"]}, {"type": ["s
               {"type": "string", "maxLength": 14}, {"type": "string", "minLength": 13, "maxLength": 13}, {"type": "string", "minLength": 40},
               {"type": "string", "format": "date"}, {"type": "boolean"}, {"type": "null"}, {"type": "number"}, {"type": "array", "items": {"type": "integer"}}, {"const": "one"}, {"const": 5},
               {"type": "object"}, {"type": "object", "additionalProperties": {"type": "integer"}}, {"additionalProperties": {"type": ["string", "null"], "maxLength": 3}}, {"minimum": 5}, {"type": ["string", "null"], "enum": ["a", None, 4]},
-              {"type": "object", "additionalProperties": {"$ref": "#/$defs/e"}, "$defs": {"e": {"type": "object", "properties": {"x": {"$ref": "#/$defs/e"}}, "required": ["x"]}}}]
+              {"type": "object", "additionalProperties": {"$ref": "#/$defs/e"}, "$defs": {"e": {"type": "object", "properties": {"x": {"$ref": "#/$defs/e"}}, "required": ["x"]}}},
+              {"type": "string", "pattern": "^a<b$"}, {"type": "string", "pattern": "^[a<]{1,3}$"}, {"type": "string", "pattern": "^[^,]{2,}$", "maxLength": 9},
+              {"type": ["string", "null"], "pattern": "^(<|b)c"}]
 
 
 def xml_texts(bins, voc, rng, fail, cases):
@@ -475,7 +479,8 @@ def xml_texts(bins, voc, rng, fail, cases):
     single = {t[0]: i for i, t in reversed(list(enumerate(voc.toks))) if len(t) == 1}
     by_name = {t: i for i, t in enumerate(voc.toks)}
     words = ["", "a", "null", "nul", "nullx", "true", "5", "\n", "\n</parameter", "x\n</param", "\n\n</parameter", "\"", "\\", "\t", "\r", "caf\u00e9", "\u6771\u4eac", "\U0001f642", " ", "<parameter=b>",
-             "</function>", "{\"a\": 1}", "[1]", "\x7f", "'", "</parameter>"]
+             "</function>", "{\"a\": 1}", "[1]", "\x7f", "'", "</parameter>",
+             "<", "</atem:parameter", "a</at", "<</atem:parameter", "&lt;"]
     kinds = {"s": {"type": "string"}, "b>c": None, "n": {"type": ["string", "null"]}, "i": {"type": "integer"}, "f": {"type": "boolean"}, "z": {"type": "null"},
              "o": {"type": "object"}, "l": {"type": "array", "items": {"type": "string"}}, "\u6771 x": {"enum": ["on", "o", "", "on\n", None, "quo\"te"]}, "any": {}, "e\"": {"type": ["string", "object"]}}
     kinds = {k: v for k, v in kinds.items() if v is not None}
@@ -486,7 +491,13 @@ def xml_texts(bins, voc, rng, fail, cases):
     typed = schema_bytes({"type": "object", "properties": kinds})
     for case in range(cases):
         free = rng.random() < 0.3
-        prog = R.form_xml([(b"f", b'{"type":"object"}' if free else typed, 1)], "required", False, False, "qwen35")
+        muse = rng.random() < 0.5
+        if muse:                                # (the names there have no quotes)
+            prog = R.form_muse([(b"f", b'{"type":"object"}' if free else typed.replace(b'e\\"', b"e-"), 1)], "required", False, False)
+            head, before, named, after, end = " to=f\0<atem:function_calls>\n<atem:invoke name=\"f\">\n", '<atem:parameter name="', '">', "</atem:parameter>", "</atem:invoke>\n</atem:function_calls>"
+        else:
+            prog = R.form_xml([(b"f", b'{"type":"object"}' if free else typed, 1)], "required", False, False, "qwen35")
+            head, before, named, after, end = "\0\n<function=f>\n", "<parameter=", ">\n", "\n</parameter>", "</function>\n\0"
         m = R.Matcher(R.compile_tools(prog, voc.toks))
         for b in bins:
             if b.compile(3, prog) is not None:
@@ -496,18 +507,22 @@ def xml_texts(bins, voc, rng, fail, cases):
         for k in kinds if not free else [rng.choice(words[1:7] + words[15:18]) + str(i) for i in range(rng.randint(0, 4))]:
             if free or rng.random() < 0.6:
                 v[k] = (make["any"] if free else make[k])()
-        body = "\n<function=f>\n"
-        for k, x in v.items():
+        body = head
+        for k, x in list(v.items()):
             kind = {} if free else kinds[k]
             t = x if type(x) is str else json.dumps(x, ensure_ascii=rng.random() < 0.5)
-            if type(x) is str and ((x + "\n</parameter>").index("\n</parameter>") != len(x) or x == "null" and kind != kinds["s"] or x[:1] in "{[" and x and kind not in (kinds["s"], kinds["n"])):
+            if type(x) is str and ((x + after).index(after) != len(x) or x == "null" and kind != kinds["s"] or x[:1] in "{[" and x and kind not in (kinds["s"], kinds["n"])):
                 x = t = "plain"                             # (what the form can't say)
                 if "enum" in kind:
                     x = t = "on"
-            v[k] = x
-            body += "<parameter=%s>\n%s\n</parameter>\n" % (k, t)
-        body += "</function>\n"
-        ids = [by_name[b"<tool_call>"]] + [single[c] for c in body.encode()] + [by_name[b"</tool_call>"]]
+            name = k.replace('e"', "e-") if muse else k
+            v[name] = x
+            if name != k:
+                del v[k]
+            body += before + name + named + t + after + "\n"
+        body += end
+        marks = iter([b"<|message|>"] if muse else [b"<tool_call>", b"</tool_call>"])
+        ids = [single[c] if c else by_name[next(marks)] for c in body.encode()]
         got = {}
         for who in ["reference"] + bins:
             out, ended = b"", 0
@@ -1120,7 +1135,7 @@ def deep_calls(bins, voc, rng, fail, cases):
                 ids, fin = R.mask_brute(m, voc)
                 marks = [t for t in ids if t in prog.controls or t in voc.eos]
             may = []
-            for c in ([0x0A] + [0x20] * (len(m.stack) == 1) + list(range(0x21, 0x7F))) if not marks else []:
+            for c in ([0x0A] + [0x20] * (m.stack[-1].node.kind in (R.K_STATE, R.K_XOBJ)) + list(range(0x21, 0x7F))) if not marks else []:
                 z = m.snapshot()
                 if m.feed(c):
                     may.append((len(m.stack), c))
@@ -1142,7 +1157,7 @@ def deep_calls(bins, voc, rng, fail, cases):
                 tid = rng.choice(marks)
             else:
                 if f.node.kind == R.K_XSTR and rng.random() < 0.7:
-                    good = [c for d, c in may if c == R.END_PAR[f.ws]]
+                    good = [c for d, c in may if c == f.node.w.end_par[f.ws]]
                 elif len(args) < turn:
                     good = [c for d, c in may if c in b"{[" or d > len(m.stack)] or [c for d, c in may if c not in b"]}\n"]
                 else:
@@ -1164,6 +1179,27 @@ def deep_calls(bins, voc, rng, fail, cases):
                 return
             done += 1
     print("ok   recursion in calls: %d schemas (%d refused), %d calls finished, down to level %d" % (cases, refused, done, deepest))
+
+
+def many_functions(bins, voc, fail):
+    """as many functions as a request may have, in each model's form"""
+    names = ["s", "se", "sel", "selfie", "c", "comment", "u", "use", "users"] + ["function_number_%d" % i for i in range(R.MAX_VALUES - 9)]
+    kinds = [{"type": "string"}, {"type": "integer", "minimum": 0}, {"type": "boolean"}, {"enum": ["celsius", "kelvin"]}, {"type": "array", "items": {"type": "string"}}, {"type": "number"},
+             {"type": "string", "format": "date"}, {"type": ["string", "null"]}, {"type": "object", "properties": {"lat": {"type": "number"}}, "required": ["lat"]}, {"type": "string", "maxLength": 200}]
+    schema = json.dumps({"type": "object", "properties": {"parameter_%d" % i: dict(k, description="what it is there for, " * 3) for i, k in enumerate(kinds)}, "required": ["parameter_1"]}).encode()
+    tools = [(n.encode(), schema.replace(b"what", n.encode()), 1) for n in names]
+    for form in FORMS:
+        for choice in ("auto", "required", len(tools) - 1):
+            text = form(tools, choice, True, True)
+            prog = R.compile_tools(text, voc.toks)
+            want = R.mask_brute(R.Matcher(prog), voc)
+            for b in bins:
+                got = b.compile(3, text)
+                if got is not None or b.notes() != prog.notes:
+                    fail("%d functions, %s: %s" % (len(tools), form, got))
+                elif b.mask(len(voc.toks))[:2] != want:
+                    fail("%d functions, %s: another mask" % (len(tools), form))
+    print("ok   %d functions with %d parameters each, in %d forms" % (len(tools), len(kinds), len(FORMS)))
 
 
 def few_steps(b):
@@ -1249,6 +1285,7 @@ def main():
         tools_walks(bins, voc, rng, fail, args.tools, args.steps)
         xml_texts(bins, voc, random.Random(args.seed), fail, 5 * args.tools)
         deep_calls(bins, voc, random.Random(args.seed), fail, args.tools)
+        many_functions(bins, voc, fail)
         for b in bins:
             b.close()
         print("%d failures" % fails)
@@ -1390,6 +1427,7 @@ def main():
         tools_walks(bins, voc, rng, fail, 12 * args.walks, args.steps)
         xml_texts(bins, voc, random.Random(args.seed), fail, 40 * args.walks)
         deep_calls(bins, voc, random.Random(args.seed), fail, 15 * args.walks)
+        many_functions(bins, voc, fail)
     for b in bins:
         b.close()
     print("%d failures" % fails)

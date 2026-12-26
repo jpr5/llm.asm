@@ -22,17 +22,20 @@ NAMES = ["get_weather", "get", "getw", "search-web", "Add2", "x" * 64]
 TEXTS = ["Let me look.", "One\n\ntwo  ", "caf\u00e9 \u6771\u4eac \U0001f642", "  code:\n\tx = 1", "a", "{\"name\": 1}", "ends in a line\n"]
 VALUES = ["", "Paris", "caf\u00e9 \U0001f642", "a \"quoted\" word", "</tool_call>", "two\nlines", "back\\slash"]
 XML = ["qwen35", "qwen4"]
+WRITTEN = {"qwen35": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"), "qwen4": ("<parameter=%s>\n%s\n</parameter>\n", "</function>"),
+           "muse": ('<atem:parameter name="%s">%s</atem:parameter>\n', "</atem:invoke>")}      # arguments one by one
 QWEN = ["<tool_call>", "</tool_call>", "<think>", "</think>"]
 CONTROLS = {"qwen3": QWEN, "qwen35": QWEN, "qwen4": QWEN,
-            "gptoss": ["<|channel|>", "<|message|>", "<|end|>", "<|start|>", "<|constrain|>"]}
+            "gptoss": ["<|channel|>", "<|message|>", "<|end|>", "<|start|>", "<|constrain|>"],
+            "muse": ["<|message|>", "<|start|>", "<|eom|>"]}
 
 
-def arguments(r, xml=False):
+def arguments(r, model):
     v = {k: r.choice([r.choice(VALUES), r.randint(-9, 99), True, None, [1, "b"], {"c": {}}]) for k in r.sample(["city", "n", "\u6771"], r.randint(0, 3))}
-    if xml:                             # (without a type, a value is a text unless it is an object, an array or null)
+    if model in WRITTEN:                             # (without a type, a value is a text unless it is an object, an array or null)
         v = {k: "7" if type(x) in (int, bool) else x for k, x in v.items()}
-        body = "".join("<parameter=%s>\n%s\n</parameter>\n" % (k, x if type(x) is str else json.dumps(x)) for k, x in v.items())
-        return body + "</function>", "{" + ", ".join(json.dumps(k, ensure_ascii=False) + ": " + json.dumps(x, ensure_ascii=False) for k, x in v.items()) + "}"
+        body = "".join(WRITTEN[model][0] % (k, x if type(x) is str else json.dumps(x)) for k, x in v.items())
+        return body + WRITTEN[model][1], "{" + ", ".join(json.dumps(k, ensure_ascii=False) + ": " + json.dumps(x, ensure_ascii=False) for k, x in v.items()) + "}"
     return json.dumps(v, ensure_ascii=r.random() < 0.4, separators=r.choice([(",", ":"), (", ", ": ")]))
 
 
@@ -51,7 +54,7 @@ def answer(r, model, names, choice, parallel, think):
     some = [i for i in range(len(names)) if choice in ("auto", "required", i)]
     forced = choice in ("required",) or type(choice) is int
     n = 0 if choice == "none" or choice == "auto" and r.random() < 0.3 else 1 if not parallel or type(choice) is int or model == "gptoss" else r.randint(1, 3)
-    calls = [(names[r.choice(some)], arguments(r, model in XML)) for _ in range(n)]
+    calls = [(names[r.choice(some)], arguments(r, model)) for _ in range(n)]
     why, text = r.choice(["", "I need the tool.", "Two\n\nthoughts"]), r.choice(TEXTS)
     out, form, content, thoughts = [], [], [], []
 
@@ -98,6 +101,33 @@ def answer(r, model, names, choice, parallel, think):
             form.append('\n{"name": "%s", "arguments": %s}\n' % (name, args))
             ctl("</tool_call>")
         flush()
+    elif model == "muse":
+        first = True
+
+        def message(to, body):
+            nonlocal first
+            if not first:
+                ctl("<|eom|>")
+                ctl("<|start|>")
+                form.append("assistant")
+            first = False
+            form.append(" to=" + to)
+            ctl("<|message|>")
+            form.append(body)
+            flush()
+        for w in ([why] if why else []) + (["Again."] if r.random() < 0.2 else []):
+            message("self", w)
+            thoughts.append(w)
+        if calls:
+            if r.random() < 0.4:
+                message("commentary", text)
+                content.append(text)
+            for name, args in calls:
+                message(name, '<atem:function_calls>\n<atem:invoke name="%s">\n%s\n</atem:function_calls>' % (name, args[0]))
+        else:
+            message("user", text)
+            content.append(text)
+        calls = [(name, args[1]) for name, args in calls]
     else:
         first = True
 
@@ -153,7 +183,7 @@ def main():
     o = a.parse_args()
     r = random.Random(o.seed)
     for _ in range(o.cases):
-        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=m)) for m in XML)):
+        for model, form in (("qwen3", R.form_qwen3), ("gptoss", R.form_harmony), *((m, functools.partial(R.form_xml, family=m)) for m in XML), ("muse", R.form_muse)):
             names = r.sample(NAMES, r.randint(1, 4))
             tools = [(x, r.choice(['{"type":"object"}', '{"type":"object","additionalProperties":true}']), r.random() < 0.4) for x in names]
             choice = r.choice(["auto", "auto", "auto", "none", "required", r.randrange(len(names))])

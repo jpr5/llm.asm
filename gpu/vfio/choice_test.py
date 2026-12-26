@@ -481,8 +481,22 @@ def named(*texts, extra=b"", flags=RESET | SEED, maxtok=4, temp=0.0):
     return frame(1, struct.pack("<IIffQII", flags, maxtok, temp, 0.95, 7, len(texts), 0) + segs + extra)
 
 
+def token_id(path, text):
+    """a token's id in a GGUF file"""
+    with open(path, "rb") as f:
+        head = f.read(1 << 26)
+    at = head.index(b"tokenizer.ggml.tokens") + 21 + 4 + 4
+    n, at = struct.unpack_from("<Q", head, at)[0], at + 8
+    for i in range(n):
+        size = struct.unpack_from("<Q", head, at)[0]
+        if head[at + 8:at + 8 + size] == text:
+            return i
+        at += 8 + size
+    raise SystemExit("%s has no token %r" % (path, text))
+
+
 def tool_frames(forms):
-    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>")}[forms]
+    form, tok = {"qwen3": (J.form_qwen3, b"<tool_call>"), "xml": (functools.partial(J.form_xml, family="qwen35"), b"<tool_call>"), "harmony": (J.form_harmony, b"<|call|>"), "muse": (J.form_muse, b"<|eom|>")}[forms]
     fs = [(b"f", b'{"type":"object","properties":{"a":{"type":"integer","maximum":9}},"required":["a"]}', 0), (b"g", b'{"type":"object","x":1}', 0)]
     p = form(fs, "required", 1, 0)
     out = [("a token by its name", named(tok, extra=grammar(1), flags=G)), ("two", named(tok, tok, extra=grammar(1), flags=G)), ("a token that isn't there", named(b"<nothing>")),
@@ -581,20 +595,24 @@ def main():
         for m in a.models:
             with open(m, "rb") as f:
                 head = f.read(4096)
+            own = head.find(b".context_length")                             # (the CPU engine takes no more than the file's own context)
+            R.CTX = min(a.ctx, struct.unpack_from("<I", head, own + 19)[0]) if own > 0 else a.ctx
             cpu_engine = wrap("cpu", a.cpu35 if b"qwen35" in head or b"qwen4exp" in head else a.cpu)
             gpu_engine = image or wrap("gpu", a.gpu)
             # Gemma 4's small files, and Qwen3.8-27B's shape on this card, have rows that no card has run: they start in fast mode with TIE_FAST=t alone
             untried = (b"gemma4" in head or "q35-27b" in m) and not a.card
             with open(m, "rb") as f:                                        # (a token of its own, not a text in the template)
                 calls = struct.pack("<Q", 11) + b"<tool_call>" in f.read(1 << 24)
-            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else None
+            forms = "qwen3" if calls and b"qwen3.block_count" in head else "xml" if calls and (b"qwen35" in head or b"qwen4exp" in head) else "harmony" if b"gpt-oss" in head else "muse" if b"muse-glimmer" in head else None
             tooled = forms is not None
+            # random weights never end a message of Muse Glimmer's by themselves, and so never get to a call
+            ends = {str(token_id(m, b"<|eom|>")): 100} if forms == "muse" and not a.card else {}
             os.environ.pop("TIE_FAST", None)
             if untried:
                 os.environ["TIE_FAST"] = "t"
             ctx = a.ctx
             if not image:
-                first = Worker(gpu_engine, m, a.ctx, "--fast" if untried else "--exact")
+                first = Worker(gpu_engine, m, R.CTX, "--fast" if untried else "--exact")
                 ctx = first.ctx
                 first.close()
             # (Qwen4's small file has a context of 64 on a GPU: the server's prompts don't fit, the frames do)
@@ -649,6 +667,9 @@ def main():
                         q = dict({"seed": 3, "messages": [U("Give me " + what)]}, **q)
                         if mode == "--exact":
                             q["receipt"] = True
+                        if ends:
+                            q["logit_bias"] = {**q.get("logit_bias", {}), **ends}
+                            q["max_tokens"] *= 3 if q["max_tokens"] == 300 else 1       # (its small file writes nearly byte by byte)
                         what = "tools: " + what
                         ok, body, c, g = same(what, q)
                         if not ok or q.get("stream"):

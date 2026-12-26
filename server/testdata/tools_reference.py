@@ -155,17 +155,17 @@ def conversation(r, model):
                 m["reasoning_content"] = r.choice(["They ask.", "\nTwo\nlines\n", "\u6771"])
             if model == "gptoss":           # its template takes one call a message, and either a text or reasoning beside it
                 m["content"] = "" if "reasoning_content" in m else m["content"].replace("<think>\nhm\n</think>\n\n", "")
-            if model in ("qwen38", "qwen4"):    # their templates leave reasoning in an answer where it is; the server takes it out
+            if model in ("qwen38", "qwen4", "muse"):    # their templates leave reasoning in an answer where it is; the server takes it out
                 m["content"] = m["content"].replace("<think>\nhm\n</think>\n\n", "")
             m["tool_calls"] = []
             for _ in range(1 if model == "gptoss" else r.randrange(1, 4)):
                 n += 1
                 m["tool_calls"].append({"id": "call_%d" % n, "type": "function", "function": {"name": r.choice(NAMES), "arguments": written(r, {k: value(r) for k in r.sample(["a", "b", "c"], r.randrange(0, 4))})}})
             msgs.append(m)
-            for c in r.sample(m["tool_calls"], len(m["tool_calls"])) if model == "qwen4" else m["tool_calls"]:
+            for c in r.sample(m["tool_calls"], len(m["tool_calls"])) if model in ("qwen4", "muse") else m["tool_calls"]:
                 say("tool", tool_call_id=c["id"], content=r.choice(WORDS + ['{"temperature": 21.5}', "<tool_response>x</tool_response>"]))
         if turn < 2 and r.random() < 0.6:
-            say("assistant", content=r.choice(["It is warm.", "It is so." if model in ("qwen38", "qwen4") else "<think>\nwhy\n</think>\n\nIt is."]))
+            say("assistant", content=r.choice(["It is warm.", "It is so." if model in ("qwen38", "qwen4", "muse") else "<think>\nwhy\n</think>\n\nIt is."]))
     while msgs[-1]["role"] == "assistant":
         msgs.pop()
     return msgs
@@ -177,7 +177,7 @@ def main():
     ap.add_argument("--cases", type=int, default=6)
     a = ap.parse_args()
     r = random.Random(a.seed)
-    known = {m: template(m + "_chat_template.jinja") for m in ("qwen3", "gptoss", "qwen35", "qwen36", "qwen38", "qwen4")}
+    known = {m: template(m + "_chat_template.jinja") for m in ("qwen3", "gptoss", "qwen35", "qwen36", "qwen38", "qwen4", "muse")}
     for i in range(a.cases):
         for model, t in known.items():
             text = "[" + ", ".join(written(r, tool(r)) for _ in range(r.randrange(0 if i % 6 == 5 else 1, 4))) + "]"
@@ -195,8 +195,10 @@ def main():
                 if model != "qwen3":
                     for c in m.get("tool_calls", ()):
                         c["function"]["arguments"] = json.loads(c["function"]["arguments"])
-            kw = dict(enable_thinking=think) if model != "gptoss" else {}
+            kw = dict(bos_token="<|begin_of_text|>") if model == "muse" else dict(enable_thinking=think) if model != "gptoss" else {}
             effort = r.choice({"qwen38": ["low", "medium", "high", "xhigh"], "qwen4": ["low", "high", "xhigh"]}.get(model, [""])) if think else "off" if model == "qwen4" else ""
+            if model == "muse":                 # (it always thinks)
+                effort = r.choice(["low", "medium", "high", "xhigh"])
             if effort:
                 kw["reasoning_effort"] = effort
             prompt = t.render(messages=given, tools=tools or None, add_generation_prompt=True, **kw)

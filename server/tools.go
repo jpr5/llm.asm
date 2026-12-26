@@ -13,6 +13,8 @@ package main
 //   Qwen4     the same calls, results in turns of a role "tool"
 //   gpt-oss   the functions as TypeScript in the developer message, a call as a message
 //             "to=functions.NAME" in the commentary channel, a result as a message from functions.NAME
+//   Muse Glimmer  the functions as JSON in the system message, a call as a message "to=NAME" with an
+//             <atem:parameter name="NAME"> for each argument, a result as a message "tool NAME"
 //
 // A control token without an id in READY goes as segNamed, by its text.  A TEXT segment never becomes one, whatever a
 // client writes into it.
@@ -1031,6 +1033,140 @@ func (t *ArchTemplate) harmonyTools(tools []*jsonValue, msgs []toolTurn) ([]Segm
 			var b strings.Builder
 			dumpString(&b, m.Content)
 			say("functions."+name+" to=assistant", "commentary", b.String())
+		}
+	}
+	p.tok(start)
+	p.text("assistant")
+	return p.done(), nil
+}
+
+// ---- Muse Glimmer ----
+
+// museFunctions is what the system message says of the functions.
+func museFunctions(tools []*jsonValue) string {
+	var b strings.Builder
+	b.WriteString("In this environment you have access to a set of tools you can use to answer the user's question.\n\n" +
+		"You can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n" +
+		"<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n...\n" +
+		"</atem:invoke>\n</atem:function_calls>\n\n" +
+		"String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. " +
+		"The output is not expected to be valid XML and is parsed with regular expressions.\n" +
+		"Here are the functions available in JSONSchema format:\n// Tool metadata\n{\"name\": \"\", \"description\": \"\"}\n// Function schemas")
+	for _, t := range tools {
+		f := t.get("function")
+		desc := f.get("description")
+		if !desc.truthy() {
+			desc = &jsonValue{kind: '"'}
+		}
+		if f.get("defer_loading").truthy() {
+			desc = &jsonValue{kind: '"', text: desc.plain() + " [deferred: use tool_search to load full schema]"}
+			b.WriteString("\n{\"name\": " + museEsc.Replace(f.get("name").String()) + ", \"description\": " + museEsc.Replace(desc.String()) + ", \"defer_loading\": true}")
+			continue
+		}
+		p := `{"type": "object", "properties": {}, "additionalProperties": false}`
+		if v := f.get("parameters"); v.truthy() {
+			if p = v.String(); v.kind == '{' && v.get("additionalProperties") == absent {
+				p = p[:len(p)-1] + `, "additionalProperties": false}`
+			}
+		}
+		b.WriteString("\n{\"name\": " + museEsc.Replace(f.get("name").String()) + ", \"description\": " + museEsc.Replace(desc.String()) +
+			", \"parameters\": " + museEsc.Replace(p) + "}")
+	}
+	b.WriteString("\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message " +
+		"(one tool call per message) in consecutive messages, as shown below:\n" +
+		"(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\n" +
+		"to=example_tool_name_1.example_function_name_1\n\n" +
+		"<atem:function_calls>\n<atem:invoke name=\"example_tool_name_1.example_function_name_1\">\n" +
+		"<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\n" +
+		"to=example_tool_name_2.example_function_name_2\n\n" +
+		"<atem:function_calls>\n<atem:invoke name=\"example_tool_name_2.example_function_name_2\">\n" +
+		"<atem:parameter name=\"example_parameter_2\">This is the value for the second parameter\nthat can span\n\"multiple\" lines\n</atem:parameter>\n" +
+		"<atem:parameter name=\"example_parameter_3\">value_3</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\n" +
+		"Tool Use Constraints:\nYou can only invoke one tool call in a single message. To invoke multiple tools in parallel, " +
+		"emit them across separate messages in the same assistant turn, one per message.")
+	return b.String()
+}
+
+// museAttr: a name inside a tag's quotes
+var museAttr = strings.NewReplacer("\r", " ", "\n", " ", "&", "&amp;", `"`, "&quot;", "'", "&#39;", "<", "&lt;", ">", "&gt;")
+
+// atemCall writes a call's arguments one by one.
+func (p *pieces) atemCall(c *toolCall) error {
+	args, err := parseJSON(c.Args)
+	if err != nil {
+		return err
+	}
+	p.text("<atem:function_calls>\n<atem:invoke name=\"", c.Name, "\">\n")
+	for i, k := range args.keys {
+		v := args.items[i]
+		t := v.plain()
+		if v.kind == '0' {
+			t = strings.Replace(t, "Infinity", "inf", 1)
+		}
+		p.text("<atem:parameter name=\"", museAttr.Replace(museEsc.Replace(k)), "\">", museEsc.Replace(t), "</atem:parameter>\n")
+	}
+	p.text("</atem:invoke>\n</atem:function_calls>")
+	return nil
+}
+
+// museTools renders a conversation with tools for Muse Glimmer, as its template does.
+func (t *ArchTemplate) museTools(tools []*jsonValue, msgs []toolTurn) ([]Segment, error) {
+	var p pieces
+	bos, start, msg, eot, eom := t.IDs[0], t.IDs[1], t.IDs[2], t.IDs[3], t.IDs[4]
+	say := func(head, text string, end uint32) {
+		p.tok(start)
+		p.text(head)
+		p.tok(msg)
+		p.text(text)
+		p.tok(end)
+	}
+	instr := ""
+	if len(msgs) > 0 && msgs[0].Role == "system" {
+		instr, msgs = msgs[0].Content, msgs[1:]
+	}
+	p.tok(bos)
+	say("system", museSystem(t.date(), t.Effort, instr, tools), eot)
+	names := map[string]string{} // (an id that comes again: the last call that has it, as the template finds it)
+	for _, m := range msgs {
+		for _, c := range m.Calls {
+			names[c.ID] = c.Name
+		}
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		switch m.Role {
+		case "tool":
+			name := names[m.CallID]
+			say("tool "+name, "<tool_output name=\""+name+"\">\n"+museEsc.Replace(m.Content)+"\n</tool_output>", eot)
+		case "assistant":
+			body := museEsc.Replace(stripThink(m.Content))
+			if m.Reasoning != "" {
+				say("assistant to=self", museEsc.Replace(m.Reasoning), eom)
+			}
+			if len(m.Calls) == 0 {
+				if body != "" || m.Reasoning == "" {
+					say("assistant to=user", body, eot)
+				}
+				continue
+			}
+			if body != "" {
+				say("assistant to=commentary", body, eom)
+			}
+			for j := range m.Calls {
+				p.tok(start)
+				p.text("assistant to=", m.Calls[j].Name)
+				p.tok(msg)
+				if err := p.atemCall(&m.Calls[j]); err != nil {
+					return nil, err
+				}
+				if j < len(m.Calls)-1 || i+1 < len(msgs) && msgs[i+1].Role == m.Role {
+					p.tok(eom)
+				} else {
+					p.tok(eot)
+				}
+			}
+		default:
+			say(m.Role, museEsc.Replace(m.Content), eot)
 		}
 	}
 	p.tok(start)

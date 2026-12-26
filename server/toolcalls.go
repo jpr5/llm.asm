@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,6 +277,14 @@ func toolPrompt(info ReadyInfo, set *toolSet, turns []toolTurn, think bool) ([]S
 		case tplGptOss:
 			segs, err := a.harmonyTools(set.defs, turns)
 			return segs, harmonyProgram(set), true, err
+		case tplMuse:
+			for _, f := range set.funcs {
+				if f.name == "self" || f.name == "commentary" || f.name == "user" { // (whom its messages go to)
+					return nil, nil, true, badRequest("tools", "invalid_value", "tools: this model can't have a function named %s", f.name)
+				}
+			}
+			segs, err := a.museTools(set.defs, turns)
+			return segs, museProgram(set), true, err
 		case tplQwen4:
 			segs, err := a.qwen4Tools(set.defs, turns)
 			return segs, xmlProgram(set, a.qwen4Effort() != "off", "", ""), true, err
@@ -322,10 +332,15 @@ type toolState struct {
 	toks  []toolToken
 }
 
+const (
+	argsXML  = 2 // <parameter=NAME>
+	argsAtem = 6 // <atem:parameter name="NAME">
+)
+
 type toolProgram struct {
 	states   []toolState
 	controls []string // control tokens that no state takes: never text either
-	xml      bool     // the arguments are written one by one, <parameter=NAME>, and texts among them as they are
+	written  uint32   // how the arguments are: as JSON, or one by one and texts among them as they are (argsXML, argsAtem)
 }
 
 // pack is the program as the engine reads it.
@@ -376,10 +391,7 @@ func (p *toolProgram) pack(funcs []toolFunction) []byte {
 		if f.strict {
 			strict = 1
 		}
-		if p.xml {
-			strict |= 2
-		}
-		values = u32(values, put(string(f.schema)), uint32(len(f.schema)), strict)
+		values = u32(values, put(string(f.schema)), uint32(len(f.schema)), strict|p.written)
 	}
 	b := u32(nil, 1, uint32(len(p.states)), nt, nk, uint32(len(funcs)), uint32(len(strs)), 0, 0)
 	return slices.Concat(b, states, texts, toks, values, strs)
@@ -436,7 +448,7 @@ func qwen3Program(set *toolSet, think bool) *toolProgram {
 		{0, nil, []toolToken{{call, 1, false}}}, // 5: before the next
 		{thoughts, nil, []toolToken{{t1, after, false}}}, // 6
 		{0, say("\n\n", 5), nil},                         // 7: after the thoughts of an answer that must call
-	}, []string{end, t0, t1, call}, false}
+	}, []string{end, t0, t1, call}, 0}
 }
 
 // xmlProgram: <tool_call>\n<function=NAME>\n<parameter=A>\nVALUE\n</parameter>\n</function>\n</tool_call>, for Qwen3.5 and those after
@@ -486,7 +498,7 @@ func xmlProgram(set *toolSet, think bool, between, after string) *toolProgram {
 		why,                                    // 7: thoughts
 		thought,                                // 8: after them, in an answer that must call
 		next,                                   // 9
-	}, []string{end, t0, t1, call}, true}
+	}, []string{end, t0, t1, call}, argsXML}
 }
 
 // harmonyProgram: gpt-oss answers in messages, <|channel|>HEADER<|message|>TEXT.  A call is one to functions.NAME in the
@@ -523,7 +535,63 @@ func harmonyProgram(set *toolSet) *toolProgram {
 		{0, say("assistant", 0), nil},                         // 11
 		{psFree | psEnd1 | psText, nil, nil},                  // 12: the answer
 		{psFree | psText, nil, []toolToken{{end, 10, false}}}, // 13: a word before a call
-	}, nil, false}
+	}, nil, 0}
+}
+
+// museProgram: Muse Glimmer answers in messages, " to=NAME<|message|>TEXT", the first one's "assistant" is the prompt's.  "self"
+// are thoughts, "commentary" a word before a call, "user" the answer.  A call is a message to the function, and only more calls can
+// follow it.
+func museProgram(set *toolSet) *toolProgram {
+	const msg, start, eom = "<|message|>", "<|start|>", "<|eom|>"
+	c := set.choice
+	after := toolState{psEnd1, nil, nil}
+	if set.parallel && c.word != "" {
+		after.toks = []toolToken{{eom, 8, false}}
+	}
+	states := []toolState{
+		{}, // 0: before a name
+		{psFree | psWhy, nil, []toolToken{{eom, 4, false}}},  // 1: thoughts
+		{psFree | psText, nil, []toolToken{{eom, 4, false}}}, // 2: a word before a call
+		{psFree | psEnd1 | psText, nil, nil},                 // 3: the answer
+		{0, nil, []toolToken{{start, 5, false}}},             // 4: a message has ended
+		{0, say("assistant", 0), nil},                        // 5
+		{0, say("\n</atem:function_calls>", 7), nil},         // 6: a call's tail
+		after,                                    // 7
+		{0, nil, []toolToken{{start, 9, false}}}, // 8: before the next call
+		{0, say("assistant", 10), nil},           // 9
+		{},                                       // 10: before its name
+	}
+	calls, all := map[string]uint32{}, map[string]uint32{"self": 1, "commentary": 2}
+	if !c.forced() {
+		all["user"] = 3
+	}
+	for i, f := range set.funcs {
+		if c.takes(i) {
+			calls[f.name], all[f.name] = uint32(len(states)), uint32(len(states))
+			states = append(states, toolState{0, []toolText{{"<atem:function_calls>\n<atem:invoke name=\"" + f.name + "\">\n", 6, i, true}}, nil})
+		}
+	}
+	// longer: the names that go on from one, none of them the start of another, each with a state after it
+	var longer func(at, to string, words map[string]uint32) []toolText
+	longer = func(at, to string, words map[string]uint32) (texts []toolText) {
+		last := ""
+		for _, w := range slices.Sorted(maps.Keys(words)) {
+			if w == at || !strings.HasPrefix(w, at) || last != "" && strings.HasPrefix(w, last) {
+				continue
+			}
+			last = w
+			s := toolState{0, longer(w, "", words), []toolToken{{msg, words[w], false}}}
+			n := slices.IndexFunc(states, func(x toolState) bool { return reflect.DeepEqual(x, s) })
+			if n < 0 {
+				n, states = len(states), append(states, s)
+			}
+			texts = append(texts, toolText{to + w[len(at):], uint32(n), -1, false})
+		}
+		return texts
+	}
+	states[0].texts = longer("", " to=", all)
+	states[10].texts = longer("", " to=", calls)
+	return &toolProgram{states, nil, argsAtem}
 }
 
 // ---- the answer ----

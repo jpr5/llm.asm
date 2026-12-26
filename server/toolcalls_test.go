@@ -47,6 +47,9 @@ func (c *answerCase) engine(t *testing.T) *fakeEngine {
 	switch c.Model {
 	case "gptoss":
 		f.arch = &ArchTemplate{Kind: tplGptOss, IDs: [6]uint32{200006, 200008, 200007, 200005}}
+	case "muse":
+		a := museArch
+		f.arch = &a
 	case "qwen35":
 		f.tmpl = &qwen35IDs
 	case "qwen4":
@@ -195,7 +198,7 @@ func TestToolAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := all(want); n != 64 {
+	if n := all(want); n != 80 {
 		t.Fatalf("%d cases in %s", n, record)
 	}
 	if _, err := os.Stat("../scripts/jgram_ref.py"); err != nil {
@@ -432,5 +435,19 @@ func TestToolsManyNames(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second { // (a hundredth of what looking through all of them for each one takes)
 		t.Error(d)
+	}
+}
+
+// Muse Glimmer's messages go to "self", "commentary" and "user": no function can have such a name there.
+func TestToolsMuseNames(t *testing.T) {
+	for name, want := range map[string]int{"self": 400, "commentary": 400, "user": 400, "use": 200, "users": 200, "selfie": 200} {
+		f, a := newFake("x"), museArch
+		f.arch = &a
+		f.events = [][]CallEvent{callFrame(callText, 1)}
+		_, ts := newTestServer(t, f, nil)
+		resp, m := post(t, ts, `{"messages":[{"role":"user","content":"Q"}],"tools":[{"type":"function","function":{"name":"`+name+`"}}]}`)
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, %v", name, resp.StatusCode, m)
+		}
 	}
 }

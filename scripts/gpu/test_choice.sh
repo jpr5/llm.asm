@@ -25,4 +25,5 @@ if [ -z "${CHOICE_MODELS:-}" ]; then	# Qwen4, with its second file
 	mkdir "$m/lib"; python3 tests/exact/models_test.py --lib-dir "$m/lib" --save "$m" --only qwen4-ud > /dev/null
 	set -- "$@" "$m/qwen4-ud.gguf"
 fi
-python3 gpu/vfio/choice_test.py --server build/server/server --cpu build/choice/asm-llm --cpu35 build/choice/asm-llm-qwen35 --gpu build/choice/tie-gpu "$@"
+# (Muse Glimmer's prompt with tools is longer than 2,048 tokens there)
+python3 gpu/vfio/choice_test.py --ctx 4096 --server build/server/server --cpu build/choice/asm-llm --cpu35 build/choice/asm-llm-qwen35 --gpu build/choice/tie-gpu "$@"

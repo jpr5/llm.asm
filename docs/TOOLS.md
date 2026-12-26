@@ -2,7 +2,7 @@
 
 `POST /v1/chat/completions` takes OpenAI's `tools`.  The model can then answer with calls of your functions instead of text, your program runs them, and you send the results back in the next request.  Every finished call names one of your functions, and its arguments are JSON that parses and fits that function's schema.
 
-It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4 and gpt-oss, on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next and Qwen3-Coder among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
+It works for Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, gpt-oss and Muse Glimmer 1.5, on CPUs and in the container for NVIDIA GPUs.  With any other model, Qwen3-Next and Qwen3-Coder among them, on a Mac's GPU and in the no-OS images a request with `tools` is a 400.
 
 ```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -63,7 +63,7 @@ A schema of more than 16 KiB counts as such a part: without `strict`, the argume
 
 An object never gets names that aren't in its `properties`, whatever `additionalProperties` says.  One without `properties` takes any, and a schema in `additionalProperties` holds for each of their values.  A name in `required` that isn't in `properties` is a part that can't be enforced.
 
-### Qwen3.5 to Qwen4: give every parameter a type
+### Qwen3.5 to Qwen4 and Muse Glimmer: give every parameter a type
 
 These models write each argument by itself, and a text without quotes.  You get JSON all the same.  But where the schema allows a text and something else, the model's `5` could be either.  TIE then takes it as follows:
 
@@ -72,6 +72,8 @@ These models write each argument by itself, and a text without quotes.  You get 
 - Everything else is a text.  With `{"type": ["string", "integer"]}`, or without any `type`, you get `"5"` and not `5`.
 
 That goes for a function's own parameters, not for what lies inside an object or an array.  With these models a parameter's name can't contain `>` or a control character, and has at most 1,024 bytes.  A text can't contain a line that starts with `</parameter>`.  A schema that asks for one of these is treated like any other part that can't be enforced.
+
+Muse Glimmer has other tags, and so other exceptions.  A parameter's name can't contain `"`, `&`, `'`, `<`, `>` or a control character.  A text can't contain `</atem:parameter>`, and one with a `pattern` never contains `<`.  A function can't be named `self`, `commentary` or `user`: those are the names that this model sends its other messages to.
 
 ## How it works
 

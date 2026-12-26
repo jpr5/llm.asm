@@ -3580,7 +3580,8 @@ in a schema whose flag strict is 0 it gives way instead and becomes a line of
 the NOTES frame. A schema's flag 2 says that the model writes the arguments one
 by one (`<parameter=NAME>`, the value, `</parameter>`; Qwen3.5 to Qwen4) and a
 text as it is, without quotes; the engine tells the front end the JSON object
-that they are. A control token of the program never comes as text, and the
+that they are. Flag 4 beside it: the same in Muse Glimmer's tags
+(`<atem:parameter name="NAME">`), for all the schemas of a program or none. A control token of the program never comes as text, and the
 end-of-text ids come only in the states that allow them.
 
 Segment: u32 kind, u32 n, then data (no padding).

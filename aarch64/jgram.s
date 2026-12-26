@@ -109,6 +109,7 @@
         .equ    H_XML,          160             // u32 the tool being compiled has its arguments written as XML
         .equ    H_NLIST,        168             // u32 the nodes that values lie inside of (link_node), those inside first
         .equ    H_NTAIL,        172             // u32
+        .equ    H_WORDS,        176             // u64 which words the arguments as XML are written in (s_words + 0 or W_SZ)
         .equ    H_DEFER,        1152            // MAX_DEFER x u32
         .equ    H_ERR,          JG_ERR          // 512 bytes
         .equ    H_ERRMAX,       500
@@ -123,9 +124,9 @@
         .equ    CT_AT,          96              // in the frame at H_CATCH: the address to go on at
 
         // a tools program
-        .equ    P_STATES,       64
+        .equ    P_STATES,       384
         .equ    P_TEXTS,        1024
-        .equ    P_NAMED,        64
+        .equ    P_NAMED,        256             // (Muse Glimmer: one for each function's name)
         .equ    P_VALUES,       128
         .equ    P_TEXTLEN,      1024
         .equ    PS_FREE,        1
@@ -182,7 +183,16 @@
         .equ    X_CLOSE,        6
         .equ    X_ANYNAME,      7
         .equ    MAX_XTEXT,      1024            // bytes of a name or a value of "enum" there, as the schema has it
-        .equ    END_PARLEN,     13
+        // the words of arguments as XML (s_words)
+        .equ    W_OPEN,         0               // before a name
+        .equ    W_END,          24              // END_PAR
+        .equ    W_CLOSE,        48              // CLOSE_FN
+        .equ    W_OLAST,        72              // the place of each one's last byte
+        .equ    W_ELAST,        73
+        .equ    W_CLAST,        74
+        .equ    W_NAMED,        75              // the two bytes after a name
+        .equ    W_NO,           77              // what a name can't have, and 0
+        .equ    W_SZ,           88
         .equ    N_KIND,         0               // u8
         .equ    N_FLAGS,        1               // u8: OBJ 1 any keys; NUM 1 integer
         .equ    N_CLS,          2               // u8 first-byte classes
@@ -324,6 +334,13 @@
         subs    w16, w16, #1
         str     w16, [x19, #H_STEPS]
         b.mi    .Ltoo_many
+.endm
+
+// \reg = the words of arguments as XML. Clobbers x16.
+.macro  WORDS   reg
+        ADDR    \reg, s_words
+        ldr     x16, [x19, #H_WORDS]
+        add     \reg, \reg, x16
 .endm
 
 // token \wid's bytes into \rp, length into \rl. Clobbers x9-x12.
@@ -710,7 +727,9 @@ st_xml:
 1:      ldr     w0, [x21, #F_A]
         cmp     w20, #'/'
         b.eq    3f
-        cmp     w20, #'p'
+        WORDS   x9
+        ldrb    w9, [x9, #W_OPEN + 1]
+        cmp     w20, w9
         b.ne    .Lstep_rej
         ldrb    w9, [x22, #N_FLAGS]
         tbz     w9, #0, 11f
@@ -731,9 +750,10 @@ st_xml:
         str     x9, [x21, #F_D]
         b       .Lstep_ok
 .Lx_open:
-        ADDR    x9, s_x_open
+        WORDS   x9
+        ldrb    w10, [x9, #W_OLAST]
         bl      .Lx_follow
-        cmp     w24, #10
+        cmp     w24, w10
         b.ne    .Lstep_ok
         str     xzr, [x21, #F_D]
         mov     w9, #X_ANYNAME
@@ -754,6 +774,8 @@ st_xml:
         str     x9, [x21, #F_D]
         ret
 .Lx_name:
+        WORDS   x17
+        ldrb    w17, [x17, #W_NAMED]
         ldr     x10, [x21, #F_C]
         mov     x11, #0                         // those that go on
 1:      cbz     x10, 3f
@@ -767,7 +789,7 @@ st_xml:
         cmp     x24, x15
         b.lo    2f
         b.hi    1b
-        cmp     w20, #'>'
+        cmp     w20, w17
         b.ne    1b
         str     w12, [x21, #F_B]                // the whole name
 .Lx_named:
@@ -792,12 +814,17 @@ st_xml:
         ldr     w10, [x21, #F_B]
         ubfx    w11, w10, #4, #2
         cbnz    w11, .Lst_cont                  // (the rest of a character)
-        cmp     w20, #'>'
+        WORDS   x9
+        ldrb    w10, [x9, #W_NAMED]
+        cmp     w20, w10
         b.ne    1f
         cbnz    x24, .Lx_named
         b       .Lstep_rej
 1:      cmp     w20, #0x20
         b.lo    .Lstep_rej
+        mov     w10, w20
+        bl      x_barred
+        b.eq    .Lstep_rej
         mov     x9, #1
         str     x9, [x21, #F_D]
         cmp     w20, #0x80
@@ -808,7 +835,9 @@ st_xml:
         str     w0, [x21, #F_B]
         b       .Lstep_ok
 .Lx_nl:
-        cmp     w20, #'\n'
+        WORDS   x9
+        ldrb    w9, [x9, #W_NAMED + 1]
+        cmp     w20, w9
         b.ne    .Lstep_rej
         ldrb    w9, [x22, #N_FLAGS]
         ldr     w0, [x22, #O_VALN]
@@ -832,9 +861,11 @@ st_xml:
         cbnz    x0, .Lstep_rej
         b       .Lstep_ok
 .Lx_end:
-        ADDR    x9, s_x_end
+        WORDS   x9
+        ldrb    w10, [x9, #W_ELAST]
+        add     x9, x9, #W_END
         bl      .Lx_follow
-        cmp     w24, #END_PARLEN - 1
+        cmp     w24, w10
         b.ne    .Lstep_ok
         str     xzr, [x21, #F_D]
         mov     w9, #X_AFTER
@@ -846,9 +877,11 @@ st_xml:
         strh    wzr, [x21, #F_ST]               // X_START
         b       .Lstep_ok
 .Lx_close:
-        ADDR    x9, s_x_close
+        WORDS   x9
+        ldrb    w10, [x9, #W_CLAST]
+        add     x9, x9, #W_CLOSE
         bl      .Lx_follow
-        cmp     w24, #10
+        cmp     w24, w10
         b.ne    .Lstep_ok
         b       .Lstep_pdone
 .Lx_lit:
@@ -873,6 +906,18 @@ st_xml:
         sub     x10, x21, #32
         strh    w9, [x10, #F_ST]
         b       .Lstep_push
+
+// x_barred(w10 = a byte, x9 = the words) -> eq: a name can't have it. Leaf;
+// clobbers x9, x16.
+x_barred:
+        add     x9, x9, #W_NO
+1:      ldrb    w16, [x9], #1
+        cbz     w16, 2f
+        cmp     w16, w10
+        b.ne    1b
+        ret
+2:      cmp     w16, #1                         // (ne)
+        ret
 
 // x_choose(w20 = the first byte, x22 = K_XANY node) -> w0 = the node it
 // chooses, w1 = 0: the text's. Leaf.
@@ -932,11 +977,13 @@ x_text:
         b.ne    2f
         mov     w24, #1
 2:      ldrh    w11, [x21, #F_WS]
-        ADDR    x12, s_x_end
+        WORDS   x13
+        add     x12, x13, #W_END
         ldrb    w12, [x12, x11]
         cmp     w12, w20
         b.ne    5f
-        cmp     w11, #END_PARLEN - 1
+        ldrb    w13, [x13, #W_ELAST]
+        cmp     w11, w13
         b.eq    4f
         cbnz    w24, 3f
         cmp     w9, #2
@@ -973,7 +1020,9 @@ x_text:
 7:      ldp     w12, w13, [x22, #S_MIN]         // and S_MAX
         cmp     w23, w13
         b.hi    .Lstep_rej
-        cmp     w20, #'\n'
+        WORDS   x14
+        ldrb    w14, [x14, #W_END]              // what END_PAR begins with
+        cmp     w20, w14
         b.ne    9f
         cmp     w23, w12
         b.hs    8f
@@ -987,6 +1036,8 @@ x_text:
 9:      cmp     w20, #0x20
         b.hs    10f
         cmp     w20, #'\t'
+        b.eq    10f
+        cmp     w20, #'\n'
         b.eq    10f
         cmp     w20, #'\r'
         b.ne    .Lstep_rej
@@ -1109,7 +1160,9 @@ x_piece:
 4:      ldr     w9, [x21, #F_B]
         tst     w9, #0x30
         b.ne    .Lxp_same
-        cmp     w20, #'>'
+        WORDS   x9
+        ldrb    w9, [x9, #W_NAMED]
+        cmp     w20, w9
         b.eq    .Lxp_quote
         ldr     x9, [x21, #F_D]
         cbnz    x9, .Lxp_esc
@@ -1148,7 +1201,8 @@ x_piece:
         cmp     w10, #1
         b.ne    .Lxp_r                          // it may be null yet
         ldrh    w25, [x21, #F_WS]
-        ADDR    x10, s_x_end
+        WORDS   x10
+        add     x10, x10, #W_END
         ldrb    w10, [x10, x25]
         cmp     w10, w20
         b.eq    .Lxp_r                          // or END_PAR
@@ -1158,12 +1212,15 @@ x_piece:
 3:      mov     w26, #0                         // it wasn't
 4:      cmp     w26, w25
         b.hs    5f
-        ADDR    x9, s_x_end
+        WORDS   x9
+        add     x9, x9, #W_END
         ldrb    w0, [x9, x26]
         bl      x_escaped
         add     w26, w26, #1
         b       4b
-5:      cmp     w20, #'\n'
+5:      WORDS   x9
+        ldrb    w9, [x9, #W_END]
+        cmp     w20, w9
         b.ne    .Lxp_esc
 .Lxp_r: ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
@@ -2598,6 +2655,8 @@ jg_vocab:
         cmp     w15, #'"'
         b.eq    .Lv_unsafe
         cmp     w15, #'\\'
+        b.eq    .Lv_unsafe
+        cmp     w15, #'<'                       // (it may be END_PAR's first, in s_words' second row)
         b.eq    .Lv_unsafe
         add     x14, x14, #1
         add     x13, x13, #1
@@ -4461,7 +4520,19 @@ prog_compile:
         b.hs    2f
         bl      .Lpg_token
         ldp     w0, w1, [x24]
-        bl      .Lpg_string
+        mov     w9, w20                         // one that came before has the same id: the vocabulary is long
+        mov     x10, x24
+        mov     x11, x25
+11:     cbz     w9, 12f
+        sub     w9, w9, #1
+        ldp     w12, w13, [x10, #-16]!
+        sub     x11, x11, #TK_SZ
+        cmp     w12, w0
+        ccmp    w13, w1, #0, eq
+        b.ne    11b
+        ldr     w0, [x11, #TK_ID]
+        b       13f
+12:     bl      .Lpg_string
         mov     x3, x0
         mov     x4, x1
         ADDR    x9, g_v
@@ -4469,7 +4540,7 @@ prog_compile:
         ldr     x2, [x9, #G_V]
         bl      jg_find_token
         tbnz    x0, #63, .Lpg_notok
-        str     w0, [x25, #TK_ID]
+13:     str     w0, [x25, #TK_ID]
         add     w20, w20, #1
         b       1b
 2:      ldr     w9, [sp, #PG_NK]
@@ -4488,10 +4559,20 @@ prog_compile:
         mov     w9, #12
         umaddl  x24, w20, w9, x24
         ldr     w9, [x24, #8]                   // 1 strict, 2 arguments as XML
-        cmp     w9, #3
+        cmp     w9, #7                          // (4: in the other words, and all the tools alike)
         b.hi    .Lpg_bad
         lsr     w10, w9, #1
-        str     w10, [x19, #H_XML]
+        cmp     w10, #2
+        b.eq    .Lpg_bad
+        cbz     w20, 1f
+        ldr     w11, [x19, #H_XML]
+        cmp     w10, w11
+        b.ne    .Lpg_bad
+1:      str     w10, [x19, #H_XML]
+        cmp     w10, #3
+        mov     x11, #W_SZ
+        csel    x11, x11, xzr, eq
+        str     x11, [x19, #H_WORDS]
         and     w9, w9, #1
         eor     w9, w9, #1
         str     w9, [x19, #H_LOOSE]
@@ -4647,10 +4728,13 @@ x_object:
         b.le    5f
         stp     w0, w1, [x22]
         add     x9, x19, x0
-3:      ldrb    w10, [x9], #1                   // no control character, no '>'
+3:      ldrb    w10, [x9], #1                   // no control character, and nothing that the words bar
         cmp     w10, #0x20
         b.lo    5f
-        cmp     w10, #'>'
+        mov     x11, x9
+        WORDS   x9
+        bl      x_barred
+        mov     x9, x11
         b.eq    5f
         subs    w1, w1, #1
         b.ne    3b
@@ -4694,7 +4778,7 @@ x_unquoted:
         add     x21, x20, x1
         sub     x21, x21, #1                    // the closing quote
         add     x20, x20, #1                    // in
-        add     w0, w1, #END_PARLEN
+        add     w0, w1, #W_CLOSE - W_END
         bl      node_alloc
         add     x9, x19, x0                     // out
         mov     x15, x9
@@ -4783,8 +4867,10 @@ x_unquoted:
         ret
 .Lxu_end:
         sub     x1, x9, x15                     // its length
-        ADDR    x10, s_x_end
-        mov     w11, #END_PARLEN
+        WORDS   x10
+        ldrb    w11, [x10, #W_ELAST]
+        add     w11, w11, #1
+        add     x10, x10, #W_END
 1:      ldrb    w12, [x10], #1
         strb    w12, [x9], #1
         subs    w11, w11, #1
@@ -4794,15 +4880,17 @@ x_unquoted:
 2:      TICK
         cmp     x9, x14
         b.hs    4f
-        ADDR    x10, s_x_end
+        WORDS   x10
+        ldrb    w17, [x10, #W_ELAST]
+        add     x10, x10, #W_END
         mov     x11, #0
 3:      ldrb    w12, [x10, x11]
         ldrb    w13, [x9, x11]
         cmp     w12, w13
         b.ne    31f
         add     x11, x11, #1
-        cmp     x11, #END_PARLEN
-        b.lo    3b
+        cmp     x11, x17
+        b.ls    3b
 .Lxu_no:
         mov     w1, #-1
         b       5f
@@ -4865,7 +4953,30 @@ x_value:
         ldrb    w9, [x19, x21]
         cmp     w9, #K_STR
         b.ne    1f
-        mov     w0, #24
+        add     x9, x19, x21                    // a text with a pattern never has the byte that END_PAR begins with: a
+        ldr     w9, [x9, #S_RX]                 // pattern that can only go on with it has no way out
+        cbz     w9, 13f
+        add     x9, x19, x9
+        WORDS   x10
+        ldrb    w10, [x10, #W_END]
+        mov     x11, #1
+        lsl     x11, x11, x10                   // (it is one of the first 64)
+        ldr     w12, [x9, #X_NPOS]
+        ldr     x13, [x9, #X_NONA]
+        add     x9, x9, #X_CLS
+12:     TICK
+        cbz     w12, 13f
+        sub     w12, w12, #1
+        ldp     x14, x15, [x9], #16
+        tst     x13, #1
+        lsr     x13, x13, #1
+        b.ne    12b
+        cbnz    x15, 12b
+        cmp     x14, x11
+        b.ne    12b
+        ADDR    x0, s_e_xpat
+        b       fail_raw
+13:     mov     w0, #24
         bl      node_alloc
         add     x9, x19, x0
         add     x10, x19, x21
@@ -4975,7 +5086,7 @@ x_enum:
         b.eq    3f
         cmp     w24, #MAX_XTEXT
         b.hi    .Lxe_bad
-        add     w0, w24, #END_PARLEN
+        add     w0, w24, #W_CLOSE - W_END
         bl      node_alloc
         add     x9, x19, x0
         add     x10, x19, x23
@@ -4984,8 +5095,10 @@ x_enum:
         strb    w12, [x9], #1
         subs    w11, w11, #1
         b.ne    1b
-        ADDR    x10, s_x_end
-        mov     w11, #END_PARLEN
+        WORDS   x10
+        ldrb    w11, [x10, #W_ELAST]
+        add     w11, w11, #1
+        add     x10, x10, #W_END
 2:      ldrb    w12, [x10], #1
         strb    w12, [x9], #1
         subs    w11, w11, #1
@@ -4994,7 +5107,10 @@ x_enum:
         b       4f
 3:      bl      x_unquoted
         tbnz    w1, #31, .Lxe_bad
-4:      add     w1, w1, #END_PARLEN             // w0, w1 = the text and END_PAR
+4:      WORDS   x9                              // w0, w1 = the text and END_PAR
+        ldrb    w9, [x9, #W_ELAST]
+        add     w1, w1, w9
+        add     w1, w1, #1
         ldr     w2, [x22, #XL_N]
         mov     w3, w2
 5:      TICK                                    // its place: after those that are less
@@ -8274,9 +8390,22 @@ s_e_prog:       .asciz  "tools: not a program"
 s_e_notok:      .asciz  "tools: no token "
 s_e_xname:      .asciz  "schema: a name in \"properties\" doesn't fit this model's calls"
 s_e_xenum:      .asciz  "schema: a value of \"enum\" or \"const\" doesn't fit this model's calls"
-s_x_open:       .ascii  "<parameter="
-s_x_end:        .ascii  "\n</parameter>"
-s_x_close:      .ascii  "</function>"
+s_e_xpat:       .asciz  "schema: a \"pattern\" doesn't fit this model's calls"
+.macro  WORD24  text
+771:    .ascii  "\text"
+        .space  24 - (. - 771b)
+.endm
+s_words:                                                // W_*: Qwen3.5's and those after it, then Muse Glimmer's
+        WORD24  "<parameter="
+        WORD24  "\n</parameter>"
+        WORD24  "</function>"
+        .byte   10, 12, 10, '>', 10, '>', 0
+        .space  W_SZ - (. - s_words)
+        WORD24  "<atem:parameter name=\""
+        WORD24  "</atem:parameter>"
+        WORD24  "</atem:invoke>"
+        .byte   21, 16, 13, '"', '>', '"', '&', 39, '<', '>', 0
+        .space  2 * W_SZ - (. - s_words)
 s_x_empty:      .ascii  "{}"
 s_x_comma:      .ascii  ", "
 s_x_colon:      .ascii  ": "

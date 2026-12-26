@@ -1276,13 +1276,13 @@ def compile_doc(c, src, used=0):
 #   states   {u32 flags, first text, texts, first token, tokens}
 #   texts    {u32 offset, length, next state, T_START | value + 1 or 0}   sorted by bytes in a state, none the start of another
 #   tokens   {u32 offset, length, next state, T_START or 0}               a token of the vocabulary, by its text
-#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML
+#   values   {u32 offset, length, flags}                           a schema; flags 1: strict, 2: V_XML, 4: V_ATEM beside it
 #   the strings
 # ============================================================================
 S_FREE, S_END1, S_END2 = 1, 2, 4        # free text; the first / second end-of-text id may come
 T_START = 1 << 31                       # the chosen tool's arguments start here
 S_OUT = 8                               # shift: what the state's text is, 0 structure, 1 content, 2 reasoning
-MAX_STATES, MAX_TEXTS, MAX_NAMED, MAX_VALUES, MAX_TEXTLEN = 64, 1024, 64, 128, 1024
+MAX_STATES, MAX_TEXTS, MAX_NAMED, MAX_VALUES, MAX_TEXTLEN = 384, 1024, 256, 128, 1024
 MAX_NOTES = 1000
 E_OUT, E_CALL, E_ARGS, E_END = 1, 2, 3, 4
 
@@ -1298,18 +1298,29 @@ class Program:
 # where END_PAR first comes.  What the engine tells of the arguments (E_ARGS) is the JSON object that they are.
 #   A choice between a text and something else: { and [ begin an object and an array if the schema has one there, null alone is null
 #   if it may be, and everything else is a text.
-V_XML = 2
-OPEN_PAR, END_PAR, CLOSE_FN = b"<parameter=", b"\n</parameter>", b"</function>"
+#   Muse Glimmer writes them the same way in other words, <atem:parameter name="NAME">VALUE</atem:parameter>\n and </atem:invoke>:
+# a VALUE has no newlines of the form's around it.  One program's tools are all written the same way.
+V_XML, V_ATEM = 2, 4
+
+
+class Words:
+    """the form's: before a name, after it (two bytes), after a value, after the last; no: what a name can't have"""
+    def __init__(self, open_par, named, end_par, close_fn, no):
+        self.open_par, self.named, self.end_par, self.close_fn, self.no = open_par, named, end_par, close_fn, no
+
+
+XML_WORDS = Words(b"<parameter=", b">\n", b"\n</parameter>", b"</function>", b">")
+ATEM_WORDS = Words(b'<atem:parameter name="', b'">', b"</atem:parameter>", b"</atem:invoke>", b"\"&'<>")
 MAX_XTEXT = 1024            # bytes of a name or a value of "enum", as the schema has it
 
 
-def xml_text(raw):
+def xml_text(raw, w):
     """a string of the schema as the text that stands for it, or None: it can't"""
     try:
         t = json_text(raw)
     except UnicodeError:
         return None
-    return t if END_PAR not in t else None
+    return t if w.end_par not in t else None
 
 
 def json_text(raw):
@@ -1335,19 +1346,19 @@ def json_text(raw):
     return bytes(out)
 
 
-def xml_object(o):
+def xml_object(o, w):
     if o.anykeys:
-        return mk(K_XOBJ, anykeys=True, props=[], req=0, valnode=xml_value(o.valnode))
+        return mk(K_XOBJ, anykeys=True, props=[], req=0, valnode=xml_value(o.valnode, w), w=w)
     props = []
     for name, child in o.props:
-        t = xml_text(name) if len(name) <= MAX_XTEXT else None
-        if not t or min(t) < 0x20 or b">" in t:
+        t = xml_text(name, w) if len(name) <= MAX_XTEXT else None
+        if not t or min(t) < 0x20 or set(t) & set(w.no):
             raise SchemaError("schema: a name in \"properties\" doesn't fit this model's calls")
-        props.append((t, name, xml_value(child)))
-    return mk(K_XOBJ, anykeys=False, props=props, req=o.req, need=o.need)       # (its values need no more than as JSON)
+        props.append((t, name, xml_value(child, w)))
+    return mk(K_XOBJ, anykeys=False, props=props, req=o.req, need=o.need, w=w)       # (its values need no more than as JSON)
 
 
-def xml_value(n):
+def xml_value(n, w):
     def leaf(n, c):
         """the branch that takes values of this class, or None"""
         n = resolve(n)
@@ -1364,15 +1375,18 @@ def xml_value(n):
         return n
     null = leaf(n, C_NULL) is not None
     if s.kind == K_STR:
-        x = mk(K_XSTR, minlen=s.minlen, maxlen=s.maxlen, rx=s.rx, room=getattr(s, "room", None), null=null)
+        # a text with a pattern never has the byte that END_PAR begins with: one whose pattern can only go on with it has no way out
+        if s.rx is not None and any(c == 1 << w.end_par[0] and not s.rx.nonascii >> i & 1 for i, c in enumerate(s.rx.cls)):
+            raise SchemaError("schema: a \"pattern\" doesn't fit this model's calls")
+        x = mk(K_XSTR, minlen=s.minlen, maxlen=s.maxlen, rx=s.rx, room=getattr(s, "room", None), null=null, w=w)
     else:
         lits = []
         for l in s.lits + ([b"null"] if null and b"null" not in s.lits else []):
-            t = xml_text(l) if l[:1] == b'"' else l
+            t = xml_text(l, w) if l[:1] == b'"' else l
             if t is None or len(l) > MAX_XTEXT:
                 raise SchemaError("schema: a value of \"enum\" or \"const\" doesn't fit this model's calls")
-            if t + END_PAR not in [x[0] for x in lits]:
-                lits.append((t + END_PAR, l))
+            if t + w.end_par not in [x[0] for x in lits]:
+                lits.append((t + w.end_par, l))
         x = mk(K_XLIT, lits=sorted(lits, key=lambda x: x[0]))
     # what starts on the third level and has no room to end there isn't offered: { and [ begin a text then
     o, a = (x if x and fits(x, 2) else None for x in (leaf(n, C_OBJ), leaf(n, C_ARR)))
@@ -1429,8 +1443,11 @@ def compile_tools(src, toks):
     values, notes = [], []
     for i in range(nv):
         off, n, fl = struct.unpack_from("<3I", src, at[3] + 12 * i)
-        if fl & ~(1 | V_XML):
+        if fl & ~(1 | V_XML | V_ATEM) or fl & V_ATEM and not fl & V_XML:
             raise bad
+        if i and (fl ^ first_fl) & (V_XML | V_ATEM):
+            raise bad
+        first_fl, w = fl, ATEM_WORDS if fl & V_ATEM else XML_WORDS
         text = string(off, n)
         c = Compiler(text)
         c.loose = not fl & 1
@@ -1441,14 +1458,14 @@ def compile_tools(src, toks):
             if root.kind != K_OBJ:
                 raise SchemaError("schema: the arguments must be an object")
             if fl & V_XML:
-                root = xml_object(root)
+                root = xml_object(root, w)
         except Fatal:
             raise
         except SchemaError as e:
             if fl & 1:
                 raise SchemaError("tool %d: %s" % (i, e))
             c.notes = [str(e)]
-            root = xml_object(c.gobj()) if fl & V_XML else c.gobj()
+            root = xml_object(c.gobj(), w) if fl & V_XML else c.gobj()
         values.append(root)
         notes += ["tool %d: %s" % (i, x) for x in c.notes]
     for st in states:
@@ -1558,6 +1575,46 @@ def form_harmony(tools, choice, parallel, think):
     return pack_program(states, [(x[1], x[2]) for x in tools])
 
 
+def form_muse(tools, choice, parallel, think):
+    """Muse Glimmer: messages, each to=NAME<|message|>TEXT, and the prompt ends before the first one's " to=".  "self" are thoughts,
+    "commentary" a word before a call, "user" the answer.  A call is a message to the function: <atem:function_calls>\\n
+    <atem:invoke name="NAME">\\n ARGUMENTS </atem:invoke>\\n</atem:function_calls>.  After one, only more of them"""
+    msg, start, eom = b"<|message|>", b"<|start|>", b"<|eom|>"
+    some = [i for i in range(len(tools)) if choice in ("auto", "required", i)]
+    more = parallel and type(choice) is str
+    # 0 before a name, 1 thoughts, 2 a word before a call, 3 the answer, 4, 5 a message has ended, 6 a call's tail, 7 after it, 8 to 10
+    # before the next call; the names and the calls' heads follow
+    states = [None, (S_FREE | O_WHY, [], [(eom, 4, 0)]), (S_FREE | O_TEXT, [], [(eom, 4, 0)]), (S_FREE | S_END1 | O_TEXT, [], []),
+              (0, [], [(start, 5, 0)]), (0, [(b"assistant", 0, None, 0)], []),
+              (0, [(b"\n</atem:function_calls>", 7, None, 0)], []), (S_END1, [], [(eom, 8, 0)] if more else []),
+              (0, [], [(start, 9, 0)]), (0, [(b"assistant", 10, None, 0)], []), None]
+    to = {b"self": 1, b"commentary": 2}
+    if choice in ("auto", "none"):
+        to[b"user"] = 3
+    calls = {}
+    for i in some:
+        calls[tools[i][0]] = len(states)
+        states.append((0, [(b'<atem:function_calls>\n<atem:invoke name="' + tools[i][0] + b'">\n', 6, i, 1)], []))
+
+    def names(at, whole, words):
+        """the state after the text at: the names that go on from it, none the start of another, and <|message|> if it is a name"""
+        rest = sorted(x for x in words if x != at and x.startswith(at))
+        texts = []
+        for x in rest:
+            if texts and x.startswith(texts[-1]):
+                continue
+            texts.append(x)
+        s = (0, [((b"" if whole else b" to=") + x[len(at):], names(x, 1, words), None, 0) for x in texts], [(msg, words[at], 0)] if whole else [])
+        if not whole:
+            return s
+        if s not in states:
+            states.append(s)
+        return states.index(s)
+    states[0] = names(b"", 0, {**to, **calls})
+    states[10] = names(b"", 0, calls)
+    return pack_program(states, [(x[1], x[2] | V_XML | V_ATEM) for x in tools])
+
+
 # ============================================================================
 # Matcher
 # ============================================================================
@@ -1623,7 +1680,7 @@ def xml_piece(m, pre, b):
         if pre.st == X_NL:
             return b": " if n.anykeys else first + n.props[pre.b][1] + b": "
         if pre.st == X_ANYNAME:
-            if b == 0x3E and not pre.b >> 4 & 3:
+            if b == n.w.named[0] and not pre.b >> 4 & 3:
                 return b'"'
             return (b"" if pre.d else first + b'"') + escaped(bytes([b]))
         return (b"}" if pre.ws else b"{}") if len(m.stack) == 1 else b""
@@ -1638,9 +1695,10 @@ def xml_piece(m, pre, b):
         if ended:
             return b"null" if n.null and pre.st != 1 and pre.a == 4 else start + b'"'
         f = m.stack[-1]
-        if f.st != 1 or b == END_PAR[k]:        # it may be null yet, or END_PAR
+        end = n.w.end_par
+        if f.st != 1 or b == end[k]:            # it may be null yet, or END_PAR
             return b""
-        return start + escaped(END_PAR[:k]) + (b"" if b == 0x0A else escaped(bytes([b])))
+        return start + escaped(end[:k]) + (b"" if b == end[0] else escaped(bytes([b])))
     if ended and m.stack[-1].d == 1:            # (a number: this byte is END_PAR's)
         return b""
     return bytes([b])
@@ -2097,6 +2155,8 @@ class Matcher:
 
     def x_object(self, f, n, b):
         """a = the next property, b = the one being written, c = those its name may be of, d = position, ws: one was written"""
+        w = n.w
+
         def follow(text, st):
             if text[f.d] != b:
                 return REJECT
@@ -2112,7 +2172,7 @@ class Matcher:
                     return REJECT
                 f.d = 1
                 return OK
-            if b == 0x70 and may:
+            if b == w.open_par[1] and may:
                 f.st, f.d = X_OPEN, 2
                 return OK
             if b == 0x2F and can_close(n, f.a):
@@ -2120,7 +2180,7 @@ class Matcher:
                 return OK
             return REJECT
         if f.st == X_OPEN:
-            r = follow(OPEN_PAR, X_ANYNAME if n.anykeys else X_NAME)
+            r = follow(w.open_par, X_ANYNAME if n.anykeys else X_NAME)
             if f.st == X_NAME:
                 f.c = allowed_keys(n, f.a, len(self.stack))
             return r
@@ -2128,7 +2188,7 @@ class Matcher:
             c = 0
             for i, (t, _, _) in enumerate(n.props):
                 if f.c >> i & 1:
-                    if len(t) == f.d and b == 0x3E:
+                    if len(t) == f.d and b == w.named[0]:
                         f.b, f.st, f.d = i, X_NL, 0
                         return OK
                     if f.d < len(t) and t[f.d] == b:
@@ -2138,15 +2198,15 @@ class Matcher:
         if f.st == X_ANYNAME:           # b = the UTF-8 bytes to come, as in a string
             if f.b >> 4 & 3:
                 return utf8_next(f, b)
-            if b == 0x3E and f.d:
+            if b == w.named[0] and f.d:
                 f.st, f.d = X_NL, 0
                 return OK
-            if b < 0x20 or b == 0x3E:
+            if b < 0x20 or b in w.no:
                 return REJECT
             f.d = 1
             return utf8_first(f, b)
         if f.st == X_NL:
-            if b != 0x0A:
+            if b != w.named[1]:
                 return REJECT
             v = n.valnode if n.anykeys else n.props[f.b][2]
             f.a, f.ws, f.d = 0 if n.anykeys else f.b + 1, 1, 0
@@ -2154,11 +2214,11 @@ class Matcher:
             f.b = 0
             return OK if self.push(v) else REJECT
         if f.st == X_END:
-            return follow(END_PAR, X_AFTER)
+            return follow(w.end_par, X_AFTER)
         if f.st == X_AFTER:
             f.st = X_START
             return OK if b == 0x0A else REJECT
-        r = follow(CLOSE_FN, X_DONE)    # X_CLOSE
+        r = follow(w.close_fn, X_DONE)    # X_CLOSE
         return POP_DONE if f.st == X_DONE else r
 
     def x_text(self, f, n, b):
@@ -2166,11 +2226,11 @@ class Matcher:
         it's the start of null, and may be that; 2: it can only be null; 1: a text"""
         if f.b >> 4 & 3:
             return utf8_next(f, b)
-        k, cnt = f.ws, f.a
+        k, cnt, end = f.ws, f.a, n.w.end_par
         ends = f.st < 2 and cnt >= n.minlen and (n.rx is None or rx_accepts(n.rx, f.c))
         ends = ends or n.null and f.st != 1 and cnt == 4
-        if b == END_PAR[k]:
-            if k == len(END_PAR) - 1:
+        if b == end[k]:
+            if k == len(end) - 1:
                 return POP_DONE if ends else REJECT
             if ends or f.st < 2 and n.rx is None and cnt + k + 1 <= n.maxlen:
                 f.ws = k + 1
@@ -2180,15 +2240,15 @@ class Matcher:
         if f.st == 2:
             f.a = cnt + 1
             return OK if null else REJECT
-        cnt += k                        # it was text after all (no pattern takes a newline)
+        cnt += k                        # it was text after all (no pattern takes what END_PAR begins with)
         if k and n.rx or cnt > n.maxlen:
             return REJECT
-        if b == 0x0A:
+        if b == end[0]:
             if not (cnt >= n.minlen or cnt < n.maxlen):
                 return REJECT
             f.a, f.ws, f.st = cnt, 1, 1
             return OK
-        if b < 0x20 and b not in (9, 13):
+        if b < 0x20 and b not in (9, 10, 13):
             return REJECT
         s = 1
         if cnt >= n.maxlen:

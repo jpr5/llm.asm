@@ -723,6 +723,8 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		var err error
 		if segs, program, ok, err = toolPrompt(info, tools, turns, think); !ok {
 			return nil, badRequest("tools", "unsupported_parameter", "tools are not supported for this model")
+		} else if e := (*apiError)(nil); errors.As(err, &e) {
+			return nil, e
 		} else if err != nil {
 			return nil, badRequest("messages", "invalid_value", "the calls in messages: %v", err)
 		}

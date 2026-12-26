@@ -1059,7 +1059,7 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   goes for your own server when others are on the network between you and it: such a VM
   can answer in its place, unless you check [whose machine it is](#whose-machine-it-is)
   or a CA signed the server's certificate for your host name.
-- **No TLS in the no-OS images**: others on the way can read the chat and the token, and with the token
+- **No TLS in the no-OS images** that are released: others on the way can read the chat and the token, and with the token
   use the server. The image answers no request without the token, so it can't be checked first. An answer that you
   check with its receipt can't be changed, and with `--machine-id` it is your machine's.
 - **AK certificate chain** (Azure's vTPM CA to Microsoft's root): reported,
@@ -1144,13 +1144,13 @@ too. On Azure:
   shows that this VM gave this answer to this request. Anybody on the way can still
   read both. For secrecy, run the server in a container with TLS: there the
   evidence names [the key of the connection](#the-tls-key).
-- **With HTTPS (being built, in no release yet).**  An image of
-  `make baremetal-x86-tls` makes a key at every start, before it leaves boot services.  It
-  measures the public half after the model: `tie:tls` in PCR 15, or the fourth digest in
+- **With HTTPS (being built, in no release yet).**  An image built with `NOOS_HTTPS=1`
+  makes a key at every start, before it leaves boot services.  It
+  measures the public half as the last of its measurements: `tie:tls` in PCR 15, or the fourth digest in
   RTMR3.  `tie verify` over https compares that with the key of its own connection.  Somebody in
   between who passes everything on has another key, and fails.  The key says nothing about whose machine it
-  is: that is [`--machine-id`](#whose-machine-it-is).  So far it has only run in QEMU
-  ([x86/baremetal/tls](../x86/baremetal/tls/README.md)).
+  is: that is [`--machine-id`](#whose-machine-it-is).  Evidence that names such a key fails over plain HTTP.
+  Where it has run: [x86/baremetal/tls](../x86/baremetal/tls/README.md).
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
@@ -1205,7 +1205,7 @@ this answer to this request.
 - **Nothing about the GPU.**  These cards have no confidential mode on AWS and sign nothing.  Nobody vouches that the card is genuine.
 - **Nothing is hidden from AWS.**  The instance's memory and the GPU's are not encrypted against it.
 - **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat and the token, and use the server with it.  Changing an answer shows, with a
-  receipt.
+  receipt.  (An image [with HTTPS](#on-aws-with-https) is being built.)
 - The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others), as [above](#the-bare-metal-image): `tie verify` doesn't show them.  A `token=` in `LLM.CFG` is, so somebody who has your evidence
   could try out a weak one.  Give the token in the user data.
 
@@ -1263,7 +1263,7 @@ answer to this request.
 
 - **No chip maker signs.**  Neither Intel, AMD nor Arm has a part in it.  If AWS lies, or somebody has AWS's hypervisor in his hands, the evidence is worth nothing.
 - **Nothing is hidden from AWS.**  The instance's memory is not encrypted against it.  Where that matters, use a confidential VM: there AMD or Intel signs.
-- **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.
+- **Nothing is secret on the way.**  The image has no TLS.  Anybody between you and it can read the chat and the token.  Changing an answer shows, with a receipt.  (An image [with HTTPS](#on-aws-with-https) is being built.)
 - The user data is not measured, neither its token nor its settings (`TIE_WATCHDOG` and the others): `tie verify` doesn't show them.
 
 `tie verify` takes it only with `--attest-platform nitrotpm`, and says whose word it is.
@@ -1300,6 +1300,26 @@ The code is `x86/baremetal/platform/nitro.asm`, shared with the GPU image, and `
 **Tested** with `make test-baremetal-nitro-x86` and `make test-baremetal-nitro-a64`, under QEMU, with a software TPM that answers AWS's command and a test
 root in place of AWS's.  QEMU's ARM machine has no TPM with the registers of AWS's, so there the driver talks to a test program through a page of
 memory.  A changed image, model or `LLM.CFG` starts and serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
+
+### On AWS with HTTPS
+
+In no release yet, and off unless you build with `NOOS_HTTPS=1`: nobody outside has read it so far ([what to look at](../x86/baremetal/tls/REVIEW.md)).  It
+is there for the x86-64 images, a GPU's and the CPU's.
+
+- **The key is the last event in PCR 15**, `tls`, after the model, the GPU's firmware and a second model file.  AWS signs that with the rest.  `tie verify` over https
+  holds it to the key of its own connection.
+- **Give `--machine-id`.**  Somebody with an instance of the same image has evidence that is as good, for a key of theirs.  `tie start` gives it.
+- **AWS is still trusted.**  The key is in the instance's memory, which isn't encrypted against AWS.  HTTPS keeps others on the way out, not AWS.
+- **Without a TPM, or outside AWS,** the image serves HTTPS too, and nothing vouches for its key: `/v1/attestation` is a 404, and `tie verify` fails.
+
+```bash
+tie verify --attest https://HOST:8443 --insecure-tls --token "" --attest-platform nitrotpm \
+    --expect IMAGE.img.expect.json --machine-id i-… --save proof
+```
+
+`--insecure-tls` because no CA signed the certificate: the evidence names its key.  When everything passes, `proof/server.crt` is the certificate, [for other programs](START.md#using-the-server).
+
+**Tested** with `make test-baremetal-tls-nitro-x86`: the tests of the images without HTTPS, over HTTPS, with somebody in between who passes the evidence on.
 
 ### On Google Cloud's Intel TDX
 

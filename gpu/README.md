@@ -91,6 +91,7 @@ family's stick (`gpu.yml`, `usb`). The layers, each behind one interface:
 
 | layer | what | interface |
 |---|---|---|
+| HTTPS, a build option in no release | `NOOS_HTTPS=1` for `bm.sh`, `image.sh` or `scripts/tie build`: [x86/baremetal/tls](../x86/baremetal/tls/README.md) |
 | platform | TIE's `x86/baremetal/platform`, as in `make baremetal-x86`, and what [attests on AWS](../docs/ATTESTATION.md#on-awss-gpu-instances) (`nitro.asm`, `make baremetal-gpu-objs`): UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |

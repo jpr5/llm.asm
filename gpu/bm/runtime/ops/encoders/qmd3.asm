@@ -960,6 +960,16 @@ enc_maybe_split:
     push rbx
     mov rbx,rcx
     mov word [rbx+GRA_WFI+2],1
+%ifdef OPS_SLOTS
+    mov eax,[rel g_cur_next]            ; its last launch as it is without the segment's end (enc_again)
+    dec eax
+    imul rax,rax,SLOT_BYTES
+    lea rcx,[rel g_host]
+    add rax,rcx
+    mov [rel g_seam],rax
+    mov ecx,[rax+11*4]
+    mov [rel g_seam_dw],ecx
+%endif
     call enc_end
     mov rdi,rbx
     call enc_submit
@@ -969,6 +979,35 @@ enc_maybe_split:
     mov word [rbx+GRA_WFI],1
     pop rbx
 .r: ret
+
+%ifdef OPS_SLOTS
+; enc_again(rdi = a dynamic graph that has run, and no other was recorded since) -> rax 0 | -1: made one
+; chain when it was run in two segments, so that enc_run runs all of it again
+enc_again:
+    cmp word [rdi+GRA_WFI+2],0
+    jne .two
+    xor eax,eax
+    ret
+.two:
+    push rbx
+    mov rbx,rdi
+    mov [rel g_cur],rbx
+    mov word [rbx+GRA_WFI+2],0
+    mov eax,[rbx+GRA_SLOT0]
+    add eax,[rbx+GRA_N]
+    sub eax,DYN_SLOT0
+    mov [rbx+GRA_N],eax
+    mov dword [rbx+GRA_SLOT0],DYN_SLOT0
+    mov rcx,[rel g_seam]                ; the first segment's end is a launch like the others again
+    mov eax,[rel g_seam_dw]
+    mov [rcx+11*4],eax
+    mov dword [rcx+24*4],0
+    mov dword [rcx+25*4],0
+    mov qword [rcx+26*4],0
+    call enc_end
+    pop rbx
+    ret
+%endif
 
 ; enc_flush() -> eax 1 | 0: every GPU cache invalidated after the code is
 ; written (once, after the first graphs)
@@ -1049,6 +1088,11 @@ g_fam_arm:      resq 1                  ; gpu/bm/cc: cc_arm, cc_turn (else 0)
 g_fam_turn:     resq 1
 g_stamps:       resq 1
 g_prof_run:     resd 1
+%ifdef OPS_SLOTS
+global enc_again
+g_seam:         resq 1                  ; the first segment's last launch, and its word 11
+g_seam_dw:      resd 1
+%endif
 alignb 64
 g_host:         resb MAX_SLOTS * SLOT_BYTES
 alignb 8

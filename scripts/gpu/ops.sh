@@ -61,7 +61,7 @@ nasm -Werror -f elf64 -DOPS_LANES -DOPS_SLOTS $inc -o "$out/graph.o" "$ops/graph
 # in a pass, runtime/ops/slots.inc)
 nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS $([ -n "${STATE_HOST:-}" ] || echo -DSTATE_VRAM) $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
-nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
+nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 # (macros first, in a run of its own: assembled from the source at once, the pack takes nasm more than 4 GB of memory)
 nasm -E -DOPS_DRAFT $inc -o "$out/ops_pack.i" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/ops_pack.o" "$out/ops_pack.i"

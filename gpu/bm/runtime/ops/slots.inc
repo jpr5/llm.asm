@@ -3,28 +3,34 @@
 ; (included by prog.asm with OPS_SLOTS: the sm86 build).  So far only tieops'
 ; "slots" command runs it, for Qwen3; without sl_n nothing here does anything.
 ;
-; A pass takes one row from each request.  It is recorded like a prompt's chunk
-; of so many tokens, in the chunk's buffers.  Products, norms and activations
-; go by row and don't ask whose it is.  An op that reads or writes a request's
-; own state (a K_STATE field in its call: RoPE with its caches, attention) is
-; recorded once a row, as one token's: on that row, on that request's part of
-; the state, and with a state block of its own that has its position.  The head
-; runs once a row too.
+; A pass takes one row from each request that writes, and with them a piece of one new
+; prompt: rows of one request at positions one after the other.  It is recorded like a
+; prompt's chunk of so many tokens, in the chunk's buffers.  Products, norms and
+; activations go by row and don't ask whose it is.  An op that reads or writes a request's
+; own state (a K_STATE field in its call: RoPE with its caches, attention) is recorded once
+; a request, on its rows, on its part of the state, and with a state block of its own that
+; has its position: as one token's, or as a chunk's.  The head runs once a request too.
+;
+; While the same requests write and no piece is read, the graph stays: a pass changes only
+; the state blocks and the ids.
 ;
 ; Which rows of a matrix a call reads (wsel) goes by what the token is, not by
 ; how many there are: a prompt's tokens read exact mode's Q8_0 rows of a Q6_K
 ; matrix, a generated one its own rows, also beside others.  So in exact mode a
-; request's logits are the bytes it has alone.  In fast mode a chunk's kernels
-; round differently from a step's.
+; request's logits are the bytes it has alone.  Where a pass has rows of both kinds, such a
+; matrix is one product for each (sl_mat2).  In fast mode a chunk's kernels round differently
+; from a step's.
 ; ============================================================================
 %define SL_MAX          16
-%define SL_STATE        0x400           ; in the state block: 64 bytes a row, its request's block as one
-%define SL_BLOCK        64              ; token's, and at 32 the head's (B: the rows up to its own)
+%define SL_STATE        0x400           ; in the state block: 64 bytes a request of the pass, its block as a call of its
+%define SL_BLOCK        64              ; own has it, and at 32 the head's (B: the rows up to its last)
+%define SL_FAST_MIN     33              ; fast mode: the kernels that give attention's rows as float32 take so many
 %define SL_FLD          8               ; state fields of a call at most
 %define SL_Q            2               ; calls recorded together, row by row (RoPE and its attention: one kernel in fast mode)
 
-extern ops_act_wrote, ops_has_f32, ops_want_f32
+extern ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n
 global sl_n, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
+global sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
 
 section .data
 align 4
@@ -47,17 +53,39 @@ sl_qnf:         resd SL_Q
 sl_qn:          resd 1
 sl_nf:          resd 1
 sl_on:          resd 1                  ; 1: a pass is recorded
-sl_hrow:        resd 1                  ; the row whose head is
+sl_hrow:        resd 1                  ; the request of the pass whose head is
 sl_cur:         resd 1                  ; the request that g_pos, a prompt and a lone step are for
 sl_lone:        resd 1                  ; 1: the last step was one request's alone
 sl_lt0:         resd 1                  ; two handles for the logits' copies
 sl_lt1:         resd 1
-sl_row:         resd SL_MAX             ; the pass: each row's request, token, position, and the token it chose
+sl_row:         resd SL_MAX             ; the pass: who writes, each one's token; and the token each chose
 sl_tok:         resd SL_MAX
+sl_out:         resd SL_MAX             ; (behind them the piece's, when the prompt ends with it)
+sl_pc_n:        resd 1                  ; the piece: tokens (0: none), whose, 1: the prompt ends with it
+sl_pc_slot:     resd 1
+sl_pc_end:      resd 1
+                resd 1
+sl_pc_ids:      resq 1                  ; and its ids
+sl_segs:        resd 1                  ; the pass's requests: first row, rows, request, position, 1 a prompt's
+sl_first:       resd SL_MAX
+sl_rows:        resd SL_MAX
+sl_who:         resd SL_MAX
 sl_start:       resd SL_MAX
-sl_out:         resd SL_MAX
+sl_pkind:       resd SL_MAX
+sl_all:         resd 1                  ; its rows
+sl_heads:       resd 1                  ; its heads: the first so many requests
+sl_kind:        resd 1                  ; what the rows of the call at hand are: 1 a prompt's (wsel)
+sl_mixed:       resd 1                  ; 1: rows of both kinds
+alignb 8
+sl_tr:          resq 1                  ; the matrix of the product at hand
+sl_opb:         resb OPA_SIZE           ; the call that makes its input
+sl_ids:         resd BIG_CHUNK          ; a pass's ids
 sl_pos:         resd SL_MAX             ; by request
 sl_fin:         resd SL_MAX
+sl_sig:         resd 1 + SL_MAX * 2     ; the graph that stays: requests, each one's name and regime
+sl_sig2:        resd 1 + SL_MAX * 2     ; the one asked for
+sl_sig_dyn:     resd 1                  ; ops_dyn_n as it was recorded (0: none stays)
+sl_kept:        resd 1                  ; passes that ran a graph again
 
 section .text
 ; sl_ask(): before the buffers: sl_n is 0 when this model can't
@@ -192,6 +220,16 @@ sl_record:
     call sl_flush                       ; (a RoPE without its attention)
     test rax,rax
     jnz .r
+    cmp dword [rel sl_mixed],0
+    je .rows
+    cmp dword [rbx+OPA_OP],OP_MATMUL
+    jne .rows
+    mov rdi,[rel sl_tr]
+    call sl_two
+    je .rows
+    mov rdi,rbx
+    call sl_mat2
+    jmp .r
 .rows:
     mov rdi,rbx
     pop rbx
@@ -222,6 +260,181 @@ sl_record:
 .r: pop rbx
     ret
 
+; sl_two(rdi = a matrix) -> ZF 0: a generated token and a prompt's read it in two forms.  Keeps
+; rcx, rdx, rdi, r8
+sl_two:
+    push rcx
+    push rdx
+    push r8
+    push rbx
+    mov dword [rel sl_kind],0
+    mov esi,[rel sl_all]
+    call wsel
+    mov rbx,rax
+    mov dword [rel sl_kind],1
+    mov esi,[rel sl_all]
+    call wsel
+    mov dword [rel sl_kind],0
+    cmp rax,rbx
+    pop rbx
+    pop r8
+    pop rdx
+    pop rcx
+    ret
+
+; sl_apart(rdi, r8 = two matrices) -> ZF 0: in this pass one of them is read in two forms, so
+; they are no one product.  Keeps rcx, rdx, rdi, r8
+sl_apart:
+    cmp dword [rel sl_on],0
+    je .r
+    cmp dword [rel sl_mixed],0
+    je .r
+    call sl_two
+    jne .r
+    xchg rdi,r8
+    call sl_two
+    xchg rdi,r8
+.r: ret
+
+; sl_mat2(rdi = a product's OPA, sl_tr its matrix) -> rax 0 | -1: once for the rows that are
+; generated tokens, once for the prompt's, each on its form of the matrix
+sl_mat2:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov eax,[rel sl_all]
+    mov [rel ops_ctx+OC_B],eax
+    ; its input: float32, or (a held producer that only writes other forms: SwiGLU's in exact mode) made
+    ; for each kind of rows with the product
+    mov edi,[r12+OPA_IN]
+    lea rsi,[rel sl_opb]
+    call ops_take
+    mov r15d,eax
+    test eax,eax
+    jnz .made
+    mov edi,[r12+OPA_IN]
+    mov edx,[r12+OPA_K]
+    call ops_want_f32
+    test rax,rax
+    jnz .fail
+.made:
+    call ops_settle
+    test rax,rax
+    jnz .fail
+    xor ebx,ebx
+.kind:
+    mov [rel sl_kind],ebx
+    mov eax,[rel sl_segs]
+    dec eax                             ; the piece is the last; the others have a row each
+    xor r14d,r14d                       ; first row
+    mov r13d,eax                        ; rows
+    test ebx,ebx
+    jz .go
+    mov r14d,eax
+    mov r13d,[rel sl_all]
+    sub r13d,eax
+.go:
+    xor eax,eax                         ; (one row of a prompt: as a chunk's)
+    cmp r13d,1
+    sete al
+    and eax,ebx
+    mov [rel ops_many],eax
+    test r15d,r15d
+    jz .mul
+    lea rsi,[rel sl_opb]
+    mov edi,r14d
+    mov edx,r13d
+    call sl_part
+    test rax,rax
+    jnz .fail
+    lea rdi,[rel sl_opa]
+    call ops_record
+    test rax,rax
+    jnz .fail
+.mul:
+    mov rsi,r12
+    mov edi,r14d
+    mov edx,r13d
+    call sl_part
+    test rax,rax
+    jnz .fail
+    mov rdi,[rel sl_tr]
+    mov esi,r13d
+    call wsel
+    lea rdi,[rel sl_opa]
+    mov [rdi+OPA_W],rax
+    mov [rdi+OPA_WT],edx
+    mov [rdi+OPA_WSTRIDE],ecx
+    mov [rdi+OPA_WLAY],r8d
+    call ops_record
+    test rax,rax
+    jnz .fail
+    call ops_settle
+    test rax,rax
+    jnz .fail
+    mov dword [rel ops_many],0
+    inc ebx
+    cmp ebx,2
+    jb .kind
+    mov edi,[r12+OPA_OUT]
+    call ops_act_wrote
+    xor eax,eax
+    jmp .r
+.fail:
+    mov rax,-1
+.r: mov dword [rel ops_many],0
+    mov dword [rel sl_kind],0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sl_part(rsi = a call, edi = row, edx = rows) -> rax 0 | -1: sl_opa, the same on those rows alone
+sl_part:
+    push rbx
+    push r12
+    push r13
+    mov r12d,edi
+    lea r13,[rel sl_opa]
+    mov rdi,r13
+    mov ecx,OPA_SIZE
+    rep movsb
+    mov [r13+OPA_ROWS],edx
+    xor ebx,ebx
+.act:
+    lea r8,[r13+OPA_IN+rbx*4]
+    cmp ebx,3
+    jb .slot
+    lea r8,[r13+OPA_A3+rbx*4-12]
+.slot:
+    mov edi,[r8]
+    cmp edi,NO_ACT
+    je .n
+    push r8
+    mov esi,r12d
+    call sl_view
+    pop r8
+    cmp eax,NO_ACT
+    je .bad
+    mov [r8],eax
+.n: inc ebx
+    cmp ebx,8
+    jb .act
+    xor eax,eax
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.bad:
+    mov dword [rel ops_err],13
+    mov rax,-1
+    jmp .r
+
 ; sl_hold(rdi = OPA): kept for sl_flush, with its state fields
 sl_hold:
     mov rsi,rdi
@@ -243,7 +456,7 @@ sl_hold:
     inc dword [rel sl_qn]
     ret
 
-; sl_flush() -> rax 0 | -1: the calls held, for each row all of them
+; sl_flush() -> rax 0 | -1: the calls held, for each request all of them, on its rows
 sl_flush:
     cmp dword [rel sl_qn],0
     jne .go
@@ -257,7 +470,7 @@ sl_flush:
     push r15
     push qword [rel ops_ctx+OC_START]
     sub rsp,8
-    mov eax,[rel sl_q+OPA_ROWS]
+    mov eax,[rel sl_all]
     mov [rel ops_ctx+OC_B],eax
     xor ebx,ebx                         ; what they read as float32, and no other form anyone's
 .in:
@@ -274,50 +487,41 @@ sl_flush:
     call ops_settle
     test rax,rax
     jnz .fail
-    xor r12d,r12d                       ; row
-.row:
+    lea r13,[rel sl_opa]
+    xor r12d,r12d                       ; request of the pass
+.seg:
     lea rcx,[rel sl_start]
     mov eax,[rcx+r12*4]
     mov [rel ops_ctx+OC_START],eax
+    lea rcx,[rel sl_rows]
+    mov r14d,[rcx+r12*4]
+    xor eax,eax                         ; (one row of a prompt: as a chunk's)
+    cmp r14d,1
+    sete al
+    lea rcx,[rel sl_pkind]
+    and eax,[rcx+r12*4]
+    mov [rel ops_many],eax
     xor ebx,ebx                         ; call
 .call:
     imul ecx,ebx,OPA_SIZE
     lea rsi,[rel sl_q]
     add rsi,rcx
-    lea rdi,[rel sl_opa]
-    mov ecx,OPA_SIZE
-    rep movsb
-    lea r13,[rel sl_opa]
-    mov dword [r13+OPA_ROWS],1
+    lea rcx,[rel sl_first]
+    mov edi,[rcx+r12*4]
+    mov edx,r14d
+    call sl_part
+    test rax,rax
+    jnz .fail
     mov eax,r12d
     shl eax,6                           ; SL_BLOCK
     add eax,SL_STATE
     mov [r13+OPA_STATE],eax
-    xor r14d,r14d                       ; its activations: this row
-.act:
-    lea r15,[r13+OPA_IN+r14*4]
-    cmp r14d,3
-    jb .slot
-    lea r15,[r13+OPA_A3+r14*4-12]
-.slot:
-    mov edi,[r15]
-    cmp edi,NO_ACT
-    je .act_n
-    mov esi,r12d
-    call sl_view
-    cmp eax,NO_ACT
-    je .bad
-    mov [r15],eax
-.act_n:
-    inc r14d
-    cmp r14d,8
-    jb .act
     imul ecx,ebx,16 * SL_FLD            ; its state: this request's
     lea rsi,[rel sl_qf]
     add rsi,rcx
     lea rcx,[rel sl_qnf]
     mov ecx,[rcx+rbx*4]
-    lea rax,[rel sl_row]
+    lea rax,[rel sl_who]
     mov eax,[rax+r12*4]
 .fld:
     dec ecx
@@ -336,17 +540,23 @@ sl_flush:
     inc ebx
     cmp ebx,[rel sl_qn]
     jb .call
-    call ops_settle                     ; (what is held goes out while this row's position stands)
+    mov [rel ops_ctx+OC_B],r14d         ; the last one's output as float32: a chunk's attention has other forms too
+    mov edi,[r13+OPA_OUT]
+    mov edx,[r13+OPA_K]
+    call ops_want_f32
+    test rax,rax
+    jnz .fail
+    call ops_settle                     ; (what is held goes out while this request's position stands)
     test rax,rax
     jnz .fail
     mov edi,[r13+OPA_OUT]
     call ops_has_f32
     test eax,eax
     jz .bad
+    mov dword [rel ops_many],0
     inc r12d
-    lea rax,[rel sl_q]
-    cmp r12d,[rax+OPA_ROWS]
-    jb .row
+    cmp r12d,[rel sl_segs]
+    jb .seg
     ; the whole activations were written, through their rows
     xor ebx,ebx
 .out:
@@ -364,6 +574,7 @@ sl_flush:
 .fail:
     mov rax,-1
 .r: mov dword [rel sl_qn],0
+    mov dword [rel ops_many],0
     add rsp,8
     pop qword [rel ops_ctx+OC_START]
     pop r15
@@ -373,7 +584,7 @@ sl_flush:
     pop rbx
     ret
 
-; sl_view(edi = handle, esi = row) -> eax = a handle on that row alone, or NO_ACT
+; sl_view(edi = handle, esi = row) -> eax = a handle on the rows from that one on, or NO_ACT
 sl_view:
     push rbx
     push r12
@@ -451,10 +662,39 @@ sl_put:
 sl_select.r:
     ret
 
-; sl_step(edi = rows) -> eax 0 | -1 (ops_failed): a token of each of so many requests (sl_row:
-; the request, sl_tok: its token; no request twice) -> sl_out: the ones after them.
-; The caller keeps every position below the context
+; sl_piece(edi = tokens a prompt still has, esi = as many as a piece may have) -> eax: how many the
+; next one takes, 0: none, the prompt has to be read alone (fast mode has no kernels for a few)
+sl_piece:
+    mov eax,edi
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .few
+    cmp esi,SL_FAST_MIN
+    jae .big
+    mov esi,SL_FAST_MIN
+.big:
+    cmp edi,SL_FAST_MIN
+    jb .alone
+    lea ecx,[rsi+SL_FAST_MIN]           ; (the rest is a piece too)
+    cmp edi,ecx
+    jb .r
+    mov eax,esi
+.r: ret
+.alone:
+    xor eax,eax
+    ret
+.few:
+    cmp eax,esi
+    cmova eax,esi
+    ret
+
+; sl_step(edi = writers) -> eax 0 | -1 (ops_failed): a token of each of so many requests (sl_row:
+; the request, sl_tok: its token; no request twice), and beside them sl_pc_n tokens of a prompt
+; (0: none; sl_pc_slot, sl_pc_ids; sl_pc_end 1: its last) -> sl_out: the ones after them.
+; The caller keeps every position below the context, writers and piece at SL_MAX requests, and
+; all rows at a chunk's
 sl_step:
+    cmp dword [rel sl_pc_n],0
+    jne .piece
     cmp edi,1
     ja .pass
     push rbx
@@ -465,27 +705,89 @@ sl_step:
     call lo_step
     mov [rel sl_out],eax
     pop rbx
+.lone:
     xor eax,eax
     cmp dword [rel ops_failed],0
     je .r1
     dec eax
 .r1:
     ret
+.piece:
+    test edi,edi
+    jnz .pass
+    push rbx                            ; nobody writes: the prompt's own graph
+    mov dword [rel sl_lone],1
+    mov edi,[rel sl_pc_slot]
+    call sl_select
+    mov rdi,[rel sl_pc_ids]
+    mov esi,[rel sl_pc_n]
+    call lo_prefill
+    call lo_head
+    mov [rel sl_out],eax
+    pop rbx
+    jmp .lone
 .pass:
     push rbx
     push r12
     push r13
-    mov r12d,edi
+    mov r12d,edi                        ; writers
     mov dword [rel sl_lone],0
     mov byte [rel g_stage_zero],0
     call sl_put
     call sl_keep_room
     test rax,rax
     jnz .fail
-    ; each row's blocks, and its id
+    ; the requests of the pass: a row of each writer, then the piece
+    xor ebx,ebx
+.wr:
+    lea rcx,[rel sl_row]
+    mov eax,[rcx+rbx*4]
+    lea rcx,[rel sl_who]
+    mov [rcx+rbx*4],eax
+    lea rcx,[rel sl_first]
+    mov [rcx+rbx*4],ebx
+    lea rcx,[rel sl_rows]
+    mov dword [rcx+rbx*4],1
+    lea rcx,[rel sl_pkind]
+    mov dword [rcx+rbx*4],0
+    lea rcx,[rel sl_tok]
+    mov eax,[rcx+rbx*4]
+    lea rcx,[rel sl_ids]
+    mov [rcx+rbx*4],eax
+    inc ebx
+    cmp ebx,r12d
+    jb .wr
+    mov [rel sl_segs],r12d
+    mov [rel sl_all],r12d
+    mov [rel sl_heads],r12d
+    mov dword [rel sl_mixed],0
+    mov eax,[rel sl_pc_n]
+    test eax,eax
+    jz .segs
+    mov dword [rel sl_mixed],1
+    inc dword [rel sl_segs]
+    add [rel sl_all],eax
+    mov edx,[rel sl_pc_end]
+    add [rel sl_heads],edx
+    lea rcx,[rel sl_first]
+    mov [rcx+rbx*4],ebx
+    lea rcx,[rel sl_rows]
+    mov [rcx+rbx*4],eax
+    lea rcx,[rel sl_pkind]
+    mov dword [rcx+rbx*4],1
+    lea rcx,[rel sl_who]
+    mov edx,[rel sl_pc_slot]
+    mov [rcx+rbx*4],edx
+    lea rdi,[rel sl_ids]
+    lea rdi,[rdi+rbx*4]
+    mov rsi,[rel sl_pc_ids]
+    mov ecx,eax
+    rep movsd
+.segs:
+    ; each one's blocks
     xor ebx,ebx
 .blk:
-    lea rcx,[rel sl_row]
+    lea rcx,[rel sl_who]
     mov eax,[rcx+rbx*4]
     lea rcx,[rel sl_pos]
     mov edx,[rcx+rax*4]
@@ -496,25 +798,28 @@ sl_step:
     mov [rel fin_hit],ecx
     push rax
     push rdx
-    lea rsi,[rel sl_tok]
-    lea rsi,[rsi+rbx*4]
-    mov ecx,1
+    lea rcx,[rel sl_first]
+    mov eax,[rcx+rbx*4]
+    lea rsi,[rel sl_ids]
+    lea rsi,[rsi+rax*4]
+    lea rcx,[rel sl_rows]
+    mov ecx,[rcx+rbx*4]
+    push rsi
     call fin_tokens
+    pop rsi
     pop rdx
     pop rax
     lea rcx,[rel sl_fin]
-    mov esi,[rel fin_hit]
-    mov [rcx+rax*4],esi
-    lea rcx,[rel sl_tok]
-    mov esi,[rcx+rbx*4]
-    mov rcx,[rel ops_ctx+OC_IDS]
-    mov [rcx+rbx*4],esi
+    mov r8d,[rel fin_hit]
+    mov [rcx+rax*4],r8d
+    mov esi,[rsi]
     mov r13d,ebx
     shl r13d,6                          ; SL_BLOCK
     add r13d,SL_STATE
     add r13,[rel ops_ctx+OC_STATE]
     mov rdi,r13
-    mov ecx,1
+    lea rcx,[rel sl_rows]
+    mov ecx,[rcx+rbx*4]
     push rsi
     push rdx
     mov r8d,[rel ops_ctx+OC_FAM]
@@ -522,43 +827,65 @@ sl_step:
     pop rdx
     pop rsi
     lea rdi,[r13+32]
-    lea ecx,[rbx+1]
+    lea rcx,[rel sl_rows]
+    mov eax,[rcx+rbx*4]
+    lea rcx,[rel sl_first]
+    mov ecx,[rcx+rbx*4]
+    add ecx,eax
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
     inc ebx
-    cmp ebx,r12d
+    cmp ebx,[rel sl_segs]
     jb .blk
     mov rdi,[rel ops_ctx+OC_STATE]      ; and the pass's: so many rows
-    mov esi,[rel sl_tok]
+    mov esi,[rel sl_ids]
     xor edx,edx
-    mov ecx,r12d
+    mov ecx,[rel sl_all]
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
     mov rdi,[rel ops_ctx+OC_STATE]
     mov esi,SL_STATE + SL_MAX * SL_BLOCK
     call fam_send
     mov rdi,[rel ops_ctx+OC_IDS]
-    lea esi,[r12*4]
+    lea rsi,[rel sl_ids]
+    mov ecx,[rel sl_all]
+    rep movsd
+    mov rdi,[rel ops_ctx+OC_IDS]
+    mov esi,[rel sl_all]
+    shl esi,2
     call fam_send
     sfence
-    lea rax,[rel sl_tok]
+    lea rax,[rel sl_ids]
     mov [rel ops_run_ids],rax
-    ; the graph
+    ; the graph: the last one, when it is the same requests' and still there
+    call sl_same
+    test eax,eax
+    jz .record
+    lea rdi,[rel g_pf]
+    call ops_again
+    test rax,rax
+    jnz .graph
+    inc dword [rel sl_kept]
+    jmp .run
+.record:
+    mov dword [rel sl_sig_dyn],0
     mov dword [rel g_chunk],1
     xor edi,edi
     call acts_mode
     test rax,rax
     jnz .graph
-    mov dword [rel ops_ctx+OC_START],0  ; (no call goes by it but a row's own: sl_flush)
-    mov [rel ops_ctx+OC_B],r12d
+    mov dword [rel ops_ctx+OC_START],0  ; (no call goes by it but a request's own: sl_flush)
+    mov eax,[rel sl_all]
+    mov [rel ops_ctx+OC_B],eax
     lea rdi,[rel g_pf]
     mov esi,GK_BATCH
     mov edx,1
     call ops_begin
     mov dword [rel sl_qn],0
     mov dword [rel sl_nf],0
+    mov dword [rel sl_kind],0
     mov dword [rel sl_on],1
-    mov edi,r12d
+    mov edi,[rel sl_all]
     call record_forward
     test rax,rax
     jnz .graph
@@ -604,12 +931,17 @@ sl_step:
     jnz .graph
 .head_n:
     inc ebx
-    cmp ebx,r12d
+    cmp ebx,[rel sl_heads]
     jb .head
     call ops_end
     test rax,rax
     jnz .graph
     mov dword [rel sl_on],0
+    cmp dword [rel sl_mixed],0
+    jne .run
+    mov eax,[rel ops_dyn_n]             ; (a piece's kernels go by its position: that graph is for once)
+    mov [rel sl_sig_dyn],eax
+.run:
     lea rdi,[rel g_pf]
     call ops_run
     test eax,eax
@@ -620,14 +952,18 @@ sl_step:
     lfence
     xor ebx,ebx
 .tok:
-    mov eax,ebx
-    shl eax,6
-    add rax,[rel ops_ctx+OC_STATE]
-    mov edx,[rax+SL_STATE+32+8]         ; (pack_out_tok's, for these families)
-    lea rcx,[rel sl_row]
+    lea rcx,[rel sl_who]
     mov eax,[rcx+rbx*4]
-    lea rcx,[rel sl_pos]
-    inc dword [rcx+rax*4]
+    lea rcx,[rel sl_rows]
+    mov ecx,[rcx+rbx*4]
+    lea rdx,[rel sl_pos]
+    add [rdx+rax*4],ecx
+    cmp ebx,[rel sl_heads]
+    jae .tok_n
+    mov ecx,ebx
+    shl ecx,6
+    add rcx,[rel ops_ctx+OC_STATE]
+    mov edx,[rcx+SL_STATE+32+8]         ; (pack_out_tok's, for these families)
     lea rcx,[rel sl_fin]
     cmp dword [rcx+rax*4],0
     je .tok_ok
@@ -635,8 +971,9 @@ sl_step:
 .tok_ok:
     lea rcx,[rel sl_out]
     mov [rcx+rbx*4],edx
+.tok_n:
     inc ebx
-    cmp ebx,r12d
+    cmp ebx,[rel sl_segs]
     jb .tok
     call sl_get
     xor eax,eax
@@ -646,10 +983,58 @@ sl_step:
     call say_graph
 .fail:
     mov dword [rel sl_on],0
+    mov dword [rel sl_sig_dyn],0
     call sl_get
     call run_failed
     mov eax,-1
 .r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sl_same() -> eax 1: g_pf is the pass at hand: the same requests write, in the same order, each
+; where its attention takes the kernels it took then (pack_regime), without a piece, and no other
+; graph was recorded in its place.  Else 0, and the pass at hand is noted (sl_sig)
+sl_same:
+    push rbx
+    push r12
+    sub rsp,8
+    lea r12,[rel sl_sig2]
+    mov eax,[rel sl_segs]
+    mov [r12],eax
+    xor ebx,ebx
+.l: lea rcx,[rel sl_who]
+    mov eax,[rcx+rbx*4]
+    mov [r12+rbx*8+4],eax
+    lea rcx,[rel sl_start]
+    mov edi,[rcx+rbx*4]
+    call pack_regime
+    mov [r12+rbx*8+8],eax
+    inc ebx
+    cmp ebx,[rel sl_segs]
+    jb .l
+    lea rsi,[rel sl_sig2]
+    lea rdi,[rel sl_sig]
+    lea ecx,[rbx*2+1]
+    xor edx,edx
+    repe cmpsd
+    sete dl
+    cmp dword [rel sl_mixed],0
+    jne .no
+    mov eax,[rel sl_sig_dyn]
+    test eax,eax
+    jz .no
+    cmp eax,[rel ops_dyn_n]
+    je .r
+.no:
+    xor edx,edx
+.r: mov ebx,edx
+    lea rsi,[rel sl_sig2]
+    lea rdi,[rel sl_sig]
+    mov ecx,1 + SL_MAX * 2
+    rep movsd
+    mov eax,ebx
+    add rsp,8
     pop r12
     pop rbx
     ret

@@ -43,7 +43,8 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_short, ops_reset_acts, ops_reset
 %ifdef OPS_SLOTS
-global ops_act_wrote, ops_has_f32, ops_want_f32
+global ops_act_wrote, ops_has_f32, ops_want_f32, ops_take, ops_again, ops_dyn_n
+extern enc_again
 %endif
 global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81, ops_row_in, ops_refused, g_own_q8e
 
@@ -130,6 +131,9 @@ ops_act_va:
 ; ops_begin(rdi = graph record, esi = GK_*, edx = 1 dynamic | 0 persistent)
 ; with OC_B / OC_START already set for the graph
 ops_begin:
+%ifdef OPS_SLOTS
+    add [rel ops_dyn_n],edx             ; (dynamic graphs recorded: each is written over the one before)
+%endif
     mov dword [rel g_pending],0
     mov dword [rel g_own_q81],-1
     mov dword [rel g_own_f16p],-1
@@ -660,6 +664,43 @@ ops_act_wrote:
     jz disown
     mov dword [rax+AC_F32],1
     jmp disown
+
+; ops_take(edi = handle, rsi = room for a call) -> eax 1: its held producer, which has no row that
+; writes float32, is the caller's to record now (its rows apart); 0: there is none such
+ops_take:
+    push rbx
+    push r12
+    sub rsp,8
+    mov r12,rsi
+    call act_ptr
+    test rax,rax
+    jz .no
+    mov rbx,rax
+    cmp dword [rbx+AC_PEND],0
+    je .no
+    lea rdi,[rbx+AC_OPA]
+    mov esi,FMT_F32
+    xor edx,edx
+    xor ecx,ecx
+    call select
+    test rax,rax
+    jnz .no
+    mov dword [rbx+AC_PEND],0
+    lea rsi,[rbx+AC_OPA]
+    mov rdi,r12
+    mov ecx,OPA_SIZE
+    rep movsb
+    mov eax,1
+    jmp .r
+.no:
+    xor eax,eax
+.r: add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+ops_again:
+    jmp enc_again
 
 ; ops_want_f32(edi = handle, edx = row length) -> rax 0 | -1: its float32 values, for OC_B rows (a
 ; held producer goes out in a row that writes them, not in its default one)
@@ -1539,6 +1580,10 @@ ops_many:       dd 0                    ; 1: B = 1 takes the B > 1 rows (pack_ta
 ops_share_q81:  dd 0                    ; 1: FMT_Q8_1 is kept in FMT_Q8's storage (pack_forms)
 
 section .bss
+%ifdef OPS_SLOTS
+alignb 4
+ops_dyn_n:      resd 1
+%endif
 alignb 64
 ops_ctx:        resb OC_SIZE
 g_acts:         resb MAX_ACTS * AC_SIZE

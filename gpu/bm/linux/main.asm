@@ -31,9 +31,13 @@
 ;   tieops MODEL.gguf slots START P FILE [START P FILE ..]   up to 16 requests in
 ;                                   one pass of the model (runtime/ops/
 ;                                   slots.inc; Qwen3): each one's first P ids of
-;                                   FILE are its prompt, read alone before pass
-;                                   START, the rest its generated tokens, one a
-;                                   pass; the logits after the prompt and every
+;                                   FILE are its prompt, the rest its generated
+;                                   tokens, one a pass. It comes before pass START;
+;                                   when others write then, its prompt is read
+;                                   beside them, TIE_PIECE=N tokens a pass (1..400;
+;                                   64), after the prompts that came before it, or
+;                                   (TIE_PIECE=0, or fast mode and fewer than 33
+;                                   tokens) alone; the logits after the prompt and every
 ;                                   token to TIE_DUMP_LOGITS, in the order of the
 ;                                   lines "SLOT request ids-read token" on stdout.
 ;                                   TIE_MAX_SEQ: the context of each
@@ -451,6 +455,22 @@ _start:
     mov [rel env+QE_GPU_ALLOC],rax
     jmp .env
 .maxseq12:
+%ifdef OPS_SLOTS
+    mov rax,'TIE_PIEC'                  ; TIE_PIECE=N (slots)
+    cmp [rsi],rax
+    jne .piece_no
+    cmp word [rsi+8],'E='
+    jne .env
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    cmp rax,400                         ; (a chunk has 512 rows: with 32 more, and the writers)
+    ja .env
+    mov [rel sr_piece],eax
+    jmp .env
+.piece_no:
+%endif
 %ifdef OPS_DRAFT
     mov rax,'TIE_LANE'                  ; TIE_LANES=0
     cmp [rsi],rax
@@ -509,6 +529,7 @@ _start:
     cmp eax,16
     ja usage
     extern sl_n, sl_keep, sl_row, sl_tok, sl_out, sl_select, sl_step, sl_show, sl_room
+    extern sl_pc_n, sl_pc_slot, sl_pc_ids, sl_pc_end, sl_piece, sl_kept
     extern ops_failed
     mov [rel sl_n],eax
     mov [rel ngot],rax                  ; (the requests)
@@ -1057,19 +1078,58 @@ slots:
     jb .arg
     xor r13d,r13d                       ; the pass
 .pass:
-    ; prompts of the requests that start here
+    ; the requests that have come: the prompt read whole when nobody writes (or it can't be in
+    ; pieces), else it is the reader, when there is none
     xor r12d,r12d
 .in:
+    lea rcx,[rel sr_live]
+    cmp byte [rcx+r12],0
+    jne .in_n
     lea rcx,[rel sr_start]
     cmp [rcx+r12*4],r13d
+    ja .in_n
+    cmp dword [rel sr_reader],0
     jne .in_n
     mov edi,r12d
     call sl_select
     call [rel ops+LO_RESET]
-    lea rcx,[rel sr_at]
-    mov eax,[rcx+r12*4]
+    xor eax,eax                         ; does anyone write?
+    xor edx,edx
+.any:
+    lea rcx,[rel sr_live]
+    cmp byte [rcx+rax],1
+    jne .any_n
+    lea rcx,[rel sr_at]                 ; (and has a token left)
+    mov ecx,[rcx+rax*4]
+    lea r8,[rel sr_end]
+    cmp ecx,[r8+rax*4]
+    jae .any_n
+    inc edx
+.any_n:
+    inc eax
+    cmp rax,[rel ngot]
+    jb .any
+    lea rcx,[rel sr_p]
+    mov edi,[rcx+r12*4]
+    test edx,edx
+    jz .whole
+    mov esi,[rel sr_piece]
+    test esi,esi
+    jz .whole
+    call sl_piece
+    test eax,eax
+    jz .whole
+    lea eax,[r12+1]
+    mov [rel sr_reader],eax
+    lea rcx,[rel sr_live]
+    mov byte [rcx+r12],2
+    jmp .in_n
+.whole:
     lea rdx,[rel sr_p]
     mov esi,[rdx+r12*4]
+    mov dword [rdx+r12*4],0
+    lea rcx,[rel sr_at]
+    mov eax,[rcx+r12*4]
     add [rcx+r12*4],esi
     lea rdi,[rel idbuf]
     lea rdi,[rdi+rax*4]
@@ -1086,19 +1146,19 @@ slots:
     inc r12d
     cmp r12,[rel ngot]
     jb .in
-    ; a token of each that has one left
+    ; a token of each that writes and has one left
     xor r12d,r12d
     xor ebx,ebx                         ; rows
     xor ebp,ebp                         ; requests still to come
 .row:
-    lea rcx,[rel sr_start]
-    cmp [rcx+r12*4],r13d
-    jbe .here
-    inc ebp
-.here:
     lea rcx,[rel sr_live]
+    cmp byte [rcx+r12],1
+    je .live
     cmp byte [rcx+r12],0
-    je .row_n
+    jne .row_n
+    inc ebp
+    jmp .row_n
+.live:
     lea rcx,[rel sr_at]
     mov eax,[rcx+r12*4]
     lea rdx,[rel sr_end]
@@ -1115,11 +1175,41 @@ slots:
     jmp .row_n
 .ended:
     lea rcx,[rel sr_live]
-    mov byte [rcx+r12],0
+    mov byte [rcx+r12],3
 .row_n:
     inc r12d
     cmp r12,[rel ngot]
     jb .row
+    ; and a piece of the reader's prompt: all that is left when nobody writes
+    mov dword [rel sl_pc_n],0
+    mov eax,[rel sr_reader]
+    test eax,eax
+    jz .no_piece
+    dec eax
+    mov r12d,eax
+    mov [rel sl_pc_slot],eax
+    lea rcx,[rel sr_p]
+    mov eax,[rcx+r12*4]
+    test ebx,ebx
+    jz .take
+    mov edi,eax
+    mov esi,[rel sr_piece]
+    call sl_piece
+.take:
+    mov [rel sl_pc_n],eax
+    lea rcx,[rel sr_p]
+    sub [rcx+r12*4],eax
+    sete dl
+    movzx edx,dl
+    mov [rel sl_pc_end],edx
+    lea rcx,[rel sr_at]
+    mov edx,[rcx+r12*4]
+    add [rcx+r12*4],eax
+    lea rcx,[rel idbuf]
+    lea rcx,[rcx+rdx*4]
+    mov [rel sl_pc_ids],rcx
+    jmp .go
+.no_piece:
     test ebx,ebx
     jnz .go
     test ebp,ebp
@@ -1142,21 +1232,42 @@ slots:
     inc qword [rel nrep]
     xor r12d,r12d
 .say:
+    cmp r12d,ebx
+    jae .said
     mov edi,r12d
     call sl_show
     lea rcx,[rel sl_row]
     mov edi,[rcx+r12*4]
-    lea rcx,[rel sl_out]
-    mov esi,[rcx+r12*4]
-    call slots_said
-    mov edi,-1
-    call sl_show
+    call .one
     inc r12d
-    cmp r12d,ebx
-    jb .say
+    jmp .say
+.said:
+    cmp dword [rel sl_pc_n],0
+    je .next
+    mov eax,[rel sl_pc_n]
+    add [rel sr_pieces],rax
+    cmp dword [rel sl_pc_end],0
+    je .next
+    mov dword [rel sr_reader],0         ; its prompt is read: it writes from the next pass on
+    mov eax,[rel sl_pc_slot]
+    lea rcx,[rel sr_live]
+    mov byte [rcx+rax],1
+    mov edi,r12d
+    call sl_show
+    mov edi,[rel sl_pc_slot]
+    call .one
 .next:
     inc r13d
     jmp .pass
+.one:                                   ; (edi = request, r12 = its place in the pass)
+    lea rcx,[rel sl_out]
+    mov esi,[rcx+r12*4]
+    sub rsp,8
+    call slots_said
+    mov edi,-1
+    call sl_show
+    add rsp,8
+    ret
 .out:
     mov edi,2
     lea rsi,[rel s_sl_pass]
@@ -1171,7 +1282,13 @@ slots:
     mov edi,2
     call write_u64
     mov edi,2
-    lea rsi,[rel s_tok_in]
+    lea rsi,[rel s_sl_read]
+    call write_cstr
+    mov rsi,[rel sr_pieces]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sl_in]
     call write_cstr
     mov rax,[rel t_dec]
     xor edx,edx
@@ -1181,7 +1298,13 @@ slots:
     mov edi,2
     call write_u64
     mov edi,2
-    lea rsi,[rel s_us_nl]
+    lea rsi,[rel s_sl_kept]
+    call write_cstr
+    mov esi,[rel sl_kept]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
     call write_cstr
     call prof_dump
     xor edi,edi
@@ -1807,6 +1930,9 @@ s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|l
 s_sl_slot:   db "SLOT ", 0
 s_sl_pass:   db "slots: ", 0
 s_sl_rows:   db " passes, ", 0
+s_sl_read:   db " tokens written and ", 0
+s_sl_in:     db " read in pieces, in ", 0
+s_sl_kept:   db " us; graphs run again: ", 0
 %endif
 s_no_model:  db "tieops: cannot map the model", 10, 0
 s_cut:       db "tieops: the model file is cut short, or its header is damaged", 10, 0
@@ -1837,15 +1963,24 @@ s_bpp:       db "bench: prefill ", 0
 s_us:        db " tokens us ", 0
 s_btg:       db "; decode ", 0
 
+%ifdef OPS_SLOTS
+section .data
+align 4
+sr_piece:       dd 64
+%endif
+
 section .bss
 dump_path:      resq 1
 sc_len:         resq 1
 %ifdef OPS_SLOTS
 sr_start:       resd 16                 ; slots: a request's first pass, prompt length, next id and end in
-sr_p:           resd 16                 ; idbuf, whether it runs
+sr_p:           resd 16                 ; idbuf (the prompt: what is left of it), where it stands
 sr_at:          resd 16
 sr_end:         resd 16
-sr_live:        resb 16
+sr_live:        resb 16                 ; 0 to come, 2 its prompt is read, 1 it writes, 3 it has ended
+sr_reader:      resd 1                  ; 1 + the request whose prompt is read beside the others
+                resd 1
+sr_pieces:      resq 1
 %endif
 sc_first:       resq 1
 sc_step:        resq 1

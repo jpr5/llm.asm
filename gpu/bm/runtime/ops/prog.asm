@@ -5424,8 +5424,12 @@ wsel:
     jne .r
 %ifdef OPS_SLOTS
 %ifndef SL_PLANT                        ; (test_slots.sh: without this its test has to fail)
-    cmp dword [rel sl_on],0             ; a pass's rows are generated tokens, however many
-    jne .r
+    cmp dword [rel sl_on],0             ; in a pass by what the rows are, however many
+    je .by_rows
+    cmp dword [rel sl_kind],0
+    je .r
+    jmp .alt
+.by_rows:
 %endif
 %endif
     cmp esi,1
@@ -5708,6 +5712,10 @@ do_op:
     je .rec3                            ; (its block has no second one, and a draft's head its own place)
     mov dword [r12+OPA_STATE],HEAD_STATE
 .rec3:
+%ifdef OPS_SLOTS
+    mov rax,[rel g_stk]                 ; (a MATMUL's matrix)
+    mov [rel sl_tr],rax
+%endif
     mov rdi,r12
     call REC_CALL
     jmp .ret
@@ -5769,6 +5777,10 @@ record_stacked:
     mov rdi,[rax+rcx*8]
     lea rax,[rel g_stk]
     mov r8,[rax+rcx*8-8]                ; the previous
+%ifdef OPS_SLOTS
+    call sl_apart                       ; (one that a pass reads in two forms: alone)
+    jne .emit
+%endif
     ; the two matrices' forms for this call (wsel): one type and stride, and
     ; the second right after the first
     push rcx
@@ -5850,6 +5862,11 @@ record_stacked:
     lea rdi,[rel g_opa2]
     mov [rdi+OPA_OUT],eax
 .rec:
+%ifdef OPS_SLOTS
+    lea rax,[rel g_stk]
+    mov rax,[rax+rbx*8]
+    mov [rel sl_tr],rax
+%endif
     lea rdi,[rel g_opa2]
     call REC_CALL
     pop rdx

@@ -1373,21 +1373,25 @@ rows are adjacent in device memory.
 
 ### Several requests in one pass (`tieops slots`)
 
-`runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests.  Only `tieops MODEL slots START P FILE [START P FILE ..]`
-uses it, for Qwen3; the container and the images still run one request at a time.  It hasn't run on a card.
+`runtime/ops/slots.inc` records a pass of the model over one row from each of up to 16 requests, and with them a piece of one new prompt.  Only
+`tieops MODEL slots START P FILE [START P FILE ..]` uses it, for Qwen3; the container and the images still run one request at a time.  It hasn't run on a card.
 
 - The pass is recorded like a prompt's chunk of so many rows.  Ops that only see rows are one launch for all of them.
-- An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request, with the kernels for one token: on its row, on its part of
-  the caches (`g_st_bytes` apart), and with a state block of its own, 64 bytes each from 0x400 on (`OPA_STATE`).  RoPE and attention of one request follow each other, so
-  fast mode's fused kernel takes them.  The head runs once a request.
-- Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`): a prompt's tokens read the Q8_0 rows of a Q6_K matrix, a generated
-  one the Q6_K rows, also beside others.  `newx_rows.inc` has a row for that: `k_x_gr_q6k`, a workgroup row for each token.
+- An op with a state field (`K_STATE`: RoPE with its caches, attention) is recorded once a request: on its rows, on its part of the caches (`g_st_bytes` apart), and with a
+  state block of its own, 64 bytes each from 0x400 on (`OPA_STATE`).  A request that writes takes the kernels for one token; RoPE and attention follow each other, so
+  fast mode's fused kernel takes them.  A piece takes a chunk's.  The head runs once a request that has a token to choose.
+- Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`, `sl_kind`).  In exact mode a prompt's tokens read the Q8_0 rows of a layer that has Q6_K
+  matrices, a generated one the file's own rows, also beside others.  `newx_rows.inc` has a row for several of the latter: `k_x_gr_q6k`, a workgroup row for each token.
+  In a pass with both kinds such a matrix is two products (`sl_mat2`).  Its input is made for each when the op before it writes int8 rows alone, as exact mode's SwiGLU does.
 - So a request's logits in exact mode are the bytes that it has alone.  Fast mode uses a prompt's kernels for the matrices, which round differently from a step's.
-- Prompts are read alone, before the pass in which their request joins.  A graph is recorded for every pass.
+- A prompt that comes while others write is read beside them, `TIE_PIECE` tokens a pass (64; 0: alone, before the others go on), one prompt at a time.  In fast mode a piece has at least 33 tokens:
+  attention's kernels for fewer don't write float32 rows.  A shorter prompt is read alone there.
+- While the same requests write and nobody's prompt is read, the graph stays.  Only state blocks and ids change.  `enc_again` first makes one chain of its two segments.  It's recorded again
+  when a request comes or ends, when attention's kernels change (`pack_regime`), or after any other graph recorded per run, which takes its place.
 - A request that is alone in a pass takes the ordinary decode graph.
 
-`make test-gpu-slots` checks the bytes on the emulator, with requests that come and end at different passes, against each request alone and against the contract's own model.
-It also builds the runtime with the choice of rows made by their number, and has to find that.
+`make test-gpu-slots` checks the bytes on the emulator against each request alone and against the contract's own model: requests that come and end at different passes, prompts that join in the middle and end
+inside a piece or on a piece of one token, a graph that is run again.  It also builds the runtime with the choice of rows made by their number, and has to find that.
 
 ## Kernel packs
 

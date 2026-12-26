@@ -47,8 +47,9 @@ func cmdBuild(args []string) (bool, error) {
 	fs.BoolVar(&b.EmuCheck, "emulated-check", false, "also load the file with the other platform's engine, under emulation (slow)")
 	oneVar(fs, &b.Parts, "parts", "take the engine and the server from this list instead of the release's own (scripts/dist/parts.py)")
 	source := fs.Bool("from-source", false, "compile the engine and the server: runs scripts/tie build in the checkout you are in")
-	gpu := fs.String("gpu", "", "with --form container: also the container for NVIDIA GPUs, nvidia-linux (other GPUs, and disks: only with --from-source)")
-	form := fs.String("form", "server", "container: what --gpu makes")
+	gpu := fs.String("gpu", "", "also a disk without an operating system for these GPUs: nvidia-ga10x (A10G), nvidia-ad10x (L4, L40S), nvidia-gb20x (RTX PRO 6000 Blackwell); "+
+		"with --form container the container for NVIDIA GPUs instead, nvidia-linux")
+	form := fs.String("form", "server", "what --gpu makes: container; gpu: the disks alone")
 	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")
 	row := fs.String("row", "", "only with --from-source")
 	ami := fs.Bool("ami", false, "only with --from-source")
@@ -57,15 +58,26 @@ func cmdBuild(args []string) (bool, error) {
 	if *source {
 		return fromSource(args)
 	}
+	list := func(s string) []string {
+		return slices.DeleteFunc(strings.Split(s, ","), func(x string) bool { return x == "" })
+	}
 	b.GPU = *gpu == imagebuild.GPULinux && *form == "container"
+	if !b.GPU && *form != "container" {
+		b.Disks = list(*gpu)
+	}
+	if *form == "gpu" && !given(fs, "platforms") {
+		*platforms = ""
+	}
 	switch {
 	case *row != "":
 		return false, onlyScript("--row")
-	case *gpu != "" && !b.GPU:
+	case *form == "gpu" && *gpu == "":
+		return false, fmt.Errorf("--form gpu needs --gpu FAMILY[,FAMILY] (%s)", strings.Join(imagebuild.GPUDisks, ", "))
+	case *gpu != "" && !b.GPU && len(b.Disks) == 0:
 		return false, onlyScript("--gpu " + *gpu + " --form " + *form)
 	case *form == "container" && !b.GPU:
 		return false, errors.New("--form container is the GPU container form: give --gpu nvidia-linux")
-	case *form != "server" && !b.GPU:
+	case *form != "server" && *form != "gpu" && !b.GPU:
 		return false, onlyScript("--form " + *form)
 	case *ami:
 		return false, onlyScript("--ami")
@@ -78,12 +90,15 @@ func cmdBuild(args []string) (bool, error) {
 		return false, err
 	}
 	b.Model, b.TemplateAs = l[0], *as
-	list := func(s string) []string {
-		return slices.DeleteFunc(strings.Split(s, ","), func(x string) bool { return x == "" })
-	}
 	b.Platforms, b.Raw = list(*platforms), list(*raw)
 	err := b.Run()
 	return err == nil, err
+}
+
+// given: the option was on the command line.
+func given(fs *flag.FlagSet, name string) (yes bool) {
+	fs.Visit(func(f *flag.Flag) { yes = yes || f.Name == name })
+	return
 }
 
 func onlyScript(option string) error {

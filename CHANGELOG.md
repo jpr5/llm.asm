@@ -5,6 +5,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Unreleased
 
 **New**
+- **`tie build --gpu` makes disk images without an operating system for NVIDIA GPUs,** for the A10G (`nvidia-ga10x`), the L4 and L40S (`nvidia-ad10x`) and Blackwell cards (`nvidia-gb20x`), if the release has published its boot files on their own.  Until now that took a checkout ([docs](docs/build-your-own.md#building)).
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 
 **Faster**

@@ -21,18 +21,7 @@ var bootName = map[string]string{"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"
 // rawFiles are the files of the disk, but for the licences.
 func rawFiles(boot string, efi, cfg []byte, model string, side *modelcrc.Sidecar) []diskFile {
 	l := []diskFile{diskBytes("EFI/BOOT", boot, efi), diskBytes("", "LLM.CFG", cfg)}
-	part := side.Part
-	if part == 0 {
-		part = side.Size
-	}
-	for n, at := 1, int64(0); at < side.Size; n, at = n+1, at+part {
-		name := "MODEL.BIN" // MODEL.BIN.2, .3 ..: the rest of a model that FAT32 holds in parts only
-		if n > 1 {
-			name = fmt.Sprintf("MODEL.BIN.%d", n)
-		}
-		l = append(l, diskPiece(name, model, at, min(part, side.Size-at)))
-	}
-	return append(l, diskBytes("", "MODEL.CRC", side.Marshal()))
+	return append(append(l, pieces("MODEL.BIN", model, side)...), diskBytes("", "MODEL.CRC", side.Marshal()))
 }
 
 // rawConfig is LLM.CFG. It has no token: on a cloud the image takes one from the
@@ -42,11 +31,10 @@ func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, part
 	if machine == "arm64" {
 		engine = "--fast"
 	}
-	s := side.Marshal()
 	return []byte(fmt.Sprintf("mode=server\nmodel=MODEL.BIN\nport=%s\nname=%s\nengine=%s\n"+
 		// what a replay receipt says of the image (docs/RECEIPTS.md, "The model's fingerprint")
-		"model_sha256=%s\nmodel_crc=%02x%02x%02x%02x\nengine_version=%s\nengine_commit=%s\n",
-		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, s[31], s[30], s[29], s[28], parts.Version, parts.Revision))
+		"model_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
+		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.Version, parts.Revision))
 }
 
 // raw writes the image, IMAGE.sha256 and IMAGE.json, and gives the image's path.

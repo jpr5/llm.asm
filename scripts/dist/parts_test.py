@@ -147,11 +147,11 @@ class Parts(unittest.TestCase):
                 f.write(b"\x7fELF gpu")
             self.assertIn("no boot file", self.run_parts("--layout", "DIR/l", "--boot", "arm64=%s/no" % t, *self.refs("q3")))
             p = self.run_parts("--layout", "DIR/l", "--boot", "arm64=%s/a" % t, "--boot", "amd64:qwen3=%s/b" % t, "--boot", "amd64:qwen35:attest=%s/a" % t,
-                               "--boot", "gpu-nvidia-linux=%s/gpu" % t,
+                               "--boot", "gpu-nvidia-linux=%s/gpu" % t, "--boot", "gpu-nvidia-ad10x:disk=%s/b" % t,
                                *self.refs("q3", "q35"))
-        boots = {(x["name"], x["platform"], x["arch"]): x for x in p["parts"] if x["name"].startswith("boot")}
+        boots = {(x["name"], x["platform"], x.get("arch")): x for x in p["parts"] if x["name"].startswith("boot")}
         self.assertEqual(set(boots), {("boot", "linux/arm64", "qwen3"), ("boot", "linux/arm64", "qwen35"), ("boot", "linux/amd64", "qwen3"),
-                                      ("boot-attest", "linux/amd64", "qwen35")})
+                                      ("boot-attest", "linux/amd64", "qwen35"), ("boot-gpu-nvidia-ad10x", "linux/amd64", None)})
         d = os.path.join(self.dir.name, "l")
 
         def blob(x):
@@ -168,6 +168,38 @@ class Parts(unittest.TestCase):
             self.assertEqual(c["rootfs"]["diff_ids"], [sha(gzip.decompress(blob(l))) for l in i["layers"]])
             layers.update({l["digest"]: l for l in i["layers"]})
         self.assertEqual(set(layers), {x["layer"] for x in p["parts"]})     # every part is in it, each once
+
+    def test_firmware(self):
+        # NVIDIA's files are not here: only that another file is refused, and what stands beside them
+        with tempfile.TemporaryDirectory() as t:
+            for n in ("gsp_ga10x.bin", "LICENSE"):
+                with open(os.path.join(t, n), "wb") as f:
+                    f.write(b"another")
+            self.assertIn("is not NVIDIA's of", self.run_parts("--layout", "DIR/l", "--boot", "firmware-nvidia=" + t, *self.refs("q3")))
+        sys.path.insert(0, HERE)
+        import parts
+        pins = {n: (7, hashlib.sha256(b"another").hexdigest()) for n in ("gsp_ga10x.bin", "LICENSE")}
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "gpu"))
+            os.makedirs(os.path.join(t, "scripts", "gpu"))
+            with open(os.path.join(t, "gpu", "firmware.pins"), "w") as f:
+                f.write("version 1.2\n" + "".join("file x/%s %d %s\n" % ((n,) + p) for n, p in pins.items()))
+            with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "scripts", "gpu", "firmware.sh")) as f, \
+                    open(os.path.join(t, "scripts", "gpu", "firmware.sh"), "w") as g:
+                g.write(f.read())
+            for n in pins:
+                with open(os.path.join(t, n), "wb") as f:
+                    f.write(b"another")
+            was, parts.ROOT = parts.ROOT, t
+            try:
+                x, b = parts.firmware(t, "r/n")
+            finally:
+                parts.ROOT = was
+        self.assertEqual((x["name"], x["version"], x["sha256"], x["layer"]), ("firmware-nvidia", "1.2", pins["LICENSE"][1], sha(b)))
+        with tarfile.open(fileobj=io.BytesIO(b)) as l:
+            files = {m.name: l.extractfile(m).read() for m in l}
+        self.assertEqual(list(files), ["GSP.DAT", "NVIDIA/LICENSE.txt", "NVIDIA/README.txt"])
+        self.assertIn(b"driver package 1.2,", files["NVIDIA/README.txt"])
 
     def test_rows(self):
         def rows(m, *gpu):

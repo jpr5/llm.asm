@@ -2,17 +2,136 @@ package imagebuild
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"llm-asm/server/internal/modelcrc"
 )
+
+// A GPU's disk against one of mkimage.sh and firmware.sh install: the same files, the same names of the disk and
+// its partition, and the model in the same place, which the images of all releases share where they are stored.
+func TestGPUDiskAsMkimage(t *testing.T) {
+	for _, x := range []string{"sh", "mkfs.fat", "fsck.fat", "mcopy", "mdir", "mmd", "sgdisk", "sha256sum", "python3"} {
+		if _, err := exec.LookPath(x); err != nil {
+			t.Skip("no " + x)
+		}
+	}
+	if err := exec.Command("stat", "-c", "%s", "/").Run(); err != nil {
+		t.Skip("no GNU stat")
+	}
+	for _, c := range []struct {
+		name             string
+		model, ple, part int
+	}{{"small", 5_000_001, 0, 0}, {"in parts, with a second file", 30 << 20, 13 << 20, 11 << 20}, {"large", 300<<20 + 5, 0, 0}} {
+		dir := t.TempDir()
+		write := func(name string, b []byte) string {
+			f := filepath.Join(dir, name)
+			os.MkdirAll(filepath.Dir(f), 0o755)
+			if err := os.WriteFile(f, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}
+		run := func(name string, args ...string) string {
+			t.Helper()
+			x := exec.Command(name, args...)
+			x.Env = append(os.Environ(), "TZ=UTC", "MTOOLS_SKIP_CHECK=1")
+			out, err := x.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %s %q: %v\n%s", c.name, name, args, err, out)
+			}
+			return string(out)
+		}
+		weights := make([]byte, c.model)
+		rand.New(rand.NewSource(1)).Read(weights)
+		side := func(path string) *modelcrc.Sidecar {
+			s, err := modelcrc.Build(path, 0)
+			if err == nil && c.part > 0 {
+				err = s.Split(int64(c.part))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		efi, cfg, gsp := append([]byte("MZ"), weights[:700_000]...), []byte("mode=server\nmodel=MODEL.GGUF\n"), weights[1000:3_000_000]
+		model := write("weights", weights)
+		s := side(model)
+		crc := s.Marshal()
+		files, large := append(pieces("MODEL.GGUF", model, s), diskBytes("", "MODEL.CRC", crc)), s.Size+int64(len(crc))
+		env := []string{"MODEL_FIRST=yes", "BOOT_NAME=BOOTX64.EFI", "MODEL_CRC=" + write("MODEL.CRC", crc), "LICENSES_DIR=" + filepath.Join(dir, "lic"), "EXTRA_BYTES=" + strconv.Itoa(len(gsp)+4<<20)}
+		if c.ple > 0 {
+			ple := write("ple", weights[7:7+c.ple])
+			p := side(ple)
+			files = append(append(files, pieces("PLE.GGUF", ple, p)...), diskBytes("", "PLE.CRC", p.Marshal()))
+			large += p.Size + int64(len(p.Marshal()))
+			env = append(env, "PLE_FILE="+ple, "PLE_CRC="+write("PLE.CRC", p.Marshal()))
+		}
+		files = append(files, diskBytes("EFI/BOOT", "BOOTX64.EFI", efi), diskBytes("", "LLM.CFG", cfg))
+		for _, n := range []string{"APACHE-2.0.TXT", "BUILD.JSON"} {
+			write("lic/"+n, []byte(n))
+			files = append(files, diskBytes("LICENSES", n, []byte(n)))
+		}
+		files = append(files, diskBytes("NVIDIA", "LICENSE.txt", []byte("l")), diskBytes("NVIDIA", "README.txt", []byte("r")), diskBytes("", "GSP.DAT", gsp))
+
+		theirs, ours := filepath.Join(dir, "theirs.img"), filepath.Join(dir, "ours.img")
+		x := exec.Command("sh", checkout+"aarch64/baremetal/mkimage.sh", theirs, write("BOOTX64.EFI", efi), write("LLM.CFG", cfg), model, "MODEL.GGUF")
+		x.Env = append(os.Environ(), env...)
+		if out, err := x.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, err, out)
+		}
+		run("mmd", "-i", theirs+"@@1M", "::/NVIDIA")
+		for _, f := range [][2]string{{write("g", gsp), "GSP.DAT"}, {write("l", []byte("l")), "NVIDIA/LICENSE.txt"}, {write("r", []byte("r")), "NVIDIA/README.txt"}} {
+			run("mcopy", "-i", theirs+"@@1M", f[0], "::/"+f[1])
+		}
+
+		d, err := gpuFatDisk(efi, cfg, crc, int64(len(gsp)), large, files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		if err := d.write(&b); err != nil {
+			t.Fatal(err)
+		}
+		img := b.Bytes()
+		os.WriteFile(ours, img, 0o644)
+		// the size, the names, and where the model is
+		about := func(img string) string {
+			st, err := os.Stat(img)
+			if err != nil {
+				t.Fatal(err)
+			}
+			guids := regexp.MustCompile(`[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}`)
+			return fmt.Sprint(st.Size(), guids.FindAllString(run("sgdisk", "-p", "-i", "1", img), -1), regexp.MustCompile(`Serial Number is .*`).FindString(run("mdir", "-i", img+"@@1M", "::/")),
+				"\n", strings.ReplaceAll(run("python3", checkout+"scripts/dist/share-aws.py", "regions", img), img, "IMG"))
+		}
+		if x, y := about(ours), about(theirs); x != y {
+			t.Errorf("%s: this disk\n%s\nmkimage.sh's\n%s", c.name, x, y)
+		}
+		if out := run("sgdisk", "-v", ours); !strings.Contains(out, "No problems found") {
+			t.Errorf("%s: sgdisk -v:\n%s", c.name, out)
+		}
+		run("fsck.fat", "-n", "-V", write("part", img[partFirst*sector:len(img)-mebi]))
+		for i, img := range []string{theirs, ours} {
+			to := filepath.Join(dir, "files"+strconv.Itoa(i))
+			os.Mkdir(to, 0o755)
+			run("mcopy", "-s", "-n", "-i", img+"@@1M", "::/", to)
+		}
+		run("diff", "-r", filepath.Join(dir, "files0"), filepath.Join(dir, "files1"))
+		if got, _ := filepath.Glob(filepath.Join(dir, "files1", "*")); len(got) < 7 {
+			t.Errorf("%s: %q", c.name, got)
+		}
+	}
+}
 
 // A disk made here against one that aarch64/baremetal/mkimage.sh makes of the same files:
 // the same files on it, in partitions of the same size and clusters, and the disk tools

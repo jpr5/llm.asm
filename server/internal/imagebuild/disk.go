@@ -2,11 +2,14 @@ package imagebuild
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -65,7 +68,8 @@ type fatFile struct {
 
 type fatDisk struct {
 	mib, perCluster, tableSectors int64
-	id                            [16]byte // what random numbers would be
+	id                            [16]byte    // what random numbers would be
+	names                         [2][16]byte // the disk's and the partition's GUID, if not from id
 	when                          time.Time
 	dirs                          []*fatDir
 	next                          uint32 // the first free cluster
@@ -218,7 +222,35 @@ func (d *fatDisk) entry(dir *fatDir, name string, raw *[11]byte, attr byte, firs
 }
 
 // lay places the files. Folders are at most one within another (EFI/BOOT).
-func (d *fatDisk) lay(files []diskFile) error {
+func (d *fatDisk) lay(files []diskFile) error { return d.place(files, false) }
+
+// layInOrder places them one after the other as they come. A model that is first then lies
+// where the model alone decides, and the disks of all releases can share its blocks where
+// they are stored (scripts/dist/share-aws.py).
+func (d *fatDisk) layInOrder(files []diskFile) error { return d.place(files, true) }
+
+// named takes the names that are drawn at random from a sha256 in hex, as mkimage.sh does.
+func (d *fatDisk) named(sum string) {
+	b, err := hex.DecodeString(sum[56:64])
+	if err != nil {
+		panic(err)
+	}
+	copy(d.id[:], []byte{b[3], b[2], b[1], b[0]})
+	for i := range d.names {
+		h := sum[30*i:]
+		h = h[:12] + "4" + h[12:15] + "8" + h[15:30]
+		b, err := hex.DecodeString(h)
+		if err != nil {
+			panic(err)
+		}
+		slices.Reverse(b[0:4]) // a GUID's first three numbers are little-endian
+		slices.Reverse(b[4:6])
+		slices.Reverse(b[6:8])
+		copy(d.names[i][:], b)
+	}
+}
+
+func (d *fatDisk) place(files []diskFile, inOrder bool) error {
 	byPath := map[string]*fatDir{}
 	var folder func(path string) *fatDir
 	folder = func(path string) *fatDir {
@@ -243,7 +275,7 @@ func (d *fatDisk) lay(files []diskFile) error {
 		x := folder(f.dir)
 		x.files = append(x.files, &fatFile{diskFile: f})
 	}
-	for _, x := range d.dirs { // a folder's entries are far fewer than one cluster holds, or a few
+	place := func(x *fatDir) { // a folder's entries are far fewer than one cluster holds, or a few
 		n := int64(32 * 4)
 		for _, f := range x.files {
 			n += 32 * int64(3+len(f.name)/13)
@@ -251,9 +283,32 @@ func (d *fatDisk) lay(files []diskFile) error {
 		x.first = d.take(n)
 		x.entries = make([]byte, 0, n)
 	}
-	for _, x := range d.dirs {
-		for _, f := range x.files {
-			f.first = d.take(f.size)
+	if inOrder {
+		// what is first keeps its place whatever follows: the root's one cluster, then
+		// each file, and a folder right before the first thing in it
+		place(byPath[""])
+		if d.next != 3 {
+			return fmt.Errorf("too many files for the root folder's one cluster of %d bytes", d.clusterBytes())
+		}
+		done := map[string]int{}
+		for _, f := range files {
+			for i, c := range f.dir + "/" {
+				if x := byPath[f.dir[:i]]; c == '/' && x.first == 0 {
+					place(x)
+				}
+			}
+			x := byPath[f.dir]
+			x.files[done[f.dir]].first = d.take(f.size)
+			done[f.dir]++
+		}
+	} else {
+		for _, x := range d.dirs {
+			place(x)
+		}
+		for _, x := range d.dirs {
+			for _, f := range x.files {
+				f.first = d.take(f.size)
+			}
 		}
 	}
 	if int64(d.next) > d.clusters()+2 {
@@ -323,6 +378,9 @@ func (d *fatDisk) infoSector() []byte {
 
 // guid is a name made from the content, in the form of a random one.
 func (d *fatDisk) guid(n byte) [16]byte {
+	if d.names[n] != [16]byte{} {
+		return d.names[n]
+	}
 	g := d.id
 	g[0] ^= n
 	g[7] = g[7]&0x0f | 0x40
@@ -404,34 +462,30 @@ func (d *fatDisk) write(out io.Writer) error {
 	place := func(c uint32) int64 {
 		return start + (reserved+2*d.tableSectors+int64(c-2)*d.perCluster)*sector
 	}
+	var all []*fatFile // folders too, as they lie on the disk
 	for _, x := range d.dirs {
-		if err := fill(place(x.first)); err != nil {
-			return err
-		}
-		if err := put(x.entries); err != nil {
-			return err
-		}
+		all = append(all, &fatFile{diskBytes("", x.path, x.entries), x.first})
+		all = append(all, x.files...)
 	}
-	for _, x := range d.dirs {
-		for _, f := range x.files {
-			if f.size == 0 {
-				continue
-			}
-			if err := fill(place(f.first)); err != nil {
-				return err
-			}
-			r, err := f.open()
-			if err != nil {
-				return err
-			}
-			n, err := io.Copy(w, io.LimitReader(r, f.size))
-			r.Close()
-			if at += n; err == nil && n != f.size {
-				err = fmt.Errorf("%s changed while the image was written", f.name)
-			}
-			if err != nil {
-				return err
-			}
+	slices.SortStableFunc(all, func(x, y *fatFile) int { return cmp.Compare(x.first, y.first) })
+	for _, f := range all {
+		if f.size == 0 {
+			continue
+		}
+		if err := fill(place(f.first)); err != nil {
+			return err
+		}
+		r, err := f.open()
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(w, io.LimitReader(r, f.size))
+		r.Close()
+		if at += n; err == nil && n != f.size {
+			err = fmt.Errorf("%s changed while the image was written", f.name)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	total := (d.mib + 2) * mebi

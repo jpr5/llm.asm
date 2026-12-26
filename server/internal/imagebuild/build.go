@@ -25,8 +25,9 @@ type Build struct {
 	SHA256, Notice, TemplateAs string
 	Platforms, Raw             []string // Raw: arm64, amd64
 	Eval, Attest               bool
-	GPU                        bool   // also the container for NVIDIA GPUs, on NVIDIA's driver
-	PLE                        string // with GPU: a Qwen4 model's second file
+	GPU                        bool     // also the container for NVIDIA GPUs, on NVIDIA's driver
+	Disks                      []string // also a disk without an operating system for each of these families of GPUs
+	PLE                        string   // with GPU or Disks: a Qwen4 model's second file
 	Push, Out, Parts, LlamaCpp string
 	SkipReference, EmuCheck    bool
 	Command                    string // for BUILD.JSON
@@ -107,11 +108,19 @@ func (b *Build) prepare() error {
 			return refuse("--platforms: linux/arm64 and/or linux/amd64")
 		}
 	}
-	if len(b.Platforms) == 0 && !b.GPU {
+	if len(b.Platforms) == 0 && !b.forGPU() {
 		return refuse("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
 	}
 	if len(b.Platforms) == 0 && (b.Eval || b.Attest || b.Push != "") {
 		return refuse("--eval, --attest and --push are for the container images (--platforms)")
+	}
+	for i, f := range b.Disks {
+		if !slices.Contains(GPUDisks, f) {
+			return refuse("--gpu takes %s", strings.Join(GPUDisks, ", "))
+		}
+		if slices.Contains(b.Disks[:i], f) {
+			return refuse("--gpu names one twice")
+		}
 	}
 	for _, r := range b.Raw {
 		if r != "arm64" && r != "amd64" {
@@ -235,6 +244,9 @@ func place(src, to string) error {
 	return writeFile(to, func(w io.Writer) error { _, err := io.Copy(w, f); return err })
 }
 
+// forGPU: something of it runs on a GPU.
+func (b *Build) forGPU() bool { return b.GPU || len(b.Disks) > 0 }
+
 type program struct {
 	layer  *blob
 	sha256 string
@@ -296,16 +308,22 @@ func (b *Build) Run() error {
 		b.Say("# note: %s", n)
 	}
 	gpuEngine, gpuShape := "", (*shape)(nil)
-	if b.GPU {
+	if b.forGPU() {
 		gpuShape = report.shape(g)
 		if gpuEngine, err = gpuShape.gpuCheck(); err != nil {
 			return err
 		}
 	}
-	if b.PLE != "" && !(b.GPU && report.Arch == "qwen4exp") {
-		return refuse("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
+	if len(b.Disks) > 0 {
+		if err := gpuShape.diskCheck(b.Disks, g.Size); err != nil {
+			return err
+		}
+		b.Say("# note: a machine that starts the image from a disk that isn't NVMe needs about %.0f GB of memory, for the whole model", float64(g.Size)/1e9+1.5)
 	}
-	if st, err := os.Stat(b.PLE); b.GPU && report.Arch == "qwen4exp" && (err != nil || !st.Mode().IsRegular()) {
+	if b.PLE != "" && !(b.forGPU() && report.Arch == "qwen4exp") {
+		return refuse("--ple is a Qwen4 model's second file, for --gpu FAMILY")
+	}
+	if st, err := os.Stat(b.PLE); b.forGPU() && report.Arch == "qwen4exp" && (err != nil || !st.Mode().IsRegular()) {
 		return refuse("a Qwen4 model needs its PLE table: --ple FILE")
 	}
 	weights := filepath.Join(out, b.Name+".gguf")
@@ -392,6 +410,13 @@ func (b *Build) Run() error {
 	for _, r := range b.Raw {
 		if _, err := parts.find("boot", "linux/"+r, arch); err != nil {
 			return err
+		}
+	}
+	for _, f := range b.Disks {
+		for _, n := range []string{"boot-gpu-" + f, firmwarePart} {
+			if _, err := parts.find(n, "linux/amd64", ""); err != nil {
+				return err
+			}
 		}
 	}
 	for _, p := range b.Platforms {
@@ -529,7 +554,22 @@ func (b *Build) Run() error {
 	}
 	first := "server"
 	if len(b.Platforms) == 0 {
-		first = "gpu-container-" + GPULinux
+		if first = "gpu-container-" + GPULinux; !b.GPU {
+			first = "gpu-" + b.Disks[0]
+		}
+	}
+	var ple *pleFile
+	if b.PLE != "" && len(b.Disks) > 0 {
+		if ple, err = readPLE(b.PLE); err != nil {
+			return err
+		}
+	}
+	for _, f := range b.Disks {
+		img, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts)
+		if err != nil {
+			return err
+		}
+		results = append(results, fmt.Sprintf("  GPU image (%s): %s", f, img))
 	}
 	if b.GPU {
 		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts, when)
@@ -573,6 +613,9 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 	gpu := []any{}
 	if b.GPU {
 		gpu = append(gpu, GPULinux)
+	}
+	for _, f := range b.Disks {
+		gpu = append(gpu, f)
 	}
 	return (&Object{}).Set("schema", Schema).Set("name", b.Name).Set("row", b.Name).
 		Set("engine", (&Object{}).Set("version", parts.Version).Set("revision", parts.Revision).Set("source", b.names.source)).

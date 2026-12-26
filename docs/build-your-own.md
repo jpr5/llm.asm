@@ -26,7 +26,8 @@ There are two programs, and they build the same image from the same model.
 | Container for CPUs, `--eval`, `--attest`, `--push` | yes | yes |
 | Without an operating system, `--raw` | yes, if the release published its boot files on their own | yes |
 | Container for NVIDIA GPUs, `--gpu nvidia-linux --form container` | yes | yes |
-| Other GPU images, `--gpu` | not yet | yes |
+| Without an operating system for NVIDIA GPUs, `--gpu FAMILY` | yes, if the release published its boot files on their own | yes |
+| Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | not yet | yes |
 | An AMI, `--ami` | not yet | yes |
 | Rows of our own releases, `--row` | not yet | yes |
 | An engine or a server that you changed | no | yes |
@@ -101,7 +102,8 @@ The options are the same for `scripts/tie build`, but where the table names one 
 | `--skip-reference` | no reference answer |
 | `--from-source` | `tie` only: compile, with `scripts/tie build` |
 | `--attest` | the server image can attest on an AMD SEV-SNP or Intel TDX confidential VM, or on AWS Graviton, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
-| `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. `scripts/tie build --help` has the other GPU forms |
+| `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. `scripts/tie build --help` has the other containers |
+| `--gpu FAMILY` | also the disk without an operating system for an NVIDIA GPU: `nvidia-ga10x` (A10G), `nvidia-ad10x` (L4, L40S), `nvidia-gb20x` (Blackwell), or several with commas.  With `--form gpu` the disks alone.  They carry NVIDIA's firmware for the GPU, unmodified, with NVIDIA's licence beside it: whoever you give a disk to has to get both |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
 | `--llama-cpp COMMIT` | recorded in the manifest |
 | `--emulated-check` | see [What is checked](#what-is-checked) |

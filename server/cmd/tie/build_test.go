@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -586,6 +587,121 @@ func TestBuildPartsHeldToTheirDigests(t *testing.T) {
 	}
 }
 
+// bootFile is the smallest that is a boot file: a header without a section.
+func bootFile(what string) string {
+	b := make([]byte, 0x400)
+	copy(b, "MZ")
+	put := binary.LittleEndian
+	put.PutUint32(b[0x3c:], 0x40)
+	copy(b[0x40:], "PE\x00\x00")
+	put.PutUint16(b[0x44:], 0x8664)
+	put.PutUint16(b[0x54:], 240)   // the optional header
+	put.PutUint16(b[0x58:], 0x20b) // PE32+
+	put.PutUint32(b[0x58+60:], 0x400)
+	put.PutUint32(b[0x58+108:], 16)
+	copy(b[0x200:], what)
+	return string(b)
+}
+
+// The disks for GPUs, from the boot files and NVIDIA's firmware that a release has published.
+func TestBuildGPUDisks(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	m := qwen3Model(t).set("qwen3.attention.key_length", 4, uint32(128))
+	model, table := write(t, b.dir, "model.gguf", string(m.bytes())), write(t, b.dir, "table.gguf", "a table")
+	args := []string{model, "--skip-reference", "--form", "gpu", "--gpu", "nvidia-ga10x,nvidia-ad10x"}
+	if code, out := b.run(args...); code != 2 || !strings.Contains(out, "release 9.8.7 has no published boot file for a disk with nvidia-ga10x") {
+		t.Errorf("no boot file: exit %d\n%s", code, out)
+	}
+	list, err := os.ReadFile(b.parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(gsp string, more ...string) {
+		var p map[string]any
+		json.Unmarshal(list, &p)
+		add := func(name string, l map[string]any) {
+			l["name"], l["platform"] = name, "linux/amd64"
+			p["parts"] = append(p["parts"].([]any), l)
+		}
+		add("boot-gpu-nvidia-ga10x", s.addLayer("BOOTX64.EFI", bootFile("for GA10x")))
+		add("boot-gpu-nvidia-ad10x", s.addLayer("BOOTX64.EFI", bootFile("for AD10x")))
+		fw := s.addLayer(append([]string{"GSP.DAT", gsp, "NVIDIA/LICENSE.txt", "NVIDIA's licence", "NVIDIA/README.txt", "what it is"}, more...)...)
+		fw["version"], fw["sha256"] = "610.43", hexSum([]byte("the firmware"))
+		add("firmware-nvidia", fw)
+		x, _ := json.Marshal(p)
+		b.parts = write(t, b.dir, "parts.json", string(x))
+	}
+	publish("the firmware")
+	code, out := b.run(args...)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	raw, _ := os.ReadFile(model)
+	o := filepath.Join(b.dir, "out")
+	if l, _ := filepath.Glob(o + "/*.oci.tar"); len(l) != 0 {
+		t.Errorf("--form gpu made %q", l)
+	}
+	var images [][]byte
+	for f, boot := range map[string]string{"nvidia-ga10x": bootFile("for GA10x"), "nvidia-ad10x": bootFile("for AD10x")} {
+		disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64-"+f+".img")
+		img, err := os.ReadFile(disk)
+		if err != nil || !strings.Contains(out, "  GPU image ("+f+"): "+disk+"\n") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		images = append(images, img)
+		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-gpu-"+f+".json"))
+		for _, want := range []string{boot, string(manifest), "the firmware", "NVIDIA's licence", "mode=server\nmodel=MODEL.GGUF\nport=8080\nname=my-model\nmodel_sha256=" + hexSum(raw) + "\n", string(raw)} {
+			if want == "" || !bytes.Contains(img, []byte(want)) {
+				t.Errorf("%s: no %.40q on the disk", f, want)
+			}
+		}
+		var about, build struct {
+			SHA256 string
+			GPU    struct {
+				Family   string
+				EFI      string `json:"efi_sha256"`
+				Firmware struct{ SHA256, Source string }
+			}
+			Manifest string `json:"build_manifest_sha256"`
+		}
+		var expect struct{ Config, Manifest string }
+		for name, into := range map[string]any{disk + ".json": &about, filepath.Join(o, "BUILD-gpu-"+f+".json"): &build, disk + ".expect.json": &expect} {
+			x, _ := os.ReadFile(name)
+			if err := json.Unmarshal(x, into); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if about.SHA256 != hexSum(img) || about.Manifest != hexSum(manifest) || about.GPU.Family != f || about.GPU.EFI != hexSum([]byte(boot)) || build.GPU.EFI != about.GPU.EFI ||
+			build.GPU.Firmware.SHA256 != hexSum([]byte("the firmware")) || about.GPU.Firmware.Source != "NVIDIA driver 610.43 gsp_ga10x.bin" {
+			t.Errorf("%s: %+v, %+v", f, about, build)
+		}
+		if expect.Manifest != string(manifest) || !strings.HasPrefix(expect.Config, "mode=server\nmodel=MODEL.GGUF\n") {
+			t.Errorf("%s: what it has to prove: %+v", f, expect)
+		}
+	}
+	// the model is in the same place on both
+	if x, y := bytes.Index(images[0], raw), bytes.Index(images[1], raw); x < 0 || x != y {
+		t.Errorf("the model is at %d and at %d", x, y)
+	}
+	for want, a := range map[string][]string{
+		"--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x": {"--gpu", "amd-v710"},
+		"--gpu names one twice":                                {"--gpu", "nvidia-ga10x,nvidia-ga10x"},
+		"--form gpu needs --gpu FAMILY":                        {"--form", "gpu"},
+		"--ple is a Qwen4 model's second file":                 {"--gpu", "nvidia-ga10x", "--ple", table},
+	} {
+		if code, out := b.run(append([]string{model, "--skip-reference"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
+		}
+	}
+	for what, change := range map[string]func(){"another firmware": func() { publish("another") }, "a file more": func() { publish("the firmware", "more", "x") }} {
+		change()
+		if code, out := b.run(args...); code == 0 || !strings.Contains(out, "not the firmware that the release lists") {
+			t.Errorf("%s: exit %d\n%s", what, code, out)
+		}
+	}
+}
+
 // What is wrong with the options is the script's words, and its exit status.
 func TestBuildRefusalsAsTheScript(t *testing.T) {
 	s := newFakeRegistry(t)
@@ -638,7 +754,7 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 	}
 	// what only this program refuses, before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-ga10x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args

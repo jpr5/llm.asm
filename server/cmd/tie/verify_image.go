@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/imagebuild"
 )
 
@@ -150,6 +151,16 @@ func (p *plainVerify) run(c *common, token string) (bool, error) {
 	if p.image != "" {
 		if man, notRun, err = p.inImage(c, man, result, note); err != nil {
 			return false, err
+		}
+	}
+	if man != nil && (p.url != "" || p.image != "") {
+		own := map[string]string{}
+		for _, k := range orNone(field(man, "engine.own")).keys {
+			own[k] = plain(orNone(field(man, "engine.own")).get(k))
+		}
+		version, _ := field(man, "engine.version").(string)
+		for _, l := range verify.OwnPrograms(version, own) {
+			note("note: %s", l)
 		}
 	}
 	if c.modelFile != "" {

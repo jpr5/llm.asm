@@ -155,7 +155,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `spec` | the version of this format |
 | `model.name` | the name the server gives the model |
 | `model.sha256` | SHA-256 of the model file. `model.ple_sha256`: of its second file (Qwen4's PLE table), only for models that have one |
-| `engine` | `tie`, the release and the source commit. A build that was not made by `tie build` says `unknown` for the version |
+| `engine` | `tie`, the release and the source commit. A build that was not made by `tie build` says `unknown` for the version. `+own` after the version: the image has an engine or a server that its builder compiled ([docs](build-your-own.md#an-engine-that-you-changed)) |
 | `arithmetic` | the version of exact mode's definition, `tie-exact/` and a number ([EXACT.md](EXACT.md#version)). `0.N`: before the final release, where any release can change it and an answer replays only on the same `0.N`; `N` is a count, so 0.10 comes after 0.9. `1`, `2`, ...: from the final release on, where a version is kept |
 | `mode` | always `exact` |
 | `input.sha256` | SHA-256 of the request body as received, before anything is parsed |

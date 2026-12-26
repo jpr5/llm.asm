@@ -127,7 +127,7 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 		cfg += "ple=PLE.GGUF\n"
 	}
 	cfg += fmt.Sprintf("port=%s\nname=%s\nmodel_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
-		env("HTTP_PORT", "8080"), b.Name, sha, crcWord(crc), parts.Version, parts.Revision)
+		env("HTTP_PORT", "8080"), b.Name, sha, crcWord(crc), parts.version(), parts.Revision)
 	if ple != nil {
 		if err := ple.side.Split(partSize); err != nil {
 			return "", "", err
@@ -148,7 +148,7 @@ func (b *Build) gpuDisk(family, out, weights, sha string, side modelcrc.Sidecar,
 	if err != nil {
 		return "", "", err
 	}
-	name := fmt.Sprintf("%s-%s-v%s-amd64-%s.img", b.names.project, b.Name, parts.Version, family)
+	name := fmt.Sprintf("%s-%s-v%s-amd64-%s.img", b.names.project, b.Name, parts.tag(), family)
 	about := (&Object{}).Set("file", name)
 	path = filepath.Join(out, name)
 	b.Say("# writing %s", path)

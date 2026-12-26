@@ -47,7 +47,7 @@ func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, part
 	return []byte(fmt.Sprintf("mode=server\nmodel=MODEL.BIN\nport=%s\nname=%s\nengine=%s\n"+
 		// what a replay receipt says of the image (docs/RECEIPTS.md, "The model's fingerprint")
 		"model_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n",
-		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.Version, parts.Revision))
+		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.version(), parts.Revision))
 }
 
 // raw writes the image, and beside it IMAGE.sha256, IMAGE.json and IMAGE.expect.json (what it has to prove where
@@ -84,7 +84,7 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	if err := d.lay(files); err != nil {
 		return "", "", err
 	}
-	name := fmt.Sprintf("%s-%s-v%s-%s.img", b.names.project, b.Name, parts.Version, disk)
+	name := fmt.Sprintf("%s-%s-v%s-%s.img", b.names.project, b.Name, parts.tag(), disk)
 	path = filepath.Join(out, name)
 	b.Say("# writing %s", path)
 	h := sha256.New()
@@ -99,7 +99,7 @@ func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, ma
 	about := (&Object{}).Set("file", name).Set("bytes", st.Size()).Set("sha256", sum).Set("arch", machine).Set("boot", "uefi").
 		Set("row", b.Name).Set("model", b.Name).Set("quant", b.report.Quant).Set("model_file", "MODEL.BIN").Set("model_check_file", "MODEL.CRC").
 		Set("model_format", "gguf").Set("model_bytes", side.Size).Set("model_sha256", modelSHA).Set("upstream", b.base).
-		Set("upstream_revision", b.baseRev).Set("extra_upstream", "").Set("version", parts.Version).Set("revision", parts.Revision).
+		Set("upstream_revision", b.baseRev).Set("extra_upstream", "").Set("version", parts.version()).Set("revision", parts.Revision).
 		Set("licenses", "MIT AND LicenseRef-Weights").Set("token_baked", false).Set("build_manifest_sha256", strings.TrimPrefix(digestOf(manifest), "sha256:"))
 	if side.Part != 0 {
 		about.Set("model_parts", side.Parts()).Set("model_part_bytes", side.Part)

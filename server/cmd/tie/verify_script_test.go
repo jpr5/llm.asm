@@ -102,6 +102,14 @@ func TestVerify(t *testing.T) {
 		{"another schema", func() { served = strings.Replace(manifest, "tie-build/v1", "x", 1) }, []string{"--url", s.URL}, 1, "FAIL GET /v1/build: schema x\n"},
 		{"no schema", func() { served = `{}` }, []string{"--url", s.URL}, 1, "FAIL GET /v1/build: schema None\n"},
 		{"another answer", func() { answer = strings.Repeat("é\n\x1b", 60) }, []string{"--url", s.URL}, 1, "a server not in exact mode answers otherwise"},
+		{"a server of one's own", func() {
+			served = strings.Replace(manifest, `"n":1.0`, `"engine":{"version":"9.8.7+own","own":{"server linux/amd64":"abcd"}}`, 1)
+		}, []string{"--url", s.URL}, 0, "note: the server (linux/amd64) is NOT release 9.8.7's: whoever built this put in a program of their own, sha256 abcd\n"},
+		{"an engine of one's own", func() {
+			m := strings.Replace(manifest, `"n":1.0`, `"engine":{"version":"9.8.7+own","own":{"engine linux/amd64":"abcd"}}`, 1)
+			put("BUILD.JSON", m)
+			put("labels", fmt.Sprintf(`{"x.build.manifest.sha256":%q}`, hexSum([]byte(m))))
+		}, []string{"--image", "x"}, 0, "note: the engine (linux/amd64) is NOT release 9.8.7's: whoever built this put in a program of their own, sha256 abcd\n"},
 		{"an image", nil, []string{"--image", "x"}, 0, "ok   engine binary is the one the reference was recorded with"},
 		{"an image and its manifest", nil, []string{"--image", "x", "--manifest", good, "--rerun"}, 0, "ok   re-run on linux/amd64: chat text identical"},
 		{"an image and another manifest", nil, []string{"--image", "x", "--manifest", none}, 1, "FAIL /licenses/BUILD.JSON equals"},

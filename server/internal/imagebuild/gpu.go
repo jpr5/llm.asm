@@ -327,7 +327,7 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	}
 	p.layers, p.names = append(p.layers, lic), append(p.names, "/licenses")
 
-	tag := "gpu-" + GPULinux + "-" + b.Name + "-v" + parts.Version
+	tag := "gpu-" + GPULinux + "-" + b.Name + "-v" + parts.tag()
 	c := b.config("server", tag, sha, size, digestOf(text), parts)
 	port := env("HTTP_PORT", "8080")
 	c["Env"] = append([]string{c["Env"].([]string)[0]}, "LISTEN=:"+port, "ENGINE_PATH=/tie-gpu", "ENGINE_DEFAULT_MODE=fast", "MODEL_PATH=/model/model.gguf",

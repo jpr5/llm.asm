@@ -51,11 +51,17 @@ func (p *Part) file() string {
 
 // Parts is what a release published.
 type Parts struct {
-	Version  string `json:"version"`
-	Revision string `json:"revision"`
-	Created  string `json:"created"` // the commit's date
-	List     []Part `json:"parts"`
+	Version  string  `json:"version"`
+	Revision string  `json:"revision"`
+	Created  string  `json:"created"` // the commit's date
+	List     []Part  `json:"parts"`
+	own      *Object // the user's programs, as BUILD.JSON names them (own.go)
+	mark     string  // of an image that has some of them: OwnMark
 }
+
+// version is what an image says it is of, in BUILD.JSON, LLM.CFG and so in receipts; tag is the same for names.
+func (p *Parts) version() string { return p.Version + p.mark }
+func (p *Parts) tag() string     { return p.Version + strings.Replace(p.mark, "+", "-", 1) }
 
 const partMax = 128 << 20 // the largest is NVIDIA's firmware
 

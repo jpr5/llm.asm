@@ -304,8 +304,7 @@ func (b *Build) Run() error {
 	if err != nil {
 		return err
 	}
-	own, err := b.own(parts)
-	if err != nil {
+	if parts.own, err = b.own(parts); err != nil {
 		return err
 	}
 	when, err := time.Parse(time.RFC3339, parts.Created)
@@ -426,6 +425,9 @@ func (b *Build) Run() error {
 		return err
 	}
 	b.Say("# engine and server of release %s (%s)", parts.Version, parts.Revision)
+	for _, k := range parts.own.keys {
+		b.Say("# not the release's, but yours: %s (sha256 %s)", k, parts.own.Get(k))
+	}
 	arch := archBuild[report.Arch]
 	server := "server"
 	if b.Attest {
@@ -516,9 +518,6 @@ func (b *Build) Run() error {
 	}
 
 	m := b.manifest(parts, sha, st.Size(), inSHA, ref)
-	if len(own.keys) > 0 {
-		m.Get("engine").(*Object).Set("own", own)
-	}
 	forms := []string{"server"}
 	if len(b.Platforms) == 0 {
 		forms = nil
@@ -529,9 +528,12 @@ func (b *Build) Run() error {
 	var results []string
 	for _, form := range forms {
 		m.Set("form", form)
+		has := []string{"engine"}
 		if m.Drop("attest"); form == "server" {
 			m.Set("attest", b.Attest)
+			has = append(has, server)
 		}
+		parts := parts.marked(m, has...)
 		text, err := b.writeManifest(m, out, form)
 		if err != nil {
 			return err
@@ -540,7 +542,7 @@ func (b *Build) Run() error {
 		if err != nil {
 			return err
 		}
-		tag := form + "-" + b.Name + "-v" + parts.Version
+		tag := form + "-" + b.Name + "-v" + parts.tag()
 		var platforms []platformImage
 		for _, p := range b.Platforms {
 			i := platformImage{arch: strings.TrimPrefix(p, "linux/"), config: b.config(form, tag, sha, st.Size(), digestOf(text), parts)}
@@ -594,6 +596,8 @@ func (b *Build) Run() error {
 	m.Drop("attest")
 	for _, r := range b.Raw {
 		m.Set("form", "raw-"+r)
+		machine, attests := strings.CutSuffix(r, forCVM)
+		parts := parts.marked(m, map[bool]string{true: "boot-attest", false: "boot"}[attests]+" linux/"+machine)
 		if strings.HasSuffix(r, forCVM) {
 			m.Set("attest", true)
 		}
@@ -608,7 +612,7 @@ func (b *Build) Run() error {
 		m.Drop("attest")
 		results = append(results, fmt.Sprintf("  raw image (%s): %s", r, img))
 		if b.AMI {
-			id, err := b.machineImage(b.amazon, img, sum, r, "", parts.Version)
+			id, err := b.machineImage(b.amazon, img, sum, r, "", parts.version())
 			if err != nil {
 				return err
 			}
@@ -635,13 +639,14 @@ func (b *Build) Run() error {
 		}
 	}
 	for _, f := range b.Disks {
+		parts := parts.marked(m, "boot-gpu-"+f)
 		img, sum, err := b.gpuDisk(f, out, weights, sha, *crc.Sidecar(), ple, m, gpuEngine, parts)
 		if err != nil {
 			return err
 		}
 		results = append(results, fmt.Sprintf("  GPU image (%s): %s", f, img))
 		if b.AMI {
-			id, err := b.machineImage(b.amazon, img, sum, "amd64", gpuCards[f], parts.Version)
+			id, err := b.machineImage(b.amazon, img, sum, "amd64", gpuCards[f], parts.version())
 			if err != nil {
 				return err
 			}
@@ -649,7 +654,7 @@ func (b *Build) Run() error {
 		}
 	}
 	if b.GPU {
-		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts, when)
+		line, err := b.gpuContainer(out, weights, sha, st.Size(), crc.Sidecar(), m, gpuEngine, gpuShape, parts.marked(m, "gpu-"+GPULinux, "server"), when)
 		if err != nil {
 			return err
 		}
@@ -735,7 +740,7 @@ func (b *Build) config(form, tag, sha string, size int64, manifestDigest string,
 		upstream += "@" + b.baseRev
 	}
 	labels := map[string]string{oci + "title": n.project + "-" + form, oci + "source": n.source, oci + "revision": parts.Revision,
-		oci + "version": parts.Version, oci + "created": parts.Created, oci + "licenses": licenses, oci + "ref.name": tag,
+		oci + "version": parts.version(), oci + "created": parts.Created, oci + "licenses": licenses, oci + "ref.name": tag,
 		ns + "model.name": b.Name, ns + "model.quant": b.report.Quant, ns + "model.sha256": sha, ns + "model.bytes": fmt.Sprint(size),
 		ns + "model.format": "gguf", ns + "model.upstream": upstream, ns + "build.manifest.sha256": strings.TrimPrefix(manifestDigest, "sha256:")}
 	if id, repo := os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_REPOSITORY"); id != "" && repo != "" {

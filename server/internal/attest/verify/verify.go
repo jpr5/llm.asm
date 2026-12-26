@@ -590,6 +590,10 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		r.add(!events["manifest"].Absent && events["manifest"].SHA256 == hex.EncodeToString(ms[:]),
 			"measured build manifest is %s", src)
 		var m struct {
+			Engine struct {
+				Version string            `json:"version"`
+				Own     map[string]string `json:"own"`
+			} `json:"engine"`
 			Model struct {
 				SHA256 string `json:"sha256"`
 				PLE    struct {
@@ -607,6 +611,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 			} `json:"reference"`
 		}
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
+			for _, own := range OwnPrograms(m.Engine.Version, m.Engine.Own) {
+				r.note("warn", "%s", own)
+			}
 			if m.Model.SHA256 != "" {
 				r.add(events["model"].SHA256 == m.Model.SHA256,
 					"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))

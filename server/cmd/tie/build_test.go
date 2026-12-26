@@ -699,6 +699,13 @@ func TestBuildGPUDisks(t *testing.T) {
 			t.Errorf("%s: what it has to prove: %+v", f, expect)
 		}
 	}
+	// a boot file of one's own has its mark, and the other card's is the release's
+	mine := write(t, b.dir, "BOOTX64.EFI", bootFile("mine"))
+	if code, out := b.run(model, "--skip-reference", "--form", "gpu", "--gpu", "nvidia-ga10x", "--engine", mine); code != 0 {
+		t.Errorf("a boot file of one's own: exit %d\n%s", code, out)
+	} else if img, err := os.ReadFile(filepath.Join(o, "tie-my-model-v9.8.7-own-amd64-nvidia-ga10x.img")); err != nil || !bytes.Contains(img, []byte("engine_version=9.8.7+own\n")) || !bytes.Contains(img, []byte("mine")) {
+		t.Errorf("a boot file of one's own: %v\n%s", err, out)
+	}
 	// the model is in the same place on both
 	if x, y := bytes.Index(images[0], raw), bytes.Index(images[1], raw); x < 0 || x != y {
 		t.Errorf("the model is at %d and at %d", x, y)
@@ -743,6 +750,52 @@ func TestBuildOwnPrograms(t *testing.T) {
    "linux/amd64"
   ]`) {
 		t.Errorf("another engine: %.300s\n%s", files["asm-llm"], files["licenses/BUILD.JSON"])
+	}
+	// it doesn't pass for the release's: the version has a mark, which a receipt gets from BUILD.JSON or LLM.CFG
+	if !strings.Contains(files["licenses/BUILD.JSON"], `"version": "9.8.7+own"`) || !strings.Contains(out, ":server-my-model-v9.8.7-own)") ||
+		!strings.Contains(out, "# not the release's, but yours: engine linux/amd64 (sha256 "+hexSum([]byte(files["asm-llm"]))+")\n") {
+		t.Errorf("an engine of one's own under the release's version:\n%s\n%s", out, files["licenses/BUILD.JSON"])
+	}
+	list, _ := os.ReadFile(b.parts)
+	var p map[string]any
+	json.Unmarshal(list, &p)
+	l := s.addLayer("BOOTX64.EFI", bootFile("the release's"))
+	l["name"], l["platform"], l["arch"] = "boot", "linux/amd64", "qwen3"
+	p["parts"] = append(p["parts"].([]any), l)
+	list, _ = json.Marshal(p)
+	b.parts = write(t, b.dir, "parts.json", string(list))
+	boot := write(t, b.dir, "BOOTX64.EFI", bootFile("mine"))
+	const plain, marked = "engine_version=9.8.7\n", "engine_version=9.8.7+own\nengine_commit=abab"
+	for _, c := range []struct {
+		args            []string
+		disk, cfg, boot string
+		server          string // the version in the container's BUILD.JSON
+	}{
+		{[]string{"--raw", "amd64", "--engine", boot, "--platforms", "linux/amd64"}, "tie-my-model-v9.8.7-own-amd64.img", marked, "mine", `"version": "9.8.7"`},
+		{[]string{"--raw", "amd64", "--server", server, "--platforms", "linux/amd64"}, "tie-my-model-v9.8.7-amd64.img", plain, "the release's", `"version": "9.8.7+own"`},
+	} {
+		os.RemoveAll(o)
+		code, out := b.run(append([]string{model, "--skip-reference"}, c.args...)...)
+		img, err := os.ReadFile(filepath.Join(o, c.disk))
+		if code != 0 || err != nil || !bytes.Contains(img, []byte(c.cfg)) || !bytes.Contains(img, []byte(c.boot)) {
+			t.Errorf("%q: exit %d, %v\n%s", c.args, code, err, out)
+			continue
+		}
+		expect, _ := os.ReadFile(filepath.Join(o, c.disk+".expect.json"))
+		about, _ := os.ReadFile(filepath.Join(o, c.disk+".json"))
+		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json"))
+		mine := c.cfg == marked
+		for what, text := range map[string][]byte{"expect": expect, "about": about, "manifest": manifest} {
+			if bytes.Contains(text, []byte("9.8.7+own")) != mine {
+				t.Errorf("%q: %s: %s", c.args, what, text)
+			}
+		}
+		if bytes.Contains(manifest, []byte(`"own"`)) != mine {
+			t.Errorf("%q: %s", c.args, manifest)
+		}
+		if text, _ := os.ReadFile(filepath.Join(o, "BUILD-server.json")); !bytes.Contains(text, []byte(c.server)) || bytes.Contains(text, []byte(`"own"`)) == mine {
+			t.Errorf("%q: the container: %s", c.args, text)
+		}
 	}
 	// this tie knows no release: the version is the checkout's, which this test is in
 	args := []string{"build", model, "--name", "my-model", "--base", "o/r", "--license", filepath.Join(b.dir, "LICENSE"), "--out", o, "--skip-reference", "--engine", engine}

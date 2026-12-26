@@ -30,7 +30,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
 
 **If you build it yourself**
-- `tie build --engine FILE` and `--server FILE` build an image with an engine or a server that you compiled ([docs](docs/build-your-own.md#an-engine-that-you-changed)).  They take the place of `--from-source`.
+- `tie build --engine FILE` and `--server FILE` build an image with an engine or a server that you compiled ([docs](docs/build-your-own.md#an-engine-that-you-changed)).  They take the place of `--from-source`.  Such an image has `+own` after its version, in its receipts too, and `tie verify` says which program isn't the release's.
 - `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, in a checkout ([docs](docs/build-your-own.md#how-our-releases-use-it)).  There `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver.
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
 - A no-OS GPU image is now the same, byte for byte, each time it's built from the same files, and the model lies first on its disk.

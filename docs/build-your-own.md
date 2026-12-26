@@ -119,7 +119,7 @@ tie build FILE.gguf --name NAME --base REPO --license FILE --engine llm.asm/buil
 | the engine in a disk without an operating system | `--engine BOOTX64.EFI` or `BOOTAA64.EFI`, with the one `--raw` or `--gpu` disk it's for |
 | the server | `--server FILE` |
 
-`BUILD.JSON` then has the sha256 of each of your programs, under `own` in `engine`, beside the version and commit of the release.  A `tie` that you built from source knows no release.  In a checkout it takes the version and commit from there, needs `--server` too for a container, and takes NVIDIA's firmware from where `sh scripts/gpu/firmware.sh fetch` puts it.
+**Such an image doesn't pass for the release's.**  Its version gets a mark, `0.9.0+own` for example, in `BUILD.JSON`, in a disk's `LLM.CFG` and so in every receipt, and `-own` in its tag and file name.  `BUILD.JSON` has the sha256 of each of your programs in it, under `own` in `engine`, beside the commit of the release.  `tie verify` names them, with their sha256, and says that they aren't the release's.  An image of the same build that has none of your programs in it stays as the release's.  A `tie` that you built from source knows no release.  In a checkout it takes the version and commit from there, needs `--server` too for a container, and takes NVIDIA's firmware from where `sh scripts/gpu/firmware.sh fetch` puts it.
 
 ## What is checked
 

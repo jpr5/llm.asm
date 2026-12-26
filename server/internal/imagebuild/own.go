@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"llm-asm/server/internal/attest/verify"
 )
 
 // Programs that the user compiled, in place of the release's (--engine, --server): each
@@ -63,6 +65,24 @@ func ownFile(path string) ([]byte, error) {
 		return nil, refuse("%s is no program", path)
 	}
 	return os.ReadFile(path)
+}
+
+// marked is the list for one image, which has the programs of these names, and says so in its BUILD.JSON: with one of
+// the user's among them it must not pass for the release's.
+func (p *Parts) marked(m *Object, names ...string) *Parts {
+	q, in := *p, &Object{}
+	for _, k := range p.own.keys {
+		if name, _, _ := strings.Cut(k, " "); slices.Contains(names, k) || slices.Contains(names, name) {
+			in.Set(k, p.own.Get(k))
+		}
+	}
+	e := m.Get("engine").(*Object)
+	if e.Drop("own"); len(in.keys) > 0 {
+		q.mark = verify.OwnMark
+		e.Set("own", in)
+	}
+	e.Set("version", q.version())
+	return &q
 }
 
 // own puts the user's programs in front of the release's, and gives what BUILD.JSON says of them.

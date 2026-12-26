@@ -122,6 +122,9 @@ func checkFacts(r *Result, raw, signed, request []byte, ev *attest.Evidence, exp
 	ms := sha256.Sum256(man)
 	if hex.EncodeToString(ms[:]) != events["manifest"] || json.Unmarshal(man, &m) != nil || m.Engine.Version == "" || m.Engine.Revision == "" {
 		r.note("warn", "receipt: its engine %q, commit %q, NOT compared: no measured manifest that names one", f.Engine.Version, short(f.Engine.Commit))
+		if release, own := strings.CutSuffix(f.Engine.Version, OwnMark); own {
+			r.note("warn", "receipt: a program in the image that made it is NOT release %s's: whoever built the image put in one of their own", release)
+		}
 	} else {
 		r.add(f.Engine.Version == m.Engine.Version && f.Engine.Commit == m.Engine.Revision,
 			"receipt: its engine %s, commit %s, is the measured manifest's %s, %s",

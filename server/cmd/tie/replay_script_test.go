@@ -79,6 +79,8 @@ func TestReplaySays(t *testing.T) {
 		{"arithmetic of a final release", "tie-exact/0.1", "tie-exact/2", "tie-exact/1", 1, "NO MATCH: arithmetic"},
 		{"mode", `"mode":"exact"`, `"mode":"exact"`, `"mode":"fast"`, 1, `NO MATCH: mode: the receipt has "exact", the replay "fast"`},
 		{"engine", `"commit":"c"`, `"commit":"c"`, `"commit":"d"`, 1, "replay on the release that made the receipt"},
+		{"an engine of one's own", `"version":"0.8.6"`, `"version":"0.8.6+own"`, `"version":"0.8.6"`, 1, "the receipt is from an image whose engine or server somebody compiled, not release 0.8.6's: replay with that image"},
+		{"a server with an engine of one's own", `"version":"0.8.6"`, `"version":"0.8.6"`, `"version":"0.8.6+own"`, 1, "The server is an image whose engine or server somebody compiled, not release 0.8.6's"},
 		{"model", `"name":"m","sha256":"00`, `"name":"m","sha256":"11`, `"name":"m","sha256":"00`, 1, "not the model file"},
 		{"the model's name", `"name":"m"`, `"name":"m"`, `"name":"other"`, 0, "MATCH"},
 		{"a cache", `"f32"`, `"f32"`, `"q8"`, 1, "ENGINE_ARGS=--kv"},

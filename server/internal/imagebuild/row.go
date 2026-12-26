@@ -639,10 +639,7 @@ func (r *Row) gpuDisk(family string, m *Object, engine string) error {
 		return err
 	}
 	img := filepath.Join(r.work, "gpu", fmt.Sprintf("%s-%s-v%s-amd64-%s.img", env("PROJECT", "tie"), r.Name, r.version, family))
-	more := map[string]string{"WEIGHTS": r.weights, "MODEL_NAME": r.model, "LICENSES_DIR": lic, "BUILD_MANIFEST": path, "GPU_EFI": efi, "REVISION": r.commit}
-	if r.ple != "" {
-		more["PLE"] = r.ple
-	}
+	more := map[string]string{"WEIGHTS": r.weights, "MODEL_NAME": r.model, "LICENSES_DIR": lic, "BUILD_MANIFEST": path, "GPU_EFI": efi, "REVISION": r.commit, "PLE": r.ple}
 	if err := r.script(more, "scripts/gpu/image.sh", family, img); err != nil {
 		return err
 	}

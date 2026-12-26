@@ -42,7 +42,7 @@ if [ -n "$huge" ] && [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; 
 	echo $(($(cat $hp/nr_hugepages 2>/dev/null || echo 0) + 1)) > $hp/nr_hugepages 2>/dev/null || :
 	[ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" != 0 ] || { echo "test_receipt: no 1 GiB hugepage ($hp; root)" >&2; exit 1; }
 fi
-make -s build/asm-llm build/asm-llm-qwen35 build/server/server
+make -s build/asm-llm build/asm-llm-qwen35 build/server/server build/tie
 gpu=build/gpu/vfio/null/tie-gpu
 m=$(mktemp -d)
 trap 'rm -rf "$m"' EXIT
@@ -51,7 +51,6 @@ rc=0
 
 plain() {
 	sh scripts/gpu/vfio.sh null
-	make -s tie
 	python3 gpu/vfio/refuse_test.py --server build/server/server --gpu $gpu --moe "$m/synth-q35moe-g4.gguf" || rc=1
 	python3 gpu/vfio/receipt_test.py --server build/server/server --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 --gpu $gpu \
 		"$m/synth-phi3-g4.gguf" "$m/synth-gr-g4.gguf" "$m/synth-ll-g4.gguf" "$m/synth-q35-g4.gguf" || rc=1

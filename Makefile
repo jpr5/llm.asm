@@ -3399,7 +3399,7 @@ test-baremetal-chat-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET)
 
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-a64
-test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
+test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) receipt --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
 		--run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) \
 		--go-server $(BUILD)/server/server
@@ -3835,7 +3835,7 @@ test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP
 BMX_VEC_SPLIT ?=
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-x86
-test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
+test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(BUILD)/tie $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) receipt $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
 		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
 

@@ -17,7 +17,7 @@ o=$top/build/gpu/ops; s=$top/build/gpu/ops-src; k=$s/00-engine/kernels/sm86
 mv "$o/prog.o" "$out/prog-kept.o"
 trap 'mv "$out/prog-kept.o" "$o/prog.o"' EXIT
 for p in 1 2 3 4 5 6; do
-	nasm -Werror -f elf64 -DOPS_DRAFT -DSTATE_VRAM -DPFX_PLANT=$p -I"$o/" -I"$top/gpu/bm/runtime/ops/" -I"$top/gpu/bm/kernels/sm86/" \
+	nasm -Werror -f elf64 -DOPS_DRAFT -DOPS_SLOTS -DSTATE_VRAM -DPFX_PLANT=$p -I"$o/" -I"$top/gpu/bm/runtime/ops/" -I"$top/gpu/bm/kernels/sm86/" \
 		-I"$k/dense/" -I"$k/qwen35-moe/" -I"$s/shared/" -o "$o/prog.o" "$top/gpu/bm/runtime/ops/prog.asm"
 	TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/plant$p" > /dev/null
 done

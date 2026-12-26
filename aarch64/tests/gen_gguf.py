@@ -622,6 +622,7 @@ def main():
     #   g3  every matrix Q6_K, the embedding too            (requantized: an .asmbin v2)
     #   g4  the mix of a Q4_K_M file: embedding Q6_K; attn_v and ffn_down Q6_K in layer 0,
     #       Q4_K in layers 1 and 2; the rest Q4_K           (no .asmbin form: gguf_ref.py)
+    #   g4-turns  the same with attn_v and ffn_down Q6_K in layer 2 too: Q6_K, Q4_K, Q6_K, as such a file has them
     big = (256, 512, 3, 2, 1, 128)
     proj = ("attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "ffn_gate.weight",
             "ffn_up.weight", "ffn_down.weight")
@@ -629,7 +630,10 @@ def main():
             ("synth-g2-q4k.gguf", "good", {p: T_Q4_K for p in proj}),
             ("synth-g3-q6k.gguf", "good", dict({p: T_Q6_K for p in proj}, **{"token_embd.weight": T_Q6_K})),
             ("synth-g4-mix.gguf", "mixed", dict({p: T_Q4_K for p in proj}, **{
-                "token_embd.weight": T_Q6_K, "blk.0.attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K}))):
+                "token_embd.weight": T_Q6_K, "blk.0.attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K})),
+            ("synth-g4-turns.gguf", "mixed", dict({p: T_Q4_K for p in proj}, **{
+                "token_embd.weight": T_Q6_K, "blk.0.attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K,
+                "blk.2.attn_v.weight": T_Q6_K, "blk.2.ffn_down.weight": T_Q6_K}))):
         blob, _ = build(np.random.default_rng(a.seed + 1), template, shape=big, mtypes=types)
         open(os.path.join(a.out, name), "wb").write(blob)
         files[kind].append(name)

@@ -62,7 +62,8 @@
 ; word is not 0.)
 ;
 ; Requests run one at a time (one slot): the platform's API queues the others
-; (queue= in LLM.CFG) and starts each when the slot is free.
+; (queue= in LLM.CFG) and starts each when the slot is free.  The container's worker can
+; ask for more (many.inc).
 ;
 ; An embedding model (Qwen3-Embedding) answers POINT alone: its program ends
 ; in a vector, not in logits. Every other model answers GENERATE and SCORE.
@@ -167,7 +168,7 @@ extern cc_arm, cc_turn                  ; and under Linux a token's short way
 %define BT_PLE_SIZE     80
 %define BT_FAILED       88              ; a u32: not 0 when a graph could not be made or run
 %define BT_DRAFT        96              ; the op runtime's ops_draft; 0: it has none
-                                        ; (104: kept for several requests at once)
+%define BT_SLOTS        104             ; ... ops_slots (many.inc); 0: none
 %define BT_KEEP         112             ; the op runtime's ops_keep (runtime/ops/prefix.inc); 0: it has none
 %define BT_KEEP_MB      120             ; its ops_keep_mb, how much exact mode may keep on the card; 0: it has none
 %define BH_NRELOC       32
@@ -196,9 +197,11 @@ global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step, engine_beats
 global engine_frame, engine_front, engine_keeps
 global g_exact_ask, g_ple, g_ctx, g_full
+global many_open, many_cancel, many_prompt, many_full, many_step, g_slots_ask
 global g_lhost                          ; (gpu/bm/null: a test's logits)
 
 %include "frames.inc"
+%include "many.inc"
 
 ; engine_load(rdi = env) -> LOAD_WHOLE, or negative: the family reads its
 ; firmware while the firmware's services exist
@@ -401,6 +404,13 @@ engine_init:
     mov eax,[rel g_keep_ask]
     mov [r13+rcx],eax
 .no_keep:
+    mov rcx,[rbx+BT_SLOTS]              ; several requests in one pass (many.inc)
+    test rcx,rcx
+    jz .no_slots
+    mov rcx,[r13+rcx+MS_N]
+    mov eax,[rel g_slots_ask]
+    mov [rcx],eax
+.no_slots:
 %ifdef BLOB_FAM_SEND
     lea rax,[rel cc_send]
     mov [r13+BLOB_FAM_SEND],rax
@@ -564,6 +574,9 @@ engine_init:
     lea rdi,[rel s_no_sampler]
     call kputs
 .sampler:
+    call many_init
+    test eax,eax
+    jnz .no_mem
     lea rdi,[rel s_ready]
     call kputs
     mov rdi,[rel g_info+LI_NAME]
@@ -987,7 +1000,7 @@ engine_info:
     ret
 
 engine_slots:
-    mov eax,1
+    mov eax,[rel g_nslots]
     ret
 
 ; engine_beats() -> rax = a number that moves while a step is under way: the
@@ -1146,29 +1159,7 @@ gen_begin:
     mov dword [rbx+GR_STATUS],GEN_OK
     mov qword [rbx+GR_ERRMSG],0
     mov byte [rel g_filter],0
-    ; the prompt's ids first, for who asks (PROMPT)
-    test qword [rbx+GR_FLAGS],GRF_PROMPT
-    jz .no_ids
-    cmp qword [rbx+GR_RESULT],0
-    je .no_ids
-    xor r12d,r12d
-.ids:
-    mov rcx,[rel g_n]
-    sub rcx,r12
-    jz .no_ids
-    mov eax,PROMPT_IDS
-    cmp rcx,rax
-    cmova rcx,rax
-    mov r13,rcx
-    mov rdi,[rbx+GR_CTX]
-    mov esi,WT_PROMPT
-    mov rdx,[rel g_ids]
-    lea rdx,[rdx+r12*4]
-    shl ecx,2
-    call [rbx+GR_RESULT]
-    add r12,r13
-    jmp .ids
-.no_ids:
+    call send_prompt
     ; upstream's decode path takes its single-token graph (logits whole in
     ; VRAM) whenever its temperature word is not 0 (the op runtime's word is
     ; read by nothing: its logits are always whole)
@@ -1194,6 +1185,8 @@ gen_begin:
     call plat_clock_ns
     mov r14,rax
     mov rdi,rbx
+    mov rsi,[rel g_ids]
+    mov rdx,[rel g_n]
     call prompt_start
     mov rdi,[rel g_ids]
     lea rdi,[rdi+rax*4]
@@ -1226,6 +1219,38 @@ gen_begin:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; send_prompt(rbx = request): the prompt's ids (g_ids, g_n) to who asks for them (PROMPT)
+send_prompt:
+    push r12
+    push r13
+    sub rsp,8
+    test qword [rbx+GR_FLAGS],GRF_PROMPT
+    jz .no_ids
+    cmp qword [rbx+GR_RESULT],0
+    je .no_ids
+    xor r12d,r12d
+.ids:
+    mov rcx,[rel g_n]
+    sub rcx,r12
+    jz .no_ids
+    mov eax,PROMPT_IDS
+    cmp rcx,rax
+    cmova rcx,rax
+    mov r13,rcx
+    mov rdi,[rbx+GR_CTX]
+    mov esi,WT_PROMPT
+    mov rdx,[rel g_ids]
+    lea rdx,[rdx+r12*4]
+    shl ecx,2
+    call [rbx+GR_RESULT]
+    add r12,r13
+    jmp .ids
+.no_ids:
+    add rsp,8
+    pop r13
+    pop r12
     ret
 
 ; ---------------------------------------------------------------------------
@@ -1363,7 +1388,7 @@ cache_reset:
     mov rax,[rel g_ops+LO_RESET]
     jmp call_es
 
-; prompt_start(rdi = request) -> rax = the tokens of its prompt, g_ids, that are
+; prompt_start(rdi = request, rsi = its prompt's ids, rdx = how many) -> rax = the tokens of it that are
 ; in the cache already: its owner's last one began with them (GR_CACHED says so).
 ; A request without an owner, or with another one than the last: 0, an empty
 ; cache, and the work of a first request
@@ -1379,8 +1404,8 @@ prompt_start:
     jz .empty
     add rax,[rel g_blob]
     mov byte [rel g_lost],0
-    mov rdi,[rel g_ids]
-    mov rsi,[rel g_n]
+    mov rdi,rsi
+    mov rsi,rdx
     lea rdx,[rbx+GR_OWNER]
     call call_es
     mov [rbx+GR_CACHED],eax
@@ -1517,8 +1542,7 @@ blob120:        incbin BLOB120_FILE
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
     dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
-    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT
-    dq 0, %1_KEEP, %1_KEEP_MB
+    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED, %1_DRAFT, %1_SLOTS, %1_KEEP, %1_KEEP_MB
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
@@ -1571,6 +1595,7 @@ g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 
 global g_draft_ask, g_keep_ask
 g_draft_ask:    resd 1                  ; 1: the host asked for drafting (TIE_DRAFT=1)
 g_keep_ask:     resd 1                  ; the host's TIE_KEEP_MB, + 1; 0: it has none
+g_slots_ask:    resd 1                  ; the requests at a time that it asked for (many.inc)
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens
 g_pack:         resb 1                  ; the kernel pack the GPU takes (PACK_*)

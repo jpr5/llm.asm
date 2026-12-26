@@ -184,6 +184,13 @@ ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_
 %include "exact_q4_rows.inc"
 %include "exact_q35_rows.inc"
 %include "dense_rows.inc"
+%ifndef SASS_SM120
+; several requests at a time: a matrix that none of those tiles takes, by a token each
+EROW OP_MATMUL, WT_Q8_0, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_sl_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+%endif
 %ifdef OPS_DRAFT
 %include "draft_rows.inc"
 %endif

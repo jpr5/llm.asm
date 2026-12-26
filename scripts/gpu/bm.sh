@@ -139,6 +139,9 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 	# (and the limit on what exact mode keeps on the card)
 	_o=$(sym "$2" ops_entry ops_keep_mb 2> /dev/null) || _o=0
 	printf ' -D%s_KEEP_MB=%s' "$1" "${_o:-0}"
+	# (several requests in one pass: that runtime too)
+	_o=$(sym "$2" ops_entry ops_slots 2> /dev/null) || _o=0
+	printf ' -D%s_SLOTS=%s' "$1" "${_o:-0}"
 }
 blobsyms=$(opsyms BLOB "$ops/tops.elf")
 if [ "$dir" = cc ] || [ -n "$ccimg" ]; then

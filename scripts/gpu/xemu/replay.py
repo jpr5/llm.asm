@@ -26,9 +26,9 @@ against the CPU engine on a small file.
   --jobs N            the CTAs of a launch shared among N processes (default 1);
                       a launch with an atomic runs in one
   --last-first        chains of launches that one submit starts side by side (two
-                      lanes, encoders/qmd3_lanes.inc) in the other order: the
+                      lanes, encoders/qmd3_lanes.inc; a request each, qmd3_side.inc) in the other order: the
                       last started runs first, whole.  In either order a launch
-                      that touches what a launch of the chain beside it wrote is
+                      that touches what a launch of a chain beside it wrote is
                       an error: on a GPU the two run at the same time.  The one
                       exception is said where it is made
   --no-noise          MUFU without the emulator's 0 .. 2 ulp of its own: for two traces whose bytes are compared (the
@@ -153,6 +153,7 @@ class Side:
             w = np.unique(np.concatenate(w))
             self.parts.append((w, np.full(len(w), len(self.names))))
             self.names.append(name)
+            self.words = None
 
     def find(self, w):
         """{kernel: an address} of those among the words w that the chain wrote"""
@@ -275,7 +276,7 @@ def run_launch(k, jobs, order, mem, beside=None, **how):
 
 def records(b, last_first):
     """Where the trace's records start, in the order to run them; with each launch that has a chain beside its own,
-    the pair's number and which of the two this one is in, as they run."""
+    their group's number and which of them this one is in, as they run."""
     p, out, roots, held, pairs = 0, [], [], [], [0]
 
     def flush():
@@ -323,7 +324,7 @@ def records(b, last_first):
             raise SystemExit("bad record %r at %d" % (t, p))
     flush()
     if pairs[0]:
-        print("replay: %d times two chains side by side" % pairs[0], flush=True)
+        print("replay: %d times chains side by side" % pairs[0], flush=True)
     return out
 
 
@@ -552,7 +553,11 @@ def main():
             k.syms = {"e": off}
             st = time.time()
             if lane and lane[0] != pair:
-                beside, pair = Side(), lane[0]
+                beside, pair, own = Side(), lane[0], [0]
+            if lane and lane[1] != own[0]:              # the chain before this one is whole
+                for x in own[1:]:
+                    beside.add(*x)
+                own = [lane[1]]
             if host_reads:
                 mem.count = [[0, 0, 0], [0, 0, 0]]
             wrote, hits = run_launch(k, jobs, order, mem, beside if lane and lane[1] else None, name="e", grid=grid, block=block,
@@ -566,8 +571,8 @@ def main():
                 r = seen.setdefault(name, [0] * 6)
                 for i, v in enumerate((1, len(order), *c[0][:2], *c[1][:2])):
                     r[i] += v
-            if lane and not lane[1]:
-                beside.add(name, wrote)
+            if lane:
+                own.append((name, wrote))
             for (other, how), va in hits.items():
                 # (attention reads its last tile of keys and values whole and gives the positions after its own no
                 # weight: the first token's may see the second's there or not, as a row of a chunk does)

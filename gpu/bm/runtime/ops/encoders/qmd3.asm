@@ -111,7 +111,8 @@ default rel
 %define GRA_TAIL        32              ; u64 host address of the last QMD
 %define GRA_ARMED       40              ; u32 1: run by fam_turn (enc_run)
 %define GRA_LANES       44              ; u32 1: two lanes, submitted by ln_submit (qmd3_lanes.inc),
-                                        ; 2: branches, by fk_submit (qmd3_forks.inc)
+                                        ; 2: branches, by fk_submit (qmd3_forks.inc), 3: requests
+                                        ; side by side, by side_submit (qmd3_side.inc)
 
 %define MAX_IMAGES      8
 
@@ -484,6 +485,15 @@ enc_end:
     mov eax,[rbx+GRA_N]
     test eax,eax
     jz .ok
+%ifdef OPS_SLOTS
+    cmp dword [rel enc_side],0          ; requests side by side (qmd3_side.inc)
+    je .no_side
+    cmp dword [rel enc_forks],0
+    je .no_side
+    call enc_end_side
+    jmp .r
+.no_side:
+%endif
     cmp dword [rbx+GRA_DYN],0
     jne .linked
 %ifdef OPS_DRAFT
@@ -736,6 +746,11 @@ enc_submit:
 %ifdef OPS_DRAFT
     cmp dword [rdi+GRA_LANES],1
     je ln_submit
+%ifdef OPS_SLOTS
+    cmp dword [rdi+GRA_LANES],3
+    je side_submit
+%endif
+    cmp dword [rdi+GRA_LANES],1
     ja fk_submit
 %endif
     push rbx
@@ -960,6 +975,16 @@ enc_maybe_split:
     push rbx
     mov rbx,rcx
     mov word [rbx+GRA_WFI+2],1
+%ifdef OPS_SLOTS
+    mov eax,[rel g_cur_next]            ; its last launch as it is without the segment's end (enc_again)
+    dec eax
+    imul rax,rax,SLOT_BYTES
+    lea rcx,[rel g_host]
+    add rax,rcx
+    mov [rel g_seam],rax
+    mov ecx,[rax+11*4]
+    mov [rel g_seam_dw],ecx
+%endif
     call enc_end
     mov rdi,rbx
     call enc_submit
@@ -969,6 +994,35 @@ enc_maybe_split:
     mov word [rbx+GRA_WFI],1
     pop rbx
 .r: ret
+
+%ifdef OPS_SLOTS
+; enc_again(rdi = a dynamic graph that has run, and no other was recorded since) -> rax 0 | -1: made one
+; chain when it was run in two segments, so that enc_run runs all of it again
+enc_again:
+    cmp word [rdi+GRA_WFI+2],0
+    jne .two
+    xor eax,eax
+    ret
+.two:
+    push rbx
+    mov rbx,rdi
+    mov [rel g_cur],rbx
+    mov word [rbx+GRA_WFI+2],0
+    mov eax,[rbx+GRA_SLOT0]
+    add eax,[rbx+GRA_N]
+    sub eax,DYN_SLOT0
+    mov [rbx+GRA_N],eax
+    mov dword [rbx+GRA_SLOT0],DYN_SLOT0
+    mov rcx,[rel g_seam]                ; the first segment's end is a launch like the others again
+    mov eax,[rel g_seam_dw]
+    mov [rcx+11*4],eax
+    mov dword [rcx+24*4],0
+    mov dword [rcx+25*4],0
+    mov qword [rcx+26*4],0
+    call enc_end
+    pop rbx
+    ret
+%endif
 
 ; enc_flush() -> eax 1 | 0: every GPU cache invalidated after the code is
 ; written (once, after the first graphs)
@@ -1019,6 +1073,9 @@ enc_flush:
 %ifdef OPS_DRAFT
 %include "encoders/qmd3_lanes.inc"
 %include "encoders/qmd3_forks.inc"
+%ifdef OPS_SLOTS
+%include "encoders/qmd3_side.inc"
+%endif
 %endif
 
 enc_cur_graph:
@@ -1036,6 +1093,10 @@ global enc_lane, enc_forks
 global dev_of
 enc_lane:       dd 0                    ; the lane of the launches asked for from now on
 enc_forks:      dd 0                    ; 1: the graph being recorded has branches
+%ifdef OPS_SLOTS
+global enc_side
+enc_side:       dd 0                    ; 1: ... which are requests', side by side (slots.inc)
+%endif
 %endif
 align 8
 enc_prof_meta:  dq PROF_META            ; the host's buffer: where its records begin
@@ -1049,6 +1110,11 @@ g_fam_arm:      resq 1                  ; gpu/bm/cc: cc_arm, cc_turn (else 0)
 g_fam_turn:     resq 1
 g_stamps:       resq 1
 g_prof_run:     resd 1
+%ifdef OPS_SLOTS
+global enc_again
+g_seam:         resq 1                  ; the first segment's last launch, and its word 11
+g_seam_dw:      resd 1
+%endif
 alignb 64
 g_host:         resb MAX_SLOTS * SLOT_BYTES
 alignb 8

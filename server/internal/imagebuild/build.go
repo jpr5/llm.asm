@@ -26,6 +26,7 @@ type Build struct {
 	Platforms, Raw             []string // Raw: arm64, amd64, amd64-attest (for confidential VMs)
 	Eval, Attest               bool
 	GPU                        bool     // also the container for NVIDIA GPUs, on NVIDIA's driver
+	Compiled                   []string // also the containers for these families, whose programs no release publishes: in a checkout
 	Disks                      []string // also a disk without an operating system for each of these families of GPUs
 	PLE                        string   // with GPU or Disks: a Qwen4 model's second file
 	AMI                        bool     // also a private machine image at AWS of each disk
@@ -122,6 +123,19 @@ func (b *Build) prepare() error {
 		}
 		if slices.Contains(b.Disks[:i], f) {
 			return refuse("--gpu names one twice")
+		}
+	}
+	for i, f := range b.Compiled {
+		if f != "nvidia-ga10x" && f != "nvidia-ad10x" && f != gpuAMD {
+			return refuse("--gpu takes nvidia-ga10x, nvidia-ad10x, %s, %s with --form container", GPULinux, gpuAMD)
+		}
+		if slices.Contains(b.Compiled[:i], f) {
+			return refuse("--gpu names one twice")
+		}
+		if i == 0 {
+			if _, err := Checkout("."); err != nil {
+				return refuse("--form container --gpu %s: no release publishes that program.  Run this in a checkout, which compiles it", strings.Join(b.Compiled, ","))
+			}
 		}
 	}
 	for _, r := range b.Raw {
@@ -259,7 +273,7 @@ func place(src, to string) error {
 }
 
 // forGPU: something of it runs on a GPU.
-func (b *Build) forGPU() bool { return b.GPU || len(b.Disks) > 0 }
+func (b *Build) forGPU() bool { return b.GPU || len(b.Disks)+len(b.Compiled) > 0 }
 
 type program struct {
 	layer  *blob
@@ -273,6 +287,9 @@ func (b *Build) Run() error {
 		return err
 	}
 	parts, err := ReleaseParts(b.Parts)
+	if errors.Is(err, errNoParts) && len(b.Compiled) > 0 && len(b.Platforms)+len(b.Raw)+len(b.Disks) == 0 && !b.GPU && b.SkipReference {
+		parts, err = checkoutParts() // nothing is taken from a release
+	}
 	if err != nil {
 		return err
 	}
@@ -327,6 +344,9 @@ func (b *Build) Run() error {
 		if gpuEngine, err = gpuShape.gpuCheck(); err != nil {
 			return err
 		}
+	}
+	if slices.Contains(b.Compiled, gpuAMD) && !gpuShape.v710(report, g) {
+		return refuse(notV710)
 	}
 	if len(b.Disks) > 0 {
 		if err := gpuShape.diskCheck(b.Disks, g.Size); err != nil {
@@ -584,8 +604,10 @@ func (b *Build) Run() error {
 			first = "raw-" + b.Raw[0]
 		case b.GPU:
 			first = "gpu-container-" + GPULinux
-		default:
+		case len(b.Disks) > 0:
 			first = "gpu-" + b.Disks[0]
+		default:
+			first = "gpu-container-" + b.Compiled[0]
 		}
 	}
 	var ple *pleFile
@@ -614,6 +636,24 @@ func (b *Build) Run() error {
 			return err
 		}
 		results = append(results, line)
+	}
+	if len(b.Compiled) > 0 {
+		if b.PLE != "" {
+			sum, err := fileSHA256(b.PLE)
+			if err != nil {
+				return err
+			}
+			st, err := os.Stat(b.PLE)
+			if err != nil {
+				return err
+			}
+			m.Get("model").(*Object).Set("ple", (&Object{}).Set("file", filepath.Base(b.PLE)).Set("sha256", sum).Set("bytes", st.Size()))
+		}
+		lines, err := b.fromCheckout(b.Compiled, out, weights, m, gpuEngine, gpuShape)
+		if err != nil {
+			return err
+		}
+		results = append(results, lines...)
 	}
 	b.Say("")
 	b.Say("built %s: model sha256 %s", b.Name, sha)
@@ -651,7 +691,7 @@ func (b *Build) manifest(parts *Parts, sha string, size int64, inSHA string, ref
 	if b.GPU {
 		gpu = append(gpu, GPULinux)
 	}
-	for _, f := range b.Disks {
+	for _, f := range slices.Concat(b.Disks, b.Compiled) {
 		gpu = append(gpu, f)
 	}
 	return (&Object{}).Set("schema", Schema).Set("name", b.Name).Set("row", b.Name).

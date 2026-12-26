@@ -48,12 +48,14 @@ func cmdBuild(args []string) (bool, error) {
 	oneVar(fs, &b.Parts, "parts", "take the engine and the server from this list instead of the release's own (scripts/dist/parts.py)")
 	source := fs.Bool("from-source", false, "compile the engine and the server: runs scripts/tie build in the checkout you are in")
 	gpu := fs.String("gpu", "", "also a disk without an operating system for these GPUs: nvidia-ga10x (A10G), nvidia-ad10x (L4, L40S), nvidia-gb20x (RTX PRO 6000 Blackwell); "+
-		"with --form container the container for NVIDIA GPUs instead, nvidia-linux")
+		"with --form container the container for NVIDIA GPUs instead, nvidia-linux, or in a checkout nvidia-ga10x, nvidia-ad10x (without NVIDIA's driver) and amd-v710")
 	form := fs.String("form", "server", "raw or gpu: the disks alone, without container images; container: what --gpu makes")
 	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")
-	row := fs.String("row", "", "only with --from-source")
+	row := fs.String("row", "", "in a checkout: what a release publishes of this row of scripts/dist/models.tsv, compiled here, in one form (--form server, eval, raw, "+
+		"gpu or container; the model file in WEIGHTS)")
 	fs.BoolVar(&b.AMI, "ami", false, "also a private AMI of each disk in your AWS account, by the aws program and through your bucket BUCKET (docs/build-your-own.md)")
-	dry := fs.Bool("dry-run", false, "only with --from-source")
+	dry := fs.Bool("dry-run", false, "with --row: say what the scripts would do")
+	args = barePush(args)
 	l := files(fs, args)
 	if *source {
 		return fromSource(args)
@@ -61,8 +63,19 @@ func cmdBuild(args []string) (bool, error) {
 	list := func(s string) []string {
 		return slices.DeleteFunc(strings.Split(s, ","), func(x string) bool { return x == "" })
 	}
-	b.GPU = *gpu == imagebuild.GPULinux && *form == "container"
-	if !b.GPU && *form != "container" {
+	if *row != "" {
+		if len(l) != 0 || *raw != "" || b.AMI || given(fs, "platforms") || b.Push != "" && b.Push != ownRepository {
+			return false, errors.New("--row builds a row of models.tsv in the one form that --form names: it takes no model file, --raw, --platforms, --ami or a name for --push " +
+				"(REGISTRY, OWNER and IMAGE_NAME say where: docs/DISTRIBUTION.md)")
+		}
+		r := &imagebuild.Row{Name: *row, Form: *form, GPU: list(*gpu), Attest: b.Attest, Push: b.Push != "", SkipReference: b.SkipReference, DryRun: *dry, Say: b.Say}
+		err := r.Run()
+		return err == nil, err
+	}
+	if *form == "container" {
+		b.Compiled = slices.DeleteFunc(list(*gpu), func(f string) bool { return f == imagebuild.GPULinux })
+		b.GPU = len(b.Compiled) != len(list(*gpu))
+	} else {
 		b.Disks = list(*gpu)
 	}
 	if (*form == "gpu" || *form == "raw") && !given(fs, "platforms") {
@@ -79,18 +92,16 @@ func cmdBuild(args []string) (bool, error) {
 		}
 	}
 	switch {
-	case *row != "":
-		return false, onlyScript("--row")
 	case *form == "gpu" && *gpu == "":
 		return false, fmt.Errorf("--form gpu needs --gpu FAMILY[,FAMILY] (%s)", strings.Join(imagebuild.GPUDisks, ", "))
-	case *gpu != "" && !b.GPU && len(b.Disks) == 0:
-		return false, onlyScript("--gpu " + *gpu + " --form " + *form)
-	case *form == "container" && !b.GPU:
+	case *form == "container" && *gpu == "":
 		return false, errors.New("--form container is the GPU container form: give --gpu nvidia-linux")
-	case *form != "server" && *form != "gpu" && *form != "raw" && !b.GPU:
-		return false, onlyScript("--form " + *form)
+	case !slices.Contains([]string{"server", "gpu", "raw", "container"}, *form):
+		return false, errors.New("--form is server, raw, gpu or container; eval with --row")
+	case b.Push == ownRepository:
+		return false, errors.New("--push REGISTRY/OWNER/NAME, e.g. ghcr.io/me/mymodel")
 	case *dry:
-		return false, onlyScript("--dry-run")
+		return false, errors.New("--dry-run goes with --row")
 	case len(l) != 1:
 		return false, errors.New("build needs one file: MODEL.gguf, or its URL")
 	}
@@ -109,8 +120,18 @@ func given(fs *flag.FlagSet, name string) (yes bool) {
 	return
 }
 
-func onlyScript(option string) error {
-	return fmt.Errorf("%s is not in this program yet: scripts/tie build has it, in a checkout of the release (docs/build-your-own.md)", option)
+// ownRepository stands for --push without a name: with --row the environment says where.
+const ownRepository = "-"
+
+// barePush gives a --push that nothing follows a value.
+func barePush(args []string) []string {
+	args = slices.Clone(args)
+	for i, a := range args {
+		if (a == "--push" || a == "-push") && (i+1 == len(args) || strings.HasPrefix(args[i+1], "-")) {
+			args[i] = "--push=" + ownRepository
+		}
+	}
+	return args
 }
 
 // fromSource hands over to the checkout this is run in, which compiles.

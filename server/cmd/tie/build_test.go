@@ -766,6 +766,14 @@ func TestBuildAttestedDisk(t *testing.T) {
 	}
 }
 
+// runTie2 runs tie without a model file in the environment.
+func runTie2(args ...string) (int, string) {
+	c := exec.Command(os.Args[0], args...)
+	c.Env = append(os.Environ(), "TIE_TEST_MAIN=1", "WEIGHTS=", "RAW_ARCH=")
+	out, _ := c.CombinedOutput()
+	return c.ProcessState.ExitCode(), string(out)
+}
+
 // What is wrong with the options is the script's words, and its exit status.
 func TestBuildRefusalsAsTheScript(t *testing.T) {
 	s := newFakeRegistry(t)
@@ -818,7 +826,7 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 	}
 	// what only this program refuses, before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--dry-run"}, {"--push"}, {"--form", "eval"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args
@@ -828,6 +836,13 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 		c.Env = append(os.Environ(), "TIE_TEST_MAIN=1")
 		if out, _ := c.CombinedOutput(); c.ProcessState.ExitCode() != 2 || strings.Contains(string(out), "# checking") {
 			t.Errorf("%q: exit %d\n%s", args, c.ProcessState.ExitCode(), out)
+		}
+	}
+	// a row takes nothing that says what else to build, and is one of the table
+	for want, a := range map[string][]string{"takes no model file": {"--row", "x", model}, "no row 'x' in": {"--row", "x", "--push", "--dry-run"}, "--gpu takes nvidia-ga10x, nvidia-ad10x, nvidia-gb20x with": {"--row",
+		"qwen3-4b-q4_k_m", "--form", "gpu", "--gpu", "amd-v710"}, "set WEIGHTS to the model file": {"--row", "qwen3-4b-q4_k_m", "--dry-run"}, "a name for --push": {"--row", "x", "--push", "ghcr.io/a/b"}} {
+		if code, out := runTie2(append([]string{"build"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
 		}
 	}
 	// built from source, tie knows no engine

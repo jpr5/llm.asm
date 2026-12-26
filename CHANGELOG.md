@@ -24,6 +24,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On a Mac's GPU, a Qwen4 file whose n-grams have 4 tokens gave wrong answers.  Qwen4-35B-A3B's have 3 and aren't affected.
 
 **If you build it yourself**
+- `tie build --row ROW --form server|eval|raw|gpu|container` builds what a release publishes, in a checkout, as `scripts/tie build --row` does ([docs](docs/build-your-own.md#how-our-releases-use-it)).  There `tie build` also makes the containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver.
 - Building the GPU engine takes much less memory: one step alone needed more than 4 GB before.
 
 ## v0.8.7 (December 25, 2026)

@@ -28,9 +28,9 @@ There are two programs, and they build the same image from the same model.
 | The disk for confidential VMs, `--raw amd64-attest` | yes, if the release published its boot files on their own | our own rows only |
 | Container for NVIDIA GPUs, `--gpu nvidia-linux --form container` | yes | yes |
 | Without an operating system for NVIDIA GPUs, `--gpu FAMILY` | yes, if the release published its boot files on their own | yes |
-| Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | not yet | yes |
+| Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | yes, in a checkout | yes |
 | An AMI, `--ami` | yes, also of the disks for NVIDIA GPUs | yes, of the raw images |
-| Rows of our own releases, `--row` | not yet | yes |
+| Rows of our own releases, `--row` | yes, in a checkout | yes |
 | An engine or a server that you changed | no | yes |
 
 **The program `tie` is attached to each release from v0.8.7 on.**  For an earlier one, use `scripts/tie build` in a checkout of its tag.  Built from source with `make tie`, `tie` knows no published engine, so its `build` refuses and says so.  `check`, `raw-memory`, `chip` and `verify` work.
@@ -105,7 +105,7 @@ The options are the same for `scripts/tie build`, but where the table names one 
 | `--skip-reference` | no reference answer |
 | `--from-source` | `tie` only: compile, with `scripts/tie build` |
 | `--attest` | the server image can attest on an AMD SEV-SNP or Intel TDX confidential VM, or on AWS Graviton, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
-| `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. `scripts/tie build --help` has the other containers |
+| `--gpu nvidia-linux --form container` | also the container for NVIDIA GPUs, on NVIDIA's own driver ([which cards and files](../gpu/README.md#the-gpu-container)); with `--platforms ""` that one alone. `--ple FILE`: a Qwen4 model's second file. In a checkout with Docker also `amd-v710`, for AMD's Radeon PRO V710 ([docs](GPU-AMD.md)), and `nvidia-ga10x` and `nvidia-ad10x`, which run without NVIDIA's driver: no release publishes their programs, so they are compiled |
 | `--gpu FAMILY` | also the disk without an operating system for an NVIDIA GPU: `nvidia-ga10x` (A10G), `nvidia-ad10x` (L4, L40S), `nvidia-gb20x` (Blackwell), or several with commas.  With `--form gpu` the disks alone.  They carry NVIDIA's firmware for the GPU, unmodified, with NVIDIA's licence beside it: whoever you give a disk to has to get both |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
 | `--llama-cpp COMMIT` | recorded in the manifest |

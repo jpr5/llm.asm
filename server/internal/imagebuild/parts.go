@@ -64,6 +64,9 @@ var (
 	versions = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9][A-Za-z0-9.-]*$`)
 )
 
+var errNoParts = errors.New("this tie was built from source, and knows no published engine.  Take tie from a release, " +
+	"or compile the engine: --from-source, in a checkout")
+
 // ReleaseParts reads the program's own list, or a file of the same form.
 func ReleaseParts(file string) (*Parts, error) {
 	b, name := partsJSON, "parts.json"
@@ -79,8 +82,7 @@ func ReleaseParts(file string) (*Parts, error) {
 		return nil, fmt.Errorf("%s: %v", name, err)
 	}
 	if len(p.List) == 0 {
-		return nil, errors.New("this tie was built from source, and knows no published engine.  Take tie from a release, " +
-			"or compile the engine: --from-source, in a checkout")
+		return nil, errNoParts
 	}
 	if !versions.MatchString(p.Version) || !hex40.MatchString(p.Revision) {
 		return nil, fmt.Errorf("%s: version %q, revision %q", name, p.Version, p.Revision)

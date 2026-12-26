@@ -51,6 +51,12 @@
 # which anyone can read with describe-images and compare with the release's
 # .sha256. The AMI ids are written to IMG.aws.txt for the release.
 #
+# A GPU image whose model has a base in bases.tsv is written on top of that
+# instead: AWS then stores, and we upload, only what differs (share-aws.py,
+# which checks the model's sha256 on both sides first). The disk is the same,
+# byte for byte. Without a base, or when anything about it isn't right, the
+# whole image goes in as above.
+#
 # Run again after a failure it goes on where it stopped: an AMI of this name
 # whose description has this raw image's sha256 is taken up, in each region;
 # any other is refused, before the upload.
@@ -241,7 +247,20 @@ if [ "$VISIBILITY" = public ]; then
 	fi
 fi
 
-# 1. upload and import as a snapshot
+# 1. a GPU image on top of its model's base, if there is one ...
+if [ -z "$SNAPSHOT_ID$AMI_ID" ] && [ -n "${GPU_FAMILY:-}" ]; then
+	if [ -n "$DRY_RUN" ]; then
+		say "+ $(q python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME")   # if bases.tsv has one; else:"
+	elif SNAPSHOT_ID=$(python3 "$DIST/share-aws.py" child "$IMG" "$ROW" --region "$AWS_REGION" --name "$AMI_NAME" \
+	                   --tag "tie:row=$ROW" --tag "tie:version=$VERSION" --tag "tie:sha256=$ISHA"); then
+		say "# $SNAPSHOT_ID: the image, on top of its model's base"
+	else
+		SNAPSHOT_ID=""
+		say "# written whole"
+	fi
+fi
+
+# ... or upload and import it whole as a snapshot
 if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
 	if [ -z "$DRY_RUN" ] && ! aws iam get-role --role-name vmimport >/dev/null 2>&1; then
 		say "# note: no IAM role 'vmimport' could be read; import-snapshot needs it (docs/DISTRIBUTION.md)"

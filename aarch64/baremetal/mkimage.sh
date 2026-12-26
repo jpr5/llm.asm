@@ -20,12 +20,19 @@
 # MODEL_CRC names a part size (the tests do, with small ones).
 # Room beside OUT.img while it is made: the image twice, and one part.
 # EXTRA_BYTES=N leaves room for N more bytes of files added afterwards.
+# MODEL_FIRST=yes: for the no-OS GPU images. The model is the first thing on the
+#   partition, then its check file, then PLE_FILE (a Qwen4 model's second file, as
+#   PLE.GGUF) with PLE_CRC; the partition has at least 192 MiB beside them. So where the
+#   model lies depends on the model alone, not on the boot file or the settings,
+#   and the images of all releases can share its blocks where they are stored
+#   (scripts/dist/share-aws.py). The names and times on the disk are made from its
+#   files and SOURCE_DATE_EPOCH: the same files give the same image, byte for byte.
 # Needs od, dosfstools (mkfs.fat), mtools (mmd, mcopy) and gdisk (sgdisk).
 set -eu
 out=$1 efi=$2 cfg=$3 model=${4:-} name=${5:-}
 [ -n "$model" ] && [ -z "$name" ] && name=$(basename "$model")
-tmpcrc='' cut='' part=''
-trap 'rm -f "$part" "$cut" "$tmpcrc"' EXIT
+tmpcrc='' cut='' part='' made=''
+trap 'rm -f "$part" "$cut" "$tmpcrc" "$made"' EXIT
 mkdir -p "$(dirname "$out")"
 bytes=$(( $(stat -c %s "$efi") + ${EXTRA_BYTES:-0} ))
 msize=0
@@ -56,40 +63,84 @@ fi
 if [ "$psize" -eq 0 ] && [ "$msize" -ge 4294967296 ]; then
 	echo "mkimage: $model is 4 GiB or larger and FAT32 holds no such file: make its check file with tie-crc write --part 4194304000" >&2; exit 1
 fi
+first=${MODEL_FIRST:-}
+if [ -n "$first" ]; then
+	{ [ "$first" = yes ] && [ -n "$model" ]; } || { echo "mkimage: MODEL_FIRST is yes or unset, and needs a model" >&2; exit 1; }
+	large=$msize
+	[ -z "$crc" ] || large=$((large + $(stat -c %s "$crc")))
+	if [ -n "${PLE_FILE:-}" ]; then
+		two=$(( $(stat -L -c %s "$PLE_FILE") + $(stat -c %s "$PLE_CRC") ))
+		large=$((large + two)) bytes=$((bytes + two))
+	fi
+	[ "$bytes" -ge $((large + (192 << 20))) ] || bytes=$((large + (192 << 20)))
+elif [ -n "${PLE_FILE:-}" ]; then
+	echo "mkimage: PLE_FILE goes with MODEL_FIRST=yes" >&2; exit 1
+fi
 mib=$(( (bytes + (bytes >> 6)) / 1048576 + 8 ))
 [ "$mib" -lt "${IMAGE_MIB:-40}" ] && mib=${IMAGE_MIB:-40}
-# beside the output: /tmp is often a small tmpfs and the partition is as large as the model
-part=$(mktemp "$out.part.XXXXXX")
-truncate -s "${mib}M" "$part"
 # Clusters as large as FAT32 allows (it needs 65,525 of them): the loader goes
 # back in the model file for tensors out of order, and the firmware then walks
 # the file's cluster chain from its start.
 cl=1
 while [ "$cl" -lt 128 ] && [ $((mib * 1024 / cl)) -ge 70000 ]; do cl=$((cl * 2)); done
-mkfs.fat -F 32 -s "$cl" -n LLMASM "$part" >/dev/null
-mmd -i "$part" ::/EFI ::/EFI/BOOT
-mcopy -i "$part" "$efi" "::/EFI/BOOT/${BOOT_NAME:-BOOTAA64.EFI}"
-mcopy -i "$part" "$cfg" ::/LLM.CFG
-if [ "$psize" -eq 0 ]; then
-	if [ -n "$model" ]; then mcopy -i "$part" "$model" "::/$name"; fi
-else
-	n=1 at=0
+# in_parts FILE NAME PARTSIZE: FILE onto the partition, cut where PARTSIZE isn't 0
+in_parts() {
+	if [ "$3" -eq 0 ]; then mcopy -i "$part" "$1" "::/$2"; return; fi
+	n=1 at=0 all=$(stat -L -c %s "$1")
 	cut=$(mktemp "$out.cut.XXXXXX")
-	while [ "$at" -lt "$msize" ]; do
-		tail -c +$((at + 1)) "$model" | head -c "$psize" > "$cut"
-		want=$((msize - at)); [ "$want" -le "$psize" ] || want=$psize
-		[ "$(stat -c %s "$cut")" -eq "$want" ] || { echo "mkimage: cutting $model at $at failed" >&2; exit 1; }
-		if [ "$n" -eq 1 ]; then pname=$name; else pname=$name.$n; fi
+	while [ "$at" -lt "$all" ]; do
+		tail -c +$((at + 1)) "$1" | head -c "$3" > "$cut"
+		want=$((all - at)); [ "$want" -le "$3" ] || want=$3
+		[ "$(stat -c %s "$cut")" -eq "$want" ] || { echo "mkimage: cutting $1 at $at failed" >&2; exit 1; }
+		if [ "$n" -eq 1 ]; then pname=$2; else pname=$2.$n; fi
 		mcopy -i "$part" "$cut" "::/$pname"
-		at=$((at + psize)) n=$((n + 1))
+		at=$((at + $3)) n=$((n + 1))
 	done
 	rm -f "$cut"
-fi
-[ -n "$crc" ] && mcopy -i "$part" "$crc" "::/$crcname"
-if [ -n "${LICENSES_DIR:-}" ]; then
+}
+boot() {
+	mmd -i "$part" ::/EFI ::/EFI/BOOT
+	mcopy -i "$part" "$efi" "::/EFI/BOOT/${BOOT_NAME:-BOOTAA64.EFI}"
+	mcopy -i "$part" "$cfg" ::/LLM.CFG
+}
+licenses() {
+	[ -n "${LICENSES_DIR:-}" ] || return 0
 	mmd -i "$part" ::/LICENSES
 	mcopy -i "$part" "$LICENSES_DIR"/* ::/LICENSES/
+}
+if [ -n "$first" ]; then
+	# in its place on the disk at once, so the image is there only once while it is made
+	export TZ=UTC0 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-315619200}" MTOOLS_SKIP_CHECK=1
+	id=$(cat "$efi" "$cfg" ${crc:+"$crc"} | sha256sum | cut -c 1-64)
+	guid() { printf '%s-%s-4%s-8%s-%s' "$(cut_id "$1" 8)" "$(cut_id $(($1 + 8)) 4)" "$(cut_id $(($1 + 12)) 3)" "$(cut_id $(($1 + 15)) 3)" "$(cut_id $(($1 + 18)) 12)"; }
+	cut_id() { printf %s "$id" | cut -c "$1-$(($1 + $2 - 1))"; }
+	made=$(mktemp "$out.new.XXXXXX")
+	truncate -s "$((mib + 1))M" "$made"
+	mkfs.fat -F 32 -s "$cl" -n LLMASM --invariant -i "$(cut_id 57 8)" --offset=2048 "$made" >/dev/null
+	truncate -s "$((mib + 2))M" "$made"
+	sgdisk -o -n "1:2048:+${mib}M" -t 1:ef00 -c 1:"EFI system" -U "$(guid 1)" -u "1:$(guid 31)" "$made" >/dev/null
+	part=$made@@1M
+	in_parts "$model" "$name" "$psize"
+	[ -z "$crc" ] || mcopy -i "$part" "$crc" "::/$crcname"
+	if [ -n "${PLE_FILE:-}" ]; then
+		in_parts "$PLE_FILE" PLE.GGUF "$psize"
+		mcopy -i "$part" "$PLE_CRC" ::/PLE.CRC
+	fi
+	boot
+	licenses
+	part=
+	mv "$made" "$out"; made=
+	ls -l "$out"
+	exit 0
 fi
+# beside the output: /tmp is often a small tmpfs and the partition is as large as the model
+part=$(mktemp "$out.part.XXXXXX")
+truncate -s "${mib}M" "$part"
+mkfs.fat -F 32 -s "$cl" -n LLMASM "$part" >/dev/null
+boot
+[ -z "$model" ] || in_parts "$model" "$name" "$psize"
+[ -n "$crc" ] && mcopy -i "$part" "$crc" "::/$crcname"
+licenses
 rm -f "$out"
 truncate -s "$((mib + 2))M" "$out"
 sgdisk -o -n 1:2048:+${mib}M -t 1:ef00 -c 1:"EFI system" "$out" >/dev/null

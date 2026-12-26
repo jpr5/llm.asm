@@ -1,0 +1,4 @@
+# The bases of the no-OS GPU images: one snapshot per model and region that all its images share at AWS
+# (share-aws.py; docs/DISTRIBUTION.md, "A model stored once").
+# ROW, REGION, SNAPSHOT, and where the model lies in it: OFFSET:BYTES:SHA256[,...], tab-separated.
+# A row without a line has its images written whole. The clean-up never deletes what is named here.

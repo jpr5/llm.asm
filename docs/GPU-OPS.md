@@ -1420,6 +1420,9 @@ The container asks for one slot, so it still runs one request at a time.
 - A matrix that no tile takes, for example the head's when the vocabulary isn't a multiple of 64, is read once a token.
 - How far apart an activation's rows are goes by the op that wrote them last (`sl_now`), not by the size that the program declares: Gemma 4's q | k | v has another width in each kind of layer.
 - A mixture's experts are read by lists from 8 rows on (`TIE_LISTS=N`), an expert's weights once for all the rows that go to it.  With fewer rows each token's own product reads them.
+- Qwen3.5's and Qwen3.6's recurrent layers have a state for each request, zeroed when a new one comes.  RoPE by angles: a request's rows have theirs behind each other in the table that the
+  host writes (`sl_angles`, `sl_rope`).  An activation without rows, attention's scratch there, exists once for each request (`sl_whole`).
+- In fast mode a call that no exact row takes, for example a planar Q8_0 matrix, goes to fast mode's own rows.
 - Which rows of a matrix are read goes by what a token is, not by how many there are (`wsel`, `sl_kind`).  In exact mode a prompt's tokens read the Q8_0 rows of a layer that has Q6_K
   matrices, a generated one the file's own rows, also beside others.
   In a pass with both kinds such a matrix is two products (`sl_mat2`).  Its input is made for each when the op before it writes int8 rows alone, as exact mode's SwiGLU does.

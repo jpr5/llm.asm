@@ -4249,7 +4249,12 @@ alloc_buffers:
     mov [rcx+rbx*8],rax
     mov eax,[rel ops_ctx+OC_MAX_CHUNK]
     imul rax,r14
+    jmp .rows
 .one:
+%ifdef OPS_SLOTS
+    call sl_whole
+%endif
+.rows:
     add rax,255
     and rax,-256
     mov rdi,rax
@@ -5725,6 +5730,9 @@ do_op:
 .rc:
     mov rax,[rdx+rcx*8]
     mov [r12+r15],rax
+%ifdef OPS_SLOTS
+    call sl_rope
+%endif
 .fn:
     add r14,8
     dec r13d

@@ -1065,6 +1065,13 @@ select:
 .n: add rbx,PE_SIZE
     jmp .l
 .none:
+%ifdef OPS_SLOTS
+    mov eax,[rsp]                       ; (no exact row for the file's form of a matrix: fast mode's own)
+    lea rbx,[rel pack_table]
+    cmp eax,[rel ops_mode]
+    mov [rel ops_mode],eax
+    jne .l
+%endif
     xor ebx,ebx
 .r: mov rax,rbx
 %ifdef OPS_SLOTS
@@ -1083,7 +1090,7 @@ select:
 ; ops_by_row(r12 = OPA): ops_mode for the call, where a pass has rows of several requests in fast mode
 ; (ops_rows_x): products, norms and activations take exact mode's rows, whose kernels are for any
 ; number of tokens and give each the same bytes in any company.  A form that only fast rows read (the
-; attention's) is still theirs.  Keeps the registers but rax, r8
+; attention's) is still theirs, and so is a call that no exact row takes.  Keeps the registers but rax, r8
 ops_by_row:
     mov r8d,[rel ops_rows_x]
     test r8d,r8d

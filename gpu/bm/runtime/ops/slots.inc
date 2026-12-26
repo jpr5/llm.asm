@@ -50,7 +50,7 @@ ops_slots:      dq sl_n, sl_row, sl_tok, sl_out, sl_pc_n, sl_pc_slot, sl_pc_end,
                 dq sl_select, sl_step, sl_show, sl_piece
 section .rodata
 s_sl_no:        db "ops: several requests at a time: not for this model, or more than 16", 10, 0
-s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "gpt-oss", 0, "gemma4", 0, 0
+s_sl_archs:     db "qwen3", 0, "qwen3moe", 0, "qwen35", 0, "qwen35moe", 0, "gpt-oss", 0, "gemma4", 0, 0
 s_sl_fit:       db "ops: a pass that doesn't fit: too many requests or rows, one twice, or one past its context", 10, 0
 
 section .bss
@@ -155,6 +155,16 @@ sl_times:
     pop rax
 .r: ret
 
+; sl_whole(rax = bytes of an activation that has no rows, a call's scratch) -> rax: one for each request of a pass
+; and one more, each of whole 256 bytes: a request's is at its first row's number.  Keeps the rest
+sl_whole:
+    cmp dword [rel sl_n],2
+    jb .r
+    add rax,255
+    and rax,-256
+    imul rax,rax,SL_MAX + 1
+.r: ret
+
 ; sl_alloc(): after alloc_buffers
 sl_alloc:
     cmp dword [rel sl_n],2
@@ -185,6 +195,10 @@ sl_alloc:
 .own:
     mov edi,[r13]
     call eval
+    cmp dword [r13+4],1
+    je .st
+    add rax,63                          ; (sl_whole)
+    and rax,-64
 .st:
     lea rcx,[rel sl_strd]
     mov [rcx+rbx*8],rax
@@ -226,6 +240,49 @@ sl_state:
     inc dword [rel sl_nf]
 .d: pop rdx
     pop rcx
+.r: ret
+
+; sl_rope(rax = a RoPE table's VA, r15 = its field in the call): in a pass a table of angles, a row a token, is noted: a
+; request's call reads it from its own first row on.  Keeps the registers
+sl_rope:
+    cmp dword [rel sl_on],0
+    je .r
+    cmp rax,[rel g_angles_va]
+    jne .r
+    push rcx
+    push rdx
+    mov ecx,[rel sl_nf]
+    cmp ecx,SL_FLD
+    jae .full
+    push rax
+    shl ecx,4
+    lea rax,[rel sl_f]
+    add rax,rcx
+    mov rdx,[rel g_rope_dims]
+    shl rdx,2
+    bts rdx,63                          ; (by row, not by request)
+    mov [rax],r15
+    mov [rax+8],rdx
+    pop rax
+.full:
+    inc dword [rel sl_nf]
+    pop rdx
+    pop rcx
+.r: ret
+
+; sl_angles(edi = position, esi = rows, edx = their first row in the pass): the angles of a request's rows
+sl_angles:
+    cmp qword [rel g_angles_va],0
+    je .r
+    push rbx
+    mov rbx,[rel g_angles_va]
+    mov eax,edx
+    imul rax,[rel g_rope_dims]
+    lea rax,[rbx+rax*4]
+    mov [rel g_angles_va],rax
+    call rope_angles
+    mov [rel g_angles_va],rbx
+    pop rbx
 .r: ret
 
 ; sl_zero_at(rdi = a state's VA, rdx = its bytes) -> rdi: the request's at hand
@@ -792,12 +849,15 @@ sl_flush:
     add rsi,rcx
     lea rcx,[rel sl_qnf]
     mov ecx,[rcx+rbx*4]
-    lea rax,[rel sl_who]
-    mov eax,[rax+r12*4]
 .fld:
     dec ecx
     js .rec
     mov rdx,[rsi+8]
+    lea rax,[rel sl_who]
+    lea rdi,[rel sl_first]
+    btr rdx,63                          ; (sl_rope)
+    cmovc rax,rdi
+    mov eax,[rax+r12*4]
     imul rdx,rax
     mov rdi,[rsi]
     add [r13+rdi],rdx
@@ -842,9 +902,17 @@ sl_flush:
     xor ebx,ebx
 .out:
     imul ecx,ebx,OPA_SIZE
-    lea rax,[rel sl_q]
-    mov edi,[rax+rcx+OPA_OUT]
+    lea r13,[rel sl_q]
+    add r13,rcx
+    mov edi,[r13+OPA_OUT]
     call ops_act_wrote
+    cmp dword [r13+OPA_OP],OP_CONV_L2   ; (q, k and v)
+    jne .out_n
+    mov edi,[r13+OPA_IN2]
+    call ops_act_wrote
+    mov edi,[r13+OPA_A3]
+    call ops_act_wrote
+.out_n:
     inc ebx
     cmp ebx,[rel sl_qn]
     jb .out
@@ -920,27 +988,52 @@ sl_base:
 ; sl_wrote(rbx = a call of the forward): how its output's rows lie (sl_now)
 sl_wrote:
     mov eax,[rbx+OPA_OP]
-    mov esi,[rbx+OPA_K]
-    cmp eax,OP_ATTENTION
-    je .set
     mov esi,[rbx+OPA_M]
     cmp eax,OP_SWIGLU
-    je .set
+    je .out
     cmp eax,OP_GEGLU
-    je .set
+    je .out
+    cmp eax,OP_DELTA
+    je .out
     cmp eax,OP_MATMUL
+    je .mat
+    mov esi,[rbx+ATA_NH]
+    imul esi,[rbx+ATA_HDIM]
+    cmp eax,OP_ATTENTION
+    je .out
+    cmp eax,OP_ROPE_KV
+    je .rope
+    cmp eax,OP_CONV_L2
     jne .r
+    mov esi,[rbx+CVA_NQK]
+    imul esi,[rbx+CVA_DK]
+    mov edi,[rbx+OPA_IN2]
+    call .set
+    mov esi,[rbx+CVA_NV]
+    imul esi,[rbx+CVA_DV]
+    mov edi,[rbx+OPA_A3]
+    call .set
+    mov esi,[rbx+CVA_NQK]
+    imul esi,[rbx+CVA_DK]
+    jmp .out
+.rope:
+    mov eax,[rbx+OPA_IN]                ; (in place: q | k | v stay as they lie)
+    cmp eax,[rbx+OPA_OUT]
+    jne .out
+.r: ret
+.mat:
     cmp dword [rbx+OPA_LDY],0
-    je .set
+    je .out
     mov esi,[rbx+OPA_LDY]
-.set:
+.out:
     mov edi,[rbx+OPA_OUT]
+.set:
     call sl_base
     cmp edi,NO_ACT
     je .r
     lea rax,[rel sl_now]
     mov [rax+rdi*8],rsi
-.r: ret
+    ret
 
 ; sl_room() -> eax: requests at a time (0: one)
 sl_room:
@@ -1243,6 +1336,12 @@ sl_step:
     push rdx
     mov r8d,[rel ops_ctx+OC_FAM]
     call pack_state
+    mov edi,[rsp]
+    lea rcx,[rel sl_rows]
+    mov esi,[rcx+rbx*4]
+    lea rcx,[rel sl_first]
+    mov edx,[rcx+rbx*4]
+    call sl_angles
     pop rdx
     pop rsi
     lea rdi,[r13+SL_HEAD]

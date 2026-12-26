@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """choice_test.py --server SERVER --cpu ASM_LLM --cpu35 ASM_LLM_QWEN35 --gpu TIE_GPU [--card [--quick]] MODEL.gguf ...
+choice_test.py (--image URL [--token-file FILE] | --server SERVER --gpu TIE_GPU MODEL.gguf) --record FILE
+choice_test.py --server SERVER --cpu ASM_LLM --cpu35 ASM_LLM_QWEN35 (--image URL [--token-file FILE] | --recorded FILE) MODEL.gguf
 
 A schema (response_format), logprobs and logit_bias on the GPU container's engine, without a GPU: TIE's Go server
 in front of TIE_GPU against the same server in front of the CPU engine, the same requests, one after the other.
@@ -21,6 +23,11 @@ and mode (exact, fast; Gemma 4: fast):
   frames    the worker protocol itself: damaged bias and grammar blocks get the CPU engine's ERROR frame
   --card    on a GPU: every program as it ships, exact mode, the GPU's own logits.  Then all of the above but for the copying,
             greedy answers without any of the three, and requests at once.  --quick: a few answers only, for a model that is slow on the CPU
+  --image   a no-OS GPU image that runs somewhere, started with TIE_EXACT=1: its schemas, against the CPU engine here with the
+            same MODEL.gguf, and receipts both ways.  (It refuses logprobs and levels of reasoning, and has no logit_bias)
+  --record  only ask the image (needs python3 alone) or the container's engine on a card, and keep what it answers in FILE.  From
+            the container: all of the above but damaged frames and clients that leave, each receipt replayed there, and requests at once
+  --recorded  hold those answers to the CPU engine later, on another machine that has the memory for it (gpt-oss and Muse Glimmer: on the same day, which is in their prompts)
 """
 import argparse
 import json
@@ -56,6 +63,12 @@ INVOICE = {"type": "object", "properties": {
 TREE = {"$defs": {"n": {"type": "object", "properties": {"v": {"type": "integer", "minimum": -5, "maximum": 5},
                                                          "kids": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/n"}}},
                         "required": ["v"]}}, "$ref": "#/$defs/n"}
+BILL = {"type": "object", "properties": {
+    "invoice_number": {"type": "string"}, "date": {"type": "string", "format": "date"}, "total": {"type": "number", "minimum": 0},
+    "currency": {"enum": ["USD", "EUR", "GBP"]}, "paid": {"type": "boolean"}},
+    "required": ["invoice_number", "date", "total", "currency", "paid"], "additionalProperties": False}
+TEXT = "ACME Industrial Supply Co., INVOICE No. INV-20931, Date: 2026-03-14.  Subtotal 262.00, tax 22.93, TOTAL DUE (USD) 284.93.  Payment received: no."
+PAGE = {"type": "object", "properties": {"text": {"type": "string", "minLength": 200, "maxLength": 400}}, "required": ["text"], "additionalProperties": False}
 BIAS = {"65": 7.5, "66": -100, "70": 100, "13": 3.25, "0": -1}
 JSON = {"type": "json_object"}
 
@@ -70,6 +83,13 @@ ANSWERED = [
     ("letters outside ASCII", {"max_tokens": 90, "temperature": 0.8, "seed": 6, "response_format": rf({"type": "object", "properties": {
         "stra\u00dfe": {"enum": ["S\u00e3o Jo\u00e3o \u2013 7", "\u6f22\u5b57", "\U0001f600"]}, "x": {"type": "string", "minLength": 4, "maxLength": 9}},
         "required": ["stra\u00dfe", "x"], "additionalProperties": False})}),
+    ("an invoice read", {"max_tokens": 160, "messages": [U("Extract the invoice fields.\n\n" + TEXT)], "response_format": rf(BILL)}),
+    ("a schema after an answer with its reasoning", {"max_tokens": 160, "response_format": rf(BILL), "messages": [
+        {"role": "user", "content": "What is 2 + 2?"}, {"role": "assistant", "content": "<think>\nThe user asks for a sum.\n</think>\n\n4"},
+        U("Now extract the invoice fields.\n\n" + TEXT)]}),
+    ("a long text, sampled", {"max_tokens": 250, "temperature": 0.8, "seed": 12, "messages": [U("Describe a harbour in the morning.")], "response_format": rf(PAGE)}),
+    ("little reasoning asked for, and a schema", {"max_tokens": 160, "reasoning_effort": "low", "messages": [U("Extract the invoice fields.\n\n" + TEXT)],
+                                                  "response_format": rf(BILL)}),
     ("logprobs", {"max_tokens": 6, "logprobs": True}),
     ("top_logprobs 20", {"max_tokens": 6, "logprobs": True, "top_logprobs": 20}),
     ("logprobs, sampled, streamed", {"max_tokens": 6, "logprobs": True, "top_logprobs": 3, "temperature": 0.8, "seed": 9, "stream": True}),
@@ -83,7 +103,10 @@ ANSWERED = [
     ("sampled, none of the three", {"max_tokens": 8, "temperature": 0.8, "top_p": 0.9, "seed": 7}),
 ]
 
-QUICK = ("schema", "schema, sampled", "top_logprobs 20", "logit_bias, sampled", "all three, sampled")
+QUICK = ("schema", "schema, sampled", "top_logprobs 20", "logit_bias, sampled", "all three, sampled",
+         "an invoice read", "a schema after an answer with its reasoning", "a long text, sampled", "little reasoning asked for, and a schema")
+# the text of a token that opens or closes a turn, a message or a thought has no place in an answer
+CONTROL = re.compile(r"<\|?[a-z_]+\|?>|</think>|\[/?INST\]|<SPECIAL_\d+>|<\uff5c")
 
 
 def deep(n):
@@ -101,6 +124,7 @@ def chain(n):
 
 
 REFUSED = [
+    ("thinking and a schema", {"think": True, "response_format": rf(BILL)}),
     ("a keyword out of the subset", {"response_format": rf({"type": "object", "patternProperties": {}})}),
     ("the same, streamed", {"stream": True, "response_format": rf({"type": "object", "patternProperties": {}})}),
     ("nothing satisfies it: bounds", {"response_format": rf({"type": "integer", "minimum": 5, "maximum": 4})}),
@@ -149,12 +173,143 @@ class NoRows:
     count = lambda self: 0
 
 
+class Image:
+    """a server on another machine, or what it answered (kept: request to answer)"""
+
+    def __init__(self, url, token, kept=None):
+        self.kept = kept
+        if kept is not None:
+            return
+        self.url, self.head = url.rstrip("/"), {"Content-Type": "application/json", **({"Authorization": "Bearer " + token} if token else {})}
+
+    def post(self, body):
+        if self.kept is not None:
+            return tuple(self.kept[body.decode()])
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/v1/chat/completions", body, self.head), timeout=900) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def close(self):
+        pass
+
+
+HELLO = {"messages": [U("Hi")], "max_tokens": 1, "receipt": True}
+GREEDY = [("greedy, none of the three", {"max_tokens": 40}), ("greedy, none of the three, streamed", {"max_tokens": 40, "stream": True})]
+
+
+def question(what, q, exact):
+    q = {"seed": 3, "messages": [U("Give me " + what)], **q}
+    return dict(q, receipt=True) if exact else q
+
+
+def for_image():
+    """(name, request) of what an image is asked, and of what it has to refuse"""
+    return (GREEDY + [x for x in ANSWERED if "response_format" in x[1] and not {"logprobs", "logit_bias", "reasoning_effort"} & set(x[1])],
+            [(what, dict(q, messages=[U("a")], max_tokens=4)) for what, q in REFUSED if isinstance(q, dict) and "response_format" in q])
+
+
+def at_once(server, some):
+    """ask some requests one after the other, then all together, each again for as long as the server has no place for it (503)
+    -> what those got that didn't get the same answer as alone"""
+    alone, got, full = [server.post(json.dumps(q).encode()) for q in some], [None] * len(some), {}
+
+    def one(k):
+        while not got[k] or got[k][0] == 503:
+            got[k] = server.post(json.dumps(some[k]).encode())
+            if got[k][0] == 503:
+                code = json.loads(got[k][1])["error"]["code"]
+                full[code] = full.get(code, 0) + 1
+                time.sleep(0.02)
+    ts = [threading.Thread(target=one, args=(k,)) for k in range(len(some))]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    print("      (no place: %s)" % ", ".join("%s %d times" % x for x in sorted(full.items())), flush=True)
+    return ["request %d: %d %s, alone %d %s" % (k, *got[k], *alone[k]) for k in range(len(some)) if got[k][0] != alone[k][0] or plain(got[k][1]) != plain(alone[k][1])]
+
+
+def replay(td, url, answer, request, build, token=""):
+    """scripts/tie replay -> (it matches, its first line)"""
+    for n, b in (("answer", answer), ("request", request)):
+        with open(os.path.join(td, n), "wb") as f:
+            f.write(b)
+    r = subprocess.run([sys.executable, R.TIE, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), "--url", url],
+                       capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build, TIE_TOKEN=token))
+    line = (r.stdout + r.stderr).strip().split("\n")[0]
+    return r.returncode == 0 and line.startswith("MATCH"), line[:70]
+
+
+def record_container(a):
+    """the container's engine on a card -> 0, or 1: an answer failed, a receipt didn't replay, or requests at once got other answers"""
+    kept, wrong = {"by": "container"}, []
+    with tempfile.TemporaryDirectory() as td:
+        build = os.path.join(td, "BUILD.JSON")
+        with open(build, "w") as f:
+            json.dump({"engine": {"version": "1.2.3", "revision": "abc"}}, f)
+        gpu = R.Server(a.server, a.gpu, a.models[0], "--exact", build)
+        try:
+            good = [("which release", HELLO)] + [(w, question(w, q, True)) for w, q in ANSWERED + GREEDY]
+            for what, q in good + [(w, dict(q, messages=[U("a")], max_tokens=4)) for w, q in REFUSED if isinstance(q, dict)]:
+                body, t0 = json.dumps(q), time.time()
+                kept[body] = s, t = gpu.post(body.encode())
+                ok = s == (200 if q.get("receipt") else 400) or "reasoning_effort" in q and s == 400
+                if s == 200 and not q.get("stream"):
+                    m, line = replay(td, gpu.url, t.encode(), body.encode(), build)
+                    ok = ok and m
+                print("%s  %d  %5.1f s  %s%s" % ("ok  " if ok else "FAIL", s, time.time() - t0, what, "" if ok else ": " + t[:300]), flush=True)
+                wrong += [] if ok else [what]
+            some = [dict(q, seed=8, max_tokens=24) for _, q in good if not q.get("stream") and "reasoning_effort" not in q]
+            off = at_once(gpu, some)
+            print("%s  %d requests at once: each one's answer as alone  %s" % ("FAIL" if off else "ok  ", len(some), str(off)[:1500] if off else ""), flush=True)
+            wrong += off
+        finally:
+            gpu.close()
+    with open(a.record, "w") as f:
+        json.dump(kept, f, indent=1)
+    print("choice_test: %d answers in %s, %s" % (len(kept) - 1, a.record, "%d FAILED" % len(wrong) if wrong else "ok"))
+    return 1 if wrong else 0
+
+
+def record(image, path):
+    kept, (good, bad) = {"by": "image"}, for_image()
+    for what, q in [("which release", HELLO)] + [(w, question(w, q, True)) for w, q in good] + bad:
+        body, t0 = json.dumps(q), time.time()
+        kept[body] = image.post(body.encode())
+        print("%d  %5.1f s  %s" % (kept[body][0], time.time() - t0, what), flush=True)
+    with open(path, "w") as f:
+        json.dump(kept, f, indent=1)
+    wrong = sum(kept[json.dumps(q)][0] != 400 for _, q in bad) + sum(kept[json.dumps(question(w, q, True))][0] != 200 for w, q in good)
+    print("choice_test: %d answers in %s, %d with another status than they should have" % (len(kept) - 1, path, wrong))
+    return 1 if wrong else 0
+
+
+def gist(answer):
+    """what the image and the Go server have to agree on, whole or streamed: the text, why it ended, the counts, the receipt; or the error's kind"""
+    status, text = answer
+    if status != 200:
+        return status, [json.loads(text)["error"].get(k) for k in ("type", "code", "param")]
+    parts = [json.loads(x[6:]) for x in text.split("\n") if x.startswith("data: {")] or [json.loads(text)]
+    out, end = "", None
+    for p in parts:
+        for c in p["choices"]:
+            out += (c.get("delta") or c.get("message") or {}).get("content") or ""
+            end = c["finish_reason"] or end
+    rec = [{k: v for k, v in p["receipt"].items() if k != "created"} for p in parts if p.get("receipt")]
+    for x in rec:                                                           # (what each server calls the model, and its context, may differ)
+        x["model"] = {k: v for k, v in x["model"].items() if k.endswith("sha256")}
+        x["settings"].pop("context", None)
+    return status, out, end, [p["usage"] for p in parts if p.get("usage")], rec
+
+
 def plain(text):
     return re.sub(r'"id":"chatcmpl-[0-9a-f]+"|"created":\d+', "", text)
 
 
 def follows(text, schema):
     v = json.loads(text)
+    if schema is BILL:
+        return list(v) == BILL["required"]
     if schema is INVOICE:
         return list(v) == INVOICE["required"] and v["currency"] in ("USD", "EUR", "GBP") and re.fullmatch(r"\d{4}-\d\d-\d\d", v["date"]) is not None
     return True
@@ -269,15 +424,41 @@ def mutated(rng, n):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for o in ("--server", "--cpu", "--cpu35", "--gpu"):
-        ap.add_argument(o, required=True, type=os.path.abspath)
+    for o in ("--server", "--cpu", "--cpu35"):
+        ap.add_argument(o, type=os.path.abspath)
+    ap.add_argument("--gpu", type=os.path.abspath)
+    ap.add_argument("--image", metavar="URL")
+    ap.add_argument("--token-file")
+    ap.add_argument("--record", metavar="FILE")
+    ap.add_argument("--recorded", metavar="FILE")
     ap.add_argument("--ctx", type=int, default=R.CTX)
     ap.add_argument("--card", action="store_true")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--mutations", type=int, default=300)
-    ap.add_argument("models", nargs="+")
+    ap.add_argument("models", nargs="*")
     a = ap.parse_args()
     R.CTX, bad, done = a.ctx, 0, 0
+    token = ""
+    if a.token_file:
+        with open(a.token_file) as f:
+            token = f.read().strip()
+    if a.record and a.gpu:
+        if not (a.server and len(a.models) == 1):
+            ap.error("--record of the container needs --server, --gpu and one model")
+        return record_container(a)
+    if a.record:
+        return record(Image(a.image or ap.error("--record needs --image"), token), a.record)
+    if not (a.server and a.cpu and a.cpu35 and a.models and (a.gpu or a.image or a.recorded)):
+        ap.error("--server, --cpu, --cpu35, a model, and --gpu, --image or --recorded")
+    image, container = None, False
+    if a.image or a.recorded:
+        a.card = a.quick = True
+        if a.recorded:
+            with open(a.recorded) as f:
+                image = Image(None, None, json.load(f))
+            container = image.kept["by"] == "container"
+        else:
+            image = Image(a.image, token)
 
     def check(what, ok, info=""):
         nonlocal bad, done
@@ -288,7 +469,15 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         rows, build = NoRows() if a.card else Rows(os.path.join(td, "rows")), os.path.join(td, "BUILD.JSON")
         with open(build, "w") as f:
-            json.dump({"engine": {"version": "1.2.3", "revision": "abc"}}, f)
+            engine = {"version": "1.2.3", "revision": "abc"}
+            if image:                                                       # the CPU server says it's the image's release
+                s, t = image.post(json.dumps(HELLO).encode())
+                if s != 200:
+                    raise SystemExit("the image: %d %s" % (s, t[:300]))
+                rec = json.loads(t)["receipt"]
+                print("the image: %s %s, model %s" % (rec["engine"]["version"], rec["engine"]["commit"], rec["model"]["sha256"]))
+                engine = {"version": rec["engine"]["version"], "revision": rec["engine"]["commit"]}
+            json.dump({"engine": engine}, f)
 
         def wrap(name, engine):
             if a.card:
@@ -303,19 +492,21 @@ def main():
             with open(m, "rb") as f:
                 head = f.read(4096)
             cpu_engine = wrap("cpu", a.cpu35 if b"qwen35" in head or b"qwen4exp" in head else a.cpu)
-            gpu_engine = wrap("gpu", a.gpu)
-            # Gemma 4's small files have rows that no card has run: they start in fast mode with TIE_FAST=t alone
-            untried = b"gemma4" in head and not a.card
+            gpu_engine = image or wrap("gpu", a.gpu)
+            # Gemma 4's small files, and Qwen3.8-27B's shape on this card, have rows that no card has run: they start in fast mode with TIE_FAST=t alone
+            untried = (b"gemma4" in head or "q35-27b" in m) and not a.card
             os.environ.pop("TIE_FAST", None)
             if untried:
                 os.environ["TIE_FAST"] = "t"
-            first = Worker(gpu_engine, m, a.ctx, "--fast" if untried else "--exact")
-            ctx = first.ctx
-            first.close()
+            ctx = a.ctx
+            if not image:
+                first = Worker(gpu_engine, m, a.ctx, "--fast" if untried else "--exact")
+                ctx = first.ctx
+                first.close()
             # (Qwen4's small file has a context of 64 on a GPU: the server's prompts don't fit, the frames do)
             for mode in () if ctx < 100 else ("--fast",) if untried else ("--exact",) if a.card else ("--exact", "--fast"):
                 name = "%s %s" % (os.path.basename(m), mode[2:])
-                gpu = R.Server(a.server, gpu_engine, m, mode, build)        # (first: it refuses files that no card has run)
+                gpu = image or R.Server(a.server, gpu_engine, m, mode, build)        # (first: it refuses files that no card has run)
                 cpu = R.Server(a.server, cpu_engine, m, mode, build)
 
                 def both(q):
@@ -329,35 +520,41 @@ def main():
 
                 def same(what, q, status=200):
                     body, c, g, made, read = both(q)
-                    ok = c[0] == g[0] == status and plain(c[1]) == plain(g[1]) and made == read
+                    ok = c[0] == g[0] and status in (c[0], None) and (gist(c) == gist(g) if image and not container else plain(c[1]) == plain(g[1])) and made == read
                     check("%s: %s" % (name, what), ok, "%d rows" % made if ok else "%d rows, %d read\n CPU %d %s\n GPU %d %s" % (made, read, c[0], c[1][:700], g[0], g[1][:700]))
                     return ok, body, c, g
 
                 try:
-                    greedy = [("greedy, none of the three", {"max_tokens": 40}), ("greedy, none of the three, streamed", {"max_tokens": 40, "stream": True})]
-                    for what, q in [x for x in ANSWERED if x[0] in QUICK] if a.quick else ANSWERED + (greedy if a.card else []):
-                        q = dict({"seed": 3}, messages=[U("Give me " + what)], **q)
-                        if mode == "--exact":
-                            q["receipt"] = True
-                        ok, body, c, g = same(what, q)
+                    some = ANSWERED + GREEDY if container else for_image()[0] if image else [x for x in ANSWERED if x[0] in QUICK] if a.quick else ANSWERED + (GREEDY if a.card else [])
+                    for what, q in some:
+                        q = question(what, q, mode == "--exact")
+                        # (a model without levels of reasoning refuses one, in the same words)
+                        ok, body, c, g = same(what, q, None if "reasoning_effort" in q else 200)
                         schema = q.get("response_format", {}).get("json_schema", {}).get("schema")
-                        if not ok or q.get("stream"):
+                        if not ok or q.get("stream") or g[0] != 200:
                             continue
                         d = json.loads(g[1])
+                        if a.card and b"synthetic" not in head and "messages" in dict(ANSWERED).get(what, {}):    # (a small file with random weights writes anything)
+                            text = d["choices"][0]["message"]["content"]
+                            whole = d["choices"][0]["finish_reason"] == "stop"
+                            check("%s: %s: whole, without a control token" % (name, what), whole and not CONTROL.search(text), repr(text[:420]))
+                            if whole and schema is BILL:
+                                check("%s: %s: the invoice's values" % (name, what), json.loads(text) == {
+                                    "invoice_number": "INV-20931", "date": "2026-03-14", "total": 284.93, "currency": "USD", "paid": False}, "")
                         if q.get("response_format") and d["choices"][0]["finish_reason"] == "stop":
                             check("%s: %s: it is the schema's" % (name, what), follows(d["choices"][0]["message"]["content"], schema), repr(d["choices"][0]["message"]["content"][:80]))
                         # tie replay asks without logprobs: a greedy answer is then a GPU's own argmax, which this one hasn't
                         if mode == "--exact" and (a.card or not q.get("logprobs") or q.get("temperature") or "response_format" in q):
                             for made, on, way in ((g[1], gpu, "the GPU's receipt on the GPU"), (g[1], cpu, "the GPU's receipt on the CPU"), (c[1], gpu, "the CPU's receipt on the GPU")):
-                                for n, b in (("answer", made.encode()), ("request", body)):
-                                    with open(os.path.join(td, n), "wb") as f:
-                                        f.write(b)
+                                if a.recorded and on is gpu:                # (it runs no more; the receipts are compared above)
+                                    continue
                                 rows.rewind()
-                                r = subprocess.run([sys.executable, R.TIE, "replay", os.path.join(td, "answer"), os.path.join(td, "request"), "--url", on.url],
-                                                   capture_output=True, text=True, env=dict(os.environ, BUILD_MANIFEST=build))
-                                line = (r.stdout + r.stderr).strip().split("\n")[0]
-                                check("%s: %s: %s" % (name, what, way), r.returncode == 0 and line.startswith("MATCH"), line[:70])
+                                m_, line = replay(td, on.url, made.encode(), body, build, token)
+                                check("%s: %s: %s" % (name, what, way), m_, line)
                     if a.quick:
+                        for what, q in [(w, dict(q, messages=[U("a")], max_tokens=4)) for w, q in REFUSED if isinstance(q, dict)] if container else \
+                                for_image()[1] if image else for_image()[1][:1]:
+                            same("refused: " + what, q, 400)
                         continue
                     if not a.card:
                         rows.clear()
@@ -373,17 +570,10 @@ def main():
                         ok, _, _, g = same("refused: " + what, body, 400)
                         check("%s: refused: %s: at once" % (name, what), time.time() - t0 < 5, json.loads(g[1])["error"]["message"][:110] if g[0] == 400 else "")
                     same("the request after them", after)
-                    if a.card:                                              # one slot: each waits for its turn, and nobody's request is in another's answer
+                    if a.card:
                         some = [dict(q, seed=8, max_tokens=24, messages=[U("Give me " + what)]) for what, q in ANSWERED if not q.get("stream")] + [dict(after, seed=i) for i in range(4)]
-                        alone, got = [plain(gpu.post(json.dumps(q).encode())[1]) for q in some], [None] * len(some)
-
-                        def one(k):
-                            while not got[k] or '"queue_full"' in got[k]:
-                                got[k] = plain(gpu.post(json.dumps(some[k]).encode())[1])
-                        ts = [threading.Thread(target=one, args=(k,)) for k in range(len(some))]
-                        [t.start() for t in ts]
-                        [t.join() for t in ts]
-                        check("%s: %d requests at once: each one's answer as alone" % (name, len(some)), got == alone, str([k for k in range(len(some)) if got[k] != alone[k]]))
+                        off = at_once(gpu, some)
+                        check("%s: %d requests at once: each one's answer as alone" % (name, len(some)), not off, str(off)[:1500] if off else "")
                     for q in (dict(after, max_tokens=300, stream=True), {"messages": [U("x")], "max_tokens": 300, "stream": True, "logprobs": True, "top_logprobs": 20, "logit_bias": {"5": 1}}):
                         for on in (cpu, gpu):                               # the client leaves after the first piece
                             rows.clear() if on is cpu else rows.rewind()

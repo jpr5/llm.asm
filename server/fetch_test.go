@@ -303,9 +303,13 @@ func TestFetchModelHandsTheAddressOver(t *testing.T) {
 	defer close(done)
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
 	for i := 0; i < 40; i++ {
-		next := fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
-		if next == nil {
-			t.Fatal("start ", i, ": no model, or the address is in use")
+		var next func() (net.Listener, error)
+		for n := 0; next == nil; n++ { // (a process of this test may still have a copy of the last start's address)
+			if n == 200 {
+				t.Fatal("start ", i, ": no model, or the address is in use")
+			}
+			time.Sleep(time.Duration(min(n, 1)) * 10 * time.Millisecond)
+			next = fetchModel(cfg, []fetchSpec{{Var: "MODEL", URL: "https://example.com/model.gguf", SHA256: fetchSum(fetchBody), Size: int64(len(fetchBody)), Path: path}}, nil, quietLog())
 		}
 		stop, asked := make(chan struct{}), make(chan error, 1)
 		go func() {
@@ -345,13 +349,6 @@ func TestFetchModelHandsTheAddressOver(t *testing.T) {
 			t.Fatal("start ", i, ": refused in between: ", err)
 		}
 		hs.Close()
-		for n := 0; n < 200; n++ { // (this test's own next start, not the server's: a process may still have a copy)
-			if l, err := net.Listen("tcp", cfg.Listen); err == nil {
-				l.Close()
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
 	}
 }
 

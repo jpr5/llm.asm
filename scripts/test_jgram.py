@@ -631,6 +631,17 @@ def main():
                 if got != want:
                     fail("%s feed %r: %s, reference %s" % (src[:50], t[:40], got, want))
         print("ok   %-70s" % src[:70].decode("latin1"))
+    # ---- plain text after a character outside ASCII: jg_mask's shortcut still holds (a mask costs what it did before it) ----
+    for b in bins if not args.vocab_from else []:
+        b.compile(2, b'{"type": "string"}')
+        took = []
+        for text in (b'"a', '"a\u00e9'.encode(), '"a\u6f22'.encode(), '"a\U0001f600'.encode()):
+            b.reset()
+            b.feed(text)
+            took.append(min(struct.unpack("<Q", b.req(b"T", struct.pack("<I", 50)))[0] for _ in range(7)))
+        if max(took[1:]) > 3 * took[0]:
+            fail("the mask is slower after a character of two, three or four bytes: %s times" % [round(t / took[0], 1) for t in took[1:]])
+    print("masks after characters outside ASCII: timed")
     for b in bins:
         b.close()
     print("%d failures" % fails)

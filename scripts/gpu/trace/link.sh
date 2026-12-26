@@ -62,17 +62,17 @@ gpu70)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	objcopy --prefix-symbols=v70_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
-	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/family.o \
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
 		$b/nvrm_v70.o $b/nvrm_v120.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu120)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
 	objcopy --prefix-symbols=v120_ "$tmp/trace_nvrm.o"
 	nasm -f elf64 -DNEWER "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
-	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/family.o \
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
 		$b/nvrm_v120.o $b/nvrm_v70.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
 gpu86)
 	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
-	$L $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/family.o \
+	$L $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/jgram.o $b/family.o \
 		$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $b/nvrm_v70.o $b/nvrm_v120.o ;;
 *) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70, gpu120, gpu86)" >&2; exit 2 ;;
 esac

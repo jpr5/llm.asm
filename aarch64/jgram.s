@@ -552,7 +552,11 @@ st_obj:
         strh    wzr, [x21, #F_WS]
         ldrb    w9, [x22, #N_FLAGS]
         tbz     w9, #0, 4f
-        mov     w9, #7                          // generic: the quote opens the key's string
+        ldr     w0, [x22, #O_VALN]              // generic: a name, if there is room for its value
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, .Lstep_rej
+        mov     w9, #7                          // the quote opens the key's string
         strh    w9, [x21, #F_ST]
         ldr     w0, [x22, #O_KEYN]
         bl      push
@@ -631,8 +635,13 @@ st_obj:
         cmp     w20, #','
         b.ne    2f
         ldrb    w9, [x22, #N_FLAGS]
-        tbnz    w9, #0, 1f
-        ldr     w0, [x21, #F_A]
+        tbz     w9, #0, 11f
+        ldr     w0, [x22, #O_VALN]
+        ldr     w13, [x19, #H_DEPTH]
+        bl      fits
+        cbz     w14, .Lstep_rej
+        b       1f
+11:     ldr     w0, [x21, #F_A]
         bl      obj_allowed
         cbz     x0, .Lstep_rej
 1:      strh    wzr, [x21, #F_WS]
@@ -808,14 +817,63 @@ st_str:
         b.ne    31b
         str     wzr, [x21, #F_B]
         b       .Lstep_ok
-4:      mov     w0, w20                         // \u: four hex digits
+4:      cmp     w11, #7
+        b.eq    44f
+        mov     w0, w20                         // \u: four hex digits
         bl      is_hex
         cbz     w0, .Lstep_rej
-        add     w9, w11, #1
+        ldr     w10, [x21, #F_B]
+        and     w11, w10, #7
+        cmp     w11, #2
+        b.ne    41f
+        orr     w12, w20, #0x20
+        mov     w9, #6
+        cmp     w12, #'d'
+        b.eq    43f
+41:     cmp     w11, #6
+        b.ne    42f
+        mov     w9, #4
+        cmp     w20, #'7'
+        b.ls    43f
+        mov     w9, #1 << 8 | 7                 // 8 to B: the first half of a character
+        cmp     w20, #'9'
+        b.ls    43f
+        orr     w12, w20, #0x20
+        cmp     w12, #'b'
+        b.hi    .Lstep_rej                      // (a second half alone)
+        b       43f
+42:     add     w9, w11, #1
         cmp     w11, #5
         csel    w9, wzr, w9, eq
-        str     w9, [x21, #F_B]
+43:     str     w9, [x21, #F_B]
         b       .Lstep_ok
+44:     lsr     w24, w10, #8                    // \uD800 to \uDBFF wants the second half, \uDC00 to \uDFFF; the place is in bits 8 on
+        cmp     w24, #2
+        b.hi    45f
+        mov     w0, w20
+        bl      is_hex
+        cbz     w0, .Lstep_rej
+        b       47f
+45:     mov     w12, #'\\'
+        cmp     w24, #4
+        b.lo    46f
+        mov     w12, #'u'
+        b.eq    46f
+        orr     w20, w20, #0x20
+        mov     w12, #'d'
+        cmp     w24, #5
+        b.eq    46f
+        sub     w12, w20, #'c'                  // C to F, and two digits more
+        mov     w9, #4
+        cmp     w12, #'f' - 'c'
+        b.ls    43b
+        b       .Lstep_rej
+46:     cmp     w20, w12
+        b.ne    .Lstep_rej
+47:     add     w9, w24, #1
+        lsl     w9, w9, #8
+        orr     w9, w9, #7
+        b       43b
 5:      cmp     w20, #'"'
         b.ne    6f
         ldr     w9, [x21, #F_A]
@@ -2524,6 +2582,8 @@ p_strspan:
         b.eq    9f
         cmp     w9, #0x20
         b.lo    .Lbad_json
+        cmp     w9, #0x80
+        b.hs    6f
         cmp     w9, #'\\'
         b.ne    1b
         cmp     x26, x28
@@ -2552,6 +2612,28 @@ p_strspan:
         b.hi    .Lbad_json
 5:      subs    x12, x12, #1
         b.ne    4b
+        b       1b
+6:      stp     x0, x30, [sp, #-16]!            // a character of several bytes: UTF-8, as JSON has it
+        mov     w0, w9
+        bl      utf8_lead                       // the bytes to come << 4 | lowest << 8 | highest << 16
+        mov     w9, w0
+        ldp     x0, x30, [sp], #16
+        ubfx    w10, w9, #4, #2
+        cbz     w10, .Lbad_json
+7:      cmp     x26, x28
+        b.hs    .Lbad_json
+        ldrb    w11, [x27, x26]
+        add     x26, x26, #1
+        ubfx    w12, w9, #8, #8
+        cmp     w11, w12
+        b.lo    .Lbad_json
+        ubfx    w12, w9, #16, #8
+        cmp     w11, w12
+        b.hi    .Lbad_json
+        mov     w9, #0x8000
+        movk    w9, #0xBF, lsl #16
+        subs    w10, w10, #1
+        b.ne    7b
         b       1b
 9:      ret
 
@@ -3598,12 +3680,14 @@ cs_compile:
         mov     w1, #1
         ADDR    x2, s_k_const
         mov     x3, #5
+        mov     x4, x25
         bl      cs_lit
         b       .Lcc_ret
 94:     ldr     w0, [x9, #D_FIRST]
         mov     w1, w11
         ADDR    x2, s_k_enum
         mov     x3, #4
+        mov     x4, x25
         bl      cs_lit
         b       .Lcc_ret
 .Lcc_type:
@@ -3615,7 +3699,18 @@ cs_compile:
         ldr     w9, [x25, #KW_ITEMS * 4]
         mov     w0, #1
         cbnz    w9, 1f
-        bl      any_node
+        ADDR    x10, limit_kws                  // limits hold for the values that they concern; any other is free
+11:     ldrb    w11, [x10], #1
+        cmp     w11, #KW_N
+        b.eq    12f
+        ldr     w9, [x25, x11, lsl #2]
+        cbz     w9, 11b
+        ADDR    x10, free_types                 // every type but integer, which is a number
+        ldr     x9, [x10]
+        str     x9, [sp, #192]
+        mov     w24, #6
+        b       6f
+12:     bl      any_node
         b       .Lcc_ret
 1:      mov     x1, x25
         bl      cs_typed
@@ -3772,10 +3867,294 @@ cs_anyof:
         ldp     x29, x30, [sp], #64
         ret
 
-// cs_lit(w0 = first value, w1 = count, x2 = keyword, x3 = its length) ->
-// w0: a literal node of the values' texts
+// types_mask(w0 = the value of "type") -> w0: a bit for each type that it names
+types_mask:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        str     x22, [sp, #32]
+        mov     w20, w0
+        mov     w21, #1
+        mov     w22, #0
+        ldrb    w9, [x19, x20]
+        cmp     w9, #DT_STR
+        b.eq    2f
+        cmp     w9, #DT_ARR
+        b.ne    9f
+        add     x9, x19, x20
+        ldr     w21, [x9, #D_CNT]
+        sub     w10, w21, #1
+        cmp     w10, #7
+        b.hs    9f
+        ldr     w20, [x9, #D_FIRST]
+        mov     w10, w20
+1:      TICK
+        cbz     w10, 2f
+        add     x9, x19, x10
+        ldrb    w11, [x9, #D_T]
+        cmp     w11, #DT_STR
+        b.ne    9f
+        ldr     w10, [x9, #D_NEXT]
+        b       1b
+2:      mov     w0, w20
+        bl      d_inner
+        mov     x2, x1
+        mov     x1, x0
+        stp     x1, x2, [sp, #-16]!
+        ADDR    x0, type_table
+        bl      name_lookup
+        ldp     x1, x2, [sp], #16
+        cmn     w0, #1
+        b.eq    8f
+        mov     w9, #1
+        lsl     w9, w9, w0
+        orr     w22, w22, w9
+        add     x9, x19, x20
+        ldr     w20, [x9, #D_NEXT]
+        subs    w21, w21, #1
+        b.ne    2b
+        mov     w0, w22
+        ldp     x20, x21, [sp, #16]
+        ldr     x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+8:      ADDR    x0, s_e_typename
+        b       fail_path
+9:      ADDR    x0, s_e_type
+        mov     x2, #0
+        b       fail_path
+
+// num_whole(x0 = a JSON number, x1 = its bytes) -> w0 = 1: an integer,
+// whichever way it's written. Leaf.
+num_whole:
+        mov     w9, #0                          // digits after the point
+        mov     w10, #0                         // zeros at the end
+        mov     w11, #0                         // a digit that isn't 0
+        mov     w12, #0                         // after the point
+        mov     w13, #0                         // the exponent
+1:      cbz     x1, 6f
+        ldrb    w14, [x0], #1
+        sub     x1, x1, #1
+        cmp     w14, #'-'
+        b.eq    1b
+        cmp     w14, #'.'
+        b.ne    2f
+        mov     w12, #1
+        b       1b
+2:      cmp     w14, #'9'
+        b.hi    3f
+        add     w9, w9, w12
+        add     w10, w10, #1
+        cmp     w14, #'0'
+        b.eq    1b
+        mov     w10, #0
+        mov     w11, #1
+        b       1b
+3:      mov     w12, #0                         // its sign
+4:      cbz     x1, 5f
+        ldrb    w14, [x0], #1
+        sub     x1, x1, #1
+        cmp     w14, #'+'
+        b.eq    4b
+        cmp     w14, #'-'
+        b.ne    41f
+        mov     w12, #1
+        b       4b
+41:     mov     w15, #0x86A0                    // 100,000: more says no more
+        movk    w15, #1, lsl #16
+        cmp     w13, w15
+        b.hs    4b
+        add     w13, w13, w13, lsl #2
+        lsl     w13, w13, #1
+        add     w13, w13, w14
+        sub     w13, w13, #'0'
+        b       4b
+5:      cmp     w12, #0
+        cneg    w13, w13, ne
+6:      mov     w0, #1
+        cbz     w11, 7f
+        sub     w13, w13, w9
+        adds    w13, w13, w10
+        cset    w0, pl
+7:      ret
+
+// lit_takes(w0 = node, x1 = a text, x2 = its bytes) -> w0 = 1: a value of the
+// node, as the matcher sees it
+lit_takes:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        add     x11, x19, #H_STACK
+        stp     xzr, xzr, [x11]
+        stp     xzr, xzr, [x11, #16]
+        str     w0, [x11, #F_NODE]
+        mov     w9, #1
+        str     w9, [x19, #H_DEPTH]
+        str     wzr, [x19, #H_DONE]
+        mov     x20, x1
+        mov     x21, x2
+1:      cbz     x21, 2f
+        ldrb    w0, [x20], #1
+        sub     x21, x21, #1
+        bl      feed1
+        cbnz    w0, 1b
+        b       3f
+2:      bl      can_finish
+        and     w0, w0, #1
+3:      ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// next_point(x0 = in a JSON string) -> w1 = the character there, x0 after it.
+// Leaf; clobbers x2-x7.
+next_point:
+        ldrb    w1, [x0], #1
+        cmp     w1, #'\\'
+        b.eq    3f
+        cmp     w1, #0x80
+        b.lo    2f
+        mov     w2, #0x1F                       // the bits of a first byte, and the bytes after it
+        mov     w3, #1
+        cmp     w1, #0xE0
+        b.lo    1f
+        mov     w2, #0x0F
+        mov     w3, #2
+        cmp     w1, #0xF0
+        b.lo    1f
+        mov     w2, #0x07
+        mov     w3, #3
+1:      and     w1, w1, w2
+11:     ldrb    w2, [x0], #1
+        and     w2, w2, #0x3F
+        orr     w1, w2, w1, lsl #6
+        subs    w3, w3, #1
+        b.ne    11b
+2:      ret
+3:      ldrb    w1, [x0], #1
+        cmp     w1, #'u'
+        b.eq    5f
+        ADDR    x2, s_escf
+4:      ldrb    w3, [x2], #2
+        cbz     w3, 41f                         // (p_strspan lets no other letter through)
+        cmp     w3, w1
+        b.ne    4b
+41:     ldurb   w1, [x2, #-1]
+        ret
+5:      mov     x7, x30
+        bl      .Lnp_four
+        mov     x30, x7
+        lsr     w2, w1, #10
+        cmp     w2, #0xD800 >> 10
+        b.ne    2b
+        ldrb    w2, [x0]
+        cmp     w2, #'\\'
+        b.ne    2b
+        ldrb    w2, [x0, #1]
+        cmp     w2, #'u'
+        b.ne    2b
+        mov     w5, w1
+        mov     x6, x0
+        add     x0, x0, #2
+        bl      .Lnp_four
+        mov     x30, x7
+        sub     w1, w1, #0xD, lsl #12
+        sub     w1, w1, #0xC00
+        cmp     w1, #0x400
+        b.hs    6f
+        sub     w5, w5, #0xD, lsl #12
+        sub     w5, w5, #0x800
+        add     w1, w1, w5, lsl #10
+        add     w1, w1, #0x10, lsl #12
+        ret
+6:      mov     w1, w5
+        mov     x0, x6
+        ret
+.Lnp_four:                                      // four digits -> w1
+        mov     w1, #0
+        mov     w2, #4
+7:      ldrb    w3, [x0], #1
+        sub     w4, w3, #'0'
+        cmp     w4, #9
+        b.ls    8f
+        orr     w4, w3, #0x20
+        sub     w4, w4, #'a' - 10
+8:      add     w1, w4, w1, lsl #4
+        subs    w2, w2, #1
+        b.ne    7b
+        ret
+
+// names_once(w0 = the value of "properties"): no name in it comes twice,
+// whichever way it's written
+names_once:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        add     x9, x19, x0
+        ldr     w20, [x9, #D_FIRST]
+        mov     w22, w20                        // the first
+1:      cbz     w20, 9f
+        mov     w21, w22
+2:      TICK
+        cmp     w21, w20
+        b.eq    8f
+        add     x9, x19, x21
+        ldp     w10, w11, [x9, #D_KS]
+        add     x23, x27, x10
+        add     x24, x27, x11
+        add     x9, x19, x20
+        ldp     w10, w11, [x9, #D_KS]
+        add     x25, x27, x10
+        add     x12, x27, x11
+        add     x23, x23, #1
+        sub     x24, x24, #1                    // the closing quotes
+        add     x25, x25, #1
+        sub     x12, x12, #1
+3:      cmp     x23, x24
+        b.eq    4f
+        cmp     x25, x12
+        b.eq    5f
+        mov     x0, x23
+        bl      next_point
+        mov     x23, x0
+        mov     w13, w1
+        mov     x0, x25
+        bl      next_point
+        mov     x25, x0
+        cmp     w1, w13
+        b.eq    3b
+        b       5f
+4:      cmp     x25, x12
+        b.eq    7f
+5:      add     x9, x19, x21
+        ldr     w21, [x9, #D_NEXT]
+        b       2b
+7:      ADDR    x0, s_e_twice
+        add     x9, x19, x20
+        ldp     w10, w11, [x9, #D_KS]
+        add     x1, x27, x10
+        sub     w2, w11, w10
+        b       fail_path
+8:      add     x9, x19, x20
+        ldr     w20, [x9, #D_NEXT]
+        b       1b
+9:      ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
+
+// cs_lit(w0 = first value, w1 = count, x2 = keyword, x3 = its length, x4 = the
+// slots) -> w0: a literal node of the values' texts. What "type" and the limits
+// beside them don't allow is no value of the schema. A limit's judge is the
+// matcher; a value that it couldn't write even without limits, such as 1e3,
+// isn't dropped but refused.
+// x20 = the value, w21 = those to come, w22 = the node, w23 = those that stay,
+// w24 = the types, x25 = the slots; [sp, #80] the judge of texts, [sp, #84] of
+// numbers, [sp, #88] the one that is asked, [sp, #96] the text and its length
 cs_lit:
-        stp     x29, x30, [sp, #-80]!
+        stp     x29, x30, [sp, #-112]!
         mov     x29, sp
         stp     x20, x21, [sp, #16]
         stp     x22, x23, [sp, #32]
@@ -3783,22 +4162,125 @@ cs_lit:
         mov     w20, w0
         mov     w21, w1
         stp     x2, x3, [sp, #64]
-        lsl     w0, w21, #3
+        str     xzr, [sp, #80]
+        mov     x25, x4
+        mov     w24, #0x7F
+        ldr     w0, [x25, #KW_TYPE * 4]
+        cbz     w0, 1f
+        bl      types_mask
+        mov     w24, w0
+1:      lsl     w0, w21, #3
         add     w0, w0, #T_ENT
         bl      node_alloc
         mov     w22, w0
         add     x9, x19, x22
         mov     w10, #K_LIT
         strb    w10, [x9, #N_KIND]
-        str     w21, [x9, #T_N]
         mov     w23, #0
-1:      cmp     w23, w21
-        b.hs    3f
+.Lcl_l: cbz     w21, .Lcl_d
+        sub     w21, w21, #1
         ldrb    w9, [x19, x20]
         cmp     w9, #DT_OBJ
-        b.eq    2f
+        b.eq    .Lcl_bad
         cmp     w9, #DT_ARR
-        b.eq    2f
+        b.eq    .Lcl_bad
+        mov     w0, w20
+        bl      d_raw
+        stp     x0, x1, [sp, #96]
+        ldrb    w9, [x19, x20]
+        cmp     w9, #DT_STR
+        b.eq    .Lcl_str
+        cmp     w9, #DT_NUM
+        b.eq    .Lcl_num
+        mov     w10, #1 << 5                    // true and false, null
+        cmp     w9, #DT_TRUE
+        b.eq    1f
+        cmp     w9, #DT_FALSE
+        b.eq    1f
+        mov     w10, #1 << 6
+1:      tst     w24, w10
+        b.ne    .Lcl_keep
+        b       .Lcl_skip
+.Lcl_str:
+        tbz     w24, #2, .Lcl_skip
+        ldr     w9, [x25, #KW_MINL * 4]
+        ldr     w10, [x25, #KW_MAXL * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_PAT * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_FMT * 4]
+        orr     w9, w9, w10
+        cbz     w9, .Lcl_keep
+        ldr     w0, [sp, #80]
+        cbnz    w0, 1f
+        mov     w0, #2
+        mov     x1, x25
+        bl      cs_typed
+        str     w0, [sp, #80]
+1:      str     w0, [sp, #88]
+        add     x9, x19, x0
+        ldr     w9, [x9, #S_RX]
+        cbz     w9, 3f
+        ldp     x9, x10, [sp, #96]              // an escape beside a pattern
+2:      ldrb    w11, [x9], #1
+        cmp     w11, #'\\'
+        b.eq    .Lcl_odd
+        subs    x10, x10, #1
+        b.ne    2b
+3:      bl      any_node
+        add     x9, x19, x0
+        ldr     w0, [x9, #Y_ENT + 16]
+        b       .Lcl_judge
+.Lcl_num:
+        tbnz    w24, #3, 1f
+        tbz     w24, #4, .Lcl_skip
+        ldp     x0, x1, [sp, #96]
+        bl      num_whole
+        cbz     w0, .Lcl_skip
+1:      ldr     w9, [x25, #KW_MIN * 4]
+        ldr     w10, [x25, #KW_MAX * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_XMIN * 4]
+        orr     w9, w9, w10
+        ldr     w10, [x25, #KW_XMAX * 4]
+        orr     w9, w9, w10
+        cbz     w9, .Lcl_keep
+        ldr     w0, [sp, #84]
+        cbnz    w0, 2f
+        mov     w0, #3
+        mov     x1, x25
+        bl      cs_typed
+        str     w0, [sp, #84]
+2:      str     w0, [sp, #88]
+        ldp     x9, x10, [sp, #96]              // -0 is 0
+        ldrb    w11, [x9]
+        cmp     w11, #'-'
+        b.ne    4f
+        add     x12, x9, #1
+        sub     x13, x10, #1
+3:      cbz     x13, 31f
+        ldrb    w11, [x12], #1
+        sub     x13, x13, #1
+        cmp     w11, #'0'
+        b.eq    3b
+        cmp     w11, #'.'
+        b.eq    3b
+        b       4f
+31:     add     x9, x9, #1
+        sub     x10, x10, #1
+        stp     x9, x10, [sp, #96]
+4:      bl      any_node
+        add     x9, x19, x0
+        ldr     w0, [x9, #Y_ENT + 24]
+.Lcl_judge:
+        ldp     x1, x2, [sp, #96]
+        bl      lit_takes
+        cbz     w0, .Lcl_odd
+        ldr     w0, [sp, #88]
+        ldp     x1, x2, [sp, #96]
+        bl      lit_takes
+        cbz     w0, .Lcl_skip
+.Lcl_keep:
         mov     w0, w20
         bl      d_raw
         bl      lit_copy
@@ -3807,13 +4289,23 @@ cs_lit:
         add     x9, x9, x23, lsl #3
         stp     w0, w1, [x9]
         add     w23, w23, #1
+.Lcl_skip:
         add     x9, x19, x20
         ldr     w20, [x9, #D_NEXT]
-        b       1b
-2:      ADDR    x0, s_e_enumval
+        b       .Lcl_l
+.Lcl_odd:
+        ADDR    x0, s_e_enumodd
+        b       .Lcl_err
+.Lcl_bad:
+        ADDR    x0, s_e_enumval
+.Lcl_err:
         ldp     x1, x2, [sp, #64]
         b       fail_path
-3:      mov     w0, w22
+.Lcl_d: add     x9, x19, x22
+        str     w23, [x9, #T_N]
+        ADDR    x0, s_e_enumnone
+        cbz     w23, .Lcl_err
+        mov     w0, w22
         bl      lit_sort
         mov     w0, w22
         bl      lit_cls
@@ -3821,7 +4313,7 @@ cs_lit:
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldp     x24, x25, [sp, #48]
-        ldp     x29, x30, [sp], #80
+        ldp     x29, x30, [sp], #112
         ret
 
 // cs_ref(w0 = the "$ref" value) -> w0: the definition's reference node
@@ -4396,7 +4888,31 @@ cs_typed:
 41:     cbnz    w23, 42f
         bl      any_node                        // any object
         add     x9, x19, x0
-        ldr     w0, [x9, #Y_ENT]
+        cbz     w22, 411f
+        ldrb    w10, [x19, x22]
+        cmp     w10, #DT_OBJ
+        b.eq    412f
+411:    ldr     w0, [x9, #Y_ENT]
+        b       .Lty_ret
+412:    ldr     w21, [x9, #Y_ENT + 16]          // any names (any text), and "additionalProperties" for each value
+        ADDR    x0, s_k_addp
+        mov     x1, #20
+        bl      path_push
+        mov     w0, w22
+        bl      cs_compile
+        mov     w22, w0
+        bl      path_pop
+        mov     w0, #O_ENT
+        bl      node_alloc
+        add     x9, x19, x0
+        mov     w10, #K_OBJ
+        strb    w10, [x9, #N_KIND]
+        mov     w10, #1
+        strb    w10, [x9, #N_FLAGS]
+        mov     w10, #C_OBJ
+        strb    w10, [x9, #N_CLS]
+        str     w21, [x9, #O_KEYN]
+        str     w22, [x9, #O_VALN]
         b       .Lty_ret
 42:     mov     w0, #O_ENT                      // only {}
         bl      node_alloc
@@ -4420,7 +4936,9 @@ cs_typed:
         ADDR    x0, s_e_props
         mov     x2, #0
         b       fail_path
-52:     mov     x26, #0                         // required
+52:     mov     w0, w21
+        bl      names_once
+        mov     x26, #0                         // required
         ldr     w0, [x25, #KW_REQ * 4]
         cbz     w0, 53f
         mov     w1, w21
@@ -5675,6 +6193,14 @@ s_e_defsobj:    .asciz  "\"%\" must be an object"
 s_e_defs:       .asciz  "too many definitions (at most 127)"
         .balign 2
 sort_gaps:      .hword  701, 301, 132, 57, 23, 10, 4, 1, 0
+s_e_enumnone:   .asciz  "no value of \"%\" is allowed by the keywords beside it"
+s_e_enumodd:    .asciz  "a value of \"%\" can't be checked against the keywords beside it"
+s_e_twice:      .asciz  "\"properties\" has the name % twice"
+s_k_addp:       .ascii  "additionalProperties"
+s_escf:         .byte   '"', '"', '\\', '\\', '/', '/', 'b', 8, 'f', 12, 'n', 10, 'r', 13, 't', 9, 0, 0        // an escape's letter, and what it is
+limit_kws:      .byte   KW_REQ, KW_ADDP, KW_MINI, KW_MAXI, KW_MINL, KW_MAXL, KW_PAT, KW_FMT, KW_MIN, KW_MAX, KW_XMIN, KW_XMAX, KW_UNIQ, KW_N
+        .balign 8
+free_types:     .byte   0, 1, 2, 3, 5, 6, 0, 0
 s_e_noend:      .asciz  "no value of it ends within 64 levels"
 s_e_cycle:      .asciz  "\"$ref\" cycle"
 s_e_rxsyn:      .asciz  "pattern: unsupported syntax at offset %"

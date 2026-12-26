@@ -106,6 +106,14 @@ def parse_json(src):
                 break
             if c < 0x20:
                 raise bad
+            if c >= 0x80:                       # UTF-8, as JSON has it
+                more, low, high = utf8_lead(c) or (0, 0, 0)
+                if not more:
+                    raise bad
+                while more:
+                    if i >= n or not low <= src[i] <= high:
+                        raise bad
+                    i, more, low, high = i + 1, more - 1, 0x80, 0xBF
             if c == 0x5C:
                 if i >= n:
                     raise bad
@@ -567,6 +575,47 @@ def rx_step(rx, state, ch):
 MAX_ROOM = 256              # texts that still need so many characters are told apart
 
 
+def name_points(raw):
+    """the characters of a JSON string: two spellings of a name are one name"""
+    out, i, u = [], 1, lambda i: int(raw[i + 2:i + 6], 16)
+    while i < len(raw) - 1:
+        b = raw[i]
+        if b != 0x5C:
+            n = 1 if b < 0x80 else 2 if b < 0xE0 else 3 if b < 0xF0 else 4
+            c = b if n == 1 else b & (0x7F >> n)
+            for x in raw[i + 1:i + n]:
+                c = c << 6 | x & 0x3F
+            i += n
+        elif raw[i + 1] == 0x75:
+            c = u(i)
+            i += 6
+            if 0xD800 <= c < 0xDC00 and raw[i:i + 2] == b"\\u" and 0xDC00 <= u(i) < 0xE000:
+                c = 0x10000 + (c - 0xD800 << 10) + u(i) - 0xDC00
+                i += 6
+        else:
+            c = b'"\\/\b\f\n\r\t'[b'"\\/bfnrt'.index(raw[i + 1])]
+            i += 2
+        out.append(c)
+    return out
+
+
+def is_whole(r):
+    """is a JSON number an integer, whichever way it's written?"""
+    mant, _, e = r.lstrip(b"-").lower().partition(b"e")
+    ip, _, fp = mant.partition(b".")
+    d = ip + fp
+    if not d.strip(b"0"):
+        return True
+    e = int(e or b"0")
+    return max(-10 ** 6, min(10 ** 6, e)) - len(fp) + len(d) - len(d.rstrip(b"0")) >= 0
+
+
+def takes(node, raw):
+    """is the text a value of the node, as the matcher sees it?"""
+    m = Matcher(node)
+    return m.feed_bytes(raw) == len(raw) and (m.done or m.can_finish())
+
+
 class Room:
     """What minLength and maxLength leave of a pattern: which positions can still reach its end.
     U[q]: in at most q more characters (63 are as good as any number: no way to the end is longer that goes through no
@@ -627,6 +676,9 @@ HANDLED = {b"type", b"properties", b"required", b"additionalProperties", b"items
            b"maxItems", b"minLength", b"maxLength", b"pattern", b"format", b"enum", b"const",
            b"minimum", b"maximum", b"exclusiveMinimum", b"exclusiveMaximum", b"anyOf", b"oneOf",
            b"allOf", b"$ref", b"$defs", b"definitions", b"uniqueItems"}
+STR_LIMITS = (b"minLength", b"maxLength", b"pattern", b"format")
+NUM_LIMITS = (b"minimum", b"maximum", b"exclusiveMinimum", b"exclusiveMaximum")
+LIMITS = STR_LIMITS + NUM_LIMITS + (b"minItems", b"maxItems", b"uniqueItems", b"required", b"additionalProperties")
 TYPES = [b"object", b"array", b"string", b"number", b"integer", b"boolean", b"null"]
 
 
@@ -742,36 +794,61 @@ class Compiler:
                 vals, name = v.kids, "enum"
             else:
                 vals, name = [kw[b"const"]], "const"
-            lits = []
+            # what "type" and the limits beside it don't allow is no value of the schema.  A limit's judge is the matcher; a
+            # value that it couldn't write even without limits, such as 1e3, isn't dropped but refused
+            types = self.types(kw[b"type"]) if b"type" in kw else TYPES
+            lits, judge = [], {}
             for x in vals:
                 if x.t in (D_OBJ, D_ARR):
                     self.err('"%s" values must be strings, numbers, booleans or null' % name)
-                lits.append(self.raw(x))
+                r = self.raw(x)
+                if x.t == D_NUM:
+                    ok = b"number" in types or b"integer" in types and is_whole(r)
+                else:
+                    ok = {D_STR: b"string", D_TRUE: b"boolean", D_FALSE: b"boolean"}.get(x.t, b"null") in types
+                for t, limits, dt in ((b"string", STR_LIMITS, D_STR), (b"number", NUM_LIMITS, D_NUM)):
+                    if ok and x.t == dt and any(k in kw for k in limits):
+                        if t not in judge:
+                            judge[t] = self.typed(t, kw)
+                        if t == b"number" and r[:1] == b"-" and not r.strip(b"-0."):
+                            r = r[1:]           # (-0 is 0)
+                        if not takes(self.any_node().br[2 if t == b"string" else 3], r) or t == b"string" and judge[t].rx and b"\\" in r:
+                            self.err('a value of "%s" can\'t be checked against the keywords beside it' % name)
+                        ok = takes(judge[t], r)
+                if ok:
+                    lits.append(self.raw(x))
+            if not lits:
+                self.err('no value of "%s" is allowed by the keywords beside it' % name)
             lits.sort()
             n = mk(K_LIT, lits=lits)
             n.cls = lit_cls(lits)
             return n
         if b"type" in kw:
-            v = kw[b"type"]
-            if v.t == D_STR:
-                types = [self.raw(v)[1:-1]]
-            elif v.t == D_ARR and 1 <= len(v.kids) <= len(TYPES) and all(k.t == D_STR for k in v.kids):
-                types = [self.raw(k)[1:-1] for k in v.kids]
-            else:
-                self.err('"type" must be a type name or an array of them')
-            for t in types:
-                if t not in TYPES:
-                    self.err('unsupported type "%s"' % t.decode("latin1"))
+            types = self.types(kw[b"type"])
         elif b"properties" in kw:
             types = [b"object"]
         elif b"items" in kw:
             types = [b"array"]
+        elif any(k in kw for k in LIMITS):      # they hold for the values that they concern; any other is free
+            types = [t for t in TYPES if t != b"integer"]
         else:
             return self.any_node()
         br = [self.typed(t, kw) for t in types]
         if len(br) == 1:
             return br[0]
         return self.anyof(br)
+
+    def types(self, v):
+        if v.t == D_STR:
+            types = [self.raw(v)[1:-1]]
+        elif v.t == D_ARR and 1 <= len(v.kids) <= len(TYPES) and all(k.t == D_STR for k in v.kids):
+            types = [self.raw(k)[1:-1] for k in v.kids]
+        else:
+            self.err('"type" must be a type name or an array of them')
+        for t in types:
+            if t not in TYPES:
+                self.err('unsupported type "%s"' % t.decode("latin1"))
+        return types
 
     def anyof(self, br):
         """the branches must differ in the first byte of the value. A branch
@@ -815,12 +892,23 @@ class Compiler:
                     return n
                 if b"required" in kw:
                     self.check_required(kw[b"required"], [])
+                if ap is not None and ap.t == D_OBJ:        # a map: any names, and this for each value
+                    self.path.append(b"additionalProperties")
+                    child = self.compile(ap)
+                    self.path.pop()
+                    n = mk(K_OBJ, anykeys=True, props=[], req=0, keynode=self.any_node().br[2], valnode=child)
+                    n.cls = C_OBJ
+                    return n
                 return self.gobj()
             if ap is not None and ap.t != D_FALSE:
                 self.err('"additionalProperties" must be false')
             if len(props.kids) > MAX_PROPS:
                 self.err("too many properties (at most %d)" % MAX_PROPS)
             names = [self.raw(k) for k in props.keys]
+            points = [name_points(x) for x in names]
+            for i, x in enumerate(points):
+                if x in points[:i]:             # (readers of JSON take the last of two members with one name, and the text has both)
+                    self.err('"properties" has the name %s twice' % names[i].decode("latin1"))
             req = 0
             if b"required" in kw:
                 req = self.check_required(kw[b"required"], names)
@@ -1310,6 +1398,8 @@ class Matcher:
                     return REJECT
                 f.ws = 0
                 if n.anykeys:
+                    if not fits(n.valnode, len(self.stack)):
+                        return REJECT
                     f.st = 7
                     if not self.push(n.keynode):
                         return REJECT
@@ -1350,7 +1440,7 @@ class Matcher:
                 if b in WS:
                     return self.gap_ws(f, b)
                 if b == 0x2C:
-                    if n.anykeys or allowed_keys(n, f.a, len(self.stack)):
+                    if fits(n.valnode, len(self.stack)) if n.anykeys else allowed_keys(n, f.a, len(self.stack)):
                         f.ws, f.st = 0, 6
                         return OK
                     return REJECT
@@ -1408,9 +1498,22 @@ class Matcher:
                     return OK
                 return REJECT
             if esc >= 2:
+                if esc == 7:                    # the first half of a character, \uD800 to \uDBFF, wants the second, \uDC00 to \uDFFF
+                    k = f.b >> 8
+                    if not (is_hex(b) if k <= 2 else b in (b"\\", b"u", b"dD", b"cdefCDEF")[k - 3]):
+                        return REJECT
+                    f.b = 4 if k == 6 else k + 1 << 8 | 7
+                    return OK
                 if not is_hex(b):
                     return REJECT
-                f.b = 0 if esc == 5 else esc + 1
+                if esc == 2 and b in b"dD":
+                    f.b = 6
+                elif esc == 6:
+                    if b in b"cdefCDEF":        # (a second half alone)
+                        return REJECT
+                    f.b = 4 if b in b"01234567" else 1 << 8 | 7
+                else:
+                    f.b = 0 if esc == 5 else esc + 1
                 return OK
             if b == 0x22:
                 if f.a < n.minlen:

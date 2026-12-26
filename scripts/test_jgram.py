@@ -228,9 +228,26 @@ VALID = [
     {"type": "string", "format": "email", "maxLength": 12},
     {"$defs": dict(("d%d" % i, {"type": "array", "items": {"$ref": "#/$defs/d%d" % (i + 1)}, "maxItems": 2})
                    for i in range(20)) | {"d20": {"type": "integer"}}, "$ref": "#/$defs/d0"},
+    # "enum" and "const" beside other keywords: what those rule out is no value
+    {"type": "string", "enum": ["x", None, 1, "\u00e9\"", True]}, {"type": ["integer", "null"], "enum": ["a", 1, 1.5, None, 2.0, False]}, {"enum": ["ab", "abc", "b", 7, None], "maxLength": 2, "minimum": 9},
+    {"type": "string", "enum": ["2020-01-01", "x"], "format": "date"}, {"type": "number", "enum": [1, 2.5, -3, 1000], "exclusiveMinimum": 1, "maximum": 100}, {"type": "boolean", "enum": [True, "true"]},
+    # limits without a "type" hold for the values that they concern
+    {"pattern": "^x+$"}, {"minimum": 5}, {"maxLength": 1, "maxItems": 1}, {"additionalProperties": False}, {"type": "array", "items": {"minLength": 2, "exclusiveMaximum": 0}, "maxItems": 3},
+    # maps
+    {"type": "object", "additionalProperties": {"type": "integer"}}, {"additionalProperties": {"enum": ["a", "b"]}},
+    {"type": "object", "properties": {"m": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "boolean"}}}}}, "required": ["m"]},
+    {"$defs": {"t": {"type": "object", "additionalProperties": {"$ref": "#/$defs/t"}}}, "$ref": "#/$defs/t"},
+    {"type": "object", "additionalProperties": {"$ref": "#/$defs/e"}, "$defs": {"e": {"type": "array", "items": {"$ref": "#/$defs/e"}, "minItems": 1}}},
 ]
 
 INVALID = [
+    # not UTF-8, so not JSON: first bytes without the rest, a rest without a first byte, longer than need be, halves of a pair, beyond the last
+    b'{"properties":{"\xe0":{"title":"\xf0b==}Z"},"\xe0":{"title":"\xf0"}}}', b'{"properties":{"\xc3\\\\\x9b":{},"\xc3\\\\\x9b":{}}}', b'{"title": "\xc3"}', b'{"title": "\xe2\x82"}', b'{"title": "\x80"}',
+    b'{"title": "\xc0\x80"}', b'{"title": "\xe0\x9f\xbf"}', b'{"title": "\xed\xa0\x80"}', b'{"title": "\xf4\x90\x80\x80"}', b'{"title": "\xf5\x80\x80\x80"}', b'{"enum": ["\xff"]}', b'{"title": "\xf0\x9f\x98',
+    b'{"type": "integer", "enum": ["high"]}', b'{"type": "string", "maxLength": 2, "const": "toolong"}', b'{"type": "integer", "enum": [1.5, 12e-1, "1"]}', b'{"enum": [1], "type": "int"}', b'{"const": 1, "type": []}',
+    b'{"required": ["z"]}', b'{"uniqueItems": true}', b'{"enum": ["a"], "pattern": "("}', b'{"type": "object", "additionalProperties": {"type": "x"}}',
+    b'{"properties": {"a": {"type": "integer"}, "a": {"type": "string"}}}', b'{"properties": {"a": {}, "b": {}, "\\u0061": {}}}', b'{"properties": {"\xf0\x9f\x98\x80\\n": {}, "\\ud83d\\uDE00\\u000a": {}}}',
+    b'{"properties": {"\\ud83d": {}, "\\uD83D": {}}}', b'{"properties": {"\\/": {}, "/": {}}}', b'{"type": "array", "items": {"type": "x"}, "minItems": 2, "maxItems": 1}',
     b'{"type": "object", "allOf": [{}]}',
     b'{"not": {}}',
     b'{"type": "strin"}',
@@ -338,15 +355,11 @@ def validate(v, s, root):
     for k in ("anyOf", "oneOf"):
         if k in s:
             return any(validate(v, b, root) for b in s[k])
-    if "enum" in s:
-        return any(v == e and type(v) is type(e) for e in s["enum"])
-    if "const" in s:
-        return v == s["const"] and type(v) is type(s["const"])
+    if "enum" in s and not any(v == e and type(v) is type(e) for e in s["enum"]) or "const" in s and not (v == s["const"] and type(v) is type(s["const"])):
+        return False
     t = s.get("type")
     if t is None:
-        t = "object" if "properties" in s else "array" if "items" in s else None
-        if t is None:
-            return True
+        t = "object" if "properties" in s else "array" if "items" in s else ["object", "array", "string", "number", "boolean", "null"]
     ts = t if isinstance(t, list) else [t]
     return any(validate_t(v, x, s, root) for x in ts)
 
@@ -357,7 +370,8 @@ def validate_t(v, t, s, root):
             return False
         props = s.get("properties") or {}
         if not props:
-            return s.get("additionalProperties", True) is not False or v == {}
+            more = s.get("additionalProperties", True)
+            return v == {} if more is False else more is True or all(validate(x, more, root) for x in v.values())
         for k in s.get("required", []):
             if k not in v:
                 return False
@@ -382,6 +396,8 @@ def validate_t(v, t, s, root):
         if not isinstance(v, str):
             return False
         n = len(v)
+        if any(0xD800 <= ord(c) < 0xE000 for c in v):
+            return False
         if n < s.get("minLength", 0) or n > s.get("maxLength", 1 << 40):
             return False
         p = s.get("pattern")
@@ -393,7 +409,7 @@ def validate_t(v, t, s, root):
     if t in ("number", "integer"):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             return False
-        if t == "integer" and not isinstance(v, int):
+        if t == "integer" and v != int(v):      # (2.0 is one)
             return False
         if "minimum" in s and v < s["minimum"]:
             return False
@@ -577,6 +593,120 @@ def pattern_walks(bins, voc, rng, fail, cases):
     print("ok   patterns with lengths: %d (%d that no string fits, %d characters held back), %d texts written" % (cases, refused, cut, done))
 
 
+def enum_cases(bins, rng, fail, cases):
+    """"enum" beside random keywords: exactly those of its values stay that the rest of the schema allows, by a reading of our own"""
+    kept = none = refused = 0
+    for case in range(cases):
+        nums = ["0", "-0", "1", "1.0", "-1.50", "10e-1", "1E2", "1.25e1", "125e-1", "0.000001", "12.5", "100", "2e0", "0.0e5", "-7", "1200e-2", "3.10e1"]
+        vals = rng.sample(nums + ['"a"', '"ab"', '"b c"', '"\\u0061"', '"a\\"b"', '""', "true", "false", "null"], rng.randint(1, 6))
+        beside = {}
+        if rng.random() < 0.7:
+            beside["type"] = rng.choice([rng.choice(["string", "number", "integer", "boolean", "null", "object"]), rng.sample(["string", "number", "boolean", "null", "array"], 2), ["integer", "string"]])
+        for k, v in (("maxLength", rng.randint(0, 3)), ("minLength", rng.randint(0, 2)), ("pattern", "^a"), ("minimum", rng.choice([-1, 0, 1, 12.5])), ("exclusiveMaximum", rng.choice([1, 13, 100]))):
+            if rng.random() < 0.25:
+                beside[k] = v
+        if beside.get("minLength", 0) > beside.get("maxLength", 9) or beside.get("minimum", -9) >= beside.get("exclusiveMaximum", 999):
+            continue
+        src = ('{"enum": [' + ", ".join(vals) + "]" + "".join(", %s: %s" % (json.dumps(k), json.dumps(v)) for k, v in beside.items()) + "}").encode()
+        limits = "minimum" in beside or "exclusiveMaximum" in beside
+
+        def stays(t):
+            v = json.loads(t)
+            ts = beside.get("type", ["string", "number", "boolean", "null"])
+            ts = ts if type(ts) is list else [ts]
+            if type(v) in (int, float):
+                return ("number" in ts or "integer" in ts and v == int(v)) and (not limits or validate_t(v, "number", beside, beside))
+            if type(v) is str:
+                return "string" in ts and validate_t(v, "string", beside, beside)
+            return ("null" if v is None else "boolean") in ts
+        want = sorted({t.encode() for t in vals if stays(t)})
+        ts = beside.get("type", ["string", "number", "integer"])    # beside limits, a number with an exponent and an escape by a pattern are refused
+        odd = any("e" in t.lower() and limits and ("number" in ts or "integer" in ts and json.loads(t) == int(json.loads(t))) if t[0] in "-0123456789" else
+                  "\\" in t and "pattern" in beside and "string" in ts for t in vals)
+        try:
+            got = sorted(set(R.compile_schema(2, src).lits))
+        except R.SchemaError as e:
+            got, msg = [], str(e)
+            if odd and "be checked" in msg:
+                refused += 1
+                if not all(b.compile(2, src) == msg for b in bins):
+                    fail("%s: the engine doesn't say: %s" % (src, msg))
+                    return
+                continue
+            if "is allowed by" not in msg and "no string of" not in msg:
+                fail("%s: %s" % (src, msg))
+                return
+            if "no string of" in msg:
+                continue
+        if got != want:
+            fail("%s: %s stay, and should %s" % (src, got, want))
+            return
+        kept, none = kept + bool(want), none + (not want)
+        for b in bins:
+            if (b.compile(2, src) is None) != bool(want):
+                fail("%s: the engine disagrees" % src)
+                return
+            for t in vals if want else ():
+                b.reset()
+                n, done, fin = b.feed(t.encode())
+                if (n == len(t) and bool(done or fin)) != (t.encode() in want):
+                    fail("%s: %s" % (src, t))
+                    return
+    print("ok   \"enum\" beside other keywords: %d schemas, %d without a value left, %d with one that can't be checked" % (kept + none, none, refused))
+
+
+def halves(bins, rng, fail, cases):
+    """texts with escapes at random: taken exactly when a strict reader of JSON takes them and their length in characters fits"""
+    src = b'{"type": "string", "minLength": 1, "maxLength": 3}'
+    m = R.Matcher(R.compile_schema(2, src))
+    for b in bins:
+        b.compile(2, src)
+    good = 0
+    for case in range(cases):
+        t = "".join(rng.choice(["\\ud83d", "\\uDE00", "\\uD83D\\ude42", "\\udbff\\udfff", "a", "\\n", "\\ud7ff", "\\ue000", "\\u00e9", "\U0001f642", "\\uD800\\uD800", "\\udc00"])
+                    for _ in range(rng.randint(0, 4)))
+        v = json.loads('"' + t + '"')
+        want = 1 <= len(v) <= 3 and not any(0xD800 <= ord(c) < 0xE000 for c in v)
+        good += want
+        t = ('"' + t + '"').encode()
+        m.reset()
+        if (m.feed_bytes(t) == len(t) and m.done) != want:
+            fail("%s: %s by the reference" % (t, "refused" if want else "taken"))
+            return
+        for b in bins:
+            b.reset()
+            n, done, _ = b.feed(t)
+            if (n == len(t) and bool(done)) != want:
+                fail("%s: %s" % (t, "refused" if want else "taken"))
+                return
+    print("ok   escapes: %d texts, %d of them good" % (cases, good))
+
+
+def names_twice(bins, rng, fail, cases):
+    """names of random bytes: refused when Python's json refuses the text, or reads two of them as one"""
+    bad = twice = 0
+    parts = [b"a", b"b", b"\\u0061", b"\\\\", b"\\n", b"\\u000a", b"\xc3\xa9", b"\\u00e9", b"\xf0\x9f\x98\x80", b"\\ud83d\\ude00", b"\\ud83d", b"\xe6\x9d\xb1", b"\xc3", b"\xe0", b"\xf0\x9f", b"\x9b", b"\xff"]
+    for case in range(cases):
+        good = parts[:12] if rng.random() < 0.7 else parts
+        names = [b"".join(rng.choice(good) for _ in range(rng.randint(0, 3))) for _ in range(rng.randint(1, 5))]
+        src = b'{"properties": {' + b", ".join(b'"' + n + b'": {"title": "' + rng.choice(good) + b'"}' for n in names) + b"}}"
+        try:
+            pairs = json.loads(src.decode("utf-8"), object_pairs_hook=lambda p: p)[0][1]
+            want = "twice" if len({k for k, _ in pairs}) < len(pairs) else None
+        except ValueError:
+            want = "not valid JSON"
+        bad, twice = bad + (want == "not valid JSON"), twice + (want == "twice")
+        try:
+            got = [(R.compile_schema(2, src), None)[1]]
+        except R.SchemaError as e:
+            got = [str(e)]
+        got += [b.compile(2, src) for b in bins]
+        if len(set(got)) > 1 or (got[0] or "").endswith(want or "") is False or (want is None) != (got[0] is None):
+            fail("%s: %s, and it is %s" % (src, got, want))
+            return
+    print("ok   names: %d schemas, %d of them no JSON, %d with a name twice" % (cases, bad, twice))
+
+
 def shallowest(s, root):
     """the fewest levels that a value of the schema nests, by the meaning of the schema; None: more than MAX_DEPTH, or no end"""
     known = {}
@@ -630,6 +760,8 @@ def deep_schema(rng):
         if (t or rng.choice(["object", "array"])) == "object":
             props = {n: value(depth) for n in rng.sample(["k", "key", "v", "next", "w"], rng.randint(1, 4))}
             return {"type": "object", "properties": props, "required": [n for n in props if rng.random() > way]}
+        if not t and rng.random() < 0.2:
+            return {"type": "object", "additionalProperties": value(depth)}
         s = {"type": "array", "items": value(depth)}
         if rng.random() > way:
             s["minItems"] = rng.randint(1, 2)
@@ -915,6 +1047,9 @@ def main():
     if not args.vocab_from:
         pattern_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
         deep_walks(bins, voc, random.Random(args.seed), fail, 20 * args.walks)
+        enum_cases(bins, random.Random(args.seed), fail, 100 * args.walks)
+        halves(bins, random.Random(args.seed), fail, 300 * args.walks)
+        names_twice(bins, random.Random(args.seed), fail, 300 * args.walks)
     for b in bins:
         b.close()
     print("%d failures" % fails)

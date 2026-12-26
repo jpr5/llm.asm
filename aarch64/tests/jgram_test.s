@@ -24,6 +24,8 @@
 .endm
 
         .equ    RX_MAX,         8388608
+        .equ    TEXT_MAX,       1048576         // a text to compile stands right before a page that can't be read
+        .equ    WALL,           65536
 
 // read_n(x0 = buffer, x1 = bytes): all of them, or exit 0 at EOF
 read_n:
@@ -81,6 +83,11 @@ _start:
         bl      jg_new
         ADDR    x9, arena
         str     x0, [x9]
+        ADDR    x0, wall
+        mov     x1, #WALL
+        mov     x2, #0
+        mov     x8, #226                        // mprotect
+        svc     #0
 .Lloop:
         ADDR    x0, hdr
         mov     x1, #5
@@ -164,10 +171,22 @@ _start:
         b       .Lloop
 
 .Lcompile:
-        mov     x0, x22
-        ldr     w1, [x21]
         add     x2, x21, #4
         sub     x3, x20, #4
+        cmp     x3, #TEXT_MAX
+        b.hi    12f
+        ADDR    x9, wall
+        sub     x9, x9, x3
+        mov     x10, x9
+        mov     x11, x3
+11:     cbz     x11, 111f
+        ldrb    w12, [x2], #1
+        strb    w12, [x10], #1
+        sub     x11, x11, #1
+        b       11b
+111:    mov     x2, x9
+12:     mov     x0, x22
+        ldr     w1, [x21]
         bl      jg_compile
         ADDR    x9, out
         mov     w10, #0
@@ -286,7 +305,9 @@ now_ns:
         svc     #0
 
         .bss
-        .balign 16
+        .balign WALL
+        .skip   TEXT_MAX
+wall:   .skip   WALL
 hdr:    .skip   16
 arena:  .skip   8
 jv:     .skip   80

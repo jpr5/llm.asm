@@ -106,12 +106,12 @@ schema allowed: the others count as probability 0 (-9999 in the answer).
 | keyword | |
 |---|---|
 | `type` | `object`, `array`, `string`, `number`, `integer`, `boolean`, `null`, or an array of them (as `anyOf`) |
-| `properties`, `required` | at most 64 properties; every `required` name must be in `properties` |
-| `additionalProperties` | `false` (or absent) with `properties`; without `properties` an object takes any keys unless it is `false` |
+| `properties`, `required` | at most 64 properties, each name once; every `required` name must be in `properties` |
+| `additionalProperties` | `false` (or absent) with `properties`; without `properties` an object takes any keys, and a schema here holds for each of their values; `false`: no keys |
 | `items`, `minItems`, `maxItems` | `items` one schema (absent: any value) |
 | `minLength`, `maxLength`, `pattern`, `format` | `format`: `date`, `time`, `date-time`, `uuid`, `email` (as patterns); not `pattern` and `format` together; at most 64 patterns and formats in a schema |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | numbers (draft 2020-12) or booleans (draft 4) |
-| `enum`, `const` | strings, numbers, booleans, null; at most 1024 values |
+| `enum`, `const` | strings, numbers, booleans, null; at most 1024 values; with `type` or a limit beside it, the values that those allow |
 | `anyOf`, `oneOf` | 1 to 16 branches that start with different JSON types (string or object or number ...): the first byte decides; at most 64 with a branch that is a recursive `$ref` |
 | `allOf` | one schema, nothing next to it |
 | `$ref`, `$defs`, `definitions` | `#`, `#/$defs/NAME`, `#/definitions/NAME`; recursion is allowed, a cycle of plain references is not; at most 127 definitions |
@@ -126,6 +126,18 @@ string, as JSON Schema says); at most 64 character positions after the
 counts are written out, groups at most 32 deep. Not supported:
 backreferences, lookaround, lazy quantifiers, Unicode classes, escapes in
 the pattern's string value.
+
+Limits without a `type`, such as `{"minimum": 5}`, hold for the values that
+they concern: a number is then 5 or more, and a text is free.
+
+`{"type": "string", "enum": ["a", null]}` allows `"a"` only, because `null` is
+no string.  If no value is left, the schema is refused.  So is one with a value
+that can't be checked: beside `minimum` and the like a number with an exponent
+or more than 6 decimals, beside `pattern` or `format` a text with an escape such as `\"`.
+
+`minLength` and `maxLength` count characters, an emoji such as 😀 as one, also
+when it is written as the two escapes `\ud83d\ude00`.  An answer never has half
+of such a pair.
 
 With `minLength` or `maxLength` beside a `pattern` or `format`, a character is
 allowed only if the pattern can still be completed within the lengths, so the
@@ -155,7 +167,9 @@ leads through), `pattern: groups nested too deeply (at most 32)`, `too many
 patterns (at most 64)`, `no string of this length matches the pattern`,
 `pattern: too complex for its lengths` (loops of several unequal lengths beside a
 `minLength` of more than 255), `schema too large (at most 16384 bytes)`, `schema is
-not valid JSON`, `no value of it ends within 64 levels`. An envelope that is
+not valid JSON`, `no value of it ends within 64 levels`, `no value of "enum" is allowed by the
+keywords beside it`, `a value of "enum" can't be checked against the keywords
+beside it`, `"properties" has the name "a" twice`. An envelope that is
 not of the shape above is a 400 with `code` `invalid_value` and `param`
 `response_format`, `response_format.type`, `response_format.json_schema` or
 `response_format.json_schema.schema`.

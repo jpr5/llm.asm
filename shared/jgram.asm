@@ -535,7 +535,11 @@ st_obj:
     mov     word [r13 + F_WS], 0
     test    byte [r14 + N_FLAGS], 1
     jz      .named
-    mov     word [r13 + F_ST], 7            ; generic: the quote opens the key's string
+    mov     edi, [r14 + O_VALN]             ; generic: a name, if there is room for its value
+    mov     ecx, [rbx + H_DEPTH]
+    call    fits
+    jc      step_rej
+    mov     word [r13 + F_ST], 7            ; the quote opens the key's string
     mov     edi, [r14 + O_KEYN]
     call    push_node
     test    eax, eax
@@ -618,7 +622,13 @@ st_obj:
     cmp     r12d, ','
     jne     .close
     test    byte [r14 + N_FLAGS], 1
-    jnz     .comma
+    jz      .cnamed
+    mov     edi, [r14 + O_VALN]
+    mov     ecx, [rbx + H_DEPTH]
+    call    fits
+    jc      step_rej
+    jmp     .comma
+.cnamed:
     mov     edi, [r13 + F_A]
     call    obj_allowed
     test    rax, rax
@@ -816,14 +826,72 @@ st_str:
     jmp     step_ok
 .hex:
     mov     ebp, eax
+    cmp     ebp, 7
+    je      .half
     mov     edi, r12d
     call    is_hex
     test    eax, eax
     jz      step_rej
+    cmp     ebp, 2
+    jne     .h6
+    mov     ecx, r12d
+    or      ecx, 0x20
+    mov     eax, 6
+    cmp     ecx, 'd'
+    je      .hset
+.h6:
+    cmp     ebp, 6
+    jne     .hnext
+    mov     eax, 4
+    cmp     r12d, '7'
+    jbe     .hset
+    mov     eax, 1 << 8 | 7                 ; 8 to B: the first half of a character
+    cmp     r12d, '9'
+    jbe     .hset
+    mov     ecx, r12d
+    or      ecx, 0x20
+    cmp     ecx, 'b'
+    ja      step_rej                        ; (a second half alone)
+    jmp     .hset
+.half:                                      ; \uD800 to \uDBFF wants the second half, \uDC00 to \uDFFF; the place is in bits 8 on
+    mov     ebp, [r13 + F_B]
+    shr     ebp, 8
+    cmp     ebp, 2
+    ja      .p3
+    mov     edi, r12d
+    call    is_hex
+    test    eax, eax
+    jnz     .pnext
+    jmp     step_rej
+.p3:
+    mov     ecx, '\'
+    cmp     ebp, 4
+    jb      .pis
+    mov     ecx, 'u'
+    je      .pis
+    or      r12d, 0x20
+    mov     ecx, 'd'
+    cmp     ebp, 5
+    je      .pis
+    mov     eax, 4                          ; C to F, and two digits more
+    lea     ecx, [r12 - 'c']
+    cmp     ecx, 'f' - 'c'
+    jbe     .hset
+    jmp     step_rej
+.pis:
+    cmp     r12d, ecx
+    jne     step_rej
+.pnext:
+    lea     eax, [rbp + 1]
+    shl     eax, 8
+    or      eax, 7
+    jmp     .hset
+.hnext:
     lea     eax, [rbp + 1]
     xor     ecx, ecx
     cmp     ebp, 5
     cmove   eax, ecx
+.hset:
     mov     [r13 + F_B], eax
     jmp     step_ok
 .plain:
@@ -2644,6 +2712,8 @@ p_strspan:
     je      .r
     cmp     eax, 0x20
     jb      bad_json
+    cmp     eax, 0x80
+    jae     .many
     cmp     eax, '\'
     jne     .l
     cmp     r13, r14
@@ -2672,6 +2742,30 @@ p_strspan:
     jz      bad_json
     dec     ecx
     jnz     .h
+    jmp     .l
+.many:                                      ; a character of several bytes: UTF-8, as JSON has it
+    push    rsi
+    mov     edi, eax
+    call    utf8_lead                       ; the bytes to come << 4 | lowest << 8 | highest << 16
+    pop     rsi
+    mov     ecx, eax
+    shr     ecx, 4
+    and     ecx, 3
+    jz      bad_json
+.m1:
+    cmp     r13, r14
+    jae     bad_json
+    movzx   edx, byte [r15 + r13]
+    inc     r13
+    movzx   edi, ah
+    cmp     edx, edi
+    jb      bad_json
+    shr     eax, 16
+    cmp     edx, eax
+    ja      bad_json
+    mov     eax, 0xBF8000
+    dec     ecx
+    jnz     .m1
     jmp     .l
 .r: ret
 
@@ -3768,12 +3862,14 @@ cs_compile:
     mov     esi, 1
     lea     rdx, [s_k_const]
     mov     ecx, 5
+    mov     r8, rsp
     call    cs_lit
     jmp     .ret
 .e3:
     mov     edi, [rbx + rbp + D_FIRST]
     lea     rdx, [s_k_enum]
     mov     ecx, 4
+    mov     r8, rsp
     call    cs_lit
     jmp     .ret
 .type:
@@ -3786,6 +3882,19 @@ cs_compile:
     mov     edi, 1
     cmp     dword [rsp + KW_ITEMS * 4], 0
     jne     .t1
+    lea     rsi, [limit_kws]                ; limits hold for the values that they concern; any other is free
+.tl:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     eax, KW_N
+    je      .tany
+    cmp     dword [rsp + rax * 4], 0
+    je      .tl
+    mov     rax, 0x060503020100             ; every type but integer, which is a number
+    mov     [rsp + 96], rax
+    mov     r14d, 6
+    jmp     .t6
+.tany:
     call    any_node
     jmp     .ret
 .t1:
@@ -3941,30 +4050,434 @@ cs_anyof:
     pop     rbp
     ret
 
-; cs_lit(edi = first value, esi = count, rdx = keyword, rcx = its length) ->
-; eax: a literal node of the values' texts
+; types_mask(edi = the value of "type") -> eax: a bit for each type that it names
+types_mask:
+    push    rbp
+    push    r12
+    push    r13
+    xor     r12d, r12d
+    mov     ebp, edi
+    mov     r13d, 1
+    cmp     byte [rbx + rbp], DT_STR
+    je      .n
+    cmp     byte [rbx + rbp], DT_ARR
+    jne     .bad
+    mov     r13d, [rbx + rbp + D_CNT]
+    lea     eax, [r13 - 1]
+    cmp     eax, 7
+    jae     .bad
+    mov     ebp, [rbx + rbp + D_FIRST]
+    mov     eax, ebp
+.s: TICK
+    test    eax, eax
+    jz      .n
+    cmp     byte [rbx + rax], DT_STR
+    jne     .bad
+    mov     eax, [rbx + rax + D_NEXT]
+    jmp     .s
+.bad:
+    lea     rdi, [s_e_type]
+    xor     edx, edx
+    jmp     fail_path
+.n: mov     edi, ebp
+    call    d_inner
+    push    rax
+    push    rdx
+    lea     rdi, [type_table]
+    mov     rsi, rax
+    call    name_lookup
+    pop     rdx
+    pop     rsi
+    cmp     eax, -1
+    je      .unk
+    bts     r12d, eax
+    mov     ebp, [rbx + rbp + D_NEXT]
+    dec     r13d
+    jnz     .n
+    mov     eax, r12d
+    pop     r13
+    pop     r12
+    pop     rbp
+    ret
+.unk:
+    lea     rdi, [s_e_typename]
+    jmp     fail_path
+
+; num_whole(rdi = a JSON number, rsi = its bytes) -> eax = 1: an integer, whichever way it's written.  Leaf.
+num_whole:
+    xor     r8d, r8d                        ; digits after the point
+    xor     r9d, r9d                        ; zeros at the end
+    xor     r10d, r10d                      ; a digit that isn't 0
+    xor     r11d, r11d                      ; after the point
+    xor     eax, eax                        ; the exponent
+.l: test    rsi, rsi
+    jz      .d
+    movzx   ecx, byte [rdi]
+    inc     rdi
+    dec     rsi
+    cmp     ecx, '-'
+    je      .l
+    cmp     ecx, '.'
+    jne     .e
+    mov     r11d, 1
+    jmp     .l
+.e: cmp     ecx, '9'
+    ja      .exp
+    add     r8d, r11d
+    inc     r9d
+    cmp     ecx, '0'
+    je      .l
+    xor     r9d, r9d
+    mov     r10d, 1
+    jmp     .l
+.exp:
+    xor     r11d, r11d                      ; its sign
+.x: test    rsi, rsi
+    jz      .xd
+    movzx   ecx, byte [rdi]
+    inc     rdi
+    dec     rsi
+    cmp     ecx, '+'
+    je      .x
+    cmp     ecx, '-'
+    jne     .xn
+    mov     r11d, 1
+    jmp     .x
+.xn:
+    cmp     eax, 100000                     ; (more says no more)
+    jae     .x
+    lea     eax, [rax + rax * 4]
+    lea     eax, [rcx + rax * 2 - '0']
+    jmp     .x
+.xd:
+    test    r11d, r11d
+    jz      .d
+    neg     eax
+.d: test    r10d, r10d
+    jz      .yes
+    sub     eax, r8d
+    add     eax, r9d
+    js      .no
+.yes:
+    mov     eax, 1
+    ret
+.no:
+    xor     eax, eax
+    ret
+
+; lit_takes(edi = node, rsi = a text, rdx = its bytes) -> eax = 1: a value of the node, as the matcher sees it
+lit_takes:
+    push    rbp
+    push    r12
+    xor     eax, eax
+    mov     [rbx + H_STACK], rax
+    mov     [rbx + H_STACK + 8], rax
+    mov     [rbx + H_STACK + 16], rax
+    mov     [rbx + H_STACK + 24], rax
+    mov     [rbx + H_STACK + F_NODE], edi
+    mov     dword [rbx + H_DEPTH], 1
+    mov     dword [rbx + H_DONE], 0
+    mov     rbp, rsi
+    mov     r12, rdx
+.l: test    r12, r12
+    jz      .d
+    movzx   edi, byte [rbp]
+    call    feed1
+    test    eax, eax
+    jz      .r
+    inc     rbp
+    dec     r12
+    jmp     .l
+.d: call    can_finish
+    and     eax, 1
+.r: pop     r12
+    pop     rbp
+    ret
+
+; next_point(rsi = in a JSON string) -> eax = the character there, rsi after it.  Clobbers ecx, edx, r8.
+next_point:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     eax, '\'
+    je      .esc
+    cmp     eax, 0x80
+    jb      .r
+    mov     ecx, 0x1F                       ; the bits of a first byte, and the bytes after it
+    mov     edx, 1
+    cmp     eax, 0xE0
+    jb      .u
+    mov     ecx, 0x0F
+    inc     edx
+    cmp     eax, 0xF0
+    jb      .u
+    mov     ecx, 0x07
+    inc     edx
+.u: and     eax, ecx
+.u1:
+    movzx   ecx, byte [rsi]
+    inc     rsi
+    and     ecx, 0x3F
+    shl     eax, 6
+    or      eax, ecx
+    dec     edx
+    jnz     .u1
+.r: ret
+.esc:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     eax, 'u'
+    je      .hex
+    lea     rdx, [s_escf]
+.e: cmp     [rdx], al
+    je      .e1
+    cmp     byte [rdx], 0                   ; (p_strspan lets no other letter through)
+    je      .e1
+    add     rdx, 2
+    jmp     .e
+.e1:
+    movzx   eax, byte [rdx + 1]
+    ret
+.hex:
+    call    .four
+    mov     ecx, eax
+    and     ecx, 0xFC00
+    cmp     ecx, 0xD800
+    jne     .r
+    cmp     word [rsi], '\u'
+    jne     .r
+    push    rax
+    push    rsi
+    add     rsi, 2
+    call    .four
+    sub     eax, 0xDC00
+    cmp     eax, 0x400
+    jae     .half
+    pop     rcx
+    pop     rcx
+    sub     ecx, 0xD800
+    shl     ecx, 10
+    lea     eax, [rax + rcx + 0x10000]
+    ret
+.half:
+    pop     rsi
+    pop     rax
+    ret
+.four:                                      ; four digits -> eax
+    xor     eax, eax
+    mov     edx, 4
+.f: movzx   ecx, byte [rsi]
+    inc     rsi
+    sub     ecx, '0'
+    cmp     ecx, 9
+    jbe     .f1
+    add     ecx, '0'
+    or      ecx, 0x20
+    sub     ecx, 'a' - 10
+.f1:
+    shl     eax, 4
+    add     eax, ecx
+    dec     edx
+    jnz     .f
+    ret
+
+; names_once(edi = the value of "properties"): no name in it comes twice, whichever way it's written
+names_once:
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     r12d, [rbx + rdi + D_FIRST]
+    mov     r14d, r12d                      ; the first
+.j: test    r12d, r12d
+    jz      .r
+    mov     r13d, r14d
+.i: TICK
+    cmp     r13d, r12d
+    je      .n
+    mov     esi, [rbx + r13 + D_KS]
+    mov     r10d, [rbx + r13 + D_KE]
+    mov     edi, [rbx + r12 + D_KS]
+    mov     r11d, [rbx + r12 + D_KE]
+    lea     rsi, [r15 + rsi + 1]
+    lea     r10, [r15 + r10 - 1]            ; the closing quotes
+    lea     rdi, [r15 + rdi + 1]
+    lea     r11, [r15 + r11 - 1]
+.c: cmp     rsi, r10
+    je      .e1
+    cmp     rdi, r11
+    je      .ne
+    call    next_point
+    mov     r9d, eax
+    xchg    rsi, rdi
+    call    next_point
+    xchg    rsi, rdi
+    cmp     eax, r9d
+    je      .c
+    jmp     .ne
+.e1:
+    cmp     rdi, r11
+    je      .twice
+.ne:
+    mov     r13d, [rbx + r13 + D_NEXT]
+    jmp     .i
+.n: mov     r12d, [rbx + r12 + D_NEXT]
+    jmp     .j
+.r: pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    ret
+.twice:
+    lea     rdi, [s_e_twice]
+    mov     eax, [rbx + r12 + D_KS]
+    mov     edx, [rbx + r12 + D_KE]
+    sub     edx, eax
+    lea     rsi, [r15 + rax]
+    jmp     fail_path
+
+; cs_lit(edi = first value, esi = count, rdx = keyword, rcx = its length, r8 = the slots) -> eax: a literal node of
+; the values' texts.  What "type" and the limits beside them don't allow is no value of the schema.  A limit's judge is the
+; matcher; a value that it couldn't write even without limits, such as 1e3, isn't dropped but refused
+; frame: [rsp] keyword, [rsp+8] its length, [rsp+16] slots, [rsp+24] the types, [rsp+28] the judge of texts, [rsp+32] of
+; numbers, [rsp+36] the one that is asked, [rsp+40] the text, [rsp+48] its length
 cs_lit:
     push    rbp
     push    r12
     push    r13
     push    r14
-    sub     rsp, 24
+    sub     rsp, 56
     mov     r12d, edi
     mov     r13d, esi
     mov     [rsp], rdx
     mov     [rsp + 8], rcx
-    lea     edi, [rsi * 8 + T_ENT]
+    mov     [rsp + 16], r8
+    mov     qword [rsp + 28], 0
+    mov     dword [rsp + 24], 0x7F
+    mov     edi, [r8 + KW_TYPE * 4]
+    test    edi, edi
+    jz      .t
+    call    types_mask
+    mov     [rsp + 24], eax
+.t: lea     edi, [r13 * 8 + T_ENT]
     call    node_alloc
     mov     ebp, eax
     mov     byte [rbx + rbp + N_KIND], K_LIT
-    mov     [rbx + rbp + T_N], r13d
-    xor     r14d, r14d
-.l: cmp     r14d, r13d
-    jae     .d
-    cmp     byte [rbx + r12], DT_OBJ
+    xor     r14d, r14d                      ; those that stay
+.l: test    r13d, r13d
+    jz      .d
+    dec     r13d
+    movzx   eax, byte [rbx + r12]
+    cmp     eax, DT_OBJ
     je      .bad
-    cmp     byte [rbx + r12], DT_ARR
+    cmp     eax, DT_ARR
     je      .bad
+    mov     edi, r12d
+    call    d_raw
+    mov     [rsp + 40], rax
+    mov     [rsp + 48], rdx
+    movzx   eax, byte [rbx + r12]
+    mov     r9d, [rsp + 24]
+    mov     rsi, [rsp + 16]
+    cmp     eax, DT_STR
+    je      .str
+    cmp     eax, DT_NUM
+    je      .num
+    mov     ecx, 5                          ; true and false, null
+    cmp     eax, DT_TRUE
+    je      .b
+    cmp     eax, DT_FALSE
+    je      .b
+    inc     ecx
+.b: bt      r9d, ecx
+    jc      .keep
+    jmp     .skip
+.str:
+    test    r9d, 1 << 2
+    jz      .skip
+    mov     eax, [rsi + KW_MINL * 4]
+    or      eax, [rsi + KW_MAXL * 4]
+    or      eax, [rsi + KW_PAT * 4]
+    or      eax, [rsi + KW_FMT * 4]
+    jz      .keep
+    mov     eax, [rsp + 28]
+    test    eax, eax
+    jnz     .sj
+    mov     edi, 2
+    call    cs_typed
+    mov     [rsp + 28], eax
+.sj:
+    mov     [rsp + 36], eax
+    cmp     dword [rbx + rax + S_RX], 0
+    je      .s2
+    mov     rax, [rsp + 40]                 ; an escape beside a pattern
+    mov     rcx, [rsp + 48]
+.s1:
+    cmp     byte [rax], '\'
+    je      .odd
+    inc     rax
+    dec     rcx
+    jnz     .s1
+.s2:
+    call    any_node
+    mov     edi, [rbx + rax + Y_ENT + 16]
+    jmp     .judge
+.num:
+    test    r9d, 1 << 3
+    jnz     .nl
+    test    r9d, 1 << 4
+    jz      .skip
+    mov     rdi, [rsp + 40]
+    mov     rsi, [rsp + 48]
+    call    num_whole
+    test    eax, eax
+    jz      .skip
+    mov     rsi, [rsp + 16]
+.nl:
+    mov     eax, [rsi + KW_MIN * 4]
+    or      eax, [rsi + KW_MAX * 4]
+    or      eax, [rsi + KW_XMIN * 4]
+    or      eax, [rsi + KW_XMAX * 4]
+    jz      .keep
+    mov     eax, [rsp + 32]
+    test    eax, eax
+    jnz     .nj
+    mov     edi, 3
+    call    cs_typed
+    mov     [rsp + 32], eax
+.nj:
+    mov     [rsp + 36], eax
+    mov     rax, [rsp + 40]                 ; -0 is 0
+    mov     rcx, [rsp + 48]
+    cmp     byte [rax], '-'
+    jne     .n2
+.n1:
+    dec     rcx
+    jz      .n0
+    inc     rax
+    cmp     byte [rax], '0'
+    je      .n1
+    cmp     byte [rax], '.'
+    je      .n1
+    jmp     .n2
+.n0:
+    inc     qword [rsp + 40]
+    dec     qword [rsp + 48]
+.n2:
+    call    any_node
+    mov     edi, [rbx + rax + Y_ENT + 24]
+.judge:
+    mov     rsi, [rsp + 40]
+    mov     rdx, [rsp + 48]
+    call    lit_takes
+    test    eax, eax
+    jz      .odd
+    mov     edi, [rsp + 36]
+    mov     rsi, [rsp + 40]
+    mov     rdx, [rsp + 48]
+    call    lit_takes
+    test    eax, eax
+    jz      .skip
+.keep:
     mov     edi, r12d
     call    d_raw
     mov     rdi, rax
@@ -3974,19 +4487,28 @@ cs_lit:
     mov     [rcx + r14 * 8], eax
     mov     [rcx + r14 * 8 + 4], edx
     inc     r14d
+.skip:
     mov     r12d, [rbx + r12 + D_NEXT]
     jmp     .l
+.odd:
+    lea     rdi, [s_e_enumodd]
+    jmp     .err
 .bad:
     lea     rdi, [s_e_enumval]
+.err:
     mov     rsi, [rsp]
     mov     rdx, [rsp + 8]
     jmp     fail_path
-.d: mov     edi, ebp
+.d: mov     [rbx + rbp + T_N], r14d
+    lea     rdi, [s_e_enumnone]
+    test    r14d, r14d
+    jz      .err
+    mov     edi, ebp
     call    lit_sort
     mov     edi, ebp
     call    lit_cls
     mov     eax, ebp
-    add     rsp, 24
+    add     rsp, 56
     pop     r14
     pop     r13
     pop     r12
@@ -4644,7 +5166,29 @@ cs_typed:
     test    ebp, ebp
     jnz     .o42
     call    any_node                        ; any object
+    test    r13d, r13d
+    jz      .o411
+    cmp     byte [rbx + r13], DT_OBJ
+    je      .map
+.o411:
     mov     eax, [rbx + rax + Y_ENT]
+    jmp     .ret
+.map:                                       ; any names, and "additionalProperties" for each value
+    mov     r12d, [rbx + rax + Y_ENT + 16]  ; (any text)
+    lea     rdi, [s_k_addp]
+    mov     esi, 20
+    call    path_push
+    mov     edi, r13d
+    call    cs_compile
+    mov     r13d, eax
+    call    path_pop
+    mov     edi, O_ENT
+    call    node_alloc
+    mov     byte [rbx + rax + N_KIND], K_OBJ
+    mov     byte [rbx + rax + N_FLAGS], 1
+    mov     byte [rbx + rax + N_CLS], C_OBJ
+    mov     [rbx + rax + O_KEYN], r12d
+    mov     [rbx + rax + O_VALN], r13d
     jmp     .ret
 .o42:
     mov     edi, O_ENT                      ; only {}
@@ -4668,6 +5212,8 @@ cs_typed:
     xor     edx, edx
     jmp     fail_path
 .o52:
+    mov     edi, r12d
+    call    names_once
     xor     ebp, ebp                        ; required
     mov     rsi, [rsp]
     mov     edi, [rsi + KW_REQ * 4]
@@ -5993,6 +6539,12 @@ s_e_refunk:     db 'unknown "$ref": %', 0
 s_e_defsobj:    db '"%" must be an object', 0
 s_e_defs:       db 'too many definitions (at most 127)', 0
 sort_gaps:      dw 701, 301, 132, 57, 23, 10, 4, 1, 0
+s_e_enumnone:   db 'no value of "%" is allowed by the keywords beside it', 0
+s_e_enumodd:    db 'a value of "%"', " can't be checked against the keywords beside it", 0
+s_e_twice:      db '"properties" has the name % twice', 0
+s_k_addp:       db 'additionalProperties'
+s_escf:         db '""\\//b', 8, 'f', 12, 'n', 10, 'r', 13, 't', 9, 0, 0  ; an escape's letter, and what it is
+limit_kws:      db KW_REQ, KW_ADDP, KW_MINI, KW_MAXI, KW_MINL, KW_MAXL, KW_PAT, KW_FMT, KW_MIN, KW_MAX, KW_XMIN, KW_XMAX, KW_UNIQ, KW_N
 s_e_noend:      db 'no value of it ends within 64 levels', 0
 s_e_cycle:      db '"$ref" cycle', 0
 s_e_rxsyn:      db 'pattern: unsupported syntax at offset %', 0

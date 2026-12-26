@@ -614,14 +614,63 @@ q_kh_whole:
     mov dword [rel kh_whole],0
     ret
 
+%ifndef SASS_SM120
+; kh_sk(rdi = OPA) -> eax 1: two waves of tiles or more, whose last leaves 7% or more of the SMs idle: stream-K over a CTA an SM
+; (kg_split). q_kh splits fewer than two waves itself. On an L4 (58 SMs) the 4,096 rows of an 8B file's matrices and 512 tokens are 128
+; tiles: a third wave for twelve of them. The files of prog.asm's dn_ran, others under test. Keeps rdi, rsi, rdx
+extern g_dn_big
+kh_sk:
+    xor eax,eax
+    cmp dword [rel g_dn_big],0
+    jne kg_split
+    test dword [rel ops_mode],PM_FTEST
+    jz .r
+    cmp dword [rel g_arch_buf],'gemm'   ; (Gemma's keep theirs)
+    jne kg_split
+.r: ret
+
+; p_kh_sk: a dense product but the pair's, that kh_sk splits (its sum with OUT too)
+p_kh_sk:
+    call p_kh
+    test eax,eax
+    jz .r
+    jmp kh_sk
+.r: ret
+
+; q_kh_sk: q_kh, stream-K over a CTA an SM
+q_kh_sk:
+    mov eax,[rdx+OC_SMS]
+    mov [rel kh_ctas],eax
+    mov dword [rel kh_whole],1
+    sub rsp,8
+    call q_kh
+    add rsp,8
+    mov dword [rel kh_whole],0
+    mov dword [rel kh_ctas],0
+    ret
+%endif
+
 ; q_kh_dn: q_kh on the fused pair's rows in the input activation (OPA_IN_VA:
 ; int8 at 0, scales at C K, XS at 9/8 C K); the activation is f32 again after
 q_kh_dn:
     push rdi
     push rsi
     sub rsp,8
+%ifndef SASS_SM120
+    push rdi
+    push rcx
+    mov rdi,rsi
+    call kh_sk
+    pop rcx
+    pop rdi
+    test eax,eax
+    jz .whole
+    call q_kh_sk
+    jmp .d
+.whole:
+%endif
     call q_kh
-    add rsp,8
+.d: add rsp,8
     pop rsi
     pop rdi
     mov rax,[rsi+OPA_IN_VA]
@@ -877,6 +926,8 @@ p_kg:
     jz .r
     test dword [rel ops_mode],PM_FTEST
     jnz .any
+    cmp dword [rel g_dn_big],0          ; (Qwen3.5-4B on the L4: prog.asm dn_ran)
+    jne .any
     xor eax,eax
     cmp dword [rel ops_ctx+OC_SMS],58
     sete al

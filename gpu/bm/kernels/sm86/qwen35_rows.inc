@@ -162,11 +162,15 @@ ROW OP_MOE_ROUTE, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mr_dotf, 0,
 %endif
 ROW OP_MOE_ROUTE, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mr_hmma, 0, q35_k_gemm_f32_hmma_sm86, 128, 0x4000, 128, 1, q_mr_hmma, 0, 17, 4096
 ROW OP_MOE_ROUTE, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mr, 0, q35_k_gemv_f32_4w, 48, 0x400, 128, 1, q_mr_gemv, 0, 9, 4096
+%ifndef SASS_SM120
+ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg1_a, 0, q35_k_moe_gate_up_dp4a_a, 56, 0x400, 128, 1, q_mg1, 0, 9, 4096
+%endif
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg1, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg_grp, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg_grp, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_mg, 0, q35_k_moe_gate_up_swiglu_q4k, 64, 0x400, 128, 1, q_mg_small, 0, 9, 4096
 %ifndef SASS_SM120                      ; (Blackwell: exact mode's kernels, moe120_rows.inc)
 ; the experts' Q6_K down projections (Qwen3-30B-A3B): multi-arch's
+ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg6_1a, 0, q35_k_moe_gate_up_dp4a_a, 56, 0x400, 128, 1, q_mg6_1, 0, 9, 4096
 ROW OP_MOE_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_mg6_1, 0, q35_k_moe_gate_up_dp4a, 56, 0x400, 128, 1, q_mg6_1, 0, 9, 4096
 %ifndef SASS_SM120
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_mg6_lists, 0, q35_k_moe_bucket_p1_cnt, 32, 0x400, 128, 1, q_mg6_lists, 0, 9, 4096

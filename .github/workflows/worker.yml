@@ -105,3 +105,4 @@ jobs:
           name: metal-receipts
           path: metal-receipts
       - run: make test-metal-receipt-null DIR=metal-receipts
+      - run: make test-metal-ngram-kernels

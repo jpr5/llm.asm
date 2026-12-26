@@ -86,7 +86,8 @@ mtl_init:
         adrp    x1, g_queue@PAGE
         str     x0, [x1, g_queue@PAGEOFF]
 
-        // a residency set on the queue, for the model and the arena (mtl_resident)
+        // a residency set on the queue, for the model and the arena (mtl_resident).  A Mac in a
+        // virtual machine may have none: then g_rset stays 0, and nothing is asked for beforehand
         LADR    x0, s_rsdesc
         bl      _objc_getClass
         SEL     x1, S_alloc
@@ -99,16 +100,15 @@ mtl_init:
         SEL     x1, S_newResidencySet
         add     x3, sp, #64
         bl      _objc_msgSend
-        cbnz    x0, 31f
-        LADR    x0, s_norset
-        b       mtl_fail
-31:     adrp    x1, g_rset@PAGE
+        str     xzr, [sp, #64]                  // (its error isn't one)
+        cbz     x0, 31f
+        adrp    x1, g_rset@PAGE
         str     x0, [x1, g_rset@PAGEOFF]
         mov     x2, x0
         LDRG    x0, g_queue
         SEL     x1, S_addResidencySet
         bl      _objc_msgSend
-        mov     x0, x22
+31:     mov     x0, x22
         bl      _objc_release
 
         // the library: dispatch_data over the embedded metallib (copied by
@@ -207,6 +207,7 @@ mtl_resident:
         stp     x19, x20, [sp, #16]
         mov     x19, x0
         LDRG    x20, g_rset
+        cbz     x20, 1f
         mov     x2, x0
         mov     x0, x20
         SEL     x1, S_addAllocation
@@ -217,7 +218,7 @@ mtl_resident:
         mov     x0, x20
         SEL     x1, S_requestResidency
         bl      _objc_msgSend
-        mov     x0, x19
+1:      mov     x0, x19
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -835,7 +836,6 @@ s_says:    .asciz "tie-metal: Metal says: "
 s_nowrap:  .asciz "could not wrap the model file in a Metal buffer"
 s_noarena: .asciz "could not allocate the arena"
 s_rsdesc: .asciz "MTLResidencySetDescriptor"
-s_norset: .asciz "Metal: no residency set"
 s_cbfail:  .asciz "command buffer failed: "
 s_empty:   .asciz ""
 s_prof:    .asciz "TIE_PROF"

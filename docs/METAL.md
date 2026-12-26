@@ -884,6 +884,7 @@ What made the difference, in the order found:
 - The first command buffer mapped the 12 GB file for the GPU, which was on meanwhile, most of the time at its highest
   clock: 18 to 30 J for a single token in some starts, against 2.3 J for llama.cpp. The engine now asks for the memory
   beforehand, with a residency set on the queue (`mtl_resident`): 0.7 to 1.9 J.
+  Where Metal gives none, as on GitHub's virtual Macs, `tie-metal` goes on without.
 - Every four rows of the wide Q8_0 matrices (q | k | v, and the 201,088 rows of the output matrix) read the input, the
   norm's weights and the partial sums again in 32 bits, more bytes than the weights themselves. Now the normed row is
   written once, as half values (`args_mvn`, `k_mv_q80_h`), as the router does it for the experts (`MR_XH`), and the

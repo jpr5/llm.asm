@@ -1,7 +1,7 @@
 name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
-# with scripts/tie build (the same command a user builds a model of their own
+# with tie build (the same command a user builds a model of their own
 # with: checks, an exact-mode reference answer and a build manifest, then the
 # scripts in scripts/dist/), runs each server image on both
 # architectures and asks it the request its model answers, builds, signs and
@@ -80,7 +80,7 @@ name: Release images
 # compares the reference answers recorded on amd64 and arm64.
 #
 # GPU images (DIST_GPU_ROWS): the `gpu` job builds each row's no-OS GPU disk
-# image per family (scripts/tie build --form gpu), signs it like the raw
+# image per family (tie build --form gpu), signs it like the raw
 # images, checks that it carries NVIDIA's GSP firmware, licence and README
 # unmodified, attaches it to the draft release and registers it as an AMI
 # PROJECT-ROW-vVERSION-amd64-FAMILY, checked for being able to go public but
@@ -101,7 +101,7 @@ name: Release images
 # release's number.
 #
 # Images with attestation (DIST_ATTEST_ROWS): the `image` job builds each row's
-# server image a second time with scripts/tie build --attest and pushes,
+# server image a second time with tie build --attest and pushes,
 # mirrors, signs and promotes it as server-ROW-vVERSION-attest. The `tie` job
 # then reads from the registry what each of them has to prove, builds that into
 # the program `tie` for macOS, Linux and Windows (scripts/dist/tie-program.sh),
@@ -111,7 +111,7 @@ name: Release images
 # Until then `tie start aws --gpu` finds none. Publish waits for `tie`.
 #
 # No-OS images for confidential VMs (DIST_CVM): entries of their own among the raw
-# images, PROJECT-ROW-vVERSION-amd64-attest.img (scripts/tie build --form raw --attest),
+# images, PROJECT-ROW-vVERSION-amd64-attest.img (tie build --form raw --attest),
 # with IMG.expect.json, what the image has to prove. The `azure` and `gcp` jobs publish
 # them beside the ordinary ones, the boot jobs start one of each boot file on AMD SEV-SNP
 # and on Intel TDX and check its evidence, and the `tie` job, which waits for the clouds
@@ -503,6 +503,10 @@ jobs:
       - name: Registry on this runner (dry run)
         if: needs.plan.outputs.dry == 'true'
         run: docker run -d --name registry -p 127.0.0.1:80:5000 registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
       - name: crane (one version, by Go's checksum database)
@@ -532,7 +536,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-numpy
           sh scripts/dist/fetch-weights.sh "$ROW"
 
-      - name: Build and push the version tag (scripts/tie build)
+      - name: Build and push the version tag (tie build --row)
         # Checks the model file, records its reference answer in exact mode
         # and writes the build manifest (/licenses/BUILD.JSON), then
         # build-push.sh. On a re-run the tag may exist: build-push.sh takes it
@@ -543,7 +547,8 @@ jobs:
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
           if [ "$ATTEST" = 1 ]; then set -- --attest; else set --; fi
-          python3 scripts/tie build --row "$ROW" --form "$KIND" --push "$@"
+          make tie
+          build/tie build --row "$ROW" --form "$KIND" --push "$@"
 
       - name: The image as it was built before (dry run, compare_ref)
         if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != '' && !matrix.attest
@@ -563,7 +568,7 @@ jobs:
           KINDF=$(awk -F '\t' -v r="$ROW" '$1 == r {print $4}' scripts/dist/models.tsv)
           SAME="/asm-llm"; [ "$KINDF" = fetch ] || SAME="$SAME /model/model.asmbin"
           set --; for p in $(echo "$PLATS" | tr ',' ' '); do set -- "$@" --platform "$p"; done
-          echo "### $KIND $ROW: built by scripts/tie (B) against $COMPARE_REF's build-push.sh (A)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### $KIND $ROW: built by tie (B) against $COMPARE_REF's build-push.sh (A)" >> "$GITHUB_STEP_SUMMARY"
           # shellcheck disable=SC2086
           python3 scripts/dist/image-diff.py "$OLD" "$NEW" "$@" --expect-same $SAME --markdown "$GITHUB_STEP_SUMMARY"
 
@@ -577,10 +582,10 @@ jobs:
           # the docker daemon will not pull from the runner's plain-HTTP registry: crane does
           load() { crane pull --platform linux/amd64 "$1" /tmp/img.tar && docker load -i /tmp/img.tar && rm -f /tmp/img.tar; }
           load "$REGISTRY/$OWNER/$IMAGE_NAME:$T"
-          python3 scripts/tie verify --image "$REGISTRY/$OWNER/$IMAGE_NAME:$T" --platform linux/amd64 --manifest "$M" $RERUN
+          build/tie verify --image "$REGISTRY/$OWNER/$IMAGE_NAME:$T" --platform linux/amd64 --manifest "$M" $RERUN
           if [ -n "$COMPARE_REF" ] && [ "$ATTEST" = 0 ]; then
             load "$REGISTRY/$OWNER/$IMAGE_NAME-before:$T"
-            python3 scripts/tie verify --image "$REGISTRY/$OWNER/$IMAGE_NAME-before:$T" --platform linux/amd64 --manifest "$M" $RERUN
+            build/tie verify --image "$REGISTRY/$OWNER/$IMAGE_NAME-before:$T" --platform linux/amd64 --manifest "$M" $RERUN
           fi
 
       # what the `tie` job does on a tag, against this runner's registry
@@ -726,7 +731,7 @@ jobs:
           password: ${{ secrets.REGISTRY_PASSWORD }}
 
       # A dry run pushed nothing: this runner builds the image for its own
-      # architecture with scripts/tie build, which records the reference
+      # architecture with tie build, which records the reference
       # answer here, natively
       - name: Free disk space for the weights (dry run)
         if: needs.plan.outputs.dry == 'true'
@@ -743,7 +748,12 @@ jobs:
       - name: crane (one version, by Go's checksum database)
         if: needs.plan.outputs.dry == 'true'
         run: sh scripts/ci/crane.sh
-      - name: Build this architecture's image (dry run, scripts/tie build)
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: needs.plan.outputs.dry == 'true'
+        with:
+          go-version-file: server/go.mod
+          cache: false                 # (what it builds is signed: nothing from another run's cache)
+      - name: Build this architecture's image (dry run, tie build --row)
         if: needs.plan.outputs.dry == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -753,7 +763,8 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends python3-numpy
           eval "$(sh scripts/dist/fetch-weights.sh "$ROW" | grep -E '^(WEIGHTS|EXTRA_REVISION)=' | sed 's/^/export /')"
-          python3 scripts/tie build --row "$ROW" --form server --push
+          make tie
+          build/tie build --row "$ROW" --form server --push
           # the docker daemon will not pull from the runner's plain-HTTP registry: crane does
           crane pull --platform "linux/${{ matrix.arch }}" "$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION" /tmp/img.tar
           docker load -i /tmp/img.tar && rm -f /tmp/img.tar
@@ -786,14 +797,14 @@ jobs:
             exit 1
           fi
 
-      - name: Exact mode answers as the manifest says (dry run, scripts/tie verify)
+      - name: Exact mode answers as the manifest says (dry run, tie verify)
         if: needs.plan.outputs.dry == 'true'
         run: |
           REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
           docker rm -f smoke-server > /dev/null
           docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e NO_API_KEY=1 -e TIE_EXACT=1 -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
           WAIT=600 sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080 > /dev/null
-          if python3 scripts/tie verify --url http://127.0.0.1:8080 --manifest "build/dist/$ROW/BUILD-server.json"; then
+          if build/tie verify --url http://127.0.0.1:8080 --manifest "build/dist/$ROW/BUILD-server.json"; then
             echo "### $ROW ${{ matrix.arch }}: served manifest and exact-mode answer match" >> "$GITHUB_STEP_SUMMARY"
           else
             docker logs smoke-server 2>&1 | tail -20
@@ -1124,10 +1135,11 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
-      - name: Build and gzip the raw image (scripts/tie build)
+      - name: Build and gzip the raw image (tie build --row)
         run: |
           if [ "$ATTEST" = 1 ]; then set -- --attest; else set --; fi
-          STEPS="build pack" python3 scripts/tie build --row "$ROW" --form raw "$@"
+          make tie
+          STEPS="build pack" build/tie build --row "$ROW" --form raw "$@"
 
       - name: Keep what the image has to prove (for the boot and tie jobs)
         if: matrix.attest
@@ -1147,7 +1159,7 @@ jobs:
           git worktree add ../before FETCH_HEAD
           (cd ../before && STEPS=build sh scripts/dist/raw-image.sh "$ROW")
           NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
-          echo "### raw $ROW $RAW_ARCH: built by scripts/tie (B) against $COMPARE_REF's raw-image.sh (A)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### raw $ROW $RAW_ARCH: built by tie (B) against $COMPARE_REF's raw-image.sh (A)" >> "$GITHUB_STEP_SUMMARY"
           python3 scripts/dist/image-diff.py --raw "../before/build/dist/$ROW/raw/$NAME" "build/dist/$ROW/raw/$NAME" \
             --expect-same /MODEL.BIN /LLM.CFG "/EFI/BOOT/$([ "$RAW_ARCH" = arm64 ] && echo BOOTAA64.EFI || echo BOOTX64.EFI)" \
             --markdown "$GITHUB_STEP_SUMMARY"
@@ -1216,7 +1228,7 @@ jobs:
   # The no-OS GPU disk image of each row of DIST_GPU_ROWS and each GPU family
   # it lists (a form gpu-FAMILY in models.tsv): TIE's x86 bare-metal platform
   # with the GPU engine, the model, and NVIDIA's GSP firmware with NVIDIA's
-  # licence and a README beside it (scripts/tie build --form gpu; the
+  # licence and a README beside it (tie build --form gpu; the
   # firmware is downloaded from NVIDIA here and checked against
   # gpu/firmware.pins, never kept in git). Built, gzipped, checksummed; on a
   # tag also signed (keyless), checked as a user would, checked again for
@@ -1283,8 +1295,10 @@ jobs:
       - name: NVIDIA's GSP firmware and licence (pinned download)
         run: sh scripts/gpu/firmware.sh fetch
 
-      - name: Build the GPU image (scripts/tie build)
-        run: python3 scripts/tie build --row "$ROW" --form gpu --gpu "$GPU_FAMILY"
+      - name: Build the GPU image (tie build --row)
+        run: |
+          make tie
+          build/tie build --row "$ROW" --form gpu --gpu "$GPU_FAMILY"
 
       - name: NVIDIA's firmware, licence and README on it, unmodified
         run: |
@@ -2305,7 +2319,7 @@ jobs:
       !cancelled() && ((vars.DIST_PARTS == 'yes' && github.ref_type == 'tag') || (inputs.tag_jobs && needs.plan.outputs.dry == 'true')) &&
       needs.plan.result == 'success' && needs.image.result == 'success' && needs.plan.outputs.attest != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45     # (three GPU boot files, minutes each)
     permissions:
       contents: read
       packages: write      # push to ghcr.io

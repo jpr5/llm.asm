@@ -11,7 +11,9 @@
 ;       type: 1 GENERATE, GK_SCORE, GK_POINT) -> eax 0: started (engine_step
 ;       runs it), or the protocol's error code; GR_ERRMSG its own text when it
 ;       has one. A GENERATE's fixed part is the caller's to check; its
-;       sampling comes in the request, as for engine_start
+;       sampling comes in the request, as for engine_start; its bias and its
+;       grammar are read here (front.asm fe_fields), and its log-probabilities
+;       go to GR_RESULT, before their token
 ; ============================================================================
 %define SEG_TOKENS      1
 %define SEG_TEXT        2
@@ -88,6 +90,16 @@ engine_frame:
     jnz .r
     cmp r14d,1
     jne .check
+    lea rdi,[rel g_rec]                 ; its bias and its grammar, after the segments
+    mov rsi,r12
+    mov rdx,r13
+    mov ecx,[rel g_segend]
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_FIELDS]
+    call call_es
+    mov [rbx+GR_ERRMSG],rdx
+    test eax,eax
+    jnz .r
     mov eax,PWE_EMPTY
     mov rcx,[rel g_n]
     test rcx,rcx
@@ -280,9 +292,13 @@ seg_parse:
     inc dword [rel g_nmarks]
     jmp .seg
 .end:
+    mov [rel g_segend],r13              ; (a GENERATE's bias and grammar: FE_FIELDS)
+    cmp ebp,1
+    je .whole
     mov eax,PWE_SEGMENT                 ; no bytes after the last segment
     cmp r13,r12
     jne .r
+.whole:
     mov [rel g_n],r14
     xor eax,eax
 .r: add rsp,8
@@ -798,6 +814,7 @@ s_no_vec:       db "gpu engine: the embedding could not be read back from the GP
 section .bss
 alignb 8
 g_fstat:        resq 1                  ; the running SCORE's or POINT's GEN_* at its end
+g_segend:       resq 1                  ; the offset after a payload's segments
 g_text:         resq 1                  ; a CHAT segment, NUL-terminated
 g_frame:        resq 1                  ; the payload GR_BUILD writes
 g_run:          resq 1                  ; a group: the prefix and its ids

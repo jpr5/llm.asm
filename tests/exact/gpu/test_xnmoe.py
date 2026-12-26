@@ -201,13 +201,19 @@ def t_ahead(K, L, rng):
         for rows, M, Kd, B, E, used in ((2, 192, 128, 5, 3, 2), (2, 64, 448, 66, 2, 1), (3, 256, 320, 34, 3, 2), (1, 128, 1152, 9, 4, 2)):
             ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, 0, q40_rows, REF_Q4_0), "k_x_gd_q40", "with the rows of the CTA %d later" % later, 0,
                            tile=64, block=256, shmem=0x12000, rows=rows, later=later, memory=Watched)
+    # one token's products: a warp's next row, in one matrix or two, as many as there are and none after them
+    for ahead in (0, 1, 2):
+        for rows, M, Kd, B, E, used, xmode in ((7, 10, 2688, 1, 2, 2, 0), (2, 9, 1856, 1, 3, 2, 1), (3, 16, 1088, 1, 1, 1, 0), (1, 5, 4096, 1, 1, 1, 0), (5, 14, 192, 1, 3, 2, 0), (4, 14, 128, 1, 3, 2, 0)):
+            tag = "the row %d on in one piece, " % ahead
+            ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_ge_q40", tag + "q40", 0, rows, ahead, Watched)
+            ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_ge_q80", tag + "q80", 0, rows, ahead, Watched)
     return ok
 
 
 def t_gemv(K, L, rng):
     ok = True
     for M, Kd, B, E, used, xmode, add in GEMV_CASES + [(10, 2688, 1, 2, 2, 0, 0), (7, 1856, 1, 3, 2, 1, 0)]:
-        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_ge_q40", "gemv q40", add, 1 + M % 7)
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_ge_q40", "gemv q40", add, 1 + M % 7, M % 3)
     return ok
 
 

@@ -14,7 +14,8 @@
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified but for a cycle
 # of stall where a kernel reads a maximum too early (fmnmx_stalls.py), the
 # Qwen3.5 attention's KV head, for any group of query heads (kv_group.py), the
-# loads ahead of the experts' prompt GEMMs (moe_ahead.py), and
+# loads ahead of the experts' prompt GEMMs (moe_ahead.py), a second form of their one-token
+# kernels that loads its rows whole (row_ahead.py), and
 # the Q4_K prompt GEMM's minimum term in a range of one step (kq_tail.py).
 # kq_macros.inc: the macros of their K-quant prompt GEMM (kq_macros.py).
 # Needs nasm, GNU ld / objcopy, python3, make.
@@ -36,11 +37,13 @@ make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_ggu
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
 python3 "$top/scripts/gpu/moe_ahead.py" "$q35"
+python3 "$top/scripts/gpu/row_ahead.py" "$q35"
 make -s -C "$q35" build/kernels.o
 python3 "$top/scripts/gpu/kq_macros.py" "$dense" "$out/kq_macros.inc"
 python3 "$top/scripts/gpu/flash_tiles.py" "$q35" "$out/flash4w.inc"
 ma=$src/00-engine/kernels/sm86/multi-arch
 python3 "$top/scripts/gpu/moe_ahead.py" "$ma"
+python3 "$top/scripts/gpu/row_ahead.py" "$ma"
 make -s -C "$ma" build/kernels_sm86.o build/kernels_moe.o
 python3 "$top/scripts/gpu/fmnmx_stalls.py" "$dense/build/kernels_sm86.o" "$q35/build/kernels.o" \
 	"$ma/build/kernels_sm86.o" "$ma/build/kernels_moe.o"

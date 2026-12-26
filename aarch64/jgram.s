@@ -713,12 +713,13 @@ st_str:
         b.lo    .Lstep_rej
         cmp     w20, w13
         b.hi    .Lstep_rej
-        sub     w11, w11, #1
-        lsl     w11, w11, #4
+        subs    w11, w11, #1
+        b.eq    11f                             // the character is whole: 0, as jg_mask's
+        lsl     w11, w11, #4                    // shortcut for plain text wants it
         mov     w12, #0x8000
         movk    w12, #0xBF, lsl #16
         orr     w11, w11, w12
-        str     w11, [x21, #F_B]
+11:     str     w11, [x21, #F_B]
         b       .Lstep_ok
 2:      and     w11, w10, #7                    // escape state
         cbz     w11, 5f

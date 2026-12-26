@@ -5,9 +5,12 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Unreleased
 
 **New**
+- **Gemma 4 26B-A4B and Nemotron 3.5 Lightning run on NVIDIA's RTX PRO 4500 Blackwell,** in fast mode and exact mode, with the same container as on the other
+  cards.  They haven't run on an RTX PRO 6000 and don't start there ([speeds](docs/GPU-OPS.md#mixtures-on-blackwell)).
 - **Qwen4-35B-A3B takes up to 32,768 tokens on NVIDIA's A10G and L4,** in fast mode and exact mode.  By itself the container takes a context of 16,384 tokens in fast mode; in exact mode on the L4 it takes 8,192.  Set `CTX_LEN` for more.  On the L40S it's 2,048 as before ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 
 **Faster**
+- Exact mode reads long prompts faster with Qwen3 on an RTX PRO 4500 Blackwell and an A10G.
 - Muse Glimmer reads long prompts faster on the L4 and L40S in fast mode, as it does on the A10G ([speeds](docs/GPU-OPS.md#a-chunks-attention-after-a-long-prompt-on-sm86-fast-mode)).
 - On the A10G, fast mode reads prompts faster with the Q4_K_M files of Qwen2.5, Granite and Phi too.
 - Qwen3.5, 3.6, 3.8 and Qwen4 on the A10G, L4 and L40S: fast mode reads a prompt faster when its length isn't a multiple of 16 tokens.

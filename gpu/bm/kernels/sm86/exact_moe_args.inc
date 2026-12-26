@@ -926,7 +926,9 @@ x_newn_ran:
     dd '35mo', 1, 142
     dd 0
 %ifdef SASS_SM120
-x_ran120:                               ; Blackwell's cards, the same way (2)
+x_ran120:                               ; Blackwell's cards, the same way (2): an RTX PRO 4500 (82)
+    dd 'tron', 2, 82                    ; Nemotron 3.5 Lightning (not Nemotron 3 Nano 4B: mamba_args.inc p_nh)
+    dd 'a4', 2, 82                      ; Gemma 4 26B-A4B (gm_ran120 has its width)
     dd 0
 %endif
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0

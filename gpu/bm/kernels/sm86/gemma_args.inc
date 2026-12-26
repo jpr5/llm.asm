@@ -89,6 +89,7 @@ gm_ran:
     dd 0
 %ifdef SASS_SM120
 gm_ran120:                              ; ... Blackwell's (2); such a card also needs a row 'a4' in x_ran120
+    dd 2816, 2, 82                      ; 26B-A4B, an RTX PRO 4500
     dd 0
 %endif
 gm_fast_not:    db "fast mode is switched off for this model: no card has run it yet (the CPU engines run it)", 10, 0

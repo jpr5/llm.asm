@@ -23,7 +23,7 @@ import (
 type Build struct {
 	Model, Name, Base, License string // as given
 	SHA256, Notice, TemplateAs string
-	Platforms, Raw             []string // Raw: arm64, amd64
+	Platforms, Raw             []string // Raw: arm64, amd64, amd64-attest (for confidential VMs)
 	Eval, Attest               bool
 	GPU                        bool     // also the container for NVIDIA GPUs, on NVIDIA's driver
 	Disks                      []string // also a disk without an operating system for each of these families of GPUs
@@ -108,8 +108,8 @@ func (b *Build) prepare() error {
 			return refuse("--platforms: linux/arm64 and/or linux/amd64")
 		}
 	}
-	if len(b.Platforms) == 0 && !b.forGPU() {
-		return refuse("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
+	if len(b.Platforms) == 0 && !b.forGPU() && len(b.Raw) == 0 {
+		return refuse("--platforms is empty: nothing to build (with --raw or --gpu: the disks and GPU images only)")
 	}
 	if len(b.Platforms) == 0 && (b.Eval || b.Attest || b.Push != "") {
 		return refuse("--eval, --attest and --push are for the container images (--platforms)")
@@ -123,11 +123,11 @@ func (b *Build) prepare() error {
 		}
 	}
 	for _, r := range b.Raw {
-		if r != "arm64" && r != "amd64" {
-			return refuse("--raw takes arm64 and/or amd64")
+		if r != "arm64" && r != "amd64" && r != "amd64"+forCVM {
+			return refuse("--raw takes arm64, amd64 and amd64%s, the one for confidential VMs", forCVM)
 		}
-		if !slices.Contains(b.Platforms, "linux/"+r) {
-			return refuse("--raw %s needs linux/%s in --platforms", r, r)
+		if m := strings.TrimSuffix(r, forCVM); len(b.Platforms) > 0 && !slices.Contains(b.Platforms, "linux/"+m) {
+			return refuse("--raw %s needs linux/%s in --platforms", r, m)
 		}
 	}
 	if s := os.Getenv("HTTP_PORT"); s != "" && !portNumber.MatchString(s) {
@@ -408,7 +408,7 @@ func (b *Build) Run() error {
 		}
 	}
 	for _, r := range b.Raw {
-		if _, err := parts.find("boot", "linux/"+r, arch); err != nil {
+		if _, err := findBoot(parts, r, arch); err != nil {
 			return err
 		}
 	}
@@ -542,6 +542,9 @@ func (b *Build) Run() error {
 	m.Drop("attest")
 	for _, r := range b.Raw {
 		m.Set("form", "raw-"+r)
+		if strings.HasSuffix(r, forCVM) {
+			m.Set("attest", true)
+		}
 		text, err := b.writeManifest(m, out, "raw-"+r)
 		if err != nil {
 			return err
@@ -550,11 +553,17 @@ func (b *Build) Run() error {
 		if err != nil {
 			return err
 		}
+		m.Drop("attest")
 		results = append(results, fmt.Sprintf("  raw image (%s): %s", r, img))
 	}
 	first := "server"
 	if len(b.Platforms) == 0 {
-		if first = "gpu-container-" + GPULinux; !b.GPU {
+		switch {
+		case len(b.Raw) > 0:
+			first = "raw-" + b.Raw[0]
+		case b.GPU:
+			first = "gpu-container-" + GPULinux
+		default:
 			first = "gpu-" + b.Disks[0]
 		}
 	}

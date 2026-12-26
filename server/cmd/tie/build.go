@@ -37,7 +37,7 @@ func cmdBuild(args []string) (bool, error) {
 	oneVar(fs, &b.SHA256, "sha256", "the model file has to have this sha256; needed for a URL")
 	as := templateAs(fs)
 	platforms := fs.String("platforms", "linux/arm64,linux/amd64", "what the image runs on")
-	raw := fs.String("raw", "", "also the image without an operating system, a disk: arm64, amd64 or arm64,amd64")
+	raw := fs.String("raw", "", "also the image without an operating system, a disk: arm64, amd64, or amd64-attest for confidential VMs; several with commas")
 	fs.BoolVar(&b.Eval, "eval", false, "also the image without the server, for the command line")
 	fs.BoolVar(&b.Attest, "attest", false, "the server can prove what it runs (docs/ATTESTATION.md); without this the image has no code for it")
 	oneVar(fs, &b.Push, "push", "push to REGISTRY/OWNER/NAME, with the login of docker or podman; without this the image is a file")
@@ -49,7 +49,7 @@ func cmdBuild(args []string) (bool, error) {
 	source := fs.Bool("from-source", false, "compile the engine and the server: runs scripts/tie build in the checkout you are in")
 	gpu := fs.String("gpu", "", "also a disk without an operating system for these GPUs: nvidia-ga10x (A10G), nvidia-ad10x (L4, L40S), nvidia-gb20x (RTX PRO 6000 Blackwell); "+
 		"with --form container the container for NVIDIA GPUs instead, nvidia-linux")
-	form := fs.String("form", "server", "what --gpu makes: container; gpu: the disks alone")
+	form := fs.String("form", "server", "raw or gpu: the disks alone, without container images; container: what --gpu makes")
 	oneVar(fs, &b.PLE, "ple", "with --gpu: a Qwen4 model's PLE table, its second GGUF")
 	row := fs.String("row", "", "only with --from-source")
 	ami := fs.Bool("ami", false, "only with --from-source")
@@ -65,8 +65,18 @@ func cmdBuild(args []string) (bool, error) {
 	if !b.GPU && *form != "container" {
 		b.Disks = list(*gpu)
 	}
-	if *form == "gpu" && !given(fs, "platforms") {
+	if (*form == "gpu" || *form == "raw") && !given(fs, "platforms") {
 		*platforms = ""
+	}
+	if *form == "raw" {
+		switch {
+		case b.Attest && *raw != "":
+			return false, errors.New("--form raw --attest is --raw amd64-attest: give one of the two")
+		case b.Attest: // (the server's own is not in it)
+			*raw, b.Attest = "amd64-attest", false
+		case *raw == "":
+			*raw = "arm64,amd64"
+		}
 	}
 	switch {
 	case *row != "":
@@ -77,7 +87,7 @@ func cmdBuild(args []string) (bool, error) {
 		return false, onlyScript("--gpu " + *gpu + " --form " + *form)
 	case *form == "container" && !b.GPU:
 		return false, errors.New("--form container is the GPU container form: give --gpu nvidia-linux")
-	case *form != "server" && *form != "gpu" && !b.GPU:
+	case *form != "server" && *form != "gpu" && *form != "raw" && !b.GPU:
 		return false, onlyScript("--form " + *form)
 	case *ami:
 		return false, onlyScript("--ami")

@@ -384,7 +384,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 		t.Errorf("--raw: exit %d\n%s", code, out)
 	}
 	b.parts = s.parts(t, b.dir, func(l []map[string]any) {
-		boot := s.addLayer("BOOTX64.EFI", "MZ boot")
+		boot := s.addLayer("BOOTX64.EFI", bootFile("MZ boot"))
 		boot["name"], boot["platform"], boot["arch"] = "boot", "linux/amd64", "qwen3"
 		for k := range l[0] {
 			delete(l[0], k)
@@ -411,6 +411,11 @@ func TestBuildWithoutDocker(t *testing.T) {
 	about, _ := os.ReadFile(disk + ".json")
 	if sum, _ := os.ReadFile(disk + ".sha256"); string(sum) != hexSum(img)+"  "+filepath.Base(disk)+"\n" || !json.Valid(about) || !bytes.Contains(about, []byte(hexSum(img))) {
 		t.Errorf("--raw: %s\n%s", sum, about)
+	}
+	var expect struct{ Config, Manifest string }
+	proof, _ := os.ReadFile(disk + ".expect.json")
+	if manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json")); json.Unmarshal(proof, &expect) != nil || expect.Manifest != string(manifest) || !strings.Contains(expect.Config, "engine=--exact\n") {
+		t.Errorf("--raw: what it has to prove: %s", proof)
 	}
 	if code, out := b.run(model, "--skip-reference", "--raw", "amd64"); code != 0 {
 		t.Errorf("--raw again: exit %d\n%s", code, out)
@@ -702,6 +707,51 @@ func TestBuildGPUDisks(t *testing.T) {
 	}
 }
 
+// The disk for confidential VMs has the boot file for them, and disks alone need no container image.
+func TestBuildAttestedDisk(t *testing.T) {
+	s := newFakeRegistry(t)
+	b := newBuilder(t, s)
+	model := write(t, b.dir, "model.gguf", string(qwen3Model(t).bytes()))
+	if code, out := b.run(model, "--skip-reference", "--form", "raw", "--attest"); code != 2 || !strings.Contains(out, "no published boot file with attestation for qwen3 for linux/amd64") {
+		t.Errorf("no boot file: exit %d\n%s", code, out)
+	}
+	list, _ := os.ReadFile(b.parts)
+	var p map[string]any
+	json.Unmarshal(list, &p)
+	for name, what := range map[string]string{"boot": "the plain one", "boot-attest": "the one that attests"} {
+		l := s.addLayer("BOOTX64.EFI", bootFile(what))
+		l["name"], l["platform"], l["arch"] = name, "linux/amd64", "qwen3"
+		p["parts"] = append(p["parts"].([]any), l)
+	}
+	list, _ = json.Marshal(p)
+	b.parts = write(t, b.dir, "parts.json", string(list))
+	o := filepath.Join(b.dir, "out")
+	for _, args := range [][]string{{"--form", "raw", "--attest"}, {"--form", "raw", "--raw", "amd64,amd64-attest"}} {
+		os.RemoveAll(o)
+		code, out := b.run(append([]string{model, "--skip-reference"}, args...)...)
+		disk := filepath.Join(o, "tie-my-model-v9.8.7-amd64-attest.img")
+		img, err := os.ReadFile(disk)
+		manifest, _ := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64-attest.json"))
+		if code != 0 || err != nil || !bytes.Contains(img, []byte("the one that attests")) || bytes.Contains(img, []byte("the plain one")) || !bytes.Contains(img, manifest) ||
+			!bytes.Contains(manifest, []byte(`"attest": true`)) || !strings.Contains(out, "  raw image (amd64-attest): "+disk+"\n") {
+			t.Errorf("%q: exit %d, %v\n%s", args, code, err, out)
+		}
+		if l, _ := filepath.Glob(o + "/*.oci.tar"); len(l) != 0 {
+			t.Errorf("%q made %q", args, l)
+		}
+		plain, err := os.ReadFile(filepath.Join(o, "BUILD-raw-amd64.json"))
+		if both := len(args) == 4; both != (err == nil) || bytes.Contains(plain, []byte(`"attest": `)) {
+			t.Errorf("%q: the plain disk: %v\n%s", args, err, plain)
+		}
+	}
+	for want, a := range map[string][]string{"give one of the two": {"--form", "raw", "--attest", "--raw", "amd64"}, "--raw takes arm64, amd64 and amd64-attest": {"--raw", "arm64-attest"},
+		"--raw amd64-attest needs linux/amd64": {"--raw", "amd64-attest", "--platforms", "linux/arm64"}, "--platforms is empty": {"--platforms", ""}} {
+		if code, out := b.run(append([]string{model, "--skip-reference"}, a...)...); code != 2 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d, want %q\n%s", a, code, want, out)
+		}
+	}
+}
+
 // What is wrong with the options is the script's words, and its exit status.
 func TestBuildRefusalsAsTheScript(t *testing.T) {
 	s := newFakeRegistry(t)
@@ -754,7 +804,7 @@ func TestBuildRefusalsAsTheScript(t *testing.T) {
 	}
 	// what only this program refuses, before it reaches a label, a notice or a command
 	for _, args := range [][]string{{"--base", "o/r\nLABEL x"}, {"--base", "o/r@$(x)"}, {"--base", "o/r&x"}, {"--platforms", "linux/arm64,linux/arm64"}, {"--platforms", ""},
-		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw"}, {"--template-as", "llama"}} {
+		{"--push", "ghcr.io/me/../x"}, {"--push", "ghcr.io@evil.example/me/x"}, {"--sha256", "0"}, {"--raw", "s390x"}, {"--raw", "arm64", "--platforms", "linux/amd64"}, {"--raw", "arm64,arm64"}, {"--gpu", "nvidia-linux"}, {"--gpu", "nvidia-gb20x", "--form", "container"}, {"--form", "container"}, {"--row", "x"}, {"--ami"}, {"--form", "raw", "--raw", "s390x"}, {"--template-as", "llama"}} {
 		c := exec.Command(os.Args[0], append([]string{"build", model, "--parts", b.parts, "--name", "m", "--license", license, "--out", b.dir + "/out", "--skip-reference"}, func() []string {
 			if args[0] == "--base" {
 				return args

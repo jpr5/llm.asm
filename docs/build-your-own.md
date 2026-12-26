@@ -25,6 +25,7 @@ There are two programs, and they build the same image from the same model.
 | Needs | nothing but the file.  For the reference answer Linux, or Docker or Podman | a checkout, Docker with buildx, Python 3, git |
 | Container for CPUs, `--eval`, `--attest`, `--push` | yes | yes |
 | Without an operating system, `--raw` | yes, if the release published its boot files on their own | yes |
+| The disk for confidential VMs, `--raw amd64-attest` | yes, if the release published its boot files on their own | our own rows only |
 | Container for NVIDIA GPUs, `--gpu nvidia-linux --form container` | yes | yes |
 | Without an operating system for NVIDIA GPUs, `--gpu FAMILY` | yes, if the release published its boot files on their own | yes |
 | Containers for AMD's Radeon PRO V710 and for NVIDIA GPUs without NVIDIA's driver | not yet | yes |
@@ -95,7 +96,9 @@ The options are the same for `scripts/tie build`, but where the table names one 
 | `--sha256 HEX` | the file must have this sha256 |
 | `--platforms` | default `linux/arm64,linux/amd64` |
 | `--eval` | also the `eval` image (engine and model, no server) |
-| `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)) |
+| `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)).  Beside each is `IMAGE.img.expect.json`, what the image has to prove where it can (`tie verify --expect`) |
+| `--raw amd64-attest` | `tie` only: the disk for confidential VMs, AMD SEV-SNP and Intel TDX ([ATTESTATION.md](ATTESTATION.md)) |
+| `--form raw` | `tie` only: the disks alone, without the container images |
 | `--ami` | `scripts/tie` only: a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
 | `--push REGISTRY/OWNER/NAME` | push to your registry, with the login of `docker login` or `podman login`; without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--out DIR` | another folder than `build/tie/NAME/` |

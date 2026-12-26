@@ -103,7 +103,7 @@ func (p *Parts) find(name, platform, arch string) (*Part, error) {
 		return nil, fmt.Errorf("release %s has no published boot file for a disk with %s.  Compile it: --from-source, in a checkout", p.Version, f)
 	}
 	what := map[string]string{firmwarePart: "firmware of NVIDIA's", "engine": "engine for " + arch, "server": "server", "server-attest": "server with attestation",
-		"boot": "boot file for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
+		"boot": "boot file for " + arch, "boot-attest": "boot file with attestation for " + arch, "gpu-" + GPULinux: "GPU program for " + GPULinux}[name]
 	return nil, fmt.Errorf("release %s has no published %s for %s.  Compile it: --from-source, in a checkout", p.Version, what, platform)
 }
 

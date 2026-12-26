@@ -16,6 +16,19 @@ import (
 // The image without an operating system, as scripts/dist/raw-image.sh builds it: the
 // release's boot file, LLM.CFG, the model with its check file, the licences.
 
+// forCVM ends the name of the disk that starts in a confidential VM (AMD SEV-SNP, Intel TDX) and proves there what it runs.
+const forCVM = "-attest"
+
+// findBoot is the boot file of a disk: --raw's arm64, amd64 or amd64-attest.
+func findBoot(parts *Parts, disk, arch string) (*Part, error) {
+	machine, attests := strings.CutSuffix(disk, forCVM)
+	name := "boot"
+	if attests {
+		name = "boot-attest"
+	}
+	return parts.find(name, "linux/"+machine, arch)
+}
+
 var bootName = map[string]string{"arm64": "BOOTAA64.EFI", "amd64": "BOOTX64.EFI"}
 
 // rawFiles are the files of the disk, but for the licences.
@@ -37,9 +50,11 @@ func (b *Build) rawConfig(machine, modelSHA string, side *modelcrc.Sidecar, part
 		env("HTTP_PORT", "8080"), b.Name, engine, modelSHA, crcWord(side.Marshal()), parts.Version, parts.Revision))
 }
 
-// raw writes the image, IMAGE.sha256 and IMAGE.json, and gives the image's path.
-func (b *Build) raw(machine, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time) (string, error) {
-	part, err := parts.find("boot", "linux/"+machine, archBuild[b.report.Arch])
+// raw writes the image, and beside it IMAGE.sha256, IMAGE.json and IMAGE.expect.json (what it has to prove where
+// it can: on AWS with NitroTPM, and the one for confidential VMs in those), and gives the image's path.
+func (b *Build) raw(disk, out, model, modelSHA string, side modelcrc.Sidecar, manifest []byte, parts *Parts, when time.Time) (string, error) {
+	machine := strings.TrimSuffix(disk, forCVM)
+	part, err := findBoot(parts, disk, archBuild[b.report.Arch])
 	if err != nil {
 		return "", err
 	}
@@ -52,7 +67,12 @@ func (b *Build) raw(machine, out, model, modelSHA string, side modelcrc.Sidecar,
 			return "", err
 		}
 	}
-	files := rawFiles(bootName[machine], efi, b.rawConfig(machine, modelSHA, &side, parts), model, &side)
+	cfg := b.rawConfig(machine, modelSHA, &side, parts)
+	expect, err := expectation(efi, cfg, manifest)
+	if err != nil {
+		return "", err
+	}
+	files := rawFiles(bootName[machine], efi, cfg, model, &side)
 	bytes := int64(len(efi)) + side.Size + int64(len(side.Marshal()))
 	id := sha256.New()
 	fmt.Fprintf(id, "%s %s ", part.SHA256, modelSHA)
@@ -64,7 +84,7 @@ func (b *Build) raw(machine, out, model, modelSHA string, side modelcrc.Sidecar,
 	if err := d.lay(files); err != nil {
 		return "", err
 	}
-	name := fmt.Sprintf("%s-%s-v%s-%s.img", b.names.project, b.Name, parts.Version, machine)
+	name := fmt.Sprintf("%s-%s-v%s-%s.img", b.names.project, b.Name, parts.Version, disk)
 	path := filepath.Join(out, name)
 	b.Say("# writing %s", path)
 	h := sha256.New()
@@ -84,7 +104,7 @@ func (b *Build) raw(machine, out, model, modelSHA string, side modelcrc.Sidecar,
 	if side.Part != 0 {
 		about.Set("model_parts", side.Parts()).Set("model_part_bytes", side.Part)
 	}
-	for ext, text := range map[string]string{".sha256": sum + "  " + name + "\n", ".json": lineJSON(about) + "\n"} {
+	for ext, text := range map[string]string{".sha256": sum + "  " + name + "\n", ".json": lineJSON(about) + "\n", ".expect.json": string(expect)} {
 		if err := writeFile(path+ext, func(w io.Writer) error { _, err := io.WriteString(w, text); return err }); err != nil {
 			return "", err
 		}

@@ -1298,8 +1298,10 @@ anything.
    and the model has to lie at the same place in it.
 3. The base has to have every block of the model.  The first, the last and 32 chosen at random are read back and compared
    with the image.
-4. It starts a snapshot on top of the base and writes every block that isn't the model's alone, from the image: zeros too,
-   where the base has a block.  AWS checks a SHA-256 for each block and one over all of them.
+4. It reads what the base has beside the model, block by block, and compares it with the image.  Then it starts a snapshot
+   on top of the base and writes, from the image, every block that differs and every one that the base lacks.  That goes for
+   zeros too: a block that nobody wrote doesn't read as zeros on an EBS volume.  AWS checks a SHA-256 for each block written
+   and one over all of them.
 
 If any of this fails, or there is no base, the release writes the whole image as before and says why.  It makes no base
 itself.

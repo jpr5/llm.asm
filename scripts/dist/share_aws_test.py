@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """share_aws_test.py -- a model stored once (share-aws.py, mkimage.sh MODEL_FIRST, publish-aws.sh, prune-amis.sh), against a
 stand-in for the AWS CLI that keeps snapshots as AWS does: each has all its blocks, those of its parent too, and a block is
-gone when no snapshot has it any more.  Needs dosfstools, mtools, gdisk."""
+gone when no snapshot has it any more.  A block that a snapshot lacks doesn't read as zeros.  Needs dosfstools, mtools, gdisk."""
 import hashlib
 import json
 import os
@@ -16,10 +16,10 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 BLOCK = 512 * 1024
 ROW, REGION = "gpt-oss-20b-mxfp4", "us-west-2"
 
-FAKE = r'''#!/usr/bin/env python3
+FAKE = r'''#!/usr/bin/env -S python3 -S -E
 import base64, fcntl, hashlib, json, os, sys
 D, a = os.environ["FAKE_AWS"], sys.argv[1:]
-lock = open(D + "/lock", "w"); fcntl.flock(lock, fcntl.LOCK_EX)
+lock = open(D + "/lock", "w"); fcntl.flock(lock, fcntl.LOCK_SH if a[1] == "get-snapshot-block" else fcntl.LOCK_EX)
 with open(D + "/calls", "a") as f: f.write(" ".join(a) + "\n")
 def opt(n, d=None): return a[a.index(n) + 1] if n in a else d
 def load(): return json.load(open(D + "/state"))
@@ -56,8 +56,8 @@ elif what == "ebs complete-snapshot":
     x["blocks"].update(x["put"]); x["State"] = "completed"; save(s); print(json.dumps({"Status": "completed"}))
 elif what == "ebs list-snapshot-blocks":
     x = one(opt("--snapshot-id")); ks = sorted(map(int, x["blocks"])); n = int(opt("--next-token", "0"))
-    r = {"BlockSize": 524288, "Blocks": [{"BlockIndex": k, "BlockToken": "t%d" % k} for k in ks[n:n + 7]]}
-    if n + 7 < len(ks): r["NextToken"] = str(n + 7)
+    r = {"BlockSize": 524288, "Blocks": [{"BlockIndex": k, "BlockToken": "t%d" % k} for k in ks[n:n + 40]]}
+    if n + 40 < len(ks): r["NextToken"] = str(n + 40)
     print(json.dumps(r))
 elif what == "ebs get-snapshot-block":
     x = one(opt("--snapshot-id")); i = opt("--block-index")
@@ -75,7 +75,7 @@ elif what == "ec2 import-snapshot":     # a whole image
     f, i = open(D + "/s3", "rb"), 0
     while b := f.read(524288):
         b += bytes(524288 - len(b))
-        if b != bytes(524288):
+        if b != bytes(524288) or not s.get("sparse"):
             h = hashlib.sha256(b).hexdigest(); open(D + "/blocks/" + h, "wb").write(b); bl[str(i)] = h
         i += 1
     sn[new] = {"State": "completed", "VolumeSize": -(-i * 524288 >> 30) or 1, "Encrypted": False, "Tags": [], "blocks": bl, "put": {}}
@@ -158,7 +158,7 @@ class Share(unittest.TestCase):
         lic = self.path("lic")
         os.makedirs(lic, exist_ok=True)
         self.file("lic/BUILD.JSON", cfg.encode())
-        e = dict(self.env, MODEL_FIRST="yes", MODEL_CRC=crc, LICENSES_DIR=lic, BOOT_NAME="BOOTX64.EFI", EXTRA_BYTES="1000000", **env)
+        e = dict(self.env, MODEL_FIRST="yes", MODEL_CRC=crc, LICENSES_DIR=lic, BOOT_NAME="BOOTX64.EFI", EXTRA_BYTES="1000000", MODEL_ROOM_MIB="32", **env)
         if ple:
             e.update(PLE_FILE=ple, PLE_CRC=crc)
         out = self.path(name)
@@ -191,15 +191,14 @@ class Share(unittest.TestCase):
         return first, line.split("\t")[2], img
 
     def disk(self, snap):
-        """{index: block} of what isn't zeros on the snapshot's disk, and the disk's size."""
+        """{index: block} of what the snapshot has, and its disk's size."""
         s, out = self.load()["snaps"][snap], {}
         self.assertEqual(s["State"], "completed")
         for i, h in s["blocks"].items():
             with open(self.path("aws/blocks", h), "rb") as f:
                 b = f.read()
             self.assertEqual(hashlib.sha256(b).hexdigest(), h)
-            if b != bytes(BLOCK):
-                out[int(i)] = b
+            out[int(i)] = b
         return out, s["VolumeSize"] << 30
 
     def same(self, snap, img):
@@ -209,8 +208,8 @@ class Share(unittest.TestCase):
         with open(img, "rb") as f:
             for i in range(-(-n // BLOCK)):
                 b = f.read(BLOCK)
-                self.assertTrue(d.pop(i, bytes(BLOCK)) == b + bytes(BLOCK - len(b)), "block %d" % i)
-        self.assertFalse(d)
+                self.assertTrue(d.pop(i, b"not zeros") == b + bytes(BLOCK - len(b)), "block %d" % i)
+        self.assertFalse([b for b in d.values() if any(b)])
 
     def calls(self, what):
         with open(self.path("aws/calls")) as f:
@@ -276,6 +275,24 @@ class Share(unittest.TestCase):
         inside = set(range(-(-int(at) // BLOCK), (int(at) + int(n)) // BLOCK))
         self.assertFalse(inside & {int(c.split("--block-index ")[1].split()[0]) for c in self.calls("ebs put-snapshot-block")})
 
+    def test_what_the_base_has_is_not_written_again(self):
+        _, base, img = self.make_base()
+        self.same(self.child(img), img)
+        self.assertEqual(self.calls("ebs put-snapshot-block"), [])          # the same image: nothing
+        x = self.image("b.img", b"F" * 1_000_000)
+        self.same(self.child(x), x)
+        n = len(self.calls("ebs put-snapshot-block"))
+        self.assertTrue(0 < n < 30, n)                                      # not the 50 and more of zeros
+
+    def test_a_base_without_the_zeros(self):
+        """The snapshot lacks blocks of zeros, in the model too: each of them is written."""
+        self.state["sparse"] = True
+        self.save()
+        _, base, img = self.make_base()
+        self.assertLess(len(self.state["snaps"][base]["blocks"]), 25)
+        for x in (img, self.image("b.img", b"F" * 1_000_000)):
+            self.same(self.child(x), x)
+
     def test_leftovers_of_the_base_are_overwritten(self):
         self.make_base(self.image("big.img", b"\xee" * 20_000_000))
         img = self.image("b.img", b"tiny")
@@ -307,7 +324,7 @@ class Share(unittest.TestCase):
     def test_a_base_with_something_wrong(self):
         _, base, _ = self.make_base()
         img = self.image("b.img", b"F" * 1000)
-        good = json.dumps(self.state)
+        good, inside = json.dumps(self.state), str(int(self.share("regions", img).split(":")[0]) // BLOCK + 1)
         with open(self.path("bases.tsv")) as f:
             keep = f.read()
         def spoil(f, says):
@@ -320,7 +337,7 @@ class Share(unittest.TestCase):
         spoil(lambda s: s.update(State="pending"), "is pending")
         spoil(lambda s: s.update(VolumeSize=500), "500 GiB")
         spoil(lambda s: s.update(Tags=[]), "the tags of another model")
-        spoil(lambda s: s["blocks"].pop("4"), "lacks blocks")
+        spoil(lambda s: s["blocks"].pop(inside), "lacks blocks")
         self.state = json.loads(good)
         self.save()
         self.lines(keep.replace("# comment\n", "").replace("\t" + base, "\tsnap-9999"))

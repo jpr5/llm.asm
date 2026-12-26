@@ -22,7 +22,7 @@
 # EXTRA_BYTES=N leaves room for N more bytes of files added afterwards.
 # MODEL_FIRST=yes: for the no-OS GPU images. The model is the first thing on the
 #   partition, then its check file, then PLE_FILE (a Qwen4 model's second file, as
-#   PLE.GGUF) with PLE_CRC; the partition has at least 192 MiB beside them. So where the
+#   PLE.GGUF) with PLE_CRC; the partition has at least 192 MiB beside them (MODEL_ROOM_MIB: tests). So where the
 #   model lies depends on the model alone, not on the boot file or the settings,
 #   and the images of all releases can share its blocks where they are stored
 #   (scripts/dist/share-aws.py). The names and times on the disk are made from its
@@ -72,7 +72,8 @@ if [ -n "$first" ]; then
 		two=$(( $(stat -L -c %s "$PLE_FILE") + $(stat -c %s "$PLE_CRC") ))
 		large=$((large + two)) bytes=$((bytes + two))
 	fi
-	[ "$bytes" -ge $((large + (192 << 20))) ] || bytes=$((large + (192 << 20)))
+	room=$(( ${MODEL_ROOM_MIB:-192} << 20 ))
+	[ "$bytes" -ge $((large + room)) ] || bytes=$((large + room))
 elif [ -n "${PLE_FILE:-}" ]; then
 	echo "mkimage: PLE_FILE goes with MODEL_FIRST=yes" >&2; exit 1
 fi

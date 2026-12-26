@@ -17,6 +17,20 @@ import (
 	"llm-asm/server/internal/modelcrc"
 )
 
+// The geometry against what mkfs.fat 4.2 made of such partitions: MiB, sectors in a cluster, then track, heads, sectors, reserved, table.
+func TestFATGeometry(t *testing.T) {
+	for _, x := range [][7]int64{{40, 1, 32, 8, 81920, 32, 630}, {136, 2, 32, 16, 278528, 32, 1080}, {273, 4, 63, 16, 559062, 32, 1088}, {507, 8, 63, 32, 1038303, 32, 1016},
+		{1023, 16, 63, 64, 2095065, 32, 1024}, {2187, 32, 63, 128, 4478922, 32, 1120}, {2188, 64, 63, 128, 4481001, 64, 576}, {4375, 128, 63, 255, 8959986, 128, 640},
+		{20000, 128, 63, 255, 40959954, 128, 2560}, {100001, 128, 63, 255, 204802038, 128, 12544}} {
+		if got, want := geometry(x[0], x[1]), (fatGeometry{x[2], x[3], x[4], x[5], x[6]}); got != want {
+			t.Errorf("%d MiB in clusters of %d: %+v, want %+v", x[0], x[1], got, want)
+		}
+		if d := newFatDisk((x[0]-8)*mebi*63/64, [16]byte{}, time.Now()); d.mib == x[0] && d.perCluster != x[1] {
+			t.Errorf("%d MiB: clusters of %d, want %d", x[0], d.perCluster, x[1])
+		}
+	}
+}
+
 // A GPU's disk against one of mkimage.sh and firmware.sh install: the same files, the same names of the disk and
 // its partition, and the model in the same place, which the images of all releases share where they are stored.
 func TestGPUDiskAsMkimage(t *testing.T) {
@@ -226,8 +240,9 @@ func TestDiskAsMkimage(t *testing.T) {
 		os.WriteFile(part, img[partFirst*sector:len(img)-mebi], 0o644)
 		run("fsck.fat", "-n", "-V", part)
 		head, _ := os.ReadFile(theirs)
-		// bytes in a sector, sectors in a cluster, sectors before the tables, the tables
-		if x, y := img[partFirst*sector+11:partFirst*sector+17], head[partFirst*sector+11:partFirst*sector+17]; !bytes.Equal(x, y) {
+		// bytes in a sector, sectors in a cluster, sectors before the tables, the tables; the tracks; how large all and a table is
+		numbers := func(b []byte) []byte { b = b[partFirst*sector:]; return slices.Concat(b[11:22], b[24:28], b[32:40]) }
+		if x, y := numbers(img), numbers(head); !bytes.Equal(x, y) {
 			t.Errorf("%s: the partition's header: % x, mkfs.fat has % x", c.name, x, y)
 		}
 		read := func(img string) map[string]string {

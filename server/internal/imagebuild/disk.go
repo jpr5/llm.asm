@@ -23,7 +23,6 @@ import (
 const (
 	sector    = 512
 	partFirst = 2048 // the partition's first sector: 1 MiB
-	reserved  = 32   // FAT32's sectors before the first table
 	mebi      = 1 << 20
 )
 
@@ -67,19 +66,49 @@ type fatFile struct {
 }
 
 type fatDisk struct {
-	mib, perCluster, tableSectors int64
-	id                            [16]byte    // what random numbers would be
-	names                         [2][16]byte // the disk's and the partition's GUID, if not from id
-	when                          time.Time
-	dirs                          []*fatDir
-	next                          uint32 // the first free cluster
-	table                         []uint32
+	mib, perCluster int64
+	fatGeometry
+	id    [16]byte    // what random numbers would be
+	names [2][16]byte // the disk's and the partition's GUID, if not from id
+	when  time.Time
+	dirs  []*fatDir
+	next  uint32 // the first free cluster
+	table []uint32
+}
+
+// fatGeometry is how mkfs.fat divides a partition, to the sector: where a file lies on the disk depends on it, and
+// the images that share a model's blocks have to have it in the same place, whoever made them.
+type fatGeometry struct {
+	track, heads, sectors  int64 // whole tracks: the last sectors can be left over
+	reserved, tableSectors int64 // before the first table, and in each of the two
+}
+
+func geometry(mib, perCluster int64) fatGeometry {
+	g := fatGeometry{track: 63, heads: 255}
+	switch {
+	case mib <= 128:
+		g.track, g.heads = 32, 8
+	case mib <= 256:
+		g.track, g.heads = 32, 16
+	case mib <= 504:
+		g.heads = 16
+	case mib <= 1008:
+		g.heads = 32
+	case mib <= 2016:
+		g.heads = 64
+	case mib <= 4032:
+		g.heads = 128
+	}
+	whole := func(n int64) int64 { return (n + perCluster - 1) / perCluster * perCluster }
+	g.sectors = mib * mebi / sector / g.track * g.track
+	g.reserved = whole(32)
+	n := ((g.sectors-g.reserved)*sector + 16) / (perCluster*sector + 8)
+	g.tableSectors = whole(((n+2)*4 + sector - 1) / sector)
+	return g
 }
 
 // clusters is the number of clusters on the partition.
-func (d *fatDisk) clusters() int64 {
-	return (d.mib*mebi/sector - reserved - 2*d.tableSectors) / d.perCluster
-}
+func (d *fatDisk) clusters() int64 { return (d.sectors - d.reserved - 2*d.tableSectors) / d.perCluster }
 
 // newFatDisk: size as mkimage.sh counts it (bytes: the files but for the licences).
 func newFatDisk(bytes int64, id [16]byte, when time.Time) *fatDisk {
@@ -89,13 +118,7 @@ func newFatDisk(bytes int64, id [16]byte, when time.Time) *fatDisk {
 	for d.perCluster < 128 && d.mib*1024/d.perCluster >= 70000 {
 		d.perCluster *= 2
 	}
-	for { // the tables hold an entry for each cluster, and what they take is no cluster
-		need := ((d.clusters()+2)*4 + sector - 1) / sector
-		if need <= d.tableSectors {
-			break
-		}
-		d.tableSectors = need
-	}
+	d.fatGeometry = geometry(d.mib, d.perCluster)
 	d.table = []uint32{0x0ffffff8, 0x0fffffff}
 	return d
 }
@@ -348,12 +371,12 @@ func (d *fatDisk) bootSector() []byte {
 	copy(b, "\xeb\x58\x90mkfs.fat")
 	le.PutUint16(b[11:], sector)
 	b[13] = byte(d.perCluster)
-	le.PutUint16(b[14:], reserved)
+	le.PutUint16(b[14:], uint16(d.reserved))
 	b[16], b[21] = 2, 0xf8
-	le.PutUint16(b[24:], 63)
-	le.PutUint16(b[26:], 255)
+	le.PutUint16(b[24:], uint16(d.track))
+	le.PutUint16(b[26:], uint16(d.heads))
 	le.PutUint32(b[28:], partFirst)
-	le.PutUint32(b[32:], uint32(d.mib*mebi/sector))
+	le.PutUint32(b[32:], uint32(d.sectors))
 	le.PutUint32(b[36:], uint32(d.tableSectors))
 	le.PutUint32(b[44:], d.dirs[0].first)
 	le.PutUint16(b[48:], 1) // FSInfo
@@ -451,7 +474,7 @@ func (d *fatDisk) write(out io.Writer) error {
 		b  []byte
 	}{{0, first}, {start, d.bootSector()}, {start + sector, d.infoSector()}, {start + 2*sector, end},
 		{start + 6*sector, d.bootSector()}, {start + 7*sector, d.infoSector()}, {start + 8*sector, end},
-		{start + reserved*sector, table}, {start + (reserved+d.tableSectors)*sector, table}} {
+		{start + d.reserved*sector, table}, {start + (d.reserved+d.tableSectors)*sector, table}} {
 		if err := fill(x.at); err != nil {
 			return err
 		}
@@ -460,7 +483,7 @@ func (d *fatDisk) write(out io.Writer) error {
 		}
 	}
 	place := func(c uint32) int64 {
-		return start + (reserved+2*d.tableSectors+int64(c-2)*d.perCluster)*sector
+		return start + (d.reserved+2*d.tableSectors+int64(c-2)*d.perCluster)*sector
 	}
 	var all []*fatFile // folders too, as they lie on the disk
 	for _, x := range d.dirs {

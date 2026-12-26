@@ -12,7 +12,8 @@ An engine may refuse a file with one line on stderr and status 1 or 2, or run it
 hangs, ends with another status, or prints a control character that came out of the file. With --guard (scripts/guard_run.c)
 a read or write behind a memory block is a signal too.
 
---keep DIR gets a small JSON file per failure: the base file's name, the changes and the command line; --replay runs it."""
+--keep DIR gets a small JSON file per failure: the base file's name, the changes and the command line; --replay runs it.
+A kept case can say what has to happen, for a fault that an engine can survive: "must": {"a64": "refuse", "x86": "run"}."""
 import argparse, concurrent.futures as cf, json, os, random, re, resource, shlex, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -568,8 +569,11 @@ def main():
                 need = [x for x in (c["file"], c.get("table")) if x and x not in by]
                 if need:
                     print("FAIL  %s: its file %s is not given" % (f, need[0])); bad += 1; continue
-                rc, out, err, why = one(tmp, by[c["file"]], c["ops"], c["options"], "r", by.get(c.get("table")), c.get("table_ops", ())); bad += why is not None
-                line = [x for x in err.decode("latin1").split("\n") if x.startswith("error")]
+                rc, out, err, why = one(tmp, by[c["file"]], c["ops"], c["options"], "r", by.get(c.get("table")), c.get("table_ops", ()))
+                line = [x for x in err.decode("latin1").split("\n") if x.startswith("error")]; must = c.get("must", {}).get("a64" if args.a64 else "x86")
+                if not why and must and must != ("run" if rc == 0 else "refuse"):
+                    why = "has to %s: %s" % (must, line[0] if line else "it runs")
+                bad += why is not None
                 print("%s %s: %s" % ("FAIL " if why else "ok   ", os.path.basename(f), why or (line[0] if line else "it runs")))
             print("fuzz_gguf: %d failure(s) in %d kept cases" % (bad, len(cases))); return bad != 0
         t0 = time.time(); n = [0]

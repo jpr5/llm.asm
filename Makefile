@@ -3068,15 +3068,19 @@ hostile-asmbin:
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 
-test-hostile-files: $(HOSTILE_DEPS)
+HOSTILE_TINY := $(BUILD)/hostile/synth-q0-tiny.gguf
+$(HOSTILE_TINY): $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py
+	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --tiny --out $(BUILD)/hostile
+test-hostile-files: $(HOSTILE_DEPS) $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+	$(PYTHON) $(A64_DIR)/tests/inkling_test.py --out $(FAULT_DIR)/inkling --only none
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
 	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
 	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
 		--replay tests/hostile-asmbin $(BUILD)/asmbin35/synth-*.asmbin
 
-fuzz-files: $(HOSTILE_DEPS) gguf-faults-files hostile-asmbin
-	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+fuzz-files: $(HOSTILE_DEPS) $(HOSTILE_TINY) gguf-faults-files hostile-asmbin
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/inkling/synth-ink-s.gguf $(HOSTILE_TINY)
 	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
 		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL)
 	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \

@@ -188,11 +188,15 @@ static inline uint2 mxrd8(device const uchar *p) {
     const uint a = w[0], b = w[1], c = w[s ? 2 : 1];
     return uint2((a >> s) | ((b << 1) << (31 - s)), (b >> s) | ((c << 1) << (31 - s)));
 }
-// the codes in the low nibbles of four bytes, their values times 2^-15: a code's three bits are the two low exponent
-// bits and the top mantissa bit of a half (0 and 1: a subnormal's), its sign the half's
-static inline float4 mxf4(uint w) {
-    const ushort4 u = ushort4(as_type<uchar4>(w));
-    return float4(as_type<half4>(ushort4(((u & 7) << 9) | ((u & 8) << 12))));
+// eight codes of four bytes times x, the low nibbles with xa, the high ones with xb; the values times 2^-15: a code's
+// three bits are the two low exponent bits and the top mantissa bit of a half (0 and 1: a subnormal's), its sign the
+// half's.  Two codes at a time, 16 bits apart in the word as the two halves of a register are
+static inline float mxdot(uint w, float4 xa, float4 xb) {
+    const half2 l0 = as_type<half2>(((w << 9) & 0x0E000E00u) | ((w << 12) & 0x80008000u));   // bytes 0 and 2, low
+    const half2 h0 = as_type<half2>(((w << 5) & 0x0E000E00u) | ((w << 8) & 0x80008000u));    // ... high
+    const half2 l1 = as_type<half2>(((w << 1) & 0x0E000E00u) | ((w << 4) & 0x80008000u));    // bytes 1 and 3
+    const half2 h1 = as_type<half2>(((w >> 3) & 0x0E000E00u) | (w & 0x80008000u));
+    return dot(float2(l0), xa.xz) + dot(float2(l1), xa.yw) + dot(float2(h0), xb.xz) + dot(float2(h1), xb.yw);
 }
 static inline void deq16_mx(device const uchar *blk, int kk, thread half *o) {
     const half d = half(mxscale(blk[0]));
@@ -639,8 +643,8 @@ kernel void k_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buff
             if (r >= nr) break;
             device const uchar *blk = w0 + (ulong)r * a.ldw + b * 34;
             const float d = float(*(device const half *)blk);
-            uint q0 = ld4u(blk + 2 + 8 * t), q1 = ld4u(blk + 6 + 8 * t);
-            acc[r] += d * (dot(float4(as_type<char4>(q0)), xa) + dot(float4(as_type<char4>(q1)), xb));
+            const ushort4 q = ushort4(*(device const packed_ushort4 *)(blk + 2 + 8 * t));
+            acc[r] += d * (dot(float4(as_type<char4>(q.xy)), xa) + dot(float4(as_type<char4>(q.zw)), xb));
         }
     }
     MV_EPILOGUE
@@ -2180,8 +2184,8 @@ kernel void ko_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(
             if (r >= nr) break;
             device const uchar *pg = wg + r * a.ldgu + 17 * k, *pu = wu + r * a.ldgu + 17 * k;
             const uint2 cg = mxrd8(pg + 1 + 8 * t), cu = mxrd8(pu + 1 + 8 * t);
-            g[r] += mxscale(pg[0]) * 32768.0f * (dot(mxf4(cg.x), xa) + dot(mxf4(cg.x >> 4), xb) + dot(mxf4(cg.y), xc) + dot(mxf4(cg.y >> 4), xd));
-            u[r] += mxscale(pu[0]) * 32768.0f * (dot(mxf4(cu.x), xa) + dot(mxf4(cu.x >> 4), xb) + dot(mxf4(cu.y), xc) + dot(mxf4(cu.y >> 4), xd));
+            g[r] += mxscale(pg[0]) * 32768.0f * (mxdot(cg.x, xa, xb) + mxdot(cg.y, xc, xd));
+            u[r] += mxscale(pu[0]) * 32768.0f * (mxdot(cu.x, xa, xb) + mxdot(cu.y, xc, xd));
         }
     }
     device float *h = (device float *)(A + a.h) + (ulong)b * a.ldh + j * a.M + r0;
@@ -2217,7 +2221,7 @@ kernel void ko_down(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
                 if (r >= nr) break;
                 device const uchar *p = wd + r * a.ldd + 17 * k;
                 const uint2 c = mxrd8(p + 1 + 8 * t);
-                acc[r] += mxscale(p[0]) * 32768.0f * (dot(mxf4(c.x), xa) + dot(mxf4(c.x >> 4), xb) + dot(mxf4(c.y), xc) + dot(mxf4(c.y >> 4), xd));
+                acc[r] += mxscale(p[0]) * 32768.0f * (mxdot(c.x, xa, xb) + mxdot(c.y, xc, xd));
             }
         }
     }
